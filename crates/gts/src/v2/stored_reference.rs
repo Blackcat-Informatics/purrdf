@@ -449,6 +449,35 @@ impl<'s> Before<'s, '_> {
     }
 }
 
+/// Include a preceding frame whose delivery waits for the result of a
+/// recovery scan. The payload checks of the next frame precede that scan.
+/// Borrow the target without committing it to the segment or spool.
+pub(super) struct WithHeld<'s, 'a> {
+    pub(super) earlier: Before<'s, 'a>,
+    pub(super) held: Option<Observed<'s, 's>>,
+}
+
+impl ReferenceTargets for WithHeld<'_, '_> {
+    fn lookup(&self, position: u64, frame_type: u64) -> TargetLookup<'_> {
+        if let Some(frame) = &self.held
+            && Some(position) == self.earlier.current.checked_sub(1)
+        {
+            return match frame.judge() {
+                Some((kind, ObservedPayload::Decoded(bytes) | ObservedPayload::Input(bytes)))
+                    if kind == frame_type =>
+                {
+                    TargetLookup::Verified(bytes)
+                }
+                Some((kind, ObservedPayload::Unchecked(reason))) if kind == frame_type => {
+                    TargetLookup::Unchecked(reason)
+                }
+                _ => TargetLookup::Failed,
+            };
+        }
+        self.earlier.lookup(position, frame_type)
+    }
+}
+
 impl ReferenceTargets for Before<'_, '_> {
     fn lookup(&self, position: u64, frame_type: u64) -> TargetLookup<'_> {
         if position >= self.current {

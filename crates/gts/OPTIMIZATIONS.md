@@ -41,7 +41,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   the place and identifier checks, apply their own byte boundary and
   pay the charge from their own remaining credit. A marker can expose
   a frame in the preceding passing item or the unfinished suffix.
-  The last projection supplies the start of that range.
+  The last projection supplies the start of that range. A recovered
+  suffix borrows the same marker index and spends credit only for
+  the source boundary being observed. The whole reader and the
+  forward projection can hold one passing frame until the next
+  framing decision. An item no longer than the depth limit cannot
+  contain a refusal inside an embedded candidate. For a longer
+  frame the delay keeps its link out of the result if the scan stops
+  inside it. A reference can borrow its checked payload during the
+  decision without writing another copy to the target store.
   A live observation scans eligible complete items and undelimitable
   regions as it retains each item. It carries the current segment, links
   and decoded charges through intervening headers and frames. A subsequent

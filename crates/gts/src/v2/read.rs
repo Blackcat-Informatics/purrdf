@@ -27,7 +27,7 @@ use super::references::{
     ReferenceFold, ReferenceLocation, StateLocation,
 };
 use super::signature::{AuthenticationProgress, SignatureScope};
-use super::stored_reference::{DirectPayloads, Observed, ObservedPayload};
+use super::stored_reference::{DirectPayloads, Observed, ObservedPayload, WithHeld};
 use super::{
     CanonicalLabellingCheck, CanonicalStructureCheck, CommitCheck, ContentError, DIGEST_LENGTH,
     FoldError, FormedBudget, FrameCheck, FrameEnvelope, FrameField, FrameType, Generation, Header,
@@ -1641,6 +1641,12 @@ struct GraphFrame<'a> {
     checked: FrameCheck<'a>,
 }
 
+impl GraphFrame<'_> {
+    const fn healing(&self) -> bool {
+        matches!(self.checked.link.state, LinkState::Healed)
+    }
+}
+
 struct FailedItem<'a> {
     failure: ReadFailure,
     retained_frame: Option<GraphFrame<'a>>,
@@ -2187,7 +2193,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         failure: &ReadError,
         scan_start: usize,
         region_counted: bool,
-        segment: Option<&Segment<'a>>,
+        mut segment: Option<&mut Segment<'a>>,
+        held: &mut Option<GraphFrame<'a>>,
     ) -> Result<Option<Recovery<'a>>, ReadError> {
         let Some(region_counted) = self.count_undelimited(failure, region_counted)? else {
             return Ok(None);
@@ -2197,7 +2204,21 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             return Ok(None);
         }
         let damaged_start = failure.offset;
-        match self.search_recovery(scan_start, damaged_start, region_counted, segment) {
+        let prior = self.scan_resync(scan_start, damaged_start);
+        // A parity search needs the preceding frame in its history. A
+        // refusal inside that frame leaves it outside the readable prefix.
+        if !matches!(&prior, Err(RecoveryFailure::Depth(d)) if d.offset < damaged_start)
+            && let Some(current) = segment.as_deref_mut()
+        {
+            self.deliver_held(held.take(), current)?;
+        }
+        let segment = segment.as_deref();
+        let search = match prior {
+            Ok(None) => self.search_recovery(damaged_start, region_counted, segment),
+            Ok(Some(candidate)) => Ok(Some(Recovery::Resync(candidate))),
+            Err(error) => Err(error),
+        };
+        match search {
             Ok(candidate) => Ok(candidate),
             Err(RecoveryFailure::Capacity(refused)) => {
                 self.observe_recovery_refusal(refused, damaged_start, segment);
@@ -2222,14 +2243,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
 
     fn search_recovery(
         &mut self,
-        scan_start: usize,
         damaged_start: usize,
         region_counted: bool,
         segment: Option<&Segment<'a>>,
     ) -> Result<Option<Recovery<'a>>, RecoveryFailure> {
-        if let Some(candidate) = self.scan_resync(scan_start, damaged_start)? {
-            return Ok(Some(Recovery::Resync(candidate)));
-        }
         let parity_slots = if region_counted { 1 } else { 2 };
         let history = segment
             .filter(|_| self.item_limit - self.items >= parity_slots)
@@ -2429,83 +2446,6 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             failure: error.into(),
         })?;
         Ok(segment)
-    }
-
-    fn count_held_items(
-        &mut self,
-        failed_end: usize,
-        items: &mut HeldItems<'a>,
-    ) -> Result<(), ReadError> {
-        if items.region_counted {
-            return Ok(());
-        }
-        let scan_end = self.scan_end();
-        let limit = failed_end.saturating_add(RESYNC_MAX_BYTES).min(scan_end);
-        let mut offset = if items.complete.is_empty() {
-            failed_end
-        } else {
-            items.complete_end
-        };
-        while offset < limit && self.items < self.item_limit {
-            // The immediate next item's extent can move the decision point
-            // past the byte lookahead. Later items count only within it.
-            let full_input = offset == failed_end || limit == scan_end;
-            let next = if full_input {
-                items.next.take().unwrap_or_else(|| self.next_item(offset))
-            } else {
-                self.delimit_item(limit, offset)
-            };
-            match next {
-                Ok(Some(item)) => {
-                    items.complete.try_reserve(1).map_err(|error| ReadError {
-                        offset,
-                        failure: error.into(),
-                    })?;
-                    self.count_item(offset)?;
-                    offset += item.bytes().len();
-                    items.complete.push_back(item);
-                    items.complete_end = offset;
-                }
-                Ok(None) => break,
-                // The first item at depth `limit + 1` ends the held run at its
-                // first byte; the read decides it as an item of the segment
-                // when it reaches it (P1 section 6.3a).
-                Err(
-                    error @ ReadError {
-                        failure: ReadFailure::ItemDepth { limit, .. },
-                        ..
-                    },
-                ) if limit >= super::NESTING_LIMIT => {
-                    if full_input {
-                        items.next = Some(Err(error));
-                    }
-                    break;
-                }
-                Err(error) => {
-                    let ReadFailure::Framing(cause) = &error.failure else {
-                        return Err(error);
-                    };
-                    match cause.kind() {
-                        // A held undelimitable region extends to the end of
-                        // the input for the purpose of the item count.
-                        DecodeErrorKind::Malformed(_) => {
-                            self.count_item(offset)?;
-                            items.region_counted = true;
-                            items.next = Some(Err(error));
-                            return Ok(());
-                        }
-                        DecodeErrorKind::Truncated => {
-                            if full_input {
-                                items.next = Some(Err(error));
-                            }
-                        }
-                        _ => return Err(error),
-                    }
-                    break;
-                }
-            }
-        }
-        self.check_item_limit(offset)
     }
 
     fn read_opened(
@@ -2857,7 +2797,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         &error,
                         previous_start + 1,
                         items.region_counted,
-                        segment.as_ref(),
+                        segment.as_mut(),
+                        &mut held,
                     )? {
                         Some(Recovery::Resync(candidate)) => {
                             previous_start = candidate.offset;
@@ -2918,7 +2859,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             if let Some(failed) =
                 self.observe_item(item, offset..end, &mut held, &mut items, &mut segment)?
             {
-                let scan_start = held.as_ref().map_or(previous_start + 1, |_| offset);
+                let scan_start = if held.as_ref().is_some_and(GraphFrame::healing) {
+                    offset
+                } else {
+                    previous_start + 1
+                };
                 let registry = segment.as_ref().map_or(NonZeroU64::MAX, |s| s.registry);
                 let candidate = if Item::later_kind(item.bytes(), registry) {
                     None
@@ -2941,7 +2886,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                                 };
                                 let error = depth.into();
                                 if self.stop_at_wire_depth(&error, boundary) {
-                                    if let Some(current) = segment.as_mut() {
+                                    self.record_scan_failure(end, &items);
+                                    if boundary == offset
+                                        && let Some(current) = segment.as_mut()
+                                    {
                                         self.discard_witness(held.take(), current)?;
                                     }
                                     break;
@@ -3032,10 +2980,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if let Some(current) = segment.as_mut()
             && (!self.stop_after_segment || self.graph.segment_durability.is_empty())
         {
-            if self.state_commit_witness.is_some() {
+            let through = self
+                .graph
+                .item_refusal
+                .map_or(offset, |refusal| refusal.boundary);
+            if self.state_commit_witness.is_some()
+                || held.as_ref().is_some_and(|frame| frame.offset < through)
+            {
                 self.deliver_held(held.take(), current)?;
             }
-            self.finish_segment(current, offset, None)?;
+            self.finish_segment(current, through, None)?;
         }
         let withheld = self.graph.item_refusal.is_some() || self.graph.failed_source.is_some();
         self.graph.end = match (withheld, self.graph.framing_tail) {
@@ -3492,8 +3446,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     .as_ref()
                     .and_then(|frame| frame.checked.link.effective_identifier.as_ref())
                     .unwrap_or_else(|| segment.verifier.predecessor());
-                // A frame under a held predecessor cannot heal from its successor.
-                let witness = if held.is_none() {
+                // A frame witnessing a healing cannot heal from its own successor.
+                let witness = if !held.as_ref().is_some_and(GraphFrame::healing) {
                     items
                         .peek(self, extent.end)
                         .map(Item::frame)
@@ -3506,7 +3460,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 let wire = envelope.check_wire(predecessor, witness.as_ref(), registry);
                 if wire.link.state == LinkState::Broken
                     && witness.is_none()
-                    && held.is_none()
+                    && !held.as_ref().is_some_and(GraphFrame::healing)
                     && let Some(extended) = self.append_extension
                     && let Ok(Some(next)) = Item::first(&extended[extent.end..])
                     && extent.end + next.bytes().len() > self.bytes.len()
@@ -3524,9 +3478,21 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 }
                 // A held frame is delivered above when this one is framed;
                 // otherwise it still takes the position before this one.
-                let position = segment.verifier.ordinary_count() + u64::from(held.is_some());
+                let prior = held
+                    .as_ref()
+                    .filter(|f| f.checked.link.effective_identifier.is_some());
+                let position = segment.verifier.ordinary_count() + u64::from(prior.is_some());
+                let targets = WithHeld {
+                    earlier: segment.direct.before(position),
+                    held: prior.filter(|f| !f.healing()).map(|f| Observed {
+                        envelope: &f.envelope,
+                        malformed: f.checked.malformed.is_some(),
+                        link: f.checked.link.state,
+                        payload: ObservedPayload::of(&f.checked.payload.state),
+                    }),
+                };
                 let checked = envelope
-                    .check_prepared_with(&wire, &mut self.payload, &segment.direct.before(position))
+                    .check_prepared_with(&wire, &mut self.payload, &targets)
                     .map_err(|error| ReadError {
                         offset,
                         failure: ReadFailure::Segment(SegmentCheckError::Payload(error)),
@@ -3560,8 +3526,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         opener: false,
                     }));
                 }
-                if frame.checked.link.state == LinkState::Healed {
-                    // Only the next item's framing can make this link final.
+                // The next loss can expose a candidate inside a passing
+                // frame. Only a frame longer than the depth limit can
+                // contain the candidate's first refused byte (P7 §3.1).
+                if frame.healing()
+                    || (!self.state_replay
+                        && extent.end < self.bytes.len()
+                        && extent.len() > super::NESTING_LIMIT)
+                {
                     *held = Some(frame);
                 } else {
                     self.deliver_frame(frame, segment)?;
@@ -3635,9 +3607,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         segment: &mut Segment<'a>,
     ) -> Result<(), ReadError> {
         if let Some(mut frame) = held {
-            let link = &mut frame.checked.link;
-            link.state = LinkState::Broken;
-            link.effective_identifier = link.stored_identifier.or(link.computed_identifier);
+            if frame.healing() {
+                let link = &mut frame.checked.link;
+                link.state = LinkState::Broken;
+                link.effective_identifier = link.stored_identifier.or(link.computed_identifier);
+            }
             self.deliver_frame(frame, segment)?;
         }
         Ok(())

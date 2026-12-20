@@ -297,6 +297,7 @@ pub struct Stream<'keys> {
     lost: Option<Box<LostRun>>,
     complete_loss: Option<CompleteLoss>,
     held_window: HeldWindow,
+    projected_window: Option<&'keys HeldWindow>,
     last_scanned_end: u64,
     previous: Option<KeptItem>,
     legacy: Option<LegacyInput>,
@@ -1898,6 +1899,7 @@ impl<'keys> Stream<'keys> {
             lost: None,
             complete_loss: None,
             held_window: HeldWindow::default(),
+            projected_window: None,
             last_scanned_end: 0,
             previous: None,
             legacy: None,
@@ -2423,7 +2425,9 @@ impl<'keys> Stream<'keys> {
                 point.unprotected_tail = scope.spans.unprotected_tail();
                 point.file_end = file_end_at(point.tail, scope.file_end);
                 scope.project_progress(&mut budget.output, None);
-                observation.storage = scope.storage.findings();
+                if pending.is_none() {
+                    observation.storage = scope.storage.findings();
+                }
             }
             return Ok(observation);
         };
@@ -2774,7 +2778,7 @@ impl<'keys> Stream<'keys> {
             let (start, before, past) =
                 self.scan_prefix(failed, failed_past, preceding, loss.previous_heals);
             let scan = scan_result_run(
-                &self.held_window,
+                self.recovery_window(),
                 &loss.run,
                 (start, [before, failed_bytes, after], past),
                 cutoff,
@@ -3866,6 +3870,13 @@ impl<'keys> Stream<'keys> {
     /// # Errors
     /// [`ReadFailure::Stopped`] at a failed debit or an observed signal.
     fn charge_loss_boundary(&mut self) -> Result<(), ReadFailure> {
+        // A projection is already computing one logical source boundary.
+        // Replaying a suffix cannot create more source boundaries. Its
+        // remaining held frames are charged by project_recovered_suffix
+        // and retained_observation, on the projection's own ledger.
+        if self.projected_window.is_some() {
+            return Ok(());
+        }
         let Some(loss) = &self.complete_loss else {
             return Ok(());
         };
@@ -3937,6 +3948,10 @@ impl<'keys> Stream<'keys> {
             self.charge_observation()?;
         }
         Ok(())
+    }
+
+    fn recovery_window(&self) -> &HeldWindow {
+        self.projected_window.unwrap_or(&self.held_window)
     }
 
     fn charge_observation(&mut self) -> Result<(), ReadFailure> {
@@ -4111,7 +4126,9 @@ impl<'keys> Stream<'keys> {
         if delimitable {
             self.record_held_witness_span(before, &bytes[..consumed])?;
         }
-        if let Some(retained) = self.input.prefix.whole() {
+        if self.projected_window.is_none()
+            && let Some(retained) = self.input.prefix.whole()
+        {
             let steps = self
                 .held_window
                 .inspect(self.input.prefix.start(), retained)?;
@@ -4222,10 +4239,11 @@ impl<'keys> Stream<'keys> {
         let mut budget = self.context.payload.clone();
         let scan = failed.whole().map(|failed| {
             let parts = [before, failed, held];
-            if start >= self.held_window.from && loss.held.end() <= self.held_window.through {
+            let window = self.recovery_window();
+            if start >= window.from && loss.held.end() <= window.through {
                 loss.run.scan_indexed(
                     (start, parts, past),
-                    &self.held_window.starts,
+                    &window.starts,
                     &mut budget,
                     loss.held.end(),
                 )

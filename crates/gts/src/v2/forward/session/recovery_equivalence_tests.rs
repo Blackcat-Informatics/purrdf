@@ -172,6 +172,42 @@ fn recovery_depth_uses_the_item_containing_the_refused_byte() {
     }
 }
 
+/// An undelivered frame containing the refused depth has no link judgement.
+#[test]
+fn recovery_depth_excludes_a_frame_containing_the_refused_byte() {
+    let build = |place| {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        let (opener, refused) = nested_resync(place, crate::v2::NESTING_LIMIT + 1);
+        writer.add_blob(&opener, None).unwrap();
+        let mut bytes = writer.into_inner();
+        let start = Item::first(&bytes).unwrap().unwrap().bytes().len();
+        bytes.insert(start, 0);
+        let at = bytes
+            .windows(opener.len())
+            .position(|w| w == opener)
+            .unwrap();
+        bytes.push(0);
+        (bytes, start + 1, at as u64, refused)
+    };
+    let (_, _, place, _) = build(100);
+    let (bytes, start, actual, refused) = build(place);
+    assert_eq!(place, actual);
+    let limits = ReadCapacity::default();
+    let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
+        panic!()
+    };
+    let refusal = whole.item_refusal.unwrap();
+    assert_eq!((refusal.offset as u64, refusal.boundary), (refused, start));
+    let mut stream = Stream::new(limits);
+    stream
+        .feed(&bytes, |e| assert!(!matches!(e, Event::Frame { .. })))
+        .unwrap();
+    let mut frames = 0;
+    let obs = stream.observe_end(&mut |_| frames += 1).unwrap();
+    assert_eq!(obs.point.segment_end, Some(start as u64));
+    assert_eq!((whole.frame_wire.len(), frames), (0, 0));
+}
+
 /// A broken identifier can heal only while its witness survives. Both
 /// frames consume decoded credit before scanning the failing witness.
 #[test]
@@ -281,6 +317,27 @@ fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
         );
         assert_eq!(failed.damage_before_failure, observed.point.tail);
         assert_eq!(failed.segment_end, observed.point.segment_end);
+
+        let request = crate::v2::SourceReadFailure {
+            offset: bytes.len() as u64,
+            length: 7,
+        };
+        let signatures = SignatureInputs::default();
+        let crate::v2::WholeFileRead::Opened(file) = crate::v2::read_v2_with_failed_source(
+            &bytes,
+            request,
+            crate::v2::ReadLimits::default(),
+            &signatures,
+            None,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let crate::v2::ReadGraph::Second(file) = file.graph else {
+            panic!()
+        };
+        assert_eq!(file.source_read_failure(), Some(request));
+        assert_eq!(file.item_refusal, whole.item_refusal);
     }
 }
 
@@ -425,7 +482,12 @@ fn adjacent_losses_bound_observation_marker_work() {
     *corrupt.last_mut().unwrap() ^= 1;
     let placed = purrdf_lex::cbor::encode(&purrdf_lex::cbor::Value::Bytes(corrupt));
     let invalid = [placed.as_slice(), &malformed].concat();
+    let recovered = purrdf_lex::cbor::encode(&purrdf_lex::cbor::Value::Bytes(rebased_resync(
+        header.len() as u64 + 2,
+    )));
+    let wrapped = [recovered.as_slice(), &repeated].concat();
     for passing in [
+        wrapped.as_slice(),
         repeated.as_slice(),
         invalid.as_slice(),
         malformed.as_slice(),
@@ -436,7 +498,9 @@ fn adjacent_losses_bound_observation_marker_work() {
         &[0x44, 0x8b, 2, 0x8b, 5],
     ] {
         let mut bytes = header.clone();
-        bytes.push(0);
+        if passing != wrapped {
+            bytes.push(0);
+        }
         bytes.extend_from_slice(passing);
         bytes.resize(bytes.len() + 1000, 0);
         let mut stream = Stream::new(ReadCapacity::default());
@@ -448,7 +512,9 @@ fn adjacent_losses_bound_observation_marker_work() {
         stream.result_delta(true, &mut cursor, |_| {}).unwrap();
         let (steps, places, tails) = ResyncMarker::steps();
         let steps = steps - before.0;
-        if passing.starts_with(&misplaced) || passing == invalid {
+        if passing == wrapped {
+            assert_eq!((places - before.1, tails - before.2), (2, 1));
+        } else if passing.starts_with(&misplaced) || passing == invalid {
             assert!(steps >= ResyncMarker::BYTES.len());
             assert_eq!(places - before.1, 1);
             assert_eq!(tails - before.2, usize::from(passing == invalid));

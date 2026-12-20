@@ -10,6 +10,7 @@ use super::{
     ResyncReach, Resynchronization, ScanError, SegmentRecoveryRefusal, Stream, Tail, observed_item,
     opaque_classification, projection_suffix, recovery_damage, scan_result_run,
 };
+use crate::v2::stored_reference::{Observed, ObservedPayload, WithHeld};
 use std::sync::Arc;
 
 impl Stream<'_> {
@@ -36,7 +37,7 @@ impl Stream<'_> {
         let (start, before, past) =
             self.scan_prefix(failed, failed_past, preceding, previous_heals);
         let scan = scan_result_run(
-            &self.held_window,
+            self.recovery_window(),
             run,
             (start, [before, failed_bytes, after], past),
             cutoff,
@@ -111,6 +112,9 @@ impl Stream<'_> {
                     self.context.work.clone(),
                 )
                 .with_nesting_depth(self.nesting_depth);
+                // All these bytes are part of the same source observation.
+                // Borrow the live index, including its partial candidates.
+                projection.projected_window = Some(self.recovery_window());
                 projection.readers = self.readers;
                 projection.origin = self.origin;
                 projection.context.failures = self.context.failures.try_clone()?;
@@ -304,13 +308,14 @@ struct HeldWalk<'a> {
     window: &'a super::HeldWindow,
 }
 
-/// A healed link stays provisional until the following frame survives
-/// recovery. Its payload has already consumed its share of decoded credit.
-struct Healing<'a> {
+/// A pending link can lose its witness or contain the byte refused by
+/// the next recovery. Its payload has already consumed decoded credit.
+struct HeldFrame<'a> {
     frame: FrameEnvelope<'a>,
     link: LinkCheck,
     extent: EndExtent<'a>,
     payload: PendingPayload,
+    malformed: bool,
 }
 
 impl Stream<'_> {
@@ -325,7 +330,7 @@ impl Stream<'_> {
         let origin = loss.held.start();
         let mut walk = HeldWalk {
             bytes,
-            window: &self.held_window,
+            window: self.recovery_window(),
             origin,
             offset: origin,
             past: self.item_past.clone(),
@@ -340,14 +345,15 @@ impl Stream<'_> {
         let mut boundary = loss.run.last_complete_boundary();
         let mut replay = None;
         let mut stop = self.stop;
-        let mut healing: Option<Healing<'_>> = None;
+        let mut held: Option<HeldFrame<'_>> = None;
         loop {
             let rest = walk.rest()?;
             let (item, malformed) = observed_item(rest)?;
+            let healing = held
+                .as_ref()
+                .is_some_and(|f| f.link.state == LinkState::Healed);
             let next = match item {
-                Some(current) if healing.is_none() => {
-                    observed_item(&rest[current.bytes().len()..])?.0
-                }
+                Some(current) if !healing => observed_item(&rest[current.bytes().len()..])?.0,
                 _ => None,
             };
             let witness = next
@@ -363,23 +369,45 @@ impl Stream<'_> {
             let mut prepared = None;
             let mut provisional = None;
             let passes = if let (Some(frame), Some(chain)) = (envelope, scope.as_ref()) {
-                let head = healing
+                let head = held
                     .as_ref()
                     .and_then(|held| held.link.effective_identifier.as_ref())
                     .unwrap_or_else(|| chain.chain.head());
                 let wire = frame.check_wire(head, witness.as_ref(), chain.registry);
                 let framed = wire.passes_framing();
-                if framed && wire.link.state == LinkState::Healed {
-                    provisional = Some(wire.link);
+                if framed
+                    && (wire.link.state == LinkState::Healed
+                        || (frame.bytes().len() > crate::v2::NESTING_LIMIT
+                            && frame.bytes().len() < rest.len()))
+                {
+                    provisional = Some((wire.link, wire.malformed.is_some()));
                 }
                 // P1 §6.7 step 4 charges the failing frame before the
                 // candidate, even if recovery discards that frame.
                 if !framed || provisional.is_some() {
-                    let ordinal = chain.chain.next_ordinary() + u64::from(healing.is_some());
-                    let targets = chain
-                        .direct
-                        .layered(chain.base_direct, ordinal)
-                        .with_spool(budget.payload_mode.spool());
+                    let prior = held
+                        .as_ref()
+                        .filter(|f| f.link.effective_identifier.is_some());
+                    let ordinal = chain.chain.next_ordinary() + u64::from(prior.is_some());
+                    let targets = WithHeld {
+                        earlier: chain
+                            .direct
+                            .layered(chain.base_direct, ordinal)
+                            .with_spool(budget.payload_mode.spool()),
+                        held: if let Some(f) = prior.filter(|_| !healing) {
+                            Some(Observed {
+                                envelope: &f.frame,
+                                malformed: f.malformed || f.payload.malformed().is_some(),
+                                link: f.link.state,
+                                payload: ObservedPayload::from_verdict(
+                                    f.payload.verdict(),
+                                    f.payload.verified_bytes(&f.frame)?,
+                                ),
+                            })
+                        } else {
+                            None
+                        },
+                    };
                     let payload = budget.payload_mode.checked(frame.check_payload_with(
                         wire.payload,
                         budget.payload,
@@ -521,8 +549,10 @@ impl Stream<'_> {
                     Err(ScanError::Frame(cause)) => return Err(ReadFailure::Framing(cause)),
                 }
             }
-            if let (Some(held), Some(chain)) = (healing.take(), scope.as_mut()) {
-                let link = if recovery.is_some() || refused {
+            if let (Some(held), Some(chain)) = (held.take(), scope.as_mut())
+                && (!refused || held.extent.offset < boundary)
+            {
+                let link = if healing && (recovery.is_some() || refused) {
                     held.frame
                         .check_link(chain.chain.head(), None, chain.registry)
                 } else {
@@ -571,8 +601,9 @@ impl Stream<'_> {
                 staged: None,
             };
             let ordinal = *next_ordinal;
-            if let (Some(link), Some(frame)) = (provisional, envelope) {
-                healing = Some(Healing {
+            if let (Some((link, malformed)), Some(frame)) = (provisional, envelope) {
+                held = Some(HeldFrame {
+                    malformed,
                     frame,
                     link,
                     extent,
@@ -593,7 +624,11 @@ impl Stream<'_> {
             } else {
                 1
             };
-            walk.prior = (passes && healing.is_none()).then(|| {
+            walk.prior = (passes
+                && held
+                    .as_ref()
+                    .is_none_or(|f| f.link.state != LinkState::Healed))
+            .then(|| {
                 let mut past = walk.past.clone();
                 past.update(&current.bytes()[..1]);
                 (&current.bytes()[1..], past)
