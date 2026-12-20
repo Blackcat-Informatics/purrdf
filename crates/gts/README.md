@@ -358,6 +358,13 @@ present. Its absence excludes only that member. A missing deciding page
 leaves the interval incomplete. Without an inverse, proving absence can
 require every forward page.
 
+Both shard writers can emit form 3 for a split blank map, independently
+of paged descriptor requests. P10 section 9 assigns that form to layout
+revision 2. Verify that every reader can reconstruct the new set before
+switching the publication pin. Keep the corresponding reader and member
+pins available for as long as the publication is served. A reader that
+lacks form 3 cannot use the forward root of such a member.
+
 Use `write_native_with_pages` or `write_shard_set_with_pages` to include
 one or more `PageRequest` values. A catalog holds at most one instance
 of each family. The requests select label prefixes, token postings,

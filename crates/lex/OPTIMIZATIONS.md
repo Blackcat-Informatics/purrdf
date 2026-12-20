@@ -26,6 +26,10 @@ XML readers. Module detail is in the [crate README](README.md).
   the pinned character database. ASCII maps directly. Non-ASCII text uses
   sorted scalar mappings and property ranges. The lowercase iterator
   borrows expansions and preserves the original context for final sigma.
+- **Admitted normalization.** `unicode::nfc_with_memory` copies definite
+  NFC input directly into the admitted result. Other inputs need two
+  scalar buffers and an index permutation for stable combining order.
+  Scratch is released before the result leaves the call.
 - **Unicode quick check.** `unicode::is_nfc` checks combining order and the
   Unicode `NFC_Quick_Check` property. A `Maybe` result triggers a streaming
   comparison that includes the last starter before the non-ASCII suffix.

@@ -68,7 +68,8 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   a committed segment before repeated zero bytes, and deterministic noise.
 - **Paged query descriptors.** The writer shares the layout's ranked
   projection. It derives and sorts one family's rows at a time. The
-  reachability family uses the core iterative component algorithm on
+  label family admits NFC scratch for both display and lowercase keys.
+  The reachability family uses the core iterative component algorithm on
   the incident ranks. The writer holds at most 4,096 leaf addresses and
   64 index addresses. Each frame fits the encoded and decoded page limits.
   Certification compares every record with the independent projection.

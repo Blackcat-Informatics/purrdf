@@ -22,10 +22,8 @@ impl<'a> SourceIndex<'a> {
 }
 
 fn lower(input: &str) -> Result<String, SnapshotError> {
-    let mut out = String::new();
-    out.try_reserve_exact(unicode::lowercase_len(input).map_err(SnapshotError::Storage)?)?;
-    out.extend(unicode::lowercase(input));
-    Ok(out)
+    unicode::lowercase_with_memory(input, &mut Memory::new(&mut Resident))
+        .map_err(SnapshotError::Storage)
 }
 
 fn text(
@@ -46,9 +44,13 @@ fn text(
             }
             collapsed.push_str(part);
         }
-        let mut label = unicode::nfc(&collapsed);
+        let normalize = |text: &str| {
+            unicode::nfc_with_memory(text, &mut Memory::new(&mut Resident))
+                .map_err(SnapshotError::Storage)
+        };
+        let mut label = normalize(&collapsed)?;
         label.truncate(label.floor_char_boundary(512));
-        let key = unicode::nfc(&lower(&label)?);
+        let key = normalize(&lower(&label)?)?;
         push(
             rows,
             PageRecord {

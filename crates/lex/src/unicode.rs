@@ -765,6 +765,54 @@ pub fn nfc(text: &str) -> String {
     )
 }
 
+/// Normalize to NFC with caller admission for both scratch and the returned
+/// UTF-8 buffer. Only the output's capacity stays charged on success.
+///
+/// # Errors
+/// Returns a size overflow, admission refusal or allocation failure.
+pub fn nfc_with_memory<S: crate::allocation::Admission + ?Sized>(
+    text: &str,
+    memory: &mut crate::allocation::Memory<'_, S>,
+) -> Result<String, crate::allocation::StorageError> {
+    use crate::allocation::StorageError;
+
+    if quick_nfc(text, |_| false) {
+        return memory.string(text);
+    }
+    memory.scope(|memory| {
+        let mut scalars = Vec::new();
+        memory.reserve(&mut scalars, text.chars().count())?;
+        scalars.extend(text.chars().map(|value| TaggedScalar {
+            value,
+            metadata: (),
+        }));
+        let count = decomposed_len::<false, _>(&scalars).ok_or(StorageError::SizeOverflow)?;
+        let mut scratch = Vec::new();
+        let mut order = Vec::new();
+        memory.reserve(&mut scratch, count)?;
+        memory.reserve(&mut order, count)?;
+        decompose_tagged_preallocated::<false, _>(&mut scalars, &mut scratch, &mut order);
+        memory.release_vec(order)?;
+        // Composition emits at most one scalar per decomposed input. The
+        // decomposition swapped the two buffers, so admit the destination again.
+        memory.reserve(&mut scratch, count)?;
+        compose_tagged(&mut scalars, &mut scratch, |(), ()| {});
+        memory.release_vec(scratch)?;
+        let length = scalars.iter().try_fold(0usize, |total, scalar| {
+            total
+                .checked_add(scalar.value.len_utf8())
+                .ok_or(StorageError::SizeOverflow)
+        })?;
+        let mut output = String::new();
+        memory.reserve_string(&mut output, length)?;
+        for scalar in &scalars {
+            output.push(scalar.value);
+        }
+        memory.release_vec(scalars)?;
+        Ok(output)
+    })
+}
+
 /// Normalization Form KC (`UAX #15`): compatibility decomposition, then
 /// canonical composition.
 #[must_use]
@@ -782,6 +830,10 @@ pub fn nfkc(text: &str) -> String {
 /// the input in that case.
 #[must_use]
 pub fn is_nfc(text: &str) -> bool {
+    quick_nfc(text, compare_nfc)
+}
+
+fn quick_nfc(text: &str, maybe: impl FnOnce(&str) -> bool) -> bool {
     let prefix = ascii_prefix_len(text.as_bytes());
     let mut previous = 0;
     for c in text[prefix..].chars() {
@@ -802,7 +854,7 @@ pub fn is_nfc(text: &str) -> bool {
             0 => {}
             1 => return false,
             // Only the last ASCII character can compose with the suffix.
-            _ => return compare_nfc(&text[prefix.saturating_sub(1)..]),
+            _ => return maybe(&text[prefix.saturating_sub(1)..]),
         }
     }
     true
@@ -919,6 +971,27 @@ mod tests {
         assert!(classes.windows(2).skip(1).all(|pair| pair[0] <= pair[1]));
         assert_eq!(nfc(&decomposed), nfc(&format!("a{marks}")));
         assert!(nfc(&decomposed).starts_with('\u{1EA1}'));
+        use crate::allocation::{Ceiling, Memory, StorageError};
+        // U+0344 decomposes into two non-starters that cannot recompose.
+        let input = format!("\u{344}a{marks}");
+        let mut ceiling = Ceiling(0);
+        let mut memory = Memory::new(&mut ceiling);
+        assert_eq!(
+            super::nfc_with_memory(&input, &mut memory),
+            Err(StorageError::AdmissionFailed)
+        );
+        memory.admission_mut().0 = 8192;
+        let normalized = super::nfc_with_memory(&input, &mut memory).unwrap();
+        assert_eq!(normalized, nfc(&input));
+        assert_eq!(memory.admitted_bytes(), normalized.capacity());
+        memory.release_string(normalized).unwrap();
+        memory.admission_mut().0 = 2;
+        assert_eq!(
+            super::nfc_with_memory("yak", &mut memory),
+            Err(StorageError::AdmissionFailed)
+        );
+        memory.admission_mut().0 = 3;
+        assert_eq!(super::nfc_with_memory("yak", &mut memory).unwrap(), "yak");
     }
 
     #[test]
