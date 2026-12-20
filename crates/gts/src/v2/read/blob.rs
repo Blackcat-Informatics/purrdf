@@ -205,7 +205,6 @@ pub(in crate::v2) fn blob_declarations(
 pub(super) struct RefusedStateRecipe {
     result: usize,
     missing: FastSet<Digest>,
-    opened_pack: bool,
 }
 
 /// A chunk declaration whose digest has no reference in its segment.
@@ -718,11 +717,10 @@ impl<'a> GraphReader<'a, '_> {
 
     pub(super) fn settle_state_recipe_units(&mut self, segment: &mut Segment<'_>) {
         for recipe in segment.refused_state_recipes.drain(..) {
-            self.graph.rebuilds[recipe.result].has_all_units =
-                recipe.missing.iter().all(|digest| {
-                    segment.units.contains_key(digest)
-                        && (recipe.opened_pack || !segment.sealed_only_units.contains(digest))
-                });
+            self.graph.rebuilds[recipe.result].has_all_units = recipe
+                .missing
+                .iter()
+                .all(|digest| segment.units.contains_key(digest));
         }
     }
 
@@ -755,15 +753,13 @@ impl<'a> GraphReader<'a, '_> {
             self.claim_blob(name, true, media_type, offset)?;
         }
         let refused = self.rebuilt.charge(name.length).err();
+        // P8-40 and P8-42 keep opened units in the key holder's index.
+        // A scope warning does not change the fold or grant substring access.
         let unit = |digest: &Digest| {
-            let current_pack = pack_unit(digest);
-            if segment.opening_pack.is_none() && segment.sealed_only_units.contains(digest) {
-                return current_pack;
-            }
             segment
                 .units
                 .get(digest)
-                .map_or(current_pack, |unit| self.unit_bytes(unit))
+                .map_or_else(|| pack_unit(digest), |unit| self.unit_bytes(unit))
         };
         let mut missing = FastSet::default();
         let (result, has_all_units) = if refused.is_some() {
@@ -850,7 +846,6 @@ impl<'a> GraphReader<'a, '_> {
                 RefusedStateRecipe {
                     result: rebuild_index,
                     missing,
-                    opened_pack: segment.opening_pack.is_some(),
                 },
             )?;
         }

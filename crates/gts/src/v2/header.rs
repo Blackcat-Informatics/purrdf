@@ -14,7 +14,8 @@ pub(super) const HEADER_CONTEXT: &str = "gts2 header";
 mod resync;
 
 pub(in crate::v2) use resync::{
-    OversizedResync, ResyncMarker, forward_place, forward_tail, resync_offset_from_prefix,
+    OversizedResync, RESYNC_PLACE_BYTES, ResyncMarker, forward_place, forward_tail,
+    resync_offset_from_prefix,
 };
 pub use resync::{
     ResyncCandidate, ResyncDiagnostic, ResyncRefusal, ResyncScan, inspect_resync_diagnostics,

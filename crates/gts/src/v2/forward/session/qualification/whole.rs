@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Whole-file observations with the P7 generation 2 core declaration.
+
+use super::{
+    Json, array, fs, held_fields, hex, key_id, limits, prefix, run_selection, signature_inputs,
+    text, uint,
+};
+use crate::v2::sealing::{RecipientInput, SealingInputs, SegmentInput};
+use crate::v2::{HeldKey, ReadLimits, SignatureInputs, read_core_with_file_outcome};
+use purrdf_lex::cbor::{self, Value, head};
+use std::path::{Path, PathBuf};
+
+pub(super) fn requested(job: &Json) -> bool {
+    text(&job["access"]) == "whole"
+        && matches!(array(&job["fields"]), [field] if text(field) == "read_result")
+}
+
+/// P7 §1 and the suite README supply implicit arguments in the first six
+/// fields. Stop decoding before the file result, which belongs to the checker.
+pub(super) fn declaration(case: &Json) -> [Value; 6] {
+    let record = hex::decode(text(&case["read_result"])).expect("P7 record");
+    let mut bytes = record.as_slice();
+    assert_eq!(head::read_argument(&mut bytes, head::ARRAY), Some(7));
+    std::array::from_fn(|_| {
+        let (value, used) =
+            cbor::decode_prefix(bytes, cbor::Limits::DEFAULT).expect("P7 declaration");
+        bytes = &bytes[used..];
+        value
+    })
+}
+
+pub(super) fn core_inputs(case: &Json) -> Option<Value> {
+    if case.get("read").is_some_and(|options| {
+        options.get("read_failure").is_some()
+            || options
+                .get("holds_reference_encoder")
+                .is_some_and(|flag| flag.as_bool() != Some(false))
+    }) {
+        return None;
+    }
+    let [readers, registry, profiles, capacity, marks, signatures] = declaration(case);
+    if prefix::uint(&readers) != 1
+        || prefix::uint(&registry) != crate::v2::REGISTRY_VERSION
+        || !prefix::array(&profiles).is_empty()
+        || prefix::array(&marks) != [Value::from(1_u8)]
+    {
+        return None;
+    }
+    assert_eq!(prefix::array(&capacity).len(), 11);
+    assert_eq!(
+        prefix::uint(&prefix::array(&capacity)[10]),
+        1,
+        "whole access"
+    );
+    Some(signatures)
+}
+
+fn implicit_keys(inputs: &Value) -> SignatureInputs<'_> {
+    let [trusted, held] = prefix::array(inputs) else {
+        panic!("P7 signature inputs");
+    };
+    let id = |key: &Value| {
+        key.as_bytes()
+            .expect("key identifier")
+            .try_into()
+            .expect("key identifier length")
+    };
+    let trusted = prefix::array(trusted).iter().map(id).collect();
+    let held = prefix::array(held)
+        .iter()
+        .map(|key| {
+            let [key, algorithm, material] = prefix::array(key) else {
+                panic!("P7 held key");
+            };
+            HeldKey {
+                key_id: id(key),
+                algorithm: prefix::uint(algorithm),
+                public_key: material.as_bytes().expect("P7 held public key"),
+            }
+        })
+        .collect();
+    SignatureInputs::new(trusted, held)
+}
+
+pub(super) fn input(root: &Path, name: &str) -> Vec<u8> {
+    let path = root.join(name);
+    match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let expanded = PathBuf::from(
+                std::env::var_os("PURRDF_GTS_QUALIFICATION_INPUTS")
+                    .expect("set PURRDF_GTS_QUALIFICATION_INPUTS to the expanded input root"),
+            );
+            fs::read(expanded.join("vectors/v2").join(name))
+                .unwrap_or_else(|error| panic!("expanded {name}: {error}"))
+        }
+        Err(error) => panic!("{name}: {error}"),
+    }
+}
+
+fn sealing_input(value: &Json) -> SealingInputs {
+    let segments = array(&value["segment_keys"]);
+    let recipients = array(&value["recipient_keys"]);
+    let keys: Vec<_> = segments
+        .iter()
+        .map(|row| key_id(&row["segment_key"]))
+        .collect();
+    let seeds: Vec<_> = recipients.iter().map(|row| key_id(&row["seed"])).collect();
+    let direct: Vec<_> = segments
+        .iter()
+        .zip(&keys)
+        .map(|(row, key)| SegmentInput {
+            id: key_id(&row["key_id"]),
+            key,
+        })
+        .collect();
+    let held: Vec<_> = recipients
+        .iter()
+        .zip(&seeds)
+        .map(|(row, seed)| RecipientInput {
+            suite: uint(&row["suite"]),
+            id: key_id(&row["recipient_key_id"]),
+            seed,
+        })
+        .collect();
+    SealingInputs::new(&direct, &held).expect("scheduled sealing inputs")
+}
+
+pub(super) fn observe(
+    job: &Json,
+    suite: &str,
+    case: &Json,
+    bytes: &[u8],
+    measured: &str,
+    inputs: &Value,
+) -> Json {
+    let id = text(&job["id"]);
+    assert_eq!(array(&job["fields"]), [Json::from("read_result")], "{id}");
+    assert_eq!(text(&case["capacity"]["access"]), "whole", "{id}");
+    let (second_generation, work, labelling) = limits(&case["capacity"]);
+    let limits = ReadLimits {
+        second_generation,
+        work,
+        labelling: Some(labelling),
+        ..ReadLimits::default()
+    };
+    let read = case.get("read");
+    let field = |key: &str| read.and_then(|values| values.get(key));
+    if let Some(readers) = field("readers") {
+        assert_eq!(text(readers), "second_only", "{id}");
+    }
+    if let Some(version) = field("registry_version") {
+        assert_eq!(uint(version), crate::v2::REGISTRY_VERSION, "{id}");
+    }
+    assert!(
+        field("profiles").is_none_or(|profiles| array(profiles).is_empty()),
+        "{id}"
+    );
+    assert!(matches!(field("marks"), None | Some(Json::Null)), "{id}");
+    assert!(field("read_failure").is_none(), "{id}");
+    assert!(
+        field("holds_reference_encoder").is_none_or(|value| value.as_bool() == Some(false)),
+        "{id}"
+    );
+    let public_keys: Vec<_> = field("held_keys").map_or_else(Vec::new, |held| {
+        array(held)
+            .iter()
+            .map(|key| hex::decode(text(held_fields(key)[2])).expect("held key"))
+            .collect()
+    });
+    let signatures = match (field("trusted_keys"), field("held_keys")) {
+        (None, None) => implicit_keys(inputs),
+        (Some(_), Some(_)) => signature_inputs(&case["read"], &public_keys),
+        _ => panic!("{id}: incomplete key inputs"),
+    };
+    let sealing = match field("sealing_input") {
+        None | Some(Json::Null) => None,
+        Some(value) if value.as_array().is_some_and(Vec::is_empty) => None,
+        Some(value) => Some(sealing_input(value)),
+    };
+    let file = read_core_with_file_outcome(bytes, limits, &signatures, sealing.as_ref())
+        .unwrap_or_else(|error| panic!("{id}: {error}"));
+    let mut report = Vec::new();
+    file.write_read_result(&mut report, |_| panic!("{id}: legacy dispatch"))
+        .unwrap_or_else(|error| panic!("{id}: {error}"));
+    Json::object([
+        ("id", Json::from(id)),
+        ("suite_sha256", Json::from(suite)),
+        ("input_sha256", Json::from(measured)),
+        ("read_result", Json::from(hex::encode(&report).as_str())),
+    ])
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and whole-file job list"]
+fn registry_three_whole_observations() {
+    run_selection(super::Selection::Whole);
+}

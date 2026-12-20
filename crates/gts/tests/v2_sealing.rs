@@ -1252,13 +1252,23 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
             }
             assert_eq!(g.seal_scope_violations, expected_scope, "{label:?}");
             if d["name"].as_str() == Some("p8-seal-scope") {
+                let scoped = |rebuild: &purrdf_gts::v2::RebuildResult| {
+                    expected_scope.contains(&rebuild.offset)
+                };
                 assert!(
                     g.rebuilds.iter().any(|rebuild| {
-                        expected_scope.contains(&rebuild.offset)
-                            && rebuild.state == RebuildState::MissingUnit
-                    }),
-                    "clear seal-scope recipe rebuilt sealed-only bytes"
+                        scoped(rebuild) && rebuild.state == RebuildState::Verified
+                    })
                 );
+                let ReadGraph::Second(keyless) =
+                    read_with_inputs(wire, limits, &signatures, None).unwrap()
+                else {
+                    panic!("generation 2 without keys");
+                };
+                assert!(keyless.rebuilds.iter().any(|rebuild| {
+                    scoped(rebuild) && rebuild.state == RebuildState::MissingUnit
+                }));
+                assert_eq!(keyless.seal_scope_violations, []);
             }
             if d["name"].as_str() == Some("p8-wrap-precedence") {
                 assert_eq!(

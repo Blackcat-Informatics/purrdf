@@ -477,6 +477,24 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Check out the pinned GTS conformance suite
+        if: matrix.shard == 'lib'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: Blackcat-Informatics/gmeow-gts
+          ref: 3f44290290fd08c05aea1b310cb5be2d3accf8f2
+          path: .stage/gts-supplier
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            vectors/v2/P7
+            vectors/v2/P6
+            docs/v2
+
+      - name: Compare GTS forward reads with the supplier corpus
+        if: matrix.shard == 'lib'
+        run: make gts-v2-forward GTS="$GITHUB_WORKSPACE/.stage/gts-supplier" OUT="$RUNNER_TEMP/gts-forward"
+
       - name: Test downstream preserve-order feature unification
         if: matrix.shard == 'lib'
         run: cargo test --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --locked

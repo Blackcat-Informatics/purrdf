@@ -7,11 +7,11 @@ use purrdf_lex::{cbor, json::Value as Json};
 
 use crate::v2::read::file_findings::TORN_TAIL;
 
-fn array(value: &cbor::Value) -> &[cbor::Value] {
+pub(super) fn array(value: &cbor::Value) -> &[cbor::Value] {
     value.as_array().expect("P7 record array")
 }
 
-fn uint(value: &cbor::Value) -> u64 {
+pub(super) fn uint(value: &cbor::Value) -> u64 {
     u64::try_from(value.as_integer().expect("P7 record integer").get())
         .expect("P7 record unsigned integer")
 }

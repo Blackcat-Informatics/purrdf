@@ -44,6 +44,11 @@ mod append_tail_tests;
 pub(super) mod blob;
 pub(in crate::v2) mod bundle;
 pub use bundle::{BundleCheck, BundleWriteProblem, NestedBundleRead};
+mod entry;
+pub use entry::{
+    read_core_with_file_outcome, read_second_only_with_file_outcome, read_v2_with_failed_source,
+    read_with_file_outcome,
+};
 mod error_inspection;
 pub(in crate::v2) mod file_findings;
 mod frame_wire;
@@ -992,91 +997,6 @@ struct InitialReadEvidence<'a> {
     key_input_spent: u64,
 }
 
-/// Read a whole slice, retaining a typed file finding even when no segment opens.
-///
-/// Uses the same bounded dispatch, recovery and labelling as
-/// [`read_with_inputs`], with default labelling capacities when not
-/// supplied. Host failures and resource refusals without a P7 file
-/// finding remain errors.
-///
-/// # Errors
-/// Returns a native failure that has no unopened-file result.
-pub fn read_with_file_outcome<'a, 'keys>(
-    bytes: &'a [u8],
-    limits: ReadLimits,
-    signatures: &'keys SignatureInputs<'keys>,
-    sealing: Option<&'a super::sealing::SealingInputs>,
-) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
-    whole_file_outcome(
-        bytes,
-        limits,
-        signatures,
-        sealing,
-        None,
-        report_header::ReaderClaim::FirstAndSecond,
-    )
-}
-
-/// Read a generation 2 whole slice without dispatching to the legacy reader.
-///
-/// A first-generation opener produces an unsupported-generation finding whose
-/// length is the first item. This reader does not inspect its remaining items.
-///
-/// # Errors
-/// Returns a native failure that has no unopened-file result.
-pub fn read_second_only_with_file_outcome<'a, 'keys>(
-    bytes: &'a [u8],
-    limits: ReadLimits,
-    signatures: &'keys SignatureInputs<'keys>,
-    sealing: Option<&'a super::sealing::SealingInputs>,
-) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
-    whole_file_outcome(
-        bytes,
-        limits,
-        signatures,
-        sealing,
-        None,
-        report_header::ReaderClaim::SecondOnly,
-    )
-}
-
-/// Produce the whole generation 2 read result after an input request failed.
-///
-/// Supply the actual failed request and the contiguous bytes before it, not a
-/// padded image or a slice treated as EOF. This generation 2 entry point never
-/// dispatches an incomplete source to a generation 1 slice reader.
-///
-/// # Errors
-/// Returns an invalid extent, a recognized generation 1 handoff, or a native
-/// failure for which there is no P7 result.
-pub fn read_v2_with_failed_source<'a, 'keys>(
-    prefix: &'a [u8],
-    failure: SourceReadFailure,
-    limits: ReadLimits,
-    signatures: &'keys SignatureInputs<'keys>,
-    sealing: Option<&'a super::sealing::SealingInputs>,
-) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
-    if u64::try_from(prefix.len()).ok() != Some(failure.offset)
-        || failure.offset.checked_add(failure.length).is_none()
-    {
-        return Err(ReadError {
-            offset: prefix.len(),
-            failure: ReadFailure::InvalidSourceReadExtent {
-                failure,
-                prefix_length: prefix.len(),
-            },
-        });
-    }
-    whole_file_outcome(
-        prefix,
-        limits,
-        signatures,
-        sealing,
-        Some(failure),
-        report_header::ReaderClaim::FirstAndSecond,
-    )
-}
-
 fn whole_file_outcome<'a, 'keys>(
     bytes: &'a [u8],
     limits: ReadLimits,
@@ -1486,6 +1406,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
+            .with_profiles(evidence.readers)
             .with_selection(evidence.selection)?
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
@@ -1493,7 +1414,7 @@ fn read_whole_graph<'a>(
     };
     evidence.first_item_bytes = Some(opener.bytes().len());
     match generation {
-        Generation::First if evidence.readers == report_header::ReaderClaim::SecondOnly => {
+        Generation::First if !evidence.readers.reads_first() => {
             evidence.unopened_charge.items = 1;
             Err(ReadError {
                 offset: 0,
@@ -1533,6 +1454,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
+            .with_profiles(evidence.readers)
             .with_selection(evidence.selection)?
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
@@ -2070,7 +1992,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     }
 
     fn finish_detection(&mut self) {
-        self.initial_scan = None;
+        // A later failed item can overlap the dispatch scan (P1 §6.7).
+        // Carry its cursor so the same occurrence is never charged twice.
+        if let Some(scan) = self.initial_scan.take() {
+            self.scan.restore_offset(scan.next_offset());
+        }
         self.initial_end = None;
         self.initial_refusal = None;
         self.initial_exhausted = false;
@@ -2097,6 +2023,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             _ => {}
         }
         Some(refusal)
+    }
+
+    const fn with_profiles(mut self, readers: report_header::ReaderClaim) -> Self {
+        self.graph.profile_capabilities = readers.whole_profiles();
+        self
     }
 
     fn read_first(
@@ -2712,10 +2643,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if !self.stop_after_segment
             && let Some(profile) = header.profile()
         {
-            if super::profile::is_stream(profile) {
+            let enabled = !self.graph.profile_capabilities.is_empty();
+            if enabled && super::profile::is_stream(profile) {
                 segment.stream_cadence = Some(super::profile::Cadence::default());
                 segment.parity.stream_profile(file_ordinal);
-            } else if let Some(profile) = super::profile::implemented_whole(profile) {
+            } else if enabled && let Some(profile) = super::profile::implemented_whole(profile) {
                 super::fields::push(
                     &mut self.graph.profile_declarations,
                     super::profile::ProfileDeclaration {

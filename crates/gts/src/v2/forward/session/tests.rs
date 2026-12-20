@@ -12,6 +12,9 @@ use crate::v2::forward::result::PointChange;
 use crate::v2::forward::rows::{RowValue, TypedRow};
 use crate::v2::{ReadLabellingLimits, SegmentWriter};
 
+#[path = "recovery_equivalence_tests.rs"]
+mod recovery_equivalence;
+
 #[test]
 fn forward_frame_tail_counts_stopped_frames_but_not_an_index_or_parity() {
     let original = include_bytes!("../../../../tests/fixtures/v2/P7/stream-frame-items.bin");
@@ -1255,12 +1258,17 @@ fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
 }
 
 pub(super) fn rebased_resync(offset: u64) -> Vec<u8> {
+    rebased_resync_with_registry(offset, NonZeroU64::MIN)
+}
+
+fn rebased_resync_with_registry(offset: u64, registry: NonZeroU64) -> Vec<u8> {
     use crate::v2::header::HEADER_CONTEXT;
     use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
 
     let pinned = include_bytes!("../../../../tests/fixtures/v2/P7/resync-stream-end-declared.bin");
     let template = decode_deterministic(&pinned[206..271], Limits::DEFAULT).unwrap();
     let mut fields = template.into_array().unwrap();
+    fields[3] = registry.get().into();
     fields[7] = offset.into();
     let material = encode(&Value::Array(fields[..10].to_vec()));
     fields[10] = Value::Bytes(purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material).to_vec());

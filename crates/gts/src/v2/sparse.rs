@@ -217,6 +217,9 @@ pub struct RangeAnswer<'a> {
     pub labelling: super::ReadLabellingLimits,
     /// The credits of the work budget stated in the answer's capacity.
     pub work: super::ReadWork,
+    /// Bytes debited for holder reads and decompression, including debits
+    /// before a refusal. A charge that exceeds the remaining budget is excluded.
+    pub charged: u64,
     /// The original query.
     pub query: RangeQuery<'a>,
     /// Segment and index evidence available before any refusal.
@@ -319,6 +322,7 @@ pub fn read_range_with_limits(
         capacity,
         labelling: limits.labelling.unwrap_or_default(),
         work: limits.work,
+        charged: capacity.payload.decoded_bytes_per_read - read.input.remaining,
         query,
         scope: read.scope,
         outcome,
@@ -327,6 +331,19 @@ pub fn read_range_with_limits(
 }
 
 type RangeOutcome<T> = (Result<T, RangeReason>, Option<io::Error>);
+
+/// P7 admission supplies index fields without a file or locator.
+#[cfg(test)]
+pub(super) fn admit_sparse_claims(
+    payload: &[u8],
+    structural: bool,
+    count: u64,
+) -> Result<(), RangeReason> {
+    let registry = NonZeroU64::new(super::REGISTRY_VERSION).unwrap();
+    let result =
+        Claims::read(payload, registry, structural).and_then(|claims| claims.verify(count));
+    range_outcome(result).unwrap().0
+}
 
 fn range_outcome<T>(result: Result<T, Stop>) -> Result<RangeOutcome<T>, RangeReadError> {
     Ok(match result {

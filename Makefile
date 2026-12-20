@@ -574,6 +574,33 @@ miri: ## Check SmallVec storage and BLAKE3 streaming under Miri (own lane, NOT p
 	@# The scalar rotation uses Rust under Miri; native lowering is checked separately.
 	MIRIFLAGS=-Zmiri-strict-provenance cargo miri test --locked -p purrdf-hash-conformance --test blake3 streaming_boundary_answers
 
+# The supplier checker authenticates every input of each selected entry.
+.PHONY: gts-v2-forward
+gts-v2-forward: ## Compare the pinned P7 forward work and prefix jobs.
+	@set -eu; \
+	: "$${GTS:?set GTS to the pinned supplier checkout}" "$${OUT:?set OUT to a new output directory}"; \
+	mkdir "$$OUT"; \
+	export PURRDF_GTS_QUALIFICATION_VECTORS="$$GTS/vectors/v2"; \
+	checker="$$GTS/scripts/check_v2_conformance.py"; \
+	for group in work prefix; do \
+		case "$$group" in \
+			work) entries="budget-fragmentation pending-signature-budget"; module=qualification ;; \
+			prefix) entries="chunking end-declared every-prefix prefix-guarantee"; module=tests ;; \
+		esac; \
+		export PURRDF_GTS_QUALIFICATION_JOBS="$$OUT/$$group.jobs.jsonl"; \
+		export PURRDF_GTS_QUALIFICATION_OUTPUT="$$OUT/$$group.observed.jsonl"; \
+		for name in $$entries; do \
+			python3 -B "$$checker" --scope current --entry "P7/stream-$$name.json" --list >> "$$PURRDF_GTS_QUALIFICATION_JOBS"; \
+		done; \
+		cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+			"v2::forward::session::$${module}::registry_three_forward_$${group}_observations"; \
+		for name in $$entries; do \
+			entry="P7/stream-$$name.json"; \
+			jq -ec --arg prefix "$$entry#" 'select(.id | startswith($$prefix))' "$$PURRDF_GTS_QUALIFICATION_OUTPUT" > "$$OUT/$$name.jsonl"; \
+			python3 -B "$$checker" --scope current --entry "$$entry" --compare "$$OUT/$$name.jsonl"; \
+		done; \
+	done
+
 # CI runs the matrix split across runners through CONFORMANCE_ARGS: one
 # `--shard NAME --emit-results FILE` per shard, then one `--from-results DIR` that
 # judges the whole matrix exactly as a single run does. Empty is the full run.

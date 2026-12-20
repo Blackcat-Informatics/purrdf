@@ -55,6 +55,9 @@ pub(in crate::v2) fn forward_place(bytes: &[u8], at: u64) -> bool {
     ResyncPrefix::read(bytes, true).is_ok_and(|prefix| prefix.place == at)
 }
 
+/// Maximum prefix size through the declared offset (P1 §6.7).
+pub(in crate::v2) const RESYNC_PLACE_BYTES: usize = 104;
+
 pub(in crate::v2) fn forward_tail(bytes: &[u8]) -> bool {
     ResyncPrefix::read(bytes, true)
         .and_then(|prefix| prefix.read_tail(bytes, &mut None))
@@ -191,6 +194,7 @@ impl purrdf_hash::error::StructuredError for ResyncRefusal {
 /// and the exclusion of the preceding item when it was healed.
 pub struct ResyncScan<'a> {
     bytes: &'a [u8],
+    origin: u64,
     next: usize,
     max_depth: usize,
     depth_refusal: Option<(usize, usize, StructuralError)>,
@@ -210,20 +214,23 @@ impl<'a> ResyncScan<'a> {
     /// Start scanning runs in the original file.
     #[must_use]
     pub const fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            next: 0,
-            max_depth: bytes.len(),
-            depth_refusal: None,
-        }
+        Self::with_origin(bytes, 0)
     }
 
     /// Start scanning runs under a caller-owned structural depth ceiling.
     pub(in crate::v2) const fn with_depth(bytes: &'a [u8], max_depth: usize) -> Self {
+        let mut scan = Self::new(bytes);
+        scan.max_depth = max_depth;
+        scan
+    }
+
+    /// Match relative ranges in retained bytes whose offsets are file-relative.
+    pub(in crate::v2) const fn with_origin(bytes: &'a [u8], origin: u64) -> Self {
         Self {
             bytes,
+            origin,
             next: 0,
-            max_depth,
+            max_depth: bytes.len(),
             depth_refusal: None,
         }
     }
@@ -275,10 +282,11 @@ impl<'a> ResyncScan<'a> {
                 ..offset
                     .saturating_add(RESYNC_MAX_BYTES)
                     .min(self.bytes.len())];
-            let Ok(prefix) = ResyncPrefix::read(bytes, true) else {
+            let place_bytes = &bytes[..bytes.len().min(RESYNC_PLACE_BYTES)];
+            let Ok(mut prefix) = ResyncPrefix::read(place_bytes, true) else {
                 continue;
             };
-            if prefix.place != offset as u64 {
+            if Some(prefix.place) != self.origin.checked_add(offset as u64) {
                 continue;
             }
             budget
@@ -298,6 +306,11 @@ impl<'a> ResyncScan<'a> {
                 Ok(None) | Err(_) => continue,
             };
             let bytes = item.bytes();
+            let tail_start = prefix.fields.offset();
+            let Some(tail) = bytes.get(tail_start..) else {
+                continue;
+            };
+            prefix.fields = Fields::at(tail, tail_start);
             if let Ok((header, stored, len)) = prefix.read_tail(bytes, &mut None)
                 && header.identifier.as_ref().is_some_and(|id| stored == id)
             {
@@ -600,12 +613,12 @@ fn applicable_mark(mark: &[u8], declared_offset: u64) -> Option<ApplicableMark> 
             ApplicableMark::Hostile
         }
         (2, 5, MarkTarget::Bytes { offset, length }) => {
-            // P2 and P8 assign contiguous finding and reason ranges for
-            // the registry this reader reports, regardless of the opener's.
+            // P1-96 judges advice against the reader's registry, including
+            // P2's registry 3 reasons even on older segment openers.
             let finding = fields.uint().ok()?;
             let reason = fields.option(Fields::uint).ok()?;
             if !(1..=53).contains(&finding)
-                || reason.is_some_and(|reason| !(1..=98).contains(&reason))
+                || reason.is_some_and(|reason| !(1..=105).contains(&reason))
             {
                 return None;
             }
@@ -671,6 +684,17 @@ fn mark_shape(mut fields: Fields<'_>, index: u64) -> Result<(), WireError> {
 mod tests {
     use super::ResyncScan;
     use crate::v2::{Item, PayloadBudget, PayloadCapacity, RESYNC_MAX_BYTES, ReadCapacity};
+
+    /// Registry 3 extends the reasons a reader recognizes on a byte target.
+    /// The first unknown code still leaves the advice inapplicable.
+    #[test]
+    fn observed_defect_advice_accepts_registry_three_reasons() {
+        for reason in 99..=106 {
+            // [observed_defect, [bytes, 0, 1], index_claim_failed, present(reason), 1].
+            let mark = [0x85, 2, 0x83, 2, 0, 1, 18, 0x82, 2, 0x18, reason, 1];
+            assert_eq!(super::applicable_mark(&mark, 1).is_some(), reason <= 105);
+        }
+    }
 
     #[test]
     fn a_wrong_place_is_rejected_before_structural_depth_admission() {

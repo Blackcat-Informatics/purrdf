@@ -27,90 +27,34 @@ the portable and AES trials together. Both targets require every named case
 to execute. Hosted CI runs portable qualification on x86-64 and Arm, and
 both functions on AES-enabled Arm.
 
-## GTS v2 work-credit comparison
+## GTS v2 native observations
 
-The registry 3 work-credit runner consumes the pinned supplier jobs for
-forward fragmentation and pending signatures. It feeds each case twice,
-using the widest chunk that preserves the observation points and using
-one-byte chunks. It records the debits, ordered arrivals, terminal stops
-and encoded reports from the native reader. The nested runner observes the
-separate PF-bundle work-credit operations. The sealed-forward and
-cancellation probes reuse frozen whole-read inputs under a forward
-invocation and write a separate observation file. They use a registry 3
-reader on sealed input with a registry 2 segment and cancellation input
-with a registry 1 segment. See the
-[pinned GTS conformance handbook](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md).
+Use the [pinned supplier suite](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md).
+Set `GTS` to its absolute checkout path. Choose a new directory under
+`.stage/` for `OUT`. Keep the expanded input archive in a separate
+directory `INPUTS` that contains `vectors/v2`.
 
-Use the checker and corpus at that specification revision. Set `GTS` to
-the absolute path of the supplier checkout and `OUT` to a fresh directory
-under the PurRDF checkout's `.stage/`. Verify the selected inputs and build
-the native job list.
+### Forward work and prefix results
 
-```sh
-for name in stream-budget-fragmentation stream-pending-signature-budget
-do
-  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
-    --entry "P7/$name.json" --verify
-  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
-    --entry "P7/$name.json" --list > "$OUT/$name.jobs.jsonl"
-done
-cat "$OUT/stream-budget-fragmentation.jobs.jsonl" \
-  "$OUT/stream-pending-signature-budget.jobs.jsonl" > "$OUT/forward-jobs.jsonl"
-python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
-  --entry P7/read__budget__sealed-example.json --verify
-python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
-  --entry P7/read__budget__cancelled.json --verify
-python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
-  --entry PF-bundle/work.json --verify
-```
+Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
+`zstd` and `jq`. This is the native CI comparison. It runs the pinned
+supplier checker on the current jobs in six P7 descriptions. It requires
+three work-credit jobs and ten prefix jobs, without duplicate identities.
 
-Run the observers from the PurRDF worktree.
+The core entry points `Stream::core_with_work` and
+`read_core_with_file_outcome` read generation 2 with registry 3 and no
+application profiles. A generation 1 opener yields an unsupported-generation
+finding. A readable segment with a profile yields a profile-not-checked
+finding. The ordinary readers retain their generation and profile checks.
+The observations use the core entry points to match the P7 input
+declarations. The native encoder emits the complete report at each point.
 
-```sh
-export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
-export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/forward-jobs.jsonl"
-export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/observed-forward.jsonl"
-export PURRDF_GTS_QUALIFICATION_SUPPLEMENTAL="$OUT/observed-supplemental.json"
-export PURRDF_GTS_QUALIFICATION_NESTED="$OUT/observed-nested.jsonl"
-cargo test --locked -p purrdf-gts --lib v2::forward::session::qualification:: \
-  -- --ignored
-cargo test --locked -p purrdf-gts --test v2_work_budget \
-  registry_three_nested_work_observations -- --exact --ignored
-```
-
-Compare each forward description with its selected observations and compare
-the nested operation descriptions separately.
-
-```sh
-for name in stream-budget-fragmentation stream-pending-signature-budget
-do
-  jq -c --arg prefix "P7/$name.json#" 'select(.id | startswith($prefix))' \
-    "$OUT/observed-forward.jsonl" > "$OUT/$name.observed.jsonl"
-  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
-    --entry "P7/$name.json" --compare "$OUT/$name.observed.jsonl"
-done
-python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
-  --entry PF-bundle/work.json --compare "$OUT/observed-nested.jsonl"
-```
-
-The three current forward work-credit rows require a second-generation-only
-reader and an empty profile-check declaration. The native forward reports
-declare both reader generations and PF-stream checks. The strict comparison
-matches zero of three complete observations. Among the encoded final and
-work-boundary reports supplied by the jobs, only fields 0 and 2 differ.
-Those fields state the implementation's reader and profile declarations.
-The stop record matches byte for byte. The observed debit sequences and
-arrival listings match at every recorded point.
-[GTS P7 reader claims](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#5-conformance)
-
-The supplier Python reference reproduces all three published rows with
-`SECOND_ONLY` and an empty profile declaration. Run its `stream_point`
-at each authored observation point with a recording `WorkBudget`. With
-`FIRST_AND_SECOND`, registry 3 and `profiles=((STREAM_PROFILE, 2),)`, the
-reference matches all three native observations, including the encoded
-reports. The corpus inputs, credits, keys and observation points are the
-same in both reference runs.
-[Supplier reference](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/python/src/gts/v2/stream.py)
+The forward observer compares one-byte feeds with the widest feeds that
+preserve observation points. The chunking case also uses seven-byte and
+4,096-byte feeds. At each every-prefix boundary, a fresh reader declares
+end and must reproduce both the live report and its ordered arrivals.
+Prefix observations include the file, segment and frame records at all
+87 points. Work observations include the debits and terminal stops.
 
 | Forward case | Cryptographic units spent | Outcome |
 | --- | ---: | --- |
@@ -142,54 +86,95 @@ All 11 current PF-bundle work-credit operations match the strict comparison.
 The observations cover stops before and inside child reads, the credits
 reported at child entry, and cancellation at the named child boundary.
 
-## GTS v2 forward prefix comparison
+### Supplemental and nested operations
 
-The native prefix observer covers the current P7 chunking, declared end,
-every-prefix and prefix-guarantee descriptions. It reports each job identity,
-the measured input and suite digests, the encoded final report, and the
-ordered arrivals, report digest and plain file, segment and frame
-observations at each requested point. It requires the
-complete ten-job selection without duplicates. Each job compares one-byte
-feeds with the widest feeds that preserve the scheduled boundaries. The
-chunking job also compares feeds capped at seven and 4,096 bytes, with every
-feed ending at or before the next observation point. For the every-prefix
-jobs, a fresh native read declares end at each prefix and must reproduce
-the live point's encoded report and arrival listing.
-
-Use the same pinned supplier checkout `GTS` and a fresh output directory
-`OUT` as in the work-credit comparison.
+Run these probes after the forward comparison. Keep their output separate
+from the scheduled forward records.
 
 ```sh
-for name in stream-chunking stream-end-declared stream-every-prefix stream-prefix-guarantee
-do
-  entry="P7/$name.json"
-  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" --verify
-  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" --list \
-    >> "$OUT/prefix-jobs.jsonl"
-done
 export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
-export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/prefix-jobs.jsonl"
-export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/observed-prefix.jsonl"
+export PURRDF_GTS_QUALIFICATION_SUPPLEMENTAL="$OUT/observed-supplemental.json"
+export PURRDF_GTS_QUALIFICATION_NESTED="$OUT/observed-nested.jsonl"
 cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
-  v2::forward::session::tests::registry_three_forward_prefix_observations
-for name in stream-chunking stream-end-declared stream-every-prefix stream-prefix-guarantee
-do
-  entry="P7/$name.json"
-  jq -c --arg prefix "$entry#" 'select(.id | startswith($prefix))' \
-    "$OUT/observed-prefix.jsonl" > "$OUT/$name.observed.jsonl"
-  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" \
-    --compare "$OUT/$name.observed.jsonl"
-done
+  v2::forward::session::qualification::supplemental::supplemental_registry_three_forward_work_observations
+cargo test --locked -p purrdf-gts --test v2_work_budget \
+  registry_three_nested_work_observations -- --exact --ignored
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry PF-bundle/work.json --compare "$OUT/observed-nested.jsonl"
 ```
 
-The strict checker matches zero of these ten native records. PurRDF declares
-both reader generations and PF-stream checks. The frozen records declare a
-second-generation-only reader and an empty profile list. These declarations
-change the encoded final reports and their intermediate digests. Under PurRDF's
-declarations, the pinned supplier reference matches all ten native records,
-including the encoded reports, ordered arrivals and plain observations at
-all 87 stream points.
-[Supplier forward reader](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/python/src/gts/v2/stream.py)
+### Whole-file comparison
+
+The whole-file observer consumes the complete current JSONL schedule
+as emitted by the pinned checker. It selects the 2,429 direct whole
+reads that request only `read_result` with the generation 2 core
+declaration, no simulated source failure and no requirement to hold
+the reference encoder. The corpus specifies implicit declarations in
+the record header. Selection reads only the declaration. The observer
+executes the native reader on the measured bytes with the case's
+capacities, work credits, signature inputs and sealing inputs.
+
+```sh
+python3 -B "$GTS/scripts/check_v2_conformance.py" --verify --inputs "$INPUTS"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --list > "$OUT/current.jsonl"
+export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
+export PURRDF_GTS_QUALIFICATION_INPUTS="$INPUTS"
+export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/current.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/whole.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::whole::registry_three_whole_observations
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --inputs "$INPUTS" --compare "$OUT/whole.jsonl"
+```
+
+The final command compares against all 4,397 current jobs. The whole
+selection alone leaves 1,968 missing records and returns a failure.
+Inspect each reported mismatch separately. A successful observation
+run proves execution only. Full qualification requires every requested
+field on every current job, plus the historical coverage audit.
+
+### Sparse queries and historical controls
+
+Use the same current schedule and verified inputs. The sparse observer
+executes the 99 range queries and the index admission case. For each
+query, the host records every requested range including a failed request.
+`RangeAnswer::charged` also includes charges for decompressed bytes.
+The two index payloads in the admission case use the given type runs
+with empty directories. This exercises the sparse claim check without
+inventing file offsets for that case.
+
+```sh
+zstd -d --long=27 --output-dir-flat="$INPUTS/vectors/v2/P7" \
+  "$GTS"/vectors/v2/P7/idx-*.bin.zst \
+  "$GTS"/vectors/v2/P7/read__three-accesses-after-region.bin.zst
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/sparse.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::sparse::registry_three_sparse_observations
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope historical --list > "$OUT/historical.jsonl"
+export PURRDF_GTS_QUALIFICATION_HISTORICAL="$OUT/historical.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/counterparts.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::historical::registry_three_counterparts
+```
+
+The coverage report lists current candidates for each of the 637
+historical jobs by scheduled input digest and access. It compares the
+requested fields and, for inline read results, the reader declaration,
+capacity, profiles, marks, keys, sealing inputs, reference encoder and
+simulated failure. A matching declaration still requires an executed
+comparison of all companion outputs. Keep this coverage report separate
+from the observation stream. To compare all observed jobs together, run
+
+```sh
+cat "$OUT/whole.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
+  "$OUT/prefix.observed.jsonl" "$OUT/observed-nested.jsonl" > "$OUT/observed.jsonl"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --inputs "$INPUTS" --compare "$OUT/observed.jsonl"
+```
+
+The combined selection emits 2,553 observations. The full comparison
+fails when a job is missing or any field differs. Keep the remaining
+1,844 jobs visible in the result.
 
 ## Single conformance matrix
 

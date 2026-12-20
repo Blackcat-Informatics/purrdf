@@ -107,6 +107,7 @@ pub struct SegmentOpener {
     lineage_findings: [Option<LineageFinding>; 2],
     unreadable_resync_displaced: Option<bool>,
     marks_ignored: u64,
+    checks_stream: bool,
 }
 
 impl SegmentOpener {
@@ -114,6 +115,7 @@ impl SegmentOpener {
         segment: u64,
         (offset, length): (u64, u64),
         header: Header<'_>,
+        readers: crate::v2::read::report_header::ReaderClaim,
         previous: Option<([u8; DIGEST_LENGTH], Option<u64>)>,
         resync: Option<Resynchronization>,
     ) -> Self {
@@ -130,6 +132,8 @@ impl SegmentOpener {
             resync,
             lineage_findings,
             unreadable_resync_displaced: None,
+            checks_stream: readers.checks_profiles()
+                && header.profile().is_some_and(crate::v2::profile::is_stream),
             marks_ignored: header.resync().map_or(0, |decl| decl.marks_ignored),
         }
     }
@@ -155,6 +159,7 @@ impl SegmentOpener {
             )
             .then(|| crate::v2::header::resync_offset_from_prefix(prefix) != Some(offset)),
             marks_ignored: 0,
+            checks_stream: false,
         }
     }
 
@@ -208,7 +213,7 @@ impl SegmentOpener {
             OpenerState::Readable {
                 profile: Some(profile),
                 ..
-            } if !crate::v2::profile::is_stream(profile) => Some(profile),
+            } if !self.checks_stream => Some(profile),
             _ => None,
         }
     }
@@ -220,7 +225,7 @@ impl SegmentOpener {
             OpenerState::Readable {
                 profile: Some(profile),
                 ..
-            } => super::PROFILE_CAPABILITIES
+            } if self.checks_stream => super::PROFILE_CAPABILITIES
                 .iter()
                 .copied()
                 .find(|capability| capability.profile as u64 == profile.get()),

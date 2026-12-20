@@ -8,7 +8,7 @@ use purrdf_lex::cbor::{
     BoundedStructuralFramer, DecodeErrorKind, StructuralAdvance, StructuralError, StructuralFramer,
 };
 
-use crate::v2::header::{ResyncMarker, forward_place, forward_tail};
+use crate::v2::header::{RESYNC_PLACE_BYTES, ResyncMarker, forward_place, forward_tail};
 use crate::v2::{PayloadBudget, RESYNC_MAX_BYTES};
 
 const PREFIX_FIELDS: u8 = 5;
@@ -64,12 +64,25 @@ impl Candidate {
     }
 
     fn observe(&mut self, budget: &mut PayloadBudget) -> Result<Decision, ScanError> {
-        while self.walked < self.bytes.len() {
-            match self.cursor.advance(&self.bytes[self.walked..]) {
+        loop {
+            let limit = if self.fields < PREFIX_FIELDS {
+                RESYNC_PLACE_BYTES
+            } else {
+                RESYNC_MAX_BYTES
+            };
+            let end = self.bytes.len().min(limit);
+            if self.walked == end {
+                return Ok(if end == limit {
+                    Decision::Reject
+                } else {
+                    Decision::Waiting
+                });
+            }
+            match self.cursor.advance(&self.bytes[self.walked..end]) {
                 Ok(StructuralAdvance::Complete(len)) => self.walked += len,
                 Ok(_) => {
-                    self.walked = self.bytes.len();
-                    break;
+                    self.walked = end;
+                    continue;
                 }
                 Err(error) if matches!(error.kind(), DecodeErrorKind::TooLong) => {
                     return Err(ScanError::Frame(error));
@@ -98,11 +111,6 @@ impl Candidate {
             }
             self.cursor.reset(self.start + self.walked as u64);
         }
-        Ok(if self.bytes.len() == RESYNC_MAX_BYTES {
-            Decision::Reject
-        } else {
-            Decision::Waiting
-        })
     }
 }
 

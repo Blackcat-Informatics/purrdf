@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Observations from the native forward reader for selected supplier jobs.
+//! Native P7 observations for authenticated supplier jobs.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
@@ -75,14 +75,20 @@ fn key_id(value: &Json) -> [u8; 32] {
         .expect("key identifier length")
 }
 
+fn held_fields(key: &Json) -> [&Json; 3] {
+    match key.as_array().map(Vec::as_slice) {
+        Some([id, algorithm, material]) => [id, algorithm, material],
+        None => [&key["key_id"], &key["algorithm"], &key["public_key"]],
+        _ => panic!("held key has an identifier, algorithm and public key"),
+    }
+}
+
 fn signature_inputs<'a>(inputs: &Json, public_keys: &'a [Vec<u8>]) -> SignatureInputs<'a> {
     let held = array(&inputs["held_keys"])
         .iter()
         .zip(public_keys)
         .map(|(key, public_key)| {
-            let [id, algorithm, _] = array(key) else {
-                panic!("held key has an identifier, algorithm and public key");
-            };
+            let [id, algorithm, _] = held_fields(key);
             HeldKey {
                 key_id: key_id(id),
                 algorithm: uint(algorithm),
@@ -283,14 +289,14 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> 
         );
         array(&inputs["held_keys"])
             .iter()
-            .map(|key| hex::decode(text(&key[2])).expect("held public key hex"))
+            .map(|key| hex::decode(text(held_fields(key)[2])).expect("held public key hex"))
             .collect()
     });
     let start = || {
         let signatures = inputs.map_or_else(SignatureInputs::default, |inputs| {
             signature_inputs(inputs, &public_keys)
         });
-        Stream::with_work(capacity, work, signatures, None)
+        Stream::core_with_work(capacity, work, signatures, None)
     };
     let mut stream = start();
     let mut delivery = Delivered::default();
@@ -364,22 +370,33 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> 
     }
 }
 
-fn observe_job(root: &Path, job: &Json, suite: &str) -> Json {
+fn observe_job(
+    root: &Path,
+    job: &Json,
+    suite: &str,
+    case: &Json,
+    inputs: Option<&cbor::Value>,
+) -> Json {
     let id = text(&job["id"]);
-    let (entry, row) = id.rsplit_once('#').expect("case entry and row");
-    let row = row.parse::<usize>().expect("numeric row");
+    let (entry, _) = id.rsplit_once('#').expect("case entry and row");
     assert_eq!(text(&job["scope"]), "current");
-    assert_eq!(text(&job["access"]), "forward");
+    let access = text(&job["access"]);
     assert_eq!(text(&job["suite_sha256"]), suite);
     assert!(job.get("recipe").is_none(), "{id}: source needs a recipe");
     let supplemental_work = array(&job["fields"])
         .iter()
         .any(|field| text(field) == "result");
-    let description = load_json(&root.join(entry));
-    let case = &array(&description["cases"])[row];
-    let input = fs::read(root.join(text(&job["input_file"]))).expect("authenticated byte input");
+    let input = whole::input(root, text(&job["input_file"]));
     let measured = digest(&input);
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
+    if access == "sparse" {
+        return sparse::observe(job, suite, case, &input, &measured);
+    }
+    if let Some(inputs) = inputs {
+        assert_eq!(access, "whole", "{id}");
+        return whole::observe(job, suite, case, &input, &measured, inputs);
+    }
+    assert_eq!(access, "forward", "{id}");
     let detail = if supplemental_work {
         PointDetail::Work
     } else if entry == "P7/stream-every-prefix.json" {
@@ -428,28 +445,103 @@ fn observe_job(root: &Path, job: &Json, suite: &str) -> Json {
 }
 
 pub(super) fn run_jobs(expected: &[&str]) {
-    let settings =
-        |key| PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")));
+    run_selection(Selection::Forward(expected));
+}
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Forward(&'a [&'a str]),
+    Whole,
+    Sparse,
+}
+
+fn settings(key: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")))
+}
+
+fn vectors() -> (PathBuf, String) {
     let root = settings("PURRDF_GTS_QUALIFICATION_VECTORS");
-    let jobs = fs::read_to_string(settings("PURRDF_GTS_QUALIFICATION_JOBS"))
-        .expect("qualification job list");
     let suite = digest(&fs::read(root.join("SHA256SUMS")).expect("suite manifest"));
+    assert_eq!(
+        suite, "e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13",
+        "GTS suite manifest"
+    );
+    (root, suite)
+}
+
+const CURRENT: &str = "1299ac18eb816ab5c1cfb764b701a7252f43841cf34ad82626233457e2ea91d2";
+
+fn schedule(key: &str, expected: Option<&str>) -> Vec<Json> {
+    let jobs = fs::read_to_string(settings(key)).expect("qualification job list");
+    if let Some(expected) = expected {
+        assert_eq!(digest(jobs.as_bytes()), expected, "{key} JSONL schedule");
+    }
     let jobs: Vec<_> = jobs
         .lines()
         .map(|line| json::read(line).expect("qualification job JSON"))
         .collect();
     let mut identities: Vec<_> = jobs.iter().map(|job| text(&job["id"])).collect();
     identities.sort_unstable();
-    assert_eq!(identities, expected, "selected current forward jobs");
-    let observations: Vec<_> = jobs
-        .iter()
-        .map(|job| observe_job(&root, job, &suite))
-        .collect();
+    assert!(!identities.is_empty(), "empty job selection");
+    assert!(
+        identities.windows(2).all(|ids| ids[0] != ids[1]),
+        "duplicate job"
+    );
+    jobs
+}
+
+fn run_selection(selection: Selection<'_>) {
+    let (root, suite) = vectors();
+    let jobs = schedule(
+        "PURRDF_GTS_QUALIFICATION_JOBS",
+        (!matches!(selection, Selection::Forward(_))).then_some(CURRENT),
+    );
+    if let Selection::Forward(expected) = selection {
+        let mut identities: Vec<_> = jobs.iter().map(|job| text(&job["id"])).collect();
+        identities.sort_unstable();
+        assert_eq!(identities, expected, "selected forward jobs");
+    } else {
+        assert_eq!(jobs.len(), 4_397, "current schedule");
+    }
     let output = settings("PURRDF_GTS_QUALIFICATION_OUTPUT");
     let mut writer = BufWriter::new(File::create_new(&output).expect("new observation output"));
-    for observed in observations {
+    let mut count = 0;
+    let mut description = None;
+    for job in &jobs {
+        match selection {
+            Selection::Whole if !whole::requested(job) => continue,
+            Selection::Sparse if text(&job["access"]) != "sparse" => continue,
+            _ => {}
+        }
+        let id = text(&job["id"]);
+        let (entry, row) = id.rsplit_once('#').expect("case entry and row");
+        let row = row.parse::<usize>().expect("numeric row");
+        if !matches!(description, Some((name, _)) if name == entry) {
+            description = Some((entry, load_json(&root.join(entry))));
+        }
+        let (_, document) = description.as_ref().expect("loaded case description");
+        let case = &array(&document["cases"])[row];
+        let inputs = if matches!(selection, Selection::Whole) {
+            let Some(inputs) = whole::core_inputs(case) else {
+                continue;
+            };
+            Some(inputs)
+        } else {
+            None
+        };
+        let observed = observe_job(&root, job, &suite, case, inputs.as_ref());
         writeln!(writer, "{}", json::write_compact(&observed)).expect("write observation");
+        count += 1;
     }
+    assert_eq!(
+        count,
+        match selection {
+            Selection::Forward(expected) => expected.len(),
+            Selection::Whole => 2_429,
+            Selection::Sparse => 100,
+        },
+        "selected observation count"
+    );
     writer.flush().expect("flush observations");
 }
 
@@ -463,5 +555,8 @@ fn registry_three_forward_work_observations() {
     ]);
 }
 
+mod historical;
 mod prefix;
+mod sparse;
 mod supplemental;
+mod whole;
