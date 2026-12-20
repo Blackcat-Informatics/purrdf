@@ -704,7 +704,7 @@ fn segment_end_at(tail: Option<Tail>, boundary: u64) -> u64 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct EndRecovery {
-    finding: RecoveryFinding,
+    finding: Option<RecoveryFinding>,
     projection: Option<Observation>,
 }
 
@@ -2153,7 +2153,7 @@ impl<'keys> Stream<'keys> {
             Some(projection) => projection,
             None => self.retained_observation(output.end, &mut budget, output)?,
         };
-        observation.recovery = recovery.map(|recovery| recovery.finding);
+        observation.recovery = recovery.and_then(|recovery| recovery.finding);
         Ok(observation)
     }
 
@@ -2717,13 +2717,45 @@ impl<'keys> Stream<'keys> {
             };
             let (start, before, past) =
                 self.scan_prefix(failed, failed_past, preceding, loss.previous_heals);
-            match scan_result_run(
+            let scan = scan_result_run(
                 &loss.run,
                 (start, [before, failed_bytes, after], past),
                 cutoff,
                 terminal,
                 &mut budget,
-            ) {
+            );
+            let held = if matches!(scan, Ok((at, None)) if at >= failed.end()) {
+                self.scan_adjacent_opaque(
+                    &loss.run,
+                    (failed, failed_past),
+                    after,
+                    (end, terminal),
+                    &mut budget,
+                )?
+            } else {
+                None
+            };
+            let mut boundary = failed.start();
+            let mut position = None;
+            let scan = if let Some(held) = held {
+                boundary = held.failed_offset;
+                position = Some(held.position);
+                held.candidate.map(|(at, recovered)| (at, Some(recovered)))
+            } else {
+                scan
+            };
+            match scan {
+                Ok((at, Some(recovered))) if position.is_some() => {
+                    let damage = recovery_damage(
+                        &after[(boundary - failed.end()) as usize..],
+                        boundary,
+                        recovered.start - boundary,
+                    )?;
+                    self.context.payload = budget;
+                    let held = self.retain_projected_opaque(boundary, emit)?;
+                    self.resume(boundary, damage, recovered, self.previous_link(), emit)?;
+                    self.replay_recovery_prefix(boundary, at, [Some(held)])?;
+                }
                 Ok((at, Some(recovered))) => {
                     if cutoff < following.end() {
                         // Replay only through the boundary reported by this private stream.
@@ -2740,9 +2772,23 @@ impl<'keys> Stream<'keys> {
                     self.context.payload = budget;
                     break;
                 }
+                Err(ScanError::Depth(cause)) => {
+                    if position.is_some() {
+                        self.retain_projected_opaque(boundary, emit)?;
+                    } else {
+                        self.complete_loss = None;
+                    }
+                    self.context.payload = budget;
+                    self.stop_at_nesting(cause, boundary, self.nesting_depth)?;
+                    break;
+                }
                 Err(ScanError::Capacity { at, count }) => {
-                    if let Some(refusal) = self.placed_complete_recovery_refusal(failed, at, count)
+                    if let Some(mut refusal) =
+                        self.placed_complete_recovery_refusal(failed, at, count)
                     {
+                        if let Some(position) = position {
+                            refusal.position = position;
+                        }
                         emit(Event::SegmentRecoveryRefusal(refusal));
                     }
                     self.context.payload = budget;
@@ -2802,6 +2848,10 @@ impl<'keys> Stream<'keys> {
                 }
                 Ok(false)
             }
+            Err(ScanError::Depth(cause)) => {
+                self.stop_at_nesting(cause, offset, self.nesting_depth)?;
+                Ok(true)
+            }
             Err(ScanError::Reserve(cause)) => Err(cause.into()),
             Err(ScanError::Frame(cause)) => Err(ReadFailure::Framing(cause)),
         }
@@ -2839,6 +2889,10 @@ impl<'keys> Stream<'keys> {
                 if let Some(refusal) = self.placed_recovery_refusal(offset, at, count) {
                     emit(Event::SegmentRecoveryRefusal(refusal));
                 }
+                None
+            }
+            Err(ScanError::Depth(cause)) => {
+                self.stop_at_nesting(cause, offset, self.nesting_depth)?;
                 None
             }
             Err(ScanError::Reserve(cause)) => return Err(cause.into()),
@@ -3365,7 +3419,7 @@ impl<'keys> Stream<'keys> {
                 } else {
                     &self.past
                 };
-                Scanner::new(start, past.clone())
+                Scanner::new(start, past.clone(), self.nesting_depth)
             });
         self.lost = Some(try_boxed(LostRun {
             offset,
@@ -3445,6 +3499,12 @@ impl<'keys> Stream<'keys> {
                 Ok(result) => result,
                 Err(ScanError::Reserve(cause)) => return Err(cause.into()),
                 Err(ScanError::Frame(cause)) => return Err(ReadFailure::Framing(cause)),
+                Err(ScanError::Depth(cause)) => {
+                    let boundary = run.offset;
+                    self.lost = None;
+                    self.stop_at_nesting(cause, boundary, self.nesting_depth)?;
+                    return Ok(&bytes[bytes.len()..]);
+                }
                 Err(ScanError::Capacity { at, count }) => {
                     if self.next_ordinal == 0 {
                         self.initial_recovery_refusal = Some((at, count));
@@ -3815,9 +3875,15 @@ impl<'keys> Stream<'keys> {
             .and_then(|read| usize::try_from(read).ok())
             .filter(|&read| read < held.len())
         {
+            // A marker can straddle items. Test only newly available
+            // windows, including those starting in the shared lookahead.
+            let marker = crate::v2::header::ResyncMarker::BYTES;
+            opaque = !held[read.saturating_sub(marker.len() - 1)..]
+                .windows(marker.len())
+                .any(|window| window == marker);
             let mut rest = &held[read..];
             while let (Some(item), _) = observed_item(rest)? {
-                if !opaque_item(item) {
+                if !opaque || !opaque_item(item) {
                     opaque = false;
                     break;
                 }
@@ -4136,6 +4202,11 @@ impl<'keys> Stream<'keys> {
             Some(Ok((at, Some(recovered)))) => {
                 self.context.payload = budget;
                 return self.apply_complete_recovery(loss, start, at, recovered, emit);
+            }
+            Some(Err(ScanError::Depth(cause))) => {
+                let boundary = failed.start();
+                self.context.payload = budget;
+                return self.stop_at_nesting(cause, boundary, self.nesting_depth);
             }
             Some(Err(ScanError::Capacity { at, count })) => {
                 let refusal = self.placed_complete_recovery_refusal(failed, at, count);

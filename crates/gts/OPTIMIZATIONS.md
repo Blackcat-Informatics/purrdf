@@ -35,11 +35,13 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   the opaque items of the held bytes once: a later loss continues the run of
   opaque items its predecessor read instead of reading them again. Every
   decision is made at the same input position, so events and results are
-  unchanged. At declared end, one scanner tests candidate starts in each
-  eligible adjacent opaque item within the retained lookahead. It uses
-  the result's decoded budget and checks at most 104 prefix bytes before
-  verifying the declared offset. Only a correctly placed candidate incurs
-  a decoded charge and proceeds to tail validation.
+  unchanged. A live observation scans eligible complete items and
+  undelimitable regions in the retained bytes. Only a declared end adds
+  the trailing partial item to the search. Each scan uses the result's
+  decoded budget and checks at most 104 prefix bytes before verifying the
+  declared offset. Only a correctly placed candidate incurs a decoded
+  charge. The structural walk then counts depth from the candidate root
+  and stops at the first over-depth byte.
   The `gts_v2_forward_recovery` group in the `v2_streaming`
   benchmark measures a fresh reader at default capacity with 4 KiB feeds.
   It covers repeated one-byte items, repeated initial bytes of longer items,

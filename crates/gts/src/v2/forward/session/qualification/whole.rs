@@ -57,7 +57,7 @@ pub(super) fn core_inputs(case: &Json) -> Option<Value> {
     Some(signatures)
 }
 
-fn implicit_keys(inputs: &Value) -> SignatureInputs<'_> {
+pub(super) fn implicit_keys(inputs: &Value) -> SignatureInputs<'_> {
     let [trusted, held] = prefix::array(inputs) else {
         panic!("P7 signature inputs");
     };

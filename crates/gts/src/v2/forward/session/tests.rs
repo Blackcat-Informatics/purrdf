@@ -1501,7 +1501,7 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
     assert!(matches!(
         stream.end_recovery().unwrap(),
         Some(EndRecovery {
-            finding: RecoveryFinding::Recovered {
+            finding: Some(RecoveryFinding::Recovered {
                 opener: 199,
                 damage: Some(Tail::Torn {
                     offset: 114,
@@ -1512,7 +1512,7 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
                     reach: ResyncReach::Scanned,
                     ..
                 },
-            },
+            }),
             ..
         })
     ));
@@ -1756,7 +1756,7 @@ fn observing_end_uses_the_held_witness_bytes_without_committing_the_scan() {
             assert!(matches!(
                 first,
                 Some(EndRecovery {
-                    finding: RecoveryFinding::Recovered { opener: 370, .. },
+                    finding: Some(RecoveryFinding::Recovered { opener: 370, .. }),
                     ..
                 })
             ));
@@ -1764,10 +1764,10 @@ fn observing_end_uses_the_held_witness_bytes_without_committing_the_scan() {
             assert_eq!(
                 first,
                 Some(EndRecovery {
-                    finding: RecoveryFinding::Capacity {
+                    finding: Some(RecoveryFinding::Capacity {
                         offset: 370,
                         count: 4114
-                    },
+                    }),
                     projection: None
                 })
             );

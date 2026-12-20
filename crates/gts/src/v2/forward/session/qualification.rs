@@ -16,7 +16,9 @@ use purrdf_lex::{
 use super::{Event, ReadFailure, Stream};
 use crate::v2::forward::{
     Arrival, ArrivalFinality, ForwardSegmentReport, FrameFoldChange, FrameFoldResult, ItemFinding,
-    PointChange, ResultCursor, SegmentOpener, SegmentProgressChange,
+    ItemFindingChange, OpenerChange, PointChange, ResultCursor, SealNotice, SegmentOpener,
+    SegmentProgress, SegmentProgressChange, SegmentRecoveryRefusal, StorageFinding,
+    UncommittedFrameTail,
 };
 use crate::v2::{
     HeldKey, PayloadCapacity, ProfileViolation, ReadCapacity, ReadLabellingLimits, ReadStopped,
@@ -120,11 +122,34 @@ fn arrival_value(arrival: Arrival) -> Json {
 
 #[derive(Default)]
 struct Delivered {
+    segments: Vec<Segment>,
+    listing: Vec<Json>,
+}
+
+#[derive(Clone, Default)]
+struct Evidence {
     opener: Option<SegmentOpener>,
-    frames: Vec<FrameFoldResult>,
+    progress: Option<SegmentProgress>,
     items: Vec<ItemFinding>,
     profiles: Vec<ProfileViolation>,
-    listing: Vec<Json>,
+    storage: Vec<StorageFinding>,
+    sealing: Vec<SealNotice>,
+    refusal: Option<SegmentRecoveryRefusal>,
+    tail: Option<UncommittedFrameTail>,
+}
+
+#[derive(Default)]
+struct Segment {
+    evidence: Evidence,
+    frames: Vec<FrameFoldResult>,
+}
+
+fn segment(segments: &mut Vec<Segment>, ordinal: u64) -> &mut Segment {
+    let ordinal = usize::try_from(ordinal).unwrap();
+    if segments.len() <= ordinal {
+        segments.resize_with(ordinal + 1, Segment::default);
+    }
+    &mut segments[ordinal]
 }
 
 fn put_frame(frames: &mut Vec<FrameFoldResult>, frame: FrameFoldResult) {
@@ -138,14 +163,45 @@ impl Delivered {
     fn accept(&mut self, event: Event<'_>) {
         match event {
             Event::Opener(opener) => {
-                assert!(
-                    self.opener.replace(opener).is_none(),
-                    "single-segment work fixture"
-                );
+                segment(&mut self.segments, opener.segment).evidence.opener = Some(opener);
             }
-            Event::Fold(frame) | Event::FoldReplaced(frame) => put_frame(&mut self.frames, frame),
-            Event::ItemFinding(item) => self.items.push(item),
-            Event::Profile(profile) => self.profiles.push(profile),
+            Event::SegmentClosed(progress) => {
+                segment(&mut self.segments, progress.segment())
+                    .evidence
+                    .progress = Some(progress);
+            }
+            Event::Fold(frame) | Event::FoldReplaced(frame) => put_frame(
+                &mut segment(&mut self.segments, frame.segment).frames,
+                frame,
+            ),
+            Event::ItemFinding(item) => segment(&mut self.segments, item.segment)
+                .evidence
+                .items
+                .push(item),
+            Event::Profile(profile) => segment(&mut self.segments, profile.segment)
+                .evidence
+                .profiles
+                .push(profile),
+            Event::SegmentRecoveryRefusal(refusal) => {
+                segment(&mut self.segments, refusal.segment)
+                    .evidence
+                    .refusal = Some(refusal);
+            }
+            Event::Storage {
+                segment: ordinal,
+                finding,
+            } => segment(&mut self.segments, ordinal)
+                .evidence
+                .storage
+                .push(finding),
+            Event::Sealing(notice) => segment(&mut self.segments, notice.key().0)
+                .evidence
+                .sealing
+                .push(notice),
+            Event::UncommittedTail {
+                segment: ordinal,
+                tail,
+            } => segment(&mut self.segments, ordinal).evidence.tail = Some(tail),
             Event::Identifier(arrival, _)
             | Event::Arrival(arrival, _)
             | Event::IndexClaim(arrival, _, _) => {
@@ -162,44 +218,129 @@ impl Delivered {
         labelling: ReadLabellingLimits,
     ) -> Result<Vec<u8>, ReadStopped> {
         let mut cursor = ResultCursor::default();
-        let mut frames: Vec<_> = self
-            .frames
+        let mut segments: Vec<_> = self
+            .segments
             .iter()
-            .map(|frame| frame.try_clone().unwrap())
+            .map(|live| Segment {
+                evidence: live.evidence.clone(),
+                frames: live
+                    .frames
+                    .iter()
+                    .map(|frame| frame.try_clone().unwrap())
+                    .collect(),
+            })
             .collect();
         let changes = stream
             .result_delta(end, &mut cursor, |change| {
                 if let FrameFoldChange::Set(frame) = change {
-                    put_frame(&mut frames, frame.try_clone().unwrap());
+                    put_frame(
+                        &mut segment(&mut segments, frame.segment).frames,
+                        frame.try_clone().unwrap(),
+                    );
                 }
             })
             .map_err(read_stop)?;
         let point = cursor.observed_point().expect("captured stream point");
-        assert_eq!(point.segment_count, 1, "one segment in the selected inputs");
-        let progress = changes.segments().find_map(|change| match change {
-            SegmentProgressChange::Set(progress) => Some(progress),
-            SegmentProgressChange::Remove(_) => None,
-        });
-        let opener = self.opener.expect("settled opener");
-        let mut report =
-            ForwardSegmentReport::new(opener, point.segment_end.expect("segment end"), progress);
-        report.frames = &frames;
-        report.items = &self.items;
-        let mut profiles = self.profiles.clone();
+        let mut bytes = Vec::new();
+        if point.segment_count == 0 {
+            assert!(
+                stream
+                    .write_dispatch_read_result(
+                        end,
+                        &[],
+                        labelling,
+                        |_, _| panic!("generation 2 only"),
+                        &mut bytes
+                    )
+                    .unwrap()
+            );
+            return Ok(bytes);
+        }
+        for change in changes.openers() {
+            if let OpenerChange::Set(opener) = change {
+                segment(&mut segments, opener.segment).evidence.opener = Some(opener);
+            }
+        }
+        for change in changes.segments() {
+            if let SegmentProgressChange::Set(progress) = change {
+                segment(&mut segments, progress.segment()).evidence.progress = Some(progress);
+            }
+        }
+        for change in changes.items() {
+            if let ItemFindingChange::Set(item) = change {
+                segment(&mut segments, item.segment)
+                    .evidence
+                    .items
+                    .push(item);
+            }
+        }
         for change in changes.iter() {
             match change {
                 PointChange::Profile {
                     finding,
                     present: true,
-                } => profiles.push(finding),
-                PointChange::UncommittedTail { segment: 0, tail } => report.uncommitted = tail,
+                } => segment(&mut segments, finding.segment)
+                    .evidence
+                    .profiles
+                    .push(finding),
+                PointChange::UncommittedTail {
+                    segment: ordinal,
+                    tail,
+                } => segment(&mut segments, ordinal).evidence.tail = tail,
+                PointChange::SegmentRecoveryRefusal(Some(refusal)) => {
+                    segment(&mut segments, refusal.segment).evidence.refusal = Some(refusal);
+                }
+                PointChange::Sealing {
+                    notice,
+                    present: true,
+                } => segment(&mut segments, notice.key().0)
+                    .evidence
+                    .sealing
+                    .push(notice),
+                PointChange::Storage(findings) => segments
+                    .last_mut()
+                    .unwrap()
+                    .evidence
+                    .storage
+                    .extend(findings.into_iter().flatten()),
+                PointChange::ProjectedStorage {
+                    offset,
+                    finding: Some(finding),
+                } => {
+                    let owner = segments
+                        .iter_mut()
+                        .rev()
+                        .find(|s| s.evidence.opener.unwrap().offset <= offset)
+                        .unwrap();
+                    owner.evidence.storage.push(finding);
+                }
                 _ => {}
             }
         }
-        report.profiles = &profiles;
-        let mut bytes = Vec::new();
+        let reports: Vec<_> = segments
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                let evidence = &record.evidence;
+                let next = segments.get(index + 1).and_then(|s| s.evidence.opener);
+                let end = next
+                    .map_or(point.segment_end, |opener| opener.preceding_segment_end())
+                    .unwrap();
+                let mut report =
+                    ForwardSegmentReport::new(evidence.opener.unwrap(), end, evidence.progress);
+                report.next_opener = next;
+                report.frames = &record.frames;
+                report.items = &evidence.items;
+                report.profiles = &evidence.profiles;
+                report.storage = &evidence.storage;
+                report.sealing = &evidence.sealing;
+                report.uncommitted = evidence.tail;
+                report.recovery_refusal = evidence.refusal;
+                report
+            })
+            .collect();
         stream
-            .write_segmented_read_result(&cursor, &[report], labelling, &mut bytes)
+            .write_segmented_read_result(&cursor, &reports, labelling, &mut bytes)
             .expect("native forward report");
         Ok(bytes)
     }
@@ -392,6 +533,9 @@ fn observe_job(
     if access == "sparse" {
         return sparse::observe(job, suite, case, &input, &measured);
     }
+    if access == "forward" && array(&job["fields"]).len() == 1 {
+        return direct_forward(job, suite, case, &input, &measured);
+    }
     if let Some(inputs) = inputs {
         assert_eq!(access, "whole", "{id}");
         return whole::observe(job, suite, case, &input, &measured, inputs);
@@ -444,6 +588,42 @@ fn observe_job(
     Json::object(fields)
 }
 
+/// Exercise the whole received prefix at declared end with both chunkings.
+/// P7 §3.7 omits the reference encoder under forward access.
+fn direct_forward(job: &Json, suite: &str, case: &Json, input: &[u8], measured: &str) -> Json {
+    let id = text(&job["id"]);
+    let [readers, registry, profiles, capacity, marks, keys] = whole::declaration(case);
+    assert_eq!(prefix::uint(&readers), 1, "{id}");
+    assert_eq!(prefix::uint(&registry), crate::v2::REGISTRY_VERSION, "{id}");
+    assert_eq!(prefix::array(&capacity)[10], cbor::Value::from(2_u8));
+    assert_eq!(prefix::array(&profiles), []);
+    assert_eq!(prefix::array(&marks), [cbor::Value::from(1_u8)]);
+    let (limits, work, labelling) = limits(&case["capacity"]);
+    let read = |width| {
+        let mut stream = Stream::core_with_work(limits, work, whole::implicit_keys(&keys), None);
+        let mut delivery = Delivered::default();
+        feed_to(&mut stream, &mut delivery, input, width)
+            .unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        delivery
+            .report(&stream, true, labelling)
+            .unwrap_or_else(|error| panic!("{id}: {error:?}"))
+    };
+    let result = read(input.len().max(1));
+    assert!(result == read(1), "{id}: fragmentation changes the result");
+    Json::object([
+        ("id", Json::from(id)),
+        ("suite_sha256", Json::from(suite)),
+        ("input_sha256", Json::from(measured)),
+        ("read_result", Json::from(hex::encode(&result).as_str())),
+    ])
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and current job list"]
+fn registry_three_forward_results() {
+    run_selection(Selection::DirectForward);
+}
+
 pub(super) fn run_jobs(expected: &[&str]) {
     run_selection(Selection::Forward(expected));
 }
@@ -451,6 +631,7 @@ pub(super) fn run_jobs(expected: &[&str]) {
 #[derive(Clone, Copy)]
 enum Selection<'a> {
     Forward(&'a [&'a str]),
+    DirectForward,
     Whole,
     Sparse,
 }
@@ -509,6 +690,12 @@ fn run_selection(selection: Selection<'_>) {
     let mut description = None;
     for job in &jobs {
         match selection {
+            Selection::DirectForward
+                if text(&job["access"]) != "forward"
+                    || !matches!(array(&job["fields"]), [field] if text(field) == "read_result") =>
+            {
+                continue;
+            }
             Selection::Whole if !whole::requested(job) => continue,
             Selection::Sparse if text(&job["access"]) != "sparse" => continue,
             _ => {}
@@ -538,6 +725,7 @@ fn run_selection(selection: Selection<'_>) {
         match selection {
             Selection::Forward(expected) => expected.len(),
             Selection::Whole => 2_429,
+            Selection::DirectForward => 48,
             Selection::Sparse => 100,
         },
         "selected observation count"

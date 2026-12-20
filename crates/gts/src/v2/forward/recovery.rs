@@ -5,19 +5,19 @@ use std::collections::{TryReserveError, VecDeque};
 
 use purrdf_hash::blake3::RecordHasher;
 use purrdf_lex::cbor::{
-    BoundedStructuralFramer, DecodeErrorKind, StructuralAdvance, StructuralError, StructuralFramer,
+    BoundedStructuralFramer, DecodeErrorKind, StructuralAdvance, StructuralError,
 };
 
 use crate::v2::header::{RESYNC_PLACE_BYTES, ResyncMarker, forward_place, forward_tail};
 use crate::v2::{PayloadBudget, RESYNC_MAX_BYTES};
 
 const PREFIX_FIELDS: u8 = 5;
-const ALL_FIELDS: u8 = 8;
 
 #[derive(Debug)]
 pub(super) enum ScanError {
     Reserve(TryReserveError),
     Frame(StructuralError),
+    Depth(StructuralError),
     Capacity { at: u64, count: u64 },
 }
 
@@ -37,7 +37,7 @@ struct Candidate {
     bytes: Vec<u8>,
     walked: usize,
     fields: u8,
-    cursor: StructuralFramer,
+    cursor: BoundedStructuralFramer,
     past: RecordHasher,
 }
 
@@ -58,21 +58,18 @@ impl Candidate {
             bytes: kept,
             walked: marker,
             fields: 0,
-            cursor: StructuralFramer::new(start + marker as u64),
+            cursor: BoundedStructuralFramer::new(start + marker as u64, RESYNC_PLACE_BYTES),
             past,
         })
     }
 
-    fn observe(&mut self, budget: &mut PayloadBudget) -> Result<Decision, ScanError> {
-        loop {
-            let limit = if self.fields < PREFIX_FIELDS {
-                RESYNC_PLACE_BYTES
-            } else {
-                RESYNC_MAX_BYTES
-            };
-            let end = self.bytes.len().min(limit);
+    fn observe(&mut self, budget: &mut PayloadBudget, depth: usize) -> Result<Decision, ScanError> {
+        // The place check examines only the bounded prefix. Once it matches,
+        // frame the entire candidate from its root, including the outer array.
+        while self.fields < PREFIX_FIELDS {
+            let end = self.bytes.len().min(RESYNC_PLACE_BYTES);
             if self.walked == end {
-                return Ok(if end == limit {
+                return Ok(if end == RESYNC_PLACE_BYTES {
                     Decision::Reject
                 } else {
                     Decision::Waiting
@@ -90,9 +87,8 @@ impl Candidate {
                 Err(_) => return Ok(Decision::Reject),
             }
             self.fields += 1;
-            let prefix = &self.bytes[..self.walked];
             if self.fields == PREFIX_FIELDS {
-                if !forward_place(prefix, self.start) {
+                if !forward_place(&self.bytes[..self.walked], self.start) {
                     return Ok(Decision::Reject);
                 }
                 budget
@@ -101,15 +97,34 @@ impl Candidate {
                         at: self.start,
                         count,
                     })?;
+                self.cursor.reset_with_limit(self.start, depth);
+                self.walked = 0;
+            } else {
+                self.cursor.reset(self.start + self.walked as u64);
             }
-            if self.fields == ALL_FIELDS {
-                return Ok(if forward_tail(prefix) {
+        }
+        let end = self.bytes.len().min(RESYNC_MAX_BYTES);
+        match self.cursor.advance(&self.bytes[self.walked..end]) {
+            Ok(StructuralAdvance::Complete(len)) => {
+                self.walked += len;
+                Ok(if forward_tail(&self.bytes[..self.walked]) {
                     Decision::Accept(self.walked)
                 } else {
                     Decision::Reject
-                });
+                })
             }
-            self.cursor.reset(self.start + self.walked as u64);
+            Ok(_) if end == RESYNC_MAX_BYTES => Ok(Decision::Reject),
+            Ok(_) => {
+                self.walked = end;
+                Ok(Decision::Waiting)
+            }
+            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
+                Err(ScanError::Depth(error))
+            }
+            Err(error) if matches!(error.kind(), DecodeErrorKind::TooLong) => {
+                Err(ScanError::Frame(error))
+            }
+            Err(_) => Ok(Decision::Reject),
         }
     }
 }
@@ -152,6 +167,18 @@ impl CompleteRun {
             witness_end: None,
             cursor: Some(BoundedStructuralFramer::new(failed_end, nesting_depth)),
         }
+    }
+
+    /// Project a later failure within this run using the boundaries and
+    /// item count already established by the live walk.
+    pub(super) fn at_held_loss(&self, end: u64) -> Self {
+        let mut run = Self::new(end, self.remaining_items, self.nesting_depth);
+        run.following_start = self.following_start;
+        run.cursor = self
+            .cursor
+            .as_ref()
+            .map(|_| BoundedStructuralFramer::new(end, self.nesting_depth));
+        run
     }
 
     pub(super) const fn position(&self) -> u64 {
@@ -333,7 +360,7 @@ impl CompleteRun {
             return Ok((start, None));
         }
         let mut at = start;
-        let mut scanner = Scanner::new(start, past);
+        let mut scanner = Scanner::new(start, past, self.nesting_depth);
         for bytes in parts {
             if at >= end {
                 break;
@@ -355,6 +382,7 @@ impl CompleteRun {
 #[derive(Debug)]
 pub(super) struct Scanner {
     position: u64,
+    nesting_depth: usize,
     marker: ResyncMarker,
     candidate: Option<Candidate>,
     alternatives: VecDeque<u64>,
@@ -362,9 +390,10 @@ pub(super) struct Scanner {
 }
 
 impl Scanner {
-    pub(super) fn new(position: u64, past: RecordHasher) -> Self {
+    pub(super) fn new(position: u64, past: RecordHasher, nesting_depth: usize) -> Self {
         Self {
             position,
+            nesting_depth,
             marker: ResyncMarker::default(),
             candidate: None,
             alternatives: VecDeque::new(),
@@ -447,7 +476,7 @@ impl Scanner {
 
     fn current(&mut self, budget: &mut PayloadBudget) -> Result<Option<Recovered>, ScanError> {
         while let Some(mut candidate) = self.candidate.take() {
-            match candidate.observe(budget)? {
+            match candidate.observe(budget, self.nesting_depth)? {
                 Decision::Waiting => {
                     self.candidate = Some(candidate);
                     return Ok(None);
@@ -653,7 +682,11 @@ mod tests {
         let end = start + opener.bytes().len();
         for width in [1, 17, end] {
             let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
-            let mut scan = Scanner::new(0, RecordHasher::new_derive_key(UNIT_CONTEXT));
+            let mut scan = Scanner::new(
+                0,
+                RecordHasher::new_derive_key(UNIT_CONTEXT),
+                crate::v2::NESTING_LIMIT,
+            );
             let mut hit = None;
             for part in bytes[..end].chunks(width) {
                 let (consumed, found) = scan.advance(part, &mut budget).unwrap();
@@ -678,15 +711,21 @@ mod tests {
             decoded_bytes_per_read: RESYNC_MAX_BYTES as u64 - 1,
             ..ReadCapacity::default().payload
         });
-        let error = Scanner::new(0, RecordHasher::new_derive_key(UNIT_CONTEXT))
-            .advance(&bytes[..end - 1], &mut capped)
-            .unwrap_err();
+        let error = Scanner::new(
+            0,
+            RecordHasher::new_derive_key(UNIT_CONTEXT),
+            crate::v2::NESTING_LIMIT,
+        )
+        .advance(&bytes[..end - 1], &mut capped)
+        .unwrap_err();
         match error {
             ScanError::Capacity { at, count } => {
                 assert_eq!((at, count), (start as u64, RESYNC_MAX_BYTES as u64));
             }
             ScanError::Reserve(cause) => panic!("unexpected resource refusal: {cause}"),
-            ScanError::Frame(cause) => panic!("unexpected framing resource refusal: {cause}"),
+            ScanError::Frame(cause) | ScanError::Depth(cause) => {
+                panic!("unexpected framing resource refusal: {cause}")
+            }
         }
     }
 }

@@ -90,6 +90,25 @@ pub struct ItemRefusal {
     pub nesting: bool,
 }
 
+impl super::GraphReader<'_, '_> {
+    pub(super) fn stop_at_wire_depth(&mut self, error: &ReadError, boundary: usize) -> bool {
+        let ReadFailure::ItemDepth { limit, .. } = error.failure else {
+            return false;
+        };
+        if limit < crate::v2::NESTING_LIMIT {
+            return false;
+        }
+        self.graph.item_refusal = Some(ItemRefusal {
+            offset: error.offset,
+            boundary,
+            length: 1,
+            limit: limit as u64,
+            nesting: true,
+        });
+        true
+    }
+}
+
 impl FileEnd {
     pub(super) const fn wire_code(self) -> u8 {
         match self {

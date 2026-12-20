@@ -2242,7 +2242,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 self.observe_recovery_refusal(refused, damaged_start, segment);
                 Ok(None)
             }
-            Err(RecoveryFailure::Depth(depth)) => Err(depth.into()),
+            Err(RecoveryFailure::Depth(depth)) => {
+                let error = depth.into();
+                if self.stop_at_wire_depth(&error, damaged_start) {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
         }
     }
 
@@ -2873,22 +2880,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     });
                     break;
                 }
-                Err(ReadError {
-                    offset: refused,
-                    failure: ReadFailure::ItemDepth { limit, .. },
-                }) if limit >= super::NESTING_LIMIT => {
-                    // The first item at depth `limit + 1` ends the read at
-                    // its first byte (P1 §6.3a, form 1). The segment ends
-                    // where the item holding it begins.
-                    self.graph.item_refusal = Some(ItemRefusal {
-                        offset: refused,
-                        boundary: offset,
-                        length: 1,
-                        limit: limit as u64,
-                        nesting: true,
-                    });
-                    break;
-                }
+                Err(error) if self.stop_at_wire_depth(&error, offset) => break,
                 Err(error) => {
                     let checkpoint = self
                         .append_extension
@@ -2923,6 +2915,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                                 current,
                             )?;
                         }
+                        None if self.graph.item_refusal.is_some() => break,
                         None => {
                             let Some(damage) = framing_damage(&error, self.bytes.len()) else {
                                 return Err(error);
@@ -2973,7 +2966,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                             self.observe_recovery_refusal(refused, offset, segment.as_ref());
                             None
                         }
-                        Err(RecoveryFailure::Depth(depth)) => return Err(depth.into()),
+                        Err(RecoveryFailure::Depth(depth)) => {
+                            let error = depth.into();
+                            if self.stop_at_wire_depth(&error, offset) {
+                                break;
+                            }
+                            return Err(error);
+                        }
                     },
                     Err(error) if matches!(error.failure, ReadFailure::ItemCapacity(_)) => {
                         self.note_unchecked_recovery(scan_start, end);

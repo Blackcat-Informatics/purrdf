@@ -36,6 +36,18 @@ impl Stream<'_> {
         boundary: u64,
         limit: usize,
     ) -> Result<(), ReadFailure> {
+        let tail = Self::nesting_tail(error, boundary, limit)?;
+        if self.stop.is_none() {
+            self.stop = Some(tail);
+        }
+        Ok(())
+    }
+
+    pub(super) fn nesting_tail(
+        error: StructuralError,
+        boundary: u64,
+        limit: usize,
+    ) -> Result<Tail, ReadFailure> {
         if limit < NESTING_LIMIT {
             return Err(ReadFailure::ItemDepth {
                 limit,
@@ -43,14 +55,11 @@ impl Stream<'_> {
                 cause: error,
             });
         }
-        if self.stop.is_none() {
-            self.stop = Some(Tail::NestingDepth {
-                offset: error.offset(),
-                boundary,
-                count: NESTING_LIMIT as u64 + 1,
-            });
-        }
-        Ok(())
+        Ok(Tail::NestingDepth {
+            offset: error.offset(),
+            boundary,
+            count: NESTING_LIMIT as u64 + 1,
+        })
     }
 
     /// Recovered items have been delimited under the format or dispatch bound.

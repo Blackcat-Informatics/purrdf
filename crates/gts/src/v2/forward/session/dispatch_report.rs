@@ -153,7 +153,7 @@ impl<'keys> Stream<'keys> {
                         &mut EndOutput::at_point(end, &mut |_| {}),
                     )
                     .map_err(io::Error::other)?
-                    .map(|recovery| recovery.finding)
+                    .and_then(|recovery| recovery.finding)
                 } else {
                     None
                 };

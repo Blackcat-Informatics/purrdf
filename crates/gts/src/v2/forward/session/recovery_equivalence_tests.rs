@@ -3,6 +3,167 @@
 
 use super::*;
 
+/// Only a declared end turns a partial witness into a loss. A malformed
+/// witness or a complete opaque one can expose a resync while still live.
+#[test]
+fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
+    use crate::v2::forward::OpenerChange;
+
+    let current = SegmentWriter::new_structural_indexed(Vec::new())
+        .unwrap()
+        .into_inner();
+    for repeated in [false, true] {
+        for prefix in [&[0xff][..], &[0x58, 0xff], &[0x41]] {
+            let mut bytes = current.clone();
+            let mut expected = Vec::new();
+            if repeated {
+                bytes.push(0x41);
+                expected.push(bytes.len() as u64);
+                bytes.extend(rebased_resync(expected[0]));
+            }
+            bytes.push(0);
+            let offset = bytes.len() as u64;
+            bytes.extend_from_slice(prefix);
+            let start = bytes.len() as u64;
+            bytes.extend(rebased_resync(start));
+            expected.push(start);
+            let damage = if prefix[0] == 0xff {
+                Tail::Undelimitable { offset, length: 1 }
+            } else {
+                Tail::Torn {
+                    offset,
+                    length: prefix.len() as u64,
+                }
+            };
+            let crate::v2::ReadGraph::Second(whole) =
+                crate::v2::read(&bytes, ReadCapacity::default()).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(whole.resynchronizations.len(), expected.len());
+            for width in [1, bytes.len()] {
+                let mut stream = Stream::new(ReadCapacity::default());
+                for chunk in bytes.chunks(width) {
+                    stream
+                        .feed(chunk, |event| {
+                            assert!(!matches!(event, Event::Recovered { .. }));
+                        })
+                        .unwrap();
+                }
+                let live = &expected[..expected.len() - usize::from(prefix[0] == 0x58)];
+                assert_eq!(
+                    projected_resync_offsets(&stream, false),
+                    live,
+                    "{prefix:?} repeated {repeated}"
+                );
+                let mut cursor = ResultCursor::default();
+                let changes = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+                assert!(
+                    changes
+                        .openers()
+                        .any(|change| matches!(change, OpenerChange::Set(opener)
+                    if opener.offset == start && opener.preceding_damage == Some(damage))),
+                    "{prefix:?} repeated {repeated}"
+                );
+                assert_eq!(cursor.observed_point().unwrap().left_out, whole.left_out);
+                stream.read_failed(7);
+                assert_eq!(projected_resync_offsets(&stream, false), live);
+                assert_eq!(stream.context.payload.charged(), 0);
+            }
+        }
+    }
+}
+
+/// A byte string is shallow on the ordinary walk. A placed candidate
+/// inside it still has its own wire root and stops the scan at depth 1025.
+#[test]
+fn placed_resync_depth_stops_before_any_later_candidate() {
+    use crate::v2::{NESTING_LIMIT, RESYNC_MAX_BYTES, ReadGraph, header::HEADER_CONTEXT};
+    use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
+    let current = SegmentWriter::new_structural_indexed(Vec::new())
+        .unwrap()
+        .into_inner();
+    for depth in [NESTING_LIMIT, NESTING_LIMIT + 1] {
+        for adjacent in [false, true] {
+            let mut bytes = current.clone();
+            if adjacent {
+                bytes.push(0);
+            }
+            let boundary = bytes.len() as u64;
+            bytes.extend([0x59, 0, 0]);
+            let start = bytes.len();
+            let template =
+                decode_deterministic(&rebased_resync(start as u64), Limits::DEFAULT).unwrap();
+            let mut fields = template.into_array().unwrap();
+            fields[9] = Value::Array(Vec::new());
+            let mut material = encode(&Value::Array(fields[..10].to_vec()));
+            material.pop();
+            material.extend([0x81, 0x82, 0x18, 99]);
+            material.extend(std::iter::repeat_n(0x81, depth - 4));
+            let refused = (start + material.len()) as u64;
+            material.push(0);
+            let hash = purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material);
+            material[0] = 0x8b;
+            bytes.extend(material);
+            bytes.extend([0x58, 32]);
+            bytes.extend(hash);
+            bytes.extend(rebased_resync(bytes.len() as u64));
+            let length = u16::try_from(bytes.len() - start).unwrap();
+            bytes[start - 2..start].copy_from_slice(&length.to_be_bytes());
+            let short = bytes.len();
+            for padding in [0, RESYNC_MAX_BYTES] {
+                if padding != 0 {
+                    // A single byte string fills the live decision window.
+                    bytes.push(0x59);
+                    bytes.extend(u16::try_from(padding - 3).unwrap().to_be_bytes());
+                    bytes.resize(short + padding, 0);
+                }
+                let ReadGraph::Second(whole) =
+                    crate::v2::read(&bytes, ReadCapacity::default()).unwrap()
+                else {
+                    panic!()
+                };
+                let tail = (depth > NESTING_LIMIT).then_some(Tail::NestingDepth {
+                    offset: refused,
+                    boundary,
+                    count: depth as u64,
+                });
+                if tail.is_some() {
+                    assert_eq!(whole.item_refusal.map(|r| r.offset as u64), Some(refused));
+                    assert_eq!(whole.resynchronizations, []);
+                } else {
+                    assert_eq!(whole.resynchronizations[0].offset, start);
+                }
+                for width in [1, bytes.len()] {
+                    let mut stream = Stream::new(ReadCapacity::default());
+                    let mut openers = Vec::new();
+                    for chunk in bytes.chunks(width) {
+                        stream
+                            .feed(chunk, |event| {
+                                if let Event::Recovered { opener, .. } = event {
+                                    openers.push(opener);
+                                }
+                            })
+                            .unwrap();
+                    }
+                    openers.extend(projected_resync_offsets(&stream, true));
+                    let mut cursor = ResultCursor::default();
+                    stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+                    assert_eq!(
+                        cursor.observed_point().unwrap().tail,
+                        tail,
+                        "depth {depth} adjacent {adjacent} padding {padding}"
+                    );
+                    assert_eq!(
+                        openers.first().copied(),
+                        tail.is_none().then_some(start as u64)
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The shared recovery charge and location survive adjacent failed items
 /// under both a historical segment opener and a current one. A complete
 /// nested opener with a different declared offset consumes no decoded credit.

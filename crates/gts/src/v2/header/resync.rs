@@ -194,7 +194,6 @@ impl purrdf_hash::error::StructuredError for ResyncRefusal {
 /// and the exclusion of the preceding item when it was healed.
 pub struct ResyncScan<'a> {
     bytes: &'a [u8],
-    origin: u64,
     next: usize,
     max_depth: usize,
     depth_refusal: Option<(usize, usize, StructuralError)>,
@@ -214,27 +213,22 @@ impl<'a> ResyncScan<'a> {
     /// Start scanning runs in the original file.
     #[must_use]
     pub const fn new(bytes: &'a [u8]) -> Self {
-        Self::with_origin(bytes, 0)
+        Self::with_depth(bytes, crate::v2::NESTING_LIMIT)
     }
 
     /// Start scanning runs under a caller-owned structural depth ceiling.
     pub(in crate::v2) const fn with_depth(bytes: &'a [u8], max_depth: usize) -> Self {
-        let mut scan = Self::new(bytes);
-        scan.max_depth = max_depth;
-        scan
-    }
-
-    /// Match relative ranges in retained bytes whose offsets are file-relative.
-    pub(in crate::v2) const fn with_origin(bytes: &'a [u8], origin: u64) -> Self {
         Self {
             bytes,
-            origin,
             next: 0,
-            max_depth: bytes.len(),
+            max_depth: if max_depth < crate::v2::NESTING_LIMIT {
+                max_depth
+            } else {
+                crate::v2::NESTING_LIMIT
+            },
             depth_refusal: None,
         }
     }
-
     /// First prefix byte not yet examined by this scanner.
     pub(in crate::v2) const fn next_offset(&self) -> usize {
         self.next
@@ -286,7 +280,7 @@ impl<'a> ResyncScan<'a> {
             let Ok(mut prefix) = ResyncPrefix::read(place_bytes, true) else {
                 continue;
             };
-            if Some(prefix.place) != self.origin.checked_add(offset as u64) {
+            if prefix.place != offset as u64 {
                 continue;
             }
             budget
@@ -298,10 +292,9 @@ impl<'a> ResyncScan<'a> {
             let item = match Item::first_with_depth(bytes, self.max_depth) {
                 Ok(Some(item)) => item,
                 Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
-                    if self.depth_refusal.is_none() {
-                        self.depth_refusal = Some((offset, self.max_depth, error));
-                    }
-                    continue;
+                    self.depth_refusal = Some((offset, self.max_depth, error));
+                    self.next = self.bytes.len();
+                    return Ok(None);
                 }
                 Ok(None) | Err(_) => continue,
             };

@@ -133,9 +133,13 @@ Inspect each reported mismatch separately. A successful observation
 run proves execution only. Full qualification requires every requested
 field on every current job, plus the historical coverage audit.
 
-### Sparse queries and historical controls
+### Forward results, sparse queries and historical controls
 
-Use the same current schedule and verified inputs. The sparse observer
+Use the same current schedule and verified inputs. The forward observer
+runs the 48 jobs that request only a final forward `read_result`. Feed
+the full input and then repeat with one-byte chunks. Compare the reports
+at declared end, including every segment, recovered opener, earlier damage
+and charge refusal. The sparse observer
 executes the 99 range queries and the index admission case. For each
 query, the host records every requested range including a failed request.
 `RangeAnswer::charged` also includes charges for decompressed bytes.
@@ -147,6 +151,9 @@ inventing file offsets for that case.
 zstd -d --long=27 --output-dir-flat="$INPUTS/vectors/v2/P7" \
   "$GTS"/vectors/v2/P7/idx-*.bin.zst \
   "$GTS"/vectors/v2/P7/read__three-accesses-after-region.bin.zst
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/forward.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::registry_three_forward_results
 export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/sparse.jsonl"
 cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
   v2::forward::session::qualification::sparse::registry_three_sparse_observations
@@ -166,15 +173,15 @@ comparison of all companion outputs. Keep this coverage report separate
 from the observation stream. To compare all observed jobs together, run
 
 ```sh
-cat "$OUT/whole.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
+cat "$OUT/whole.jsonl" "$OUT/forward.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
   "$OUT/prefix.observed.jsonl" "$OUT/observed-nested.jsonl" > "$OUT/observed.jsonl"
 python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/observed.jsonl"
 ```
 
-The combined selection emits 2,553 observations. The full comparison
+The combined selection emits 2,601 observations. The full comparison
 fails when a job is missing or any field differs. Keep the remaining
-1,844 jobs visible in the result.
+1,796 jobs visible in the result.
 
 ## Single conformance matrix
 

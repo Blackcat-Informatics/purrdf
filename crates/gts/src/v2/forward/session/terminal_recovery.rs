@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Candidate scans of adjacent opaque items at the declared input end.
+//! Recovery across losses retained at a stream observation.
 
 use super::{
     CompleteRun, EndBudgets, EndChain, EndEvent, EndExtent, EndOutput, EndRecovery, Event, Header,
@@ -10,16 +10,14 @@ use super::{
     Tail, observed_item, opaque_classification, opaque_item, projection_suffix, recovery_damage,
     scan_result_run,
 };
-use crate::v2::fields::copy_bytes;
-use crate::v2::header::ResyncScan;
 use std::sync::Arc;
 
-struct HeldRecovery<'a> {
+pub(super) struct HeldRecovery<'a> {
     bytes_before: &'a [u8],
-    failed_offset: u64,
-    failed_bytes: &'a [u8],
-    position: u64,
-    candidate: Result<(u64, Recovered), ScanError>,
+    pub(super) failed_offset: u64,
+    pub(super) failed_bytes: &'a [u8],
+    pub(super) position: u64,
+    pub(super) candidate: Result<(u64, Recovered), ScanError>,
 }
 
 impl Stream<'_> {
@@ -52,12 +50,13 @@ impl Stream<'_> {
             terminal,
             budget,
         );
-        let held = if end
-            && !run.needs_witness()
-            && after.len() <= crate::v2::RESYNC_MAX_BYTES
-            && matches!(scan, Ok((at, None)) if at >= failed.end())
+        let held = if matches!(scan, Ok((at, None)) if at >= failed.end())
+            && !self
+                .complete_loss
+                .as_ref()
+                .is_some_and(|loss| loss.held_opaque)
         {
-            self.scan_adjacent_opaque((failed, failed_past), after, budget)?
+            self.scan_adjacent_opaque(run, (failed, failed_past), after, (end, terminal), budget)?
         } else {
             None
         };
@@ -91,8 +90,45 @@ impl Stream<'_> {
                     (output.deliver)(EndEvent::SegmentRecoveryRefusal(refusal));
                 }
                 Ok(Some(EndRecovery {
-                    finding: RecoveryFinding::Capacity { offset: at, count },
+                    finding: Some(RecoveryFinding::Capacity { offset: at, count }),
                     projection: None,
+                }))
+            }
+            Err(ScanError::Depth(cause)) => {
+                let boundary =
+                    held_prefix.map_or_else(|| failed.start(), |(_, offset, _, _)| offset);
+                let position = cause.offset() + 1;
+                let tail = Self::nesting_tail(cause, boundary, self.nesting_depth)?;
+                let mut observation = super::Observation {
+                    point: self.point(false),
+                    recovery: None,
+                    storage: self.storage_findings(),
+                };
+                let point = &mut observation.point;
+                point.end = end;
+                point.position = position;
+                point.file_end = super::FileEnd::NotRead;
+                point.tail = Some(tail);
+                point.damage_before_failure = None;
+                point.left_out = self.left_out;
+                if let Some(segment) = &self.segment {
+                    point.segment_end = Some(boundary);
+                    let mut scope = segment.end_chain()?;
+                    if let Some((before, ..)) = held_prefix {
+                        point.left_out += retain_before_recovery(
+                            &mut scope,
+                            failed,
+                            before,
+                            self.span_in_flight,
+                            output,
+                        )?;
+                    }
+                    scope.project_progress(output, None);
+                    observation.storage = scope.storage.findings();
+                }
+                Ok(Some(EndRecovery {
+                    finding: None,
+                    projection: Some(observation),
                 }))
             }
             Err(ScanError::Reserve(cause)) => Err(cause.into()),
@@ -266,23 +302,77 @@ impl Stream<'_> {
                     observation.point.damage_before_failure = Some(limit);
                 }
                 Ok(Some(EndRecovery {
-                    finding: RecoveryFinding::Recovered {
+                    finding: Some(RecoveryFinding::Recovered {
                         opener,
                         damage,
                         resync,
-                    },
+                    }),
                     projection: Some(observation),
                 }))
             }
         }
     }
 
+    /// Commit only the opaque prefix before a later projected loss to
+    /// the private stream. Its complete run has counted these items.
+    pub(super) fn retain_projected_opaque(
+        &mut self,
+        boundary: u64,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> Result<KeptPrefix, ReadFailure> {
+        let loss = self
+            .complete_loss
+            .take()
+            .ok_or(ReadFailure::MissingContent)?;
+        let super::FailedFrame::New(failed) = loss.frame else {
+            return Err(ReadFailure::MissingContent);
+        };
+        let held = if loss.run.needs_witness() {
+            self.take_input(self.input.prefix.end()).prefix
+        } else {
+            loss.held
+        };
+        self.observed = self.limits.items - loss.run.remaining_items();
+        let mut past = failed.past.clone();
+        past.update(
+            failed
+                .item
+                .prefix
+                .whole()
+                .ok_or(ReadFailure::MissingContent)?,
+        );
+        self.accept(failed.item, failed.past, failed.payload, None, emit)?;
+        let mut offset = held.start();
+        let mut rest = held.whole().ok_or(ReadFailure::MissingContent)?;
+        while offset < boundary {
+            let mut item = self.new_input(offset);
+            let head = self
+                .segment
+                .as_ref()
+                .ok_or(ReadFailure::MissingContent)?
+                .chain
+                .head();
+            let super::InputStep::Complete(len) =
+                item.receive_with_lengths(rest, || (*head, None), None)?
+            else {
+                return Err(ReadFailure::MissingContent);
+            };
+            self.accept(item, past.clone(), None, None, emit)?;
+            past.update(&rest[..len]);
+            rest = &rest[len..];
+            offset += len as u64;
+        }
+        Ok(held)
+    }
+
     /// Test disjoint candidate start ranges in the retained lookahead, in
     /// item order. The first failed item has already been scanned.
-    fn scan_adjacent_opaque<'a>(
+    pub(super) fn scan_adjacent_opaque<'a>(
         &self,
+        run: &CompleteRun,
         (failed, failed_past): (&KeptPrefix, &RecordHasher),
         following: &'a [u8],
+        (end, terminal): (bool, bool),
         budget: &mut PayloadBudget,
     ) -> Result<Option<HeldRecovery<'a>>, ReadFailure> {
         let Some(segment) = self.segment.as_ref().filter(|_| self.pending.is_none()) else {
@@ -300,42 +390,40 @@ impl Stream<'_> {
         let mut position = segment.next_position + 1;
         let mut rest = following;
         let origin = failed.end();
-        let mut scan = ResyncScan::with_origin(following, origin);
-        while let (Some(item), _) = observed_item(rest)? {
-            if !opaque_item(item)
-                || item
-                    .passes_framing_test(Some((segment.registry, segment.chain.head())), None)
-                    .map_err(ReadFailure::Framing)?
-            {
+        while !rest.is_empty() {
+            let (item, malformed) = observed_item(rest)?;
+            let bytes = if let Some(item) = item {
+                if !opaque_item(item)
+                    || item
+                        .passes_framing_test(Some((segment.registry, segment.chain.head())), None)
+                        .map_err(ReadFailure::Framing)?
+                {
+                    break;
+                }
+                item.bytes()
+            } else if malformed || end {
+                rest
+            } else {
                 break;
-            }
+            };
             let before = following.len() - rest.len();
-            let bytes = item.bytes();
-            let candidate = match scan.scan(before..before + bytes.len(), budget) {
-                Ok(None) => {
+            let start = origin + before as u64;
+            let later = run.at_held_loss(start + bytes.len() as u64);
+            let candidate = match scan_result_run(
+                &later,
+                (start, [&[], bytes, &rest[bytes.len()..]], past.clone()),
+                origin + following.len() as u64,
+                terminal,
+                budget,
+            ) {
+                Ok((_, None)) => {
                     past.update(bytes);
                     rest = &rest[bytes.len()..];
                     position += 1;
                     continue;
                 }
-                Ok(Some(candidate)) => {
-                    past.update(&following[before..candidate.offset]);
-                    let start = origin + candidate.offset as u64;
-                    let length = candidate.bytes.len();
-                    Ok((
-                        start + length as u64,
-                        Recovered {
-                            start,
-                            length,
-                            bytes: copy_bytes(candidate.bytes)?,
-                            past,
-                        },
-                    ))
-                }
-                Err(refusal) => Err(ScanError::Capacity {
-                    at: origin + refusal.offset as u64,
-                    count: refusal.requested_total,
-                }),
+                Ok((at, Some(recovered))) => Ok((at, recovered)),
+                Err(cause) => Err(cause),
             };
             return Ok(Some(HeldRecovery {
                 bytes_before: &following[..before],
