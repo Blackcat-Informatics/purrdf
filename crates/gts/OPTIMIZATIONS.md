@@ -78,10 +78,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   authorizes summary, substring and source index selection. The whole reader
   checks its retained openers before granting access. The forward reader
   records any ineligible opener as it arrives, including at end of input.
-  A verified prefix alone cannot authorize skipping data. When framing
-  completes but an opener is ineligible or a total budget runs out,
-  discard all filters. Keep exact scans over verified clear units in
-  readable registry 3 segments.
+  A verified prefix alone cannot authorize skipping data.
+  For substring selection, discard all filters if an opener is ineligible
+  or a total budget runs out. After final framing, exact scans remain
+  available for verified clear units in readable registry 3 segments.
   These scans establish no claim about the rest of the file.
 - **String index comparison without a second read.** A registry 3 whole read
   records, for each blob, chunk and pack member, its name and length, and tests
