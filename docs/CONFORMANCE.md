@@ -278,7 +278,7 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | JSON Schema draft-07 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 1841 | 0 | 0 | 0 | GREEN |
 | GTS transport (frozen vectors) | gmeow-gts frozen corpus, vectors/ | 38 | 1 | 1 | 0 | GREEN |
 | rdflib LSP drop-in gate | rdflib 7.6 own tests | 79 | 7 | 7 | 0 | GREEN |
-| Python binding suite | first-party (incl. compat differential vs rdflib) | 1594 | 4 | 4 | 0 | GREEN |
+| Python binding suite | first-party (incl. compat differential vs rdflib) | 1595 | 4 | 4 | 0 | GREEN |
 <!-- END GENERATED: conformance-matrix -->
 
 The RDFLib row states the required scoreboard under native XSD string-subtype
@@ -432,7 +432,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `matrix/sparql-embedding-knn-first-party` | SPARQL embedding kNN (first-party) | test function | case | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | `owl2/dl-consistency` | Entailment (OWL 2 DL consistency) | W3C OWL 2 census entry | case | 489 | 482 | 262 | 262 | 0 | 0 | 0 | 0 | 220 | 7 | 0 | 3 |
 | `owl2/rl-entailment` | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 census entry | case | 489 | 50 | 50 | 50 | 0 | 0 | 0 | 0 | 0 | 439 | 0 | 6 |
-| `python/binding-suite` | Python binding suite | pytest test node | case | 1599 | 1599 | 1598 | 1594 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 94 |
+| `python/binding-suite` | Python binding suite | pytest test node | case | 1600 | 1600 | 1599 | 1595 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 95 |
 | `python/rdflib-gate` | rdflib LSP drop-in gate | pytest test node | case | 86 | 86 | 86 | 79 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 21 |
 | `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 66 | 66 | 66 | 66 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 6 |
 | `rdfc12/profile-corpus` | RDF 1.2 canonicalization profile | manifest entry | apart | 26 | 26 | 26 | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 2 |
@@ -615,15 +615,28 @@ the inventory holds no peer result.
 | GeoSPARQL 1.1 determinism corpus | first-party, `purrdf_geo::determinism::CORPUS` | **20 / 20** geometries · 0 ledgered. Counts corpus geometries, not test functions. Their WKT/GeoJSON bytes, DE-9IM matrices, exact planar measures and IEEE encodings fold into the single `GOLDEN_DIGEST` in `crates/geo/tests/determinism.rs`; the conformance matrix compares the printed digest with that frozen source value. The polygon/mixed-collection length correction includes polygon boundaries and selects the greatest dimension-total; its deliberate byte change is documented beside the golden. This row grades deterministic planar output, not independent OGC semantic conformance or the geographic numerical corpus. No OGC GeoSPARQL conformance suite is vendored or claimed. The twelve first-party SHACL cases mirror the published validator using caller-selected `example.org` vocabulary; nine query-rewrite, nine scalar-function and four layout cases run separately in `make check`. The explicit carrier-only scalar adapter registers twelve construction/serialization refusals and checks representative named errors rather than plausible default answers. The standard geographic adapter additionally implements `transform`, `buffer` and `metricBuffer` through its selected operation/profile law; nine construction/serialization functions remain named hard errors. The neutral geographic kernel's numerical, geometry, cover, ownership and host cases are separate acceptance, not additional entries in this twenty-geometry row. Native digest execution, release WASM compilation and actual portable/SIMD geographic transcript execution are distinct checks (`make check`, `make wasm`, `make geo-determinism`). |
 | RDFC-1.0 canonicalization | W3C fixtures, `crates/rdf/tests/fixtures/rdfc/` | **65** vectors (64 eval + 1 negative), green |
 | rdflib drop-in (LSP) gate | rdflib 7.6 own vendored tests | Required current-gate scoreboard: **79** pass · 7 strict-xfail (ledgered) |
-| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1594** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
+| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1595** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
 | GTS transport | frozen cross-language vectors, `vectors/` | **38 / 39** folds match their committed `<id>.expected.json` byte-for-byte. The sole ledgered vector, `15b-anon-bnode-union`, differs only in anonymous blank-node spelling. Its N-Quads must be RDF-isomorphic and all other oracle fields must match exactly. The harness rejects any unlisted difference or stale ledger entry. This count excludes the signed corpus, whose differences the `signed_corpus` harness lists separately. |
 
 The carried GTS fold count does not include the upstream
 `13c-self-describing-triple-term` case. That oracle keeps two quads whose terms
 resolve to the same triple. The engine collapses identical value rows as
-specified by GTS version 1 sections 7.1 and 7.8. The `sigalg-*` fixtures in
-`vectors/signed/` pin a protected-header grammar outside version 1 and are
-not graded as conformance.
+specified by GTS version 1 sections 7.1 and 7.8.
+
+The `signed_corpus` harness reads first-generation signed files and checks
+status and reported key identifiers with and without the verification key.
+The immutable local snapshot carries five expectations for header values
+placed under registered labels. The harness asserts their exact invalid
+outcomes and flags stale discrepancies. The
+[migration corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/signed)
+uses private labels for those grammar cases. To qualify it, set
+`PURRDF_GTS_SIGNED_VECTORS` to the archive's `vectors/signed` directory and
+`PURRDF_GTS_SIGNED_REVISION` to its revision, then run
+`cargo test --locked -p purrdf-gts --test signed_corpus -- --nocapture`.
+The harness requires every case at the migration revision to agree. The
+[supplemental supplier revision](https://github.com/Blackcat-Informatics/gmeow-gts/tree/4358f86ef368d446a6c5ac221276bf7d903f3e75/vectors/signed)
+qualifies the eleven registered label cases for IV, Partial IV and
+countersignature.
 
 ## Native YAML-LD Basic
 

@@ -360,13 +360,19 @@ impl<S: FrameSink> StreamWriter<S> {
     /// Install the Ed25519 key that signs frames appended under
     /// [`FrameSigning::Installed`], with a text key id (§9.2).
     pub fn sign_with(&mut self, key: purrdf_ed25519::SigningKey, kid: &str) {
-        self.sign_ed25519_with(key, kid.as_bytes());
+        self.enc.sign_ed25519_with(key, kid);
     }
 
     /// Install the Ed25519 key that signs frames appended under
-    /// [`FrameSigning::Installed`], with an opaque byte-string key id.
-    pub fn sign_ed25519_with(&mut self, key: purrdf_ed25519::SigningKey, kid: &[u8]) {
-        self.enc.sign_ed25519_with(key, kid);
+    /// [`FrameSigning::Installed`], with a UTF-8 key identifier as bytes.
+    /// # Errors
+    /// Returns a UTF-8 error before changing the signer or writing any bytes.
+    pub fn sign_ed25519_with(
+        &mut self,
+        key: purrdf_ed25519::SigningKey,
+        kid: &[u8],
+    ) -> Result<(), core::str::Utf8Error> {
+        self.enc.sign_ed25519_with_bytes(key, kid)
     }
 
     /// The id of the last complete item: the header's before any frame, then

@@ -140,6 +140,13 @@ GTS version 1 anonymous blank-node identity follows
 An absent or empty blank label identifies a fresh node per term entry, not
 per label or reference.
 
+The first-generation COSE protected-header grammar follows
+[S1 section 9.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/archive/v1/docs/GTS-SPEC.md#92-signatures-optional-algorithm-agile).
+[P9 section 5.9](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P9.md#59-signatures)
+assigns verification to the first-generation reader. The supplier's
+[registered-parameter vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/4358f86ef368d446a6c5ac221276bf7d903f3e75/vectors/signed)
+provide additional header cases.
+
 The GTS generation 2 wire grammar, segment openers, resync candidate tests, frame links and payload checks follow [P1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/7233d0da06d31cf26e03db1af355b4067fd8dcb6/docs/v2/P1.md)
 and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P2.md).
 New openers and the restriction on segment continuation follow P2-15.

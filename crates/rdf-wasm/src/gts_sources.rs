@@ -169,7 +169,7 @@ impl GtsSourceProbe {
             terms,
             StatementSourceProbe::Reifier {
                 reifier: bigint(reifier)?,
-                graph: graph.as_ref().map(bigint).transpose()?,
+                graph: graph.map(|value| bigint(&value)).transpose()?,
             },
         )
     }

@@ -13,9 +13,10 @@
 
 use purrdf_ed25519::SigningKey;
 use purrdf_gts::compact::CompactRefusedError;
-use purrdf_gts::cose::{self, SigStatus, Sign1Error};
+use purrdf_gts::cose::{self, Algorithm, SigStatus, Sign1Error, VerifyingKeyRef};
 use purrdf_gts::{model, wire};
-use purrdf_lex::cbor::Value;
+use purrdf_lex::cbor::{Integer, Value};
+use std::cell::Cell;
 
 const FRAME: &[u8] = b"frame-id";
 const KID: &[u8] = b"test-kid";
@@ -27,6 +28,10 @@ fn key() -> SigningKey {
 /// A tagged envelope over `protected` exactly as given, signed with a valid
 /// Ed25519 signature over the Sig_structure of those bytes.
 fn envelope(protected: &[u8]) -> Vec<u8> {
+    envelope_with_headers(protected, vec![(4.into(), Value::Bytes(KID.to_vec()))])
+}
+
+fn envelope_with_headers(protected: &[u8], unprotected: Vec<(Value, Value)>) -> Vec<u8> {
     let signature = key()
         .sign(&cose::sig_structure(protected, FRAME))
         .to_bytes()
@@ -35,7 +40,7 @@ fn envelope(protected: &[u8]) -> Vec<u8> {
         18,
         Box::new(Value::Array(vec![
             Value::Bytes(protected.to_vec()),
-            Value::Map(vec![(4.into(), Value::Bytes(KID.to_vec()))]),
+            Value::Map(unprotected),
             Value::Null,
             Value::Bytes(signature),
         ])),
@@ -43,17 +48,46 @@ fn envelope(protected: &[u8]) -> Vec<u8> {
 }
 
 fn status_of(envelope: &[u8]) -> (String, Option<String>) {
-    let mut rows = [model::Signature {
+    let mut rows = [observation(envelope)];
+    let public = key().verifying_key();
+    cose::verify_signatures(&mut rows, |kid| (kid == "test-kid").then_some(public));
+    let [row] = rows;
+    (row.status, row.kid)
+}
+
+fn observation(envelope: &[u8]) -> model::Signature {
+    model::Signature {
         frame_id: FRAME.to_vec(),
         kid: None,
         status: String::new(),
         cose: Some(envelope.to_vec()),
         packaging: false,
-    }];
+    }
+}
+
+fn check_v1_header(envelope: &[u8], admitted: bool) {
     let public = key().verifying_key();
-    cose::verify_signatures(&mut rows, |kid| (kid == "test-kid").then_some(public));
-    let [row] = rows;
-    (row.status, row.kid)
+    for with_key in [false, true] {
+        let mut rows = [observation(envelope)];
+        let lookups = Cell::new(0);
+        cose::verify_v1_signatures(&mut rows, |kid, algorithm| {
+            lookups.set(lookups.get() + 1);
+            assert_eq!(kid, KID);
+            assert_eq!(algorithm, Algorithm::Ed25519);
+            with_key.then_some(VerifyingKeyRef::Ed25519(&public))
+        });
+        let [row] = rows;
+        assert_eq!(lookups.get(), usize::from(admitted));
+        assert_eq!(row.kid.as_deref(), admitted.then_some("test-kid"));
+        assert_eq!(
+            row.status,
+            match (admitted, with_key) {
+                (false, _) => "invalid",
+                (true, false) => "unverified",
+                (true, true) => "valid",
+            }
+        );
+    }
 }
 
 /// The deterministic header a conforming writer emits: `{1: -8}`.
@@ -173,6 +207,114 @@ fn a_deterministic_header_with_an_integer_beyond_64_bit_signed_range_verifies() 
         let envelope = envelope(protected);
         assert_eq!(cose::signature_refusal(&envelope), None, "{name}");
         assert_eq!(status_of(&envelope).0, "valid", "{name}");
+    }
+}
+
+#[test]
+fn first_generation_protected_values_limit_depth_and_signed_integers() {
+    let private_value = |value| {
+        envelope(&wire::canonical(&Value::Map(vec![
+            (1.into(), (-8).into()),
+            ((-65_537).into(), value),
+        ])))
+    };
+    // The private value is an ordinary map. Keys 5, 6 and 7 here do not
+    // identify registered parameters. The integers are both signed limits.
+    check_v1_header(
+        &private_value(Value::Map(vec![
+            (5.into(), i64::MIN.into()),
+            (6.into(), i64::MAX.into()),
+            (7.into(), Value::Null),
+        ])),
+        true,
+    );
+    let above = Integer::from(1_u64 << 63);
+    check_v1_header(&private_value(Value::Integer(above)), false);
+    check_v1_header(
+        &private_value(Value::Map(vec![(Value::Integer(above), Value::Bool(true))])),
+        false,
+    );
+    // The root map counts as the first container. Empty containers count too.
+    let mut nested = Value::Array(vec![]);
+    for _ in 1..7 {
+        nested = Value::Array(vec![nested]);
+    }
+    check_v1_header(&private_value(nested.clone()), true);
+    check_v1_header(&private_value(Value::Array(vec![nested])), false);
+}
+
+#[test]
+fn first_generation_registered_parameters_are_typed_in_both_header_buckets() {
+    let countersignature = Value::Array(vec![
+        Value::Bytes(vec![]),
+        Value::Map(vec![]),
+        Value::Bytes(vec![1]),
+    ]);
+    for (label, value, admitted) in [
+        (5, Value::Bytes(vec![1]), true),
+        (5, Value::Text("wrong type".into()), false),
+        (6, Value::Bytes(vec![2]), true),
+        (6, Value::Bool(true), false),
+        (7, countersignature.clone(), true),
+        (7, Value::Array(vec![countersignature]), true),
+        (
+            7,
+            Value::Array(vec![
+                Value::Bytes(CANONICAL.to_vec()),
+                Value::Map(vec![]),
+                Value::Bytes(vec![1]),
+            ]),
+            true,
+        ),
+        (
+            7,
+            Value::Array(vec![
+                Value::Bytes(vec![0]),
+                Value::Map(vec![]),
+                Value::Bytes(vec![1]),
+            ]),
+            false,
+        ),
+        (
+            7,
+            Value::Array(vec![
+                Value::Bytes(wire::canonical(&Value::Map(vec![(Value::Null, 0.into())]))),
+                Value::Map(vec![]),
+                Value::Bytes(vec![1]),
+            ]),
+            false,
+        ),
+        (
+            7,
+            Value::Array(vec![
+                Value::Bytes(vec![]),
+                Value::Map(vec![(Value::Null, 0.into())]),
+                Value::Bytes(vec![1]),
+            ]),
+            false,
+        ),
+        (7, Value::Array(vec![]), false),
+        (
+            7,
+            Value::Array(vec![Value::Bytes(vec![]), Value::Map(vec![]), 0.into()]),
+            false,
+        ),
+    ] {
+        let protected = wire::canonical(&Value::Map(vec![
+            (1.into(), (-8).into()),
+            (label.into(), value.clone()),
+        ]));
+        check_v1_header(&envelope(&protected), admitted);
+        check_v1_header(
+            &envelope_with_headers(
+                CANONICAL,
+                vec![
+                    (4.into(), Value::Bytes(KID.to_vec())),
+                    (label.into(), value),
+                ],
+            ),
+            admitted,
+        );
     }
 }
 
