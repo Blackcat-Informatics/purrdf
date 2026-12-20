@@ -5,13 +5,13 @@
 
 use purrdf_lex::{cbor, json::Value as Json};
 
-use crate::v2::read::file_findings::TORN_TAIL;
+use crate::v2::read::file_findings::{TORN_TAIL, UNDELIMITABLE_INPUT};
 
-fn array(value: &cbor::Value) -> &[cbor::Value] {
+pub(super) fn array(value: &cbor::Value) -> &[cbor::Value] {
     value.as_array().expect("P7 record array")
 }
 
-fn uint(value: &cbor::Value) -> u64 {
+pub(super) fn uint(value: &cbor::Value) -> u64 {
     u64::try_from(value.as_integer().expect("P7 record integer").get())
         .expect("P7 record unsigned integer")
 }
@@ -38,14 +38,41 @@ fn finding(value: &cbor::Value) -> Json {
         1,
         "unsupported prefix finding subject"
     );
+    // P2 finding and reason registries. The JSON projection uses names.
     let name = match uint(code) {
+        7 => "malformed_value",
+        UNDELIMITABLE_INPUT => "undelimitable_input",
         TORN_TAIL => "torn_tail",
+        11 => "chain_break",
+        12 => "healed_link",
+        13 => "damaged_frame",
         17 => "uncommitted_tail",
+        18 => "index_claim_failed",
+        19 => "missing_dependency",
+        20 => "exceeds_capacity",
+        22 => "forward_reference",
+        25 => "opaque_term",
+        36 => "unprotected_tail",
+        42 => "lineage_begins",
         other => panic!("unsupported prefix finding code {other}: {value:?}"),
     };
     Json::array([
         Json::from(name),
-        optional_uint(reason),
+        match optional_uint(reason).as_u64() {
+            None => Json::Null,
+            Some(code) => Json::from(match code {
+                4 => "wrong_type",
+                5 => "wrong_length",
+                8 => "unordered_or_repeated",
+                9 => "inconsistent_counts",
+                12 => "payload_digest",
+                19 => "index_offsets",
+                26 => "value",
+                31 => "stored_size",
+                87 => "item_count",
+                other => panic!("unsupported P7 finding reason {other}"),
+            }),
+        },
         optional_uint(position),
         optional_uint(count),
         optional_uint(offset),
@@ -64,14 +91,23 @@ fn frame(value: &cbor::Value) -> Json {
         other => panic!("unknown P7 frame link {other}"),
     };
     let fold = match array(fold) {
-        [code] if uint(code) == 1 => "folded",
-        [code] if uint(code) == 2 => "not_content",
+        [code] if uint(code) == 1 => Json::array([Json::from("folded")]),
+        [code] if uint(code) == 2 => Json::array([Json::from("not_content")]),
+        [code, reason] if uint(code) == 3 => Json::array([
+            Json::from("opaque"),
+            Json::from(match uint(reason) {
+                2 => "malformed",
+                6 => "chain_break",
+                7 => "exceeds_capacity",
+                other => panic!("unsupported P7 opaque reason {other}"),
+            }),
+        ]),
         other => panic!("unsupported prefix frame fold: {other:?}"),
     };
     Json::object([
         ("position", Json::from(uint(position))),
         ("link", Json::from(link)),
-        ("fold", Json::array([Json::from(fold)])),
+        ("fold", fold),
         ("findings", Json::array(array(findings).iter().map(finding))),
     ])
 }

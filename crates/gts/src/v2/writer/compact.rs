@@ -358,7 +358,6 @@ fn write_canonical_parts<W: Write>(
     let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
     let mut writer = SegmentWriter::open_with(
         sink,
-        1,
         Some(parity),
         Some(index),
         SegmentDeclaration {

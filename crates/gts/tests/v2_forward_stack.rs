@@ -12,6 +12,10 @@ use purrdf_gts::v2::forward::{ResultCursor, Stream};
 use purrdf_gts::v2::{FrameCompression, ReadCapacity, SegmentWriter};
 use purrdf_hash::blake3::Hasher;
 
+#[path = "support/forward_recovery.rs"]
+mod forward_recovery;
+use forward_recovery::{noise, repeated_items, segment};
+
 /// Recovery is iterative, so its stack use is one fixed call chain. The
 /// deepest one, a decided loss checking a link, holds about 110 KiB of frames
 /// in an optimized build, most of it the frame hasher's 16 KiB buffer and its
@@ -27,24 +31,10 @@ const REPEATED: usize = 32 * 1024;
 /// Noise reaches the deepest call chain, a decided loss that checks a link.
 const NOISE: usize = 192 * 1024;
 
-fn segment(commit: bool) -> Vec<u8> {
-    let mut writer = SegmentWriter::new(Vec::new()).expect("a segment opens");
-    writer.add_blob(b"payload", None).expect("the blob appends");
-    if commit {
-        writer.add_commit().expect("the commit appends");
-    }
-    writer.into_inner()
-}
-
-/// Deterministic noise, so the families are reproducible.
-fn noise(length: usize) -> Vec<u8> {
-    purrdf_testkit::rng::splitmix64_bytes(length, 0x1941_c0de_5eed_0001)
-}
-
 /// A file of one segment followed by `count` resync segments that the
 /// append writer adds, with the byte range each append wrote.
 fn resync_appends(count: usize) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
-    let mut file = segment(true);
+    let mut file = segment();
     let mut ranges = Vec::new();
     for _ in 0..count {
         let start = file.len();
@@ -80,20 +70,10 @@ fn compressed_segment() -> Vec<u8> {
 }
 
 fn families() -> Vec<(String, Vec<u8>)> {
-    let whole = segment(true);
+    let whole = segment();
     let opener = whole[..11].to_vec();
     let frame = whole[11..].to_vec();
-    let mut out = Vec::new();
-    for byte in [
-        0x00_u8, 0x01, 0x40, 0x60, 0x80, 0x81, 0x9f, 0xa0, 0xc0, 0xf6, 0xff,
-    ] {
-        let mut input = opener.clone();
-        input.extend(std::iter::repeat_n(byte, REPEATED));
-        out.push((format!("opener then {byte:#04x}"), input));
-    }
-    let mut zeros = whole.clone();
-    zeros.extend(std::iter::repeat_n(0_u8, REPEATED));
-    out.push(("segment then zeros".into(), zeros));
+    let mut out = repeated_items(&whole, REPEATED);
     let mut broken = opener.clone();
     for _ in 0..512 {
         let mut damaged = frame.clone();

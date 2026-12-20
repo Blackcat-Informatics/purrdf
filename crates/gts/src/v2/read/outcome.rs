@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 use purrdf_lex::cbor::StructuralError;
 
+use super::RecoveryDepth;
 use super::file_findings::SourceReadFailure;
 use super::work::ReadStop;
 use crate::v2::canonical::ReadLabellingError;
@@ -21,6 +22,50 @@ use crate::v2::{
     IndexPrefixCheck, ItemKind, MalformedReason, ParitySolveError, PayloadDamage, PayloadRefusal,
     RowFindings, SegmentCheckError, SignatureCheck, UnknownFrameType, ValueName, WireError,
 };
+
+pub(super) fn unopened_finding(
+    error: &ReadError,
+    input_length: usize,
+    first_item_bytes: Option<usize>,
+) -> Option<super::FileFinding> {
+    use super::{FileFinding, framing_damage};
+    match &error.failure {
+        ReadFailure::Empty => Some(FileFinding::EmptyInput),
+        ReadFailure::Generation(Generation::Unrecognized) => {
+            first_item_bytes.map(|length| FileFinding::NotThisFormat { length })
+        }
+        ReadFailure::Generation(Generation::Unsupported(_)) => {
+            first_item_bytes.map(|length| FileFinding::UnsupportedGeneration { length })
+        }
+        ReadFailure::Framing(_) if first_item_bytes.is_none() && error.offset == 0 => {
+            framing_damage(error, input_length).map(FileFinding::Damage)
+        }
+        ReadFailure::ItemCapacity(limit) => input_length
+            .checked_sub(error.offset)
+            .filter(|&length| length != 0)
+            .map(|length| {
+                FileFinding::ItemCount(ItemRefusal {
+                    offset: error.offset,
+                    boundary: error.offset,
+                    length,
+                    limit: *limit,
+                    nesting: false,
+                })
+            }),
+        ReadFailure::ItemDepth { limit, .. } | ReadFailure::DetectionDepth { limit, .. }
+            if *limit >= crate::v2::NESTING_LIMIT =>
+        {
+            Some(FileFinding::ItemCount(ItemRefusal {
+                offset: error.offset,
+                boundary: error.offset,
+                length: 1,
+                limit: *limit as u64,
+                nesting: true,
+            }))
+        }
+        _ => None,
+    }
+}
 
 /// A segment whose complete items were framed without link or content checks.
 #[derive(Debug)]
@@ -88,6 +133,51 @@ pub struct ItemRefusal {
     /// Whether the refusal is for depth (P1 §6.3a, form 1) and not for the
     /// item count.
     pub nesting: bool,
+}
+
+impl From<RecoveryDepth> for ReadError {
+    fn from(depth: RecoveryDepth) -> Self {
+        let RecoveryDepth {
+            offset,
+            limit,
+            cause,
+            detection,
+        } = depth;
+        let required = limit.saturating_add(1);
+        let failure = if detection {
+            ReadFailure::DetectionDepth {
+                required,
+                limit,
+                cause,
+            }
+        } else {
+            ReadFailure::ItemDepth {
+                required,
+                limit,
+                cause,
+            }
+        };
+        Self { offset, failure }
+    }
+}
+
+impl super::GraphReader<'_, '_> {
+    pub(super) fn stop_at_wire_depth(&mut self, error: &ReadError, boundary: usize) -> bool {
+        let ReadFailure::ItemDepth { limit, .. } = error.failure else {
+            return false;
+        };
+        if limit < crate::v2::NESTING_LIMIT {
+            return false;
+        }
+        self.graph.item_refusal = Some(ItemRefusal {
+            offset: error.offset,
+            boundary,
+            length: 1,
+            limit: limit as u64,
+            nesting: true,
+        });
+        true
+    }
 }
 
 impl FileEnd {
@@ -361,7 +451,7 @@ pub enum ReadFailure {
     Classification(MalformedReason),
     /// A header or envelope field failed validation.
     Wire(WireError),
-    /// The registry code is newer than this graph reader.
+    /// The segment declares a registry outside the current file contract.
     Registry(u64),
     /// The link hash of a newer registry is unavailable.
     UnavailableHash(NonZeroU64),
@@ -506,6 +596,9 @@ impl fmt::Display for ReadFailure {
             Self::BundleBlobRange => f.write_str("nested blob does not lie in its source"),
             Self::Signature(error) => error.fmt(f),
             Self::Seal(error) => error.fmt(f),
+            Self::Registry(version) => {
+                write!(f, "GTS generation 2 requires registry 3, found {version}")
+            }
             Self::UnavailableHash(algorithm) => {
                 write!(
                     f,

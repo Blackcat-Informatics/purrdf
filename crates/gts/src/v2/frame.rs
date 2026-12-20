@@ -20,7 +20,7 @@ use super::{
     VERSION_ONE, WireError,
 };
 
-/// Frame types of GTS registry version 1.
+/// Frame types assigned through GTS registry 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 #[non_exhaustive]

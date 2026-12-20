@@ -67,7 +67,8 @@ impl purrdf_hash::error::StructuredError for OrphanCloseError {
 /// that offset as one operation. The length check and append must be
 /// serialized against all other writers. It returns `Ok(false)` without
 /// writing anything on a length mismatch. The callback is not invoked when
-/// the read cannot verify the claims, the segment already has closing items,
+/// a segment does not declare registry 3, the read cannot verify
+/// the claims, the segment already has closing items,
 /// or the file ends in an incomplete item.
 ///
 /// Closure adds no ordinary content or commit and returns no open writer.

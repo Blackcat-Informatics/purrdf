@@ -148,7 +148,15 @@ assigns verification to the first-generation reader. The supplier's
 provide additional header cases.
 
 The GTS generation 2 wire grammar, segment openers, resync candidate tests, frame links and payload checks follow [P1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/7233d0da06d31cf26e03db1af355b4067fd8dcb6/docs/v2/P1.md)
-and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P2.md).
+and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P2.md).
+New openers and the restriction on segment continuation follow P2-15.
+The authenticated host tests share a local registry 3 golden in
+`crates/gts/tests/golden`. The deterministic writer signs a segment
+containing the two bytes `F1` with the P6 example key. The host pins
+bind the resulting commit head and public key.
+The canonical writer uses the header constants in [P7 section 4.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P7.md).
+The current canonical check requires registry 3. The historical comparison
+in section 4.6 of that revision is outside this contract.
 The recovery scanner charges a correctly placed candidate before delimiting
 its tail, as specified in [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P1.md#67-finding-a-resync-item-where-framing-is-lost).
 When an unfinished witness exceeds the retained prefix, forward recovery uses the last established
@@ -171,7 +179,7 @@ The `read__frame-type-ill-typed` fixture is from those frozen P7 vectors.
 Its link findings follow [P1 section 5.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P1.md#52-healing).
 The orphan-closure pair comes byte for byte from the
 [P1 frozen corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/03fcf1b9b7fdeb8169173f761f48c6f32be45795/vectors/v2/P1)
-and exercises the [verifying restart closure](https://github.com/Blackcat-Informatics/gmeow-gts/blob/4dd7320aabe4292bcaf4b87d7cf2c205c088b045/docs/v2/P1.md#21a-growing-a-file).
+and exercises refusal of an earlier opener under [P1-86a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P1.md#21a-growing-a-file).
 The `resync-stream-end-declared` fixture is from the same P7 vectors.
 Its live point projects the recovered prefix without settling arrivals.
 The `read__capacity__total-sealed` fixture is from the same P7 vectors.
@@ -205,7 +213,18 @@ and [FIPS 205](https://doi.org/10.6028/NIST.FIPS.205). Detached signed attribute
 processing follows [RFC 9882](https://www.rfc-editor.org/rfc/rfc9882) and
 [RFC 9814](https://www.rfc-editor.org/rfc/rfc9814). The offline host adapter checks
 [RFC 3161](https://www.rfc-editor.org/rfc/rfc3161) timestamps and historical
-revocation evidence. The four archives and forty shared P11 outcomes use the pinned [P11 corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d198a6aa5f70aa05956a5452a144da6d8a911bd2/vectors/v2/P11).
+revocation evidence. The four archives and forty shared P11 cases use the pinned [P11 corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d198a6aa5f70aa05956a5452a144da6d8a911bd2/vectors/v2/P11).
+The archives contain an earlier source opener. Their signatures and digests
+serve as independent evidence for the carrier checks. They cannot establish
+a valid registry 3 archive or a prefix for new certification.
+
+The local registry 3 certification test in `crates/gts/tests` uses the
+public certificates, revocation list and detached signature in `golden/`.
+OpenSSL signs the aligned statement for a committed blob with an
+ephemeral ML-DSA-87 key. The test verifies the real signature and the
+direct issuer at a fixed instant covered by the revocation list.
+The test grants have no authority outside this example.
+
 GTS file-fold labelling uses the P3 record bodies and source identifiers,
 then runs the shared canonical labeller with the
 [L1 context](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/L1.md).
@@ -294,6 +313,11 @@ The passive observed-defect controls use the unchanged
 `P1/marks-observed-judged-by-nothing.count-1.bin`,
 `P1/marks-observed-judged-by-nothing.count-7.bin` and
 `P1/marks-observed-on-scope.bin` cases from the same pin.
+The native whole, forward and sparse observations use the
+[comparison protocol](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md)
+and [fixture input definitions](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/README.md).
+The recovery scanner follows
+[P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P1.md).
 The structural closing index fixtures `P7/idx-structural-index.index.bin`,
 `P7/idx-structural-index.structural.bin` and `P7/idx-structural-index.v1-header.bin`
 are byte copies from the [revision d2f278cc](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/P7),
@@ -877,8 +901,9 @@ contain; they are outside the conformance statement. `basic.json` agrees.
 The three files in `crates/gts/tests/fixtures/v2/roll-set/` are sealed units written by
 the Sparrow consumer's segment writer, supplied as byte copies that are never regenerated.
 Each unit carries one page per flush, stated as RDF lines under the consumer's own vocabulary
-for receipt bounds, optional event bounds and record count. The catalogue rebuild
-tests recompute those values from sealed members and project them from the checked catalogue.
+for receipt bounds, optional event bounds and record count. The catalogue tests
+use the page data from the two writer samples to construct new registry 3
+members. The original files do not qualify as current sealed units.
 
 | File | SHA-256 | Content |
 |---|---|---|

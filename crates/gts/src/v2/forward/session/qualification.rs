@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Observations from the native forward reader for selected supplier jobs.
+//! Native P7 observations for authenticated supplier jobs.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
@@ -16,7 +16,9 @@ use purrdf_lex::{
 use super::{Event, ReadFailure, Stream};
 use crate::v2::forward::{
     Arrival, ArrivalFinality, ForwardSegmentReport, FrameFoldChange, FrameFoldResult, ItemFinding,
-    PointChange, ResultCursor, SegmentOpener, SegmentProgressChange,
+    ItemFindingChange, OpenerChange, PointChange, ResultCursor, SealNotice, SegmentOpener,
+    SegmentProgress, SegmentProgressChange, SegmentRecoveryRefusal, StorageFinding,
+    UncommittedFrameTail,
 };
 use crate::v2::{
     HeldKey, PayloadCapacity, ProfileViolation, ReadCapacity, ReadLabellingLimits, ReadStopped,
@@ -75,14 +77,20 @@ fn key_id(value: &Json) -> [u8; 32] {
         .expect("key identifier length")
 }
 
+fn held_fields(key: &Json) -> [&Json; 3] {
+    match key.as_array().map(Vec::as_slice) {
+        Some([id, algorithm, material]) => [id, algorithm, material],
+        None => [&key["key_id"], &key["algorithm"], &key["public_key"]],
+        _ => panic!("held key has an identifier, algorithm and public key"),
+    }
+}
+
 fn signature_inputs<'a>(inputs: &Json, public_keys: &'a [Vec<u8>]) -> SignatureInputs<'a> {
     let held = array(&inputs["held_keys"])
         .iter()
         .zip(public_keys)
         .map(|(key, public_key)| {
-            let [id, algorithm, _] = array(key) else {
-                panic!("held key has an identifier, algorithm and public key");
-            };
+            let [id, algorithm, _] = held_fields(key);
             HeldKey {
                 key_id: key_id(id),
                 algorithm: uint(algorithm),
@@ -114,11 +122,34 @@ fn arrival_value(arrival: Arrival) -> Json {
 
 #[derive(Default)]
 struct Delivered {
+    segments: Vec<Segment>,
+    listing: Vec<Json>,
+}
+
+#[derive(Clone, Default)]
+struct Evidence {
     opener: Option<SegmentOpener>,
-    frames: Vec<FrameFoldResult>,
+    progress: Option<SegmentProgress>,
     items: Vec<ItemFinding>,
     profiles: Vec<ProfileViolation>,
-    listing: Vec<Json>,
+    storage: Vec<StorageFinding>,
+    sealing: Vec<SealNotice>,
+    refusal: Option<SegmentRecoveryRefusal>,
+    tail: Option<UncommittedFrameTail>,
+}
+
+#[derive(Default)]
+struct Segment {
+    evidence: Evidence,
+    frames: Vec<FrameFoldResult>,
+}
+
+fn segment(segments: &mut Vec<Segment>, ordinal: u64) -> &mut Segment {
+    let ordinal = usize::try_from(ordinal).unwrap();
+    if segments.len() <= ordinal {
+        segments.resize_with(ordinal + 1, Segment::default);
+    }
+    &mut segments[ordinal]
 }
 
 fn put_frame(frames: &mut Vec<FrameFoldResult>, frame: FrameFoldResult) {
@@ -132,14 +163,45 @@ impl Delivered {
     fn accept(&mut self, event: Event<'_>) {
         match event {
             Event::Opener(opener) => {
-                assert!(
-                    self.opener.replace(opener).is_none(),
-                    "single-segment work fixture"
-                );
+                segment(&mut self.segments, opener.segment).evidence.opener = Some(opener);
             }
-            Event::Fold(frame) | Event::FoldReplaced(frame) => put_frame(&mut self.frames, frame),
-            Event::ItemFinding(item) => self.items.push(item),
-            Event::Profile(profile) => self.profiles.push(profile),
+            Event::SegmentClosed(progress) => {
+                segment(&mut self.segments, progress.segment())
+                    .evidence
+                    .progress = Some(progress);
+            }
+            Event::Fold(frame) | Event::FoldReplaced(frame) => put_frame(
+                &mut segment(&mut self.segments, frame.segment).frames,
+                frame,
+            ),
+            Event::ItemFinding(item) => segment(&mut self.segments, item.segment)
+                .evidence
+                .items
+                .push(item),
+            Event::Profile(profile) => segment(&mut self.segments, profile.segment)
+                .evidence
+                .profiles
+                .push(profile),
+            Event::SegmentRecoveryRefusal(refusal) => {
+                segment(&mut self.segments, refusal.segment)
+                    .evidence
+                    .refusal = Some(refusal);
+            }
+            Event::Storage {
+                segment: ordinal,
+                finding,
+            } => segment(&mut self.segments, ordinal)
+                .evidence
+                .storage
+                .push(finding),
+            Event::Sealing(notice) => segment(&mut self.segments, notice.key().0)
+                .evidence
+                .sealing
+                .push(notice),
+            Event::UncommittedTail {
+                segment: ordinal,
+                tail,
+            } => segment(&mut self.segments, ordinal).evidence.tail = Some(tail),
             Event::Identifier(arrival, _)
             | Event::Arrival(arrival, _)
             | Event::IndexClaim(arrival, _, _) => {
@@ -155,45 +217,137 @@ impl Delivered {
         end: bool,
         labelling: ReadLabellingLimits,
     ) -> Result<Vec<u8>, ReadStopped> {
+        let dispatch = || {
+            let mut bytes = Vec::new();
+            assert!(
+                stream
+                    .write_dispatch_read_result(
+                        end,
+                        &[],
+                        labelling,
+                        |_, _| panic!("generation 2 only"),
+                        &mut bytes,
+                    )
+                    .unwrap()
+            );
+            Ok(bytes)
+        };
+        if stream.dispatch_stopped {
+            return dispatch();
+        }
         let mut cursor = ResultCursor::default();
-        let mut frames: Vec<_> = self
-            .frames
+        let mut segments: Vec<_> = self
+            .segments
             .iter()
-            .map(|frame| frame.try_clone().unwrap())
+            .map(|live| Segment {
+                evidence: live.evidence.clone(),
+                frames: live
+                    .frames
+                    .iter()
+                    .map(|frame| frame.try_clone().unwrap())
+                    .collect(),
+            })
             .collect();
         let changes = stream
             .result_delta(end, &mut cursor, |change| {
                 if let FrameFoldChange::Set(frame) = change {
-                    put_frame(&mut frames, frame.try_clone().unwrap());
+                    put_frame(
+                        &mut segment(&mut segments, frame.segment).frames,
+                        frame.try_clone().unwrap(),
+                    );
                 }
             })
             .map_err(read_stop)?;
         let point = cursor.observed_point().expect("captured stream point");
-        assert_eq!(point.segment_count, 1, "one segment in the selected inputs");
-        let progress = changes.segments().find_map(|change| match change {
-            SegmentProgressChange::Set(progress) => Some(progress),
-            SegmentProgressChange::Remove(_) => None,
-        });
-        let opener = self.opener.expect("settled opener");
-        let mut report =
-            ForwardSegmentReport::new(opener, point.segment_end.expect("segment end"), progress);
-        report.frames = &frames;
-        report.items = &self.items;
-        let mut profiles = self.profiles.clone();
+        if point.segment_count == 0 {
+            return dispatch();
+        }
+        let mut bytes = Vec::new();
+        for change in changes.openers() {
+            if let OpenerChange::Set(opener) = change {
+                segment(&mut segments, opener.segment).evidence.opener = Some(opener);
+            }
+        }
+        for change in changes.segments() {
+            if let SegmentProgressChange::Set(progress) = change {
+                segment(&mut segments, progress.segment()).evidence.progress = Some(progress);
+            }
+        }
+        for change in changes.items() {
+            if let ItemFindingChange::Set(item) = change {
+                segment(&mut segments, item.segment)
+                    .evidence
+                    .items
+                    .push(item);
+            }
+        }
         for change in changes.iter() {
             match change {
                 PointChange::Profile {
                     finding,
                     present: true,
-                } => profiles.push(finding),
-                PointChange::UncommittedTail { segment: 0, tail } => report.uncommitted = tail,
+                } => segment(&mut segments, finding.segment)
+                    .evidence
+                    .profiles
+                    .push(finding),
+                PointChange::UncommittedTail {
+                    segment: ordinal,
+                    tail,
+                } => segment(&mut segments, ordinal).evidence.tail = tail,
+                PointChange::SegmentRecoveryRefusal(Some(refusal)) => {
+                    segment(&mut segments, refusal.segment).evidence.refusal = Some(refusal);
+                }
+                PointChange::Sealing {
+                    notice,
+                    present: true,
+                } => segment(&mut segments, notice.key().0)
+                    .evidence
+                    .sealing
+                    .push(notice),
+                PointChange::Storage(findings) => segments
+                    .last_mut()
+                    .unwrap()
+                    .evidence
+                    .storage
+                    .extend(findings.into_iter().flatten()),
+                PointChange::ProjectedStorage {
+                    offset,
+                    finding: Some(finding),
+                } => {
+                    let owner = segments
+                        .iter_mut()
+                        .rev()
+                        .find(|s| s.evidence.opener.unwrap().offset <= offset)
+                        .unwrap();
+                    owner.evidence.storage.push(finding);
+                }
                 _ => {}
             }
         }
-        report.profiles = &profiles;
-        let mut bytes = Vec::new();
+        let reports: Vec<_> = segments
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                let evidence = &record.evidence;
+                let next = segments.get(index + 1).and_then(|s| s.evidence.opener);
+                let end = next
+                    .map_or(point.segment_end, |opener| opener.preceding_segment_end())
+                    .unwrap();
+                let mut report =
+                    ForwardSegmentReport::new(evidence.opener.unwrap(), end, evidence.progress);
+                report.next_opener = next;
+                report.frames = &record.frames;
+                report.items = &evidence.items;
+                report.profiles = &evidence.profiles;
+                report.storage = &evidence.storage;
+                report.sealing = &evidence.sealing;
+                report.uncommitted = evidence.tail;
+                report.recovery_refusal = evidence.refusal;
+                report
+            })
+            .collect();
         stream
-            .write_segmented_read_result(&cursor, &[report], labelling, &mut bytes)
+            .write_segmented_read_result(&cursor, &reports, labelling, &mut bytes)
             .expect("native forward report");
         Ok(bytes)
     }
@@ -264,15 +418,28 @@ fn feed_to(
     bytes: &[u8],
     chunk_size: usize,
 ) -> Result<(), ReadStopped> {
+    // The terminal generation refusal has a P7 dispatch report. No
+    // additional feed or segment projection is valid on that stream.
+    if stream.dispatch_stopped {
+        return Ok(());
+    }
     for chunk in bytes.chunks(chunk_size) {
-        stream
-            .feed(chunk, |event| delivery.accept(event))
-            .map_err(read_stop)?;
+        match stream.feed(chunk, |event| delivery.accept(event)) {
+            Ok(()) => {}
+            Err(ReadFailure::Generation(_)) if stream.dispatch_stopped => break,
+            Err(error) => return Err(read_stop(error)),
+        }
     }
     Ok(())
 }
 
-fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> Observation {
+fn replay(
+    input: &[u8],
+    case: &Json,
+    chunk_size: usize,
+    detail: PointDetail,
+    implicit: Option<&cbor::Value>,
+) -> Observation {
     assert_eq!(text(&case["capacity"]["access"]), "forward");
     let (capacity, work, labelling) = limits(&case["capacity"]);
     let inputs = case.get("read");
@@ -283,14 +450,15 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> 
         );
         array(&inputs["held_keys"])
             .iter()
-            .map(|key| hex::decode(text(&key[2])).expect("held public key hex"))
+            .map(|key| hex::decode(text(held_fields(key)[2])).expect("held public key hex"))
             .collect()
     });
     let start = || {
-        let signatures = inputs.map_or_else(SignatureInputs::default, |inputs| {
-            signature_inputs(inputs, &public_keys)
-        });
-        Stream::with_work(capacity, work, signatures, None)
+        let signatures = inputs.map_or_else(
+            || whole::implicit_keys(implicit.expect("implicit P7 key inputs")),
+            |inputs| signature_inputs(inputs, &public_keys),
+        );
+        Stream::core_with_work(capacity, work, signatures, None)
     };
     let mut stream = start();
     let mut delivery = Delivered::default();
@@ -345,7 +513,8 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> 
             ("listing", Json::array(delivery.listing.iter().cloned())),
             ("result_sha256", Json::from(digest(&report).as_str())),
         ];
-        if !matches!(detail, PointDetail::Work) {
+        // The schedule names the output fields at each boundary.
+        if !matches!(detail, PointDetail::Work) && point.get("segments").is_some() {
             fields.extend(prefix::details(&report));
         }
         points.push(Json::object(fields));
@@ -364,22 +533,49 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> 
     }
 }
 
-fn observe_job(root: &Path, job: &Json, suite: &str) -> Json {
+fn observe_job(
+    root: &Path,
+    job: &Json,
+    suite: &str,
+    case: &Json,
+    inputs: Option<&cbor::Value>,
+) -> Json {
     let id = text(&job["id"]);
-    let (entry, row) = id.rsplit_once('#').expect("case entry and row");
-    let row = row.parse::<usize>().expect("numeric row");
+    let (entry, _) = id.rsplit_once('#').expect("case entry and row");
     assert_eq!(text(&job["scope"]), "current");
-    assert_eq!(text(&job["access"]), "forward");
+    let access = text(&job["access"]);
     assert_eq!(text(&job["suite_sha256"]), suite);
     assert!(job.get("recipe").is_none(), "{id}: source needs a recipe");
     let supplemental_work = array(&job["fields"])
         .iter()
         .any(|field| text(field) == "result");
-    let description = load_json(&root.join(entry));
-    let case = &array(&description["cases"])[row];
-    let input = fs::read(root.join(text(&job["input_file"]))).expect("authenticated byte input");
+    let input = whole::input(root, text(&job["input_file"]));
     let measured = digest(&input);
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
+    if access == "sparse" {
+        return sparse::observe(job, suite, case, &input, &measured);
+    }
+    if access == "whole" {
+        return whole::observe(
+            job,
+            suite,
+            case,
+            &input,
+            &measured,
+            inputs.expect("whole inputs"),
+        );
+    }
+    if array(&job["fields"]).len() == 1 {
+        return direct_forward(
+            job,
+            suite,
+            case,
+            &input,
+            &measured,
+            inputs.expect("forward inputs"),
+        );
+    }
+    assert_eq!(access, "forward", "{id}");
     let detail = if supplemental_work {
         PointDetail::Work
     } else if entry == "P7/stream-every-prefix.json" {
@@ -387,15 +583,15 @@ fn observe_job(root: &Path, job: &Json, suite: &str) -> Json {
     } else {
         PointDetail::Prefix
     };
-    let wide = replay(&input, case, input.len(), detail);
+    let wide = replay(&input, case, input.len(), detail, inputs);
     assert!(
-        wide == replay(&input, case, 1, detail),
+        wide == replay(&input, case, 1, detail, inputs),
         "{id}: byte fragmentation changed the observation"
     );
     if id == "P7/stream-chunking.json#0" {
         for chunk_size in [7, 4096] {
             assert!(
-                wide == replay(&input, case, chunk_size, detail),
+                wide == replay(&input, case, chunk_size, detail, inputs),
                 "{id}: {chunk_size}-byte chunks changed the observation"
             );
         }
@@ -427,29 +623,184 @@ fn observe_job(root: &Path, job: &Json, suite: &str) -> Json {
     Json::object(fields)
 }
 
+/// Exercise the whole received prefix at declared end with both chunkings.
+/// P7 §3.7 omits the reference encoder under forward access.
+fn direct_forward(
+    job: &Json,
+    suite: &str,
+    case: &Json,
+    input: &[u8],
+    measured: &str,
+    keys: &cbor::Value,
+) -> Json {
+    let id = text(&job["id"]);
+
+    let (limits, work, labelling) = limits(&case["capacity"]);
+    let read = |width| {
+        let mut stream = Stream::core_with_work(limits, work, whole::implicit_keys(keys), None);
+        let mut delivery = Delivered::default();
+        feed_to(&mut stream, &mut delivery, input, width)
+            .unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        delivery
+            .report(&stream, true, labelling)
+            .unwrap_or_else(|error| panic!("{id}: {error:?}"))
+    };
+    let result = read(input.len().max(1));
+    assert!(result == read(1), "{id}: fragmentation changes the result");
+    Json::object([
+        ("id", Json::from(id)),
+        ("suite_sha256", Json::from(suite)),
+        ("input_sha256", Json::from(measured)),
+        ("read_result", Json::from(hex::encode(&result).as_str())),
+    ])
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and current job list"]
+fn registry_three_forward_results() {
+    run_selection(Selection::DirectForward);
+}
+
+pub(super) const PREFIX_JOBS: &[&str] = &[
+    "P7/stream-chunking.json#0",
+    "P7/stream-end-declared.json#0",
+    "P7/stream-every-prefix.json#0",
+    "P7/stream-every-prefix.json#1",
+    "P7/stream-every-prefix.json#2",
+    "P7/stream-prefix-guarantee.json#0",
+    "P7/stream-prefix-guarantee.json#1",
+    "P7/stream-prefix-guarantee.json#2",
+    "P7/stream-prefix-guarantee.json#3",
+    "P7/stream-prefix-guarantee.json#4",
+];
+
+fn forward_result(job: &Json) -> bool {
+    if text(&job["access"]) != "forward" || PREFIX_JOBS.contains(&text(&job["id"])) {
+        return false;
+    }
+    match array(&job["fields"]) {
+        [field] => text(field) == "read_result",
+        [result, points] => text(result) == "read_result" && text(points) == "stream_points",
+        _ => false,
+    }
+}
+
 pub(super) fn run_jobs(expected: &[&str]) {
-    let settings =
-        |key| PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")));
+    run_selection(Selection::Forward(expected));
+}
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Forward(&'a [&'a str]),
+    DirectForward,
+    Whole,
+    Sparse,
+}
+
+fn settings(key: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")))
+}
+
+fn vectors() -> (PathBuf, String) {
     let root = settings("PURRDF_GTS_QUALIFICATION_VECTORS");
-    let jobs = fs::read_to_string(settings("PURRDF_GTS_QUALIFICATION_JOBS"))
-        .expect("qualification job list");
     let suite = digest(&fs::read(root.join("SHA256SUMS")).expect("suite manifest"));
+    assert_eq!(
+        suite, "e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13",
+        "GTS suite manifest"
+    );
+    (root, suite)
+}
+
+const CURRENT: &str = "1299ac18eb816ab5c1cfb764b701a7252f43841cf34ad82626233457e2ea91d2";
+
+fn schedule(key: &str, expected: Option<&str>) -> Vec<Json> {
+    let jobs = fs::read_to_string(settings(key)).expect("qualification job list");
+    if let Some(expected) = expected {
+        assert_eq!(digest(jobs.as_bytes()), expected, "{key} JSONL schedule");
+    }
     let jobs: Vec<_> = jobs
         .lines()
         .map(|line| json::read(line).expect("qualification job JSON"))
         .collect();
     let mut identities: Vec<_> = jobs.iter().map(|job| text(&job["id"])).collect();
     identities.sort_unstable();
-    assert_eq!(identities, expected, "selected current forward jobs");
-    let observations: Vec<_> = jobs
-        .iter()
-        .map(|job| observe_job(&root, job, &suite))
-        .collect();
+    assert!(!identities.is_empty(), "empty job selection");
+    assert!(
+        identities.windows(2).all(|ids| ids[0] != ids[1]),
+        "duplicate job"
+    );
+    jobs
+}
+
+fn run_selection(selection: Selection<'_>) {
+    let (root, suite) = vectors();
+    let jobs = schedule(
+        "PURRDF_GTS_QUALIFICATION_JOBS",
+        (!matches!(selection, Selection::Forward(_))).then_some(CURRENT),
+    );
+    if let Selection::Forward(expected) = selection {
+        let mut identities: Vec<_> = jobs.iter().map(|job| text(&job["id"])).collect();
+        identities.sort_unstable();
+        assert_eq!(identities, expected, "selected forward jobs");
+    } else {
+        assert_eq!(jobs.len(), 4_397, "current schedule");
+    }
     let output = settings("PURRDF_GTS_QUALIFICATION_OUTPUT");
     let mut writer = BufWriter::new(File::create_new(&output).expect("new observation output"));
-    for observed in observations {
+    let mut count = 0;
+    let mut description = None;
+    for job in &jobs {
+        match selection {
+            Selection::DirectForward if !forward_result(job) => continue,
+            Selection::Whole if !whole::requested(job) => continue,
+            Selection::Sparse if text(&job["access"]) != "sparse" => continue,
+            _ => {}
+        }
+        let id = text(&job["id"]);
+        let (entry, row) = id.rsplit_once('#').expect("case entry and row");
+        let row = row.parse::<usize>().expect("numeric row");
+        if !matches!(description, Some((name, _)) if name == entry) {
+            description = Some((entry, load_json(&root.join(entry))));
+        }
+        let (_, document) = description.as_ref().expect("loaded case description");
+        let case = &array(&document["cases"])[row];
+        let inputs = match selection {
+            Selection::Whole => {
+                let Some(inputs) = whole::core_inputs(case) else {
+                    continue;
+                };
+                Some(inputs)
+            }
+            Selection::DirectForward | Selection::Forward(_)
+                if !array(&job["fields"])
+                    .iter()
+                    .any(|field| text(field) == "result") =>
+            {
+                let [readers, registry, profiles, capacity, marks, keys] = whole::declaration(case);
+                if prefix::uint(&readers) != 1 || !prefix::array(&profiles).is_empty() {
+                    continue;
+                }
+                assert_eq!(prefix::uint(&registry), crate::v2::REGISTRY_VERSION, "{id}");
+                assert_eq!(prefix::array(&capacity)[10], cbor::Value::from(2_u8));
+                assert_eq!(prefix::array(&marks), [cbor::Value::from(1_u8)]);
+                Some(keys)
+            }
+            _ => None,
+        };
+        let observed = observe_job(&root, job, &suite, case, inputs.as_ref());
         writeln!(writer, "{}", json::write_compact(&observed)).expect("write observation");
+        count += 1;
     }
+    assert_eq!(
+        count,
+        match selection {
+            Selection::Forward(expected) => expected.len(),
+            Selection::Whole => 2_429,
+            Selection::DirectForward => 89,
+            Selection::Sparse => 100,
+        },
+        "selected observation count"
+    );
     writer.flush().expect("flush observations");
 }
 
@@ -464,4 +815,6 @@ fn registry_three_forward_work_observations() {
 }
 
 mod prefix;
+mod sparse;
 mod supplemental;
+mod whole;

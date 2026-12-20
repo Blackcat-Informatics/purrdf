@@ -85,6 +85,18 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: "How many chunks of a plan or second closures of a join are running on the current thread; it is raised and lowered by one guard around a synchronous closure that cannot suspend, so no job's count is ever live across a suspension.",
     },
     ThreadLocal {
+        file: "crates/gts/src/v2/certification/qualification.rs",
+        name: "EVIDENCE_OPERATIONS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/gts/src/v2/header/resync.rs",
+        name: "MARKER_STEPS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
         file: "crates/shex/src/validate/matcher.rs",
         name: "SEARCH_WORK",
         safety: Safety::NotCompiledIn,

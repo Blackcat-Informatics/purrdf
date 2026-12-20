@@ -499,16 +499,17 @@ impl Segment {
         let reference = wire.payload.reference_position();
         let payload = match evidence {
             FramePayload::Checked(prepared) => prepared.restore(&envelope)?,
-            FramePayload::Stored(stored) => {
-                context
-                    .decode_errors
-                    .checked(envelope.check_decoded_payload(
-                        wire.payload,
-                        stored,
-                        &mut context.payload,
-                        &self.direct.before(self.chain.next_ordinary()),
-                    ))?
-            }
+            FramePayload::Stored(stored) => context.payload_mode.checked(
+                envelope.check_decoded_payload(
+                    wire.payload,
+                    stored,
+                    &mut context.payload,
+                    &self
+                        .direct
+                        .before(self.chain.next_ordinary())
+                        .with_spool(context.payload_mode.spool()),
+                ),
+            )?,
         };
         let checked = envelope.finish_prepared(&wire, payload, &context.payload);
         let kind = checked.kind;
@@ -593,6 +594,7 @@ impl Segment {
                         link: link.state,
                         payload: ObservedPayload::of(&checked.payload.state),
                     },
+                    context.payload_mode.spool(),
                 )
                 .map_err(|error| {
                     ReadFailure::Segment(crate::v2::SegmentCheckError::Payload(error))

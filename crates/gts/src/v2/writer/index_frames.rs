@@ -181,16 +181,12 @@ impl<W: Write> SegmentWriter<W> {
     /// its unit and permits tests of guessed bytes.
     ///
     /// # Errors
-    /// Returns [`SegmentWriteError::SummaryRegistry`] for a segment below
-    /// registry version three, [`SegmentWriteError::Summary`] for a frame a
+    /// Returns [`SegmentWriteError::Summary`] for a frame a
     /// reader refuses at admission and a sink or allocation error otherwise.
     /// An admission refusal leaves the index order unchanged and the writer
     /// usable. It may flush pending term definitions before checking the
     /// index. The refused index frame itself is not written.
     pub fn add_string_index(&mut self, index: &StringIndex) -> Result<Digest, SegmentWriteError> {
-        if !self.references {
-            return Err(SegmentWriteError::SummaryRegistry);
-        }
         self.ensure_open()?;
         self.flush_pending_terms()?;
         let payload = string_index_payload(&index.filter)?;
@@ -216,9 +212,6 @@ impl<W: Write> SegmentWriter<W> {
     /// # Errors
     /// As [`Self::add_string_index`].
     pub fn add_source_index(&mut self, index: &SourceIndex) -> Result<Digest, SegmentWriteError> {
-        if !self.references {
-            return Err(SegmentWriteError::SummaryRegistry);
-        }
         self.ensure_open()?;
         self.flush_pending_terms()?;
         let payload = source_index_payload(index)?;
@@ -314,8 +307,7 @@ mod tests {
     }
 
     fn segment() -> Segment {
-        let mut writer =
-            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         let lexical = writer.add_value(b"a lexical form held by a value").unwrap();
         let octets = writer.add_value(b"octets held by a value").unwrap();
         let terms = writer.range.count().get() - 1;
@@ -527,8 +519,7 @@ mod tests {
             TripleComponent,
         };
 
-        let mut writer =
-            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer
             .write_term_batch(
                 &[
@@ -655,8 +646,7 @@ mod tests {
     fn range_distinguishes_admitted_and_unavailable_reference_terms() {
         use SummaryClaim::{Contradicted, Unverified, Verified};
 
-        let mut writer =
-            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         let text = "a lexical form held by a value";
         let lexical = writer.add_value(text.as_bytes()).unwrap();
         let zero = LiteralValue::Integer(0);

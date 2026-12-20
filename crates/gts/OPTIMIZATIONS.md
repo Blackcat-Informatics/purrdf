@@ -26,16 +26,46 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 - **Shared recovery lookahead.** A failed item in `v2::forward::Stream` is
   decided once its 4 KiB resynchronization lookahead is held. When the item
   after it fails as well, its run takes over the walked lookahead and its
-  buffer instead of walking, copying and replaying the same bytes again, and
-  the candidate scan stops once every marker that could start inside the
-  failed item has been seen. Adjacent failed items that hold no marker
-  candidate therefore cost their own bytes plus one lookahead, not one
-  lookahead each; a failed item that holds a candidate still scans up to the
-  lookahead for its decision. The charge for the held items of a loss reads
-  the opaque items of the held bytes once: a later loss continues the run of
-  opaque items its predecessor read instead of reading them again. Every
-  decision is made at the same input position, so events and results are
-  unchanged.
+  buffer. The matcher stops at the end of the failed item unless a
+  partial marker starts inside it. Only an unresolved candidate needs
+  further bytes after the marker decision. Adjacent failures without
+  candidates cost their own bytes plus one lookahead. When framing stays
+  fixed, only a new frame can add cryptographic work at a later boundary.
+  The live credit check processes each complete item boundary even
+  when one feed crosses several. The window records the last possible
+  frame start and the absolute offsets of complete resync markers.
+  Each retained occurrence keeps its placement boundary and verdict.
+  A partial candidate also keeps a framing cursor and up to 4 KiB of
+  input. The window releases entries that precede the next run.
+  Concurrent observations share a lock per occurrence. They reuse
+  the place and identifier checks, apply their own byte boundary and
+  pay the charge from their own remaining credit. A marker can expose
+  a frame in the preceding passing item or the unfinished suffix.
+  The last projection supplies the start of that range. A recovered
+  suffix borrows the same marker index and spends credit only for
+  the source boundary being observed. The whole reader and the
+  forward projection can hold one passing frame until the next
+  framing decision. An item no longer than the depth limit cannot
+  contain a refusal inside an embedded candidate. For a longer
+  frame the delay keeps its link out of the result if the scan stops
+  inside it. A reference can borrow its checked payload during the
+  decision without writing another copy to the target store.
+  A live observation scans eligible complete items and undelimitable
+  regions as it retains each item. It carries the current segment, links
+  and decoded charges through intervening headers and frames. A subsequent
+  loss includes the preceding item's interior unless the item healed or
+  its interior has already been scanned. The framing rule for later
+  item kinds depends on the opener and is independent of the finding
+  the current reader reports. Only a declared end adds
+  the trailing partial item to the search. Each scan uses the result's
+  decoded budget and checks at most 104 prefix bytes before verifying the
+  declared offset. Only a correctly placed candidate incurs a decoded
+  charge. The structural walk then counts depth from the candidate root
+  and stops at the first over-depth byte.
+  The `gts_v2_forward_recovery` group in the `v2_streaming`
+  benchmark measures a fresh reader at default capacity with 4 KiB feeds.
+  It covers repeated one-byte items, repeated initial bytes of longer items,
+  a committed segment before repeated zero bytes, and deterministic noise.
 - **Summary comparison from retained facts.** A registry 3 whole or forward
   read keeps one fact per ordinary frame of a segment, recording its kind and
   whether the frame folded. The read retains the decoded rows of clear row
@@ -158,7 +188,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Skip attested row intervals in a closed segment | Complete `SummaryRead::read` or `SummaryRead::read_forward` with the original image and signature inputs, then call `scan` with a `SummaryGraphQuery`. |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
-| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener). `.with_filter(budget)` reserves space within `bytes` for a blocked Bloom filter. `.with_filter_reservation(budget)` keeps the same insertion limit with filter lookups disabled. `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames. |
+| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame). `.with_filter(budget)` reserves space within `bytes` for a blocked Bloom filter. `.with_filter_reservation(budget)` keeps the same insertion limit with filter lookups disabled. `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames. |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Larger `zstd-rsyncable` units or window | `Writer::set_rsyncable_layout(RsyncableLayout::default().with_unit(n)?.with_window_log(w)?)` (also on `StreamWriter`; `codec::encode_chain_with_layout`; `MediumPlan::rsyncable_layout` in `purrdf-rdf`) |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
@@ -397,10 +427,11 @@ explicit trusted-input choice.
 
 ## Payload reuse
 
-Payload reuse is off unless the writer elects it with a `PayloadReuse` before
-its opener: `SegmentWriter::new_reusing`, `new_with_parity_reusing` and
-`new_live_reusing` open a registry 3 segment that may store a reference, and
-`reusing_payloads` elects it on a registry 3 writer that has written no frame.
+Payload reuse is off by default. The constructors `SegmentWriter::new_reusing`,
+`new_with_parity_reusing` and `new_live_reusing` reserve the index before
+writing the opener. Alternatively, call `reusing_payloads` on a fresh writer
+before the first frame. The opener is identical for both choices and for
+direct storage.
 An elected writer indexes each eligible single-payload frame of at least 64
 bytes (the compression threshold; a shorter payload is never smaller as a
 reference) by frame type and the first 8 bytes of its payload digest. It
@@ -460,9 +491,9 @@ filter on this mostly repeated input.
 Reading costs more allocation: the reader keeps direct payload
 bytes until the end of their segment so a reference can resolve (borrowed for a
 plain payload in the whole read, copied for a compressed payload and in the
-forward reader). The forward reader keeps these copies for every registry 3
-segment, whether or not it holds a reference, and the writer's reuse bounds do
-not limit them. Their size is at most the segment's charged decoded bytes, so
+forward reader). The general forward reader keeps these copies for every
+registry 3 segment, whether or not it holds a reference. The writer's
+reuse bounds do not limit them. Their size is at most the segment's charged decoded bytes, so
 `PayloadCapacity::decoded_bytes_per_read`, 64 GiB by default, is their only
 ceiling; a host with less memory lowers that limit. An allocation the
 allocator refuses is returned as a typed payload resource error. In the bench
@@ -471,13 +502,17 @@ the direct one. The sparse reader caches the verified eligible frames of a
 registry 3 segment, held by value in fallibly reserved query storage, so no
 frame is decoded or charged twice.
 
-Electing reuse or the structural closing index is a format commitment for the
-artifact's lifetime. A reader of an earlier registry cannot answer graph or
-member queries from a structurally indexed segment and cannot verify a
-referring payload even when its target is present; these are separate
-capabilities. Writing the earlier format again changes only future output.
-Where rollback must keep these operations on bytes already written, keep a
-reader that supports registry 3 or an earlier-format copy.
+For single-segment extraction, `read_committed_blob` writes direct chunk
+and blob targets to the caller's seekable spool. The reader keeps their
+offsets and lengths and reuses those extents for recipe units. A reference
+pays for a seek, a read and a digest check after its decoded length passes
+the capacity checks. Other eligible payloads, including packs, still use
+the forward reader's in-memory store. The spool trades scratch I/O for
+a smaller heap requirement on large chunked blobs.
+
+Generation 2 always uses registry 3. Readers need support for references
+to verify reused payloads and support for the structural closing index
+to answer indexed graph and member queries.
 
 ## Trade-offs
 

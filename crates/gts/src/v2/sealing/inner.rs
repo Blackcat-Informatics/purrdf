@@ -634,7 +634,7 @@ mod tests {
     }
 
     /// The sealed snapshot of P8-66: empty content, stored plain, one pair
-    /// with a registered role, and the code unassigned below registry 3.
+    /// with a registered role.
     #[test]
     fn a_sealed_snapshot_is_judged_by_its_storage_then_its_pair() {
         const PLAIN: &[u8] = &[0x81, 1];
@@ -643,16 +643,6 @@ mod tests {
             open(&plain(11, &[0x80], &pair, PLAIN), 3).unwrap(),
             pair,
             "a role 1 pair is admitted"
-        );
-        // P2-57: a reader of registry 2 holds the code in a later version.
-        assert_eq!(
-            reason(open(&plain(11, &[0x80], &pair, PLAIN), 2).unwrap_err()).0,
-            MalformedReason::ForbiddenCombination
-        );
-        assert_eq!(
-            reason(open(&plain(12, &[0x80], &pair, PLAIN), 2).unwrap_err()).0,
-            MalformedReason::UnregisteredValue,
-            "the neighbouring unassigned code is unregistered"
         );
         // Step 8: compressed storage is refused, never decompressed.
         let compressed = [0x82, 2, payload::ZSTD as u8];

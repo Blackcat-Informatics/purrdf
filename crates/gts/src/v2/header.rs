@@ -14,7 +14,8 @@ pub(super) const HEADER_CONTEXT: &str = "gts2 header";
 mod resync;
 
 pub(in crate::v2) use resync::{
-    OversizedResync, ResyncMarker, forward_place, forward_tail, resync_offset_from_prefix,
+    OversizedResync, RESYNC_PLACE_BYTES, ResyncMarker, forward_place, forward_tail,
+    resync_offset_from_prefix,
 };
 pub use resync::{
     ResyncCandidate, ResyncDiagnostic, ResyncRefusal, ResyncScan, inspect_resync_diagnostics,
@@ -307,7 +308,7 @@ fn read_lineage<'a>(
     })
 }
 
-/// Write one deterministic registry version 1 header.
+/// Write a deterministic registry 3 header (P2-15).
 ///
 /// The caller supplies any previously checked lineage and selects any
 /// canonical form claim according to the rest of the segment it writes.
@@ -320,18 +321,8 @@ pub fn write_header<W: Write + ?Sized>(
     canonical: Option<CanonicalForm>,
     lineage: Option<Lineage<&[u8; DIGEST_LENGTH]>>,
 ) -> io::Result<()> {
-    write_header_registry(writer, 1, profile, canonical, lineage)
-}
-
-pub(super) fn write_header_registry<W: Write + ?Sized>(
-    writer: &mut W,
-    registry: u64,
-    profile: Option<Profile>,
-    canonical: Option<CanonicalForm>,
-    lineage: Option<Lineage<&[u8; DIGEST_LENGTH]>>,
-) -> io::Result<()> {
     head::write_head(writer, head::ARRAY, 7)?;
-    for value in [HEADER_KIND, GENERATION, registry, BLAKE3_256] {
+    for value in [HEADER_KIND, GENERATION, super::REGISTRY_VERSION, BLAKE3_256] {
         head::write_head(writer, head::UNSIGNED, value)?;
     }
     write_option(writer, profile, |writer, profile| {

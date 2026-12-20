@@ -57,6 +57,7 @@ fn direct(fold: &RdfFold, level: i32) -> Vec<u8> {
 fn direct_canonical_output_equals_write_read_compact_at_the_reference_level() {
     let fold = fold(64);
     let segment = write_rdf_segment(&fold, Vec::new()).unwrap();
+    assert_eq!(&segment[..4], &[0x87, 1, 2, 3]);
     let ReadGraph::Second(source) = read(&segment, ReadCapacity::default()).unwrap() else {
         panic!("the plain segment reads as GTS v2 generation 2");
     };
@@ -75,6 +76,7 @@ fn direct_canonical_output_equals_write_read_compact_at_the_reference_level() {
         panic!("the plain fold compacts");
     };
     assert_eq!(exact.total(), one_pass);
+    assert_eq!(&pipeline[..4], &[0x87, 1, 2, 3]);
     assert_eq!(direct(&fold, 12), pipeline);
 
     let mut insufficient = LabellingCapacity::new(u64::MAX, one_pass.checked_sub(1).unwrap());

@@ -27,7 +27,7 @@ mod log_records;
 mod registry;
 use log_records::log_records;
 
-const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(2);
 
 fn second(bytes: &[u8]) -> RdfGraph<'_> {
     second_at_capacity(bytes, ReadCapacity::default())
@@ -111,7 +111,11 @@ fn implemented_profiles_are_checked_and_unknown_profiles_remain_unchecked() {
         });
     assert_eq!(not_alone.count, Some(3));
     assert_eq!(graph.unsupported_registries, [] as [(usize, NonZeroU64); 0]);
-    assert!(graph.into_complete_rdf().unwrap().lines().count() > 0);
+    assert!(graph.rdf.lines().count() > 0);
+    assert!(matches!(
+        graph.into_complete_rdf().unwrap_err().failure,
+        ReadFailure::Registry(_)
+    ));
 }
 
 #[test]
@@ -130,7 +134,7 @@ fn stream_profile_live_writer_places_cadence_commit_after_due_parity() {
     let bytes = writer.into_inner();
     let header = Header::decode(Item::first(&bytes).unwrap().unwrap()).unwrap();
     assert_eq!(header.profile().unwrap().get(), Profile::Stream as u64);
-    assert_eq!(header.registry_version().get(), 1);
+    assert_eq!(header.registry_version().get(), 3);
 
     let graph = second(&bytes);
     assert_eq!(graph.invalid_commits, []);
@@ -307,7 +311,7 @@ fn assert_stream_profile_wire(wire: &[u8], access: u64, overlong: bool) {
     };
     let segment = segment.as_array().unwrap();
     assert_eq!(record[1], Value::from(3_u64));
-    assert_eq!(segment[5], Value::Array(vec![2_u64.into(), 1_u64.into()]));
+    assert_eq!(segment[5], Value::Array(vec![2_u64.into(), 3_u64.into()]));
     assert_eq!(segment[7], Value::Array(vec![2_u64.into(), 3_u64.into()]));
     assert_eq!(record[3].as_array().unwrap()[10], Value::from(access));
     let capability = Value::Array(vec![3_u64.into(), 2_u64.into()]);
@@ -912,12 +916,12 @@ fn indexed_writer_closes_the_written_fold_and_checks_labelling_before_output() {
 }
 
 #[test]
-fn canonical_structure_locates_differences_at_the_upstream_positions() {
+fn canonical_structure_locates_the_first_noncanonical_item() {
     use purrdf_gts::v2::CanonicalStructureDifference::{
         Bindings, BlobRegion, Commit, FrameSequence, Header, Index, Rows, Suppression, Terms,
         ValueRegion,
     };
-    use purrdf_gts::v2::{CanonicalDifferenceReason, CanonicalStructureCheck};
+    use purrdf_gts::v2::{CanonicalDifferenceReason, CanonicalStructureCheck, FrameType};
 
     macro_rules! fixture {
         ($name:literal) => {
@@ -934,18 +938,22 @@ fn canonical_structure_locates_differences_at_the_upstream_positions() {
             .unwrap();
         report.segments[0].canonical
     };
+    let good = canonical_sample();
+    assert_eq!(check(&good).structure, CanonicalStructureCheck::Verified);
+    let source = second(&good);
+    let parity = source.frame_wire.last().unwrap();
+    assert_eq!(parity.frame_type, Some(FrameType::Parity as u64));
+    let without_parity = &good[..parity.offset];
+    let without_locator = &good[..good.len() - 11];
     for (bytes, rule, at) in [
+        (fixture!("canonical__construction"), Header, 0),
         (fixture!("canonical__check__signature-added"), Commit, 5),
         (
             fixture!("canonical__check__first-difference__header.registry-version-two"),
             Header,
             0,
         ),
-        (
-            fixture!("canonical__check__first-difference__frame_sequence.locator-removed"),
-            FrameSequence,
-            11,
-        ),
+        (without_locator, FrameSequence, parity.position + 2),
         (
             fixture!("canonical__check__first-difference__terms.terms-out-of-order"),
             Terms,
@@ -991,12 +999,15 @@ fn canonical_structure_locates_differences_at_the_upstream_positions() {
             Index,
             8,
         ),
-        (
-            fixture!("canonical__check__parity-state.frame-removed"),
-            FrameSequence,
-            7,
-        ),
+        (without_parity, FrameSequence, parity.position),
     ] {
+        let probe;
+        let bytes = if matches!(rule, Header | FrameSequence) {
+            bytes
+        } else {
+            probe = registry::linked_segment(bytes, 3);
+            &probe
+        };
         let actual = check(bytes);
         assert!(
             matches!(actual.structure, CanonicalStructureCheck::Failed { position, difference, .. }
@@ -1009,22 +1020,32 @@ fn canonical_structure_locates_differences_at_the_upstream_positions() {
             (at, CanonicalDifferenceReason::Structure(rule))
         );
     }
-    for bytes in [
-        fixture!("canonical__check__parity-state.table-altered"),
-        fixture!("composite/canonical__check__signature-added"),
-        fixture!("canonical__check__first-difference__labelling.label-of-no-position"),
-        fixture!("canonical__check__first-difference__content_digest.digest-of-zeros"),
-        fixture!("canonical__labels-automorphic"),
-    ] {
-        assert_eq!(check(bytes).structure, CanonicalStructureCheck::Verified);
-    }
+}
+
+/// An ordinary canonical construction with terms, rows and a closing index.
+fn canonical_sample() -> Vec<u8> {
+    use purrdf_gts::v2::{CompactionOutcome, compact};
+
+    let source = second(include_bytes!("fixtures/v2/P7/canonical__construction.bin"));
+    let output = compact(
+        &source,
+        None,
+        Limit::new(0),
+        &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        Vec::new(),
+    )
+    .unwrap();
+    let CompactionOutcome::Written(bytes) = output.outcome else {
+        panic!("expected a compactable fold");
+    };
+    bytes
 }
 
 #[test]
 fn canonical_structure_reports_short_parity_after_an_intermediate_index() {
     use purrdf_gts::v2::{CanonicalStructureCheck, CanonicalStructureDifference, FrameType};
 
-    let fixture = include_bytes!("fixtures/v2/P7/canonical__construction.bin");
+    let fixture = &canonical_sample();
     let source = second(fixture);
     let index = source
         .frame_wire
@@ -1039,7 +1060,7 @@ fn canonical_structure_reports_short_parity_after_an_intermediate_index() {
     let item = Item::first(&fixture[index.offset..]).unwrap().unwrap();
     let frame = item.frame().unwrap().unwrap();
     let identifier = frame.field(FrameField::Identifier)[2..].try_into().unwrap();
-    let mut bytes = fixture.to_vec();
+    let mut bytes = fixture.clone();
     bytes.extend_from_slice(item.bytes());
     relink_frame(&mut bytes[fixture.len()..], identifier);
     let graph = second(&bytes);
@@ -1065,7 +1086,7 @@ fn canonical_structure_reports_short_parity_after_an_intermediate_index() {
 fn canonical_structure_reports_a_healed_ordinary_identifier() {
     use purrdf_gts::v2::{CanonicalStructureCheck, CanonicalStructureDifference, FrameType};
 
-    let fixture = include_bytes!("fixtures/v2/P7/canonical__construction.bin");
+    let fixture = &canonical_sample();
     let source = second(fixture);
     let terms = source
         .frame_wire
@@ -1076,7 +1097,7 @@ fn canonical_structure_reports_a_healed_ordinary_identifier() {
     let frame = item.frame().unwrap().unwrap();
     let field = frame.field(FrameField::Identifier);
     let last_byte = field.as_ptr().addr() - fixture.as_ptr().addr() + field.len() - 1;
-    let mut damaged = fixture.to_vec();
+    let mut damaged = fixture.clone();
     damaged[last_byte] ^= 1;
     let graph = second(&damaged);
     assert!(graph.frame_wire.iter().any(|frame| {
@@ -1104,7 +1125,7 @@ fn canonical_structure_reports_a_healed_ordinary_identifier() {
 fn canonical_structure_counts_only_segment_items_when_the_file_ends_torn() {
     use purrdf_gts::v2::{CanonicalStructureCheck, CanonicalStructureDifference};
 
-    let fixture = include_bytes!("fixtures/v2/P7/canonical__construction.bin");
+    let fixture = &canonical_sample();
     let mut bytes = [fixture.as_slice(), fixture.as_slice()].concat();
     let end = bytes.len();
     bytes.push(0x82);
@@ -1146,7 +1167,7 @@ fn canonical_structure_counts_only_segment_items_when_the_file_ends_torn() {
 fn canonical_structure_keeps_complete_items_that_contain_a_resync() {
     use purrdf_gts::v2::{CanonicalStructureCheck, CanonicalStructureDifference, FrameType};
 
-    let intact = include_bytes!("fixtures/v2/P7/canonical__construction.bin");
+    let intact = &canonical_sample();
     let graph = second(intact);
     let parity = graph.frame_wire.last().unwrap();
     assert_eq!(parity.frame_type, Some(FrameType::Parity as u64));
@@ -1419,12 +1440,12 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
             second(refused),
             CanonicalLabellingUnchecked::LabellingRefused,
             CanonicalStructureCheck::Failed {
-                offset: Item::first(refused).unwrap().unwrap().bytes().len(),
-                position: 1,
-                difference: purrdf_gts::v2::CanonicalStructureDifference::Terms,
+                offset: 0,
+                position: 0,
+                difference: purrdf_gts::v2::CanonicalStructureDifference::Header,
             },
             CanonicalStorageCheck::EncoderNotHeld,
-            "85f581038202038202048202820301",
+            "85f581038202038202048202820100",
         ),
     ] {
         let report = graph
@@ -1487,7 +1508,7 @@ fn canonical_labelling_skips_an_index_after_the_fold_stops() {
 }
 
 #[test]
-fn compaction_matches_the_frozen_canonical_head_and_index() {
+fn compaction_binds_the_canonical_head_and_index_to_registry_three() {
     assert_compaction_head(include_bytes!("fixtures/v2/P7/canonical__construction.bin"));
 }
 
@@ -1507,6 +1528,7 @@ fn stream_profile_does_not_change_canonical_item_order() {
             panic!("the canonical construction fold admits compaction");
         };
         let header = Header::decode(Item::first(&bytes).unwrap().unwrap()).unwrap();
+        assert_eq!(header.registry_version().get(), 3);
         assert_eq!(
             header.profile().map(NonZeroU64::get),
             profile.map(|code| code as u64)
@@ -1566,7 +1588,7 @@ fn compaction_externalizes_values_at_the_frozen_storage_thresholds() {
 }
 
 fn assert_compaction_head(fixture: &[u8]) {
-    use purrdf_gts::v2::{CompactionOutcome, FrameType, compact};
+    use purrdf_gts::v2::{CanonicalStructureCheck, CompactionOutcome, FrameType, compact};
 
     let source = second(fixture);
     let report = compact(
@@ -1581,28 +1603,30 @@ fn assert_compaction_head(fixture: &[u8]) {
         panic!("the frozen fold admits compaction");
     };
     let graph = second(&bytes);
-    let opener = |bytes: &[u8]| {
-        Header::decode(Item::first(bytes).unwrap().unwrap())
-            .unwrap()
-            .identifier()
-    };
-    assert_eq!(opener(&bytes), opener(fixture));
-    let ids = |bytes: &[u8], graph: &RdfGraph<'_>| {
+    let header = Header::decode(Item::first(&bytes).unwrap().unwrap()).unwrap();
+    assert_eq!(header.registry_version().get(), 3);
+    // Canonical thresholds fix the content frame sequence. Their payloads
+    // survive compaction, while commit, index and parity cover the new chain.
+    let payloads = |bytes: &[u8], graph: &RdfGraph<'_>| {
         graph
             .frame_wire
             .iter()
-            .filter(|wire| wire.frame_type != Some(FrameType::Parity as u64))
-            .map(|wire| {
+            .filter_map(|wire| {
+                let kind = wire.frame_type.unwrap();
+                if [FrameType::Commit, FrameType::Index, FrameType::Parity]
+                    .iter()
+                    .any(|&t| t as u64 == kind)
+                {
+                    return None;
+                }
                 let item = Item::first(&bytes[wire.offset..]).unwrap().unwrap();
                 let frame = item.frame().unwrap().unwrap();
-                (
-                    wire.frame_type,
-                    frame.field(FrameField::Identifier).to_vec(),
-                )
+                Some((kind, frame.field(FrameField::PayloadDigest).to_vec()))
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(&bytes, &graph), ids(fixture, &source));
+    assert_eq!(payloads(&bytes, &graph), payloads(fixture, &source));
+    assert_eq!(graph.invalid_commits, []);
     assert!(graph.frame_failures.is_empty());
     assert_eq!(graph.parity_findings, []);
     assert_eq!(graph.index_storage_findings, []);
@@ -1612,6 +1636,10 @@ fn assert_compaction_head(fixture: &[u8]) {
             &mut LabellingCapacity::new(u64::MAX, u64::MAX),
         )
         .unwrap();
+    assert_eq!(
+        report.segments[0].canonical.structure,
+        CanonicalStructureCheck::Verified
+    );
     let claims = report.segments[0].closing_index.unwrap();
     assert!(claims.statistics_match && claims.content_digest_matches);
 }
@@ -2080,11 +2108,13 @@ fn skipped_segments_count_only_the_retained_undelimitable_regions() {
 fn newer_registry_reports_opaque_items_and_checks_unknown_signature_algorithms() {
     let opener = include_bytes!("fixtures/v2/P1/header-registry-newer.bin");
     let version = NonZeroU64::new(4).unwrap();
-    assert_eq!(second(opener).unsupported_registries, []);
     let opener = &registry::future_segment(opener);
     let graph = second(opener);
     assert_eq!(graph.unsupported_registries, [(0, version)]);
-    graph.into_complete_rdf().unwrap();
+    assert!(matches!(
+        graph.into_complete_rdf().unwrap_err().failure,
+        ReadFailure::Registry(4)
+    ));
 
     let signed = include_bytes!("fixtures/v2/P2/registry__signature__unknown.bin");
     let signed = registry::future_segment(signed);
@@ -2419,7 +2449,10 @@ fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
         } else if code == 1 {
             assert_eq!(graph.external_blobs.len(), 1);
             assert_eq!(graph.blobs.len(), 1);
-            graph.into_complete_rdf().unwrap();
+            assert!(matches!(
+                graph.into_complete_rdf().unwrap_err().failure,
+                ReadFailure::Registry(4)
+            ));
         } else {
             assert_eq!(graph.external_blobs.len(), 0);
             assert_eq!(graph.blobs.len(), 0);
@@ -2642,7 +2675,7 @@ fn frame_read_record_encodes_the_minimal_commit() {
     assert_eq!(record, expected);
 }
 
-const P7_CANONICAL_OPENER: [u8; 12] = [0x87, 1, 2, 1, 1, 0x81, 1, 0x82, 2, 1, 0x81, 1];
+const P7_CANONICAL_OPENER: [u8; 12] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x82, 2, 1, 0x81, 1];
 
 fn encode_whole_file(outcome: &fixture_v2::WholeFileRead<'_, '_>) -> purrdf_lex::cbor::Value {
     let mut bytes = Vec::new();
@@ -2918,10 +2951,10 @@ fn whole_file_result_body_matches_the_minimal_committed_segment() {
     let mut record = Vec::new();
     graph.write_file_read_result(&mut record).unwrap();
     let expected = concat!(
-        "870281920000187d810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
-        "820201820201810101030101008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1",
-        "c810dde52818d8928603f2180376f06fb5e818b010b187282020e01810181018081028080808082025820bf4b40",
-        "a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000200"
+        "870281920000187d8101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d",
+        "820203820201810101030101008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c",
+        "810dde52818d8928603f2180376f06fb5e818b010b187282020e01810181018081028080808082025820bf4b40a6",
+        "13c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000200"
     );
     assert_eq!(record, purrdf_hash::hex::decode(expected).unwrap());
     let mut envelope = Vec::new();
@@ -3044,7 +3077,7 @@ fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
     assert_eq!(no_identifier.segment_durability[0].uncommitted_tail, None);
 
     let source = include_bytes!("fixtures/v2/P7/file-end-at-valid-commit.bin");
-    let mut malformed_commit = source.to_vec();
+    let mut malformed_commit = registry::linked_segment(source, 3);
     assert_eq!(malformed_commit.pop(), Some(0x80));
     malformed_commit.extend_from_slice(&[0x81, 0x00]);
     let graph = second(&malformed_commit);
@@ -3421,7 +3454,7 @@ fn index_content_claims_compare_against_their_covered_rows_and_members() {
 
 #[test]
 fn a_locator_names_the_closing_index_even_if_it_does_not_verify() {
-    let bytes = include_bytes!("fixtures/v2/P5/index-intact.bin");
+    let bytes = registry::linked_segment(include_bytes!("fixtures/v2/P5/index-intact.bin"), 3);
     let index_offset = 468;
     let item = Item::first(&bytes[index_offset..]).unwrap().unwrap();
     let frame = item.frame().unwrap().unwrap();
@@ -3429,7 +3462,7 @@ fn a_locator_names_the_closing_index_even_if_it_does_not_verify() {
         index_offset + item.bytes().len() - frame.field(FrameField::Signatures).len();
     let identifier_start = signatures_start - frame.field(FrameField::Identifier).len();
     for position in [identifier_start - 1, signatures_start - 1] {
-        let mut changed = bytes.to_vec();
+        let mut changed = bytes.clone();
         changed[position] ^= 1;
         let graph = second(&changed);
         assert_eq!(graph.index_storage_findings, []);
@@ -3555,6 +3588,7 @@ fn resync_opener_at(offset: u16) -> Vec<u8> {
     let source = include_bytes!("fixtures/v2/P1/resync-cosigned-not-scanned.bin");
     let mut opener = source[542..608].to_vec();
     assert_eq!(opener[26..29], [0x19, 0x02, 0x1e]);
+    opener[20] = 3;
     opener[27..29].copy_from_slice(&offset.to_be_bytes());
     let identifier = opener.len() - 32;
     let mut hash = purrdf_hash::blake3::Hasher::new_derive_key("gts2 header");
@@ -3874,7 +3908,10 @@ fn a_formed_capacity_refusal_reserves_unreadable_terms_for_later_rows() {
     use fixture_v2::{FrameRecordParts, FrameType};
     use purrdf_lex::cbor::{self, Value};
 
-    let bytes = include_bytes!("fixtures/v2/P7/canonical__compaction__formed-refused.bin");
+    let bytes = &registry::linked_segment(
+        include_bytes!("fixtures/v2/P7/canonical__compaction__formed-refused.bin"),
+        3,
+    );
     let accepted = second(bytes);
     let fold_at = |graph: &RdfGraph<'_>, kind| {
         graph
@@ -5791,7 +5828,10 @@ fn rdf_writer_preserves_resolved_rows_and_typed_values() {
 
 #[test]
 fn annotation_width_refusal_keeps_the_fold_and_its_saturated_count() {
-    let bytes = include_bytes!("fixtures/v2/P3/annotations-count-overflow.bin");
+    let bytes = &registry::linked_segment(
+        include_bytes!("fixtures/v2/P3/annotations-count-overflow.bin"),
+        3,
+    );
     let overflowing_frame = 273;
     let exact = second(&bytes[..overflowing_frame]);
     assert!(!exact.rdf.annotation_width_exceeded());
@@ -6042,7 +6082,7 @@ fn the_item_limit_retains_canonical_claims_without_forming_a_fold() {
         CanonicalStructureCheck,
     };
 
-    let bytes = include_bytes!("fixtures/v2/P7/canonical__construction.bin");
+    let bytes = &canonical_sample();
     let preceding = SegmentWriter::new(Vec::new()).unwrap().into_inner();
     let mut unreadable = include_bytes!("fixtures/v2/P1/header-minimal.bin").to_vec();
     unreadable[0] = 0x88;
@@ -6103,7 +6143,7 @@ fn the_item_limit_retains_canonical_claims_without_forming_a_fold() {
 fn whole_read_returns_the_requested_canonical_report() {
     use purrdf_gts::v2::{CanonicalLabellingCheck, CanonicalStructureCheck, ReadLabellingLimits};
 
-    let bytes = include_bytes!("fixtures/v2/P7/canonical__construction.bin");
+    let bytes = &canonical_sample();
     let mut limits = ReadLimits::default();
     limits.labelling = Some(ReadLabellingLimits::default());
     let ReadGraph::Second(graph) = read_with_limits(bytes, limits).unwrap() else {

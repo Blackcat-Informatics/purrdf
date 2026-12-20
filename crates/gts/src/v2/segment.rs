@@ -328,14 +328,11 @@ impl SegmentVerifier {
         index_content: Option<&IndexContent>,
         mut proof: Option<&mut super::proof::file::SegmentObservation>,
     ) -> Result<SegmentFrame<'a>, SegmentCheckError> {
-        let commit = checked.commit_claim.map(|claim| {
-            let mut commit = self.range.check_commit(claim, checked.link.state);
-            if self.incomplete_prefix {
-                commit.root_matches = false;
-                commit.valid = false;
-            }
-            commit
-        });
+        // P5-7 commits to the observed ordinary frames. A detached frame
+        // starts a new signature run, but remains a leaf in this range.
+        let commit = checked
+            .commit_claim
+            .map(|claim| self.range.check_commit(claim, checked.link.state));
         let frame_type = checked.kind;
         let mut index_fold = None;
         let mut index_declared_digest = None;

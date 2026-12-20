@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Same-segment payload references (P1 §3.1a): every frozen case of the
+//! Same-segment payload references (P1 §3.1a): the frozen registry 3
 //! reference vectors under the whole and forward readers, and the storage
 //! grammar's refusals beside the valid form they neighbour.
 
@@ -21,7 +21,7 @@ use purrdf_gts::v2::{
 use purrdf_hash::hex;
 use purrdf_lex::json;
 
-const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(2);
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v2/P1");
 
@@ -31,7 +31,6 @@ fn load(name: &str) -> Vec<u8> {
 
 struct Case {
     label: String,
-    input_file: String,
     input: Vec<u8>,
     capacity: json::Value,
     registry: u64,
@@ -53,7 +52,6 @@ fn cases() -> Vec<Case> {
         .iter()
         .map(|case| Case {
             label: case["label"].as_str().unwrap().to_owned(),
-            input_file: case["input_file"].as_str().unwrap().to_owned(),
             input: load(case["input_file"].as_str().unwrap()),
             capacity: case["capacity"].clone(),
             registry: case["read"]["registry_version"].as_u64().unwrap(),
@@ -327,34 +325,6 @@ fn every_frozen_registry_three_reference_case_reads_as_specified() {
     }
 }
 
-/// The frozen registry two report records an unknown storage codec. Its
-/// registry three counterpart above executes the same whole-read input
-/// and limits and also exercises forward access.
-#[test]
-fn historical_reader_control_pairs_with_the_registry_three_case() {
-    let all = cases();
-    let historical: Vec<_> = all.iter().filter(|case| case.registry < 3).collect();
-    let [control] = historical.as_slice() else {
-        panic!("one historical reader control");
-    };
-    assert_eq!(all.len(), 14);
-    assert_eq!((control.registry, control.label.as_str()), (2, "version-2"));
-    assert_eq!(control.result["payload"][0].as_str(), Some("unchecked"));
-    assert_eq!(control.result["payload"][1].as_str(), Some("unknown_codec"));
-    assert_eq!(control.result["complete"].as_bool(), Some(false));
-
-    let current = all
-        .iter()
-        .find(|case| case.label == "reference-whole-and-forward")
-        .unwrap();
-    assert_eq!(current.registry, 3);
-    assert_eq!(current.input_file, control.input_file);
-    assert_eq!(current.input, control.input);
-    assert_eq!(current.capacity, control.capacity);
-    assert_eq!(judged(&current.result), judged(&control.result));
-    assert_eq!(current.result["payload"].as_str(), Some("verified"));
-}
-
 /// A reference and its direct form read alike under both readers: the same
 /// verified bytes, identifiers and commit, with the reference smaller.
 #[test]
@@ -376,7 +346,7 @@ fn a_reference_reads_like_its_direct_form_and_is_smaller() {
     assert_eq!(forward(&direct, capacity), forward(&reference, capacity));
 }
 
-fn check(bytes: &[u8], registry: u64) -> (Option<MalformedReason>, PayloadState<'_>) {
+fn check(bytes: &[u8]) -> (Option<MalformedReason>, PayloadState<'_>) {
     let opener = Item::first(bytes).unwrap().unwrap();
     let header = Header::decode(opener).unwrap();
     let mut rest = &bytes[opener.bytes().len()..];
@@ -402,7 +372,7 @@ fn check(bytes: &[u8], registry: u64) -> (Option<MalformedReason>, PayloadState<
         .check(
             &predecessor,
             None,
-            NonZeroU64::new(registry).unwrap(),
+            REGISTRY,
             &mut PayloadBudget::new(PayloadCapacity {
                 stored_bytes_per_frame: 1 << 26,
                 decoded_bytes_per_frame: 1 << 26,
@@ -425,16 +395,14 @@ fn edit(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     [&bytes[..at], to, &bytes[at + from.len()..]].concat()
 }
 
-/// P1-40b: an ineligible type, a zero length, nonempty bytes or a segment
-/// declaring a registry before version 3 is a forbidden combination with a
-/// damaged payload; the well-formed reference beside each is accepted by
-/// the grammar and only then judged by its lookup.
+/// P1-40b forbids an ineligible type, a zero length or nonempty bytes.
+/// The well-formed reference reaches the target lookup.
 #[test]
 fn reference_grammar_refuses_each_forbidden_form_and_keeps_the_valid_one() {
     let bytes = load("payload-reference.reference.bin");
     // The referring frame's storage and empty payload.
     let storage = [0x82, 3, 0, 0x40];
-    let (malformed, state) = check(&bytes, 3);
+    let (malformed, state) = check(&bytes);
     assert_eq!(malformed, None);
     assert!(matches!(
         state,
@@ -447,27 +415,23 @@ fn reference_grammar_refuses_each_forbidden_form_and_keeps_the_valid_one() {
     let in_referring = |from: &[u8], to: &[u8]| {
         [&bytes[..referring], &edit(&bytes[referring..], from, to)].concat()
     };
-    for (label, edited, registry) in [
+    for (label, edited) in [
         (
             "nonempty bytes",
             edit(&bytes, &storage, &[0x82, 3, 0, 0x41, 0]),
-            3,
         ),
-        ("earlier registry", bytes.clone(), 2),
         // Frame type 14 (commit) at element 1.
         (
             "ineligible type",
             in_referring(&[0x8b, 2, 8], &[0x8b, 2, 14]),
-            3,
         ),
         // `decoded_length` 0 in place of 128.
         (
             "zero length",
             in_referring(&[0x18, 0x80, 0x58, 0x20], &[0, 0x58, 0x20]),
-            3,
         ),
     ] {
-        let (malformed, state) = check(&edited, registry);
+        let (malformed, state) = check(&edited);
         assert_eq!(
             malformed,
             Some(MalformedReason::ForbiddenCombination),
@@ -576,6 +540,33 @@ fn reuse_keeps_every_record_and_identifier_and_shrinks_the_segment() {
             .all(|(_, verdict)| *verdict == PayloadVerdict::Verified)
     );
     assert_eq!(forward(&direct, capacity), verdicts);
+
+    // A chunk referenced by the second recipe must resolve on the caller's
+    // spool. Repeating it directly must occupy the same amount of scratch.
+    let mut expected = noise(600 << 10, 0x0dd5);
+    expected.extend_from_slice(b"a different tail");
+    let name = purrdf_gts::v2::ValueName::of(&expected);
+    let mut scratch = vec![0; 256 << 10];
+    let mut extract = |bytes: &[u8], spool: &mut std::io::Cursor<Vec<u8>>, output: &mut Vec<u8>| {
+        purrdf_gts::v2::forward::read_committed_blob(
+            bytes,
+            spool,
+            output,
+            name,
+            capacity,
+            std::num::NonZeroUsize::new(1024).unwrap(),
+            &mut scratch,
+        )
+    };
+    let mut sizes = Vec::new();
+    for bytes in [&direct, &reused] {
+        let mut spool = std::io::Cursor::new(Vec::new());
+        let mut output = Vec::new();
+        assert_eq!(extract(bytes, &mut spool, &mut output).unwrap(), name);
+        assert_eq!(output, expected);
+        sizes.push(spool.into_inner().len());
+    }
+    assert_eq!(sizes[0], sizes[1]);
 
     let (filtered, with_filter) = reused_segment(election.with_filter(1 << 12));
     assert_eq!(filtered, reused);
@@ -840,19 +831,16 @@ fn a_bounded_index_degrades_to_direct_storage() {
     assert_eq!(read_back(&direct), read_back(&bounded));
 }
 
-/// Reuse is elected before the first frame of a registry three segment:
-/// a registry one writer and a writer that has written a frame refuse it,
-/// and a fresh structural writer accepts it. The live writers elect it
-/// before their opener (`OPENERS`).
+/// Ordinary and indexed writers can elect reuse before the first frame.
 #[test]
-fn reuse_election_needs_a_registry_three_opener_before_any_frame() {
+fn reuse_election_precedes_the_first_frame() {
     let reuse = PayloadReuse::new(16, 1 << 16);
-    assert!(matches!(
+    assert!(
         SegmentWriter::new(Vec::new())
             .unwrap()
-            .reusing_payloads(reuse),
-        Err(SegmentWriteError::ReuseElection)
-    ));
+            .reusing_payloads(reuse)
+            .is_ok()
+    );
     let mut written = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
     written.add_blob(b"first", None).unwrap();
     assert!(matches!(

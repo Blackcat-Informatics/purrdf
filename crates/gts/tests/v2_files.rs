@@ -492,7 +492,7 @@ fn files_canonical_output_uses_the_same_core_writer_and_validates_before_output(
     assert_eq!(files, compacted(Some(Profile::Files)));
     let header = Header::decode(Item::first(&files).unwrap().unwrap()).unwrap();
     assert_eq!(header.profile().unwrap().get(), Profile::Files as u64);
-    assert_eq!(header.registry_version().get(), 1);
+    assert_eq!(header.registry_version().get(), 3);
     assert_eq!(header.canonical().unwrap().get(), CanonicalForm::V1 as u64);
     let plain = read(&plain);
     let files = read(&files);

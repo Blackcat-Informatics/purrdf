@@ -9,7 +9,7 @@ use purrdf_gts::v2::{
     TypedValue,
 };
 
-const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(1);
+const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(2);
 
 fn terms_frames(bytes: &[u8], count: usize) -> (SegmentVerifier, Vec<SegmentFrame<'_>>) {
     let opener = Item::first(bytes).unwrap().unwrap();

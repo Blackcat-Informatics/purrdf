@@ -26,7 +26,7 @@ const EXECUTABLE: u64 = 24;
 const STRING_INDEX: u64 = 25;
 const SOURCE_INDEX: u64 = 26;
 
-/// One frame after an opener of registry `registry`.
+/// A frame with its optional predecessors.
 struct Frame {
     code: u64,
     transparent: bool,
@@ -87,9 +87,10 @@ impl Frame {
         (bytes, computed)
     }
 
-    /// The file: the opener, the leading frames and this frame, each linked
+    /// The file contains the opener, the leading frames and this frame, each linked
     /// to the one before.
     fn file(&self, registry: u8) -> Vec<u8> {
+        assert!(matches!(registry, 3 | 4), "current or unknown future input");
         let mut file = HEADER.to_vec();
         file[3] = registry;
         let mut previous = Header::decode(Item::first(&file).unwrap().unwrap())
@@ -476,28 +477,12 @@ fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
     }
 }
 
-/// Protects P1 section 3.1 and P2-57: a registry three frame type is a
-/// forbidden combination below registry three and a code the registry does not assign is
-/// unregistered at registry three.
+/// P2-57 rejects a frame type above the last assignment in registry 3.
 #[test]
 fn frame_type_codes_follow_the_declared_registry() {
     let mut frame = string_index(1, 2);
     assert_eq!(judge(&frame.file(3)), CLEAN);
-    // P2-57: a type the reader knows from registry three is a forbidden
-    // combination in a segment of registry one or two.
-    for registry in [1, 2] {
-        assert_eq!(
-            judge(&frame.file(registry)).envelope,
-            Some(MalformedReason::ForbiddenCombination),
-            "code 22 in a registry {registry} segment"
-        );
-    }
     frame.code = 27;
-    assert_eq!(
-        judge(&frame.file(2)).envelope,
-        Some(MalformedReason::UnregisteredValue),
-        "a code no registry this reader implements assigns stays unregistered"
-    );
     assert_eq!(
         judge(&frame.file(3)).envelope,
         Some(MalformedReason::UnregisteredValue)
@@ -1085,7 +1070,7 @@ fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
             Frame::new(SUMMARY, Value::Array(vec![Value::from(0)]), vec![0x80]),
         ),
     ] {
-        for registry in [1, 2, 3, 4] {
+        for registry in [3, 4] {
             assert!(
                 passes_framing(&frame.file(registry)),
                 "{name}: registry {registry} breaks no field rule of version 1"
@@ -1103,16 +1088,9 @@ fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
         !passes_framing(&commit(Value::Array(vec![Value::from(0)])).file(3)),
         "a version 1 content shape fails the test"
     );
-    // A version 1 type whose `critical` flag disagrees with its registry
-    // column fails the test, in a segment of registry version 1 and in a later
-    // one.
+    // A mismatched critical flag fails the framing test.
     let bindings = Frame::new(6, Value::Array(vec![Value::from(0)]), vec![0x80]);
-    for registry in [1, 3] {
-        assert!(
-            !passes_framing(&bindings.file(registry)),
-            "registry {registry}: a version 1 envelope rule"
-        );
-    }
+    assert!(!passes_framing(&bindings.file(3)));
 }
 
 /// The stored compressed storage of a frame whose codec is `codec`.
@@ -1130,13 +1108,7 @@ fn signed_by(algorithm: u8) -> Vec<u8> {
     list
 }
 
-/// Protects P1 section 6.7 and 2.7: the framing test judges a storage tag,
-/// codec or signature algorithm as a reader of registry version 1 does in the
-/// segment's own registry, so a value of a later registry in a later segment
-/// is a value the reader leaves to the table of 3.3, never a framing failure
-/// that starts a resync scan; the same value in a registry 1 segment is
-/// unregistered and fails. The whole and the forward read of a registry 4
-/// segment hold the frame in place, with no resynchronization.
+/// P1 sections 6.7 and 2.7 keep future values in place during framing.
 #[test]
 fn a_value_of_a_later_registry_in_a_later_segment_does_not_fail_the_framing_test() {
     let with = |edit: &dyn Fn(&mut Frame)| {
@@ -1152,28 +1124,22 @@ fn a_value_of_a_later_registry_in_a_later_segment_does_not_fail_the_framing_test
         ("signature algorithm 3", &algorithm_three),
         ("storage tag 3", &tag_three),
     ] {
-        for registry in [2, 3, 4] {
+        for registry in [3, 4] {
             assert!(
                 passes_framing(&frame.file(registry)),
                 "{name}: registry {registry} segment, a reader of version 1 passes it"
             );
         }
-        // The refusal: the same value in a segment that a reader of version 1
-        // implements is unregistered.
-        assert!(
-            !passes_framing(&frame.file(1)),
-            "{name}: registry 1 segment fails the test"
-        );
     }
-    // The neighbour of codec 2 and algorithm 3: the values registry 1 assigns.
+    // Assigned codec and algorithm.
     let assigned = with(&|frame| {
         frame.storage = compressed(1);
         frame.signatures = signed_by(2);
     });
-    assert!(passes_framing(&assigned.file(1)), "registry 1 values pass");
+    assert!(passes_framing(&assigned.file(3)), "assigned values pass");
     // Below the composite, no segment registers the algorithm.
     let below = with(&|frame| frame.signatures = signed_by(1));
-    for registry in [1, 4] {
+    for registry in [3, 4] {
         assert!(
             !passes_framing(&below.file(registry)),
             "an algorithm below the composite fails in registry {registry}"
