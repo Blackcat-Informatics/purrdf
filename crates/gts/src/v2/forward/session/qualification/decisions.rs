@@ -65,6 +65,11 @@ fn inspect(
     matches: bool,
 ) -> DescriptorInspection {
     use DescriptorInspection as Check;
+    // The abstract §8.6 reader exercises only the single-block revisions.
+    // P10 §8.7 explicitly keeps this capability boundary for statistics.
+    if entry.descriptor.revision != 1 || !matches!(entry.descriptor.kind, 1..=4) {
+        return Check::Unsupported;
+    }
     if !matches {
         return Check::Binding;
     }

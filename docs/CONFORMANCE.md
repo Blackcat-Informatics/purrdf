@@ -82,8 +82,11 @@ Measure prefix-only results on a separate reader for the two omission
 controls. A prefix scan alone cannot establish required discovery.
 
 The abstract descriptor cases supply symbolic bindings, core rows
-and verification or attestation results. Apply the same decision rules
-as the native scanner. Required mode selects required claims only.
+and verification or attestation results. Their P10 section 8.6 reader
+implements descriptor revision 1 of kinds 1 through 4. Report other
+revisions as unsupported in that invocation. Exercise the paged
+capabilities separately under section 8.7. Both use the same native
+decision rules. Required mode selects required claims only.
 Accelerator mode skips those claims. The abstract input can include
 a finding for a class outside the query. Only a serving class can
 block the decision. The native tests check catalog discovery separately.
