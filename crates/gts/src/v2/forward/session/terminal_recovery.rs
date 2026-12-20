@@ -10,7 +10,7 @@ use super::{
     ResyncReach, Resynchronization, ScanError, SegmentRecoveryRefusal, Stream, Tail, observed_item,
     opaque_classification, projection_suffix, recovery_damage, scan_result_run,
 };
-use crate::v2::stored_reference::{Observed, ObservedPayload, WithHeld};
+use crate::v2::stored_reference::WithHeld;
 use std::sync::Arc;
 
 impl Stream<'_> {
@@ -71,7 +71,7 @@ impl Stream<'_> {
                 let point = &mut observation.point;
                 point.end = end;
                 point.file_end = super::FileEnd::NotRead;
-                point.refuse_depth(tail);
+                point.refuse_limit(tail);
                 point.left_out = self.left_out;
                 point.segment_end = (self.next_ordinal != 0).then_some(boundary);
                 output.declared = false;
@@ -394,19 +394,9 @@ impl Stream<'_> {
                             .direct
                             .layered(chain.base_direct, ordinal)
                             .with_spool(budget.payload_mode.spool()),
-                        held: if let Some(f) = prior {
-                            Some(Observed {
-                                envelope: &f.frame,
-                                malformed: f.malformed || f.payload.malformed().is_some(),
-                                link: f.link.state,
-                                payload: ObservedPayload::from_verdict(
-                                    f.payload.verdict(),
-                                    f.payload.verified_bytes(&f.frame)?,
-                                ),
-                            })
-                        } else {
-                            None
-                        },
+                        held: prior
+                            .map(|f| f.payload.target(&f.frame, f.link.state, f.malformed))
+                            .transpose()?,
                     };
                     let payload = budget.payload_mode.checked(frame.check_payload_with(
                         wire.payload,
@@ -492,7 +482,6 @@ impl Stream<'_> {
                             Err(cause)
                                 if matches!(cause.kind(), super::DecodeErrorKind::Depth { .. }) =>
                             {
-                                point.position = cause.offset() + 1;
                                 Some(Self::nesting_tail(cause, offset, self.nesting_depth)?)
                             }
                             Err(cause) => return Err(ReadFailure::Framing(cause)),
@@ -511,19 +500,15 @@ impl Stream<'_> {
                         };
                         if let Some(refusal) = refusal {
                             walk.bytes = &walk.bytes[..(offset - origin) as usize];
-                            if matches!(stop, Some(Tail::ReadFailed { .. })) {
-                                point.damage_before_failure = Some(refusal);
-                            } else {
-                                stop = Some(refusal);
-                                point.tail = stop;
-                            }
+                            point.refuse_limit(refusal);
+                            stop = point.tail;
                         }
                         replay = Some(suffix);
                     }
                     Err(ScanError::Depth(cause)) => {
                         boundary =
                             super::recovery_boundary(cause.offset(), walk.offset, scan_start);
-                        point.refuse_depth(Self::nesting_tail(
+                        point.refuse_limit(Self::nesting_tail(
                             cause,
                             boundary,
                             self.nesting_depth,

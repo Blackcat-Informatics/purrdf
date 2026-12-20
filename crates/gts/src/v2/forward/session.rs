@@ -19,7 +19,9 @@ use crate::v2::rdf::UNIT_CONTEXT;
 use crate::v2::read::report_header::ReaderClaim;
 use crate::v2::read::{VisibilityProgress, past_outcome};
 use crate::v2::signature::{AuthenticationProgress, SignatureScope};
-use crate::v2::stored_reference::{DirectPayloads, NO_PAYLOADS, Observed, ObservedPayload};
+use crate::v2::stored_reference::{
+    DirectPayloads, NO_PAYLOADS, Observed, ObservedPayload, WithHeld,
+};
 use crate::v2::{
     CommitCheck, DIGEST_LENGTH, FileEnd, FormedBudget, FrameEnvelope, FrameField, FrameType,
     Generation, Header, Item, ItemKind, LinkCheck, LinkState, MalformedReason, ParityCheck,
@@ -3710,10 +3712,38 @@ impl<'keys> Stream<'keys> {
             if wire.framing_damaged() || (wire.framing_link_broken() && !Chain::can_hold(wire.link))
             {
                 let stored = capture.stored_check(segment.registry);
-                let targets = segment
-                    .direct
-                    .before(segment.chain.next_ordinary())
-                    .with_spool(self.context.payload_mode.spool());
+                // A malformed witness can still heal the direct target it
+                // names. The chain counts that frame before the store does.
+                let ordinal = segment.chain.next_ordinary();
+                let prior;
+                let held = if let Some(link) = links.pending
+                    && link.state == LinkState::Healed
+                    && wire
+                        .payload
+                        .reference_position()
+                        .is_some_and(|p| p.checked_add(1) == Some(ordinal))
+                {
+                    let pending = self.pending.as_ref().ok_or(ReadFailure::MissingContent)?;
+                    prior = pending
+                        .capture
+                        .envelope()
+                        .ok_or(ReadFailure::MissingContent)?;
+                    let checked = prior.check_wire_with_link(link, segment.registry);
+                    Some(
+                        pending
+                            .payload
+                            .target(&prior, link.state, checked.malformed.is_some())?,
+                    )
+                } else {
+                    None
+                };
+                let targets = WithHeld {
+                    earlier: segment
+                        .direct
+                        .before(ordinal)
+                        .with_spool(self.context.payload_mode.spool()),
+                    held,
+                };
                 let payload = self
                     .context
                     .payload_mode

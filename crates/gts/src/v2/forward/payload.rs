@@ -9,10 +9,12 @@ use purrdf_lex::cbor::head;
 
 use crate::v2::fields::Fields;
 use crate::v2::payload::{STORED_CHECK_LENGTH, ZSTD, compressed_check_field, stored_hasher};
+use crate::v2::stored_reference::{Observed, ObservedPayload};
 
 use crate::v2::{
-    FrameEnvelope, FrameField, PayloadCheck, PayloadDamage, PayloadRefusal, PayloadResourceError,
-    PayloadState, REGISTRY_VERSION, ReadFailure, SegmentCheckError, StoredState, WireError,
+    FrameEnvelope, FrameField, LinkState, PayloadCheck, PayloadDamage, PayloadRefusal,
+    PayloadResourceError, PayloadState, REGISTRY_VERSION, ReadFailure, SegmentCheckError,
+    StoredState, WireError,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -155,6 +157,21 @@ impl PendingPayload {
             State::Decoded(bytes) => Ok(Some(bytes)),
             State::Damaged(_) | State::Unchecked(_) => Ok(None),
         }
+    }
+
+    /// Borrow the checked predecessor until the witness survives recovery.
+    pub(super) fn target<'a>(
+        &'a self,
+        envelope: &'a FrameEnvelope<'a>,
+        link: LinkState,
+        malformed: bool,
+    ) -> Result<Observed<'a, 'a>, WireError> {
+        Ok(Observed {
+            envelope,
+            malformed: malformed || self.malformed.is_some(),
+            link,
+            payload: ObservedPayload::from_verdict(self.verdict(), self.verified_bytes(envelope)?),
+        })
     }
 
     pub(super) const fn verdict(&self) -> super::result::PayloadVerdict {

@@ -144,6 +144,10 @@ to check all observed registry declarations. Complete RDF projection, co-signing
 orphan closure and certification require registry 3 throughout.
 An earlier opener also fails the canonical header check. A sparse
 answer describes only the requested range and cannot validate a file.
+Before publishing a canonical file, ensure that both the active and
+recovery validators accept registry 3. Keep the original bytes and trust
+evidence until the replacement passes validation. Verify its own root
+and any signatures and checkpoint required by the acceptance policy.
 
 `v2::write_indexed_rdf_segment` writes a committed RDF segment in arrival
 order with a closing index, parity, item offsets, and a locator. It labels

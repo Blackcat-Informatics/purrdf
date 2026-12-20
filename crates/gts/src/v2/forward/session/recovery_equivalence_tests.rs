@@ -172,6 +172,37 @@ fn recovery_depth_uses_the_item_containing_the_refused_byte() {
     }
 }
 
+/// Reframing can expose a nested suffix inside an earlier byte string.
+/// The refused item ends the segment, but a later failed request still
+/// identifies the source position.
+#[test]
+fn a_recovered_suffix_keeps_the_failed_request_position() {
+    let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    bytes.extend([0, 0x59]);
+    let opener = rebased_resync(bytes.len() as u64 + 2);
+    let depth = crate::v2::NESTING_LIMIT;
+    let length = u16::try_from(opener.len() + depth + 2).unwrap();
+    bytes.extend(length.to_be_bytes());
+    bytes.extend(opener);
+    let boundary = bytes.len() as u64;
+    bytes.extend(std::iter::repeat_n(0x81, depth));
+    let refused = bytes.len() as u64;
+    bytes.extend([0, 0]);
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&bytes, |_| {}).unwrap();
+    let end = stream.end_point().unwrap();
+    assert_eq!(end.position, refused + 1);
+    assert_eq!(end.segment_end, Some(boundary));
+    assert!(matches!(end.tail, Some(Tail::NestingDepth {offset, ..}) if offset == refused));
+    stream.read_failed(7);
+    let failed = stream.end_point().unwrap();
+    let offset = bytes.len() as u64;
+    assert_eq!(failed.position, offset);
+    assert_eq!(failed.tail, Some(Tail::ReadFailed { offset, length: 7 }));
+    assert_eq!(failed.damage_before_failure, end.tail);
+    assert_eq!(failed.segment_end, end.segment_end);
+}
+
 /// An undelivered frame containing the refused depth has no link judgement.
 #[test]
 fn recovery_depth_excludes_a_frame_containing_the_refused_byte() {
@@ -198,6 +229,7 @@ fn recovery_depth_excludes_a_frame_containing_the_refused_byte() {
         (&[0][..], false),
         (&[0xff], false),
         (&[0x82, 4, 0], false),
+        (&[0x82, 3, 0], false),
         (&[0x82, 5, 0], false),
         (&[0x82, 4, 0x80], true),
     ] {
@@ -247,13 +279,21 @@ fn a_held_witness_can_reference_its_healed_predecessor() {
     // A wire-valid signature makes the witness long enough to contain
     // a nesting refusal, but keeps the entire loss in the recovery window.
     assert_eq!(bytes.pop(), Some(0x80));
-    bytes.extend(encode(&Value::Array(vec![Value::Array(vec![
+    let signatures = encode(&Value::Array(vec![Value::Array(vec![
         Value::from(2_u8),
         Value::Bytes(vec![0; 32]),
         Value::Bytes(vec![0; 3373]),
-    ])])));
-    bytes.insert(start, 0);
-    for trailing_loss in [false, true] {
+    ])]));
+    // A malformed signature list fails framing without changing the
+    // witness link. Exercise both live admission and terminal replay.
+    for (live, trailing_loss) in [(true, false), (false, false), (false, true)] {
+        let mut bytes = bytes.clone();
+        if live {
+            bytes.extend([0x81, 0]);
+        } else {
+            bytes.insert(start, 0);
+            bytes.extend_from_slice(&signatures);
+        }
         if trailing_loss {
             bytes.push(0);
         }
@@ -279,7 +319,7 @@ fn a_held_witness_can_reference_its_healed_predecessor() {
         assert_eq!(
             witness.payload,
             PayloadVerdict::Verified,
-            "trailing loss {trailing_loss}"
+            "live {live}, trailing loss {trailing_loss}"
         );
     }
 }

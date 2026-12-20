@@ -19,7 +19,7 @@ pub(super) const fn recovery_boundary(refused: u64, failed: u64, start: u64) -> 
 }
 
 impl super::Point {
-    pub(super) fn refuse_depth(&mut self, tail: Tail) {
+    pub(super) fn refuse_limit(&mut self, tail: Tail) {
         if let Some(Tail::ReadFailed { offset, .. }) = self.tail {
             self.damage_before_failure = Some(tail);
             self.position = offset;
