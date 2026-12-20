@@ -128,6 +128,11 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   supplying bytes. A UTF-8 error leaves the writer and its output intact.
   Pass a string slice to `Writer::with_composite_signer`. Decode byte-form
   identifiers with `str::from_utf8` before consuming a writer with that builder.
+  Keep original signed files with non-UTF-8 identifiers for legacy verification.
+  Pinning the key cannot make these headers valid. Before distributing a
+  compacted file, check that every recipient can verify its carried signatures.
+  Older verifiers may reject registered countersignatures even when the
+  packaging signature is valid.
 
 - The `purrdf-model` CBOR writer and reader count the same depth: item depth,
   scalar leaf included. The writer refuses a value whose deepest item stands

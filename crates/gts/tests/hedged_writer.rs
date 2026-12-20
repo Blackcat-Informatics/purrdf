@@ -136,13 +136,13 @@ fn writer_reader_mixed_algorithm_history_and_rotation() {
         .add_blob(b"composite authorship", None, None)
         .unwrap();
     writer.sign_with(next, "next");
-    writer.add_meta(Value::Map(vec![])).unwrap();
     let before_rotation = writer.to_bytes();
     let error = writer
         .sign_composite_with(rotated.clone(), &[0xff])
         .unwrap_err();
     assert_eq!(error.valid_up_to(), 0);
     assert_eq!(writer.to_bytes(), before_rotation);
+    writer.add_meta(Value::Map(vec![])).unwrap();
     writer.sign_composite_with(rotated, rotated_kid).unwrap();
     writer.add_index_with_mmr().unwrap();
     assert_eq!(
@@ -154,6 +154,8 @@ fn writer_reader_mixed_algorithm_history_and_rotation() {
     let graph = reader::read(&bytes, true, None);
     assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
     assert_eq!(graph.signatures.len(), 4);
+    let retained = cose::parse_sign1(graph.signatures[2].cose.as_ref().unwrap()).unwrap();
+    assert_eq!(retained.kid_text(), Some("next"));
     for (row, expected) in graph.signatures.iter().zip([
         Algorithm::Ed25519,
         Algorithm::CompositeMlDsa65Ed25519,
