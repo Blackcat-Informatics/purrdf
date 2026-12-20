@@ -151,7 +151,7 @@ fn snapshot(root: &Path, job: &Json, case: &Json, bytes: &[u8]) -> Vec<(&'static
         .iter()
         .filter(|wire| wire.frame_type == Some(FrameType::Sealed as u64));
     if keys.is_some() {
-        assert!(graph.key_findings.is_empty());
+        assert_eq!(graph.key_findings, []);
         let mut positions = Vec::new();
         let mut states = Vec::new();
         for wire in sealed {

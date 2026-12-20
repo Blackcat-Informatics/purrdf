@@ -98,7 +98,7 @@ fn plan(value: &SourcePlan) -> Json {
     ])
 }
 
-fn handle(term: TermValue<'_>) -> TermId {
+fn handle(term: &TermValue<'_>) -> TermId {
     let TermValue::Resolved(term) = term else {
         panic!("resolved source operand")
     };
@@ -186,19 +186,22 @@ impl Fold {
                         )));
                     }
                     Event::Arrival(_, Value::Term(local, Some(term))) => {
-                        terms.push((local, handle(term)))
+                        terms.push((local, handle(&term)));
                     }
                     Event::Arrival(_, Value::Row(RowValue::Typed(row))) => rows.push(match row {
                         TypedRow::Quad(parts, graph) => {
-                            Line::Quad(parts.map(handle), graph.map(handle))
+                            Line::Quad(parts.each_ref().map(handle), graph.as_ref().map(handle))
                         }
-                        TypedRow::ReifierBinding(parts, graph) => {
-                            Line::ReifierBinding(parts.map(handle), graph.map(handle))
-                        }
-                        TypedRow::Annotation(parts, count, graph) => {
-                            Line::Annotation(parts.map(handle), count, graph.map(handle))
-                        }
-                        TypedRow::EmptyGraph(term) => Line::EmptyGraph(handle(term)),
+                        TypedRow::ReifierBinding(parts, graph) => Line::ReifierBinding(
+                            parts.each_ref().map(handle),
+                            graph.as_ref().map(handle),
+                        ),
+                        TypedRow::Annotation(parts, count, graph) => Line::Annotation(
+                            parts.each_ref().map(handle),
+                            count,
+                            graph.as_ref().map(handle),
+                        ),
+                        TypedRow::EmptyGraph(term) => Line::EmptyGraph(handle(&term)),
                     }),
                     Event::Arrival(_, Value::Entry(entry)) => {
                         let entry = entry
