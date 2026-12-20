@@ -4,6 +4,8 @@
 //! Dictionary, named graph and sorted quad families of a P10 bytewise projection.
 
 mod certify_set;
+#[cfg(test)]
+pub(in crate::v2) use certify_set::translate_key;
 mod directory;
 mod key;
 mod lookup;
@@ -13,6 +15,8 @@ mod rank_translation;
 mod resolve;
 mod shard_query;
 mod shard_writer;
+#[cfg(test)]
+pub(in crate::v2) use shard_writer::inverse_blank_map;
 mod shards;
 mod source;
 pub(super) use source::SourceIndex;
@@ -26,6 +30,7 @@ pub use certify_set::CertifiedShardSet;
 pub use directory::{MissingShard, ShardBound, ShardInterval, ShardInventory, ShardMember};
 pub use key::{NativeLiteralForm, NativeTermKey, QuadOrder};
 pub use packing::NativePacking;
+pub(super) use packing::frame_error;
 pub use query::{
     NativeAnswer, NativeAnswerGrade, NativeDictionary, NativeGraphScope, NativePattern,
 };
@@ -136,6 +141,14 @@ impl<'a> NativeManifest<'a> {
     #[must_use]
     pub const fn selection(&self) -> &SnapshotSelection {
         self.selection
+    }
+
+    #[cfg(test)]
+    pub(in crate::v2) fn located_root(&self, order: QuadOrder) -> Option<SnapshotLocation> {
+        match self.roots[order.family()]? {
+            FamilyRoot::Located(location) => Some(location),
+            FamilyRoot::Inline(_) => None,
+        }
     }
 
     /// The quad access orders this particular layout carries.

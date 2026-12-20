@@ -164,7 +164,8 @@ impl CertifiedPages {
 
 impl SnapshotSelection {
     /// Compare a paged primary and its full payload against the independent
-    /// projection for this selection. Supply the audience of that projection.
+    /// public projection for this selection. The local certificate binds
+    /// P10's public audience (code 1).
     /// A missing descriptor or a semantic disagreement yields no certificate.
     ///
     /// # Errors
@@ -174,7 +175,6 @@ impl SnapshotSelection {
         &self,
         reader: &mut SnapshotReader<R>,
         source: &SnapshotProjection,
-        audience: u64,
         family: PageFamily,
     ) -> Result<Option<CertifiedPages>, SnapshotError> {
         let binding = self.binding();
@@ -193,17 +193,13 @@ impl SnapshotSelection {
         }
         let descriptor = entry.descriptor;
         let block = descriptor.read_payload(reader)?;
-        let ranked = SourceIndex::new(source)?;
-        let mut expected = family.derive(&ranked)?.into_iter();
-        let mut agrees = true;
-        family.walk(reader, &block, PageFilter::All, |row| {
-            agrees &= expected.next().as_ref() == Some(&row);
-            Ok(())
-        })?;
+        if !family.matches_projection(reader, &block, source)? {
+            return Ok(None);
+        }
         let scope = DescriptorScope {
             state: binding.state,
             variant: binding.variant,
-            audience,
+            audience: 1,
             dataset: self.dataset(),
             manifest: binding.manifest.digest,
             kind,
@@ -211,12 +207,28 @@ impl SnapshotSelection {
             payload: descriptor.payload.digest,
             coverage: descriptor.coverage,
         };
-        Ok(
-            (agrees && expected.next().is_none()).then_some(CertifiedPages {
-                entry,
-                family,
-                scope,
-            }),
-        )
+        Ok(Some(CertifiedPages {
+            entry,
+            family,
+            scope,
+        }))
+    }
+}
+
+impl PageFamily {
+    pub(in crate::v2) fn matches_projection<R: SnapshotRangeInput>(
+        self,
+        reader: &mut SnapshotReader<R>,
+        block: &super::DescriptorBlock,
+        source: &SnapshotProjection,
+    ) -> Result<bool, SnapshotError> {
+        let ranked = SourceIndex::new(source)?;
+        let mut expected = self.derive(&ranked)?.into_iter();
+        let mut agrees = true;
+        self.walk(reader, block, PageFilter::All, |row| {
+            agrees &= expected.next().as_ref() == Some(&row);
+            Ok(())
+        })?;
+        Ok(agrees && expected.next().is_none())
     }
 }

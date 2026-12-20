@@ -384,10 +384,7 @@ impl<W: Write> SnapshotWriter<W> {
         };
         let forward = emit(pairs)?;
         let inverse = if forward.start != start && hard >= DUAL_ROOT_LEAF {
-            let mut reversed = Vec::new();
-            reversed.try_reserve_exact(pairs.len())?;
-            reversed.extend(pairs.iter().map(|&(local, global)| (global, local)));
-            reversed.sort_unstable();
+            let reversed = inverse_blank_map(pairs)?;
             Some(emit(&reversed)?)
         } else {
             None
@@ -412,4 +409,14 @@ impl<W: Write> SnapshotWriter<W> {
             Storage::Inline(_) => Err(SnapshotError::Structure),
         }
     }
+}
+
+pub(in crate::v2) fn inverse_blank_map(
+    pairs: &[(u64, u64)],
+) -> Result<Vec<(u64, u64)>, SnapshotError> {
+    let mut reversed = Vec::new();
+    reversed.try_reserve_exact(pairs.len())?;
+    reversed.extend(pairs.iter().map(|&(local, global)| (global, local)));
+    reversed.sort_unstable();
+    Ok(reversed)
 }

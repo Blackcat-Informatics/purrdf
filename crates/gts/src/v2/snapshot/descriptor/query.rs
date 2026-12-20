@@ -8,7 +8,7 @@ use super::{
     DescriptorScope, SnapshotError, SnapshotLocation, SnapshotRangeInput, SnapshotReader,
     SnapshotSelection,
 };
-use crate::v2::snapshot::native::{NativeAnswer, NativeAnswerGrade};
+use crate::v2::snapshot::native::{NativeAnswer, NativeAnswerGrade, ShardAnswer};
 
 /// The query class selects one required-class bit in the manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,10 +322,39 @@ pub struct DescriptorQuery<'a> {
     pub invocation: DescriptorInvocation<'a>,
 }
 
+/// Evidence from one quad scan, borrowed so that the original rows,
+/// missing ranges and member identities remain available to the caller.
+#[derive(Debug, Clone, Copy)]
+pub struct DescriptorCore<'a> {
+    manifest: Option<&'a [u8; 32]>,
+    grade: NativeAnswerGrade,
+    matches: u64,
+}
+
+impl<'a> From<&'a NativeAnswer<[u64; 4]>> for DescriptorCore<'a> {
+    fn from(answer: &'a NativeAnswer<[u64; 4]>) -> Self {
+        Self {
+            manifest: answer.evidence.verified.first(),
+            grade: answer.grade,
+            matches: answer.rows.len() as u64 + u64::from(answer.evidence.output_limited),
+        }
+    }
+}
+
+impl<'a> From<&'a ShardAnswer> for DescriptorCore<'a> {
+    fn from(answer: &'a ShardAnswer) -> Self {
+        Self {
+            manifest: answer.verified.first(),
+            grade: answer.grade,
+            matches: answer.rows.len() as u64 + u64::from(answer.output_limited),
+        }
+    }
+}
+
 impl SnapshotSelection {
     /// Judge a core scan and its independently verified descriptor evidence.
     ///
-    /// Supply a native quad scan over this selected dataset, audience and requested
+    /// Supply a native layout or shard set scan over this selected dataset, audience and requested
     /// extent. For a count, each row must represent one distinct covered quad.
     /// The reader authenticates each payload before passing it to the
     /// inspection callback. Check the grammar, selected binding and
@@ -341,10 +370,10 @@ impl SnapshotSelection {
     /// This policy recognizes kinds 1 through 4 at revision 1 and the paged
     /// families of P10 §8.7. Return an unsupported inspection for any
     /// grammar the client lacks.
-    pub fn judge_descriptors<R: SnapshotRangeInput>(
+    pub fn judge_descriptors<'a, R: SnapshotRangeInput>(
         &self,
         reader: &mut SnapshotReader<R>,
-        core: &NativeAnswer<[u64; 4]>,
+        core: impl Into<DescriptorCore<'a>>,
         query: DescriptorQuery<'_>,
         mut inspect: impl FnMut(
             &mut SnapshotReader<R>,
@@ -353,14 +382,14 @@ impl SnapshotSelection {
         ) -> Result<DescriptorInspection, SnapshotError>,
         mut observe: impl FnMut(Option<DescriptorRef>, DescriptorEffect),
     ) -> Result<DescriptorDecision, SnapshotError> {
-        if core.evidence.verified.first() != Some(&self.binding().manifest.digest) {
+        let core = core.into();
+        if core.manifest != Some(&self.binding().manifest.digest) {
             return Err(SnapshotError::Selector);
         }
         // A quad scan hits its output limit only on the first verified match
         // it cannot retain. The vector of four-rank rows fits in isize bytes,
         // so this extra match cannot overflow a u64.
-        let matches = core.rows.len() as u64 + u64::from(core.evidence.output_limited);
-        let mut decision = Decision::new(query.class, core.grade, matches);
+        let mut decision = Decision::new(query.class, core.grade, core.matches);
         let required = matches!(query.invocation, DescriptorInvocation::Required { .. });
         let mut apply = |reader: &mut SnapshotReader<R>, entry: DescriptorEntry| {
             if !Decision::selects(required, entry.requirement) {

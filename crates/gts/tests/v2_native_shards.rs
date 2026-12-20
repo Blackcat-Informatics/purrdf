@@ -182,6 +182,10 @@ fn with_inverse(locals: [u8; 2]) -> Vec<u8> {
 
 #[test]
 fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
+    use purrdf_gts::v2::snapshot::{
+        DescriptorInspection, DescriptorInvocation, DescriptorOutcome, DescriptorQuery, PageFamily,
+        PageFilter, PageKey, PageRequest, QueryClass,
+    };
     let source = visible_snapshot_projection(
         bytes!("source"),
         "9d48e70edd10babe11cd8a421fa810f636236aeb6a2a1f67bbf51b5dc8716d65",
@@ -231,7 +235,7 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
     assert_eq!(wire.as_slice(), bytes!("set-complete"));
     let mut split = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
     let layout = split
-        .write_shard_set(
+        .write_shard_set_with_pages(
             &source,
             QuadOrder::Spog,
             &inputs,
@@ -239,6 +243,10 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
                 page_records: 1,
                 ..NativePacking::default()
             },
+            &[PageRequest {
+                family: PageFamily::Domains(0, 7),
+                required: false,
+            }],
         )
         .unwrap();
     let split = split.publish(&[offer(&source, layout)]).unwrap().0;
@@ -392,6 +400,23 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
     let cold = |deny| SnapshotReader::new(split.len() as u64, BOUNDS, traced(&split, &log, deny));
     let mut all = cold(None);
     let paged = set(&mut all);
+    let selected = selection(&split);
+    let domains = selected
+        .certify_pages(&mut all, &source, PageFamily::Domains(0, 7))
+        .unwrap()
+        .unwrap();
+    assert!(domains.scope().covers(
+        selected.binding(),
+        selected.dataset(),
+        1,
+        domains.entry().descriptor
+    ));
+    assert!(!domains.scope().covers(
+        selected.binding(),
+        selected.dataset(),
+        2,
+        domains.entry().descriptor
+    ));
     let proof = paged
         .reconstruct(&mut all, &source, source_member)
         .unwrap()
@@ -451,6 +476,33 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
         assert_eq!(partial.missing.len(), 1);
         assert_eq!(partial.missing[0].block.unwrap().start, inverse);
         assert_eq!(partial.missing[0].interval.lower, inputs[0].upper);
+        if probe == blank {
+            // A certified object candidate cannot fill a missing member.
+            let query = DescriptorQuery {
+                class: QueryClass::Pattern,
+                audience: 1,
+                invocation: DescriptorInvocation::Accelerator(&[domains.entry()]),
+            };
+            let decision = selected
+                .judge_descriptors(
+                    &mut cold(None),
+                    &partial,
+                    query,
+                    |io, _, root| {
+                        let candidates = domains.scan(io, root, PageFilter::Domain(2, 10), 1)?;
+                        assert_eq!(candidates[0].key, PageKey::Domain(2, 10));
+                        Ok(DescriptorInspection::Candidates(domains.scope()))
+                    },
+                    |_, effect| {
+                        assert_eq!(
+                            effect,
+                            purrdf_gts::v2::snapshot::DescriptorEffect::Candidates
+                        );
+                    },
+                )
+                .unwrap();
+            assert_eq!(decision.outcome, DescriptorOutcome::Incomplete);
+        }
     }
     let bytes = bytes!("set-complete");
     let mut missing_map = SnapshotReader::new(
@@ -934,7 +986,7 @@ fn paged_descriptors_match_the_complete_supplier_prefix_and_keep_value_residuals
     let mut input = reader(&wire);
     let mut check = |family, filter| {
         let proof = selection
-            .certify_pages(&mut input, &source, 0, family)
+            .certify_pages(&mut input, &source, family)
             .unwrap()
             .unwrap();
         let root = proof.entry().descriptor.read_payload(&mut input).unwrap();
@@ -974,7 +1026,7 @@ fn paged_descriptors_match_the_complete_supplier_prefix_and_keep_value_residuals
         [PageKey::Value([0; 17], 3, 7), PageKey::Value(key, 2, 8)]
     );
     let proof = selection
-        .certify_pages(&mut input, &source, 0, F::Paths(0, 5))
+        .certify_pages(&mut input, &source, F::Paths(0, 5))
         .unwrap()
         .unwrap();
     let root = proof.entry().descriptor.read_payload(&mut input).unwrap();
@@ -1049,7 +1101,7 @@ fn split_token_coverage_obeys_each_invocation_when_the_last_leaf_is_withheld() {
             .unwrap();
         assert_eq!(core.rows, [[2, 1, 9, 0], [3, 1, 9, 0]]);
         let proof = selection
-            .certify_pages(&mut full, &source, 0, PageFamily::Tokens)
+            .certify_pages(&mut full, &source, PageFamily::Tokens)
             .unwrap()
             .unwrap();
         let entries = [proof.entry()];
@@ -1088,7 +1140,7 @@ fn split_token_coverage_obeys_each_invocation_when_the_last_leaf_is_withheld() {
                     &core,
                     DescriptorQuery {
                         class: QueryClass::Text,
-                        audience: 0,
+                        audience: 1,
                         invocation: mode,
                     },
                     |reader, _, block| {
@@ -1178,7 +1230,7 @@ fn rebuilt_label_catalog_requires_exact_fences_classes_and_coverage() {
         let manifest = writer.append_block(&cbor::encode(&manifest)).unwrap();
         let (file, _) = writer.publish(&[offer(&source, manifest)]).unwrap();
         let result =
-            selection(&file).certify_pages(&mut reader(&file), &source, 0, PageFamily::Labels);
+            selection(&file).certify_pages(&mut reader(&file), &source, PageFamily::Labels);
         match case {
             "complete" => assert!(result.unwrap().is_some()),
             "empty" => assert!(result.unwrap().is_none()),

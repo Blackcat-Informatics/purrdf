@@ -14,7 +14,7 @@ pub use descriptor::pages::{
 #[cfg(test)]
 pub(in crate::v2) use descriptor::query::Decision;
 pub use descriptor::query::{
-    DescriptorDecision, DescriptorEffect, DescriptorFinding, DescriptorInspection,
+    DescriptorCore, DescriptorDecision, DescriptorEffect, DescriptorFinding, DescriptorInspection,
     DescriptorInvocation, DescriptorOutcome, DescriptorQuery, QueryClass,
 };
 pub use descriptor::{

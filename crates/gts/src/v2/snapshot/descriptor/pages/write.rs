@@ -8,7 +8,10 @@ use super::{
 };
 use crate::v2::fields::write_uint;
 use crate::v2::snapshot::{
-    DescriptorRef, SnapshotWriter, catalog::PAGE, native::BoundedBytes, writer::frame_location,
+    DescriptorRef, SnapshotWriter,
+    catalog::PAGE,
+    native::{BoundedBytes, frame_error},
+    writer::frame_location,
 };
 use purrdf_lex::cbor::head::{self, ARRAY};
 use std::io::{self, Write};
@@ -96,13 +99,6 @@ fn buffer() -> Result<BoundedBytes, SnapshotError> {
     Ok(BoundedBytes(bytes, PAGE as usize))
 }
 
-fn capacity(error: SnapshotError) -> SnapshotError {
-    match error {
-        SnapshotError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge => SnapshotError::Capacity,
-        other => other,
-    }
-}
-
 impl<W: Write> SnapshotWriter<W> {
     fn descriptor_page(&mut self, body: &BoundedBytes) -> Result<SnapshotLocation, SnapshotError> {
         if frame_location(self.position(), body.0.len(), self.max_decoded())?.encoded > PAGE {
@@ -126,7 +122,7 @@ impl<W: Write> SnapshotWriter<W> {
         let mut n = 0;
         while n < max {
             let before = items.0.len();
-            match write(&mut items, n, self.position()).map_err(capacity) {
+            match write(&mut items, n, self.position()).map_err(frame_error) {
                 Ok(()) => {}
                 Err(SnapshotError::Capacity) => {
                     items.0.truncate(before);
@@ -243,7 +239,7 @@ impl<W: Write> SnapshotWriter<W> {
             let rows = family.derive(source)?;
             let payload = self
                 .paged_payload(family, &rows, page_records)
-                .map_err(capacity)?;
+                .map_err(frame_error)?;
             if required {
                 mask |= classes;
                 count += classes.count_ones() as usize;

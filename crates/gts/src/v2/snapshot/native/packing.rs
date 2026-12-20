@@ -320,7 +320,7 @@ impl<W: Write> SnapshotWriter<W> {
     }
 }
 
-pub(super) fn frame_error(err: impl Into<SnapshotError>) -> SnapshotError {
+pub(in crate::v2::snapshot) fn frame_error(err: impl Into<SnapshotError>) -> SnapshotError {
     match err.into() {
         SnapshotError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge => SnapshotError::Capacity,
         other => other,

@@ -37,7 +37,10 @@ fn text(
     if labels {
         let mut collapsed = String::new();
         collapsed.try_reserve_exact(lexical.len())?;
-        for part in lexical.split_whitespace() {
+        for part in lexical
+            .split(purrdf_lex::terminals::is_unicode_white_space)
+            .filter(|s| !s.is_empty())
+        {
             if !collapsed.is_empty() {
                 collapsed.push(' ');
             }
@@ -54,7 +57,7 @@ fn text(
             },
         )?;
     } else {
-        for token in lexical.split(|c: char| !c.is_alphanumeric()) {
+        for token in lexical.split(|c| !unicode::is_alphanumeric(c)) {
             if token.chars().nth(1).is_some() {
                 push(rows, PageKey::Text(lower(token)?, subject).into())?;
             }

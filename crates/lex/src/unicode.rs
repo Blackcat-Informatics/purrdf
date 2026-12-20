@@ -63,7 +63,7 @@ mod fold_tables;
 pub use aligned::{
     TaggedScalar, compose_tagged, decompose_tagged, decompose_tagged_preallocated, decomposed_len,
 };
-pub use casing::{Lowercase, lowercase, lowercase_len, lowercase_with_memory};
+pub use casing::{Lowercase, is_alphanumeric, lowercase, lowercase_len, lowercase_with_memory};
 
 /// Full default Unicode case folding (CaseFolding.txt C/F mappings), without allocation.
 /// Every emitted scalar retains the caller's source identity.

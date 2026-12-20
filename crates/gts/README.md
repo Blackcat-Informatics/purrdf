@@ -364,9 +364,9 @@ of each family. The requests select label prefixes, token postings,
 graph and predicate statistics, distinct subject and object domains,
 ordered values or directed reachability. Select a graph and predicate
 in the global dictionary for the last four families. Supply a complete
-projection to `SnapshotSelection::certify_pages`. The reader checks
+public projection to `SnapshotSelection::certify_pages`. The reader checks
 every fence, parameter and row before issuing `CertifiedPages`. Check
-the returned scope against the selection and audience at use time.
+the returned scope against the selection and public audience code 1 at use time.
 Establish core derivation and freshness separately.
 
 Pass the authenticated root to `CertifiedPages::scan` inside

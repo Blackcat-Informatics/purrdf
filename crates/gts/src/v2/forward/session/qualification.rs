@@ -653,13 +653,23 @@ fn observe_job(
     if entry == descriptors::ENTRY {
         return descriptors::observe(frozen, job, case, suite, &measured);
     }
-    if parity::ENTRIES.contains(&entry) {
+    if entry == budget::ENTRY {
+        assert_eq!(access, "operation");
+        return budget::observe(frozen, document, case, job, &measured);
+    }
+    if entry == paged::ENTRY || parity::ENTRIES.contains(&entry) {
         assert_eq!(array(&job["fields"]), &[Json::from("result")]);
+        let result = if entry == paged::ENTRY {
+            assert_eq!(access, "operation");
+            paged::observe(&document["projection"], &case["input"], &input)
+        } else {
+            parity::observe(entry, case)
+        };
         return Json::object([
             ("id", job["id"].clone()),
             ("suite_sha256", Json::from(suite)),
             ("input_sha256", Json::String(measured)),
-            ("result", parity::observe(entry, case)),
+            ("result", result),
         ]);
     }
     if proofs::ENTRIES.contains(&entry) {
@@ -899,15 +909,18 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
-const INDEXED_JOBS: usize = 262;
+const INDEXED_JOBS: usize = 304;
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
+    if matches!(selection, Selection::Indexed) {
+        paged::check_unicode(&frozen);
+    }
     let jobs = schedule(
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("010bcf77da1d430e3e0e6c6d6a0d26279c48d907d8665dcdee6b18945f99c8eb")
+                Some("1934a1251b902330ab8e77996b51d421825068a995c9be0fc9270f5bb5b4bd18")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -1011,11 +1024,13 @@ fn registry_three_forward_work_observations() {
 }
 
 mod admission;
+mod budget;
 mod collection;
 mod decisions;
 mod descriptors;
 mod indexes;
 mod locator;
+mod paged;
 mod payload;
 mod prefix;
 mod proofs;

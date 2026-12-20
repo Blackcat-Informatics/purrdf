@@ -77,7 +77,7 @@ pub(super) fn complete(evidence: &ScanEvidence) -> Result<(), SnapshotError> {
     }
 }
 
-pub(super) fn translate_key<'a>(
+pub(in crate::v2) fn translate_key<'a>(
     key: NativeTermKey<'a>,
     blanks: &[(u64, u64)],
     previous: &[NonZeroU64],

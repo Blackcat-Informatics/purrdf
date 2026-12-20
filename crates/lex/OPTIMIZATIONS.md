@@ -22,6 +22,10 @@ XML readers. Module detail is in the [crate README](README.md).
 - **Escape scanning.** JSON unescaping and percent decoding scan long runs
   with packed byte comparisons. Percent decoding starts at the first escape
   and moves clean runs together when earlier triplets shortened the output.
+- **Unicode text keys.** Full lowercase and alphanumeric membership use
+  the pinned character database. ASCII maps directly. Non-ASCII text uses
+  sorted scalar mappings and property ranges. The lowercase iterator
+  borrows expansions and preserves the original context for final sigma.
 - **Unicode quick check.** `unicode::is_nfc` checks combining order and the
   Unicode `NFC_Quick_Check` property. A `Maybe` result triggers a streaming
   comparison that includes the last starter before the non-ASCII suffix.
