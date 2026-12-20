@@ -23,7 +23,7 @@ mod slh;
 
 use super::fields::Fields;
 use super::snapshot::transport::HEADER;
-use super::{FrameField, Header, Item, MalformedReason, WireError};
+use super::{FrameField, Header, Item, ItemKind, MalformedReason, WireError};
 
 /// The two policy identifiers in the certification statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1097,13 +1097,13 @@ fn validate_payload<P: Evidence>(
     }))
 }
 
-fn opener_registry(item: Item<'_>) -> Option<u64> {
-    let header = match item.bytes() {
-        [0x87, 1, ..] => Header::decode(item),
-        [0x8b, 5, ..] => Header::decode_resync(item),
+fn opener_registry(item: Item<'_>) -> Option<Result<u64, WireError>> {
+    let header = match item.classify(super::snapshot::transport::REGISTRY) {
+        Ok(ItemKind::Header) => Header::decode(item),
+        Ok(ItemKind::Resync) => Header::decode_resync(item),
         _ => return None,
     };
-    header.ok().map(|header| header.registry_version().get())
+    Some(header.map(|header| header.registry_version().get()))
 }
 
 const CERTIFICATION_FIELDS: &[u8] = &[0x8b, 2, 20, 0xf4, 0xf4, 0x80];
@@ -1142,7 +1142,7 @@ pub struct Stream<'a, P: Evidence> {
     opener: Option<(u64, Digests)>,
     pending: Option<Carrier>,
     after_commit: bool,
-    registry_mismatch: Option<u64>,
+    opener_failure: Option<Error<TrustError>>,
     verified: Option<Head>,
     evidence: Option<Verified>,
 }
@@ -1178,7 +1178,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
             opener: None,
             pending: None,
             after_commit: false,
-            registry_mismatch: None,
+            opener_failure: None,
             verified: None,
             evidence: None,
         })
@@ -1303,12 +1303,17 @@ impl<'a, P: Evidence> Stream<'a, P> {
         // Continue checking the original digests and signatures for diagnostics.
         // A later carrier cannot make a noncurrent prefix eligible for certification.
         let registry = opener_registry(item);
-        if let Some(code) = registry
-            && code != super::REGISTRY_VERSION
-        {
-            self.registry_mismatch.get_or_insert(code);
+        match registry {
+            Some(Err(cause)) => {
+                self.opener_failure.get_or_insert(Error::Wire(cause));
+            }
+            Some(Ok(code)) if code != super::REGISTRY_VERSION => {
+                self.opener_failure.get_or_insert(Error::Registry(code));
+            }
+            _ => {}
         }
-        if start == 0 && registry.is_none() {
+        let readable = matches!(registry, Some(Ok(_)));
+        if start == 0 && !readable {
             return Err(Error::Framing);
         }
         if let Some(c) = self.pending.take() {
@@ -1341,7 +1346,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
             return Ok(());
         }
         if self.after_commit {
-            if registry.is_none() {
+            if !readable {
                 return Err(Error::Carrier);
             }
             self.after_commit = false;
@@ -1425,7 +1430,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
             (_, Suffix::Torn, _) => Status::Torn,
             (_, _, CheckpointRelation::Unseen) => Status::CheckpointMismatch,
             (_, _, _) if self.verified.is_none() => Status::Absent,
-            (_, Suffix::Certified, _) if self.registry_mismatch.is_some() => Status::Invalid,
+            (_, Suffix::Certified, _) if self.opener_failure.is_some() => Status::Invalid,
             (_, Suffix::Certified, _) => Status::Certified,
             (_, Suffix::Uncertified, _) => Status::UncertifiedSuffix,
         };
@@ -1435,9 +1440,9 @@ impl<'a, P: Evidence> Stream<'a, P> {
             requested_checkpoint: self.checkpoint.clone(),
             checks: self.checks,
             failure: self.failure.clone().or_else(|| {
-                self.registry_mismatch
+                self.opener_failure
+                    .clone()
                     .filter(|_| status == Status::Invalid)
-                    .map(Error::Registry)
             }),
             head: self.verified.clone(),
             evidence,
@@ -1461,8 +1466,8 @@ impl<'a, P: Evidence> Stream<'a, P> {
         if let Some(error) = self.failure {
             return Err(error);
         }
-        if let Some(code) = self.registry_mismatch {
-            return Err(Error::Registry(code));
+        if let Some(error) = self.opener_failure {
+            return Err(error);
         }
         let r = self.describe::<()>(None);
         if r.suffix == Suffix::Torn

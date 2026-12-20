@@ -12,6 +12,10 @@ fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
     let current = SegmentWriter::new_structural_indexed(Vec::new())
         .unwrap()
         .into_inner();
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"retained", None).unwrap();
+    writer.add_commit().unwrap();
+    let committed = writer.into_inner();
     // A future registry with an unavailable hash still requires recovery.
     let skipped = vec![0x87, 1, 2, 4, 7, 0x81, 1, 0x81, 1, 0x81, 1];
     for (header, repeated) in [(&current, false), (&current, true), (&skipped, false)] {
@@ -23,6 +27,8 @@ fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
             (&[], &[0x41]),
             (&[0x81, 0x18, 99], &[0xff]),
             (&[0x82, 4, 0x80], &[0xff]),
+            (current.as_slice(), &[0xff]),
+            (committed.as_slice(), &[0xff]),
         ] {
             let mut bytes = header.clone();
             let mut expected = Vec::new();
@@ -76,7 +82,12 @@ fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
                     if opener.offset == start && opener.preceding_damage == Some(damage))),
                     "{prefix:?} repeated {repeated}"
                 );
-                assert_eq!(cursor.observed_point().unwrap().left_out, whole.left_out);
+                let point = cursor.observed_point().unwrap();
+                assert_eq!(point.left_out, whole.left_out);
+                assert_eq!(
+                    point.segment_count,
+                    whole.segments_with_extents().count() as u64
+                );
                 stream.read_failed(7);
                 assert_eq!(projected_resync_offsets(&stream, false), live);
                 assert_eq!(stream.context.payload.charged(), 0);
@@ -246,15 +257,28 @@ fn placed_resync_depth_stops_before_any_later_candidate() {
 #[test]
 fn adjacent_losses_bound_observation_marker_work() {
     use crate::v2::header::ResyncMarker;
-    let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
-    bytes.resize(bytes.len() + 1000, 0);
-    let mut stream = Stream::new(ReadCapacity::default());
-    stream.feed(&bytes, |_| {}).unwrap();
-    let before = ResyncMarker::steps();
-    let mut cursor = ResultCursor::default();
-    stream.result_delta(true, &mut cursor, |_| {}).unwrap();
-    let steps = ResyncMarker::steps() - before;
-    assert!((1..=2 * bytes.len()).contains(&steps), "{steps} steps");
+    let header = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    // The embedded resync claims a different offset. Its presence does
+    // not create frame work at any subsequent item boundary.
+    let misplaced = purrdf_lex::cbor::encode(&purrdf_lex::cbor::Value::Bytes(rebased_resync(0)));
+    for passing in [&[][..], &[0x82, 4, 0x80], &header, &misplaced] {
+        let mut bytes = header.clone();
+        bytes.push(0);
+        bytes.extend_from_slice(passing);
+        bytes.resize(bytes.len() + 1000, 0);
+        let mut stream = Stream::new(ReadCapacity::default());
+        let before = ResyncMarker::steps();
+        for byte in bytes.chunks(1) {
+            stream.feed(byte, |_| {}).unwrap();
+        }
+        let mut cursor = ResultCursor::default();
+        stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+        let steps = ResyncMarker::steps() - before;
+        assert!(
+            (1..=2 * bytes.len()).contains(&steps),
+            "{passing:?}: {steps} steps"
+        );
+    }
 }
 
 /// The shared recovery charge and location survive adjacent failed items

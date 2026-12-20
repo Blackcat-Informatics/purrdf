@@ -29,12 +29,17 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   buffer. The matcher stops at the end of the failed item unless a
   partial marker starts inside it. Only an unresolved candidate needs
   further bytes after the marker decision. Adjacent failures without
-  candidates cost their own bytes plus one lookahead. The charge for
-  held opaque items continues from the previous walk. A live observation
-  scans eligible complete items and undelimitable regions in the retained
-  bytes, including segments with unavailable links. Passing nonframe items
-  need no scan of their own. A subsequent loss includes the preceding
-  item's interior if it has not been scanned. The framing rule for later
+  candidates cost their own bytes plus one lookahead. When framing stays
+  fixed, only a new frame can add cryptographic work at a later boundary.
+  The live credit check tracks possible two-byte frame and resync prefixes
+  across the shared window. Without a possible frame, a marker alone
+  cannot cause a cryptographic debit. If both prefixes occur, check the
+  projected result because recovery can change the frame boundaries.
+  A live observation scans eligible complete items and undelimitable
+  regions as it retains each item. It carries the current segment, links
+  and decoded charges through intervening headers and frames. A subsequent
+  loss includes the preceding item's interior unless the item healed or
+  its interior has already been scanned. The framing rule for later
   item kinds depends on the opener and is independent of the finding
   the current reader reports. Only a declared end adds
   the trailing partial item to the search. Each scan uses the result's

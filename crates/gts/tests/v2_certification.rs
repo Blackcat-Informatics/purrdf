@@ -96,6 +96,62 @@ fn trust(scope: Policy<'_>, scratch: &Path, m: &json::Value) -> openssl::Trust {
         max_crl_age_seconds: m["max_crl_age_seconds"].as_u64().unwrap(),
     }
 }
+
+/// A real aligned signature and its independently supplied status cover the
+/// complete registry 3 source. A pinned head survives fragmented verification.
+#[test]
+fn registry_three_certification_accepts_its_exact_checkpoint() {
+    let dir = purrdf_testkit::TempDir::for_unit_test().unwrap();
+    let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
+    let scope = Policy {
+        // Inside the validity intervals of both certificates and the CRL.
+        verification_time: 1_797_742_434,
+        ..case_policy(&manifest, &manifest["cases"].as_array().unwrap()[0])
+    };
+    let mut trust = trust(scope, dir.path(), &manifest);
+    trust.ml = vec![openssl::Grant {
+        certificate: include_bytes!("golden/registry-three-signer.der").to_vec(),
+        issuer: include_bytes!("golden/registry-three-issuer.der").to_vec(),
+        first_sequence: Some(1),
+        last_sequence: Some(1),
+        not_before: None,
+        not_after: None,
+    }];
+    trust.aligned_crls = vec![include_bytes!("golden/registry-three-status.der").to_vec()];
+    trust.validate().unwrap();
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"certified bytes", None).unwrap();
+    writer.add_commit().unwrap();
+    let mut file = writer.into_inner();
+    let mut stream = Stream::new(scope, LIMITS, &trust).unwrap();
+    stream.feed(&file).unwrap();
+    let prefix = stream.into_prefix().unwrap();
+    let roles = Roles {
+        ml: Sha512::digest(&trust.ml[0].certificate),
+        slh: None,
+    };
+    let evidence = SignedEvidence {
+        signatures: &[include_bytes!("golden/registry-three-signature.der")],
+        stamp: None,
+        crls: &[],
+    };
+    let carrier = prefix.certify(roles, &evidence, LIMITS, &trust).unwrap();
+    file.extend_from_slice(&carrier);
+    let report = certification::verify(&file, scope, LIMITS, &trust).unwrap();
+    assert_eq!(report.status, Status::Certified);
+    let pin = report.head.unwrap();
+    let mut checked = Stream::new(scope, LIMITS, &trust)
+        .unwrap()
+        .with_checkpoint(pin.clone())
+        .unwrap();
+    for chunk in file.chunks(61) {
+        checked.feed(chunk).unwrap();
+    }
+    let report = checked.into_report();
+    assert_eq!(report.checkpoint, CheckpointRelation::Exact);
+    assert!(report.matches_checkpoint(&pin));
+}
+
 #[test]
 fn reference_heads_signatures_timestamps_and_renewed_carriers() {
     let dir = purrdf_testkit::TempDir::for_unit_test().unwrap();
@@ -186,6 +242,15 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
                 certification::verify(&malformed, scope, LIMITS, &trust),
                 Err(Error::Framing)
             ));
+            let mut adjacent = Stream::new(scope, LIMITS, &trust).unwrap();
+            adjacent.feed(&current).unwrap();
+            adjacent.feed(&current).unwrap();
+            adjacent.into_prefix().unwrap();
+            let mut inner = Stream::new(scope, LIMITS, &trust).unwrap();
+            inner.feed(&current).unwrap();
+            inner.feed(&malformed).unwrap();
+            inner.feed(&current).unwrap();
+            assert!(matches!(inner.into_prefix(), Err(Error::Wire(_))));
             let mut wrong_successor = Stream::new(scope, LIMITS, &trust).unwrap();
             wrong_successor.feed(&raw).unwrap();
             assert!(matches!(

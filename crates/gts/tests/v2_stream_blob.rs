@@ -52,6 +52,18 @@ struct Checked {
     flushed: bool,
 }
 
+impl Seek for Checked {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::new(io::ErrorKind::FileTooLarge, "host quota"))
+    }
+}
+
+impl Read for Checked {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        panic!("the initial seek must fail")
+    }
+}
+
 impl Write for Checked {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         assert!(bytes.len() <= UNIT_BYTES);
@@ -223,7 +235,7 @@ fn committed_blob_reader_checks_canonical_zstandard_storage() {
     assert_eq!(output, source);
     let refused = read_committed_blob(
         compressed.as_slice(),
-        Cursor::new(&mut [][..]),
+        Checked::default(),
         io::sink(),
         name,
         capacity,
@@ -231,7 +243,7 @@ fn committed_blob_reader_checks_canonical_zstandard_storage() {
         &mut [0; 4096],
     );
     assert!(matches!(refused, Err(BlobArchiveError::Spool(error))
-        if error.kind() == io::ErrorKind::WriteZero));
+        if error.kind() == io::ErrorKind::FileTooLarge && error.to_string() == "host quota"));
 
     let short = registry::linked_segment(include_bytes!("fixtures/v2/P1/zstd-output-short.bin"), 3);
     let error = read_committed_blob(

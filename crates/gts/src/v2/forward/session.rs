@@ -295,7 +295,7 @@ pub struct Stream<'keys> {
     feed_failed: bool,
     lost: Option<Box<LostRun>>,
     complete_loss: Option<CompleteLoss>,
-    opaque_walk: Option<OpaqueWalk>,
+    held_window: HeldWindow,
     last_scanned_end: u64,
     previous: Option<KeptItem>,
     legacy: Option<LegacyInput>,
@@ -522,19 +522,66 @@ struct CompleteLoss {
     /// The boundary whose prefix result the live credit has been charged
     /// for.
     charged_boundary: Option<u64>,
-    /// The held items are opaque, so the charging observation leaves them
-    /// unwalked. Set only while that observation runs.
-    held_opaque: bool,
+    /// Possible frame and resync prefixes through the failed item.
+    prefix: WorkPrefixes,
 }
 
-/// A run of complete opaque items from `from` through `through`, each read
-/// once. A recovery that begins after the first item continues the run
-/// instead of reading the shared lookahead again.
-#[derive(Clone, Copy, Debug)]
-struct OpaqueWalk {
+/// Only frames incur cryptographic work after key admission. A resync
+/// can expose one inside a previously delimited item, so exclude work
+/// only when even the two-byte frame prefix is absent.
+#[derive(Clone, Copy, Debug, Default)]
+struct WorkPrefixes {
+    frame: Option<u64>,
+    resync: Option<u64>,
+}
+
+impl WorkPrefixes {
+    fn extend(&mut self, offset: u64, bytes: &[u8]) {
+        use crate::v2::{FRAME_FIELDS, FRAME_KIND, header::ResyncMarker};
+
+        let frame = [0x80 + FRAME_FIELDS as u8, FRAME_KIND as u8];
+        for (i, pair) in bytes.windows(2).enumerate() {
+            if pair == frame {
+                self.frame = Some(offset + i as u64);
+            } else if pair == &ResyncMarker::BYTES[..2] {
+                self.resync = Some(offset + i as u64);
+            }
+        }
+    }
+
+    fn bridge(&mut self, at: u64, left: &[u8], right: &[u8]) {
+        if let (Some(&last), Some(&first)) = (left.last(), right.first()) {
+            self.extend(at - 1, &[last, first]);
+        }
+    }
+}
+
+/// The live walk slides through the same source bytes when failed
+/// items are adjacent. Retain the latest possible starts in that window.
+#[derive(Debug, Default)]
+struct HeldWindow {
     from: u64,
-    first_length: u64,
     through: u64,
+    prefixes: WorkPrefixes,
+}
+
+impl HeldWindow {
+    fn inspect(&mut self, start: u64, held: &[u8]) -> u64 {
+        if start < self.from || start > self.through {
+            self.prefixes = WorkPrefixes::default();
+            self.through = start;
+        }
+        self.from = start;
+        let end = start + held.len() as u64;
+        if self.through >= end {
+            return 0;
+        }
+        let read = (self.through - start) as usize;
+        let skip = read.saturating_sub(1);
+        self.prefixes.extend(start + skip as u64, &held[skip..]);
+        self.through = end;
+        (held.len() - skip) as u64
+    }
 }
 
 #[derive(Debug)]
@@ -1545,15 +1592,6 @@ fn recovery_damage(bytes: &[u8], offset: u64, length: u64) -> Result<Option<Tail
     }
 }
 
-/// Whether no registry reads the item as anything but opaque: it is neither a
-/// frame nor an opener, and it carries no signature work.
-fn opaque_item(item: Item<'_>) -> bool {
-    matches!(
-        item.classify(NonZeroU64::MAX),
-        Ok(ItemKind::Unknown(_)) | Err(_)
-    )
-}
-
 fn observed_item(bytes: &[u8]) -> Result<(Option<Item<'_>>, bool), ReadFailure> {
     match Item::first_with_depth(bytes, crate::v2::NESTING_LIMIT) {
         Ok(item) => Ok((item, false)),
@@ -1846,7 +1884,7 @@ impl<'keys> Stream<'keys> {
             feed_failed: false,
             lost: None,
             complete_loss: None,
-            opaque_walk: None,
+            held_window: HeldWindow::default(),
             last_scanned_end: 0,
             previous: None,
             legacy: None,
@@ -2164,7 +2202,9 @@ impl<'keys> Stream<'keys> {
             Some(projection) => projection,
             None => self.retained_observation(output.end, &mut budget, output)?,
         };
-        observation.recovery = recovery.and_then(|recovery| recovery.finding);
+        observation.recovery = recovery
+            .and_then(|recovery| recovery.finding)
+            .or(observation.recovery);
         Ok(observation)
     }
 
@@ -2357,11 +2397,15 @@ impl<'keys> Stream<'keys> {
         };
         let mut next_ordinal = self.next_ordinal;
         point.left_out = self.left_out;
-        let held = (!loss.run.needs_witness() && !loss.held_opaque)
-            .then(|| loss.held.whole())
-            .flatten();
+        // Until the first witness is delimited its bytes still belong to
+        // the input cursor. Only declared end makes that prefix a loss.
+        let held = if loss.run.needs_witness() {
+            point.end.then(|| self.input.prefix.whole()).flatten()
+        } else {
+            loss.held.whole()
+        };
         let first = held.unwrap_or_default();
-        let (first_item, first_damaged) = observed_item(first)?;
+        let (first_item, _) = observed_item(first)?;
         let witness = first_item
             .map(Item::frame)
             .transpose()
@@ -2390,7 +2434,7 @@ impl<'keys> Stream<'keys> {
                             witness.as_ref(),
                             payload.as_ref(),
                             &mut budget,
-                            (extent, &failed.past),
+                            (extent, &failed.past, None),
                         )?;
                     }
                 } else if let (Some(scope), Some(envelope)) = (&mut scope, envelope) {
@@ -2466,49 +2510,19 @@ impl<'keys> Stream<'keys> {
                 }
             }
         }
-        if let Some(mut bytes) = held {
-            let mut past = self.item_past.clone();
-            let mut offset = loss.held.start();
-            let (mut item, mut damaged) = (first_item, first_damaged);
-            while let Some(current) = item {
-                let length = current.bytes().len();
-                let extent = EndExtent {
-                    offset,
-                    length: length as u64,
-                    bytes: Some(current.bytes()),
-                    staged: None,
-                };
-                offset += length as u64;
-                bytes = &bytes[length..];
-                (item, damaged) = observed_item(bytes)?;
-                let witness = item
-                    .map(Item::frame)
-                    .transpose()
-                    .map_err(ReadFailure::Framing)?
-                    .flatten();
-                let envelope = current.frame().map_err(ReadFailure::Framing)?;
-                point.left_out += self.retain_end_item(
-                    (&mut scope, &mut next_ordinal),
-                    (current, envelope),
-                    witness.as_ref(),
-                    None,
-                    &mut budget,
-                    (extent, &past),
-                )?;
-                past.update(current.bytes());
-            }
-            if point.end && self.stop.is_none() {
-                let length = bytes.len() as u64;
-                point.tail = (length != 0).then_some(if damaged {
-                    Tail::Undelimitable { offset, length }
-                } else {
-                    Tail::Torn { offset, length }
-                });
-            }
-        }
-        point.segment_count = next_ordinal;
         point.segment_end = (next_ordinal != 0)
             .then(|| segment_end_at(point.tail, loss.run.last_complete_boundary()));
+        if let Some(bytes) = held {
+            self.retain_held(
+                loss,
+                bytes,
+                (&mut scope, &mut next_ordinal),
+                &mut observation,
+                &mut budget,
+            )?;
+        }
+        let point = &mut observation.point;
+        point.segment_count = next_ordinal;
         if let Some(record) = scope
             .as_ref()
             .map(|s| s.seals.project_pending())
@@ -2554,7 +2568,7 @@ impl<'keys> Stream<'keys> {
         witness: Option<&FrameEnvelope<'_>>,
         prepared: Option<&PendingPayload>,
         budget: &mut EndBudgets<'_, '_, '_, '_>,
-        (extent, past): (EndExtent<'_>, &RecordHasher),
+        (extent, past, recovery): (EndExtent<'_>, &RecordHasher, Option<RecoveryFinding>),
     ) -> Result<u64, ReadFailure> {
         if let Some(frame) = frame {
             if let Some(scope) = scope {
@@ -2601,9 +2615,13 @@ impl<'keys> Stream<'keys> {
                 return Ok(u64::from(*next_ordinal != 0));
             }
         };
+        let (damage, scanned) = match recovery {
+            Some(RecoveryFinding::Recovered { damage, resync, .. }) => (damage, Some(resync)),
+            _ => (None, None),
+        };
         if let Some(previous) = scope.as_mut() {
             prior_omitted += previous.judge_segment_end(&mut budget.output);
-            previous.project_progress(&mut budget.output, None);
+            previous.project_progress(&mut budget.output, damage);
             budget
                 .output
                 .uncommitted_tail(previous.ordinal, &previous.chain);
@@ -2618,20 +2636,22 @@ impl<'keys> Stream<'keys> {
         budget.skipped_registry = opener.as_ref().ok().map(|header| header.registry_version());
         let ordinal = *next_ordinal;
         *next_ordinal += 1;
-        let observation = match opener {
+        let mut observation = match opener {
             Ok(header) => SegmentOpener::read(
                 ordinal,
                 (extent.offset, extent.length),
                 header,
                 self.readers,
                 scope.as_ref().map(|s| (*s.chain.head(), s.lineage_ordinal)),
-                Resynchronization::read(
-                    header,
-                    extent.offset,
-                    ResyncReach::Walked,
-                    (past, self.origin == 0),
-                    self.limits.payload.decoded_bytes_per_read,
-                ),
+                scanned.or_else(|| {
+                    Resynchronization::read(
+                        header,
+                        extent.offset,
+                        ResyncReach::Walked,
+                        (past, self.origin == 0),
+                        self.limits.payload.decoded_bytes_per_read,
+                    )
+                }),
             ),
             Err(cause) => SegmentOpener::skipped(
                 ordinal,
@@ -2640,6 +2660,7 @@ impl<'keys> Stream<'keys> {
                 item.bytes(),
             ),
         };
+        observation.preceding_damage = damage;
         (budget.output.deliver)(EndEvent::Opener(observation));
         *scope = if let Ok(header) = opener
             && let Some(opener) = header.identifier()
@@ -2726,38 +2747,7 @@ impl<'keys> Stream<'keys> {
                 terminal,
                 &mut budget,
             );
-            let held = if matches!(scan, Ok((at, None)) if at >= failed.end()) {
-                self.scan_held_losses(
-                    &loss.run,
-                    (failed, failed_past),
-                    after,
-                    (end, terminal),
-                    &mut budget,
-                )?
-            } else {
-                None
-            };
-            let mut boundary = failed.start();
-            let mut position = None;
-            let scan = if let Some(held) = held {
-                boundary = held.failed_offset;
-                position = Some(held.position);
-                held.candidate.map(|(at, recovered)| (at, Some(recovered)))
-            } else {
-                scan
-            };
             match scan {
-                Ok((at, Some(recovered))) if position.is_some() => {
-                    let damage = recovery_damage(
-                        &after[(boundary - failed.end()) as usize..],
-                        boundary,
-                        recovered.start.saturating_sub(boundary),
-                    )?;
-                    self.context.payload = budget;
-                    let held = self.retain_projected_prefix(boundary, emit)?;
-                    self.resume(boundary, damage, recovered, self.previous_link(), emit)?;
-                    self.replay_recovery_prefix(boundary, at, [Some(held)])?;
-                }
                 Ok((at, Some(recovered))) => {
                     if cutoff < following.end() {
                         // Replay only through the boundary reported by this private stream.
@@ -2775,22 +2765,15 @@ impl<'keys> Stream<'keys> {
                     break;
                 }
                 Err(ScanError::Depth(cause)) => {
-                    if position.is_some() {
-                        self.retain_projected_prefix(boundary, emit)?;
-                    } else {
-                        self.complete_loss = None;
-                    }
+                    let boundary = failed.start();
+                    self.complete_loss = None;
                     self.context.payload = budget;
                     self.stop_at_nesting(cause, boundary, self.nesting_depth)?;
                     break;
                 }
                 Err(ScanError::Capacity { at, count }) => {
-                    if let Some(mut refusal) =
-                        self.placed_complete_recovery_refusal(failed, at, count)
+                    if let Some(refusal) = self.placed_complete_recovery_refusal(failed, at, count)
                     {
-                        if let Some(position) = position {
-                            refusal.position = position - u64::from(at < boundary);
-                        }
                         emit(Event::SegmentRecoveryRefusal(refusal));
                     }
                     self.context.payload = budget;
@@ -2838,7 +2821,7 @@ impl<'keys> Stream<'keys> {
                     previous_heals: false,
                     witness_span: None,
                     charged_boundary: None,
-                    held_opaque: false,
+                    prefix: WorkPrefixes::default(),
                 };
                 self.apply_complete_recovery(loss, start, at, recovered, emit)?;
                 Ok(true)
@@ -3846,100 +3829,64 @@ impl<'keys> Stream<'keys> {
     /// # Errors
     /// [`ReadFailure::Stopped`] at a failed debit or an observed signal.
     fn charge_loss_boundary(&mut self) -> Result<(), ReadFailure> {
-        let Some(loss) = &mut self.complete_loss else {
+        let Some(loss) = &self.complete_loss else {
             return Ok(());
         };
         let boundary = loss.run.last_complete_boundary();
-        if loss.charged_boundary == Some(boundary) {
+        let previous = loss.charged_boundary;
+        if previous == Some(boundary) {
             return Ok(());
         }
-        loss.charged_boundary = Some(boundary);
-        let held = (!loss.run.needs_witness())
-            .then(|| loss.held.whole())
-            .flatten();
-        let Some(held) = held else {
-            return self.charge_observation(false);
-        };
-        // Items that no registry reads as a frame or an opener add no charge
-        // to a loss: the lookahead that the previous loss read is not read
-        // again, and only bytes after it are.
-        let start = loss.held.start();
-        let mut run = match self.opaque_walk {
-            Some(run) if run.from == start => Some(run),
-            Some(run) if run.from + run.first_length == start && start <= run.through => {
-                Some(OpaqueWalk {
-                    from: start,
-                    first_length: 0,
-                    through: run.through,
-                })
-            }
-            _ => None,
-        };
-        let mut offset = run.map_or(start, |run| run.through);
-        let mut opaque = true;
-        let mut steps = 0;
-        // Held bytes that a run already read are not read again, and the run
-        // may reach beyond the bytes held so far.
-        if let Some(read) = offset
-            .checked_sub(start)
-            .and_then(|read| usize::try_from(read).ok())
-            .filter(|&read| read < held.len())
-        {
-            // A marker can straddle items. Test only newly available
-            // windows, including those starting in the shared lookahead.
-            let marker = crate::v2::header::ResyncMarker::BYTES;
-            opaque = !held[read.saturating_sub(marker.len() - 1)..]
-                .windows(marker.len())
-                .any(|window| window == marker);
-            let mut rest = &held[read..];
-            while let (Some(item), _) = observed_item(rest)? {
-                if !opaque || !opaque_item(item) {
-                    opaque = false;
-                    break;
-                }
-                let length = item.bytes().len();
-                steps += length as u64;
-                offset += length as u64;
-                rest = &rest[length..];
-            }
+        let (failed, past, preceding) = self.complete_loss_prefix(loss);
+        let mut prefix = loss.prefix;
+        if previous.is_none() {
+            let (start, before, _) = self.scan_prefix(failed, past, preceding, loss.previous_heals);
+            prefix.extend(start, before);
+            prefix.bridge(failed.start(), before, failed.bytes());
+            prefix.extend(failed.start(), failed.bytes());
         }
-        self.opaque_walk = opaque.then(|| {
-            let mut run = run.take().unwrap_or(OpaqueWalk {
-                from: start,
-                first_length: 0,
-                through: start,
-            });
-            run.through = offset;
-            if run.first_length == 0 && offset > start {
-                run.first_length = Item::first(held)
-                    .ok()
-                    .flatten()
-                    .map_or(0, |item| item.bytes().len() as u64);
-            }
-            run
-        });
+        let first = previous.is_none()
+            && (self.pending.is_some()
+                || matches!(&loss.frame, FailedFrame::New(f) if f.item.frame().is_some()));
+        let start = loss.held.start();
+        if let Some(bytes) = loss.held.whole() {
+            prefix.bridge(start, failed.bytes(), bytes);
+        }
+        let Some(loss) = &mut self.complete_loss else {
+            return Ok(());
+        };
+        loss.charged_boundary = Some(boundary);
+        loss.prefix = prefix;
+        let Some(held) = loss.held.whole() else {
+            return self.charge_observation();
+        };
+        let steps = self.held_window.inspect(start, held);
+        let hints = self.held_window.prefixes;
+        let frame = hints.frame.filter(|&at| at >= start);
+        let resync = prefix.resync.is_some() || hints.resync.is_some_and(|at| at >= start);
+        // Without recovery the last complete boundary is an item boundary.
+        // Only a frame starting there or later can add a verification or
+        // heal its predecessor. A possible resync requires the full walk
+        // whenever a frame could straddle that boundary.
+        let charge = first
+            || frame.is_some_and(|at| at >= previous.unwrap_or(start))
+            || (resync && (prefix.frame.is_some() || frame.is_some()));
         self.count_recovery_steps(steps);
-        self.charge_observation(opaque)
+        if charge {
+            self.charge_observation()?;
+        }
+        Ok(())
     }
 
-    fn charge_observation(&mut self, held_opaque: bool) -> Result<(), ReadFailure> {
-        if let Some(loss) = &mut self.complete_loss {
-            loss.held_opaque = held_opaque;
-        }
+    fn charge_observation(&mut self) -> Result<(), ReadFailure> {
         let walked = self
             .complete_loss
             .as_ref()
             .map_or(0, |loss| loss.held.bytes().len() as u64);
-        if !held_opaque {
-            self.count_recovery_steps(walked);
-        }
+        self.count_recovery_steps(walked);
         let mut discard = |_: EndEvent| {};
         let mut output = EndOutput::at_point(false, &mut discard);
-        let observed = self.observe_point_with(&mut output);
-        if let Some(loss) = &mut self.complete_loss {
-            loss.held_opaque = false;
-        }
-        observed?;
+        self.observe_point_with(&mut output)?;
         if let Some(spent) = output.spent.take() {
             self.context.work.resume(spent)?;
         }
@@ -3959,7 +3906,7 @@ impl<'keys> Stream<'keys> {
             previous_heals,
             witness_span: None,
             charged_boundary: None,
-            held_opaque: false,
+            prefix: WorkPrefixes::default(),
         }
     }
 

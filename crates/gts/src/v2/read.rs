@@ -648,18 +648,27 @@ impl RdfGraph<'_> {
     /// Check every observed registry declaration before discarding file evidence.
     ///
     /// # Errors
-    /// Returns the first noncurrent opener's offset and declared registry.
+    /// Returns the first missing, unreadable or noncurrent opener and its offset.
     /// Framing, omitted content and signatures require their own checks.
     pub fn require_current_registry(&self) -> Result<(), ReadError> {
         for segment in self.segments_with_extents() {
-            if let Some(registry) = segment.opener.and_then(OpenerState::registry)
-                && registry.get() != super::REGISTRY_VERSION
-            {
-                return Err(ReadError {
-                    offset: segment.bytes.start,
-                    failure: ReadFailure::Registry(registry.get()),
-                });
-            }
+            let failure = match segment.opener {
+                Some(OpenerState::Unreadable(cause)) => ReadFailure::Wire(cause),
+                Some(
+                    OpenerState::Readable { registry, .. }
+                    | OpenerState::LinksUnavailable { registry, .. },
+                ) => {
+                    if registry.get() == super::REGISTRY_VERSION {
+                        continue;
+                    }
+                    ReadFailure::Registry(registry.get())
+                }
+                None => ReadFailure::MissingContent,
+            };
+            return Err(ReadError {
+                offset: segment.bytes.start,
+                failure,
+            });
         }
         Ok(())
     }

@@ -32,7 +32,7 @@ pub(super) fn registry_allows(registry: NonZeroU64) -> bool {
 
 /// Scratch shared by a blob archive's direct targets and recipe replay.
 pub(super) trait PayloadSpool: Sync + std::fmt::Debug {
-    fn append(&self, bytes: &[u8]) -> std::io::Result<u64>;
+    fn append(&self, bytes: &[u8]) -> Result<u64, PayloadResourceError>;
     fn read(&self, offset: u64, bytes: &mut [u8]) -> std::io::Result<()>;
 }
 
@@ -336,7 +336,7 @@ impl DirectPayloads<'static> {
                     && (frame_type == super::FrameType::Chunk as u64
                         || frame_type == super::FrameType::Blob as u64)
                 {
-                    let offset = spool.append(bytes).map_err(PayloadResourceError::Spool)?;
+                    let offset = spool.append(bytes)?;
                     Entry::Spooled {
                         frame_type,
                         offset,

@@ -14,7 +14,8 @@ use crate::FastMap;
 use crate::v2::stored_reference::PayloadSpool;
 use crate::v2::{
     DIGEST_LENGTH, FileEnd, FrameType, IndexStorageItem, IndexStorageProblem, LinkState,
-    ParityFindingKind, ReadCapacity, ReadFailure, StoredState, ValueName, WireError,
+    ParityFindingKind, PayloadResourceError, ReadCapacity, ReadFailure, SegmentCheckError,
+    StoredState, ValueName, WireError,
 };
 
 use super::{
@@ -89,23 +90,18 @@ pub enum BlobArchiveError {
 
 impl BlobArchiveError {
     fn stream(cause: ReadFailure) -> Self {
-        if let ReadFailure::Segment(crate::v2::SegmentCheckError::Payload(
-            crate::v2::PayloadResourceError::Spool(error),
-        )) = cause
-        {
-            return Self::spool(error);
+        match cause {
+            ReadFailure::Segment(SegmentCheckError::Payload(PayloadResourceError::Spool(
+                error,
+            ))) => return Self::Spool(error),
+            ReadFailure::Segment(SegmentCheckError::Payload(PayloadResourceError::SpoolLength)) => {
+                return Self::SpoolLength;
+            }
+            _ => {}
         }
         match try_boxed(cause) {
             Ok(cause) => Self::Stream(cause),
             Err(allocation) => Self::Allocation(allocation),
-        }
-    }
-
-    fn spool(error: io::Error) -> Self {
-        if error.kind() == io::ErrorKind::FileTooLarge {
-            Self::SpoolLength
-        } else {
-            Self::Spool(error)
         }
     }
 
@@ -340,13 +336,17 @@ impl<S: Write + Seek> Storage<S> {
             .find_map(|&(unit, offset)| (unit == name).then_some(offset))
     }
 
-    fn append(&mut self, bytes: &[u8]) -> io::Result<u64> {
+    fn append(&mut self, bytes: &[u8]) -> Result<u64, PayloadResourceError> {
         let at = self.end;
         let end = at
             .checked_add(bytes.len() as u64)
-            .ok_or_else(|| io::Error::from(io::ErrorKind::FileTooLarge))?;
-        self.file.seek(SeekFrom::Start(at))?;
-        self.file.write_all(bytes)?;
+            .ok_or(PayloadResourceError::SpoolLength)?;
+        self.file
+            .seek(SeekFrom::Start(at))
+            .map_err(PayloadResourceError::Spool)?;
+        self.file
+            .write_all(bytes)
+            .map_err(PayloadResourceError::Spool)?;
         self.end = end;
         Ok(at)
     }
@@ -369,9 +369,9 @@ impl<S> Spool<S> {
 }
 
 impl<S: Read + Write + Seek + Send> PayloadSpool for Spool<S> {
-    fn append(&self, bytes: &[u8]) -> io::Result<u64> {
+    fn append(&self, bytes: &[u8]) -> Result<u64, PayloadResourceError> {
         let name = ValueName::of(bytes);
-        let mut storage = self.storage()?;
+        let mut storage = self.storage().map_err(PayloadResourceError::Spool)?;
         if let Some(&(offset, length)) = storage.units.get(&name.digest)
             && length == name.length
         {
@@ -639,7 +639,9 @@ impl<S: Read + Write + Seek + Send, W: Write> Archive<'_, S, W> {
             .map_err(BlobArchiveError::Allocation)?;
         let offset = match storage.recent_offset(name) {
             Some(offset) => offset,
-            None => storage.append(bytes).map_err(BlobArchiveError::spool)?,
+            None => storage.append(bytes).map_err(|cause| {
+                BlobArchiveError::stream(ReadFailure::Segment(SegmentCheckError::Payload(cause)))
+            })?,
         };
         storage.units.insert(name.digest, (offset, name.length));
         drop(storage);

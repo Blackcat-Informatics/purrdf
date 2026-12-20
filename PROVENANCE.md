@@ -217,6 +217,14 @@ revocation evidence. The four archives and forty shared P11 cases use the pinned
 The archives contain an earlier source opener. Their signatures and digests
 serve as independent evidence for the carrier checks. They cannot establish
 a valid registry 3 archive or a prefix for new certification.
+
+The local registry 3 certification test in `crates/gts/tests` uses the
+public certificates, revocation list and detached signature in `golden/`.
+OpenSSL signs the aligned statement for a committed blob with an
+ephemeral ML-DSA-87 key. The test verifies the real signature and the
+direct issuer at a fixed instant covered by the revocation list.
+The test grants have no authority outside this example.
+
 GTS file-fold labelling uses the P3 record bodies and source identifiers,
 then runs the shared canonical labeller with the
 [L1 context](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/L1.md).

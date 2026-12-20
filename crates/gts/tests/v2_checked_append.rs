@@ -184,7 +184,11 @@ fn orphan_closure_refuses_torn_closed_or_capacity_limited_reads() {
     let mut limited = limits;
     limited.second_generation.items = 3;
     let (orphan, closed) = indexed_orphan();
+    let mut unreadable = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    unreadable.extend([0x82, 1, 2]);
+    unreadable.extend_from_slice(&orphan);
     for (bytes, limits) in [
+        (unreadable.as_slice(), limits),
         (&orphan[..orphan.len() - 1], limits),
         (closed.as_slice(), limits),
         (orphan.as_slice(), limited),

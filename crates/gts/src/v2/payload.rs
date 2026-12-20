@@ -225,6 +225,8 @@ pub struct PayloadCheck<'a> {
 pub enum PayloadResourceError {
     /// Caller-owned storage failed while retaining or retrieving a direct payload.
     Spool(std::io::Error),
+    /// The next direct payload would exceed the spool address space.
+    SpoolLength,
     /// The declared length exceeds the host address space.
     AddressSpace(u64),
     /// The host allocator refused the bounded output buffer.
@@ -234,6 +236,9 @@ pub enum PayloadResourceError {
 impl fmt::Display for PayloadResourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SpoolLength => {
+                f.write_str("GTS direct payload offsets exceed the spool address space")
+            }
             Self::Spool(cause) => write!(f, "GTS direct payload spool failed ({cause})"),
             Self::AddressSpace(length) => write!(
                 f,
@@ -248,7 +253,7 @@ impl std::error::Error for PayloadResourceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Spool(cause) => Some(cause),
-            Self::AddressSpace(_) => None,
+            Self::AddressSpace(_) | Self::SpoolLength => None,
             Self::Reserve(cause) => Some(cause),
         }
     }
@@ -256,6 +261,7 @@ impl std::error::Error for PayloadResourceError {
 
 impl purrdf_hash::error::StructuredError for PayloadResourceError {
     purrdf_hash::error_visit! {
+        SpoolLength => "gts-v2-payload-spool-length" {},
         Spool(cause) => "gts-v2-payload-spool" { "cause" => Cause(cause) },
         AddressSpace(length) => "gts-v2-payload-address-space" { "length" => ByteCount(u128::from(*length)) },
         Reserve(cause) => "gts-v2-payload-reservation" { "cause" => Cause(cause) },

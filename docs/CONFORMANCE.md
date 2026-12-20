@@ -215,9 +215,12 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/observed.jsonl"
 ```
 
-The combined selection emits 2,682 observations. The full comparison
-reports 2,677 matches, five differences in P1 read results and 1,715
-missing jobs. It fails when a job is missing or any field differs.
+The combined selection emits 2,703 observations. The full comparison
+reports 2,689 matches, 14 differences and 1,694 missing jobs. Five
+differences concern P1 findings. One P6 and two P7 canonical results
+differ because the files have registry 1 headers. Six P11 results
+differ on acceptance of files with an earlier opener. The comparison
+fails when a job is missing or any field differs.
 
 ## Single conformance matrix
 
