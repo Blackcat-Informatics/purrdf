@@ -52,7 +52,11 @@ fn example(given: &Value) -> Value {
             .as_array()
             .unwrap()
             .iter()
-            .map(|v| u8::from_str_radix(v.as_str().unwrap(), 16).unwrap())
+            .map(|v| {
+                let mut byte = [0];
+                assert_eq!(hex::decode_to_slice(v.as_str().unwrap(), &mut byte), Ok(1));
+                byte[0]
+            })
             .collect::<Vec<_>>()
     };
     let rows = codes("x");

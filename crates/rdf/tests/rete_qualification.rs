@@ -26,11 +26,12 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[path = "support/rete_snapshot.rs"]
+mod rete_snapshot;
 #[path = "support/snapshot_fidelity.rs"]
 mod snapshot_fidelity;
 
 use purrdf_core::{RdfDataset, SparqlResult, TermValue};
-use purrdf_gts::v2::snapshot::{ProjectionVariant, SnapshotProjection};
 use purrdf_lex::json::record::ToJson;
 use purrdf_lex::json::{self, Value};
 use purrdf_rdf::gts::{dataset_from_gts_v2_fold, dataset_from_gts_v2_snapshot};
@@ -369,18 +370,6 @@ fn purrdf_query(dataset: &Arc<RdfDataset>, query: &str) -> Vec<Vec<String>> {
     rows
 }
 
-/// The snapshot projection of the corpus case whose input ends with `file`.
-fn fixture(file: &str) -> SnapshotProjection {
-    let cases = snapshot_fidelity::cases("cases.json");
-    let case = cases["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["input_file"].as_str().unwrap().ends_with(file))
-        .unwrap();
-    snapshot_fidelity::project(case, ProjectionVariant::Visible)
-}
-
 /// Build a `.rete` file from a dump with the unmodified reader.
 fn build_rete(cli: &Path, dump: &Path, out: &Path) -> Vec<u8> {
     let built = Command::new(cli)
@@ -425,7 +414,7 @@ fn env_path(name: &str) -> PathBuf {
 fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graphs() {
     let cli = env_path("PURRDF_RETE_CLI");
     let work = env_path("PURRDF_RETE_WORK");
-    let projection = fixture("blank-nodes/source.bin");
+    let projection = rete_snapshot::published("blank-nodes/source.bin");
     let published = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let oracle = dataset_from_gts_v2_fold(published.import()).unwrap();
 
@@ -688,7 +677,7 @@ fn the_unmodified_upstream_reader_answers_each_advertised_shape_as_purrdf_does()
     let mut report = String::new();
     let mut dumps = String::new();
     for (index, file) in fixtures.iter().enumerate() {
-        let projection = fixture(file);
+        let projection = rete_snapshot::published(file);
         let published = dataset_from_gts_v2_snapshot(&projection).unwrap();
         let oracle = dataset_from_gts_v2_fold(published.import()).unwrap();
         let dump = export_rete_dump(

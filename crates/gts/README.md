@@ -280,6 +280,16 @@ entries. Before pruning, verify the payload and its refinement law under
 the exact binding or authenticate an attestation of that law. Use
 `DescriptorScope::covers` to check the scope of the attestation.
 
+Use `SnapshotSelection::judge_descriptors` with the native answer for
+the same query. Core-only mode reads no descriptors. Accelerator mode
+skips required entries. Required mode discovers deciding entries for
+the selected class and preserves missing evidence. The reader checks
+the root payload pin. Supply the grammar and coverage checks for the
+query through the inspection callback. A certified exclusion can prove
+absence across the entire extent. A witness alone cannot decide a
+partial scan. Keep the verified row count separate from any certified
+interval. Contradictory evidence fails the decision.
+
 A whole generation-two read records each verified catalog and its immutable
 prefix length in `RdfGraph::snapshot_publications`. An incremental read emits
 `forward::Event::SnapshotPublication` for the verified prefix when its closing

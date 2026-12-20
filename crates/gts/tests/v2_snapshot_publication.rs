@@ -12,7 +12,7 @@ use purrdf_gts::v2::snapshot::{
 use std::io;
 
 const FILE: &[u8] = include_bytes!("fixtures/v2/proposals/snapshot-publication/standalone.bin");
-const PACK: &[u8] = include_bytes!("fixtures/v2/proposals/snapshot-publication/object-pack.bin");
+const PACK: &[u8] = include_bytes!("golden/snapshot/object-pack.bin");
 const BOUNDS: SnapshotBounds = SnapshotBounds {
     blocks: 16,
     requests: 16,
@@ -175,8 +175,8 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
         decoded: 2018,
         segment: 0,
         position: 0,
-        predecessor: digest("e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc"),
-        identifier: digest("e49263fee5ea3e8187a4b41ee82c7ae27b19048921b43163aca382ae8614d998"),
+        predecessor: digest("5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d"),
+        identifier: digest("a848dc6d5526c03703c7795be5807718bb6b1d8529a16c820c6593fb5a9c1403"),
     };
     for (limit, encoded_limit, expected_requests) in [
         (2017, 1357, 0),
@@ -249,7 +249,16 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
 
 #[test]
 fn competing_offers_reopen_by_selector_within_the_publication_page_budget() {
-    let source = include_bytes!("fixtures/v2/proposals/snapshot-publication/competing.bin");
+    // The two complete publication segments relocate without their source prefix.
+    let source = &include_bytes!("fixtures/v2/proposals/snapshot-publication/competing.bin")[346..];
+    assert!(source.starts_with(FILE));
+    let purrdf_gts::v2::ReadGraph::Second(graph) =
+        purrdf_gts::v2::read(source, purrdf_gts::v2::ReadCapacity::default()).unwrap()
+    else {
+        panic!("generation two")
+    };
+    graph.require_current_registry().unwrap();
+    assert_eq!(graph.snapshot_publications.len(), 2);
     let mut reader = SnapshotReader::new(source.len() as u64, BOUNDS, |at, out: &mut [u8]| {
         transport(source, at, out)
     });
@@ -513,8 +522,8 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
                 1022,
                 905,
                 0,
-                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
-                "6a647beb3d29b768c315cbac4436b44b3c2651af7acf95df2341836acdeaf6e6",
+                "5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d",
+                "0dce7d4bee272a73fb49ae52579c918bc441bda2c334aacdd950d8f9e78c72fa",
             ),
         ),
         (
@@ -524,8 +533,8 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
                 1023,
                 906,
                 1,
-                "6a647beb3d29b768c315cbac4436b44b3c2651af7acf95df2341836acdeaf6e6",
-                "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
+                "0dce7d4bee272a73fb49ae52579c918bc441bda2c334aacdd950d8f9e78c72fa",
+                "e979de982a0e9e4d9e6a6cb18dd605ce645a8eb6e11d1bd4ad037683c1e53c3e",
             ),
         ),
     ];
@@ -537,15 +546,14 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
     };
     for (carrier, declaration, per_request, requests, physical, decoded) in [
         (
-            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-inline.bin")
-                .as_slice(),
+            include_bytes!("golden/snapshot/object-inline.bin").as_slice(),
             occurrence(
                 11,
                 1930,
                 1811,
                 0,
-                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
-                "c803b4ba27c786f964d66dc1faeaa0711fc4bb06440fa39897296259e86d7f51",
+                "5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d",
+                "705d903a7a63f2cbc3b92ab706b687966dac63cd0b8eedeec3cdf6481cecb5e6",
             ),
             1930,
             1,
@@ -553,15 +561,14 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
             2254,
         ),
         (
-            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-recipe.bin")
-                .as_slice(),
+            include_bytes!("golden/snapshot/object-recipe.bin").as_slice(),
             occurrence(
                 2056,
                 198,
                 77,
                 2,
-                "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
-                "bfabe433318251f71150b6e148751a44b3756ef34177dd780435ca5886519587",
+                "e979de982a0e9e4d9e6a6cb18dd605ce645a8eb6e11d1bd4ad037683c1e53c3e",
+                "2e7204510052367ab30e7b221f848737000b2bdfb536b24bcbab68915b0d2add",
             ),
             1023,
             5,
@@ -569,15 +576,14 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
             4142,
         ),
         (
-            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-external.bin")
-                .as_slice(),
+            include_bytes!("golden/snapshot/object-external.bin").as_slice(),
             occurrence(
                 11,
                 120,
                 0,
                 0,
-                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
-                "bb74a9fb595cb5117e5ac1c230c90c2cb92200c4a57df04fac5117ca68eda3e1",
+                "5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d",
+                "ed4c29c64c6a5bd6dada9c5d5f98574b281c56f9366989f5f0ea1aa788bd5889",
             ),
             420,
             5,

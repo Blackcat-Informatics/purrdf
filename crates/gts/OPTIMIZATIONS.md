@@ -75,6 +75,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   local certificate, a clear class bit costs no catalog requests. A set
   bit visits the pages whose fences overlap that class, including the page
   immediately below its first key when the prefix crosses that fence.
+  A 64-bit mask in the certificate records required classes affected by
+  unsupported policy codes. A prefix scan therefore needs no primary
+  reread to recover this information. Descriptor decisions borrow the
+  native rows and report each finding without accumulating a second row set.
 - **Summary comparison from retained facts.** A registry 3 whole or forward
   read keeps one fact per ordinary frame of a segment, recording its kind and
   whether the frame folded. The read retains the decoded rows of clear row

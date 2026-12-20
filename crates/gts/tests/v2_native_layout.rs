@@ -151,6 +151,130 @@ fn withheld_descriptor_catalog_allows_certified_core_rows() {
         .unwrap();
     assert_eq!(result.grade, NativeAnswerGrade::Exact);
     assert_eq!(result.rows.len(), 4);
+    check_descriptor_evidence(&file, &selection, address, &result);
+}
+
+fn check_descriptor_evidence(
+    file: &[u8],
+    selection: &purrdf_gts::v2::snapshot::SnapshotSelection,
+    address: SnapshotLocation,
+    result: &purrdf_gts::v2::snapshot::native::NativeAnswer<[u64; 4]>,
+) {
+    use purrdf_gts::v2::snapshot::{
+        DescriptorEffect, DescriptorFinding, DescriptorInspection, DescriptorInvocation,
+        DescriptorLimits, DescriptorOutcome, DescriptorQuery, DescriptorScope, QueryClass,
+    };
+    // The same withheld catalog matters only when required discovery has
+    // no certificate for the selected manifest and catalog.
+    let limits = DescriptorLimits {
+        primaries: 0,
+        matches: 0,
+    };
+    let mut available = range(file, None);
+    let proof = selection
+        .required_descriptors(&mut available, 4, limits, None)
+        .unwrap();
+    let summary = selection
+        .lookup_descriptor(&mut available, 4, 1)
+        .unwrap()
+        .unwrap();
+    let advisory = [summary];
+    for (invocation, missing) in [
+        (DescriptorInvocation::CoreOnly, None),
+        (
+            DescriptorInvocation::Required {
+                limits,
+                certificate: None,
+            },
+            Some(address),
+        ),
+        (
+            DescriptorInvocation::Required {
+                limits,
+                certificate: proof.certificate.as_ref(),
+            },
+            None,
+        ),
+        (
+            DescriptorInvocation::Accelerator(&advisory),
+            Some(summary.descriptor.payload),
+        ),
+    ] {
+        let mut denied = range(file, missing.map(|loc| loc.start));
+        let mut findings = Vec::new();
+        let decision = selection
+            .judge_descriptors(
+                &mut denied,
+                result,
+                DescriptorQuery {
+                    class: QueryClass::Count,
+                    audience: 1,
+                    invocation,
+                },
+                |_, _, _| panic!("no payload is available"),
+                |_, effect| findings.push(effect),
+            )
+            .unwrap();
+        assert_eq!(denied.traffic().requests, u64::from(missing.is_some()));
+        assert_eq!(
+            decision.outcome,
+            if missing == Some(address) {
+                DescriptorOutcome::Incomplete
+            } else {
+                DescriptorOutcome::Exact
+            }
+        );
+        assert_eq!(
+            findings,
+            missing
+                .map(|loc| DescriptorEffect::Finding(DescriptorFinding::Withheld(loc)))
+                .as_slice()
+        );
+    }
+    let binding = selection.binding();
+    let descriptor = summary.descriptor;
+    let scope = DescriptorScope {
+        state: binding.state,
+        variant: binding.variant,
+        audience: 1,
+        dataset: selection.dataset(),
+        manifest: binding.manifest.digest,
+        kind: descriptor.kind,
+        revision: descriptor.revision,
+        payload: descriptor.payload.digest,
+        coverage: descriptor.coverage,
+    };
+    // A bound incompatible with verified rows fails only under its own binding.
+    for (audience, upper, outcome) in [
+        (1, 4, DescriptorOutcome::Exact),
+        (1, 3, DescriptorOutcome::Failed),
+        (2, 3, DescriptorOutcome::Exact),
+    ] {
+        let query = DescriptorQuery {
+            class: QueryClass::Count,
+            audience,
+            invocation: DescriptorInvocation::Accelerator(&advisory),
+        };
+        let decision = selection
+            .judge_descriptors(
+                &mut available,
+                result,
+                query,
+                |_, _, _| Ok(DescriptorInspection::CountInterval(scope, 0, upper)),
+                |_, effect| {
+                    assert_eq!(
+                        effect,
+                        if audience == 1 {
+                            DescriptorEffect::Bound
+                        } else {
+                            DescriptorEffect::Finding(DescriptorFinding::Unverified)
+                        }
+                    );
+                },
+            )
+            .unwrap();
+        assert_eq!(decision.outcome, outcome);
+    }
 }
 
 #[test]

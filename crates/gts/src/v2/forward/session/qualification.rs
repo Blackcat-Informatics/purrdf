@@ -632,15 +632,22 @@ fn observe_job(
     if admission::JOBS.contains(&id) {
         return admission::observe(root, job, suite, case, &input, &measured);
     }
-    if entry == crate::v2::snapshot::shapes::ENTRY {
+    if matches!(entry, crate::v2::snapshot::shapes::ENTRY | decisions::ENTRY) {
         assert_eq!(access, "operation");
         assert_eq!(array(&job["fields"]), &[Json::from("expected")]);
-        let result = crate::v2::snapshot::shapes::observe(case, descriptors::BOUNDS);
+        let result = if entry == decisions::ENTRY {
+            decisions::observe(case, document)
+        } else {
+            Json::from(crate::v2::snapshot::shapes::observe(
+                case,
+                descriptors::BOUNDS,
+            ))
+        };
         return Json::object([
             ("id", job["id"].clone()),
             ("suite_sha256", Json::from(suite)),
             ("input_sha256", Json::from(measured)),
-            ("expected", Json::from(result)),
+            ("expected", result),
         ]);
     }
     if entry == descriptors::ENTRY {
@@ -892,7 +899,7 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
-const INDEXED_JOBS: usize = 226;
+const INDEXED_JOBS: usize = 262;
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
@@ -900,7 +907,7 @@ fn run_selection(selection: Selection<'_>) {
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("b6395241da9b9e3bc7c2e5384a147d0166126bc8fe87d81ba67fee429e4febdd")
+                Some("010bcf77da1d430e3e0e6c6d6a0d26279c48d907d8665dcdee6b18945f99c8eb")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -1005,6 +1012,7 @@ fn registry_three_forward_work_observations() {
 
 mod admission;
 mod collection;
+mod decisions;
 mod descriptors;
 mod indexes;
 mod locator;

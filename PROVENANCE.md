@@ -389,6 +389,12 @@ The invalid set exchanges the two global blank positions of its second
 member and recomputes the dependent block digests and commit. This
 isolates the mapping error from a stale member or a damaged frame.
 
+The four local `object-*.bin` files wrap the same publication in an
+inline object, pack, recipe or external reference. Each uses a registry 3
+opener and a new chain of frame identifiers over the supplied bodies.
+The competing offer test relocates only the two complete registry 3
+publication segments from the publication corpus.
+
 Extraction policy:
 
 - Source repositories are read-only during this phase.

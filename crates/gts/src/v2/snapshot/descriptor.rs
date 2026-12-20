@@ -2,6 +2,8 @@
 
 //! P10 §8.6 descriptor lookup and local catalog certification.
 
+pub(super) mod query;
+
 use super::catalog::{FANOUT, MAX_LEVEL, parse_page_location};
 use super::{
     SnapshotBinding, SnapshotError, SnapshotLocation, SnapshotRangeInput, SnapshotReader,
@@ -208,6 +210,9 @@ impl DescriptorEntry {
 pub struct CatalogCertificate {
     manifest: [u8; 32],
     catalog: [u8; 32],
+    // A secondary entry omits the complete class list. Carry the classes
+    // affected by an unimplemented value through certified prefix scans.
+    unsupported: u64,
 }
 
 /// Caller limits for records retained during discovery. Page reads are
@@ -450,6 +455,7 @@ fn visit<R: SnapshotRangeInput>(
 struct Projection {
     pending: Vec<(DescriptorRef, u64)>,
     mask: u64,
+    unsupported: u64,
 }
 
 impl Projection {
@@ -461,6 +467,9 @@ impl Projection {
                         return Err(SnapshotError::Capacity);
                     }
                     self.mask |= entry.classes;
+                    if !entry.known_policy() {
+                        self.unsupported |= entry.classes;
+                    }
                     push(&mut self.pending, (entry.descriptor, entry.classes))?;
                 }
                 2 => {}
@@ -562,11 +571,17 @@ impl SnapshotSelection {
                 certificate: None,
             });
         };
-        let pins = CatalogCertificate {
+        let mut pins = CatalogCertificate {
             manifest: self.binding().manifest.digest,
             catalog: root.digest,
+            unsupported: 0,
         };
-        let certified = certificate == Some(&pins);
+        let matching = certificate
+            .filter(|cert| cert.manifest == pins.manifest && cert.catalog == pins.catalog);
+        let certified = matching.is_some();
+        if let Some(proof) = matching {
+            pins = *proof;
+        }
         let required = mask & (1_u64 << (class - 1)) != 0;
         if !certified || required {
             let search = if certified {
@@ -594,6 +609,7 @@ impl SnapshotSelection {
             }
             result?;
             if !certified {
+                pins.unsupported = projection.unsupported;
                 projection.finish(mask)?;
             }
             if required && descriptors.is_empty() {

@@ -8,6 +8,12 @@ mod descriptor;
 #[cfg(test)]
 pub(in crate::v2) use descriptor::{prefix_count, shapes};
 
+#[cfg(test)]
+pub(in crate::v2) use descriptor::query::Decision;
+pub use descriptor::query::{
+    DescriptorDecision, DescriptorEffect, DescriptorFinding, DescriptorInspection,
+    DescriptorInvocation, DescriptorOutcome, DescriptorQuery, QueryClass,
+};
 pub use descriptor::{
     CatalogCertificate, CatalogProblem, DescriptorBlock, DescriptorDiscovery, DescriptorEntry,
     DescriptorLimits, DescriptorRef, DescriptorScope,

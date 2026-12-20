@@ -4,10 +4,12 @@
 //! The export boundary of a published dataset to the rete dump: what it carries,
 //! what it refuses and what a projection reports.
 
+#[path = "support/rete_snapshot.rs"]
+mod rete_snapshot;
 #[path = "support/snapshot_fidelity.rs"]
 mod snapshot_fidelity;
 
-use purrdf_gts::v2::snapshot::{ProjectionVariant, SnapshotProjection};
+use purrdf_gts::v2::snapshot::ProjectionVariant;
 use purrdf_rdf::gts::dataset_from_gts_v2_snapshot;
 use purrdf_rdf::projections::GraphSelection;
 use purrdf_rdf::rete_export::{
@@ -27,19 +29,8 @@ fn request(selection: GraphSelection, policy: ReteLossPolicy) -> ReteExportReque
     }
 }
 
-fn published(file: &str) -> SnapshotProjection {
-    let cases = snapshot_fidelity::cases("cases.json");
-    let case = cases["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["input_file"].as_str().unwrap().ends_with(file))
-        .unwrap();
-    snapshot_fidelity::project(case, ProjectionVariant::Visible)
-}
-
 fn dump_of(file: &str, selection: GraphSelection, policy: ReteLossPolicy) -> String {
-    let projection = published(file);
+    let projection = rete_snapshot::published(file);
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     export_rete_dump(&dataset, &request(selection, policy))
         .unwrap()
@@ -150,7 +141,7 @@ fn a_selection_exports_the_chosen_graphs_with_stable_blank_labels() {
             .all(|line| !line.contains("example.org/g"))
     );
 
-    let projection = published(file);
+    let projection = rete_snapshot::published(file);
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let refused = export_rete_dump(
         &dataset,
@@ -166,7 +157,7 @@ fn a_selection_exports_the_chosen_graphs_with_stable_blank_labels() {
 /// fills it exactly.
 #[test]
 fn the_dump_limit_refuses_one_byte_over_and_admits_the_exact_size() {
-    let projection = published("directed.bin");
+    let projection = rete_snapshot::published("directed.bin");
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let size = dump_of(
         "directed.bin",
@@ -191,7 +182,7 @@ fn the_dump_limit_refuses_one_byte_over_and_admits_the_exact_size() {
 /// version and the digests of the dump and of the `.rete` bytes it was given.
 #[test]
 fn the_metadata_binds_the_snapshot_audience_mapping_and_output() {
-    let projection = published("directed.bin");
+    let projection = rete_snapshot::published("directed.bin");
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let dump = export_rete_dump(
         &dataset,
