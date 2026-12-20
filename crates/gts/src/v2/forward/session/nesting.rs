@@ -8,6 +8,31 @@ use purrdf_lex::cbor::{BoundedStructuralFramer, DecodeErrorKind, StructuralError
 use super::{InputItem, Stream, Tail};
 use crate::v2::{NESTING_LIMIT, ReadFailure};
 
+/// Only the preceding item's interior can be scanned before the loss.
+/// Its first byte is immediately before the scan start.
+pub(super) const fn recovery_boundary(refused: u64, failed: u64, start: u64) -> u64 {
+    if refused < failed {
+        start.saturating_sub(1)
+    } else {
+        failed
+    }
+}
+
+impl super::Point {
+    pub(super) fn refuse_depth(&mut self, tail: Tail) {
+        if let Some(Tail::ReadFailed { offset, .. }) = self.tail {
+            self.damage_before_failure = Some(tail);
+            self.position = offset;
+        } else {
+            if let Tail::NestingDepth { offset, .. } = tail {
+                self.position = offset + 1;
+            }
+            self.tail = Some(tail);
+            self.damage_before_failure = None;
+        }
+    }
+}
+
 impl Stream<'_> {
     pub(in crate::v2::forward) fn with_nesting_depth(mut self, limit: usize) -> Self {
         self.nesting_depth = limit.min(NESTING_LIMIT);

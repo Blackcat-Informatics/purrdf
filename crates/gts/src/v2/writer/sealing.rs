@@ -655,6 +655,24 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
 }
 
 #[cfg(test)]
+/// The content record and decoded payload of the one frame of a vector.
+fn record(file: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use crate::v2::{FrameField, Item};
+    let start = Item::first(file).unwrap().unwrap().bytes().len();
+    let frame = Item::first(&file[start..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let mut payload = frame.field(FrameField::Payload);
+    (
+        frame.field(FrameField::Content).to_vec(),
+        head::read_bytes(&mut payload).unwrap().to_vec(),
+    )
+}
+
+#[cfg(test)]
 mod frozen;
 
 #[cfg(test)]

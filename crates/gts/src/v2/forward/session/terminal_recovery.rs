@@ -60,8 +60,7 @@ impl Stream<'_> {
                 }))
             }
             Err(ScanError::Depth(cause)) => {
-                let boundary = failed.start();
-                let position = cause.offset() + 1;
+                let boundary = super::recovery_boundary(cause.offset(), failed.start(), start);
                 let tail = Self::nesting_tail(cause, boundary, self.nesting_depth)?;
                 let mut observation = super::Observation {
                     point: self.point(false),
@@ -70,17 +69,15 @@ impl Stream<'_> {
                 };
                 let point = &mut observation.point;
                 point.end = end;
-                point.position = position;
                 point.file_end = super::FileEnd::NotRead;
-                point.tail = Some(tail);
-                point.damage_before_failure = None;
+                point.refuse_depth(tail);
                 point.left_out = self.left_out;
                 point.segment_end = (self.next_ordinal != 0).then_some(boundary);
-                if let Some(segment) = &self.segment {
-                    let scope = segment.end_chain()?;
-                    scope.project_progress(output, None);
-                    observation.storage = scope.storage.findings();
-                }
+                output.declared = false;
+                let mut credit = self.context.work.projection();
+                let observation =
+                    self.retain_pending_prefix(observation, (budget, &mut credit), output, None)?;
+                output.spent = Some(credit.spent()?);
                 Ok(Some(EndRecovery {
                     finding: None,
                     projection: Some(observation),
@@ -412,6 +409,11 @@ impl Stream<'_> {
             {
                 let failed = item.map_or(rest, Item::bytes);
                 let run = replay.as_ref().unwrap_or(&loss.run);
+                let scan_start = walk.offset
+                    - walk
+                        .prior
+                        .as_ref()
+                        .map_or(0, |(prefix, _)| prefix.len() as u64);
                 match walk.scan(run, failed, terminal, budget.payload) {
                     Ok((_, None)) => {}
                     Ok((_, Some(hit))) => {
@@ -491,10 +493,13 @@ impl Stream<'_> {
                         replay = Some(suffix);
                     }
                     Err(ScanError::Depth(cause)) => {
-                        point.position = cause.offset() + 1;
-                        point.tail =
-                            Some(Self::nesting_tail(cause, walk.offset, self.nesting_depth)?);
-                        point.damage_before_failure = None;
+                        boundary =
+                            super::recovery_boundary(cause.offset(), walk.offset, scan_start);
+                        point.refuse_depth(Self::nesting_tail(
+                            cause,
+                            boundary,
+                            self.nesting_depth,
+                        )?);
                         refused = true;
                     }
                     Err(ScanError::Capacity { at, count }) => {

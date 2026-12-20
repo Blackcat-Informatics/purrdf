@@ -34,9 +34,12 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   The live credit check processes each complete item boundary even
   when one feed crosses several. The window records the last possible
   frame start and the absolute offsets of complete resync markers.
-  It retains one offset per occurrence and releases offsets before the
-  next run. Prefix observations look up eligible starts and check each
-  candidate against their own remaining credit. A marker can expose
+  Each retained occurrence keeps its placement boundary and verdict.
+  A partial candidate also keeps a framing cursor and up to 4 KiB of
+  input. The window releases entries that precede the next run.
+  Concurrent observations share a lock per occurrence. They reuse
+  the place and identifier checks, apply their own byte boundary and
+  pay the charge from their own remaining credit. A marker can expose
   a frame in the preceding passing item or the unfinished suffix.
   The last projection supplies the start of that range.
   A live observation scans eligible complete items and undelimitable

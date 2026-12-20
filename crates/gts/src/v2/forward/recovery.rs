@@ -4,6 +4,7 @@
 use std::collections::{TryReserveError, VecDeque};
 
 use purrdf_hash::blake3::RecordHasher;
+use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{
     BoundedStructuralFramer, DecodeErrorKind, StructuralAdvance, StructuralError,
 };
@@ -32,23 +33,25 @@ pub(super) struct Recovered {
 }
 
 #[derive(Debug)]
-struct Candidate {
+struct Candidate<P = RecordHasher> {
     start: u64,
     bytes: Vec<u8>,
     walked: usize,
     fields: u8,
     cursor: BoundedStructuralFramer,
-    past: RecordHasher,
+    past: P,
+    placed: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug)]
 enum Decision {
     Waiting,
     Reject,
     Accept(usize),
 }
 
-impl Candidate {
-    fn new(start: u64, bytes: &[u8], past: RecordHasher) -> Result<Self, TryReserveError> {
+impl<P> Candidate<P> {
+    fn new(start: u64, bytes: &[u8], past: P) -> Result<Self, TryReserveError> {
         let mut kept = Vec::new();
         kept.try_reserve_exact(bytes.len())?;
         kept.extend_from_slice(bytes);
@@ -56,6 +59,7 @@ impl Candidate {
         Ok(Self {
             start,
             bytes: kept,
+            placed: None,
             walked: marker,
             fields: 0,
             cursor: BoundedStructuralFramer::new(start + marker as u64, RESYNC_PLACE_BYTES),
@@ -91,14 +95,10 @@ impl Candidate {
                 if !forward_place(&self.bytes[..self.walked], self.start) {
                     return Ok(Decision::Reject);
                 }
-                budget
-                    .charge_resync(RESYNC_MAX_BYTES as u64)
-                    .map_err(|count| ScanError::Capacity {
-                        at: self.start,
-                        count,
-                    })?;
+                self.placed = Some(self.walked);
                 self.cursor.reset_with_limit(self.start, depth);
                 self.walked = 0;
+                charge(budget, self.start)?;
             } else {
                 self.cursor.reset(self.start + self.walked as u64);
             }
@@ -127,6 +127,135 @@ impl Candidate {
             Err(_) => Ok(Decision::Reject),
         }
     }
+}
+
+/// A marker can occur in many provisional reads of the same retained
+/// bytes. Keep the framing cursor only while more bytes can change its
+/// verdict. Each read still has to reach the offset and pay its own charge.
+#[derive(Debug)]
+pub(super) struct Occurrence {
+    pub(super) start: u64,
+    check: std::sync::Mutex<Check>,
+}
+
+#[derive(Debug, Default)]
+struct Check {
+    placed: Option<usize>,
+    state: CheckState,
+}
+
+#[derive(Debug, Default)]
+enum CheckState {
+    #[default]
+    Unseen,
+    Partial(Box<Candidate<()>>),
+    Done {
+        through: usize,
+        result: Result<Decision, Box<StructuralError>>,
+    },
+}
+
+impl Occurrence {
+    pub(super) fn new(start: u64) -> Self {
+        Self {
+            start,
+            check: std::sync::Mutex::default(),
+        }
+    }
+
+    fn test(
+        &self,
+        (base, parts): (u64, [&[u8]; 3]),
+        end: u64,
+        depth: usize,
+        budget: &mut PayloadBudget,
+    ) -> Result<Decision, ScanError> {
+        // No callbacks run while holding this lock. Only this cursor's
+        // framing and wire checks can change its state.
+        self.check
+            .lock()
+            .expect("private candidate check cannot unwind")
+            .advance(self.start, (base, parts), end, depth, budget)
+    }
+}
+
+impl Check {
+    fn advance(
+        &mut self,
+        start: u64,
+        (base, parts): (u64, [&[u8]; 3]),
+        end: u64,
+        depth: usize,
+        budget: &mut PayloadBudget,
+    ) -> Result<Decision, ScanError> {
+        let Self { placed, state } = self;
+        let available = (end - start).min(RESYNC_MAX_BYTES as u64) as usize;
+        if let Some(length) = *placed {
+            if available < length {
+                return Ok(Decision::Waiting);
+            }
+            charge(budget, start)?;
+        }
+        if matches!(state, CheckState::Unseen) {
+            *state =
+                CheckState::Partial(try_boxed(Candidate::new(start, ResyncMarker::BYTES, ())?)?);
+        }
+        let candidate = match state {
+            CheckState::Done { through, result } => {
+                if available < *through {
+                    return Ok(Decision::Waiting);
+                }
+                return result
+                    .as_ref()
+                    .copied()
+                    .map_err(|cause| ScanError::Depth((**cause).clone()));
+            }
+            CheckState::Partial(candidate) => candidate,
+            CheckState::Unseen => unreachable!("initialized above"),
+        };
+        let mut offset = base;
+        for part in parts {
+            let position = start + candidate.bytes.len() as u64;
+            if position >= end {
+                break;
+            }
+            let left = position.saturating_sub(offset).min(part.len() as u64) as usize;
+            let right = end.saturating_sub(offset).min(part.len() as u64) as usize;
+            offset += part.len() as u64;
+            for &byte in &part[left..right] {
+                candidate.bytes.try_reserve(1)?;
+                candidate.bytes.push(byte);
+                let through = candidate.bytes.len();
+                let result = candidate.observe(budget, depth);
+                *placed = candidate.placed;
+                match result {
+                    Ok(Decision::Waiting) => {}
+                    Ok(decision) => {
+                        *state = CheckState::Done {
+                            through,
+                            result: Ok(decision),
+                        };
+                        return Ok(decision);
+                    }
+                    Err(ScanError::Depth(cause)) => {
+                        *state = CheckState::Done {
+                            through,
+                            result: Err(try_boxed(cause.clone())?),
+                        };
+                        return Err(ScanError::Depth(cause));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(Decision::Waiting)
+    }
+}
+
+fn charge(budget: &mut PayloadBudget, at: u64) -> Result<(), ScanError> {
+    budget
+        .charge_resync(RESYNC_MAX_BYTES as u64)
+        .map_err(|count| ScanError::Capacity { at, count })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,7 +492,7 @@ impl CompleteRun {
     pub(super) fn scan_indexed(
         &self,
         (start, parts, mut past): (u64, [&[u8]; 3], RecordHasher),
-        starts: &VecDeque<u64>,
+        starts: &VecDeque<Occurrence>,
         budget: &mut PayloadBudget,
         received: u64,
     ) -> Result<(u64, Option<Recovered>), ScanError> {
@@ -371,54 +500,40 @@ impl CompleteRun {
             return Ok((start, None));
         }
         let end = self.scan_end.min(received);
-        let mut hashed = start;
-        let first = starts.partition_point(|&at| at < start);
-        'next: for &at in starts.range(first..) {
-            let marker = ResyncMarker::BYTES;
-            if at >= self.failed_end || end.saturating_sub(at) < marker.len() as u64 {
+        let first = starts.partition_point(|entry| entry.start < start);
+        for entry in starts.range(first..) {
+            let at = entry.start;
+            if at >= self.failed_end || end.saturating_sub(at) < ResyncMarker::BYTES.len() as u64 {
                 break;
             }
+            let length = match entry.test((start, parts), end, self.nesting_depth, budget)? {
+                Decision::Waiting => break,
+                Decision::Reject => continue,
+                Decision::Accept(length) => length,
+            };
+            // Only a winning candidate needs the preceding byte digest.
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(length)?;
+            let finish = at + length as u64;
             let mut base = start;
             for part in parts {
-                let left = hashed.saturating_sub(base).min(part.len() as u64) as usize;
-                let right = at.saturating_sub(base).min(part.len() as u64) as usize;
-                if left < right {
-                    past.update(&part[left..right]);
-                }
+                let left = at.saturating_sub(base).min(part.len() as u64) as usize;
+                let right = finish.saturating_sub(base).min(part.len() as u64) as usize;
+                past.update(&part[..left]);
+                bytes.extend_from_slice(&part[left..right]);
                 base += part.len() as u64;
             }
-            hashed = at;
-            let mut candidate = Candidate::new(at, marker, past.clone())?;
-            let mut position = at + marker.len() as u64;
-            let mut base = start;
-            for part in parts {
-                let left = position.saturating_sub(base).min(part.len() as u64) as usize;
-                let right = end.saturating_sub(base).min(part.len() as u64) as usize;
-                base += part.len() as u64;
-                for &byte in &part[left..right] {
-                    candidate.bytes.try_reserve(1)?;
-                    candidate.bytes.push(byte);
-                    position += 1;
-                    match candidate.observe(budget, self.nesting_depth)? {
-                        Decision::Waiting => {}
-                        Decision::Reject => continue 'next,
-                        Decision::Accept(length) => {
-                            return Ok((
-                                position,
-                                Some(Recovered {
-                                    start: candidate.start,
-                                    length,
-                                    bytes: candidate.bytes,
-                                    past: candidate.past,
-                                }),
-                            ));
-                        }
-                    }
-                }
-            }
-            break;
+            return Ok((
+                finish,
+                Some(Recovered {
+                    start: at,
+                    length,
+                    bytes,
+                    past,
+                }),
+            ));
         }
-        Ok((start, None))
+        Ok((self.failed_end, None))
     }
 
     /// Test only starts before the failed item's end, with at most the

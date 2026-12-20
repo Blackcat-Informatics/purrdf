@@ -30,12 +30,12 @@ pub(in crate::v2) struct ResyncMarker {
 
 #[cfg(test)]
 std::thread_local! {
-    static MARKER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MARKER_STEPS: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
 impl ResyncMarker {
     #[cfg(test)]
-    pub(in crate::v2) fn steps() -> usize {
+    pub(in crate::v2) fn steps() -> (usize, usize, usize) {
         MARKER_STEPS.get()
     }
 
@@ -47,7 +47,8 @@ impl ResyncMarker {
 
     pub(in crate::v2) fn advance(&mut self, byte: u8) -> bool {
         #[cfg(test)]
-        MARKER_STEPS.set(MARKER_STEPS.get() + 1);
+        MARKER_STEPS
+            .with(|counts| counts.update(|(steps, places, tails)| (steps + 1, places, tails)));
         if byte != PATTERN[self.matched] {
             // The initial byte does not occur within the pattern.
             debug_assert!(!PATTERN[1..].contains(&PATTERN[0]));
@@ -64,6 +65,8 @@ impl ResyncMarker {
 }
 
 pub(in crate::v2) fn forward_place(bytes: &[u8], at: u64) -> bool {
+    #[cfg(test)]
+    MARKER_STEPS.with(|counts| counts.update(|(steps, places, tails)| (steps, places + 1, tails)));
     ResyncPrefix::read(bytes, true).is_ok_and(|prefix| prefix.place == at)
 }
 
@@ -71,6 +74,8 @@ pub(in crate::v2) fn forward_place(bytes: &[u8], at: u64) -> bool {
 pub(in crate::v2) const RESYNC_PLACE_BYTES: usize = 104;
 
 pub(in crate::v2) fn forward_tail(bytes: &[u8]) -> bool {
+    #[cfg(test)]
+    MARKER_STEPS.with(|counts| counts.update(|(steps, places, tails)| (steps, places, tails + 1)));
     ResyncPrefix::read(bytes, true)
         .and_then(|prefix| prefix.read_tail(bytes, &mut None))
         .is_ok_and(|(header, stored, length)| {

@@ -1693,32 +1693,6 @@ pub(super) struct RecoveryDepth {
     pub(super) detection: bool,
 }
 
-impl From<RecoveryDepth> for ReadError {
-    fn from(depth: RecoveryDepth) -> Self {
-        let RecoveryDepth {
-            offset,
-            limit,
-            cause,
-            detection,
-        } = depth;
-        let required = limit.saturating_add(1);
-        let failure = if detection {
-            ReadFailure::DetectionDepth {
-                required,
-                limit,
-                cause,
-            }
-        } else {
-            ReadFailure::ItemDepth {
-                required,
-                limit,
-                cause,
-            }
-        };
-        Self { offset, failure }
-    }
-}
-
 #[derive(Default)]
 struct HeldItems<'a> {
     complete: VecDeque<Item<'a>>,
@@ -2230,8 +2204,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 Ok(None)
             }
             Err(RecoveryFailure::Depth(depth)) => {
+                let boundary = if depth.offset < damaged_start {
+                    // An eligible preceding item is scanned from its second byte.
+                    scan_start.saturating_sub(1)
+                } else {
+                    damaged_start
+                };
                 let error = depth.into();
-                if self.stop_at_wire_depth(&error, damaged_start) {
+                if self.stop_at_wire_depth(&error, boundary) {
                     Ok(None)
                 } else {
                     Err(error)
@@ -2954,8 +2934,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                                 None
                             }
                             Err(RecoveryFailure::Depth(depth)) => {
+                                let boundary = if depth.offset < offset {
+                                    previous_start
+                                } else {
+                                    offset
+                                };
                                 let error = depth.into();
-                                if self.stop_at_wire_depth(&error, offset) {
+                                if self.stop_at_wire_depth(&error, boundary) {
                                     if let Some(current) = segment.as_mut() {
                                         self.discard_witness(held.take(), current)?;
                                     }

@@ -134,11 +134,49 @@ fn a_passing_witness_is_scanned_only_for_the_next_loss() {
     }
 }
 
+/// A scan can reach inside a passing item. Its boundary precedes the
+/// later loss that made the candidate eligible.
+#[test]
+fn recovery_depth_uses_the_item_containing_the_refused_byte() {
+    for prior_loss in [false, true] {
+        for loss in [0, 0xff] {
+            let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+            if prior_loss {
+                bytes.push(0);
+            }
+            let boundary = bytes.len();
+            bytes.extend([0x82, 0x18, 99, 0x59]);
+            let (nested, refused) =
+                nested_resync(bytes.len() as u64 + 2, crate::v2::NESTING_LIMIT + 1);
+            bytes.extend(u16::try_from(nested.len()).unwrap().to_be_bytes());
+            bytes.extend(nested);
+            bytes.push(loss);
+            let limits = ReadCapacity::default();
+            let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap()
+            else {
+                panic!()
+            };
+            let refusal = whole.item_refusal.unwrap();
+            assert_eq!(
+                (refusal.offset as u64, refusal.boundary),
+                (refused, boundary)
+            );
+            let mut stream = Stream::new(limits);
+            stream.feed(&bytes, |_| {}).unwrap();
+            let point = stream.end_point().unwrap();
+            assert_eq!(point.segment_end, Some(boundary as u64));
+            assert!(
+                matches!(point.tail, Some(Tail::NestingDepth { offset, .. }) if offset == refused)
+            );
+        }
+    }
+}
+
 /// A broken identifier can heal only while its witness survives. Both
 /// frames consume decoded credit before scanning the failing witness.
 #[test]
 fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
-    let file = |opener: Vec<u8>| {
+    let file = |opener: Vec<u8>, prior_loss: bool| {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(b"x", None).unwrap();
         writer.add_blob(&opener, None).unwrap();
@@ -148,15 +186,17 @@ fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
         bytes[start + length - 2] ^= 1;
         assert_eq!(bytes.pop(), Some(0x80));
         bytes.extend([0x81, 0]);
-        bytes.insert(start, 0);
+        if prior_loss {
+            bytes.insert(start, 0);
+        }
         let offset = bytes
             .windows(opener.len())
             .position(|w| w == opener)
             .unwrap();
         (bytes, offset as u64, opener.len() as u64)
     };
-    let (_, place, _) = file(rebased_resync(300));
-    let (bytes, actual, length) = file(rebased_resync(place));
+    let (_, place, _) = file(rebased_resync(300), true);
+    let (bytes, actual, length) = file(rebased_resync(place), true);
     assert_eq!(place, actual);
     let exact = 1 + length + crate::v2::RESYNC_MAX_BYTES as u64;
     for (credit, link) in [(exact - 1, LinkState::Healed), (exact, LinkState::Broken)] {
@@ -203,32 +243,45 @@ fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
     // A depth stop also removes the witness, without suppressing the
     // preceding frame or delivering a frame arrival.
     let depth = crate::v2::NESTING_LIMIT + 1;
-    let (_, place, _) = file(nested_resync(300, depth).0);
-    let (opener, refused) = nested_resync(place, depth);
-    let (bytes, actual, _) = file(opener);
-    assert_eq!(place, actual);
-    let limits = ReadCapacity::default();
-    let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
-        panic!()
-    };
-    assert_eq!(whole.item_refusal.map(|r| r.offset as u64), Some(refused));
-    let mut stream = Stream::new(limits);
-    stream
-        .feed(&bytes, |event| {
-            assert!(!matches!(event, Event::Frame { .. }));
-        })
-        .unwrap();
-    let mut links = Vec::new();
-    let observed = stream
-        .observe_end(&mut |frame| links.push(frame.checks.link))
-        .unwrap();
-    assert!(
-        matches!(observed.point.tail, Some(Tail::NestingDepth { offset, .. }) if offset == refused)
-    );
-    assert_eq!(
-        (whole.frame_wire.first().map(|f| f.link), links),
-        (Some(LinkState::Broken), vec![LinkState::Broken])
-    );
+    for prior_loss in [false, true] {
+        let (_, place, _) = file(nested_resync(300, depth).0, prior_loss);
+        let (opener, refused) = nested_resync(place, depth);
+        let (bytes, actual, _) = file(opener, prior_loss);
+        assert_eq!(place, actual);
+        let limits = ReadCapacity::default();
+        let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
+            panic!()
+        };
+        assert_eq!(whole.item_refusal.map(|r| r.offset as u64), Some(refused));
+        let mut stream = Stream::new(limits);
+        stream
+            .feed(&bytes, |event| {
+                assert!(!matches!(event, Event::Frame { .. }));
+            })
+            .unwrap();
+        let mut links = Vec::new();
+        let observed = stream
+            .observe_end(&mut |frame| links.push(frame.checks.link))
+            .unwrap();
+        assert!(
+            matches!(observed.point.tail, Some(Tail::NestingDepth { offset, .. }) if offset == refused)
+        );
+        assert_eq!(
+            (whole.frame_wire.first().map(|f| f.link), links),
+            (Some(LinkState::Broken), vec![LinkState::Broken])
+        );
+        stream.read_failed(7);
+        let failed = stream.end_point().unwrap();
+        assert_eq!(
+            failed.tail,
+            Some(Tail::ReadFailed {
+                offset: bytes.len() as u64,
+                length: 7
+            })
+        );
+        assert_eq!(failed.damage_before_failure, observed.point.tail);
+        assert_eq!(failed.segment_end, observed.point.segment_end);
+    }
 }
 
 fn nested_resync(start: u64, depth: usize) -> (Vec<u8>, u64) {
@@ -367,7 +420,14 @@ fn adjacent_losses_bound_observation_marker_work() {
     // not create frame work at any subsequent item boundary.
     let misplaced = purrdf_lex::cbor::encode(&purrdf_lex::cbor::Value::Bytes(rebased_resync(0)));
     let malformed = [0x8b, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].repeat(50);
+    let repeated = [misplaced.as_slice(), &malformed].concat();
+    let mut corrupt = rebased_resync(header.len() as u64 + 3);
+    *corrupt.last_mut().unwrap() ^= 1;
+    let placed = purrdf_lex::cbor::encode(&purrdf_lex::cbor::Value::Bytes(corrupt));
+    let invalid = [placed.as_slice(), &malformed].concat();
     for passing in [
+        repeated.as_slice(),
+        invalid.as_slice(),
         malformed.as_slice(),
         &[][..],
         &[0x82, 4, 0x80],
@@ -386,9 +446,12 @@ fn adjacent_losses_bound_observation_marker_work() {
         }
         let mut cursor = ResultCursor::default();
         stream.result_delta(true, &mut cursor, |_| {}).unwrap();
-        let steps = ResyncMarker::steps() - before;
-        if passing == misplaced {
+        let (steps, places, tails) = ResyncMarker::steps();
+        let steps = steps - before.0;
+        if passing.starts_with(&misplaced) || passing == invalid {
             assert!(steps >= ResyncMarker::BYTES.len());
+            assert_eq!(places - before.1, 1);
+            assert_eq!(tails - before.2, usize::from(passing == invalid));
         }
         assert!(steps <= 2 * bytes.len(), "{passing:?}: {steps} steps");
     }

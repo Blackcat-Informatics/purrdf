@@ -36,7 +36,7 @@ use super::index::{self, Claim, PrefixClaim};
 use super::offsets::Lengths;
 use super::payload::{PayloadMode, PendingPayload};
 use super::prefix::KeptPrefix;
-use super::recovery::{CompleteRun, Recovered, RunDecision, ScanError, Scanner};
+use super::recovery::{CompleteRun, Occurrence, Recovered, RunDecision, ScanError, Scanner};
 use super::result::{
     ContentFinding, FrameChecks, FrameFindings, FrameFold, FrameFoldChange, FrameFoldResult,
     Observation, OpaqueReason, PayloadVerdict, PointChanges, RecoveryFinding, ResultCursor,
@@ -60,6 +60,7 @@ use super::work::ForwardWork;
 use crate::v2::read::{Credit, ReadWork, Spent};
 use crate::v2::sealing::{InnerKind, NO_KEYS, OpeningCounts, SealingInputs};
 use frame::{Lookahead, emit_key_record};
+use nesting::recovery_boundary;
 use sealing::KeyRecord;
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -505,6 +506,7 @@ struct Context<'keys> {
 #[derive(Debug)]
 struct LostRun {
     offset: u64,
+    scan_start: u64,
     // First input point at which the failed item is malformed. Every shorter
     // nonempty prefix of this item is torn.
     malformed_end: u64,
@@ -536,7 +538,7 @@ struct HeldWindow {
     through: u64,
     frame: Option<u64>,
     marker: crate::v2::header::ResyncMarker,
-    starts: std::collections::VecDeque<u64>,
+    starts: std::collections::VecDeque<Occurrence>,
 }
 
 impl HeldWindow {
@@ -548,7 +550,7 @@ impl HeldWindow {
             self.starts.clear();
         }
         self.from = start;
-        while self.starts.front().is_some_and(|&at| at < start) {
+        while self.starts.front().is_some_and(|entry| entry.start < start) {
             self.starts.pop_front();
         }
     }
@@ -578,7 +580,7 @@ impl HeldWindow {
             }
             if self.marker.advance(byte) && at - matched as u64 >= self.from {
                 self.starts.try_reserve(1)?;
-                self.starts.push_back(at - matched as u64);
+                self.starts.push_back(Occurrence::new(at - matched as u64));
             }
         }
         self.through += new.len() as u64;
@@ -2350,7 +2352,12 @@ impl<'keys> Stream<'keys> {
         // A source failure retains the complete items already received.
         // Its non-final point does not scan a partial item or deliver arrivals.
         let mut credit = self.context.work.projection();
-        let observed = self.retain_pending_prefix(observation, (budget, &mut credit), output);
+        let observed = self.retain_pending_prefix(
+            observation,
+            (budget, &mut credit),
+            output,
+            self.complete_loss.as_ref(),
+        );
         output.spent = Some(credit.spent()?);
         observed
     }
@@ -2360,6 +2367,7 @@ impl<'keys> Stream<'keys> {
         mut observation: Observation,
         (budget, credit): (&mut PayloadBudget, &mut Credit<'keys>),
         output: &mut EndOutput<'_>,
+        loss: Option<&CompleteLoss>,
     ) -> Result<Observation, ReadFailure> {
         let point = &mut observation.point;
         let mut budget = EndBudgets {
@@ -2380,11 +2388,23 @@ impl<'keys> Stream<'keys> {
             .as_deref()
             .map(Segment::end_chain)
             .transpose()?;
-        let Some(loss) = &self.complete_loss else {
+        let Some(loss) = loss else {
             if let Some(scope) = &mut scope {
                 point.left_out = self.left_out + point.tail.map_or(0, Tail::left_out);
+                // The refused top-level item supplies no witness. It can
+                // itself be the pending frame whose framing was lost.
+                let pending = match point.damage_before_failure.or(point.tail) {
+                    Some(Tail::NestingDepth { boundary, .. }) => {
+                        self.pending.as_ref().filter(|_| {
+                            self.previous
+                                .as_ref()
+                                .is_some_and(|p| p.prefix.start() < boundary)
+                        })
+                    }
+                    _ => self.pending.as_ref(),
+                };
                 point.left_out += scope.settle_pending(
-                    self.pending.as_ref(),
+                    pending,
                     self.previous.as_ref(),
                     None,
                     &mut budget,
@@ -2403,6 +2423,7 @@ impl<'keys> Stream<'keys> {
                 point.unprotected_tail = scope.spans.unprotected_tail();
                 point.file_end = file_end_at(point.tail, scope.file_end);
                 scope.project_progress(&mut budget.output, None);
+                observation.storage = scope.storage.findings();
             }
             return Ok(observation);
         };
@@ -2778,7 +2799,7 @@ impl<'keys> Stream<'keys> {
                     break;
                 }
                 Err(ScanError::Depth(cause)) => {
-                    let boundary = failed.start();
+                    let boundary = recovery_boundary(cause.offset(), failed.start(), start);
                     self.complete_loss = None;
                     self.context.payload = budget;
                     self.stop_at_nesting(cause, boundary, self.nesting_depth)?;
@@ -2847,7 +2868,8 @@ impl<'keys> Stream<'keys> {
                 Ok(false)
             }
             Err(ScanError::Depth(cause)) => {
-                self.stop_at_nesting(cause, offset, self.nesting_depth)?;
+                let boundary = recovery_boundary(cause.offset(), offset, start);
+                self.stop_at_nesting(cause, boundary, self.nesting_depth)?;
                 Ok(true)
             }
             Err(ScanError::Reserve(cause)) => Err(cause.into()),
@@ -2890,7 +2912,8 @@ impl<'keys> Stream<'keys> {
                 None
             }
             Err(ScanError::Depth(cause)) => {
-                self.stop_at_nesting(cause, offset, self.nesting_depth)?;
+                let boundary = recovery_boundary(cause.offset(), offset, start);
+                self.stop_at_nesting(cause, boundary, self.nesting_depth)?;
                 None
             }
             Err(ScanError::Reserve(cause)) => return Err(cause.into()),
@@ -3421,6 +3444,7 @@ impl<'keys> Stream<'keys> {
             });
         self.lost = Some(try_boxed(LostRun {
             offset,
+            scan_start: start,
             malformed_end: end,
             end: start,
             scanner,
@@ -3498,7 +3522,7 @@ impl<'keys> Stream<'keys> {
                 Err(ScanError::Reserve(cause)) => return Err(cause.into()),
                 Err(ScanError::Frame(cause)) => return Err(ReadFailure::Framing(cause)),
                 Err(ScanError::Depth(cause)) => {
-                    let boundary = run.offset;
+                    let boundary = recovery_boundary(cause.offset(), run.offset, run.scan_start);
                     self.lost = None;
                     self.stop_at_nesting(cause, boundary, self.nesting_depth)?;
                     return Ok(&bytes[bytes.len()..]);
@@ -3847,9 +3871,6 @@ impl<'keys> Stream<'keys> {
         };
         let boundary = loss.run.last_complete_boundary();
         let previous = loss.charged_boundary;
-        if previous == Some(boundary) {
-            return Ok(());
-        }
         let mut window = core::mem::take(&mut self.held_window);
         let mut steps = 0;
         if previous.is_none() {
@@ -3869,12 +3890,19 @@ impl<'keys> Stream<'keys> {
         loss.charged_boundary = Some(boundary);
         let Some(held) = loss.held.whole() else {
             self.held_window = window;
+            if previous == Some(boundary) {
+                return Ok(());
+            }
             return self.charge_observation();
         };
         steps += window.inspect(start, held)?;
         let frame = window.frame.filter(|&at| at >= window.from);
         let resync = !window.starts.is_empty();
         self.held_window = window;
+        if previous == Some(boundary) {
+            self.count_recovery_steps(steps);
+            return Ok(());
+        }
         // Without recovery the last complete boundary is an item boundary.
         // Only a frame starting there or later can add a verification or
         // heal its predecessor. A possible resync requires the full walk
@@ -4083,6 +4111,12 @@ impl<'keys> Stream<'keys> {
         if delimitable {
             self.record_held_witness_span(before, &bytes[..consumed])?;
         }
+        if let Some(retained) = self.input.prefix.whole() {
+            let steps = self
+                .held_window
+                .inspect(self.input.prefix.start(), retained)?;
+            self.count_recovery_steps(steps);
+        }
         if matches!(step, InputStep::InFlight) {
             return Ok(&bytes[consumed..]);
         }
@@ -4187,8 +4221,17 @@ impl<'keys> Stream<'keys> {
         // The kept prefixes borrow only retained input, not the active ledger.
         let mut budget = self.context.payload.clone();
         let scan = failed.whole().map(|failed| {
-            loss.run
-                .scan(start, [before, failed, held], past, &mut budget, None)
+            let parts = [before, failed, held];
+            if start >= self.held_window.from && loss.held.end() <= self.held_window.through {
+                loss.run.scan_indexed(
+                    (start, parts, past),
+                    &self.held_window.starts,
+                    &mut budget,
+                    loss.held.end(),
+                )
+            } else {
+                loss.run.scan(start, parts, past, &mut budget, None)
+            }
         });
         let scanned = match &scan {
             Some(Ok((at, _))) => at - start,
@@ -4200,7 +4243,7 @@ impl<'keys> Stream<'keys> {
                 return self.apply_complete_recovery(loss, start, at, recovered, emit);
             }
             Some(Err(ScanError::Depth(cause))) => {
-                let boundary = failed.start();
+                let boundary = recovery_boundary(cause.offset(), failed.start(), start);
                 self.context.payload = budget;
                 return self.stop_at_nesting(cause, boundary, self.nesting_depth);
             }

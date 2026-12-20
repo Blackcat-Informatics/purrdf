@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 use purrdf_lex::cbor::StructuralError;
 
+use super::RecoveryDepth;
 use super::file_findings::SourceReadFailure;
 use super::work::ReadStop;
 use crate::v2::canonical::ReadLabellingError;
@@ -132,6 +133,32 @@ pub struct ItemRefusal {
     /// Whether the refusal is for depth (P1 §6.3a, form 1) and not for the
     /// item count.
     pub nesting: bool,
+}
+
+impl From<RecoveryDepth> for ReadError {
+    fn from(depth: RecoveryDepth) -> Self {
+        let RecoveryDepth {
+            offset,
+            limit,
+            cause,
+            detection,
+        } = depth;
+        let required = limit.saturating_add(1);
+        let failure = if detection {
+            ReadFailure::DetectionDepth {
+                required,
+                limit,
+                cause,
+            }
+        } else {
+            ReadFailure::ItemDepth {
+                required,
+                limit,
+                cause,
+            }
+        };
+        Self { offset, failure }
+    }
 }
 
 impl super::GraphReader<'_, '_> {
