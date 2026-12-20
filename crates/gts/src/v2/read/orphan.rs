@@ -68,6 +68,9 @@ pub(in crate::v2) fn read_for_orphan_close(
         }
         Err(error) => return Err(error),
     };
+    if graph.require_current_registry().is_err() {
+        return Ok(None);
+    }
     let Some(prefix) = graph.orphan_close.take() else {
         return Ok(None);
     };
@@ -158,7 +161,10 @@ impl RdfGraph<'_> {
         segment: &mut Segment<'_>,
         offset: usize,
     ) -> Result<(), ReadError> {
-        if segment.seal_layout.sealed || segment.index_storage.has_hints() {
+        if segment.registry.get() != crate::v2::REGISTRY_VERSION
+            || segment.seal_layout.sealed
+            || segment.index_storage.has_hints()
+        {
             return Ok(());
         }
         let Some(lengths) = segment.parity.closing_lengths(offset) else {

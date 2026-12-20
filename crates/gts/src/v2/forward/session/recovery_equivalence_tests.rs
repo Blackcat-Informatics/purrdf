@@ -15,7 +15,15 @@ fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
     // A future registry with an unavailable hash still requires recovery.
     let skipped = vec![0x87, 1, 2, 4, 7, 0x81, 1, 0x81, 1, 0x81, 1];
     for (header, repeated) in [(&current, false), (&current, true), (&skipped, false)] {
-        for prefix in [&[0xff][..], &[0x58, 0xff], &[0x41]] {
+        // An unknown kind and a valid offsets item both pass framing
+        // without ending the search for a later independent loss.
+        for (intervening, prefix) in [
+            (&[][..], &[0xff][..]),
+            (&[], &[0x58, 0xff]),
+            (&[], &[0x41]),
+            (&[0x81, 0x18, 99], &[0xff]),
+            (&[0x82, 4, 0x80], &[0xff]),
+        ] {
             let mut bytes = header.clone();
             let mut expected = Vec::new();
             if repeated {
@@ -24,6 +32,7 @@ fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
                 bytes.extend(rebased_resync(expected[0]));
             }
             bytes.push(0);
+            bytes.extend_from_slice(intervening);
             let offset = bytes.len() as u64;
             bytes.extend_from_slice(prefix);
             let start = bytes.len() as u64;
@@ -73,6 +82,42 @@ fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
                 assert_eq!(stream.context.payload.charged(), 0);
             }
         }
+    }
+}
+
+/// A later kind under a registry 3 header does not lose framing. Its
+/// interior becomes eligible only when the following item fails.
+#[test]
+fn a_passing_witness_is_scanned_only_for_the_next_loss() {
+    let mut bytes = SegmentWriter::new_structural_indexed(Vec::new())
+        .unwrap()
+        .into_inner();
+    bytes.extend([0, 0x82, 0x18, 99, 0x58, 0]);
+    let offset = bytes.len();
+    let opener = rebased_resync(offset as u64);
+    bytes[offset - 1] = u8::try_from(opener.len()).unwrap();
+    bytes.extend(opener);
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&bytes, |_| {}).unwrap();
+    for loss in [false, true] {
+        if loss {
+            bytes.push(0xff);
+            stream.feed(&[0xff], |_| {}).unwrap();
+        }
+        let crate::v2::ReadGraph::Second(whole) =
+            crate::v2::read(&bytes, ReadCapacity::default()).unwrap()
+        else {
+            panic!()
+        };
+        let expected = loss.then_some(offset as u64);
+        assert_eq!(
+            whole.resynchronizations.first().map(|o| o.offset as u64),
+            expected
+        );
+        assert_eq!(
+            projected_resync_offsets(&stream, true),
+            Vec::from_iter(expected)
+        );
     }
 }
 
@@ -213,7 +258,7 @@ fn adjacent_losses_bound_observation_marker_work() {
 }
 
 /// The shared recovery charge and location survive adjacent failed items
-/// under both a historical segment opener and a current one. A complete
+/// under both an ordinary and a live stream opener. A complete
 /// nested opener with a different declared offset consumes no decoded credit.
 #[test]
 fn adjacent_damage_recovers_at_the_same_charge_in_whole_and_forward_reads() {
@@ -221,26 +266,17 @@ fn adjacent_damage_recovers_at_the_same_charge_in_whole_and_forward_reads() {
     use crate::v2::{RESYNC_MAX_BYTES, ReadGraph};
     use purrdf_lex::cbor::{Value, encode};
 
-    let historical =
-        include_bytes!("../../../../tests/fixtures/v2/P7/resync-stream-end-declared.bin");
-    let historical = Item::first(historical).unwrap().unwrap().bytes();
-    let current = SegmentWriter::new_structural_indexed(Vec::new())
-        .unwrap()
-        .into_inner();
     let charge = RESYNC_MAX_BYTES as u64;
-    for (opener, expected_registry) in [(historical, 1), (&current, crate::v2::REGISTRY_VERSION)] {
-        let header = Header::decode(Item::first(opener).unwrap().unwrap()).unwrap();
-        let registry = header.registry_version();
-        assert_eq!(registry.get(), expected_registry);
-        let mut bytes = opener.to_vec();
-        let nested = Value::Bytes(rebased_resync_with_registry(0, registry));
+    for open in [SegmentWriter::new, SegmentWriter::new_live] {
+        let mut bytes = open(Vec::new()).unwrap().into_inner();
+        let nested = Value::Bytes(rebased_resync(0));
         bytes.extend([0, 0x40, 0xf6]);
         bytes.extend(encode(&nested));
         // The last byte string consumes the resync item's first byte,
         // so the ordinary item walk cannot reach the marker.
         bytes.push(0x41);
         let offset = bytes.len();
-        bytes.extend(rebased_resync_with_registry(offset as u64, registry));
+        bytes.extend(rebased_resync(offset as u64));
 
         let short_end = bytes.len();
         for padding in [0, RESYNC_MAX_BYTES] {
@@ -287,7 +323,7 @@ fn adjacent_damage_recovers_at_the_same_charge_in_whole_and_forward_reads() {
                         }
                     }
                     let point = cursor.observed_point().unwrap();
-                    assert_eq!(point.file_end, whole.end, "registry {registry}");
+                    assert_eq!(point.file_end, whole.end);
                     assert_eq!(point.tail, None);
                     if credit == charge {
                         let [recovered] = whole.resynchronizations.as_slice() else {

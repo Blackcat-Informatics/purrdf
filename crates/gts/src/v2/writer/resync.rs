@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Registry 1 resync opener assembly for a checked append.
+//! Registry 3 resync opener assembly for a checked append.
 
 use std::io::{self, Cursor, Write};
 use std::num::NonZeroUsize;
@@ -100,7 +100,7 @@ pub(super) fn encode(
     // Hash the 10-field form with no identifier, but write the 11-field
     // opener. All fields that follow the two array heads are identical.
     output.write_all(ResyncMarker::BYTES)?;
-    write_uint(&mut output, 1)?;
+    write_uint(&mut output, crate::v2::REGISTRY_VERSION)?;
     write_uint(&mut output, BLAKE3_256)?;
     write_option(&mut output, profile, |out, profile| {
         write_uint(out, u64::from(profile as u8))

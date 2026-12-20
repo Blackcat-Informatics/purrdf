@@ -5,10 +5,10 @@
 
 use super::{
     CompleteRun, EndBudgets, EndChain, EndEvent, EndExtent, EndOutput, EndRecovery, Event, Header,
-    Item, KeptItem, KeptPrefix, PayloadBudget, ReadFailure, RecordHasher, Recovered,
-    RecoveryFinding, ResyncReach, Resynchronization, ScanError, SegmentRecoveryRefusal, Stream,
-    Tail, observed_item, opaque_classification, opaque_item, projection_suffix, recovery_damage,
-    scan_result_run,
+    Item, ItemKind, KeptItem, KeptPrefix, MalformedReason, PayloadBudget, ReadFailure,
+    RecordHasher, Recovered, RecoveryFinding, ResyncReach, Resynchronization, ScanError,
+    SegmentRecoveryRefusal, Stream, Tail, observed_item, opaque_classification, projection_suffix,
+    recovery_damage, scan_result_run,
 };
 use std::sync::Arc;
 
@@ -56,7 +56,7 @@ impl Stream<'_> {
                 .as_ref()
                 .is_some_and(|loss| loss.held_opaque)
         {
-            self.scan_adjacent_opaque(run, (failed, failed_past), after, (end, terminal), budget)?
+            self.scan_held_losses(run, (failed, failed_past), after, (end, terminal), budget)?
         } else {
             None
         };
@@ -78,10 +78,10 @@ impl Stream<'_> {
         match scan {
             Ok((_, None)) => Ok(None),
             Err(ScanError::Capacity { at, count }) => {
-                let refusal = if let Some((_, _, _, position)) = held_prefix {
+                let refusal = if let Some((_, boundary, _, position)) = held_prefix {
                     self.placed_recovery_refusal(failed.start(), at, count)
                         .map(|refusal| SegmentRecoveryRefusal {
-                            position,
+                            position: position - u64::from(at < boundary),
                             ..refusal
                         })
                 } else if self.complete_loss.is_some() {
@@ -161,7 +161,7 @@ impl Stream<'_> {
                     self.limits,
                     Arc::clone(&self.context.signatures),
                     self.context.sealing,
-                    self.context.decode_errors,
+                    self.context.payload_mode,
                     self.context.work.clone(),
                 )
                 .with_nesting_depth(self.nesting_depth);
@@ -204,7 +204,7 @@ impl Stream<'_> {
                             cryptographic: &mut credit,
                             failures: projection.context.failures.try_clone()?,
                             payload: &mut projection.context.payload,
-                            decode_errors: projection.context.decode_errors,
+                            payload_mode: projection.context.payload_mode,
                             formed: projection.context.formed.clone(),
                             values: self.context.values.suffix(),
                             visibility: projection.context.visibility,
@@ -316,9 +316,9 @@ impl Stream<'_> {
         }
     }
 
-    /// Commit only the opaque prefix before a later projected loss to
-    /// the private stream. Its complete run has counted these items.
-    pub(super) fn retain_projected_opaque(
+    /// Retain the nonframe prefix before a later loss on the private
+    /// stream. Its complete run has already counted these items.
+    pub(super) fn retain_projected_prefix(
         &mut self,
         boundary: u64,
         emit: &mut impl FnMut(Event<'_>),
@@ -371,7 +371,7 @@ impl Stream<'_> {
 
     /// Test disjoint candidate start ranges in the retained lookahead, in
     /// item order. The first failed item has already been scanned.
-    pub(super) fn scan_adjacent_opaque<'a>(
+    pub(super) fn scan_held_losses<'a>(
         &self,
         run: &CompleteRun,
         (failed, failed_past): (&KeptPrefix, &RecordHasher),
@@ -391,7 +391,7 @@ impl Stream<'_> {
             return Ok(None);
         };
         let (first, _) = observed_item(failed_bytes)?;
-        let Some(first) = first.filter(|&item| opaque_item(item)) else {
+        let Some(first) = first.filter(|&item| retained_nonframe(item)) else {
             return Ok(None);
         };
         let mut past = failed_past.clone();
@@ -399,15 +399,26 @@ impl Stream<'_> {
         let mut position = first_position + 1;
         let mut rest = following;
         let origin = failed.end();
+        let mut preceding = None;
         while !rest.is_empty() {
             let (item, malformed) = observed_item(rest)?;
             let bytes = if let Some(item) = item {
-                if !opaque_item(item)
-                    || item
-                        .passes_framing_test(links, None)
-                        .map_err(ReadFailure::Framing)?
-                {
+                if !retained_nonframe(item) {
                     break;
+                }
+                if item
+                    .passes_framing_test(links, None)
+                    .map_err(ReadFailure::Framing)?
+                {
+                    // This item has no scan of its own. If its successor
+                    // fails, include the item except for its first byte.
+                    let mut prior = past.clone();
+                    prior.update(&item.bytes()[..1]);
+                    preceding = Some((&item.bytes()[1..], prior));
+                    past.update(item.bytes());
+                    rest = &rest[item.bytes().len()..];
+                    position += 1;
+                    continue;
                 }
                 item.bytes()
             } else if malformed || end {
@@ -418,9 +429,14 @@ impl Stream<'_> {
             let before = following.len() - rest.len();
             let start = origin + before as u64;
             let later = run.at_held_loss(start + bytes.len() as u64);
+            let (prefix, prior) = preceding.take().unwrap_or_else(|| (&[][..], past.clone()));
             let candidate = match scan_result_run(
                 &later,
-                (start, [&[], bytes, &rest[bytes.len()..]], past.clone()),
+                (
+                    start - prefix.len() as u64,
+                    [prefix, bytes, &rest[bytes.len()..]],
+                    prior,
+                ),
                 origin + following.len() as u64,
                 terminal,
                 budget,
@@ -446,7 +462,40 @@ impl Stream<'_> {
     }
 }
 
+// Opaque and closing items leave the segment, predecessor and decoded
+// budget in place. An opener or frame needs its own link and payload walk.
+fn retained_nonframe(item: Item<'_>) -> bool {
+    !matches!(
+        item.classify(core::num::NonZeroU64::MAX),
+        Ok(ItemKind::Header | ItemKind::Resync | ItemKind::Frame)
+    )
+}
+
 impl EndChain<'_> {
+    pub(super) fn retain_nonframe(
+        &mut self,
+        item: Item<'_>,
+        extent: EndExtent<'_>,
+        classification: Result<ItemKind, MalformedReason>,
+        output: &mut EndOutput<'_>,
+    ) -> Result<u64, ReadFailure> {
+        if let Ok(kind @ (ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator)) =
+            classification
+        {
+            let omitted = self.judge_item(output);
+            self.storage
+                .item(extent.offset, item, kind, &mut |f| output.storage(f))?;
+            self.next_position += 1;
+            return Ok(omitted);
+        }
+        Ok(1 + self.opaque(
+            extent,
+            item.names_closing_hint(),
+            opaque_classification(classification)?,
+            output,
+        )?)
+    }
+
     pub(super) fn before_retained_nonframe(
         &mut self,
         output: &mut EndOutput<'_>,
@@ -458,7 +507,7 @@ impl EndChain<'_> {
     }
 }
 
-/// Retain the complete opaque items before the later loss in its segment.
+/// Retain the complete nonframe items before the later loss in its segment.
 fn retain_before_recovery(
     scope: &mut EndChain<'_>,
     failed: &KeptPrefix,
@@ -483,13 +532,9 @@ fn retain_before_recovery(
                 bytes: Some(item.bytes()),
                 staged,
             };
-            omitted += 1 + scope.before_retained_nonframe(output)?;
-            omitted += scope.opaque(
-                extent,
-                item.names_closing_hint(),
-                opaque_classification(item.classify(scope.registry))?,
-                output,
-            )?;
+            omitted += scope.before_retained_nonframe(output)?;
+            omitted +=
+                scope.retain_nonframe(item, extent, item.classify(scope.registry), output)?;
             offset += length as u64;
             bytes = &bytes[length..];
         }

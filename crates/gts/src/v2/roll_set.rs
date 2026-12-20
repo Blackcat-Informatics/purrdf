@@ -795,12 +795,6 @@ mod tests {
 
     const VOCAB: &str = "urn:sparrow:vocab:";
     const MILLISECOND: u64 = 1_000_000;
-    const EVENT_UNIT: &[u8] =
-        include_bytes!("../../tests/fixtures/v2/roll-set/segment-event-writer.gts");
-    const LIVE_UNIT: &[u8] = include_bytes!("../../tests/fixtures/v2/roll-set/segment-writer.gts");
-    const CANONICAL_UNIT: &[u8] =
-        include_bytes!("../../tests/fixtures/v2/roll-set/segment-canonical.gts");
-
     fn vocabulary(with_events: bool) -> PageVocabulary {
         let name = |local: &str| format!("{VOCAB}{local}");
         let base = PageVocabulary::new(
@@ -826,11 +820,12 @@ mod tests {
     /// minimum and maximum over its pages, and the record count is their sum.
     #[test]
     fn a_unit_with_event_bounds_is_summarised_over_its_pages() {
-        let summary = summarize(EVENT_UNIT, true).unwrap();
+        let unit = unit_of(&base_pages());
+        let summary = summarize(&unit, true).unwrap();
         assert_eq!(summary.records().get(), 4);
         assert_eq!(summary.receipt(), Bounds::new(7, 9).unwrap());
         assert_eq!(summary.events(), Some(Bounds::new(5, 9).unwrap()));
-        assert_eq!(summary.digest(), &blake3_256(EVENT_UNIT));
+        assert_eq!(summary.digest(), &blake3_256(&unit));
         let member = summary.into_member(MemberIdentity::new("urn:example:unit-a").unwrap(), 3);
         assert_eq!(member.ordinal(), 3);
         assert_eq!(member.events(), Some(Bounds::new(5, 9).unwrap()));
@@ -839,19 +834,40 @@ mod tests {
     /// A caller may omit event predicates, or the unit may carry only receipt bounds.
     #[test]
     fn a_unit_without_event_bounds_has_a_receipt_summary() {
-        let live = summarize(LIVE_UNIT, true).unwrap();
+        let live = summarize(&unit_of(&[page((1, 2), None, 5)]), true).unwrap();
         assert_eq!(live.records().get(), 5);
         assert_eq!(live.receipt(), Bounds::new(1, 2).unwrap());
         assert_eq!(live.events(), None);
-        assert_eq!(summarize(EVENT_UNIT, false).unwrap().events(), None);
+        assert_eq!(
+            summarize(&unit_of(&base_pages()), false).unwrap().events(),
+            None
+        );
     }
 
     /// Compaction to canonical form with a closing index keeps the pages, so
     /// the recomputed bounds and count match the live segment's.
     #[test]
     fn a_compacted_unit_summarises_like_its_live_segment() {
-        let live = summarize(LIVE_UNIT, true).unwrap();
-        let compacted = summarize(CANONICAL_UNIT, true).unwrap();
+        use crate::v2::{CompactionOutcome, compact};
+        use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+
+        let unit = unit_of(&base_pages());
+        let live = summarize(&unit, true).unwrap();
+        let ReadGraph::Second(graph) = read(&unit, ReadCapacity::default()).unwrap() else {
+            panic!("expected a generation 2 unit");
+        };
+        let report = compact(
+            &graph,
+            None,
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+            Vec::new(),
+        )
+        .unwrap();
+        let CompactionOutcome::Written(bytes) = report.outcome else {
+            panic!("a complete page fold can be compacted");
+        };
+        let compacted = summarize(&bytes, true).unwrap();
         assert_eq!(compacted.records(), live.records());
         assert_eq!(compacted.receipt(), live.receipt());
         assert_eq!(compacted.events(), live.events());
@@ -882,10 +898,10 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            summarize_unit(EVENT_UNIT, &other, ReadCapacity::default()),
+            summarize_unit(&unit_of(&base_pages()), &other, ReadCapacity::default()),
             Err(RollSetError::NoPages)
         ));
-        assert!(summarize(EVENT_UNIT, true).is_ok());
+        assert!(summarize(&unit_of(&base_pages()), true).is_ok());
     }
 
     /// A time that falls between two ticks is refused rather than rounded; the
@@ -904,7 +920,7 @@ mod tests {
         };
         assert!(matches!(
             summarize_unit(
-                EVENT_UNIT,
+                &unit_of(&base_pages()),
                 &coarse(2 * MILLISECOND),
                 ReadCapacity::default()
             ),
@@ -913,7 +929,12 @@ mod tests {
                 ..
             })
         ));
-        let micros = summarize_unit(EVENT_UNIT, &coarse(1_000), ReadCapacity::default()).unwrap();
+        let micros = summarize_unit(
+            &unit_of(&base_pages()),
+            &coarse(1_000),
+            ReadCapacity::default(),
+        )
+        .unwrap();
         assert_eq!(micros.receipt(), Bounds::new(7_000, 9_000).unwrap());
     }
 
@@ -1248,8 +1269,9 @@ mod tests {
     /// second generation unit; the intact second generation unit summarises.
     #[test]
     fn a_unit_must_read_as_a_complete_second_generation_file() {
+        let bytes = unit_of(&base_pages());
         assert!(matches!(
-            summarize(&EVENT_UNIT[..EVENT_UNIT.len() / 2], true),
+            summarize(&bytes[..bytes.len() / 2], true),
             Err(RollSetError::Read(_))
         ));
         let first_generation = crate::writer::Writer::new("example").into_bytes();
@@ -1257,7 +1279,7 @@ mod tests {
             summarize(&first_generation, true),
             Err(RollSetError::NotSecondGeneration)
         ));
-        assert!(summarize(EVENT_UNIT, true).is_ok());
+        assert!(summarize(&unit_of(&base_pages()), true).is_ok());
     }
 
     /// A time literal is read in the `xsd:dateTime` grammar and counted in whole

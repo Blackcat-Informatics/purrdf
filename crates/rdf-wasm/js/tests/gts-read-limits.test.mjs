@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Dataset, GtsReadLimits, ready } from "../index.mjs";
-const fixture = name => readFileSync(new URL(`../../../gts/tests/fixtures/v2/P6/composite-honest.${name}`, import.meta.url));
+const fixture = name => readFileSync(new URL(`../../../gts/tests/golden/registry-three.${name}`, import.meta.url));
 const [head, key] = fixture("host.txt").toString().trim().split("\n"), [kid, , publicKey] = key.split(":");
 const SIGNED = Uint8Array.from(fixture("bin")), HEAD = Uint8Array.from(Buffer.from(head, "hex")), KID = Buffer.from(kid, "hex"), PUBLIC = Buffer.from(publicKey, "hex");
 await ready();

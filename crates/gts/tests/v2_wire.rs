@@ -11,7 +11,7 @@ use purrdf_gts::v2::{
 };
 use purrdf_lex::cbor::DecodeErrorKind;
 
-const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(2);
 
 const MINIMAL: &[u8] = include_bytes!("fixtures/v2/P1/header-minimal.bin");
 const LINK_OK: &[u8] = include_bytes!("fixtures/v2/P1/link-ok.bin");
@@ -155,6 +155,20 @@ fn framing_test_checks_closing_item_grammar_and_version_one_classification() {
     let unknown = first(&[0x81, 7]);
     assert!(!unknown.passes_framing_test(link, None).unwrap());
     assert!(unknown.passes_framing_test(newer, None).unwrap());
+    let current = Some((NonZeroU64::new(3).unwrap(), &[0; 32]));
+    assert!(unknown.passes_framing_test(current, None).unwrap());
+    // A malformed snapshot locator can produce a finding without
+    // losing framing. An unassigned kind zero still loses framing.
+    assert!(
+        first(&[0x81, 6])
+            .passes_framing_test(current, None)
+            .unwrap()
+    );
+    assert!(
+        !first(&[0x81, 0])
+            .passes_framing_test(current, None)
+            .unwrap()
+    );
     assert!(unknown.passes_framing_test(None, None).unwrap());
 
     let locator = first(&[0x82, 3, 0x1b, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -169,18 +183,48 @@ fn framing_test_checks_closing_item_grammar_and_version_one_classification() {
 }
 
 #[test]
-fn header_bytes_and_identifier_match_the_v2_corpus() {
-    let mut bytes = Vec::new();
-    write_header(&mut bytes, None, Some(CanonicalForm::V1), None).expect("write a header");
-    assert_eq!(bytes, MINIMAL);
-    let item = first(&bytes);
-    assert_eq!(item.generation().unwrap(), Generation::Second);
+fn every_segment_writer_uses_registry_three_independently_of_storage_and_profile() {
+    use purrdf_gts::v2::{PayloadReuse, RecipientWriter, SegmentWriter};
 
-    // P1 §10.2 gives the identity for the original 12-byte header.
-    let expected = purrdf_hash::hex::decode_32(
-        "6c19be0fed72079771f9c8e0006a1f2ef9050d710ba4ff5b5f8ac044ddf5acc0",
-    );
-    assert_eq!(Header::decode(item).unwrap().identifier(), expected);
+    let check = |bytes: Vec<u8>| {
+        let item = first(&bytes);
+        assert_eq!(item.generation().unwrap(), Generation::Second);
+        let header = Header::decode(item).unwrap();
+        assert_eq!(header.registry_version().get(), 3);
+        assert_eq!(
+            header.identifier().unwrap(),
+            purrdf_hash::blake3::derive_key("gts2 header", item.bytes())
+        );
+    };
+    let mut canonical = Vec::new();
+    write_header(&mut canonical, None, Some(CanonicalForm::V1), None).unwrap();
+    assert_eq!(canonical, [0x87, 1, 2, 3, 1, 0x81, 1, 0x82, 2, 1, 0x81, 1]);
+    check(canonical);
+    for open in [
+        SegmentWriter::new,
+        SegmentWriter::new_with_parity,
+        SegmentWriter::new_live,
+        SegmentWriter::new_indexed,
+        SegmentWriter::new_indexed_with_parity,
+        SegmentWriter::new_indexed_live,
+        SegmentWriter::new_structural_indexed,
+        SegmentWriter::new_structural_indexed_with_parity,
+        SegmentWriter::new_structural_indexed_live,
+    ] {
+        check(open(Vec::new()).unwrap().into_inner());
+    }
+    for open in [
+        SegmentWriter::new_reusing,
+        SegmentWriter::new_with_parity_reusing,
+        SegmentWriter::new_live_reusing,
+    ] {
+        check(
+            open(Vec::new(), PayloadReuse::new(1, 128))
+                .unwrap()
+                .into_inner(),
+        );
+    }
+    check(RecipientWriter::new(Vec::new()).unwrap().into_inner());
 }
 
 #[test]

@@ -4,15 +4,19 @@
 use super::fixture_v2::{FrameField, FrameType, Header, Item, Range};
 use purrdf_lex::cbor::{self, Value, head};
 
-const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(1);
-
 /// Rebase a single uncompressed test segment onto a future registry, preserving the
 /// shape of its unknown values and the prefix claims of its commits and indexes.
 pub(super) fn future_segment(original: &[u8]) -> Vec<u8> {
+    linked_segment(original, 4)
+}
+
+/// Link a sample's frame bodies to a current or unknown future opener.
+pub(super) fn linked_segment(original: &[u8], version: u8) -> Vec<u8> {
+    assert!(matches!(version, 3 | 4));
+    let registry = core::num::NonZeroU64::new(u64::from(version)).unwrap();
     let opener = Item::first(original).unwrap().unwrap();
     let mut bytes = opener.bytes().to_vec();
-    assert_eq!(bytes[3], 2);
-    bytes[3] = 4;
+    bytes[3] = version;
     let mut previous = Header::decode(Item::first(&bytes).unwrap().unwrap())
         .unwrap()
         .identifier()
@@ -61,7 +65,7 @@ pub(super) fn future_segment(original: &[u8]) -> Vec<u8> {
             .frame()
             .unwrap()
             .unwrap()
-            .check_link(&previous, None, REGISTRY);
+            .check_link(&previous, None, registry);
         if let Some(id) = next.computed_identifier {
             let end = span(frame.field(FrameField::Identifier)).end;
             part[end - 32..end].copy_from_slice(&id);

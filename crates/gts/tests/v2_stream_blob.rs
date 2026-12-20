@@ -9,12 +9,10 @@ use std::num::NonZeroUsize;
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
-use purrdf_gts::v2::forward::{
-    BlobArchiveError, Event, FrameChecks, PayloadVerdict, Stream, read_committed_blob,
-};
+use purrdf_gts::v2::forward::{BlobArchiveError, Event, Stream, read_committed_blob};
 use purrdf_gts::v2::{
-    CompactionOutcome, FrameType, PayloadCapacity, PayloadRefusal, ReadCapacity, ReadGraph,
-    SegmentWriter, StoredState, ValueName, compact, read,
+    CompactionOutcome, FrameType, PayloadCapacity, ReadCapacity, ReadGraph, SegmentWriter,
+    StoredState, ValueName, compact, read,
 };
 
 use purrdf_gts::v2 as fixture_v2;
@@ -223,8 +221,19 @@ fn committed_blob_reader_checks_canonical_zstandard_storage() {
     .unwrap();
     assert_eq!(verified, name);
     assert_eq!(output, source);
+    let refused = read_committed_blob(
+        compressed.as_slice(),
+        Cursor::new(&mut [][..]),
+        io::sink(),
+        name,
+        capacity,
+        NonZeroUsize::MIN,
+        &mut [0; 4096],
+    );
+    assert!(matches!(refused, Err(BlobArchiveError::Spool(error))
+        if error.kind() == io::ErrorKind::WriteZero));
 
-    let short = include_bytes!("fixtures/v2/P1/zstd-output-short.bin");
+    let short = registry::linked_segment(include_bytes!("fixtures/v2/P1/zstd-output-short.bin"), 3);
     let error = read_committed_blob(
         short.as_slice(),
         Cursor::new(Vec::new()),
@@ -306,13 +315,7 @@ fn committed_blob_reader_checks_canonical_zstandard_storage() {
     assert!(
         matches!(
             refusal,
-            Err(BlobArchiveError::Frame {
-                checks: FrameChecks {
-                    payload: PayloadVerdict::Unchecked(PayloadRefusal::UnknownCodec(2)),
-                    ..
-                },
-                ..
-            })
+            Err(BlobArchiveError::Stream(ref error)) if matches!(**error, purrdf_gts::v2::ReadFailure::Registry(4))
         ),
         "{refusal:?}"
     );

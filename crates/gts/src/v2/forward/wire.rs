@@ -823,7 +823,7 @@ mod tests {
     use super::{FIELDS, InputItem, InputStep, ItemFramer, Part};
     use core::num::NonZeroU64;
 
-    const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+    const REGISTRY: NonZeroU64 = NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap();
 
     #[test]
     fn forward_frame_fields_agree_with_complete_envelopes() {
@@ -982,11 +982,7 @@ mod tests {
             capture.receive(chunk, (predecessor, None)).unwrap();
         }
         let envelope = capture.frame().unwrap().envelope().unwrap();
-        for registry in [
-            NonZeroU64::MIN,
-            NonZeroU64::new(2).unwrap(),
-            NonZeroU64::new(4).unwrap(),
-        ] {
+        for registry in [REGISTRY, NonZeroU64::new(4).unwrap()] {
             let checked = envelope
                 .check(
                     &predecessor,
@@ -1328,23 +1324,15 @@ mod tests {
     /// Protects P1 section 3.1 and 5: a registry-three structural index whose
     /// content is not its record has the typed wire error and, with no usable
     /// stored identifier, no computed identifier, whether the reader keeps the
-    /// content or elides it under a one-byte retention limit. The same bytes
-    /// under registry two read code 21 as a closed value and keep their
-    /// identifier, and a well-formed index keeps its identifier under both.
+    /// content or elides it under a one-byte retention limit. A well-formed
+    /// index retains its identifier in both cases.
     #[test]
     fn a_structural_index_is_judged_by_its_own_grammar_when_content_is_elided() {
-        let registry_three = NonZeroU64::MIN.saturating_add(2);
         let mut well_formed = vec![0x82, 2];
         purrdf_lex::cbor::head::write_bytes(&mut well_formed, &[0; 32]).unwrap();
-        for (content, registry, typed, identified) in [
-            (
-                &[0x81, 0][..],
-                registry_three,
-                Some(MalformedReason::WrongLength),
-                false,
-            ),
-            (&[0x81, 0][..], REGISTRY, None, true),
-            (&well_formed[..], registry_three, None, true),
+        for (content, typed, identified) in [
+            (&[0x81, 0][..], Some(MalformedReason::WrongLength), false),
+            (&well_formed[..], None, true),
         ] {
             let bytes = structural_frame(content);
             let whole = Item::first(&bytes)
@@ -1359,11 +1347,11 @@ mod tests {
             assert!(elided.content_elision().is_some());
             assert!(whole.content_elision().is_none());
             for envelope in [&whole, &elided] {
-                let link = envelope.check_link(&[0; 32], None, registry);
+                let link = envelope.check_link(&[0; 32], None, REGISTRY);
                 assert_eq!(
                     link.identity_error.map(|error| error.reason),
                     typed,
-                    "{content:?} under registry {registry}"
+                    "{content:?}"
                 );
                 assert_eq!(link.computed_identifier.is_some(), identified);
                 assert_eq!(link.effective_identifier.is_some(), identified);

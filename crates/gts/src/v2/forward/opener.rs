@@ -78,7 +78,11 @@ impl OpenerState {
         }
     }
 
-    pub(super) const fn registry(self) -> Option<NonZeroU64> {
+    pub(in crate::v2) const fn current(self) -> bool {
+        matches!(self, Self::Readable { registry, .. } if registry.get() == REGISTRY_VERSION)
+    }
+
+    pub(in crate::v2) const fn registry(self) -> Option<NonZeroU64> {
         match self {
             Self::Readable { registry, .. } | Self::LinksUnavailable { registry, .. } => {
                 Some(registry)

@@ -130,10 +130,12 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
 The final command compares against all 4,397 current jobs. The whole
 selection alone leaves 1,968 missing records and returns a failure.
 Inspect each reported mismatch separately. A successful observation
-run proves execution only. Full qualification requires every requested
-field on every current job, plus the historical coverage audit.
+run proves execution only. The pinned comparison includes diagnostic
+reads of earlier openers. Only generation 2 files with registry 3 in
+every segment qualify as current output. Keep earlier declarations out
+of writer acceptance even when the reader reproduces the recorded findings.
 
-### Explicit certification verification
+### Generic certification admission and explicit verification
 
 The native P11 verifier applies the 40 negative input recipes, including
 edits, grant changes, limits and checkpoints. The host trust provider
@@ -141,18 +143,41 @@ requires OpenSSL with the signature algorithms in the P11 fixtures. Use
 `PURRDF_TEST_OPENSSL` to select its absolute path. The default is
 `/usr/bin/openssl`. The observer checks local fixtures against the supplier
 and hashes the edited input. It reports the verification status, the last
-verified head and the relation to a supplied checkpoint. Generic carrier
-admission has a separate contract.
+verified head and the relation to a supplied checkpoint. The four manifest
+records include the verified signer certificates, prefix digests, timestamp
+and head. Verify the prefix before the final carrier to obtain the parent.
+
+All four manifest files start with a registry 1 segment. Their carrier
+signatures cover the original bytes. The verifier retains that evidence
+and reports each complete file as invalid. The same applies to two
+checkpoint cases in the negative manifest. The two comparisons report
+these disagreements with the pinned corpus. Run the admission check
+independently of those results.
+
+The generic reader runs all 17 admission recipes in both access modes.
+The observer reports the first generic finding and any independent commit
+finding from the whole read. It measures the explicit verifier's evidence
+charge during both reads. For each of the three cases with malformed
+cryptographic material, it joins the explicit status by negative job number
+and checks the edited input digest and suite digest before reporting it.
 
 ```sh
 export PURRDF_GTS_QUALIFICATION_CERTIFICATION="$OUT/certification.jsonl"
+export PURRDF_GTS_QUALIFICATION_HEADS="$OUT/heads.jsonl"
+export PURRDF_GTS_QUALIFICATION_ADMISSION="$OUT/admission.jsonl"
 cargo test --locked -p purrdf-gts --test v2_certification -- --exact --ignored \
   registry_three_certification_observations
 python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --entry P11/negative.json --compare "$OUT/certification.jsonl"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P11/manifest.json --compare "$OUT/heads.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::certification::qualification::registry_three_admission_observations
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P11/admission.json --compare "$OUT/admission.jsonl"
 ```
 
-### Forward results, sparse queries and historical controls
+### Forward results and sparse queries
 
 Use the same current schedule and verified inputs. The forward observer
 runs 48 jobs that request only a final forward `read_result` and 41
@@ -178,25 +203,14 @@ cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
 export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/sparse.jsonl"
 cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
   v2::forward::session::qualification::sparse::registry_three_sparse_observations
-python3 -B "$GTS/scripts/check_v2_conformance.py" --scope historical --list > "$OUT/historical.jsonl"
-export PURRDF_GTS_QUALIFICATION_HISTORICAL="$OUT/historical.jsonl"
-export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/counterparts.jsonl"
-cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
-  v2::forward::session::qualification::historical::registry_three_counterparts
 ```
 
-The coverage report lists current candidates for each of the 637
-historical jobs by scheduled input digest and access. It compares the
-requested fields and, for inline read results, the reader declaration,
-capacity, profiles, marks, keys, sealing inputs, reference encoder and
-simulated failure. A matching declaration still requires an executed
-comparison of all companion outputs. Keep this coverage report separate
-from the observation stream. To compare all observed jobs together, run
+To compare all observed jobs together, run
 
 ```sh
 cat "$OUT/whole.jsonl" "$OUT/forward.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
   "$OUT/prefix.observed.jsonl" "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
-  > "$OUT/observed.jsonl"
+  "$OUT/heads.jsonl" "$OUT/admission.jsonl" > "$OUT/observed.jsonl"
 python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/observed.jsonl"
 ```

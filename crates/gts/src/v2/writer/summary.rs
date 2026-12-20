@@ -189,15 +189,11 @@ impl<W: Write> SegmentWriter<W> {
     /// their clear terms and rows. A range predicate must name an earlier IRI.
     ///
     /// # Errors
-    /// Returns [`SegmentWriteError::SummaryRegistry`] for a segment below
-    /// registry version three, [`SegmentWriteError::Summary`] for a summary a
+    /// Returns [`SegmentWriteError::Summary`] for a summary a
     /// reader refuses at admission and a sink or allocation error otherwise.
     /// Pending terms are written before the summary is judged. Admission
     /// refusal leaves the writer usable and the summary interval available.
     pub fn add_summary(&mut self, summary: &SegmentSummary) -> Result<Digest, SegmentWriteError> {
-        if !self.references {
-            return Err(SegmentWriteError::SummaryRegistry);
-        }
         self.ensure_open()?;
         self.flush_pending_terms()?;
         let payload = payload(summary)?;

@@ -9,7 +9,7 @@ use purrdf_gts::v2::proof::{self, Assertion, Commitment, Failure, Finding, Malfo
 use purrdf_hash::hex;
 use purrdf_lex::{cbor::head, json};
 
-const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(1);
+const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(2);
 
 fn number(record: &json::Value, key: &str) -> u64 {
     record[key].as_u64().unwrap()

@@ -44,7 +44,8 @@ pub struct Policy<'a> {
 }
 
 impl<'a> Policy<'a> {
-    /// Require every named signer, opened content and an exact-byte checkpoint.
+    /// Require registry 3 in every segment, every named signer, opened content
+    /// and an exact-byte checkpoint.
     #[must_use]
     pub const fn strict(keys: &'a [Digest], algorithms: &'a [u64]) -> Self {
         Self {
@@ -167,7 +168,7 @@ pub enum Checkpoint {
 pub enum Code {
     /// The file has no segment.
     SegmentRequired = 1,
-    /// Segment integrity is damaged or unchecked.
+    /// Segment integrity is damaged, unchecked or outside registry 3.
     SegmentNotIntact,
     /// The anchored prefix ends before the last valid commit.
     CommittedHistoryDetached,

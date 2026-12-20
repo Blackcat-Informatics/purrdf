@@ -185,6 +185,17 @@ impl<'a> Item<'a> {
         )
     }
 
+    /// P2-64 keeps recovery independent of the reader's registry. A kind
+    /// outside registry 1 can lose framing on classification only under a
+    /// readable registry 1 opener. Noncanonical heads still fail everywhere.
+    pub(super) fn later_kind(bytes: &[u8], registry: NonZeroU64) -> bool {
+        registry != NonZeroU64::MIN
+            && matches!(
+                Self::classify_prefix(bytes, NonZeroU64::MAX),
+                Ok(ItemKind::Unknown(_) | ItemKind::SnapshotLocator)
+            )
+    }
+
     /// Decide whether this complete item passes the P1 §6.7 framing test.
     ///
     /// A readable segment supplies its declared registry and effective
@@ -201,6 +212,9 @@ impl<'a> Item<'a> {
         witness: Option<&FrameEnvelope<'a>>,
     ) -> Result<bool, StructuralError> {
         let registry = segment.map_or(NonZeroU64::MAX, |(registry, _)| registry);
+        if Self::later_kind(self.bytes(), registry) {
+            return Ok(true);
+        }
         let Ok(kind) = self.classify(registry) else {
             return Ok(false);
         };
@@ -212,7 +226,6 @@ impl<'a> Item<'a> {
                 .is_some_and(|frame| frame.passes_framing_test(predecessor, witness, registry))),
             (ItemKind::Offsets, Some(_)) => Ok(self.offsets_match(core::iter::empty()).is_ok()),
             (ItemKind::Locator, Some(_)) => Ok(self.locator_distance().is_ok()),
-            (ItemKind::SnapshotLocator, Some(_)) => Ok(self.snapshot_distance().is_ok()),
             _ => Ok(true),
         }
     }

@@ -223,6 +223,8 @@ pub struct PayloadCheck<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PayloadResourceError {
+    /// Caller-owned storage failed while retaining or retrieving a direct payload.
+    Spool(std::io::Error),
     /// The declared length exceeds the host address space.
     AddressSpace(u64),
     /// The host allocator refused the bounded output buffer.
@@ -232,6 +234,7 @@ pub enum PayloadResourceError {
 impl fmt::Display for PayloadResourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Spool(cause) => write!(f, "GTS direct payload spool failed ({cause})"),
             Self::AddressSpace(length) => write!(
                 f,
                 "GTS v2 decoded length {length} exceeds the host address space"
@@ -244,6 +247,7 @@ impl fmt::Display for PayloadResourceError {
 impl std::error::Error for PayloadResourceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Spool(cause) => Some(cause),
             Self::AddressSpace(_) => None,
             Self::Reserve(cause) => Some(cause),
         }
@@ -252,6 +256,7 @@ impl std::error::Error for PayloadResourceError {
 
 impl purrdf_hash::error::StructuredError for PayloadResourceError {
     purrdf_hash::error_visit! {
+        Spool(cause) => "gts-v2-payload-spool" { "cause" => Cause(cause) },
         AddressSpace(length) => "gts-v2-payload-address-space" { "length" => ByteCount(u128::from(*length)) },
         Reserve(cause) => "gts-v2-payload-reservation" { "cause" => Cause(cause) },
     }
@@ -762,6 +767,24 @@ fn follow_stored_reference<'a>(
                 position,
                 unknown_codec: refusal.is_unknown_codec(),
             }));
+        }
+        TargetLookup::Spooled {
+            spool,
+            offset,
+            length: size,
+        } => {
+            if size as u64 != length {
+                return Ok(PayloadState::Damaged(PayloadDamage::DecodedLength));
+            }
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(size)
+                .map_err(PayloadResourceError::Reserve)?;
+            bytes.resize(size, 0);
+            spool
+                .read(offset, &mut bytes)
+                .map_err(PayloadResourceError::Spool)?;
+            return Ok(check_digest(Cow::Owned(bytes), digest));
         }
         TargetLookup::Verified(bytes) => bytes,
     };

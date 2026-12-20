@@ -236,7 +236,7 @@ mod tests {
     use purrdf_hash::hex;
 
     // The frame-independent envelope declares this reader's actual dual
-    // generation, registry 2 and stream-profile capabilities, and the default
+    // generation, registry 3 and stream-profile capabilities, and the default
     // credits of the work budget, `2^40` each, that the stream began with.
     const HEADER: &str = concat!(
         "870203818203028b1a040000001a040000001b00000100000000001b0000010000000000",
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn forward_dispatch_distinguishes_nonfinal_empty_torn_and_source_failure() {
-        let first = [0x87, 1, 2, 1, 1, 0x81];
+        let first = [0x87, 1, 2, 3, 1, 0x81];
         let mut stream = Stream::new(ReadCapacity::default());
         assert_eq!(result(&stream, false), expected(NO_ITEM));
         assert_eq!(

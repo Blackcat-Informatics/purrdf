@@ -118,10 +118,14 @@ fn frozen_catalogues_report_only_the_first_failed_check_per_member() {
 
 #[test]
 fn the_catalogue_writer_resumes_a_committed_prefix_and_projects_its_members() {
-    let summary = summarize_unit(LATE, &page_vocabulary(), ReadCapacity::default())
-        .expect("the sealed member has a readable page summary");
-    let ReadGraph::Second(graph) =
-        read(LATE, ReadCapacity::default()).expect("the member's head is readable")
+    let summary = summarize_unit(
+        EVENT_PAGE.as_slice(),
+        &page_vocabulary(),
+        ReadCapacity::default(),
+    )
+    .expect("the sealed member has a readable page summary");
+    let ReadGraph::Second(graph) = read(EVENT_PAGE.as_slice(), ReadCapacity::default())
+        .expect("the member's head is readable")
     else {
         panic!("the sealed member uses generation 2");
     };
@@ -214,8 +218,25 @@ const EVENTS: [&str; 2] = [
     "https://example.org/events/event-from",
     "https://example.org/events/event-to",
 ];
-const EARLY: &[u8] = include_bytes!("fixtures/v2/roll-set/segment-writer.gts");
-const LATE: &[u8] = include_bytes!("fixtures/v2/roll-set/segment-event-writer.gts");
+// The supplier pages provide RDF data only. Author each catalogue member
+// with its own registry 3 opener, frame chain and commit.
+fn member_bytes(source: &[u8]) -> Vec<u8> {
+    let ReadGraph::Second(graph) = read(source, ReadCapacity::default()).unwrap() else {
+        panic!("expected generation 2 page data");
+    };
+    assert!(graph.frame_failures.is_empty());
+    assert_eq!(graph.left_out, 0);
+    purrdf_gts::v2::rdf_segment_bytes(&graph.rdf).unwrap()
+}
+
+static RECEIPT_PAGE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    member_bytes(include_bytes!("fixtures/v2/roll-set/segment-writer.gts"))
+});
+static EVENT_PAGE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    member_bytes(include_bytes!(
+        "fixtures/v2/roll-set/segment-event-writer.gts"
+    ))
+});
 
 fn unit(ordinal: u64, bytes: &[u8]) -> SealedMember<'_> {
     let name = format!("https://example.org/sets/{ordinal}");
@@ -251,7 +272,7 @@ fn before_commit(bytes: &[u8]) -> usize {
     }
 }
 
-/// Rebuild directly from the producer's sealed pages and retain inclusive
+/// Rebuild from the committed pages and retain inclusive
 /// receipt and event selection when the supplied ordinals regress in time.
 #[test]
 fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
@@ -259,7 +280,10 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
     let limits = ReadLimits::default();
     let keys = SignatureInputs::default();
     let rebuilt = rebuild_catalogue(
-        [unit(2, EARLY), unit(1, LATE)],
+        [
+            unit(2, RECEIPT_PAGE.as_slice()),
+            unit(1, EVENT_PAGE.as_slice()),
+        ],
         settings,
         &page_vocabulary(),
         CatalogueBinding::Bytes,
@@ -274,7 +298,10 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
     assert_eq!(graph.lineage_findings, [] as [(usize, LineageFinding); 0]);
     assert!(matches!(
         rebuild_catalogue(
-            [unit(1, &LATE[..before_commit(LATE)])],
+            [unit(
+                1,
+                &EVENT_PAGE.as_slice()[..before_commit(EVENT_PAGE.as_slice())]
+            )],
             settings,
             &page_vocabulary(),
             CatalogueBinding::Bytes,
@@ -307,7 +334,7 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
 
     let checked = catalogue
         .reconcile(limits, &keys, None, |entry| match entry.ordinal {
-            1 => MemberInput::Bytes(LATE),
+            1 => MemberInput::Bytes(EVENT_PAGE.as_slice()),
             _ => MemberInput::Missing,
         })
         .unwrap();
@@ -323,7 +350,9 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
     assert_eq!(order.observation, OrderObservation::OutOfOrder);
     assert!(matches!(
         catalogue
-            .reconcile(limits, &keys, None, |_| MemberInput::Bytes(EARLY))
+            .reconcile(limits, &keys, None, |_| MemberInput::Bytes(
+                RECEIPT_PAGE.as_slice()
+            ))
             .unwrap()
             .members[0]
             .agreement,
@@ -333,7 +362,9 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
     short.second_generation.items = 1;
     assert!(matches!(
         catalogue
-            .reconcile(short, &keys, None, |_| MemberInput::Bytes(LATE))
+            .reconcile(short, &keys, None, |_| MemberInput::Bytes(
+                EVENT_PAGE.as_slice()
+            ))
             .unwrap()
             .members[0]
             .agreement,
@@ -341,7 +372,7 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
     ));
     let unreadable = catalogue
         .reconcile(limits, &keys, None, |entry| match entry.ordinal {
-            1 => MemberInput::Bytes(LATE),
+            1 => MemberInput::Bytes(EVENT_PAGE.as_slice()),
             _ => {
                 MemberInput::Unavailable(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
             }
@@ -366,7 +397,7 @@ fn the_holder_distinguishes_caller_and_format_depth_refusals() {
     let limits = ReadLimits::default();
     let keys = SignatureInputs::default();
     let catalogued = rebuild_catalogue(
-        [unit(1, LATE)],
+        [unit(1, EVENT_PAGE.as_slice())],
         settings,
         &page_vocabulary(),
         CatalogueBinding::Bytes,
@@ -388,11 +419,14 @@ fn the_holder_distinguishes_caller_and_format_depth_refusals() {
     let mut short = limits;
     short.detection.nesting_depth = 1;
     assert!(matches!(
-        reconcile(short, LATE),
+        reconcile(short, EVENT_PAGE.as_slice()),
         MemberAgreement::Inconclusive(HolderRefusal::Read(CatalogueError::Read(error)))
             if matches!(error.failure, ReadFailure::DetectionDepth { limit: 1, .. })
     ));
-    assert!(matches!(reconcile(limits, LATE), MemberAgreement::Complete));
+    assert!(matches!(
+        reconcile(limits, EVENT_PAGE.as_slice()),
+        MemberAgreement::Complete
+    ));
     let mut too_deep = vec![0x81; 1024];
     too_deep.push(0);
     let interior = include_bytes!("fixtures/v2/P1/nesting-wire.array-1025-refused-with-tail.bin");
@@ -416,10 +450,14 @@ fn page_vocabulary_refuses_a_predicate_that_would_hide_an_event_field() {
         Err(RollSetError::ReusedPredicate(PageField::EventFrom))
     ));
     assert!(
-        summarize_unit(LATE, &page_vocabulary(), ReadCapacity::default())
-            .unwrap()
-            .events()
-            .is_some()
+        summarize_unit(
+            EVENT_PAGE.as_slice(),
+            &page_vocabulary(),
+            ReadCapacity::default()
+        )
+        .unwrap()
+        .events()
+        .is_some()
     );
 }
 
@@ -430,7 +468,8 @@ fn holder_reconciliation_distinguishes_rewrites_from_replacements() {
     use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
     use purrdf_gts::v2::{CompactionOutcome, compact};
 
-    let ReadGraph::Second(source) = read(EARLY, ReadCapacity::default()).unwrap() else {
+    let ReadGraph::Second(source) = read(RECEIPT_PAGE.as_slice(), ReadCapacity::default()).unwrap()
+    else {
         panic!("a generation two member");
     };
     let report = compact(
@@ -444,13 +483,13 @@ fn holder_reconciliation_distinguishes_rewrites_from_replacements() {
     let CompactionOutcome::Written(rewritten) = report.outcome else {
         panic!("the original seal has a compactable fold");
     };
-    assert_ne!(EARLY, rewritten);
+    assert_ne!(RECEIPT_PAGE.as_slice(), rewritten);
     let limits = ReadLimits::default();
     let keys = SignatureInputs::default();
     let settings = CatalogueSettings::new(CATALOGUE, RECEIPT, Some(EVENTS)).unwrap();
     for binding in [CatalogueBinding::Content, CatalogueBinding::Head] {
         let bytes = rebuild_catalogue(
-            [unit(1, EARLY)],
+            [unit(1, RECEIPT_PAGE.as_slice())],
             settings,
             &page_vocabulary(),
             binding,
@@ -461,7 +500,9 @@ fn holder_reconciliation_distinguishes_rewrites_from_replacements() {
         .unwrap();
         let catalogue = read_catalogue(&bytes, limits, &keys, None).unwrap();
         let before = catalogue
-            .reconcile(limits, &keys, None, |_| MemberInput::Bytes(EARLY))
+            .reconcile(limits, &keys, None, |_| {
+                MemberInput::Bytes(RECEIPT_PAGE.as_slice())
+            })
             .unwrap();
         assert!(matches!(
             before.members[0].agreement,
@@ -484,7 +525,9 @@ fn holder_reconciliation_distinguishes_rewrites_from_replacements() {
                 ..ReadLabellingLimits::default()
             });
             let refused = catalogue
-                .reconcile(short, &keys, None, |_| MemberInput::Bytes(EARLY))
+                .reconcile(short, &keys, None, |_| {
+                    MemberInput::Bytes(RECEIPT_PAGE.as_slice())
+                })
                 .unwrap();
             assert!(matches!(
                 refused.members[0].agreement,
@@ -531,7 +574,7 @@ fn a_failed_catalogue_append_prevents_every_later_append() {
             settings,
         );
         let first = writer.append_sealed(
-            unit(1, EARLY),
+            unit(1, RECEIPT_PAGE.as_slice()),
             &vocabulary,
             CatalogueBinding::Bytes,
             limits,
@@ -542,7 +585,7 @@ fn a_failed_catalogue_append_prevents_every_later_append() {
             matches!(first, Err(CatalogueError::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe)
         );
         let after_failure = writer.append_sealed(
-            unit(2, LATE),
+            unit(2, EVENT_PAGE.as_slice()),
             &vocabulary,
             CatalogueBinding::Bytes,
             limits,

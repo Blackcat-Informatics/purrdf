@@ -444,7 +444,7 @@ mod tests {
         let commits =
             append_container_export(&mut archive, fold, id, &blob, ReadLimits::default()).unwrap();
         let opener = Header::decode(Item::first(&archive).unwrap().unwrap()).unwrap();
-        assert_eq!(opener.registry_version().get(), 1);
+        assert_eq!(opener.registry_version().get(), 3);
         assert_eq!(opener.profile().unwrap().get(), Profile::Container as u64);
         assert!(opener.canonical().is_none());
         let ReadGraph::Second(file) = read(&archive, ReadCapacity::default()).unwrap() else {
@@ -536,18 +536,11 @@ mod tests {
     fn incompatible_blob_update_leaves_prefix_unchanged_and_append_uses_its_own_registry() {
         let (fold, id, blob) = authored_export("first", None);
         let mut archive = Vec::new();
-        let writer = SegmentWriter::open_registry(
-            &mut archive,
-            2,
-            None,
-            None,
-            Some(Profile::Container),
-            None,
-        )
-        .unwrap();
+        let writer =
+            SegmentWriter::open(&mut archive, None, None, Some(Profile::Container), None).unwrap();
         write_export(&prepare(fold, id, &blob).unwrap(), writer).unwrap();
         let opener = Header::decode(Item::first(&archive).unwrap().unwrap()).unwrap();
-        assert_eq!(opener.registry_version().get(), 2);
+        assert_eq!(opener.registry_version().get(), 3);
         let prefix = archive.clone();
 
         let (fold, id, blob) = authored_export("second", Some("application/octet-stream"));
@@ -562,7 +555,7 @@ mod tests {
         assert_eq!(&archive[..prefix.len()], prefix.as_slice());
         let opener =
             Header::decode(Item::first(&archive[prefix.len()..]).unwrap().unwrap()).unwrap();
-        assert_eq!(opener.registry_version().get(), 1);
+        assert_eq!(opener.registry_version().get(), 3);
 
         let ReadGraph::Second(file) = read(&archive, ReadCapacity::default()).unwrap() else {
             panic!("expected generation 2 archive");

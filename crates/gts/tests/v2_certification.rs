@@ -17,7 +17,7 @@ mod openssl;
 mod p11;
 use p11::load;
 use purrdf_gts::v2::{
-    FrameField, Item,
+    FrameField, Item, SegmentWriter,
     certification::{
         self, Check, CheckpointRelation, Error, Head, Limits, Mode, Policy, Roles, SignedEvidence,
         Status, Stream, Suffix,
@@ -101,21 +101,10 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
     let dir = purrdf_testkit::TempDir::for_unit_test().unwrap();
     let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
     assert_eq!(manifest["cases"].as_array().unwrap().len(), 4);
-    let archive = hex::decode_32(manifest["archive"].as_str().unwrap()).unwrap();
     for case in manifest["cases"].as_array().unwrap() {
         let raw = load(case["wire"].as_str().unwrap());
-        let aligned = case["mode"].as_u64() == Some(1);
-        let mode = if aligned {
-            Mode::Aligned
-        } else {
-            Mode::Archival
-        };
-        let scope = Policy {
-            archive,
-            purpose: manifest["purpose"].as_str().unwrap(),
-            mode,
-            verification_time: 1_798_761_600,
-        };
+        let scope = case_policy(&manifest, case);
+        let aligned = scope.mode == Mode::Aligned;
         let trust = trust(scope, dir.path(), &manifest);
         trust.validate().unwrap();
         let mut stream = Stream::new(scope, LIMITS, &trust).unwrap();
@@ -136,8 +125,9 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             sha512: digest(2),
             sha3_512: digest(3),
         };
+        let current = SegmentWriter::new(Vec::new()).unwrap().into_inner();
         if aligned {
-            let mut at_limit = load("source.gts");
+            let mut at_limit = current.clone();
             at_limit.extend(std::iter::repeat_n(0x9f, 1023));
             at_limit.extend([0x5f, 0x40, 0xff]);
             at_limit.extend(std::iter::repeat_n(0xff, 1023));
@@ -148,31 +138,33 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
                 Status::Absent
             );
             let mut deep = Stream::new(scope, LIMITS, &trust).unwrap();
-            deep.feed(&load("source.gts")).unwrap();
+            deep.feed(&current).unwrap();
             deep.feed(&[0x81; 1024]).unwrap();
             assert_eq!(deep.report().unwrap().status, Status::Torn);
             // An initial byte at depth 1025 is refused even before its argument arrives.
             assert!(matches!(deep.feed(&[0x19]), Err(Error::Capacity)));
             assert_eq!(deep.report().unwrap().status, Status::Refused);
             // A walked P1 resync with a mismatching stored identifier is still an opener.
-            let mut file =
-                include_bytes!("fixtures/v2/P1/resync-range-leaf0.stored-identifier-differs.bin")
-                    .as_slice();
-            let resync = loop {
-                let item = Item::first(file).unwrap().unwrap().bytes();
-                if item.starts_with(&[0x8b, 5]) {
-                    break item;
-                }
-                file = &file[item.len()..];
-            };
+            let mut resync = SegmentWriter::append_resync(
+                Vec::new(),
+                0,
+                std::num::NonZeroUsize::MIN,
+                |file, bytes| {
+                    file.extend_from_slice(bytes);
+                    Ok(file.len() as u64)
+                },
+            )
+            .unwrap()
+            .into_inner();
+            *resync.last_mut().unwrap() ^= 1;
             let mut first = Stream::new(scope, LIMITS, &trust).unwrap();
-            first.feed(resync).unwrap();
+            first.feed(&resync).unwrap();
             first.into_prefix().unwrap();
             let mut later = Stream::new(scope, LIMITS, &trust).unwrap();
             later.feed(&raw).unwrap();
-            later.feed(resync).unwrap();
+            later.feed(&resync).unwrap();
             assert_eq!(later.report().unwrap().suffix, Suffix::Uncertified);
-            later.into_prefix().unwrap();
+            assert!(matches!(later.into_prefix(), Err(Error::Registry(_))));
 
             // A break cannot start a child even at the depth limit. The examined
             // extent and suffix are independent of the caller's chunk size.
@@ -203,7 +195,11 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             assert_eq!(wrong_successor.verified_head(), Some(&head));
         }
         let verified = stream.report().unwrap();
-        assert!(verified.matches_checkpoint(&head));
+        // The carrier verifies over the original bytes, but its source opener
+        // disqualifies the complete file from checkpoint acceptance.
+        assert_eq!(verified.head.as_ref(), Some(&head));
+        assert!(!verified.matches_checkpoint(&head));
+        assert!(matches!(verified.failure, Some(Error::Registry(_))));
         let checked = verified.evidence.as_ref().unwrap();
         let suites: &[_] = if aligned {
             &[certification::CmsSuite::MlDsa87Sha512]
@@ -221,7 +217,7 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             assert_eq!(hex::encode(&signer.certificate), pin.as_str().unwrap());
         }
         assert_eq!(checked.digests.len(), checked.signers.len());
-        assert_eq!(verified.status, Status::Certified);
+        assert_eq!(verified.status, Status::Invalid);
         let expected_usage =
             &manifest["infrastructure_usage"][if aligned { "aligned" } else { "archival" }];
         for (role, oid) in &checked.infrastructure {
@@ -277,8 +273,7 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
         }
 
         let offset = head.offset as usize;
-        // Verify the writer's statement, both signatures and the complete carrier
-        // against independently generated CMS and frame bytes.
+        // A refusal preserves the previously verified head.
         let mut base = Stream::new(scope, LIMITS, &trust).unwrap();
         base.feed(&raw[..offset]).unwrap();
         let prior = base.report().unwrap().head;
@@ -291,130 +286,56 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             assert_eq!(result.status, Status::Refused);
             assert_eq!(result.head.as_ref(), Some(p));
         }
-        let prefix = base.into_prefix().unwrap();
-        let header = Item::first(&raw[offset..]).unwrap().unwrap();
-        let f = Item::first(&raw[offset + header.bytes().len()..])
-            .unwrap()
-            .unwrap()
-            .frame()
-            .unwrap()
-            .unwrap();
-        let data = cbor::head::read_bytes(&mut f.field(FrameField::Payload)).unwrap();
-        let value = cbor::decode(data, cbor::Limits::default()).unwrap();
-        let cbor::Value::Array(rows) = &value else {
-            panic!("expected certification")
-        };
+        assert!(matches!(base.into_prefix(), Err(Error::Registry(_))));
+        let truncated =
+            certification::verify(&raw[..raw.len() - 1], scope, LIMITS, &trust).unwrap();
+        assert_eq!(truncated.suffix, Suffix::Torn);
+        assert_eq!(truncated.head, prior);
+
+        // The signed statement commits to the source header. A fresh registry 3
+        // prefix can prepare a statement, but cannot reuse these signatures.
+        let mut fresh = Stream::new(scope, LIMITS, &trust).unwrap();
+        fresh.feed(&current).unwrap();
+        let prefix = fresh.into_prefix().unwrap();
+        let rows = carrier_fields(&raw[offset..]);
         let statement = rows[0].as_bytes().unwrap();
-        let array = |v: &cbor::Value| {
-            if let cbor::Value::Array(rows) = v {
-                rows.iter()
-                    .map(|v| v.as_bytes().unwrap().to_vec())
-                    .collect::<Vec<_>>()
-            } else {
-                panic!("list")
-            }
-        };
-        let sigs = array(&rows[1]);
-        let crls = array(&rows[3]);
-        let cbor::Value::Array(stamp) = &rows[2] else {
-            panic!("timestamp option")
-        };
-        let stamp = stamp.get(1).map(|v| v.as_bytes().unwrap());
-        let sig_refs: Vec<_> = sigs.iter().map(Vec::as_slice).collect();
-        let crls: Vec<_> = crls.iter().map(Vec::as_slice).collect();
+        let sig_refs = byte_strings(&rows[1]);
+        let crls = byte_strings(&rows[3]);
+        let stamp = rows[2]
+            .as_array()
+            .unwrap()
+            .get(1)
+            .map(|v| v.as_bytes().unwrap());
         let key = usize::from(head.sequence == 3);
         let roles = Roles {
             ml: Sha512::digest(&trust.ml[key].certificate),
             slh: (!aligned).then(|| Sha512::digest(&trust.slh[key].certificate)),
         };
-        assert_eq!(prefix.statement(roles).unwrap(), statement);
+        assert_ne!(prefix.statement(roles).unwrap(), statement);
         let evidence = SignedEvidence {
             signatures: &sig_refs,
             stamp,
             crls: &crls,
         };
-        assert_eq!(
-            prefix.certify(roles, &evidence, LIMITS, &trust).unwrap(),
-            raw[offset..]
-        );
-        let mut bounded = LIMITS;
-        bounded.bytes = (raw.len() - 1) as u64;
+        let bounded = Limits {
+            bytes: current.len() as u64,
+            ..LIMITS
+        };
         assert!(matches!(
             prefix.certify(roles, &evidence, bounded, &trust),
             Err(Error::Capacity)
         ));
-        if head.sequence > 1 {
-            let budget = Limits {
-                links: head.sequence - 1,
-                ..LIMITS
-            };
-            assert!(matches!(
-                prefix.certify(roles, &evidence, budget, &trust),
-                Err(Error::Capacity)
-            ));
-        }
-        let truncated =
-            certification::verify(&raw[..raw.len() - 1], scope, LIMITS, &trust).unwrap();
-        assert_eq!(truncated.suffix, Suffix::Torn);
-        assert_eq!(truncated.head, prior);
-        if aligned {
-            // The earlier archival carrier is outside the selected aligned scope.
-            // A tighter per-item limit applied on append still covers that prefix.
-            let larger = load("archival-1.gts");
-            let mut input = Stream::new(scope, LIMITS, &trust).unwrap();
-            input.feed(&larger).unwrap();
-            let larger = input.into_prefix().unwrap();
-            assert!(matches!(
-                larger.certify(
-                    roles,
-                    &evidence,
-                    Limits {
-                        item_bytes: 16_384,
-                        ..LIMITS
-                    },
-                    &trust
-                ),
-                Err(Error::Capacity)
-            ));
-            assert!(matches!(
-                larger.certify(roles, &evidence, LIMITS, &trust),
-                Err(Error::Signer(_))
-            ));
-        }
-        if aligned {
-            let mut invalid = sigs[0].clone();
-            let last = invalid.last_mut().unwrap();
-            *last ^= 1;
-            assert!(matches!(
-                prefix.certify(
-                    roles,
-                    &SignedEvidence {
-                        signatures: &[&invalid],
-                        ..evidence
-                    },
-                    LIMITS,
-                    &trust
-                ),
-                Err(Error::Signer(_))
-            ));
-        } else {
-            let mut changed = stamp.unwrap().to_vec();
-            let last = changed.last_mut().unwrap();
-            *last ^= 1;
-            assert!(
-                prefix
-                    .certify(
-                        roles,
-                        &SignedEvidence {
-                            stamp: Some(&changed),
-                            ..evidence
-                        },
-                        LIMITS,
-                        &trust
-                    )
-                    .is_err()
-            );
-        }
+        let refusal = prefix
+            .certify(roles, &evidence, LIMITS, &trust)
+            .unwrap_err();
+        // Archival verification checks the imprint before the signers.
+        assert!(
+            matches!(
+                (aligned, &refusal),
+                (true, Error::Signer(_)) | (false, Error::Timestamp)
+            ),
+            "{refusal}"
+        );
     }
 }
 
@@ -626,12 +547,172 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
         .iter()
         .zip(negative_cases(&bad))
     {
-        assert_eq!(
-            outcome,
-            case["expect"],
-            "{}",
-            case["name"].as_str().unwrap()
-        );
+        let expected = &case["expect"];
+        if matches!(
+            case["name"].as_str(),
+            Some("verified-ancestor" | "exact-checkpoint")
+        ) {
+            assert_eq!(expected["status"].as_str(), Some("certified"));
+            assert_eq!(outcome["status"].as_str(), Some("invalid"));
+            assert_eq!(
+                outcome["checkpoint_relation"],
+                expected["checkpoint_relation"]
+            );
+            assert_eq!(outcome["head"], expected["head"]);
+        } else {
+            assert_eq!(&outcome, expected, "{}", case["name"].as_str().unwrap());
+        }
+    }
+}
+
+fn carrier_fields(carrier: &[u8]) -> Vec<cbor::Value> {
+    let header = Item::first(carrier).unwrap().unwrap();
+    let frame = Item::first(&carrier[header.bytes().len()..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let bytes = cbor::head::read_bytes(&mut frame.field(FrameField::Payload)).unwrap();
+    cbor::decode(bytes, cbor::Limits::default())
+        .unwrap()
+        .into_array()
+        .unwrap()
+}
+
+fn byte_strings(list: &cbor::Value) -> Vec<&[u8]> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_bytes().unwrap())
+        .collect()
+}
+
+fn case_policy<'a>(manifest: &'a json::Value, case: &json::Value) -> Policy<'a> {
+    Policy {
+        archive: hex::decode_32(manifest["archive"].as_str().unwrap()).unwrap(),
+        purpose: manifest["purpose"].as_str().unwrap(),
+        mode: match case["mode"].as_u64() {
+            Some(1) => Mode::Aligned,
+            Some(2) => Mode::Archival,
+            other => panic!("unexpected certification mode {other:?}"),
+        },
+        verification_time: 1_798_761_600,
+    }
+}
+
+/// Normalize an authenticated time to the suite's OpenSSL display format.
+fn observed_time(when: &certification::GenerationTime) -> json::Value {
+    const MONTH: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    assert!(when.fraction.is_empty() && !when.leap_second);
+    let utc = purrdf_xsd::datetime_from_unix_seconds(when.seconds);
+    json::Value::String(format!(
+        "Time stamp: {} {:02} {:02}:{:02}:{:02} {} GMT",
+        MONTH[usize::from(utc.month()) - 1],
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        when.seconds.rem_euclid(60),
+        utc.year()
+    ))
+}
+
+fn observed_head(head: &Head) -> json::Value {
+    use json::Value as Json;
+    Json::array([
+        Json::from(head.offset),
+        Json::from(head.length),
+        Json::String(hex::encode(&head.sha512)),
+        Json::String(hex::encode(&head.sha3_512)),
+    ])
+}
+
+/// Recompute the timestamp imprint from the authenticated carrier at the
+/// verified offset. No offset, signature or digest comes from the case result.
+fn observed_imprint(carrier: &[u8]) -> json::Value {
+    let fields = carrier_fields(carrier);
+    let imprint = certification::timestamp_imprint(
+        fields[0].as_bytes().unwrap(),
+        &byte_strings(&fields[1]),
+        &byte_strings(&fields[3]),
+    );
+    json::Value::String(hex::encode(&imprint))
+}
+
+fn observe_heads(suite: &str, writer: &mut impl std::io::Write) {
+    use json::Value as Json;
+    let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
+    let dir = purrdf_testkit::TempDir::for_unit_test().unwrap();
+    let grants: Vec<_> = ["ml-1", "ml-2", "slh-1", "slh-2"]
+        .into_iter()
+        .map(|name| (name, Sha512::digest(&load(&format!("{name}.der")))))
+        .collect();
+    let cases = manifest["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    for (index, case) in cases.iter().enumerate() {
+        let raw = load(case["wire"].as_str().unwrap());
+        let scope = case_policy(&manifest, case);
+        let trust = trust(scope, dir.path(), &manifest);
+        trust.validate().unwrap();
+        let report = certification::verify(&raw, scope, LIMITS, &trust).unwrap();
+        let head = report.head.as_ref().expect("verified head");
+        let proof = report.evidence.as_ref().expect("verified evidence");
+        let start = usize::try_from(head.offset).unwrap();
+        let parent = certification::verify(&raw[..start], scope, LIMITS, &trust)
+            .unwrap()
+            .head;
+        let names = proof.signers.iter().map(|signer| {
+            let &(name, _) = grants
+                .iter()
+                .find(|(_, digest)| *digest == signer.certificate)
+                .expect("authorized signer");
+            Json::from(name)
+        });
+        let row = Json::object([
+            ("id", Json::String(format!("P11/manifest.json#{index}"))),
+            ("suite_sha256", Json::from(suite)),
+            (
+                "input_sha256",
+                Json::String(hex::encode(&purrdf_hash::sha2::Sha256::digest(&raw))),
+            ),
+            ("seq", Json::from(head.sequence)),
+            ("signer_names", Json::array(names)),
+            (
+                "signer_cert_sha512",
+                Json::array(
+                    proof
+                        .signers
+                        .iter()
+                        .map(|s| Json::String(hex::encode(&s.certificate))),
+                ),
+            ),
+            ("parent", parent.as_ref().map_or(Json::Null, observed_head)),
+            ("head", observed_head(head)),
+            (
+                "hashes",
+                Json::array(
+                    proof
+                        .digests
+                        .iter()
+                        .map(|(_, d)| Json::String(hex::encode(d))),
+                ),
+            ),
+            (
+                "timestamp_imprint_sha512",
+                proof
+                    .timestamp
+                    .as_ref()
+                    .map_or(Json::Null, |_| observed_imprint(&raw[start..])),
+            ),
+            (
+                "timestamp",
+                proof.timestamp.as_ref().map_or(Json::Null, observed_time),
+            ),
+            ("valid", Json::Bool(report.status == Status::Certified)),
+        ]);
+        writeln!(writer, "{}", json::write_compact(&row)).unwrap();
     }
 }
 
@@ -678,5 +759,9 @@ fn registry_three_certification_observations() {
         ]);
         writeln!(writer, "{}", json::write_compact(&row)).unwrap();
     }
+    writer.flush().unwrap();
+    let heads = setting("PURRDF_GTS_QUALIFICATION_HEADS");
+    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(heads).unwrap());
+    observe_heads(&suite, &mut writer);
     writer.flush().unwrap();
 }

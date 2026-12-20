@@ -133,6 +133,7 @@ fn native_writer_reproduces_the_reference_close_from_existing_layout_receipts() 
     };
     let writer = SnapshotWriter::new(Vec::new(), prefix as u64, 4096).unwrap();
     let (bytes, pin) = writer.publish(&[offer]).unwrap();
+    assert_eq!(&bytes[..4], &[0x87, 1, 2, 3]);
     assert_eq!(pin, digest(PIN));
     assert_eq!(&FILE[prefix..], bytes);
     // Read the explicit candidate as well as the direct default through the

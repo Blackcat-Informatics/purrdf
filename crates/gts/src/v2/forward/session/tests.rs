@@ -1258,17 +1258,13 @@ fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
 }
 
 pub(super) fn rebased_resync(offset: u64) -> Vec<u8> {
-    rebased_resync_with_registry(offset, NonZeroU64::MIN)
-}
-
-fn rebased_resync_with_registry(offset: u64, registry: NonZeroU64) -> Vec<u8> {
     use crate::v2::header::HEADER_CONTEXT;
     use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
 
     let pinned = include_bytes!("../../../../tests/fixtures/v2/P7/resync-stream-end-declared.bin");
     let template = decode_deterministic(&pinned[206..271], Limits::DEFAULT).unwrap();
     let mut fields = template.into_array().unwrap();
-    fields[3] = registry.get().into();
+    fields[3] = crate::v2::REGISTRY_VERSION.into();
     fields[7] = offset.into();
     let material = encode(&Value::Array(fields[..10].to_vec()));
     fields[10] = Value::Bytes(purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material).to_vec());
@@ -1608,7 +1604,7 @@ fn a_refused_scan_in_the_first_unreadable_opener_belongs_to_segment_zero() {
     );
     // A complete generation 2 opener whose canonical field is a byte string
     // instead of an option. Its bytes contain a resync candidate at 199.
-    let mut bytes = vec![0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
+    let mut bytes = vec![0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
     let candidate = 199;
     let prefix_len = bytes.len();
     let string_len = u16::try_from(source.len() - prefix_len).unwrap();
@@ -1669,7 +1665,7 @@ fn a_partial_witness_does_not_project_a_capacity_refusal_until_the_read_fails() 
         .unwrap()
         + 2;
     let end = candidate as usize + offset_byte;
-    let mut bytes = vec![0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
+    let mut bytes = vec![0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
     let prefix_len = bytes.len();
     bytes[10..prefix_len].copy_from_slice(&u16::try_from(end - prefix_len).unwrap().to_be_bytes());
     bytes.resize(candidate as usize, 0);
@@ -2075,7 +2071,7 @@ fn complete_non_frame_failures_can_hold_a_resync_opener() {
     let opener = Item::first(source).unwrap().unwrap().bytes();
     let offset = 199;
     let resync = Item::first(&source[offset..]).unwrap().unwrap().bytes();
-    let prefixes: [&[u8]; 3] = [&[], &[0x82, 4], &[0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1]];
+    let prefixes: [&[u8]; 3] = [&[], &[0x82, 4], &[0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1]];
     for prefix in prefixes {
         let mut bytes = opener.to_vec();
         bytes.extend_from_slice(prefix);
@@ -2118,7 +2114,7 @@ fn unreadable_opener_is_retained_without_inheriting_the_previous_segment() {
     let opener = SegmentWriter::new(Vec::new()).unwrap().into_inner();
     let mut bytes = opener.clone();
     let unreadable = bytes.len() as u64;
-    bytes.extend_from_slice(&[0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0]);
+    bytes.extend_from_slice(&[0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0]);
     let decision = bytes.len() + crate::v2::RESYNC_MAX_BYTES;
     let mut hints = 0;
     while bytes.len() < decision {
@@ -2853,8 +2849,7 @@ fn oversized_signature_lists_preserve_order() {
             assert_eq!(bounded.field_length(FrameField::Signatures), length);
             assert_eq!(bounded.start(FrameField::Signatures), signatures);
             for registry in [
-                NonZeroU64::MIN,
-                NonZeroU64::new(2).unwrap(),
+                NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap(),
                 NonZeroU64::new(4).unwrap(),
             ] {
                 let check = |frame: &FrameEnvelope<'_>| {
@@ -3001,7 +2996,10 @@ fn elided_signature_order_is_independent_of_capacity() {
                 }
                 let envelope = input.frame().unwrap().envelope().unwrap();
                 assert_eq!(envelope.start(FrameField::Signatures), signatures);
-                for registry in [NonZeroU64::MIN, NonZeroU64::new(2).unwrap()] {
+                for registry in [
+                    NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap(),
+                    NonZeroU64::new(4).unwrap(),
+                ] {
                     let inspect = |frame: &FrameEnvelope<'_>| {
                         let checked = frame.check_wire(&predecessor, None, registry);
                         assert_eq!(checked.link.state, LinkState::Linked);
@@ -4070,7 +4068,7 @@ fn visibility_distinguishes_unfolded_and_unauthenticated_suppressions() {
 
     let mut unreadable = Stream::new(ReadCapacity::default());
     unreadable
-        .feed(&[0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0], |_| {})
+        .feed(&[0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0], |_| {})
         .unwrap();
     unreadable.feed(&bytes[opener_end..end], |_| {}).unwrap();
     assert_eq!(

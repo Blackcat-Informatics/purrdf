@@ -624,13 +624,10 @@ fn an_integer_bound_is_in_the_cbor_range() {
 /// version three.
 #[test]
 fn a_summary_needs_a_registry_three_segment() {
-    let mut old = SegmentWriter::new(Vec::new()).unwrap();
-    old.add_commit().unwrap();
-    assert!(matches!(
-        old.add_summary(&covering(0, 1)),
-        Err(SegmentWriteError::SummaryRegistry)
-    ));
-    assert_eq!(reason(writer(1).add_summary(&covering(0, 1))), None);
+    let mut plain = SegmentWriter::new(Vec::new()).unwrap();
+    plain.add_commit().unwrap();
+    plain.add_summary(&covering(0, 1)).unwrap();
+    assert!(plain.into_inner().starts_with(&FRAME_HEAD));
 }
 
 const CHECK_REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(2);

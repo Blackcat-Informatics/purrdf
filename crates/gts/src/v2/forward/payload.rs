@@ -16,12 +16,19 @@ use crate::v2::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum DecodeErrors {
-    Summarize,
-    Propagate,
+pub(super) enum PayloadMode<'a> {
+    Report,
+    Archive(&'a dyn crate::v2::stored_reference::PayloadSpool),
 }
 
-impl DecodeErrors {
+impl<'a> PayloadMode<'a> {
+    pub(super) const fn spool(self) -> Option<&'a dyn crate::v2::stored_reference::PayloadSpool> {
+        match self {
+            Self::Report => None,
+            Self::Archive(spool) => Some(spool),
+        }
+    }
+
     pub(super) fn checked(
         self,
         result: Result<PayloadCheck<'_>, PayloadResourceError>,
@@ -29,7 +36,7 @@ impl DecodeErrors {
         let checked = result
             .map_err(SegmentCheckError::Payload)
             .map_err(ReadFailure::Segment)?;
-        if matches!(self, Self::Propagate)
+        if matches!(self, Self::Archive(_))
             && let PayloadState::Damaged(damage @ PayloadDamage::DecodeFailed(_)) = checked.state
         {
             return Err(ReadFailure::PayloadDamage(damage));

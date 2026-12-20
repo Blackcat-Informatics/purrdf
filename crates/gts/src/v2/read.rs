@@ -96,12 +96,12 @@ pub(in crate::v2) use frame_wire::FrameProfileFacts;
 pub use frame_wire::{FrameWireFindings, FrameWireResult, PayloadOutcome, PayloadUnchecked};
 use labelling_size::LabellingSize;
 pub use ordered::OrderedContent;
-use outcome::OpaqueItemLocation;
 pub use outcome::{
     FileEnd, FrameSignatures, FramingDamage, GraphIndexCheck, ItemRefusal, LineageFinding,
     ParityRecovery, ProfileNotChecked, ReadError, ReadFailure, RecoveryRefusal, Resynchronization,
     SegmentDurability, SkippedSegment, UncommittedTail, VerifiedBlob,
 };
+use outcome::{OpaqueItemLocation, unopened_finding};
 pub(super) use own_segment::OwnSegment;
 use own_segment::OwnSegments;
 pub use own_segment::SegmentExtent;
@@ -645,14 +645,34 @@ impl RdfGraph<'_> {
         self.read_labelling.as_deref()
     }
 
-    /// Take the resolved RDF fold when the read omitted no content.
+    /// Check every observed registry declaration before discarding file evidence.
+    ///
+    /// # Errors
+    /// Returns the first noncurrent opener's offset and declared registry.
+    /// Framing, omitted content and signatures require their own checks.
+    pub fn require_current_registry(&self) -> Result<(), ReadError> {
+        for segment in self.segments_with_extents() {
+            if let Some(registry) = segment.opener.and_then(OpenerState::registry)
+                && registry.get() != super::REGISTRY_VERSION
+            {
+                return Err(ReadError {
+                    offset: segment.bytes.start,
+                    failure: ReadFailure::Registry(registry.get()),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Take the resolved RDF fold of a registry 3 file when the read omitted no content.
     ///
     /// Use this at dataset-only boundaries that cannot return the read
     /// evidence. A false index or commit claim over readable content and a
     /// complete uncommitted suffix do not prevent projection.
     ///
     /// # Errors
-    /// Retains the cause of the omission, width refusal, item refusal, recovery or trailing damage.
+    /// Returns the registry mismatch or the cause of the omission, width
+    /// refusal, item refusal, recovery or trailing damage.
     pub fn into_complete_rdf(self) -> Result<RdfFold, ReadError> {
         let complete = self.require_complete_content()?;
         let mut rdf = complete.rdf;
@@ -744,6 +764,7 @@ impl RdfGraph<'_> {
                 failure: ReadFailure::OmittedContent,
             });
         }
+        self.require_current_registry()?;
         Ok(self)
     }
 
@@ -1200,49 +1221,6 @@ fn file_outcome_with_evidence<'a, 'keys>(
                 },
             }))
         }
-    }
-}
-
-fn unopened_finding(
-    error: &ReadError,
-    input_length: usize,
-    first_item_bytes: Option<usize>,
-) -> Option<FileFinding> {
-    match &error.failure {
-        ReadFailure::Empty => Some(FileFinding::EmptyInput),
-        ReadFailure::Generation(Generation::Unrecognized) => {
-            first_item_bytes.map(|length| FileFinding::NotThisFormat { length })
-        }
-        ReadFailure::Generation(Generation::Unsupported(_)) => {
-            first_item_bytes.map(|length| FileFinding::UnsupportedGeneration { length })
-        }
-        ReadFailure::Framing(_) if first_item_bytes.is_none() && error.offset == 0 => {
-            framing_damage(error, input_length).map(FileFinding::Damage)
-        }
-        ReadFailure::ItemCapacity(limit) => input_length
-            .checked_sub(error.offset)
-            .filter(|&length| length != 0)
-            .map(|length| {
-                FileFinding::ItemCount(ItemRefusal {
-                    offset: error.offset,
-                    boundary: error.offset,
-                    length,
-                    limit: *limit,
-                    nesting: false,
-                })
-            }),
-        ReadFailure::ItemDepth { limit, .. } | ReadFailure::DetectionDepth { limit, .. }
-            if *limit >= super::NESTING_LIMIT =>
-        {
-            Some(FileFinding::ItemCount(ItemRefusal {
-                offset: error.offset,
-                boundary: error.offset,
-                length: 1,
-                limit: *limit as u64,
-                nesting: true,
-            }))
-        }
-        _ => None,
     }
 }
 
@@ -2951,34 +2929,35 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             if let Some(failed) =
                 self.observe_item(item, offset..end, &mut held, &mut items, &mut segment)?
             {
-                let scan_start = if held.is_some() {
-                    offset
+                let scan_start = held.as_ref().map_or(previous_start + 1, |_| offset);
+                let registry = segment.as_ref().map_or(NonZeroU64::MAX, |s| s.registry);
+                let candidate = if Item::later_kind(item.bytes(), registry) {
+                    None
                 } else {
-                    previous_start + 1
-                };
-                let candidate = match self.count_held_items(end, &mut items) {
-                    Ok(()) => match self.scan_resync(scan_start, end) {
-                        Ok(candidate) => candidate,
-                        Err(RecoveryFailure::Capacity(refused)) => {
-                            if let Some(current) = segment.as_mut() {
-                                self.deliver_held(held.take(), current)?;
+                    match self.count_held_items(end, &mut items) {
+                        Ok(()) => match self.scan_resync(scan_start, end) {
+                            Ok(candidate) => candidate,
+                            Err(RecoveryFailure::Capacity(refused)) => {
+                                if let Some(current) = segment.as_mut() {
+                                    self.deliver_held(held.take(), current)?;
+                                }
+                                self.observe_recovery_refusal(refused, offset, segment.as_ref());
+                                None
                             }
-                            self.observe_recovery_refusal(refused, offset, segment.as_ref());
+                            Err(RecoveryFailure::Depth(depth)) => {
+                                let error = depth.into();
+                                if self.stop_at_wire_depth(&error, offset) {
+                                    break;
+                                }
+                                return Err(error);
+                            }
+                        },
+                        Err(error) if matches!(error.failure, ReadFailure::ItemCapacity(_)) => {
+                            self.note_unchecked_recovery(scan_start, end);
                             None
                         }
-                        Err(RecoveryFailure::Depth(depth)) => {
-                            let error = depth.into();
-                            if self.stop_at_wire_depth(&error, offset) {
-                                break;
-                            }
-                            return Err(error);
-                        }
-                    },
-                    Err(error) if matches!(error.failure, ReadFailure::ItemCapacity(_)) => {
-                        self.note_unchecked_recovery(scan_start, end);
-                        None
+                        Err(error) => return Err(error),
                     }
-                    Err(error) => return Err(error),
                 };
                 if candidate.is_none()
                     && let Some(current) = segment.as_mut()

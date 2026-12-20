@@ -1810,6 +1810,7 @@ mod tests {
 
         let converted = convert(&source, ConversionCapacity::default()).unwrap();
         assert_ne!(converted.result, source);
+        assert_eq!(&converted.result[..4], &[0x87, 1, 2, 3]);
         assert_eq!(converted.proof.source_segments, 1);
         assert_eq!(converted.proof.source_signatures, 0);
         assert_eq!(

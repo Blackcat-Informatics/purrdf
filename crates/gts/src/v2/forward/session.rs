@@ -34,7 +34,7 @@ use super::content::{Content, ContentChecks, ContentOptions, Input, Value};
 use super::dictionary::Values;
 use super::index::{self, Claim, PrefixClaim};
 use super::offsets::Lengths;
-use super::payload::{DecodeErrors, PendingPayload};
+use super::payload::{PayloadMode, PendingPayload};
 use super::prefix::KeptPrefix;
 use super::recovery::{CompleteRun, Recovered, RunDecision, ScanError, Scanner};
 use super::result::{
@@ -493,7 +493,7 @@ struct Context<'keys> {
     sealing: &'keys SealingInputs,
     failures: OpeningCounts,
     payload: PayloadBudget,
-    decode_errors: DecodeErrors,
+    payload_mode: PayloadMode<'keys>,
     formed: FormedBudget,
     values: Values<'keys>,
     visibility: VisibilityProgress,
@@ -715,7 +715,7 @@ struct EndBudgets<'a, 'prefix, 'credit, 'keys> {
     cryptographic: &'credit mut Credit<'keys>,
     failures: OpeningCounts,
     payload: &'a mut PayloadBudget,
-    decode_errors: DecodeErrors,
+    payload_mode: PayloadMode<'keys>,
     formed: FormedBudget,
     values: Values<'prefix>,
     visibility: VisibilityProgress,
@@ -1018,8 +1018,9 @@ impl EndChain<'_> {
             } else {
                 let targets = self
                     .direct
-                    .layered(self.base_direct, self.chain.next_ordinary());
-                checked_payload = budget.decode_errors.checked(envelope.check_payload_with(
+                    .layered(self.base_direct, self.chain.next_ordinary())
+                    .with_spool(budget.payload_mode.spool());
+                checked_payload = budget.payload_mode.checked(envelope.check_payload_with(
                     wire.payload,
                     budget.payload,
                     &targets,
@@ -1128,6 +1129,7 @@ impl EndChain<'_> {
                         link: link.state,
                         payload: ObservedPayload::from_verdict(verdict, decoded),
                     },
+                    budget.payload_mode.spool(),
                 )
                 .map_err(|error| {
                     ReadFailure::Segment(crate::v2::SegmentCheckError::Payload(error))
@@ -1676,10 +1678,19 @@ impl<'keys> Stream<'keys> {
         Self::with_signatures(limits, SignatureInputs::default())
     }
 
-    pub(super) fn for_blob_archive(limits: ReadCapacity) -> Self {
+    pub(super) fn for_blob_archive(
+        limits: ReadCapacity,
+        spool: &'keys dyn crate::v2::stored_reference::PayloadSpool,
+    ) -> Self {
         let signatures = Arc::default();
         let work = ForwardWork::begin(ReadWork::default(), &signatures, None);
-        Self::with_shared_signatures(limits, signatures, &NO_KEYS, DecodeErrors::Propagate, work)
+        Self::with_shared_signatures(
+            limits,
+            signatures,
+            &NO_KEYS,
+            PayloadMode::Archive(spool),
+            work,
+        )
     }
 
     /// Start a stream using the given capacity and caller-supplied signature inputs.
@@ -1733,7 +1744,7 @@ impl<'keys> Stream<'keys> {
             limits,
             Arc::new(signatures),
             sealing.unwrap_or(&NO_KEYS),
-            DecodeErrors::Summarize,
+            PayloadMode::Report,
             work,
         )
     }
@@ -1779,7 +1790,7 @@ impl<'keys> Stream<'keys> {
             self.limits,
             Arc::clone(&self.context.signatures),
             self.context.sealing,
-            self.context.decode_errors,
+            self.context.payload_mode,
             work,
         )
         .with_nesting_depth(self.nesting_depth)
@@ -1799,7 +1810,7 @@ impl<'keys> Stream<'keys> {
         limits: ReadCapacity,
         signatures: Arc<SignatureInputs<'keys>>,
         sealing: &'keys SealingInputs,
-        decode_errors: DecodeErrors,
+        payload_mode: PayloadMode<'keys>,
         work: ForwardWork<'keys>,
     ) -> Self {
         Self {
@@ -1823,7 +1834,7 @@ impl<'keys> Stream<'keys> {
                 sealing,
                 failures: OpeningCounts::default(),
                 payload: PayloadBudget::new(limits.payload),
-                decode_errors,
+                payload_mode,
                 formed: FormedBudget::new(limits.formed_bytes),
                 values: Values::default(),
                 visibility: VisibilityProgress::default(),
@@ -2305,7 +2316,7 @@ impl<'keys> Stream<'keys> {
             cryptographic: credit,
             failures: self.context.failures.try_clone()?,
             payload: budget,
-            decode_errors: self.context.decode_errors,
+            payload_mode: self.context.payload_mode,
             formed: self.context.formed.clone(),
             values: self.context.values.suffix(),
             visibility: self.context.visibility,
@@ -2577,26 +2588,17 @@ impl<'keys> Stream<'keys> {
         let opener = match item.classify(registry) {
             Ok(ItemKind::Header) => Header::decode(item),
             Ok(ItemKind::Resync) => Header::decode_resync(item),
-            Ok(kind @ (ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator)) => {
-                if let Some(scope) = scope {
-                    prior_omitted += scope.judge_item(&mut budget.output);
-                    scope
-                        .storage
-                        .item(extent.offset, item, kind, &mut |f| budget.output.storage(f))?;
-                    scope.next_position += 1;
-                }
-                return Ok(prior_omitted + u64::from(scope.is_none() && *next_ordinal != 0));
-            }
             classification => {
                 if let Some(scope) = scope {
-                    prior_omitted += scope.opaque(
-                        extent,
-                        item.names_closing_hint(),
-                        opaque_classification(classification)?,
-                        &mut budget.output,
-                    )?;
+                    return Ok(prior_omitted
+                        + scope.retain_nonframe(
+                            item,
+                            extent,
+                            classification,
+                            &mut budget.output,
+                        )?);
                 }
-                return Ok(prior_omitted + u64::from(*next_ordinal != 0));
+                return Ok(u64::from(*next_ordinal != 0));
             }
         };
         if let Some(previous) = scope.as_mut() {
@@ -2725,7 +2727,7 @@ impl<'keys> Stream<'keys> {
                 &mut budget,
             );
             let held = if matches!(scan, Ok((at, None)) if at >= failed.end()) {
-                self.scan_adjacent_opaque(
+                self.scan_held_losses(
                     &loss.run,
                     (failed, failed_past),
                     after,
@@ -2749,10 +2751,10 @@ impl<'keys> Stream<'keys> {
                     let damage = recovery_damage(
                         &after[(boundary - failed.end()) as usize..],
                         boundary,
-                        recovered.start - boundary,
+                        recovered.start.saturating_sub(boundary),
                     )?;
                     self.context.payload = budget;
-                    let held = self.retain_projected_opaque(boundary, emit)?;
+                    let held = self.retain_projected_prefix(boundary, emit)?;
                     self.resume(boundary, damage, recovered, self.previous_link(), emit)?;
                     self.replay_recovery_prefix(boundary, at, [Some(held)])?;
                 }
@@ -2774,7 +2776,7 @@ impl<'keys> Stream<'keys> {
                 }
                 Err(ScanError::Depth(cause)) => {
                     if position.is_some() {
-                        self.retain_projected_opaque(boundary, emit)?;
+                        self.retain_projected_prefix(boundary, emit)?;
                     } else {
                         self.complete_loss = None;
                     }
@@ -2787,7 +2789,7 @@ impl<'keys> Stream<'keys> {
                         self.placed_complete_recovery_refusal(failed, at, count)
                     {
                         if let Some(position) = position {
-                            refusal.position = position;
+                            refusal.position = position - u64::from(at < boundary);
                         }
                         emit(Event::SegmentRecoveryRefusal(refusal));
                     }
@@ -3684,16 +3686,19 @@ impl<'keys> Stream<'keys> {
             if wire.framing_damaged() || (wire.framing_link_broken() && !Chain::can_hold(wire.link))
             {
                 let stored = capture.stored_check(segment.registry);
-                let targets = segment.direct.before(segment.chain.next_ordinary());
-                let payload =
-                    self.context
-                        .decode_errors
-                        .checked(envelope.check_decoded_payload(
-                            wire.payload,
-                            stored,
-                            &mut self.context.payload,
-                            &targets,
-                        ))?;
+                let targets = segment
+                    .direct
+                    .before(segment.chain.next_ordinary())
+                    .with_spool(self.context.payload_mode.spool());
+                let payload = self
+                    .context
+                    .payload_mode
+                    .checked(envelope.check_decoded_payload(
+                        wire.payload,
+                        stored,
+                        &mut self.context.payload,
+                        &targets,
+                    ))?;
                 let payload = PendingPayload::save(payload);
                 let kind = wire.kind;
                 let mut file_end = segment.file_end;
@@ -3758,11 +3763,16 @@ impl<'keys> Stream<'keys> {
                     },
                 ));
             }
+            if Item::later_kind(item.prefix.bytes(), registry) {
+                return Ok(None);
+            }
             if let Some(claim) = item.storage_claim(registry) {
-                return Ok(claim.malformed().then_some(ProvisionalItem {
-                    left_out: 0,
-                    file_end,
-                }));
+                return Ok((self.segment.is_some() && claim.malformed()).then_some(
+                    ProvisionalItem {
+                        left_out: 0,
+                        file_end,
+                    },
+                ));
             }
             if Item::classify_prefix(item.prefix.bytes(), registry).is_err() {
                 if self.segment.is_some() && !Item::prefix_names_closing_hint(item.prefix.bytes()) {
@@ -4411,14 +4421,19 @@ impl<'keys> Stream<'keys> {
                 let framing_decided = prepared.is_some();
                 let payload = match prepared {
                     Some(payload) => payload,
-                    None => PendingPayload::save(self.context.decode_errors.checked(
-                        envelope.check_decoded_payload(
-                            envelope.payload_wire(segment.registry),
-                            stored,
-                            &mut self.context.payload,
-                            &segment.direct.before(segment.chain.next_ordinary()),
-                        ),
-                    )?),
+                    None => PendingPayload::save(
+                        self.context.payload_mode.checked(
+                            envelope.check_decoded_payload(
+                                envelope.payload_wire(segment.registry),
+                                stored,
+                                &mut self.context.payload,
+                                &segment
+                                    .direct
+                                    .before(segment.chain.next_ordinary())
+                                    .with_spool(self.context.payload_mode.spool()),
+                            ),
+                        )?,
+                    ),
                 };
                 self.context.work.charge_pending(
                     &self.context.signatures,

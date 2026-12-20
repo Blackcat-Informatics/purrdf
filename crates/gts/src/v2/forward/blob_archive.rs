@@ -5,11 +5,13 @@ use core::num::NonZeroUsize;
 use std::collections::TryReserveError;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::Mutex;
 
 use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::try_boxed;
 
 use crate::FastMap;
+use crate::v2::stored_reference::PayloadSpool;
 use crate::v2::{
     DIGEST_LENGTH, FileEnd, FrameType, IndexStorageItem, IndexStorageProblem, LinkState,
     ParityFindingKind, ReadCapacity, ReadFailure, StoredState, ValueName, WireError,
@@ -87,9 +89,23 @@ pub enum BlobArchiveError {
 
 impl BlobArchiveError {
     fn stream(cause: ReadFailure) -> Self {
+        if let ReadFailure::Segment(crate::v2::SegmentCheckError::Payload(
+            crate::v2::PayloadResourceError::Spool(error),
+        )) = cause
+        {
+            return Self::spool(error);
+        }
         match try_boxed(cause) {
             Ok(cause) => Self::Stream(cause),
             Err(allocation) => Self::Allocation(allocation),
+        }
+    }
+
+    fn spool(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::FileTooLarge {
+            Self::SpoolLength
+        } else {
+            Self::Spool(error)
         }
     }
 
@@ -306,10 +322,93 @@ const fn fold_code(state: FrameFold) -> &'static str {
     }
 }
 
-/// Write one inline blob from a single committed generation 2 segment.
+// The decoder records a direct target before the unit arrives. The archive
+// can then index that same extent for recipe replay. A held frame and its
+// witness can both be recorded before delivery, so remember both unit identities.
+struct Storage<S> {
+    file: S,
+    end: u64,
+    recent: [Option<(ValueName, u64)>; 2],
+    units: FastMap<[u8; DIGEST_LENGTH], (u64, u64)>,
+}
+
+impl<S: Write + Seek> Storage<S> {
+    fn recent_offset(&self, name: ValueName) -> Option<u64> {
+        self.recent
+            .iter()
+            .flatten()
+            .find_map(|&(unit, offset)| (unit == name).then_some(offset))
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<u64> {
+        let at = self.end;
+        let end = at
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::FileTooLarge))?;
+        self.file.seek(SeekFrom::Start(at))?;
+        self.file.write_all(bytes)?;
+        self.end = end;
+        Ok(at)
+    }
+}
+
+struct Spool<S>(Mutex<Storage<S>>);
+
+impl<S> fmt::Debug for Spool<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Spool").finish_non_exhaustive()
+    }
+}
+
+impl<S> Spool<S> {
+    fn storage(&self) -> io::Result<std::sync::MutexGuard<'_, Storage<S>>> {
+        self.0
+            .try_lock()
+            .map_err(|_| io::Error::other("GTS spool is unavailable"))
+    }
+}
+
+impl<S: Read + Write + Seek + Send> PayloadSpool for Spool<S> {
+    fn append(&self, bytes: &[u8]) -> io::Result<u64> {
+        let name = ValueName::of(bytes);
+        let mut storage = self.storage()?;
+        if let Some(&(offset, length)) = storage.units.get(&name.digest)
+            && length == name.length
+        {
+            return Ok(offset);
+        }
+        if let Some(offset) = storage.recent_offset(name) {
+            return Ok(offset);
+        }
+        let offset = storage.append(bytes)?;
+        storage.recent = [Some((name, offset)), storage.recent[0]];
+        drop(storage);
+        Ok(offset)
+    }
+
+    fn read(&self, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+        let mut storage = self.storage()?;
+        storage.file.seek(SeekFrom::Start(offset))?;
+        storage.file.read_exact(bytes)?;
+        let unit = ValueName::of(bytes);
+        if storage.units.get(&unit.digest) != Some(&(offset, unit.length))
+            && storage.recent_offset(unit) != Some(offset)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "GTS spool contents changed",
+            ));
+        }
+        drop(storage);
+        Ok(())
+    }
+}
+
+/// Write one inline blob from a single committed generation 2 segment with registry 3.
 ///
 /// Units that precede the recipe are written to the caller's seekable spool
-/// from offset zero. Supply an independent spool and staged output. The
+/// from offset zero. The spool also holds direct chunk and blob payloads
+/// for same-segment references. Supply independent scratch storage and staged output. The
 /// caller controls the number of in-memory unit offsets, the replay buffer,
 /// and the forward reader's frame and archive-wide capacities. In particular,
 /// `capacity.rebuilt_bytes` bounds the total length replayed across recipes
@@ -329,22 +428,26 @@ const fn fold_code(state: FrameFold) -> &'static str {
 /// archive, exceeded capacity, or failed source, spool, or output.
 pub fn read_committed_blob(
     mut source: impl Read,
-    mut spool: impl Read + Write + Seek,
+    spool: impl Read + Write + Seek + Send,
     mut output: impl Write,
     name: ValueName,
     capacity: ReadCapacity,
     max_units: NonZeroUsize,
     scratch: &mut [u8],
 ) -> Result<ValueName, BlobArchiveError> {
-    let mut stream = Stream::for_blob_archive(capacity);
+    let spool = Spool(Mutex::new(Storage {
+        file: spool,
+        end: 0,
+        recent: [None; 2],
+        units: FastMap::default(),
+    }));
+    let mut stream = Stream::for_blob_archive(capacity, &spool);
     let mut buffer = [0; 16 * 1024];
     let mut archive = Archive {
         name,
-        spool: &mut spool,
+        spool: &spool,
         output: &mut output,
         scratch,
-        units: FastMap::default(),
-        next_offset: 0,
         max_units,
         remaining_rebuild: capacity.rebuilt_bytes,
         inline: None,
@@ -410,26 +513,30 @@ pub fn read_committed_blob(
 
 struct Archive<'a, S, W> {
     name: ValueName,
-    spool: &'a mut S,
+    spool: &'a Spool<S>,
     output: &'a mut W,
     scratch: &'a mut [u8],
-    units: FastMap<[u8; DIGEST_LENGTH], (u64, u64)>,
-    next_offset: u64,
     max_units: NonZeroUsize,
     remaining_rebuild: u64,
     inline: Option<(u64, u64)>,
     written: bool,
 }
 
-impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
+impl<S: Read + Write + Seek + Send, W: Write> Archive<'_, S, W> {
     fn observe(&mut self, event: Event<'_>) -> Result<(), BlobArchiveError> {
         match event {
             Event::Opener(SegmentOpener {
-                state: OpenerState::Readable { .. },
+                state: OpenerState::Readable { registry, .. },
                 segment: 0,
                 resync: None,
                 ..
-            }) => {}
+            }) => {
+                if registry.get() != crate::v2::REGISTRY_VERSION {
+                    return Err(BlobArchiveError::stream(ReadFailure::Registry(
+                        registry.get(),
+                    )));
+                }
+            }
             Event::Opener(SegmentOpener {
                 state: OpenerState::Unreadable(cause),
                 ..
@@ -475,8 +582,7 @@ impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
                             )));
                         };
                         self.remaining_rebuild = remaining;
-                        let unit_index = &self.units;
-                        let spool = &mut *self.spool;
+                        let mut storage = self.spool.storage().map_err(BlobArchiveError::Spool)?;
                         let mut discard = io::sink();
                         let destination: &mut dyn Write = if self.written {
                             &mut discard
@@ -487,13 +593,13 @@ impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
                             .replay_with_lengths(
                                 self.scratch,
                                 |unit, bytes| {
-                                    let Some(&(offset, length)) = unit_index.get(&unit.digest)
+                                    let Some(&(offset, length)) = storage.units.get(&unit.digest)
                                     else {
                                         return Ok(None);
                                     };
                                     if length == unit.length {
-                                        spool.seek(SeekFrom::Start(offset))?;
-                                        spool.read_exact(bytes)?;
+                                        storage.file.seek(SeekFrom::Start(offset))?;
+                                        storage.file.read_exact(bytes)?;
                                     }
                                     Ok(Some(length))
                                 },
@@ -519,28 +625,24 @@ impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
         Ok(())
     }
 
-    fn store(&mut self, name: ValueName, bytes: &[u8]) -> Result<(), BlobArchiveError> {
-        if self.units.contains_key(&name.digest) {
+    fn store(&self, name: ValueName, bytes: &[u8]) -> Result<(), BlobArchiveError> {
+        let mut storage = self.spool.storage().map_err(BlobArchiveError::Spool)?;
+        if storage.units.contains_key(&name.digest) {
             return Ok(());
         }
-        if self.units.len() == self.max_units.get() {
+        if storage.units.len() == self.max_units.get() {
             return Err(BlobArchiveError::UnitCapacity(self.max_units.get()));
         }
-        let offset = self.next_offset;
-        let end = offset
-            .checked_add(name.length)
-            .ok_or(BlobArchiveError::SpoolLength)?;
-        self.units
+        storage
+            .units
             .try_reserve(1)
             .map_err(BlobArchiveError::Allocation)?;
-        self.spool
-            .seek(SeekFrom::Start(offset))
-            .map_err(BlobArchiveError::Spool)?;
-        self.spool
-            .write_all(bytes)
-            .map_err(BlobArchiveError::Spool)?;
-        self.units.insert(name.digest, (offset, name.length));
-        self.next_offset = end;
+        let offset = match storage.recent_offset(name) {
+            Some(offset) => offset,
+            None => storage.append(bytes).map_err(BlobArchiveError::spool)?,
+        };
+        storage.units.insert(name.digest, (offset, name.length));
+        drop(storage);
         Ok(())
     }
 }

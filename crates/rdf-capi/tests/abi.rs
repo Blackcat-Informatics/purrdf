@@ -3480,8 +3480,8 @@ fn gts_v2_abi_admits_complete_rdf_and_reports_a_torn_tail() {
 #[test]
 fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
     unsafe {
-        let signed = include_bytes!("../../gts/tests/fixtures/v2/P6/composite-honest.bin");
-        let (head, key) = include_str!("../../gts/tests/fixtures/v2/P6/composite-honest.host.txt")
+        let signed = include_bytes!("../../gts/tests/golden/registry-three.bin");
+        let (head, key) = include_str!("../../gts/tests/golden/registry-three.host.txt")
             .trim_end()
             .split_once('\n')
             .unwrap();

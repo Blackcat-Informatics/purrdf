@@ -28,7 +28,7 @@ pub enum CoSignError {
         /// Original framing failure.
         cause: StructuralError,
     },
-    /// The final segment header is unreadable.
+    /// A segment opener is unreadable.
     Header {
         /// File offset of the header.
         offset: usize,
@@ -42,7 +42,7 @@ pub enum CoSignError {
         /// Registry code of its hash.
         algorithm: NonZeroU64,
     },
-    /// The final segment uses a registry outside the writer's authority.
+    /// A segment uses a registry outside the writer's authority.
     Registry(NonZeroU64),
     /// The final segment is a resync scope, where a co-signer cannot append.
     ResyncScope(usize),
@@ -122,13 +122,13 @@ impl purrdf_hash::error::StructuredError for CoSignError {
 
 purrdf_lex::variant_from!(CoSignError { Write(SegmentWriteError) });
 
-/// Append a signed commit over the final registry 1 header segment of an existing file.
+/// Append a signed commit over the final registry 3 header segment of an existing file.
 ///
 /// The append walks complete items from the start and uses their effective
 /// identifiers. It does not apply reader payload limits, recover gaps, or
 /// interpret content. The existing bytes stay in place.
 /// # Errors
-/// Returns a typed refusal for unreadable framing or final header, an
+/// Returns a typed refusal for unreadable framing or opener, an
 /// unavailable link hash or registry, a final resync scope, or a signing or allocation
 /// failure. A refusal leaves the file bytes unchanged.
 pub fn append_cosigned_commit(
@@ -181,20 +181,15 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn from_header(item: Item<'_>, offset: usize) -> Result<Self, CoSignError> {
-        let header = Header::decode(item).map_err(|cause| CoSignError::Header { offset, cause })?;
+    fn from_header(header: Header<'_>, offset: usize) -> Result<Self, CoSignError> {
         let opener = header.identifier().ok_or_else(|| CoSignError::Hash {
             offset,
             algorithm: header.hash_algorithm(),
         })?;
-        let version = header.registry_version();
-        if version.get() > REGISTRY_VERSION {
-            return Err(CoSignError::Registry(version));
-        }
         Ok(Self {
             opener,
             head: opener,
-            registry: version,
+            registry: header.registry_version(),
             range: Range::new(&opener),
         })
     }
@@ -233,8 +228,23 @@ fn walk_prefix(bytes: &[u8]) -> Result<Prefix, CoSignError> {
         let end = offset + current.item.bytes().len();
         let next = framed_at(bytes, end)?;
         match current.kind {
-            Some(ItemKind::Header) => prefix = Prefix::from_header(current.item, offset),
-            Some(ItemKind::Resync) => prefix = Err(CoSignError::ResyncScope(offset)),
+            Some(kind @ (ItemKind::Header | ItemKind::Resync)) => {
+                let header = if kind == ItemKind::Header {
+                    Header::decode(current.item)
+                } else {
+                    Header::decode_resync(current.item)
+                }
+                .map_err(|cause| CoSignError::Header { offset, cause })?;
+                let version = header.registry_version();
+                if version.get() != REGISTRY_VERSION {
+                    return Err(CoSignError::Registry(version));
+                }
+                prefix = if kind == ItemKind::Header {
+                    Prefix::from_header(header, offset)
+                } else {
+                    Err(CoSignError::ResyncScope(offset))
+                };
+            }
             _ => {
                 if let (Ok(prefix), Some(frame)) = (&mut prefix, &current.frame) {
                     let witness = next.as_ref().and_then(|item| item.frame.as_ref());

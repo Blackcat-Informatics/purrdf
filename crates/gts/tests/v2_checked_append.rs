@@ -3,6 +3,7 @@
 
 //! Checked append at the public segment writer boundary.
 
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
     AppendOutcome, CheckedAppend, DisplacedAppend, FrameField, FramingDamage, Item, Line,
     LinkState, OrphanClose, PayloadBudget, RdfFold, ReadGraph, ReadLimits, ResyncScan,
@@ -16,18 +17,39 @@ use std::num::NonZeroUsize;
 const ORPHAN: &[u8] = include_bytes!("fixtures/v2/P1/orphan-closed-by-later-writer.orphan.bin");
 const CLOSED: &[u8] = include_bytes!("fixtures/v2/P1/orphan-closed-by-later-writer.closed.bin");
 
+fn indexed_orphan() -> (Vec<u8>, Vec<u8>) {
+    let mut fold = RdfFold::default();
+    let graph = fold
+        .intern_term(Term::Iri(Cow::Borrowed("https://example.org/g")))
+        .unwrap();
+    fold.add_line(Line::EmptyGraph(graph)).unwrap();
+    let mut writer = SegmentWriter::new_indexed(Vec::new()).unwrap();
+    writer.add_rdf(&fold).unwrap();
+    writer.add_commit().unwrap();
+    let end = usize::try_from(writer.position()).unwrap();
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+    let closed = writer.into_inner();
+    (closed[..end].to_vec(), closed)
+}
+
 #[test]
-fn restart_closes_the_frozen_orphan_at_its_observed_end() {
-    let mut file = ORPHAN.to_vec();
+fn restart_closes_the_current_orphan_at_its_observed_end() {
+    let (orphan, closed) = indexed_orphan();
+    let mut file = orphan.clone();
     let mut appends = 0;
     let limits = ReadLimits::default();
     let mut close_limits = limits;
-    // The segment has an opener followed by four ordinary frames.
-    close_limits.second_generation.items = 5;
+    // The opener, graph term, row and commit each cost one item.
+    close_limits.second_generation.items = 4;
     let signatures = SignatureInputs::default();
     let result = close_orphan(
         &mut file,
-        ORPHAN,
+        &orphan,
         close_limits,
         &signatures,
         None,
@@ -41,7 +63,7 @@ fn restart_closes_the_frozen_orphan_at_its_observed_end() {
     .unwrap();
     assert_eq!(result, OrphanClose::Closed);
     assert_eq!(appends, 1);
-    assert_eq!(file, CLOSED);
+    assert_eq!(file, closed);
     let WholeFileRead::Opened(read) =
         read_second_only_with_file_outcome(&file, limits, &signatures, None).unwrap()
     else {
@@ -77,16 +99,17 @@ fn restart_closes_the_frozen_orphan_at_its_observed_end() {
 fn orphan_closure_debits_the_whole_read_labelling_credit() {
     use purrdf_gts::v2::{BudgetResource, OrphanCloseError, ReadFailure, ReadStopped};
 
+    let (orphan, closed_bytes) = indexed_orphan();
     let signatures = SignatureInputs::default();
     let close = |labelling_units| {
         let mut limits = ReadLimits::default();
-        limits.second_generation.items = 5;
+        limits.second_generation.items = 4;
         limits.work.labelling_units = labelling_units;
-        let mut file = ORPHAN.to_vec();
+        let mut file = orphan.clone();
         let mut appends = 0;
         let result = close_orphan(
             &mut file,
-            ORPHAN,
+            &orphan,
             limits,
             &signatures,
             None,
@@ -112,7 +135,7 @@ fn orphan_closure_debits_the_whole_read_labelling_credit() {
     assert!(exact > 0, "the closing index labels the segment's fold");
     let (closed, file, appends) = close(exact);
     assert_eq!(closed.unwrap(), OrphanClose::Closed);
-    assert_eq!((file.as_slice(), appends), (CLOSED, 1));
+    assert_eq!((file.as_slice(), appends), (closed_bytes.as_slice(), 1));
     for short in [0, exact - 1] {
         let (refused, file, appends) = close(short);
         let Err(OrphanCloseError::Read(error)) = refused else {
@@ -128,16 +151,17 @@ fn orphan_closure_debits_the_whole_read_labelling_credit() {
                 }
             )
         ));
-        assert_eq!((file.as_slice(), appends), (ORPHAN, 0));
+        assert_eq!((file.as_slice(), appends), (orphan.as_slice(), 0));
     }
 }
 
 #[test]
 fn orphan_closure_does_not_write_after_length_changes() {
-    let mut file = CLOSED.to_vec();
+    let (orphan, closed) = indexed_orphan();
+    let mut file = closed.clone();
     let result = close_orphan(
         &mut file,
-        ORPHAN,
+        &orphan,
         ReadLimits::default(),
         &SignatureInputs::default(),
         None,
@@ -151,18 +175,21 @@ fn orphan_closure_does_not_write_after_length_changes() {
     )
     .unwrap();
     assert_eq!(result, OrphanClose::LengthChanged);
-    assert_eq!(file, CLOSED);
+    assert_eq!(file, closed);
 }
 
 #[test]
 fn orphan_closure_refuses_torn_closed_or_capacity_limited_reads() {
     let limits = ReadLimits::default();
     let mut limited = limits;
-    limited.second_generation.items = 4;
+    limited.second_generation.items = 3;
+    let (orphan, closed) = indexed_orphan();
     for (bytes, limits) in [
-        (&ORPHAN[..ORPHAN.len() - 1], limits),
+        (&orphan[..orphan.len() - 1], limits),
+        (closed.as_slice(), limits),
+        (orphan.as_slice(), limited),
+        (ORPHAN, limits),
         (CLOSED, limits),
-        (ORPHAN, limited),
     ] {
         let mut file = bytes.to_vec();
         let result = close_orphan(
@@ -312,8 +339,29 @@ fn checked_append_defines_row_terms_inside_the_new_scope() {
     );
 }
 
+/// Placement, lineage, past digest and marks retain their P1 bytes. The
+/// registry field and the digest covering it change together under P2-15.
+fn check_resync(actual: &[u8], historical: &[u8]) {
+    use purrdf_lex::cbor::{self, Value};
+
+    let mut fields = cbor::decode_deterministic(actual, cbor::Limits::default())
+        .unwrap()
+        .into_array()
+        .unwrap();
+    let old = cbor::decode_deterministic(historical, cbor::Limits::default()).unwrap();
+    let old = old.as_array().unwrap();
+    assert_eq!(fields.len(), 11);
+    assert_eq!(fields[..3], old[..3]);
+    assert_eq!(fields[3], Value::from(3));
+    assert_eq!(fields[4..10], old[4..10]);
+    let identifier = fields.pop().unwrap();
+    let digest =
+        purrdf_hash::blake3::derive_key("gts2 header", &cbor::encode(&Value::Array(fields)));
+    assert_eq!(identifier.as_bytes(), Some(digest.as_slice()));
+}
+
 #[test]
-fn length_only_resync_matches_the_frozen_bytes_and_opens_a_writable_segment() {
+fn length_only_resync_opens_a_writable_registry_three_segment() {
     let expected = include_bytes!("fixtures/v2/P1/append-resync-length-only.bin");
     let offset = 12;
     let mut writer = SegmentWriter::append_resync(
@@ -321,7 +369,7 @@ fn length_only_resync_matches_the_frozen_bytes_and_opens_a_writable_segment() {
         offset as u64,
         NonZeroUsize::MIN,
         |file, bytes| {
-            assert_eq!(bytes, &expected[offset..]);
+            check_resync(bytes, &expected[offset..]);
             file.write_all(bytes)?;
             Ok(file.len() as u64)
         },
@@ -369,7 +417,7 @@ fn length_only_resync_retains_the_displaced_opener_and_chains_from_the_fresh_one
             } else {
                 (fresh_at, expected.len())
             };
-            assert_eq!(item, &expected[start..end]);
+            check_resync(item, &expected[start..end]);
             file.write_all(item)?;
             writes += 1;
             Ok(file.len() as u64)
@@ -379,7 +427,8 @@ fn length_only_resync_retains_the_displaced_opener_and_chains_from_the_fresh_one
     let head = *writer.head().unwrap();
     let file = writer.into_inner();
     assert_eq!(writes, 2);
-    assert_eq!(file.as_slice(), expected);
+    assert_eq!(file.len(), expected.len());
+    assert_eq!(file[..displaced_at], expected[..displaced_at]);
     let mut budget = PayloadBudget::new(ReadLimits::default().second_generation.payload);
     let recovered = ResyncScan::new(&file)
         .scan(displaced_at..file.len(), &mut budget)
@@ -501,7 +550,9 @@ fn checked_append_matches_the_filled_opener_and_uses_it_for_new_frames() {
         NonZeroUsize::MIN,
         |file, bytes| {
             calls += 1;
-            assert_eq!(bytes, &expected[prefix_end..opener_end]);
+            let filler = opener_start - prefix_end;
+            assert_eq!(bytes[..filler], expected[prefix_end..opener_start]);
+            check_resync(&bytes[filler..], &expected[opener_start..opener_end]);
             file.write_all(bytes)?;
             Ok(file.len() as u64)
         },
@@ -563,7 +614,12 @@ fn checked_append_stages_filler_and_read_derived_opener_with_initial_frames() {
         |file, bytes| {
             writes += 1;
             let opener_len = opener_end - prefix_end;
-            assert_eq!(&bytes[..opener_len], &expected[prefix_end..opener_end]);
+            let filler = opener_start - prefix_end;
+            assert_eq!(bytes[..filler], expected[prefix_end..opener_start]);
+            check_resync(
+                &bytes[filler..opener_len],
+                &expected[opener_start..opener_end],
+            );
             let frame = Item::first(&bytes[opener_len..]).unwrap().unwrap();
             assert!(frame.frame().unwrap().is_some());
             assert_eq!(bytes.len(), opener_len + frame.bytes().len());
@@ -1433,10 +1489,8 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
 /// lineage `present` with ordinal 1, and each later append names the
 /// previous ordinal plus one, so the append after ordinal 5 writes ordinal 6.
 /// Every lineage of the grown file is checked by the whole reader. The
-/// embedded role 3 frame of the `embedded-authority` row is not written: a
-/// checked-append opener declares registry version 1, which holds no
-/// `snapshot` frame, and no public writer appends a role 3 frame to an
-/// ordinary segment.
+/// embedded authority uses ordinary lineage. The independent assertion
+/// segment uses a dedicated opener.
 #[test]
 fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
     let cases = purrdf_lex::json::read(include_str!("fixtures/v2/P7/admission.json")).unwrap();

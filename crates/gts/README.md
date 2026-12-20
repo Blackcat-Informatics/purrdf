@@ -108,10 +108,12 @@ Use the driver’s verification clock of 1798761600 Unix seconds (January 1, 202
 00:00 UTC). Apply it to aligned certificate and CRL checks and as the upper bound on
 archival generation times. Individual recipes can override that clock.
 Check the four carrier files, exact head extents and digests, signer roles, infrastructure
-OIDs, fragmented reads and byte-for-byte re-emission. Apply all 40 [shared recipes](tests/fixtures/v2/P11/negative.json)
+OIDs and fragmented reads. Each archive has a noncurrent source opener.
+Keep the verified carrier evidence and reject the complete file. Apply all 40 [shared recipes](tests/fixtures/v2/P11/negative.json)
 to their named source, including carrier replacements, byte edits, grant and infrastructure
 overrides. Verify the recipe’s SHA-256 before calling the reader. Compare the status, retained
-head and checkpoint relationship with the expected values. For the independent digest and
+head and checkpoint relationship with the recorded values. The two recorded checkpoint successes also
+fail whole-file acceptance because of the source opener. For the independent digest and
 signature edits, check the affected component separately from the surviving component.
 
 The generation 2 reader reports false canonical term and row order
@@ -128,7 +130,20 @@ on the returned same-session observation and native read result. The whole-input
 entry point returns the same pair directly. Supply the expected checkpoint issued
 by the external authority. Pass `None` to judge the object consumed by the reader, or supply
 separate candidate bytes to verify their length and digest against that
-observation. The result retains all six dimensions and their ordered findings.
+observation. Both access modes require a readable registry 3 opener in
+every segment. An earlier opener fails integrity even if the signature
+and checkpoint match. The result retains all six dimensions and their
+ordered findings.
+
+Every generation 2 writer declares registry 3, including a resync opener
+after a torn tail. The opener contributes to every subsequent frame
+identifier, commit and signature. Only files with registry 3 in every
+segment qualify as current output. The diagnostic reader preserves the
+original fields and findings. Use `RdfGraph::require_current_registry`
+to check all observed registry declarations. Complete RDF projection, co-signing,
+orphan closure and certification require registry 3 throughout.
+An earlier opener also fails the canonical header check. A sparse
+answer describes only the requested range and cannot validate a file.
 
 `v2::write_indexed_rdf_segment` writes a committed RDF segment in arrival
 order with a closing index, parity, item offsets, and a locator. It labels
@@ -178,11 +193,12 @@ same pack. Supply scratch for one unit and accept output only after the
 recipe digest and the required frame and commit checks pass.
 
 Use `v2::forward::read_committed_blob` to extract one inline blob from a
-single committed generation 2 segment. It accepts plain and GTS-conforming
-Zstandard payloads. Supply an independent seekable spool, a unit-index cap,
-frame and stream capacities, and scratch for one unit. The spool holds
-each distinct verified unit once, within the read's total decoded byte
-limit. Each recipe for the requested name consumes its declared length
+single committed generation 2 segment with registry 3. It accepts plain
+and GTS-conforming Zstandard payloads and follows same-segment references.
+Supply independent scratch storage implementing `Read + Write + Seek + Send`,
+a unit-index cap, frame and stream capacities, and a buffer for one unit.
+Direct chunk and blob targets share spool space with verified recipe units.
+Other eligible targets remain in memory within the decoded byte limit. Each recipe for the requested name consumes its declared length
 from the rebuild budget. A successful return confirms those recipes,
 the blob digest and the final commit. Forward parity checks follow P7.
 A span ending within an item larger than `stored_bytes_per_frame` receives
@@ -246,9 +262,8 @@ prefix length in `RdfGraph::snapshot_publications`. An incremental read emits
 item arrives. Further items can invalidate the locator at a later extent. The native
 metadata frames advance the ordinary P1 chain and P5 ranges. The RDF fold
 retains the source data and its independently named earlier state. A misplaced
-or false locator produces a storage finding. Registry-three snapshot support is
-an extension to the registry-one implementation. The registry coverage diagnostic
-identifies later segment registries.
+or false locator produces a storage finding. The registry coverage diagnostic
+identifies segment registries above version 3.
 
 The direct callback supplies exact immutable byte ranges. For a P4 blob,
 `DeclaredSnapshot` takes its certified declaration and a resolver for the
@@ -431,7 +446,7 @@ calls `private.decapsulate(&ciphertext)`. The caller supplies cryptographic
 entropy and clears its own seeds, randomizers and exported private bytes.
 The primitive adds no transport envelope or hybrid-recipient policy.
 
-The registry 2 sealing primitives live in `v2::sealing`. A recipient derives
+The P8 sealing primitives live in `v2::sealing`. A recipient derives
 its X-Wing key pair with `RecipientSecretKey::from_seed`. Publish the
 encapsulation key and keep the 32-byte seed private. The sender calls
 `RecipientPublicKey::wrap` with the segment opener, independently assigned
@@ -451,7 +466,7 @@ checks the inner grammar, padding, type-specific fields and payload in that orde
 before calling the consumer. The enclosing reader supplies the decoded-byte
 budget and enforces the failed-opening allowance across the read.
 
-`v2::RecipientWriter` writes a registry 2 segment. Register an `Audience`
+`v2::RecipientWriter` writes a registry 3 segment. Register an `Audience`
 with its key and wrap recipients, write public RDF with `add_public_rdf` and
 seal inventory rows with `add_private_rdf`. Each audience declaration appears
 at its first use. Write public rows before private dictionary entries when

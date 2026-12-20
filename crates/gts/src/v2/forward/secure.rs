@@ -10,8 +10,8 @@ use crate::v2::{ReadCapacity, ReadFailure, SignatureInputs};
 
 use super::session::{EndEvent, EndOutput};
 use super::{
-    ContentFinding, Event, FrameFoldResult, OpenerState, PayloadVerdict, PointChanges,
-    ResultCursor, SealNotice, SegmentOpener, StorageFinding, Stream, Tail,
+    ContentFinding, Event, FrameFoldResult, PayloadVerdict, PointChanges, ResultCursor, SealNotice,
+    SegmentOpener, StorageFinding, Stream, Tail,
 };
 
 /// Native forward-reader output bound to strict acceptance evidence.
@@ -208,11 +208,7 @@ fn opener(evidence: &mut Evidence<'_>, item: SegmentOpener) -> Result<(), TryRes
         Some(Tail::Torn { .. }) => evidence.gap(),
         _ => {}
     }
-    evidence.open(
-        item.segment,
-        item.offset,
-        matches!(item.state, OpenerState::Readable { .. }),
-    )
+    evidence.open(item.segment, item.offset, item.state.current())
 }
 
 fn storage(evidence: &mut Evidence<'_>, finding: StorageFinding) {

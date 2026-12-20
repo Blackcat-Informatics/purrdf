@@ -814,7 +814,6 @@ fn registry_three_forward_work_observations() {
     ]);
 }
 
-mod historical;
 mod prefix;
 mod sparse;
 mod supplemental;

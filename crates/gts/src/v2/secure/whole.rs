@@ -6,7 +6,7 @@ use std::collections::TryReserveError;
 use crate::v2::{
     Authenticity, ContentError, FileEnd, FramingDamage, PayloadOutcome, RdfGraph, ReadError,
     ReadFailure, ReadGraph, ReadLimits, RebuildState, SignatureInputs, Visibility,
-    read_with_inputs,
+    forward::OpenerState, read_with_inputs,
 };
 
 use super::{Access, Code, Evidence, FrameClass, ObjectIdentity, Observed, Policy};
@@ -123,8 +123,7 @@ fn integrity_failure(failure: &ReadFailure) -> bool {
 }
 
 fn observe_graph(graph: &RdfGraph<'_>, evidence: &mut Evidence<'_>) -> Result<(), TryReserveError> {
-    let mut readable = graph.own_segments().peekable();
-    let count = readable.len() + graph.skipped_segments.len();
+    let count = graph.own_segments().len() + graph.skipped_segments.len();
     let mut damaged = Vec::new();
     // Late rebuild and reference processing can report a finding against an
     // earlier segment. Allocate its flags only when such damage is present.
@@ -221,18 +220,16 @@ fn observe_graph(graph: &RdfGraph<'_>, evidence: &mut Evidence<'_>) -> Result<()
         .iter()
         .zip(&graph.segment_durability)
         .peekable();
-    let mut skipped = graph.skipped_segments.iter().peekable();
+    let mut extents = graph.segments_with_extents();
     for index in 0..count {
         let ordinal = index as u64;
-        let (offset, intact) = if let Some(own) = readable.next_if(|s| s.ordinal == ordinal) {
-            (own.offset(), !damaged.get(index).copied().unwrap_or(false))
-        } else if let Some(skip) = skipped.next_if(|s| s.ordinal == ordinal) {
-            (skip.opener.offset, false)
-        } else {
+        let Some(extent) = extents.next().filter(|s| s.ordinal == ordinal) else {
             evidence.gap();
             return Ok(());
         };
-        evidence.open(ordinal, offset as u64, intact)?;
+        let intact = extent.opener.is_some_and(OpenerState::current)
+            && !damaged.get(index).copied().unwrap_or(false);
+        evidence.open(ordinal, extent.bytes.start as u64, intact)?;
         if let Some((auth, dur)) = summaries.next_if(|(auth, _)| auth.segment == ordinal)
             && let Some(segment) = evidence.segment()
         {

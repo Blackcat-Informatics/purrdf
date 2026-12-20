@@ -17,6 +17,8 @@ use std::{
 mod acvp;
 pub(in crate::v2) mod admission;
 mod cms;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod qualification;
 mod slh;
 
 use super::fields::Fields;
@@ -382,6 +384,8 @@ pub enum Error<E> {
     Wire(WireError),
     /// The top-level CBOR stream is malformed or is not GTS v2.
     Framing,
+    /// A segment in the observed prefix declares a noncurrent registry.
+    Registry(u64),
     /// The certification's encoding or segment framing is invalid.
     Carrier,
     /// The declared policy, archive scope or roles disagree.
@@ -411,6 +415,9 @@ impl<E: std::fmt::Display> std::fmt::Display for Error<E> {
             Self::Io(cause) => write!(f, "certification processing failed ({cause})"),
             Self::Wire(cause) => write!(f, "invalid certification CBOR ({cause})"),
             Self::Framing => f.write_str("invalid GTS certification stream framing"),
+            Self::Registry(code) => {
+                write!(f, "GTS certification requires registry 3, found {code}")
+            }
             Self::Carrier => f.write_str("invalid certification carrier"),
             Self::Policy => f.write_str("invalid certification policy or role assignment"),
             Self::Predecessor => f.write_str("certification predecessor or sequence mismatch"),
@@ -431,6 +438,7 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
         Io(cause) => "gts-v2-certification-io" {"cause"=>Cause(cause.as_ref())},
         Wire(cause) => "gts-v2-certification-wire" {"cause"=>Cause(cause)},
         Framing => "gts-v2-certification-framing" {},
+        Registry(code) => "gts-v2-certification-registry" { "version" => Unsigned(u128::from(*code)) },
         Carrier => "gts-v2-certification-carrier" {},
         Policy => "gts-v2-certification-policy" {},
         Predecessor => "gts-v2-certification-predecessor" {},
@@ -910,6 +918,8 @@ fn validate_payload<P: Evidence>(
         .crypto_operations
         .checked_sub(work)
         .ok_or(Error::Capacity)?;
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    qualification::EVIDENCE_OPERATIONS.set(qualification::EVIDENCE_OPERATIONS.get() + work);
     let mut external = Vec::new();
     let status = if archival {
         crls.as_slice()
@@ -1087,12 +1097,13 @@ fn validate_payload<P: Evidence>(
     }))
 }
 
-fn valid_opener(item: Item<'_>) -> bool {
-    match item.bytes() {
-        [0x87, 1, ..] => Header::decode(item).is_ok(),
-        [0x8b, 5, ..] => Header::decode_resync(item).is_ok(),
-        _ => false,
-    }
+fn opener_registry(item: Item<'_>) -> Option<u64> {
+    let header = match item.bytes() {
+        [0x87, 1, ..] => Header::decode(item),
+        [0x8b, 5, ..] => Header::decode_resync(item),
+        _ => return None,
+    };
+    header.ok().map(|header| header.registry_version().get())
 }
 
 const CERTIFICATION_FIELDS: &[u8] = &[0x8b, 2, 20, 0xf4, 0xf4, 0x80];
@@ -1131,6 +1142,7 @@ pub struct Stream<'a, P: Evidence> {
     opener: Option<(u64, Digests)>,
     pending: Option<Carrier>,
     after_commit: bool,
+    registry_mismatch: Option<u64>,
     verified: Option<Head>,
     evidence: Option<Verified>,
 }
@@ -1166,6 +1178,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
             opener: None,
             pending: None,
             after_commit: false,
+            registry_mismatch: None,
             verified: None,
             evidence: None,
         })
@@ -1287,7 +1300,15 @@ impl<'a, P: Evidence> Stream<'a, P> {
         let item = Item::first(raw)
             .map_err(|_| Error::Framing)?
             .ok_or(Error::Framing)?;
-        if start == 0 && !valid_opener(item) {
+        // Continue checking the original digests and signatures for diagnostics.
+        // A later carrier cannot make a noncurrent prefix eligible for certification.
+        let registry = opener_registry(item);
+        if let Some(code) = registry
+            && code != super::REGISTRY_VERSION
+        {
+            self.registry_mismatch.get_or_insert(code);
+        }
+        if start == 0 && registry.is_none() {
             return Err(Error::Framing);
         }
         if let Some(c) = self.pending.take() {
@@ -1320,7 +1341,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
             return Ok(());
         }
         if self.after_commit {
-            if !valid_opener(item) {
+            if registry.is_none() {
                 return Err(Error::Carrier);
             }
             self.after_commit = false;
@@ -1404,6 +1425,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
             (_, Suffix::Torn, _) => Status::Torn,
             (_, _, CheckpointRelation::Unseen) => Status::CheckpointMismatch,
             (_, _, _) if self.verified.is_none() => Status::Absent,
+            (_, Suffix::Certified, _) if self.registry_mismatch.is_some() => Status::Invalid,
             (_, Suffix::Certified, _) => Status::Certified,
             (_, Suffix::Uncertified, _) => Status::UncertifiedSuffix,
         };
@@ -1412,7 +1434,11 @@ impl<'a, P: Evidence> Stream<'a, P> {
             checkpoint,
             requested_checkpoint: self.checkpoint.clone(),
             checks: self.checks,
-            failure: self.failure.clone(),
+            failure: self.failure.clone().or_else(|| {
+                self.registry_mismatch
+                    .filter(|_| status == Status::Invalid)
+                    .map(Error::Registry)
+            }),
             head: self.verified.clone(),
             evidence,
             length: self.length,
@@ -1426,10 +1452,17 @@ impl<'a, P: Evidence> Stream<'a, P> {
         self.describe(evidence)
     }
 
-    /// Finish an input at a complete item boundary for preparing a new link.
+    /// Finish a registry 3 input at a complete item boundary for preparing a new link.
+    ///
+    /// # Errors
+    /// Returns the first fatal observation error, a registry mismatch, incomplete
+    /// framing, a missing checkpoint or an allocation failure.
     pub fn into_prefix(self) -> Result<Prefix, Error<TrustError>> {
         if let Some(error) = self.failure {
             return Err(error);
+        }
+        if let Some(code) = self.registry_mismatch {
+            return Err(Error::Registry(code));
         }
         let r = self.describe::<()>(None);
         if r.suffix == Suffix::Torn

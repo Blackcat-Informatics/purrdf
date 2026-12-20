@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The frozen sealing vector, which a registry 2 writer produces: the public
-//! constructor writes registry 3, so only unit tests open registry 2. This
-//! module reproduces the frozen registry 2 vector.
+//! P8 private pack layout and key use under a registry 3 opener.
 
 use super::{Audience, RecipientWriter, SealedWriteError};
 use crate::v2::{
@@ -11,14 +9,12 @@ use crate::v2::{
     sealing::{InnerFrame, InnerKind, SegmentKey},
 };
 
-/// P8 13: a registry 2 writer reproduces the frozen member index vector
-/// byte for byte, refuses raw index and pack layouts, and spends the key uses
-/// the vector fixes.
+/// The member index completes the pack run. Invalid layouts consume no key use.
 #[test]
-fn private_packs_write_the_frozen_member_index_vector() {
+fn private_packs_close_the_run_with_a_single_member_index() {
     let key = SegmentKey::from_bytes(std::array::from_fn(|i| i as u8));
     let id = [0x11; 32];
-    let mut writer = RecipientWriter::open(Vec::new(), 2).unwrap();
+    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
     writer
         .add_audience(Audience {
             id,
@@ -68,8 +64,24 @@ fn private_packs_write_the_frozen_member_index_vector() {
     writer
         .add_signed_commit_with_mode(&[], CompositeSigning::Deterministic)
         .unwrap();
-    assert_eq!(
-        writer.into_inner(),
-        include_bytes!("../../../../tests/fixtures/v2/P8/p8-seal-kat.bin")
-    );
+    let wire = writer.into_inner();
+    assert!(wire.starts_with(&crate::v2::snapshot::transport::HEADER));
+    let key = std::array::from_fn(|i| i as u8);
+    let inputs = crate::v2::sealing::SealingInputs::new(
+        &[crate::v2::sealing::SegmentInput { id, key: &key }],
+        &[],
+    )
+    .unwrap();
+    let crate::v2::ReadGraph::Second(graph) = crate::v2::read_with_inputs(
+        &wire,
+        crate::v2::ReadLimits::default(),
+        &crate::v2::SignatureInputs::default(),
+        Some(&inputs),
+    )
+    .unwrap() else {
+        panic!("expected a generation 2 segment")
+    };
+    assert!(graph.frame_failures.is_empty());
+    assert_eq!(graph.sealed_member_findings, []);
+    assert_eq!(graph.frame_wire.len(), 4);
 }

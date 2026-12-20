@@ -10,6 +10,17 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Added
 
+- Every GTS generation 2 writer emits registry 3, including ordinary,
+  live, sealed, container, compacted, converted and resync segments.
+  The opener digest changes the frame chain, commit roots, signatures,
+  sealed bytes and indexes. Existing payload digests still name the
+  same content. Complete RDF projection, strict acceptance, certification,
+  co-signing and orphan closure require registry 3 throughout the file.
+  Canonical construction and validation require a registry 3 header.
+  Any fresh writer can elect payload reuse before its first frame.
+- `read_committed_blob` shares the caller's spool between recipe units
+  and direct chunk and blob targets. The spool must implement `Send`.
+  Repeated references read the stored extent and verify its digest.
 - `purrdf-gts` judges a registry 3 segment summary against the frames it
   covers: a range or membership summary that contradicts its frames is the
   finding `summary_range` (reason 101) or `summary_membership` (reason 102),
@@ -80,11 +91,9 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   `DetectionCapacity::nesting_depth` and
   `ReadLimits::second_generation_nesting_depth` default to 1024, are read as
   at most 1024, and count the deepest item depth, a scalar leaf included.
-  The reader declares registry version 3, and writers emit registry 3. For the
-  frame types 22 to 26 it checks the content record shape; types 23 and 24
-  also have local checks of their content. The reader-side checks of the
-  summary (22), string-index (25) and source-index (26) frames are not yet
-  enforced: those frames are checked for their content record shape only. A content
+  The reader declares registry version 3. For frame types 22 to 26 it
+  checks the content record shape. Types 23 and 24 also have local
+  checks of their content. A content
   value that the registry does not assign is a value violation that leaves
   the frame linked, and in a segment of a later registry makes the frame a
   frame of unknown type. It is a finding of the frame's content step, made
@@ -92,12 +101,9 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   A pin algorithm is such a value: zero and a value no version assigns are
   `unregistered_value`. Registry 3 assigns the sealed inner type 11 for a
   snapshot: empty content, stored plain, and the pair and role of a
-  `snapshot` frame; a registry 2 reader reports `forbidden_combination` for
-  the code, a compressed inner snapshot is refused before decompression, and
-  an admitted one is folded and contributes nothing. `InnerKind::Snapshot`
-  names it and `RecipientWriter::add_sealed` seals it in a registry 3
-  segment only (`SealedWriteError::Registry` otherwise); `RecipientWriter::new`
-  opens a registry 3 segment.
+  `snapshot` frame. The reader refuses a compressed inner snapshot before
+  decompression. An admitted snapshot contributes nothing to the fold.
+  Pass `InnerKind::Snapshot` to `RecipientWriter::add_sealed` to seal it.
   `RecipientWriter::add_sealed` refuses an item at depth 1025 in the content
   record or the payload with `SealedWriteError::Nesting`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a

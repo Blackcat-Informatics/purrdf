@@ -88,8 +88,6 @@ pub enum SealedWriteError {
     Segment(SegmentWriteError),
     /// The content record or payload holds an item at depth 1025.
     Nesting,
-    /// The inner type needs a segment that declares a later registry version.
-    Registry,
 }
 purrdf_lex::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Content(ContentError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
 
@@ -111,9 +109,6 @@ impl std::fmt::Display for SealedWriteError {
             Self::Allocation(cause) => cause.fmt(f),
             Self::Segment(cause) => cause.fmt(f),
             Self::Nesting => f.write_str("a sealed frame holds an item deeper than 1024 levels"),
-            Self::Registry => {
-                f.write_str("a sealed snapshot needs a segment of registry version 3")
-            }
         }
     }
 }
@@ -130,8 +125,7 @@ impl std::error::Error for SealedWriteError {
             | Self::DuplicateRecipient
             | Self::PackLayout
             | Self::RawTerms
-            | Self::Nesting
-            | Self::Registry => None,
+            | Self::Nesting => None,
         }
     }
 }
@@ -142,7 +136,6 @@ impl purrdf_hash::error::StructuredError for SealedWriteError {
         PackLayout => "gts-v2-author-pack-layout" {},
         RawTerms => "gts-v2-author-raw-terms" {},
         Nesting => "gts-v2-author-nesting" {},
-        Registry => "gts-v2-author-registry" {},
         Wrap(cause) => "gts-v2-author-wrap" { "cause" => Cause(cause) },
         Seal(cause) => "gts-v2-author-seal" { "cause" => Cause(cause) },
         Content(cause) => "gts-v2-author-content" { "cause" => Cause(cause) },
@@ -175,14 +168,8 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
     /// # Errors
     /// Returns the sink's header failure.
     pub fn new(sink: W) -> Result<Self, io::Error> {
-        Self::open(sink, crate::v2::REGISTRY_VERSION)
-    }
-    /// Open a segment of `registry`. The public constructor passes the declared
-    /// registry. The registry 2 opening is reached only from unit tests, where
-    /// it reproduces the frozen registry 2 vector.
-    fn open(sink: W, registry: u64) -> Result<Self, io::Error> {
         Ok(Self {
-            writer: SegmentWriter::open_registry(sink, registry, None, None, None, None)?,
+            writer: SegmentWriter::new(sink)?,
             keys: FastMap::default(),
             next: 0,
         })
@@ -340,10 +327,6 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         if inner.kind == crate::v2::sealing::InnerKind::Terms {
             return Err(SealedWriteError::RawTerms);
         }
-        // P8-65: a sealed snapshot needs registry version 3.
-        if inner.kind == crate::v2::sealing::InnerKind::Snapshot && !self.writer.references {
-            return Err(SealedWriteError::Registry);
-        }
         // P1 section 6.3a: the authenticated inner record is a root, so its
         // content stands one level below it and the decoded payload is a root
         // of its own. No writer encodes an item at depth 1025 of either.
@@ -354,7 +337,7 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
             && let Some(header) = RowHeader::read_verified(
                 kind,
                 Fields::new(inner.content),
-                std::num::NonZeroU64::new(2).expect("registry 2 is nonzero"),
+                crate::v2::snapshot::transport::REGISTRY,
             )
         {
             header?.decode(inner.payload)?;
@@ -870,15 +853,8 @@ mod tests {
         for structural in [false, true] {
             for index_first in [false, true] {
                 let mut writer = RecipientWriter {
-                    writer: SegmentWriter::open_registry(
-                        Vec::new(),
-                        3,
-                        None,
-                        Some(Box::default()),
-                        None,
-                        None,
-                    )
-                    .unwrap(),
+                    writer: SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None)
+                        .unwrap(),
                     keys: FastMap::default(),
                     next: 0,
                 };
@@ -1119,11 +1095,19 @@ mod tests {
                 }],
             )
         };
-        let mut writer = RecipientWriter {
-            writer: SegmentWriter::open_registry(Vec::new(), 4, None, None, None, None).unwrap(),
-            keys: FastMap::default(),
-            next: 0,
-        };
+        // Simulate a future opener for the unknown-type reader cases.
+        // Bind the deliberately altered input to its own chain.
+        let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+        let stream = &mut writer.writer;
+        stream.sink[3] = 4;
+        let header = crate::v2::Item::first(&stream.sink).unwrap().unwrap();
+        let opener = crate::v2::Header::decode(header)
+            .unwrap()
+            .identifier()
+            .unwrap();
+        stream.head = Some(opener);
+        stream.opener = opener;
+        stream.range = crate::v2::Range::new(&opener);
         writer
             .add_audience(Audience {
                 id: audience,
