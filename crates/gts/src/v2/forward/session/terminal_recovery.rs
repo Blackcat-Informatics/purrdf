@@ -36,6 +36,7 @@ impl Stream<'_> {
         let (start, before, past) =
             self.scan_prefix(failed, failed_past, preceding, previous_heals);
         let scan = scan_result_run(
+            &self.held_window,
             run,
             (start, [before, failed_bytes, after], past),
             cutoff,
@@ -303,6 +304,7 @@ struct HeldWalk<'a> {
     past: RecordHasher,
     prior: Option<(&'a [u8], RecordHasher)>,
     position: u64,
+    window: &'a super::HeldWindow,
 }
 
 /// A healed link stays provisional until the following frame survives
@@ -326,6 +328,7 @@ impl Stream<'_> {
         let origin = loss.held.start();
         let mut walk = HeldWalk {
             bytes,
+            window: &self.held_window,
             origin,
             offset: origin,
             past: self.item_past.clone(),
@@ -397,6 +400,7 @@ impl Stream<'_> {
                 false
             };
             let mut recovery = None;
+            let mut refused = false;
             let mut current = item;
             if !passes
                 && !rest.is_empty()
@@ -491,7 +495,7 @@ impl Stream<'_> {
                         point.tail =
                             Some(Self::nesting_tail(cause, walk.offset, self.nesting_depth)?);
                         point.damage_before_failure = None;
-                        break;
+                        refused = true;
                     }
                     Err(ScanError::Capacity { at, count }) => {
                         if let Some(segment) = next_ordinal.checked_sub(1) {
@@ -513,7 +517,7 @@ impl Stream<'_> {
                 }
             }
             if let (Some(held), Some(chain)) = (healing.take(), scope.as_mut()) {
-                let link = if recovery.is_some() {
+                let link = if recovery.is_some() || refused {
                     held.frame
                         .check_link(chain.chain.head(), None, chain.registry)
                 } else {
@@ -527,6 +531,9 @@ impl Stream<'_> {
                     &self.context.signatures,
                     held.extent,
                 )?;
+            }
+            if refused {
+                break;
             }
             let Some(current) = current else {
                 if replay.is_some()
@@ -628,6 +635,7 @@ impl<'a> HeldWalk<'a> {
             .unwrap_or_else(|| (&[][..], self.past.clone()));
         let end = (self.offset - self.origin) as usize + failed.len();
         scan_result_run(
+            self.window,
             &later,
             (
                 self.offset - prefix.len() as u64,

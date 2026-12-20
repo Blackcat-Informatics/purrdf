@@ -522,84 +522,67 @@ struct CompleteLoss {
     /// The boundary whose prefix result the live credit has been charged
     /// for.
     charged_boundary: Option<u64>,
-    /// Possible frame and resync prefixes through the failed item.
-    prefix: WorkPrefixes,
     /// Earliest source position whose frame may still appear in the
     /// projected result at the next logical item boundary.
     work_from: u64,
 }
 
-/// Only frames incur cryptographic work after key admission. A resync
-/// can expose one inside a previously delimited item, so exclude work
-/// only when even the two-byte frame prefix is absent.
-#[derive(Clone, Copy, Debug, Default)]
-struct WorkPrefixes {
+/// Absolute marker starts in the retained source window. The first
+/// failure and its lookahead share a matcher with subsequent losses.
+/// Projections query this index without walking the prefix again.
+#[derive(Debug, Default)]
+struct HeldWindow {
+    from: u64,
+    through: u64,
     frame: Option<u64>,
-    resync: Option<u64>,
     marker: crate::v2::header::ResyncMarker,
+    starts: std::collections::VecDeque<u64>,
 }
 
-impl WorkPrefixes {
-    fn extend(&mut self, offset: u64, bytes: &[u8]) {
+impl HeldWindow {
+    fn begin(&mut self, start: u64) {
+        if start < self.from || start > self.through {
+            self.through = start;
+            self.marker = crate::v2::header::ResyncMarker::default();
+            self.frame = None;
+            self.starts.clear();
+        }
+        self.from = start;
+        while self.starts.front().is_some_and(|&at| at < start) {
+            self.starts.pop_front();
+        }
+    }
+
+    fn inspect(&mut self, offset: u64, bytes: &[u8]) -> Result<u64, ReadFailure> {
         use crate::v2::{FRAME_KIND, header::ResyncMarker};
 
-        for (i, &byte) in bytes.iter().enumerate() {
+        if offset > self.through {
+            // An elided prefix cannot join the retained bytes.
+            self.begin(offset);
+        }
+        let Some(new) = usize::try_from(self.through - offset)
+            .ok()
+            .and_then(|read| bytes.get(read..))
+        else {
+            return Ok(0);
+        };
+        for (index, &byte) in new.iter().enumerate() {
             let matched = self.marker.prefix_len();
             if matched == 0 && byte != ResyncMarker::BYTES[0] {
                 continue;
             }
             // The two arrays have the same canonical eleven-field head.
-            let at = offset + i as u64;
+            let at = self.through + index as u64;
             if matched == 1 && byte == FRAME_KIND as u8 {
                 self.frame = Some(at - 1);
             }
-            if self.marker.advance(byte) {
-                self.resync = Some(at - matched as u64);
+            if self.marker.advance(byte) && at - matched as u64 >= self.from {
+                self.starts.try_reserve(1)?;
+                self.starts.push_back(at - matched as u64);
             }
         }
-    }
-
-    /// Only the marker that started before the held suffix can cross
-    /// this split. The shared window checks starts within the suffix.
-    fn bridge(&mut self, at: u64, held: &[u8]) {
-        use crate::v2::{FRAME_KIND, header::ResyncMarker};
-
-        let matched = self.marker.prefix_len();
-        if matched != 0 {
-            if matched == 1 && held.first() == Some(&(FRAME_KIND as u8)) {
-                self.frame = Some(at - 1);
-            }
-            if held.starts_with(&ResyncMarker::BYTES[matched..]) {
-                self.resync = Some(at - matched as u64);
-            }
-        }
-    }
-}
-
-/// The live walk slides through the same source bytes when failed
-/// items are adjacent. Retain the latest possible starts in that window.
-#[derive(Debug, Default)]
-struct HeldWindow {
-    from: u64,
-    through: u64,
-    prefixes: WorkPrefixes,
-}
-
-impl HeldWindow {
-    fn inspect(&mut self, start: u64, held: &[u8]) -> u64 {
-        if start < self.from || start > self.through {
-            self.prefixes = WorkPrefixes::default();
-            self.through = start;
-        }
-        self.from = start;
-        let end = start + held.len() as u64;
-        if self.through >= end {
-            return 0;
-        }
-        let read = (self.through - start) as usize;
-        self.prefixes.extend(self.through, &held[read..]);
-        self.through = end;
-        (held.len() - read) as u64
+        self.through += new.len() as u64;
+        Ok(new.len() as u64)
     }
 }
 
@@ -727,6 +710,7 @@ fn projection_suffix<'a>(
 }
 
 fn scan_result_run(
+    window: &HeldWindow,
     run: &CompleteRun,
     (start, parts, past): (u64, [&[u8]; 3], RecordHasher),
     received: u64,
@@ -738,11 +722,18 @@ fn scan_result_run(
     } else {
         run.last_complete_boundary()
     };
+    let scan = |past, budget: &mut PayloadBudget, end| {
+        if start >= window.from && received <= window.through {
+            run.scan_indexed((start, parts, past), &window.starts, budget, end)
+        } else {
+            run.scan(start, parts, past, budget, Some(end))
+        }
+    };
     if boundary < received {
         // Outside the last item boundary only an accepted recovery changes
         // the result. Its charges must not leak into the boundary result.
         let mut probe = budget.clone();
-        match run.scan(start, parts, past.clone(), &mut probe, Some(received)) {
+        match scan(past.clone(), &mut probe, received) {
             result @ Ok((_, Some(_))) => {
                 *budget = probe;
                 return result;
@@ -751,7 +742,7 @@ fn scan_result_run(
             Err(error) => return Err(error),
         }
     }
-    run.scan(start, parts, past, budget, Some(boundary))
+    scan(past, budget, boundary)
 }
 
 fn segment_end_at(tail: Option<Tail>, boundary: u64) -> u64 {
@@ -2762,6 +2753,7 @@ impl<'keys> Stream<'keys> {
             let (start, before, past) =
                 self.scan_prefix(failed, failed_past, preceding, loss.previous_heals);
             let scan = scan_result_run(
+                &self.held_window,
                 &loss.run,
                 (start, [before, failed_bytes, after], past),
                 cutoff,
@@ -2842,7 +2834,6 @@ impl<'keys> Stream<'keys> {
                     previous_heals: false,
                     witness_span: None,
                     charged_boundary: None,
-                    prefix: WorkPrefixes::default(),
                     work_from: 0,
                 };
                 self.apply_complete_recovery(loss, start, at, recovered, emit)?;
@@ -3859,49 +3850,60 @@ impl<'keys> Stream<'keys> {
         if previous == Some(boundary) {
             return Ok(());
         }
-        let (failed, past, preceding) = self.complete_loss_prefix(loss);
-        let mut prefix = loss.prefix;
+        let mut window = core::mem::take(&mut self.held_window);
+        let mut steps = 0;
         if previous.is_none() {
+            let (failed, past, preceding) = self.complete_loss_prefix(loss);
             let (start, before, _) = self.scan_prefix(failed, past, preceding, loss.previous_heals);
-            prefix.extend(start, before);
-            prefix.extend(failed.start(), failed.bytes());
+            window.begin(start);
+            steps += window.inspect(start, before)?;
+            steps += window.inspect(failed.start(), failed.bytes())?;
         }
         let first = previous.is_none()
             && (self.pending.is_some()
                 || matches!(&loss.frame, FailedFrame::New(f) if f.item.frame().is_some()));
         let start = loss.held.start();
-        if let Some(bytes) = loss.held.whole() {
-            prefix.bridge(start, bytes);
-        }
         let Some(loss) = &mut self.complete_loss else {
-            return Ok(());
+            return Err(ReadFailure::MissingContent);
         };
         loss.charged_boundary = Some(boundary);
-        loss.prefix = prefix;
         let Some(held) = loss.held.whole() else {
+            self.held_window = window;
             return self.charge_observation();
         };
-        let steps = self.held_window.inspect(start, held);
-        let hints = self.held_window.prefixes;
-        let frame = hints.frame.filter(|&at| at >= start);
-        let resync = prefix.resync.is_some() || hints.resync.is_some_and(|at| at >= start);
+        steps += window.inspect(start, held)?;
+        let frame = window.frame.filter(|&at| at >= window.from);
+        let resync = !window.starts.is_empty();
+        self.held_window = window;
         // Without recovery the last complete boundary is an item boundary.
         // Only a frame starting there or later can add a verification or
         // heal its predecessor. A possible resync requires the full walk
         // whenever a frame could straddle that boundary.
-        let charge = first
-            || previous
-                .unwrap_or(start)
-                .checked_sub(start)
-                .and_then(|offset| usize::try_from(offset).ok())
-                .and_then(|offset| held.get(offset..))
-                .is_some_and(|next| {
-                    Item::classify_prefix(next, NonZeroU64::MAX) == Ok(ItemKind::Frame)
-                })
-            || (resync
-                && frame
-                    .or(prefix.frame)
-                    .is_some_and(|at| at >= loss.work_from));
+        let next = previous
+            .unwrap_or(start)
+            .checked_sub(start)
+            .and_then(|offset| usize::try_from(offset).ok())
+            .and_then(|offset| held.get(offset..));
+        let mut charge = first || (resync && frame.is_some_and(|at| at >= loss.work_from));
+        if !charge
+            && let Some(next) = next
+            && Item::classify_prefix(next, NonZeroU64::MAX) == Ok(ItemKind::Frame)
+            && let Some(item) = observed_item(next)?.0
+            && let Some(envelope) = item.frame().map_err(ReadFailure::Framing)?
+        {
+            // Healing requires a stored identifier on the witness. Only
+            // a signature record or sealing work can add a direct debit.
+            charge = envelope.stored_identifier().is_some()
+                || envelope.field_length(FrameField::Signatures) > 1
+                || matches!(
+                    envelope
+                        .read_field(FrameField::FrameType)
+                        .uint()
+                        .ok()
+                        .and_then(FrameType::from_code),
+                    Some(FrameType::Keys | FrameType::Sealed)
+                );
+        }
         self.count_recovery_steps(steps);
         if charge {
             self.charge_observation()?;
@@ -3943,7 +3945,6 @@ impl<'keys> Stream<'keys> {
             previous_heals,
             witness_span: None,
             charged_boundary: None,
-            prefix: WorkPrefixes::default(),
             work_from: 0,
         }
     }

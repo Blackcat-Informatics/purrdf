@@ -138,10 +138,9 @@ fn a_passing_witness_is_scanned_only_for_the_next_loss() {
 /// frames consume decoded credit before scanning the failing witness.
 #[test]
 fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
-    let file = |place| {
+    let file = |opener: Vec<u8>| {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(b"x", None).unwrap();
-        let opener = rebased_resync(place);
         writer.add_blob(&opener, None).unwrap();
         let mut bytes = writer.into_inner();
         let start = Item::first(&bytes).unwrap().unwrap().bytes().len();
@@ -156,8 +155,8 @@ fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
             .unwrap();
         (bytes, offset as u64, opener.len() as u64)
     };
-    let (_, place, _) = file(300);
-    let (bytes, actual, length) = file(place);
+    let (_, place, _) = file(rebased_resync(300));
+    let (bytes, actual, length) = file(rebased_resync(place));
     assert_eq!(place, actual);
     let exact = 1 + length + crate::v2::RESYNC_MAX_BYTES as u64;
     for (credit, link) in [(exact - 1, LinkState::Healed), (exact, LinkState::Broken)] {
@@ -200,14 +199,63 @@ fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
             }
         }
     }
+
+    // A depth stop also removes the witness, without suppressing the
+    // preceding frame or delivering a frame arrival.
+    let depth = crate::v2::NESTING_LIMIT + 1;
+    let (_, place, _) = file(nested_resync(300, depth).0);
+    let (opener, refused) = nested_resync(place, depth);
+    let (bytes, actual, _) = file(opener);
+    assert_eq!(place, actual);
+    let limits = ReadCapacity::default();
+    let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
+        panic!()
+    };
+    assert_eq!(whole.item_refusal.map(|r| r.offset as u64), Some(refused));
+    let mut stream = Stream::new(limits);
+    stream
+        .feed(&bytes, |event| {
+            assert!(!matches!(event, Event::Frame { .. }));
+        })
+        .unwrap();
+    let mut links = Vec::new();
+    let observed = stream
+        .observe_end(&mut |frame| links.push(frame.checks.link))
+        .unwrap();
+    assert!(
+        matches!(observed.point.tail, Some(Tail::NestingDepth { offset, .. }) if offset == refused)
+    );
+    assert_eq!(
+        (whole.frame_wire.first().map(|f| f.link), links),
+        (Some(LinkState::Broken), vec![LinkState::Broken])
+    );
+}
+
+fn nested_resync(start: u64, depth: usize) -> (Vec<u8>, u64) {
+    use crate::v2::header::HEADER_CONTEXT;
+    use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
+    let template = decode_deterministic(&rebased_resync(start), Limits::DEFAULT).unwrap();
+    let mut fields = template.into_array().unwrap();
+    fields[9] = Value::Array(Vec::new());
+    let mut material = encode(&Value::Array(fields[..10].to_vec()));
+    material.pop();
+    material.extend([0x81, 0x82, 0x18, 99]);
+    material.extend(std::iter::repeat_n(0x81, depth - 4));
+    let refused = start + material.len() as u64;
+    material.push(0);
+    let hash = purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material);
+    material[0] = 0x8b;
+    let mut bytes = material;
+    bytes.extend([0x58, 32]);
+    bytes.extend(hash);
+    (bytes, refused)
 }
 
 /// A byte string is shallow on the ordinary walk. A placed candidate
 /// inside it still has its own wire root and stops the scan at depth 1025.
 #[test]
 fn placed_resync_depth_stops_before_any_later_candidate() {
-    use crate::v2::{NESTING_LIMIT, RESYNC_MAX_BYTES, ReadGraph, header::HEADER_CONTEXT};
-    use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
+    use crate::v2::{NESTING_LIMIT, RESYNC_MAX_BYTES, ReadGraph};
     let current = SegmentWriter::new_structural_indexed(Vec::new())
         .unwrap()
         .into_inner();
@@ -221,21 +269,8 @@ fn placed_resync_depth_stops_before_any_later_candidate() {
             let boundary = bytes.len() as u64;
             bytes.extend([0x59, 0, 0]);
             let start = bytes.len();
-            let template =
-                decode_deterministic(&rebased_resync(start as u64), Limits::DEFAULT).unwrap();
-            let mut fields = template.into_array().unwrap();
-            fields[9] = Value::Array(Vec::new());
-            let mut material = encode(&Value::Array(fields[..10].to_vec()));
-            material.pop();
-            material.extend([0x81, 0x82, 0x18, 99]);
-            material.extend(std::iter::repeat_n(0x81, depth - 4));
-            let refused = (start + material.len()) as u64;
-            material.push(0);
-            let hash = purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material);
-            material[0] = 0x8b;
-            bytes.extend(material);
-            bytes.extend([0x58, 32]);
-            bytes.extend(hash);
+            let (nested, refused) = nested_resync(start as u64, depth);
+            bytes.extend(nested);
             bytes.extend(rebased_resync(bytes.len() as u64));
             let length = u16::try_from(bytes.len() - start).unwrap();
             bytes[start - 2..start].copy_from_slice(&length.to_be_bytes());
@@ -331,7 +366,9 @@ fn adjacent_losses_bound_observation_marker_work() {
     // The embedded resync claims a different offset. Its presence does
     // not create frame work at any subsequent item boundary.
     let misplaced = purrdf_lex::cbor::encode(&purrdf_lex::cbor::Value::Bytes(rebased_resync(0)));
+    let malformed = [0x8b, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].repeat(50);
     for passing in [
+        malformed.as_slice(),
         &[][..],
         &[0x82, 4, 0x80],
         &header,
@@ -350,10 +387,10 @@ fn adjacent_losses_bound_observation_marker_work() {
         let mut cursor = ResultCursor::default();
         stream.result_delta(true, &mut cursor, |_| {}).unwrap();
         let steps = ResyncMarker::steps() - before;
-        assert!(
-            (1..=2 * bytes.len()).contains(&steps),
-            "{passing:?}: {steps} steps"
-        );
+        if passing == misplaced {
+            assert!(steps >= ResyncMarker::BYTES.len());
+        }
+        assert!(steps <= 2 * bytes.len(), "{passing:?}: {steps} steps");
     }
 }
 

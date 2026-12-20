@@ -32,10 +32,13 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   candidates cost their own bytes plus one lookahead. When framing stays
   fixed, only a new frame can add cryptographic work at a later boundary.
   The live credit check processes each complete item boundary even
-  when one feed crosses several. It records the last possible frame
-  start and complete resync marker across the shared window. A marker
-  can expose a frame in the preceding passing item or the unfinished
-  suffix. The last projection supplies the start of that range.
+  when one feed crosses several. The window records the last possible
+  frame start and the absolute offsets of complete resync markers.
+  It retains one offset per occurrence and releases offsets before the
+  next run. Prefix observations look up eligible starts and check each
+  candidate against their own remaining credit. A marker can expose
+  a frame in the preceding passing item or the unfinished suffix.
+  The last projection supplies the start of that range.
   A live observation scans eligible complete items and undelimitable
   regions as it retains each item. It carries the current segment, links
   and decoded charges through intervening headers and frames. A subsequent

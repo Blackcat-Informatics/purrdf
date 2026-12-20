@@ -357,6 +357,70 @@ impl CompleteRun {
         (taken, Ok(()))
     }
 
+    /// Evaluate only the complete markers in a retained range. Candidate
+    /// checks, prefix limits and charges are the live scanner's. Stop at
+    /// the first incomplete candidate, which can still precede a later one.
+    pub(super) fn scan_indexed(
+        &self,
+        (start, parts, mut past): (u64, [&[u8]; 3], RecordHasher),
+        starts: &VecDeque<u64>,
+        budget: &mut PayloadBudget,
+        received: u64,
+    ) -> Result<(u64, Option<Recovered>), ScanError> {
+        if self.decision(true) != RunDecision::Scan || budget.total_refused() {
+            return Ok((start, None));
+        }
+        let end = self.scan_end.min(received);
+        let mut hashed = start;
+        let first = starts.partition_point(|&at| at < start);
+        'next: for &at in starts.range(first..) {
+            let marker = ResyncMarker::BYTES;
+            if at >= self.failed_end || end.saturating_sub(at) < marker.len() as u64 {
+                break;
+            }
+            let mut base = start;
+            for part in parts {
+                let left = hashed.saturating_sub(base).min(part.len() as u64) as usize;
+                let right = at.saturating_sub(base).min(part.len() as u64) as usize;
+                if left < right {
+                    past.update(&part[left..right]);
+                }
+                base += part.len() as u64;
+            }
+            hashed = at;
+            let mut candidate = Candidate::new(at, marker, past.clone())?;
+            let mut position = at + marker.len() as u64;
+            let mut base = start;
+            for part in parts {
+                let left = position.saturating_sub(base).min(part.len() as u64) as usize;
+                let right = end.saturating_sub(base).min(part.len() as u64) as usize;
+                base += part.len() as u64;
+                for &byte in &part[left..right] {
+                    candidate.bytes.try_reserve(1)?;
+                    candidate.bytes.push(byte);
+                    position += 1;
+                    match candidate.observe(budget, self.nesting_depth)? {
+                        Decision::Waiting => {}
+                        Decision::Reject => continue 'next,
+                        Decision::Accept(length) => {
+                            return Ok((
+                                position,
+                                Some(Recovered {
+                                    start: candidate.start,
+                                    length,
+                                    bytes: candidate.bytes,
+                                    past: candidate.past,
+                                }),
+                            ));
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        Ok((start, None))
+    }
+
     /// Test only starts before the failed item's end, with at most the
     /// fixed lookahead beyond it. The caller supplies an eligible retained
     /// range and keeps the suffix available for replay after acceptance.

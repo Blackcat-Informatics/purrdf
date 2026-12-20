@@ -2956,6 +2956,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                             Err(RecoveryFailure::Depth(depth)) => {
                                 let error = depth.into();
                                 if self.stop_at_wire_depth(&error, offset) {
+                                    if let Some(current) = segment.as_mut() {
+                                        self.discard_witness(held.take(), current)?;
+                                    }
                                     break;
                                 }
                                 return Err(error);
@@ -3026,12 +3029,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     offset = end;
                     continue;
                 };
-                if let (Some(mut frame), Some(current)) = (held.take(), segment.as_mut()) {
-                    // The accepted opener replaces this frame's only witness.
-                    let link = &mut frame.checked.link;
-                    link.state = LinkState::Broken;
-                    link.effective_identifier = link.stored_identifier.or(link.computed_identifier);
-                    self.deliver_frame(frame, current)?;
+                if let Some(current) = segment.as_mut() {
+                    self.discard_witness(held.take(), current)?;
                 }
                 previous_start = candidate.offset;
                 offset = candidate.offset + candidate.bytes.len();
@@ -3641,6 +3640,22 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
         }
         Ok(None)
+    }
+
+    /// Recovery or a wire depth refusal discards the sole witness.
+    /// The preceding frame is still decided under its stored identifier.
+    fn discard_witness(
+        &mut self,
+        held: Option<GraphFrame<'a>>,
+        segment: &mut Segment<'a>,
+    ) -> Result<(), ReadError> {
+        if let Some(mut frame) = held {
+            let link = &mut frame.checked.link;
+            link.state = LinkState::Broken;
+            link.effective_identifier = link.stored_identifier.or(link.computed_identifier);
+            self.deliver_frame(frame, segment)?;
+        }
+        Ok(())
     }
 
     fn deliver_held(
