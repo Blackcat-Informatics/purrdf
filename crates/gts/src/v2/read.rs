@@ -3484,7 +3484,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 let position = segment.verifier.ordinary_count() + u64::from(prior.is_some());
                 let targets = WithHeld {
                     earlier: segment.direct.before(position),
-                    held: prior.filter(|f| !f.healing()).map(|f| Observed {
+                    held: prior.map(|f| Observed {
                         envelope: &f.envelope,
                         malformed: f.checked.malformed.is_some(),
                         link: f.checked.link.state,
@@ -3540,29 +3540,42 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 }
             }
             ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator => {
-                self.deliver_held(held.take(), segment)?;
+                // A malformed hint can expose a refusal inside its predecessor.
+                // Compare lengths including that pending frame, and settle it
+                // only after the hint passes its wire grammar.
                 let (item, claim) = if kind == ItemKind::Offsets {
-                    (
-                        IndexStorageItem::Offsets,
-                        item.offsets_match(segment.parity.item_lengths()),
-                    )
-                } else if kind == ItemKind::SnapshotLocator {
-                    (
-                        IndexStorageItem::SnapshotLocator,
-                        item.snapshot_distance().map(|distance| {
+                    let claim = item.offsets_match_wire(
+                        segment
+                            .parity
+                            .item_lengths()
+                            .map(|length| length as u64)
+                            .chain(held.as_ref().map(|f| f.envelope.bytes().len() as u64)),
+                    );
+                    if claim.is_ok() {
+                        self.deliver_held(held.take(), segment)?;
+                    }
+                    (IndexStorageItem::Offsets, claim)
+                } else {
+                    let snapshot = kind == ItemKind::SnapshotLocator;
+                    let (hint, distance) = if snapshot {
+                        (IndexStorageItem::SnapshotLocator, item.snapshot_distance())
+                    } else {
+                        (IndexStorageItem::Locator, item.locator_distance())
+                    };
+                    if distance.is_ok() {
+                        self.deliver_held(held.take(), segment)?;
+                    }
+                    let claim = distance.map(|distance| {
+                        if snapshot {
                             segment
                                 .snapshot
                                 .locate(offset as u64, segment.parity.item_count() as u64, distance)
                                 .is_ok()
-                        }),
-                    )
-                } else {
-                    (
-                        IndexStorageItem::Locator,
-                        item.locator_distance().map(|distance| {
+                        } else {
                             segment.index_storage.locator_matches(offset, distance)
-                        }),
-                    )
+                        }
+                    });
+                    (hint, claim)
                 };
                 if let Err(error) = claim {
                     return Ok(Some(FailedItem {

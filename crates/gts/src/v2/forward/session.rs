@@ -2382,8 +2382,8 @@ impl<'keys> Stream<'keys> {
             values: self.context.values.suffix(),
             visibility: self.context.visibility,
             skipped_registry: self.skipped_registry,
-            // A live pending frame already projects provisional placement.
-            output: output.nested(self.complete_loss.is_some()),
+            // Only a projected loss advances beyond the live placement.
+            output: output.nested(loss.is_some()),
         };
         let mut scope = self
             .segment

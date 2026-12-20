@@ -394,7 +394,7 @@ impl Stream<'_> {
                             .direct
                             .layered(chain.base_direct, ordinal)
                             .with_spool(budget.payload_mode.spool()),
-                        held: if let Some(f) = prior.filter(|_| !healing) {
+                        held: if let Some(f) = prior {
                             Some(Observed {
                                 envelope: &f.frame,
                                 malformed: f.malformed || f.payload.malformed().is_some(),

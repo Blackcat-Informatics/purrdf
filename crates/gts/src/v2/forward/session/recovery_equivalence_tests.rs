@@ -186,33 +186,109 @@ fn recovery_depth_excludes_a_frame_containing_the_refused_byte() {
             .windows(opener.len())
             .position(|w| w == opener)
             .unwrap();
-        bytes.push(0);
         (bytes, start + 1, at as u64, refused)
     };
     let (_, _, place, _) = build(100);
-    let (bytes, start, actual, refused) = build(place);
+    let (prefix, start, actual, refused) = build(place);
     assert_eq!(place, actual);
     let limits = ReadCapacity::default();
-    let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
-        panic!()
-    };
-    let refusal = whole.item_refusal.unwrap();
-    assert_eq!((refusal.offset as u64, refusal.boundary), (refused, start));
-    let mut stream = Stream::new(limits);
-    stream
-        .feed(&bytes, |e| assert!(!matches!(e, Event::Frame { .. })))
+    // Only a wire failure exposes the candidate. A well-formed
+    // offsets item with the wrong lengths preserves its predecessor.
+    for (suffix, retained) in [
+        (&[0][..], false),
+        (&[0xff], false),
+        (&[0x82, 4, 0], false),
+        (&[0x82, 5, 0], false),
+        (&[0x82, 4, 0x80], true),
+    ] {
+        let bytes = [prefix.as_slice(), suffix].concat();
+        let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            whole.item_refusal.map(|r| (r.offset as u64, r.boundary)),
+            (!retained).then_some((refused, start))
+        );
+        let mut stream = Stream::new(limits);
+        stream
+            .feed(&bytes, |e| assert!(!matches!(e, Event::Frame { .. })))
+            .unwrap();
+        let mut frames = 0;
+        let obs = stream.observe_end(&mut |_| frames += 1).unwrap();
+        let through = if retained { bytes.len() } else { start };
+        assert_eq!(obs.point.segment_end, Some(through as u64), "{suffix:?}");
+        let count = usize::from(retained);
+        assert_eq!(
+            (whole.frame_wire.len(), frames),
+            (count, count),
+            "{suffix:?}"
+        );
+    }
+}
+
+/// A surviving witness may refer to the direct frame it heals, even
+/// while a later loss could still remove that witness (P1-40c).
+#[test]
+fn a_held_witness_can_reference_its_healed_predecessor() {
+    use purrdf_lex::cbor::{Value, encode};
+
+    let mut writer = SegmentWriter::new_structural_indexed(Vec::new())
+        .unwrap()
+        .reusing_payloads(crate::v2::PayloadReuse::new(16, 1 << 16))
         .unwrap();
-    let mut frames = 0;
-    let obs = stream.observe_end(&mut |_| frames += 1).unwrap();
-    assert_eq!(obs.point.segment_end, Some(start as u64));
-    assert_eq!((whole.frame_wire.len(), frames), (0, 0));
+    let blob = core::array::from_fn::<_, 128, _>(|i| u8::try_from(i).unwrap());
+    writer.add_blob(&blob, None).unwrap();
+    writer.add_blob(&blob, None).unwrap();
+    assert_eq!(writer.reuse_counters().unwrap().reused, 1);
+    let mut bytes = writer.into_inner();
+    let start = Item::first(&bytes).unwrap().unwrap().bytes().len();
+    let length = Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
+    bytes[start + length - 2] ^= 1;
+    // A wire-valid signature makes the witness long enough to contain
+    // a nesting refusal, but keeps the entire loss in the recovery window.
+    assert_eq!(bytes.pop(), Some(0x80));
+    bytes.extend(encode(&Value::Array(vec![Value::Array(vec![
+        Value::from(2_u8),
+        Value::Bytes(vec![0; 32]),
+        Value::Bytes(vec![0; 3373]),
+    ])])));
+    bytes.insert(start, 0);
+    for trailing_loss in [false, true] {
+        if trailing_loss {
+            bytes.push(0);
+        }
+        let limits = ReadCapacity::default();
+        let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
+            panic!()
+        };
+        let [target, witness] = whole.frame_wire.as_slice() else {
+            panic!()
+        };
+        assert_eq!(target.link, LinkState::Healed);
+        assert_eq!(witness.payload, PayloadOutcome::Verified);
+        let mut stream = Stream::new(limits);
+        stream.feed(&bytes, |_| {}).unwrap();
+        let mut frames = Vec::new();
+        stream
+            .observe_end(&mut |frame| frames.push(frame.checks))
+            .unwrap();
+        let [target, witness] = frames.as_slice() else {
+            panic!()
+        };
+        assert_eq!(target.link, LinkState::Healed);
+        assert_eq!(
+            witness.payload,
+            PayloadVerdict::Verified,
+            "trailing loss {trailing_loss}"
+        );
+    }
 }
 
 /// A broken identifier can heal only while its witness survives. Both
 /// frames consume decoded credit before scanning the failing witness.
 #[test]
 fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
-    let file = |opener: Vec<u8>, prior_loss: bool| {
+    let file = |opener: Vec<u8>, prefix: &[u8]| {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(b"x", None).unwrap();
         writer.add_blob(&opener, None).unwrap();
@@ -222,17 +298,15 @@ fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
         bytes[start + length - 2] ^= 1;
         assert_eq!(bytes.pop(), Some(0x80));
         bytes.extend([0x81, 0]);
-        if prior_loss {
-            bytes.insert(start, 0);
-        }
+        bytes.splice(start..start, prefix.iter().copied());
         let offset = bytes
             .windows(opener.len())
             .position(|w| w == opener)
             .unwrap();
         (bytes, offset as u64, opener.len() as u64)
     };
-    let (_, place, _) = file(rebased_resync(300), true);
-    let (bytes, actual, length) = file(rebased_resync(place), true);
+    let (_, place, _) = file(rebased_resync(300), &[0]);
+    let (bytes, actual, length) = file(rebased_resync(place), &[0]);
     assert_eq!(place, actual);
     let exact = 1 + length + crate::v2::RESYNC_MAX_BYTES as u64;
     for (credit, link) in [(exact - 1, LinkState::Healed), (exact, LinkState::Broken)] {
@@ -279,10 +353,11 @@ fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
     // A depth stop also removes the witness, without suppressing the
     // preceding frame or delivering a frame arrival.
     let depth = crate::v2::NESTING_LIMIT + 1;
-    for prior_loss in [false, true] {
-        let (_, place, _) = file(nested_resync(300, depth).0, prior_loss);
+    let offsets = &[0x82, 4, 0x80][..];
+    for prefix in [&[][..], &[0], offsets] {
+        let (_, place, _) = file(nested_resync(300, depth).0, prefix);
         let (opener, refused) = nested_resync(place, depth);
-        let (bytes, actual, _) = file(opener, prior_loss);
+        let (bytes, actual, _) = file(opener, prefix);
         assert_eq!(place, actual);
         let limits = ReadCapacity::default();
         let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
@@ -306,6 +381,31 @@ fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
             (whole.frame_wire.first().map(|f| f.link), links),
             (Some(LinkState::Broken), vec![LinkState::Broken])
         );
+        if prefix == offsets {
+            // The provisional frame displaces the closing index exactly once.
+            let changes = stream
+                .result_delta(true, &mut ResultCursor::default(), |_| {})
+                .unwrap();
+            let mut findings = Vec::new();
+            for change in changes.iter() {
+                match change {
+                    PointChange::Storage(entries) => findings.extend(entries.into_iter().flatten()),
+                    PointChange::ProjectedStorage {
+                        finding: Some(entry),
+                        ..
+                    } => findings.push(entry),
+                    _ => {}
+                }
+            }
+            let [finding] = findings.as_slice() else {
+                panic!("{findings:?}")
+            };
+            assert_eq!(
+                finding.offset,
+                Item::first(&bytes).unwrap().unwrap().bytes().len() as u64
+            );
+            assert_eq!(finding.problem, crate::v2::IndexStorageProblem::Misplaced);
+        }
         stream.read_failed(7);
         let failed = stream.end_point().unwrap();
         assert_eq!(
