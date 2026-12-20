@@ -90,12 +90,7 @@ fn star(projection: &Json, input: &Json) -> Json {
     };
     graph.require_current_registry().unwrap();
     assert!(graph.frame_failures.is_empty());
-    let mut dictionary = RdfFold::default();
-    let ids = terms(&mut dictionary, projection);
-    let ranks: Vec<_> = ids
-        .iter()
-        .map(|&id| graph.rdf.find_term(dictionary.term(id).unwrap()))
-        .collect();
+    let ranks = super::dictionary(projection, |term| graph.rdf.find_term(&term));
     let predicates: Vec<_> = array(&input["predicates"])
         .iter()
         .map(|p| ranks[usize::try_from(uint(p) - 1).unwrap()].unwrap())
@@ -141,13 +136,15 @@ fn carriers(projection: &Json, input: &Json) -> Json {
         .unwrap();
     }
     let (source, _) = project(&fold, &refs, ProjectionVariant::Visible);
+    let dictionary = super::dictionary(projection, |term| source.import().find_term(&term));
     let rows = source.import().lines().map(|line| {
         let Line::Quad(slots, None) = line else {
             panic!("expected a default quad")
         };
         let ranks = slots.map(|id| {
-            ids.iter()
-                .position(|&other| fold.term(other) == source.import().term(id))
+            dictionary
+                .iter()
+                .position(|&other| other == Some(id))
                 .unwrap() as u64
                 + 1
         });

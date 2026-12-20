@@ -70,6 +70,18 @@ fn list(numbers: impl IntoIterator<Item = u64>) -> Json {
 }
 
 fn terms(fold: &mut RdfFold, projection: &Json) -> Vec<TermId> {
+    dictionary(projection, |term| Some(fold.intern_term(term).unwrap()))
+        .into_iter()
+        .map(Option::unwrap)
+        .collect()
+}
+
+// A visible projection can renumber both the literal and its datatype.
+// Resolve the datatype in the same fold as the outer term.
+fn dictionary(
+    projection: &Json,
+    mut resolve: impl FnMut(Term<'_>) -> Option<TermId>,
+) -> Vec<Option<TermId>> {
     array(&projection["dictionary"])
         .iter()
         .map(|row| {
@@ -78,11 +90,11 @@ fn terms(fold: &mut RdfFold, projection: &Json) -> Vec<TermId> {
                 1 => Term::Iri(value.into()),
                 2 if uint(&row[2]) == 1 => Term::Typed {
                     lexical: value.into(),
-                    datatype: fold.intern_term(Term::Iri(text(&row[3]).into())).unwrap(),
+                    datatype: resolve(Term::Iri(text(&row[3]).into()))?,
                 },
                 _ => panic!("unknown projection term"),
             };
-            fold.intern_term(term).unwrap()
+            resolve(term)
         })
         .collect()
 }
