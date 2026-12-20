@@ -3157,18 +3157,29 @@ fn exact_substring_scans_survive_loss_of_index_authority() {
 
     let file = substring_fixture("string-index.plain.bin");
     let audience = b"attachments";
-    let limits = ReadLimits::default();
-    for registry in [3, 4] {
-        let mut tail = FRAME_HEAD;
-        tail[3] = registry;
-        let image = [file, &tail].concat();
+    let mut foreign = FRAME_HEAD;
+    foreign[3] = 4;
+    // Five bytes admit the unit alone. At 35 the index also fits,
+    // but the next segment's unit does not.
+    for (suffix, decoded, indexed) in [
+        (FRAME_HEAD.as_slice(), u64::MAX, true),
+        (&foreign, u64::MAX, false),
+        (&FRAME_HEAD, 5, false),
+        (&foreign, 5, false),
+        (file, 35, false),
+    ] {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.payload.decoded_bytes_per_read = decoded;
+        let image = [file, suffix].concat();
         let keys = SignatureInputs::default;
         for found in [
             WholeSubstringRead::read(&image, limits, &keys(), audience).unwrap(),
             WholeSubstringRead::read_forward(&image, NonZeroUsize::MIN, limits, keys(), audience)
                 .unwrap(),
         ] {
-            let target = found.occurrences(audience).next().expect("clear unit");
+            let [target] = found.occurrences(audience).collect::<Vec<_>>()[..] else {
+                panic!("only the first clear unit fits");
+            };
             let mut hits = Vec::new();
             let result = found
                 .search(target, audience, b"yak", 1, |offset| hits.push(offset))
@@ -3178,8 +3189,8 @@ fn exact_substring_scans_survive_loss_of_index_authority() {
                 result.coverage,
                 SubstringCoverage::Scanned { body_bytes: 5 }
             );
-            assert_eq!(result.plan.index_id.is_some(), registry == 3);
-            if registry == 4 {
+            assert_eq!(result.plan.index_id.is_some(), indexed);
+            if !indexed {
                 assert_eq!(result.plan.decision, SubstringDecision::Unknown);
                 assert_eq!(result.plan.signer, None);
             }

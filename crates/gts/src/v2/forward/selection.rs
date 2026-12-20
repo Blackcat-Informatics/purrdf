@@ -411,7 +411,7 @@ impl SettledSelection {
         replacement: bool,
         capture: Capture,
     ) -> Result<(), ReadFailure> {
-        let capacity_refused = matches!(capture, Capture::SourceIndex(..))
+        let capacity_refused = matches!(capture, Capture::SourceIndex(..) | Capture::Substring)
             && (matches!(
                 frame.checks.payload,
                 PayloadVerdict::Unchecked(PayloadRefusal::TotalDecoded(_))
@@ -524,8 +524,10 @@ impl SettledSelection {
         audience: &'a [u8],
     ) -> Result<WholeSubstringRead<'a>, ReadFailure> {
         let mut evidence = Substrings::default();
+        let mut scans_only = self.noncurrent_opener;
         let mut signatures = Vec::new();
         for mut record in self.frames {
+            scans_only |= record.capacity_refused;
             record.keep_signatures(&mut signatures)?;
             match record.selection {
                 Some(FrameSelection::Units(units)) => {
@@ -553,7 +555,7 @@ impl SettledSelection {
                 _ => {}
             }
         }
-        if self.noncurrent_opener {
+        if scans_only {
             evidence.scans_only(self.segments.iter().map(|segment| segment.ordinal));
         }
         Ok(WholeSubstringRead::from_forward(

@@ -3041,16 +3041,15 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 self.graph.repaired = None;
             }
         }
-        let observations_complete = !withheld
+        let full_read = !withheld && !self.stop_after_segment && !self.state_replay;
+        let observations_complete = full_read
             && !self.payload.total_refused()
             && !self.formed.total_refused()
-            && !self.rebuilt.total_refused()
-            && !self.stop_after_segment
-            && !self.state_replay;
+            && !self.rebuilt.total_refused();
+        let framed = offset == self.bytes.len() && self.graph.framing_tail.is_none();
         if matches!(self.closing_read, orphan::ClosingRead::Observe)
             && observations_complete
-            && offset == self.bytes.len()
-            && self.graph.framing_tail.is_none()
+            && framed
             && let Some(segment) = segment.as_mut()
         {
             self.graph.capture_closing_prefix(segment, offset)?;
@@ -3096,10 +3095,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             || self.graph.summary_rows.is_some()
             || self.graph.substrings.is_some()
             || self.graph.source_indexes.is_some();
-        let complete = observations_complete
-            && offset == self.bytes.len()
-            && self.graph.framing_tail.is_none();
-        if complete
+        if observations_complete
+            && framed
             && (!selection
                 || (self.graph.skipped_segments.is_empty()
                     && self
@@ -3122,7 +3119,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 binding_sources::authorize(sources, &self.graph.signatures);
             }
         } else {
-            if !complete {
+            // A later aggregate refusal leaves earlier clear units readable.
+            // A framing stop withholds the occurrence directory itself.
+            if !full_read || !framed {
                 self.graph.substrings = None;
             } else if let Some(substrings) = &mut self.graph.substrings {
                 substrings.scans_only(
