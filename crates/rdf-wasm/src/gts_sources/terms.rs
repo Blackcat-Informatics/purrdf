@@ -3,6 +3,7 @@
 
 use core::cell::{RefCell, RefMut};
 
+use purrdf::RdfTextDirection;
 use purrdf::gts::v2::{LiteralDirection, SourceQueryTerms};
 use purrdf_lex::allocation::Shared;
 use wasm_bindgen::prelude::*;
@@ -97,8 +98,12 @@ impl GtsSourceTerms {
     ) -> Result<u64, JsValue> {
         let direction = match direction {
             None => None,
-            Some(value) if value == JsValue::from_str("ltr") => Some(LiteralDirection::LeftToRight),
-            Some(value) if value == JsValue::from_str("rtl") => Some(LiteralDirection::RightToLeft),
+            Some(value) if value == JsValue::from_str(RdfTextDirection::Ltr.as_str()) => {
+                Some(LiteralDirection::LeftToRight)
+            }
+            Some(value) if value == JsValue::from_str(RdfTextDirection::Rtl.as_str()) => {
+                Some(LiteralDirection::RightToLeft)
+            }
             Some(_) => return Err(JsError::new("direction must be 'ltr' or 'rtl'").into()),
         };
         let mut terms = self.write()?;

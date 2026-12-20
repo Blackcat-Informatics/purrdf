@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use purrdf::RdfTextDirection;
 use purrdf::gts::authenticated_gts_read_limits_v1;
 use purrdf_gts::reader::GtsReadLimitError;
 use purrdf_gts::v2::{
@@ -50,12 +51,13 @@ impl PyGtsSourceTerms {
         language: &Bound<'_, PyBytes>,
         direction: Option<&str>,
     ) -> PyResult<u64> {
-        let direction = match direction {
-            None => None,
-            Some("ltr") => Some(LiteralDirection::LeftToRight),
-            Some("rtl") => Some(LiteralDirection::RightToLeft),
-            Some(_) => return Err(PyValueError::new_err("direction must be 'ltr' or 'rtl'")),
-        };
+        let direction = direction
+            .map(|token| match RdfTextDirection::from_str_token(token) {
+                Some(RdfTextDirection::Ltr) => Ok(LiteralDirection::LeftToRight),
+                Some(RdfTextDirection::Rtl) => Ok(LiteralDirection::RightToLeft),
+                None => Err(PyValueError::new_err("direction must be 'ltr' or 'rtl'")),
+            })
+            .transpose()?;
         self.0
             .add_language(lexical.as_bytes(), language.as_bytes(), direction)
             .map_err(native_gts_error)
