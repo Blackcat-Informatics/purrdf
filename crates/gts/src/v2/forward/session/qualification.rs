@@ -217,6 +217,24 @@ impl Delivered {
         end: bool,
         labelling: ReadLabellingLimits,
     ) -> Result<Vec<u8>, ReadStopped> {
+        let dispatch = || {
+            let mut bytes = Vec::new();
+            assert!(
+                stream
+                    .write_dispatch_read_result(
+                        end,
+                        &[],
+                        labelling,
+                        |_, _| panic!("generation 2 only"),
+                        &mut bytes,
+                    )
+                    .unwrap()
+            );
+            Ok(bytes)
+        };
+        if stream.dispatch_stopped {
+            return dispatch();
+        }
         let mut cursor = ResultCursor::default();
         let mut segments: Vec<_> = self
             .segments
@@ -241,21 +259,10 @@ impl Delivered {
             })
             .map_err(read_stop)?;
         let point = cursor.observed_point().expect("captured stream point");
-        let mut bytes = Vec::new();
         if point.segment_count == 0 {
-            assert!(
-                stream
-                    .write_dispatch_read_result(
-                        end,
-                        &[],
-                        labelling,
-                        |_, _| panic!("generation 2 only"),
-                        &mut bytes
-                    )
-                    .unwrap()
-            );
-            return Ok(bytes);
+            return dispatch();
         }
+        let mut bytes = Vec::new();
         for change in changes.openers() {
             if let OpenerChange::Set(opener) = change {
                 segment(&mut segments, opener.segment).evidence.opener = Some(opener);
@@ -411,15 +418,28 @@ fn feed_to(
     bytes: &[u8],
     chunk_size: usize,
 ) -> Result<(), ReadStopped> {
+    // The terminal generation refusal has a P7 dispatch report. No
+    // additional feed or segment projection is valid on that stream.
+    if stream.dispatch_stopped {
+        return Ok(());
+    }
     for chunk in bytes.chunks(chunk_size) {
-        stream
-            .feed(chunk, |event| delivery.accept(event))
-            .map_err(read_stop)?;
+        match stream.feed(chunk, |event| delivery.accept(event)) {
+            Ok(()) => {}
+            Err(ReadFailure::Generation(_)) if stream.dispatch_stopped => break,
+            Err(error) => return Err(read_stop(error)),
+        }
     }
     Ok(())
 }
 
-fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> Observation {
+fn replay(
+    input: &[u8],
+    case: &Json,
+    chunk_size: usize,
+    detail: PointDetail,
+    implicit: Option<&cbor::Value>,
+) -> Observation {
     assert_eq!(text(&case["capacity"]["access"]), "forward");
     let (capacity, work, labelling) = limits(&case["capacity"]);
     let inputs = case.get("read");
@@ -434,9 +454,10 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> 
             .collect()
     });
     let start = || {
-        let signatures = inputs.map_or_else(SignatureInputs::default, |inputs| {
-            signature_inputs(inputs, &public_keys)
-        });
+        let signatures = inputs.map_or_else(
+            || whole::implicit_keys(implicit.expect("implicit P7 key inputs")),
+            |inputs| signature_inputs(inputs, &public_keys),
+        );
         Stream::core_with_work(capacity, work, signatures, None)
     };
     let mut stream = start();
@@ -492,7 +513,8 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> 
             ("listing", Json::array(delivery.listing.iter().cloned())),
             ("result_sha256", Json::from(digest(&report).as_str())),
         ];
-        if !matches!(detail, PointDetail::Work) {
+        // The schedule names the output fields at each boundary.
+        if !matches!(detail, PointDetail::Work) && point.get("segments").is_some() {
             fields.extend(prefix::details(&report));
         }
         points.push(Json::object(fields));
@@ -533,12 +555,25 @@ fn observe_job(
     if access == "sparse" {
         return sparse::observe(job, suite, case, &input, &measured);
     }
-    if access == "forward" && array(&job["fields"]).len() == 1 {
-        return direct_forward(job, suite, case, &input, &measured);
+    if access == "whole" {
+        return whole::observe(
+            job,
+            suite,
+            case,
+            &input,
+            &measured,
+            inputs.expect("whole inputs"),
+        );
     }
-    if let Some(inputs) = inputs {
-        assert_eq!(access, "whole", "{id}");
-        return whole::observe(job, suite, case, &input, &measured, inputs);
+    if array(&job["fields"]).len() == 1 {
+        return direct_forward(
+            job,
+            suite,
+            case,
+            &input,
+            &measured,
+            inputs.expect("forward inputs"),
+        );
     }
     assert_eq!(access, "forward", "{id}");
     let detail = if supplemental_work {
@@ -548,15 +583,15 @@ fn observe_job(
     } else {
         PointDetail::Prefix
     };
-    let wide = replay(&input, case, input.len(), detail);
+    let wide = replay(&input, case, input.len(), detail, inputs);
     assert!(
-        wide == replay(&input, case, 1, detail),
+        wide == replay(&input, case, 1, detail, inputs),
         "{id}: byte fragmentation changed the observation"
     );
     if id == "P7/stream-chunking.json#0" {
         for chunk_size in [7, 4096] {
             assert!(
-                wide == replay(&input, case, chunk_size, detail),
+                wide == replay(&input, case, chunk_size, detail, inputs),
                 "{id}: {chunk_size}-byte chunks changed the observation"
             );
         }
@@ -590,17 +625,19 @@ fn observe_job(
 
 /// Exercise the whole received prefix at declared end with both chunkings.
 /// P7 §3.7 omits the reference encoder under forward access.
-fn direct_forward(job: &Json, suite: &str, case: &Json, input: &[u8], measured: &str) -> Json {
+fn direct_forward(
+    job: &Json,
+    suite: &str,
+    case: &Json,
+    input: &[u8],
+    measured: &str,
+    keys: &cbor::Value,
+) -> Json {
     let id = text(&job["id"]);
-    let [readers, registry, profiles, capacity, marks, keys] = whole::declaration(case);
-    assert_eq!(prefix::uint(&readers), 1, "{id}");
-    assert_eq!(prefix::uint(&registry), crate::v2::REGISTRY_VERSION, "{id}");
-    assert_eq!(prefix::array(&capacity)[10], cbor::Value::from(2_u8));
-    assert_eq!(prefix::array(&profiles), []);
-    assert_eq!(prefix::array(&marks), [cbor::Value::from(1_u8)]);
+
     let (limits, work, labelling) = limits(&case["capacity"]);
     let read = |width| {
-        let mut stream = Stream::core_with_work(limits, work, whole::implicit_keys(&keys), None);
+        let mut stream = Stream::core_with_work(limits, work, whole::implicit_keys(keys), None);
         let mut delivery = Delivered::default();
         feed_to(&mut stream, &mut delivery, input, width)
             .unwrap_or_else(|error| panic!("{id}: {error:?}"));
@@ -622,6 +659,30 @@ fn direct_forward(job: &Json, suite: &str, case: &Json, input: &[u8], measured: 
 #[ignore = "requires the authenticated external GTS suite and current job list"]
 fn registry_three_forward_results() {
     run_selection(Selection::DirectForward);
+}
+
+pub(super) const PREFIX_JOBS: &[&str] = &[
+    "P7/stream-chunking.json#0",
+    "P7/stream-end-declared.json#0",
+    "P7/stream-every-prefix.json#0",
+    "P7/stream-every-prefix.json#1",
+    "P7/stream-every-prefix.json#2",
+    "P7/stream-prefix-guarantee.json#0",
+    "P7/stream-prefix-guarantee.json#1",
+    "P7/stream-prefix-guarantee.json#2",
+    "P7/stream-prefix-guarantee.json#3",
+    "P7/stream-prefix-guarantee.json#4",
+];
+
+fn forward_result(job: &Json) -> bool {
+    if text(&job["access"]) != "forward" || PREFIX_JOBS.contains(&text(&job["id"])) {
+        return false;
+    }
+    match array(&job["fields"]) {
+        [field] => text(field) == "read_result",
+        [result, points] => text(result) == "read_result" && text(points) == "stream_points",
+        _ => false,
+    }
 }
 
 pub(super) fn run_jobs(expected: &[&str]) {
@@ -690,12 +751,7 @@ fn run_selection(selection: Selection<'_>) {
     let mut description = None;
     for job in &jobs {
         match selection {
-            Selection::DirectForward
-                if text(&job["access"]) != "forward"
-                    || !matches!(array(&job["fields"]), [field] if text(field) == "read_result") =>
-            {
-                continue;
-            }
+            Selection::DirectForward if !forward_result(job) => continue,
             Selection::Whole if !whole::requested(job) => continue,
             Selection::Sparse if text(&job["access"]) != "sparse" => continue,
             _ => {}
@@ -708,13 +764,28 @@ fn run_selection(selection: Selection<'_>) {
         }
         let (_, document) = description.as_ref().expect("loaded case description");
         let case = &array(&document["cases"])[row];
-        let inputs = if matches!(selection, Selection::Whole) {
-            let Some(inputs) = whole::core_inputs(case) else {
-                continue;
-            };
-            Some(inputs)
-        } else {
-            None
+        let inputs = match selection {
+            Selection::Whole => {
+                let Some(inputs) = whole::core_inputs(case) else {
+                    continue;
+                };
+                Some(inputs)
+            }
+            Selection::DirectForward | Selection::Forward(_)
+                if !array(&job["fields"])
+                    .iter()
+                    .any(|field| text(field) == "result") =>
+            {
+                let [readers, registry, profiles, capacity, marks, keys] = whole::declaration(case);
+                if prefix::uint(&readers) != 1 || !prefix::array(&profiles).is_empty() {
+                    continue;
+                }
+                assert_eq!(prefix::uint(&registry), crate::v2::REGISTRY_VERSION, "{id}");
+                assert_eq!(prefix::array(&capacity)[10], cbor::Value::from(2_u8));
+                assert_eq!(prefix::array(&marks), [cbor::Value::from(1_u8)]);
+                Some(keys)
+            }
+            _ => None,
         };
         let observed = observe_job(&root, job, &suite, case, inputs.as_ref());
         writeln!(writer, "{}", json::write_compact(&observed)).expect("write observation");
@@ -725,7 +796,7 @@ fn run_selection(selection: Selection<'_>) {
         match selection {
             Selection::Forward(expected) => expected.len(),
             Selection::Whole => 2_429,
-            Selection::DirectForward => 48,
+            Selection::DirectForward => 89,
             Selection::Sparse => 100,
         },
         "selected observation count"

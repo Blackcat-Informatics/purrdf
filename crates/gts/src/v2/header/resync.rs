@@ -28,7 +28,17 @@ pub(in crate::v2) struct ResyncMarker {
     matched: usize,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static MARKER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ResyncMarker {
+    #[cfg(test)]
+    pub(in crate::v2) fn steps() -> usize {
+        MARKER_STEPS.get()
+    }
+
     pub(in crate::v2) const BYTES: &'static [u8; 20] = PATTERN;
 
     pub(in crate::v2) const fn prefix_len(&self) -> usize {
@@ -36,6 +46,8 @@ impl ResyncMarker {
     }
 
     pub(in crate::v2) fn advance(&mut self, byte: u8) -> bool {
+        #[cfg(test)]
+        MARKER_STEPS.set(MARKER_STEPS.get() + 1);
         if byte != PATTERN[self.matched] {
             // The initial byte does not occur within the pattern.
             debug_assert!(!PATTERN[1..].contains(&PATTERN[0]));

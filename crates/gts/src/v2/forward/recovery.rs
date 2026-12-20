@@ -422,12 +422,14 @@ impl Scanner {
                 candidate.bytes.try_reserve(1)?;
                 candidate.bytes.push(byte);
             }
-            let previous = self.marker.prefix_len();
-            let hit = self.marker.advance(byte);
-            let matched = self.marker.prefix_len();
-            if hit {
-                let start = self.position - ResyncMarker::BYTES.len() as u64;
-                if start < starts_before {
+            // A candidate may need more bytes after the final eligible
+            // marker start. Only finish prefixes that began in the run.
+            if self.position - self.marker.prefix_len() as u64 <= starts_before {
+                let previous = self.marker.prefix_len();
+                let hit = self.marker.advance(byte);
+                let matched = self.marker.prefix_len();
+                if hit {
+                    let start = self.position - ResyncMarker::BYTES.len() as u64;
                     if self.candidate.is_none() {
                         self.candidate = Some(Candidate::new(
                             start,
@@ -438,21 +440,21 @@ impl Scanner {
                         self.alternatives.try_reserve(1)?;
                         self.alternatives.push_back(start);
                     }
-                }
-                self.past.update(ResyncMarker::BYTES);
-                hashed = index + 1;
-            } else if matched == 1 || (previous != 0 && matched == 0) {
-                // A possible marker stays outside the digest until the
-                // next byte decides whether its start is a candidate.
-                if previous == 0 {
-                    self.past.update(&bytes[hashed..index]);
-                } else {
-                    self.past.update(&ResyncMarker::BYTES[..previous]);
-                    if matched == 0 {
-                        self.past.update(&[byte]);
+                    self.past.update(ResyncMarker::BYTES);
+                    hashed = index + 1;
+                } else if matched == 1 || (previous != 0 && matched == 0) {
+                    // A possible marker stays outside the digest until the
+                    // next byte decides whether its start is a candidate.
+                    if previous == 0 {
+                        self.past.update(&bytes[hashed..index]);
+                    } else {
+                        self.past.update(&ResyncMarker::BYTES[..previous]);
+                        if matched == 0 {
+                            self.past.update(&[byte]);
+                        }
                     }
+                    hashed = index + 1;
                 }
-                hashed = index + 1;
             }
             if let Some(recovered) = self.current(budget)? {
                 return Ok((index + 1, Some(recovered)));
@@ -470,8 +472,7 @@ impl Scanner {
     /// Whether every marker that starts before `starts_before` has been seen
     /// and decided, so the rest of the range can hold no candidate.
     const fn settled_before(&self, starts_before: u64) -> bool {
-        self.candidate.is_none()
-            && self.position >= starts_before.saturating_add(ResyncMarker::BYTES.len() as u64 - 1)
+        self.candidate.is_none() && self.position - self.marker.prefix_len() as u64 >= starts_before
     }
 
     fn current(&mut self, budget: &mut PayloadBudget) -> Result<Option<Recovered>, ScanError> {

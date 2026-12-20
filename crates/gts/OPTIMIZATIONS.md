@@ -26,17 +26,13 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 - **Shared recovery lookahead.** A failed item in `v2::forward::Stream` is
   decided once its 4 KiB resynchronization lookahead is held. When the item
   after it fails as well, its run takes over the walked lookahead and its
-  buffer instead of walking, copying and replaying the same bytes again, and
-  the candidate scan stops once every marker that could start inside the
-  failed item has been seen. Adjacent failed items that hold no marker
-  candidate therefore cost their own bytes plus one lookahead, not one
-  lookahead each; a failed item that holds a candidate still scans up to the
-  lookahead for its decision. The charge for the held items of a loss reads
-  the opaque items of the held bytes once: a later loss continues the run of
-  opaque items its predecessor read instead of reading them again. Every
-  decision is made at the same input position, so events and results are
-  unchanged. A live observation scans eligible complete items and
-  undelimitable regions in the retained bytes. Only a declared end adds
+  buffer. The matcher stops at the end of the failed item unless a
+  partial marker starts inside it. Only an unresolved candidate needs
+  further bytes after the marker decision. Adjacent failures without
+  candidates cost their own bytes plus one lookahead. The charge for
+  held opaque items continues from the previous walk. A live observation
+  scans eligible complete items and undelimitable regions in the retained
+  bytes, including segments with unavailable links. Only a declared end adds
   the trailing partial item to the search. Each scan uses the result's
   decoded budget and checks at most 104 prefix bytes before verifying the
   declared offset. Only a correctly placed candidate incurs a decoded

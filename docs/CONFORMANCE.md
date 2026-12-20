@@ -133,14 +133,35 @@ Inspect each reported mismatch separately. A successful observation
 run proves execution only. Full qualification requires every requested
 field on every current job, plus the historical coverage audit.
 
+### Explicit certification verification
+
+The native P11 verifier applies the 40 negative input recipes, including
+edits, grant changes, limits and checkpoints. The host trust provider
+requires OpenSSL with the signature algorithms in the P11 fixtures. Use
+`PURRDF_TEST_OPENSSL` to select its absolute path. The default is
+`/usr/bin/openssl`. The observer checks local fixtures against the supplier
+and hashes the edited input. It reports the verification status, the last
+verified head and the relation to a supplied checkpoint. Generic carrier
+admission has a separate contract.
+
+```sh
+export PURRDF_GTS_QUALIFICATION_CERTIFICATION="$OUT/certification.jsonl"
+cargo test --locked -p purrdf-gts --test v2_certification -- --exact --ignored \
+  registry_three_certification_observations
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P11/negative.json --compare "$OUT/certification.jsonl"
+```
+
 ### Forward results, sparse queries and historical controls
 
 Use the same current schedule and verified inputs. The forward observer
-runs the 48 jobs that request only a final forward `read_result`. Feed
-the full input and then repeat with one-byte chunks. Compare the reports
-at declared end, including every segment, recovered opener, earlier damage
-and charge refusal. The sparse observer
-executes the 99 range queries and the index admission case. For each
+runs 48 jobs that request only a final forward `read_result` and 41
+additional core jobs that also request `stream_points`. The ten prefix
+jobs in the CI selection have separate output. Feed the full input up
+to each requested boundary and then repeat with one-byte chunks. Compare
+the arrival listing, report digest and requested finding and fold fields
+at each point. At declared end include every segment, recovered opener,
+earlier damage and charge refusal. The sparse observer executes the 99 range queries and the index admission case. For each
 query, the host records every requested range including a failed request.
 `RangeAnswer::charged` also includes charges for decompressed bytes.
 The two index payloads in the admission case use the given type runs
@@ -174,7 +195,8 @@ from the observation stream. To compare all observed jobs together, run
 
 ```sh
 cat "$OUT/whole.jsonl" "$OUT/forward.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
-  "$OUT/prefix.observed.jsonl" "$OUT/observed-nested.jsonl" > "$OUT/observed.jsonl"
+  "$OUT/prefix.observed.jsonl" "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
+  > "$OUT/observed.jsonl"
 python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/observed.jsonl"
 ```

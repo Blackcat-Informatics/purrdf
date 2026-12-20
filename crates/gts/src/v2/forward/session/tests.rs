@@ -4945,16 +4945,5 @@ fn a_frame_decided_before_a_stop_takes_the_verdict_it_would_take_after_it() {
 #[test]
 #[ignore = "requires the authenticated external GTS suite and a comparison job list"]
 fn registry_three_forward_prefix_observations() {
-    qualification::run_jobs(&[
-        "P7/stream-chunking.json#0",
-        "P7/stream-end-declared.json#0",
-        "P7/stream-every-prefix.json#0",
-        "P7/stream-every-prefix.json#1",
-        "P7/stream-every-prefix.json#2",
-        "P7/stream-prefix-guarantee.json#0",
-        "P7/stream-prefix-guarantee.json#1",
-        "P7/stream-prefix-guarantee.json#2",
-        "P7/stream-prefix-guarantee.json#3",
-        "P7/stream-prefix-guarantee.json#4",
-    ]);
+    qualification::run_jobs(qualification::PREFIX_JOBS);
 }

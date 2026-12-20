@@ -147,26 +147,33 @@ impl<'keys> Stream<'keys> {
             if let Some(rejection) = self.dispatch_rejection {
                 // No ordinary item after a rejected first item can open the file.
                 // Only a resync accepted by the recovery scan can replace R1.
-                let recovery = if !self.dispatch_stopped {
+                let projected = if !self.dispatch_stopped {
                     self.project_recovery(
                         &mut self.context.payload.clone(),
                         &mut EndOutput::at_point(end, &mut |_| {}),
                     )
                     .map_err(io::Error::other)?
-                    .and_then(|recovery| recovery.finding)
                 } else {
                     None
                 };
+                let recovery = projected.and_then(|result| result.finding);
                 if matches!(recovery, Some(RecoveryFinding::Recovered { .. })) {
                     return Ok(false);
                 }
+                // A placed candidate has its own nesting root. Its refusal
+                // ends the read even when its enclosing item is foreign.
+                let depth = projected
+                    .and_then(|result| result.projection)
+                    .and_then(|observation| observation.point.tail)
+                    .or(self.stop)
+                    .filter(|tail| matches!(tail, Tail::NestingDepth { .. }));
                 let failed = self
                     .stop
                     .filter(|tail| matches!(tail, Tail::ReadFailed { .. }));
                 (
-                    Some(rejection.finding()),
+                    Some(depth.map_or_else(|| rejection.finding(), FileReportFinding::from)),
                     failed.map(FileReportFinding::from),
-                    super::file_end_at(failed, FileEnd::NoCommit),
+                    super::file_end_at(depth.or(failed), FileEnd::NoCommit),
                     0,
                     recovery_capacity(recovery),
                 )

@@ -12,9 +12,11 @@ fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
     let current = SegmentWriter::new_structural_indexed(Vec::new())
         .unwrap()
         .into_inner();
-    for repeated in [false, true] {
+    // A future registry with an unavailable hash still requires recovery.
+    let skipped = vec![0x87, 1, 2, 4, 7, 0x81, 1, 0x81, 1, 0x81, 1];
+    for (header, repeated) in [(&current, false), (&current, true), (&skipped, false)] {
         for prefix in [&[0xff][..], &[0x58, 0xff], &[0x41]] {
-            let mut bytes = current.clone();
+            let mut bytes = header.clone();
             let mut expected = Vec::new();
             if repeated {
                 bytes.push(0x41);
@@ -84,11 +86,12 @@ fn placed_resync_depth_stops_before_any_later_candidate() {
         .unwrap()
         .into_inner();
     for depth in [NESTING_LIMIT, NESTING_LIMIT + 1] {
-        for adjacent in [false, true] {
-            let mut bytes = current.clone();
-            if adjacent {
-                bytes.push(0);
-            }
+        for prefix in [
+            Vec::new(),
+            current.clone(),
+            [current.as_slice(), &[0]].concat(),
+        ] {
+            let mut bytes = prefix;
             let boundary = bytes.len() as u64;
             bytes.extend([0x59, 0, 0]);
             let start = bytes.len();
@@ -118,21 +121,36 @@ fn placed_resync_depth_stops_before_any_later_candidate() {
                     bytes.extend(u16::try_from(padding - 3).unwrap().to_be_bytes());
                     bytes.resize(short + padding, 0);
                 }
-                let ReadGraph::Second(whole) =
-                    crate::v2::read(&bytes, ReadCapacity::default()).unwrap()
-                else {
-                    panic!()
-                };
+                let signatures = SignatureInputs::default();
+                let whole = crate::v2::read_with_file_outcome(
+                    &bytes,
+                    crate::v2::ReadLimits::default(),
+                    &signatures,
+                    None,
+                )
+                .unwrap();
                 let tail = (depth > NESTING_LIMIT).then_some(Tail::NestingDepth {
                     offset: refused,
                     boundary,
                     count: depth as u64,
                 });
-                if tail.is_some() {
-                    assert_eq!(whole.item_refusal.map(|r| r.offset as u64), Some(refused));
-                    assert_eq!(whole.resynchronizations, []);
-                } else {
-                    assert_eq!(whole.resynchronizations[0].offset, start);
+                let mut unopened = Vec::new();
+                match whole {
+                    crate::v2::WholeFileRead::Unopened(file) => {
+                        assert!(boundary == 0 && tail.is_some());
+                        file.write(&mut unopened).unwrap();
+                    }
+                    crate::v2::WholeFileRead::Opened(file) => {
+                        let ReadGraph::Second(whole) = file.graph else {
+                            panic!()
+                        };
+                        if tail.is_some() {
+                            assert_eq!(whole.item_refusal.map(|r| r.offset as u64), Some(refused));
+                            assert_eq!(whole.resynchronizations, []);
+                        } else {
+                            assert_eq!(whole.resynchronizations[0].offset, start);
+                        }
+                    }
                 }
                 for width in [1, bytes.len()] {
                     let mut stream = Stream::new(ReadCapacity::default());
@@ -152,8 +170,22 @@ fn placed_resync_depth_stops_before_any_later_candidate() {
                     assert_eq!(
                         cursor.observed_point().unwrap().tail,
                         tail,
-                        "depth {depth} adjacent {adjacent} padding {padding}"
+                        "depth {depth} boundary {boundary} padding {padding}"
                     );
+                    if boundary == 0 {
+                        let mut encoded = Vec::new();
+                        let dispatched = stream
+                            .write_dispatch_read_result(
+                                true,
+                                &bytes,
+                                ReadLabellingLimits::default(),
+                                |_, _| panic!(),
+                                &mut encoded,
+                            )
+                            .unwrap();
+                        assert_eq!(dispatched, tail.is_some());
+                        assert!(encoded.ends_with(&unopened), "{encoded:?} vs {unopened:?}");
+                    }
                     assert_eq!(
                         openers.first().copied(),
                         tail.is_none().then_some(start as u64)
@@ -162,6 +194,22 @@ fn placed_resync_depth_stops_before_any_later_candidate() {
             }
         }
     }
+}
+
+/// The candidate matcher must stay within two steps per input byte even
+/// when every retained item at a declared end has independently lost framing.
+#[test]
+fn adjacent_losses_bound_observation_marker_work() {
+    use crate::v2::header::ResyncMarker;
+    let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    bytes.resize(bytes.len() + 1000, 0);
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&bytes, |_| {}).unwrap();
+    let before = ResyncMarker::steps();
+    let mut cursor = ResultCursor::default();
+    stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+    let steps = ResyncMarker::steps() - before;
+    assert!((1..=2 * bytes.len()).contains(&steps), "{steps} steps");
 }
 
 /// The shared recovery charge and location survive adjacent failed items

@@ -418,10 +418,12 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
     }
 }
 
-#[test]
-fn reference_negative_cases_keep_only_the_previously_verified_head() {
+/// Evaluate the supplier's edits, policy and checkpoint without consulting
+/// the expected outcome. Each digest covers the edited verification input.
+fn negative_cases(bad: &json::Value) -> Vec<(String, json::Value)> {
+    use json::Value as Json;
+    let mut observations = Vec::new();
     let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
-    let bad = json::read(include_str!("fixtures/v2/P11/negative.json")).unwrap();
     let dir = purrdf_testkit::TempDir::for_unit_test().unwrap();
     let cases = manifest["cases"].as_array().unwrap();
     let head = |name: &str| {
@@ -463,11 +465,8 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
         if let Some(size) = case.get("truncate") {
             raw.truncate(size.as_u64().unwrap() as usize);
         }
-        assert_eq!(
-            hex::encode(&purrdf_hash::sha2::Sha256::digest(&raw)),
-            case["sha256"].as_str().unwrap(),
-            "{name}"
-        );
+        let measured = hex::encode(&purrdf_hash::sha2::Sha256::digest(&raw));
+        assert_eq!(measured, case["sha256"].as_str().unwrap(), "{name}");
         let scope = Policy {
             archive: hex::decode_32(manifest["archive"].as_str().unwrap()).unwrap(),
             purpose: manifest["purpose"].as_str().unwrap(),
@@ -521,11 +520,21 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
         {
             assert!(trust.allowed.remove(oid));
         }
-        if case["expect"]["status"].as_str() == Some("invalid_policy") {
-            assert!(trust.validate().is_err(), "{name}");
+        if let Err(error) = trust.validate() {
+            assert_eq!(
+                error.kind,
+                certification::TrustKind::Invalid,
+                "{name}: {error}"
+            );
+            observations.push((
+                measured,
+                Json::object([
+                    ("status", Json::from("invalid_policy")),
+                    ("head", Json::Null),
+                ]),
+            ));
             continue;
         }
-        trust.validate().unwrap();
         let mut limits = LIMITS;
         if let Some(rule) = case.get("limits") {
             for (field, current) in [
@@ -556,44 +565,41 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
                 "{name}"
             );
         }
-        let expected_status = match case["expect"]["status"].as_str().unwrap() {
-            "invalid" => Status::Invalid,
-            "refused" => Status::Refused,
-            "untrusted" => Status::Untrusted,
-            "certified" => Status::Certified,
-            "absent" => Status::Absent,
-            "torn" => Status::Torn,
-            "checkpoint_mismatch" => Status::CheckpointMismatch,
-            other => panic!("{other}"),
-        };
-        let expected_relation = match case["expect"]
-            .get("checkpoint_relation")
-            .and_then(json::Value::as_str)
-        {
-            None => CheckpointRelation::NotSupplied,
-            Some("exact") => CheckpointRelation::Exact,
-            Some("ancestor") => CheckpointRelation::Ancestor,
-            Some("unseen") => CheckpointRelation::Unseen,
-            _ => panic!("unexpected relation"),
-        };
-        assert_eq!(
-            report.status, expected_status,
-            "{name}: {:?}",
-            report.failure
-        );
-        assert_eq!(report.checkpoint, expected_relation, "{name}");
         if let Some(pin) = pin {
             assert_eq!(
                 report.matches_checkpoint(&pin),
-                expected_status == Status::Certified,
+                report.status == Status::Certified,
                 "{name}"
             );
         }
-        assert_eq!(
-            report.head,
-            case["expect"]["head"].as_str().map(head),
-            "{name}"
-        );
+        let status = match report.status {
+            Status::Invalid => "invalid",
+            Status::Refused => "refused",
+            Status::Untrusted => "untrusted",
+            Status::Certified => "certified",
+            Status::Absent => "absent",
+            Status::Torn => "torn",
+            Status::CheckpointMismatch => "checkpoint_mismatch",
+            Status::UncertifiedSuffix => "uncertified_suffix",
+        };
+        let verified = report.head.as_ref().map_or(Json::Null, |observed| {
+            cases
+                .iter()
+                .find(|candidate| head(candidate["name"].as_str().unwrap()) == *observed)
+                .unwrap_or_else(|| panic!("{name}: unknown verified head {observed:?}"))["name"]
+                .clone()
+        });
+        let mut fields = vec![("status", Json::from(status)), ("head", verified)];
+        let relation = match report.checkpoint {
+            CheckpointRelation::NotSupplied => None,
+            CheckpointRelation::Exact => Some("exact"),
+            CheckpointRelation::Ancestor => Some("ancestor"),
+            CheckpointRelation::Unseen => Some("unseen"),
+        };
+        if let Some(relation) = relation {
+            fields.push(("checkpoint_relation", Json::from(relation)));
+        }
+        observations.push((measured, Json::object(fields)));
         if name == "prefix-sha512" {
             assert_eq!(report.checks.hashes, [Check::Invalid, Check::Valid]);
         }
@@ -607,4 +613,70 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
             assert_eq!(report.checks.signers, [Check::Valid, Check::Invalid]);
         }
     }
+    assert_eq!(observations.len(), 40);
+    observations
+}
+
+#[test]
+fn reference_negative_cases_keep_only_the_previously_verified_head() {
+    let bad = json::read(include_str!("fixtures/v2/P11/negative.json")).unwrap();
+    for (case, (_, outcome)) in bad["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(negative_cases(&bad))
+    {
+        assert_eq!(
+            outcome,
+            case["expect"],
+            "{}",
+            case["name"].as_str().unwrap()
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and an output path"]
+fn registry_three_certification_observations() {
+    use json::Value as Json;
+    use purrdf_hash::sha2::Sha256;
+    use std::io::Write as _;
+
+    let setting = |key| {
+        std::path::PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")))
+    };
+    let root = setting("PURRDF_GTS_QUALIFICATION_VECTORS");
+    let suite = hex::encode(&Sha256::digest(
+        &std::fs::read(root.join("SHA256SUMS")).unwrap(),
+    ));
+    assert_eq!(
+        suite,
+        "e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13"
+    );
+    for entry in std::fs::read_dir(p11::DIR).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        assert_eq!(
+            std::fs::read(root.join("P11").join(&name)).unwrap(),
+            std::fs::read(entry.path()).unwrap(),
+            "certification fixture {name:?}"
+        );
+    }
+    let bad = json::read(include_str!("fixtures/v2/P11/negative.json")).unwrap();
+    let rows = negative_cases(&bad);
+    let output = setting("PURRDF_GTS_QUALIFICATION_CERTIFICATION");
+    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(output).unwrap());
+    for (index, (measured, result)) in rows.into_iter().enumerate() {
+        let row = Json::object([
+            (
+                "id",
+                Json::from(format!("P11/negative.json#{index}").as_str()),
+            ),
+            ("suite_sha256", Json::from(suite.as_str())),
+            ("input_sha256", Json::from(measured.as_str())),
+            ("expect", result),
+        ]);
+        writeln!(writer, "{}", json::write_compact(&row)).unwrap();
+    }
+    writer.flush().unwrap();
 }

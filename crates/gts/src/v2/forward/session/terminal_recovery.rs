@@ -68,6 +68,10 @@ impl Stream<'_> {
                 held.position,
             )
         });
+        let skipped_before = held
+            .as_ref()
+            .zip(self.skipped_items)
+            .map_or(0, |(held, items)| held.position - items);
         let scan = held.map_or(scan, |held| {
             held.candidate.map(|(at, candidate)| (at, Some(candidate)))
         });
@@ -75,12 +79,11 @@ impl Stream<'_> {
             Ok((_, None)) => Ok(None),
             Err(ScanError::Capacity { at, count }) => {
                 let refusal = if let Some((_, _, _, position)) = held_prefix {
-                    self.segment.as_ref().map(|segment| SegmentRecoveryRefusal {
-                        segment: segment.ordinal,
-                        position,
-                        offset: at,
-                        count,
-                    })
+                    self.placed_recovery_refusal(failed.start(), at, count)
+                        .map(|refusal| SegmentRecoveryRefusal {
+                            position,
+                            ..refusal
+                        })
                 } else if self.complete_loss.is_some() {
                     self.placed_complete_recovery_refusal(failed, at, count)
                 } else {
@@ -110,9 +113,9 @@ impl Stream<'_> {
                 point.file_end = super::FileEnd::NotRead;
                 point.tail = Some(tail);
                 point.damage_before_failure = None;
-                point.left_out = self.left_out;
+                point.left_out = self.left_out + skipped_before;
+                point.segment_end = (self.next_ordinal != 0).then_some(boundary);
                 if let Some(segment) = &self.segment {
-                    point.segment_end = Some(boundary);
                     let mut scope = segment.end_chain()?;
                     if let Some((before, ..)) = held_prefix {
                         point.left_out += retain_before_recovery(
@@ -171,7 +174,7 @@ impl Stream<'_> {
                 projection.context.values = self.context.values.suffix();
                 projection.observed = self.limits.items - run.remaining_items();
                 projection.next_ordinal = self.next_ordinal;
-                projection.left_out = self.left_out;
+                projection.left_out = self.left_out + skipped_before;
                 projection.context.visibility = self.context.visibility;
                 let mut previous = self.previous_link();
                 if let Some(segment) = &self.segment {
@@ -346,14 +349,15 @@ impl Stream<'_> {
         let mut rest = held.whole().ok_or(ReadFailure::MissingContent)?;
         while offset < boundary {
             let mut item = self.new_input(offset);
-            let head = self
-                .segment
-                .as_ref()
-                .ok_or(ReadFailure::MissingContent)?
-                .chain
-                .head();
+            let predecessors = || {
+                self.segment
+                    .as_ref()
+                    .map_or(([0; super::DIGEST_LENGTH], None), |segment| {
+                        segment.chain.next_predecessors()
+                    })
+            };
             let super::InputStep::Complete(len) =
-                item.receive_with_lengths(rest, || (*head, None), None)?
+                item.receive_with_lengths(rest, predecessors, None)?
             else {
                 return Err(ReadFailure::MissingContent);
             };
@@ -375,9 +379,14 @@ impl Stream<'_> {
         (end, terminal): (bool, bool),
         budget: &mut PayloadBudget,
     ) -> Result<Option<HeldRecovery<'a>>, ReadFailure> {
-        let Some(segment) = self.segment.as_ref().filter(|_| self.pending.is_none()) else {
+        if self.pending.is_some() {
+            return Ok(None);
+        }
+        let segment = self.segment.as_ref();
+        let Some(first_position) = segment.map(|s| s.next_position).or(self.skipped_items) else {
             return Ok(None);
         };
+        let links = segment.map(|s| (s.registry, s.chain.head()));
         let Some(failed_bytes) = failed.whole() else {
             return Ok(None);
         };
@@ -387,7 +396,7 @@ impl Stream<'_> {
         };
         let mut past = failed_past.clone();
         past.update(first.bytes());
-        let mut position = segment.next_position + 1;
+        let mut position = first_position + 1;
         let mut rest = following;
         let origin = failed.end();
         while !rest.is_empty() {
@@ -395,7 +404,7 @@ impl Stream<'_> {
             let bytes = if let Some(item) = item {
                 if !opaque_item(item)
                     || item
-                        .passes_framing_test(Some((segment.registry, segment.chain.head())), None)
+                        .passes_framing_test(links, None)
                         .map_err(ReadFailure::Framing)?
                 {
                     break;
