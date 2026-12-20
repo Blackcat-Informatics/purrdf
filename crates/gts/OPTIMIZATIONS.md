@@ -74,7 +74,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   so a range check visits only its covered quads. The membership comparison
   reuses term and annotation digests across intervals. A single recorded
   position tells whether an earlier opaque frame prevents comparison.
-  A registry earlier than 3 retains no summary inputs.
+  Only a complete read with a readable registry 3 opener in every segment
+  authorizes summary, substring and source index selection. The whole reader
+  checks its retained openers before granting access. The forward reader
+  records any ineligible opener as it arrives, including at end of input.
+  A verified prefix alone cannot authorize skipping data.
+  For substring selection, discard all filters if an opener is ineligible
+  or a total budget runs out. After final framing, exact scans remain
+  available for verified clear units in readable registry 3 segments.
+  These scans establish no claim about the rest of the file.
 - **String index comparison without a second read.** A registry 3 whole read
   records, for each blob, chunk and pack member, its name and length, and tests
   every key of the unit it names against the filter in place, with no key set

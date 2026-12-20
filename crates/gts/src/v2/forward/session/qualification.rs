@@ -533,25 +533,117 @@ fn replay(
     }
 }
 
+fn observe_result(root: &Path, entry: &str, job: &Json, case: &Json, bytes: &[u8]) -> Json {
+    let access = text(&job["access"]);
+    if entry == collection::ENTRY {
+        assert_eq!(access, "operation");
+        return collection::observe(root, case);
+    }
+    if entry == strings::ENTRY && access == "operation" {
+        return strings::keys(case);
+    }
+    let inputs = &case["read"];
+    assert_eq!(
+        uint(&inputs["registry_version"]),
+        crate::v2::REGISTRY_VERSION
+    );
+    let capacity = case.get("capacities_read").map_or_else(
+        || &case["capacity"],
+        |variants| {
+            array(variants)
+                .iter()
+                .find(|input| text(&input["access"]) == access)
+                .unwrap()
+        },
+    );
+    assert_eq!(text(&capacity["access"]), access);
+    let (second_generation, work, labelling) = limits(capacity);
+    let limits = crate::v2::ReadLimits {
+        second_generation,
+        work,
+        labelling: Some(labelling),
+        ..crate::v2::ReadLimits::default()
+    };
+    let public_keys: Vec<_> = inputs.get("held_keys").map_or_else(Vec::new, |keys| {
+        array(keys)
+            .iter()
+            .map(|key| hex::decode(text(held_fields(key)[2])).unwrap())
+            .collect()
+    });
+    let keys = || {
+        if inputs.get("held_keys").is_some() {
+            signature_inputs(inputs, &public_keys)
+        } else {
+            assert!(inputs.get("trusted_keys").is_none());
+            SignatureInputs::default()
+        }
+    };
+    match entry {
+        payload::ENTRY => {
+            assert_eq!(public_keys.len(), 0, "reference probes have no keys");
+            payload::observe(bytes, limits, case, access)
+        }
+        sources::ENTRY => sources::observe(access, case, bytes, limits, keys),
+        strings::ENTRY => {
+            let supplied = job["references"]
+                .get("evidence_file")
+                .map(|file| whole::input(root, text(file)));
+            assert_eq!(supplied.is_some(), case.get("evidence_file").is_some());
+            strings::observe(
+                access,
+                case,
+                bytes,
+                supplied.as_deref().unwrap_or(bytes),
+                limits,
+                keys,
+            )
+        }
+        summary::ENTRY => summary::observe(access, case, bytes, limits, keys),
+        _ => panic!("unexpected result entry {entry}"),
+    }
+}
+
 fn observe_job(
     root: &Path,
     job: &Json,
     suite: &str,
     case: &Json,
     inputs: Option<&cbor::Value>,
+    document: &Json,
 ) -> Json {
     let id = text(&job["id"]);
     let (entry, _) = id.rsplit_once('#').expect("case entry and row");
     assert_eq!(text(&job["scope"]), "current");
     let access = text(&job["access"]);
     assert_eq!(text(&job["suite_sha256"]), suite);
-    assert!(job.get("recipe").is_none(), "{id}: source needs a recipe");
     let supplemental_work = array(&job["fields"])
         .iter()
         .any(|field| text(field) == "result");
-    let input = whole::input(root, text(&job["input_file"]));
+    let mut input = whole::input(root, text(&job["input_file"]));
+    if entry == locator::ENTRY {
+        locator::derive(&mut input, job, case);
+    } else {
+        assert!(job.get("recipe").is_none(), "{id}: source needs a recipe");
+    }
     let measured = digest(&input);
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
+    if admission::JOBS.contains(&id) {
+        return admission::observe(root, job, suite, case, &input, &measured);
+    }
+    if entry == locator::ENTRY {
+        return locator::observe(root, job, suite, document, case, &input, &measured);
+    }
+    if matches!(
+        entry,
+        summary::ENTRY | payload::ENTRY | strings::ENTRY | sources::ENTRY | collection::ENTRY
+    ) {
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::String(measured)),
+            ("result", observe_result(root, entry, job, case, &input)),
+        ]);
+    }
     if access == "sparse" {
         return sparse::observe(job, suite, case, &input, &measured);
     }
@@ -695,6 +787,9 @@ enum Selection<'a> {
     DirectForward,
     Whole,
     Sparse,
+
+    Indexed,
+    AdmissionAndCollection,
 }
 
 fn settings(key: &str) -> PathBuf {
@@ -732,32 +827,69 @@ fn schedule(key: &str, expected: Option<&str>) -> Vec<Json> {
     jobs
 }
 
+#[test]
+#[ignore = "requires the authenticated external GTS suite and selected job list"]
+fn registry_three_indexed_observations() {
+    run_selection(Selection::Indexed);
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and current job list"]
+fn registry_three_admission_and_collection_observations() {
+    run_selection(Selection::AdmissionAndCollection);
+}
+
 fn run_selection(selection: Selection<'_>) {
     let (root, suite) = vectors();
     let jobs = schedule(
         "PURRDF_GTS_QUALIFICATION_JOBS",
-        (!matches!(selection, Selection::Forward(_))).then_some(CURRENT),
+        match selection {
+            Selection::Indexed => {
+                Some("0d741c6f5aa27afa037cdcbd131f717b944112427c54d250a9676dd2aeed529b")
+            }
+            Selection::Forward(_) => None,
+            _ => Some(CURRENT),
+        },
     );
     if let Selection::Forward(expected) = selection {
         let mut identities: Vec<_> = jobs.iter().map(|job| text(&job["id"])).collect();
         identities.sort_unstable();
         assert_eq!(identities, expected, "selected forward jobs");
     } else {
-        assert_eq!(jobs.len(), 4_397, "current schedule");
+        assert_eq!(
+            jobs.len(),
+            if matches!(selection, Selection::Indexed) {
+                92
+            } else {
+                4_397
+            },
+            "current schedule"
+        );
     }
     let output = settings("PURRDF_GTS_QUALIFICATION_OUTPUT");
     let mut writer = BufWriter::new(File::create_new(&output).expect("new observation output"));
     let mut count = 0;
     let mut description = None;
     for job in &jobs {
+        let id = text(&job["id"]);
+        let (entry, row) = id.rsplit_once('#').expect("case entry and row");
         match selection {
+            Selection::AdmissionAndCollection
+                if entry != collection::ENTRY && !admission::JOBS.contains(&id) =>
+            {
+                continue;
+            }
             Selection::DirectForward if !forward_result(job) => continue,
             Selection::Whole if !whole::requested(job) => continue,
             Selection::Sparse if text(&job["access"]) != "sparse" => continue,
             _ => {}
         }
-        let id = text(&job["id"]);
-        let (entry, row) = id.rsplit_once('#').expect("case entry and row");
+        let row = if let Some((row, access)) = row.split_once('/') {
+            assert_eq!(access, text(&job["access"]), "{id}");
+            row
+        } else {
+            row
+        };
         let row = row.parse::<usize>().expect("numeric row");
         if !matches!(description, Some((name, _)) if name == entry) {
             description = Some((entry, load_json(&root.join(entry))));
@@ -787,7 +919,7 @@ fn run_selection(selection: Selection<'_>) {
             }
             _ => None,
         };
-        let observed = observe_job(&root, job, &suite, case, inputs.as_ref());
+        let observed = observe_job(&root, job, &suite, case, inputs.as_ref(), document);
         writeln!(writer, "{}", json::write_compact(&observed)).expect("write observation");
         count += 1;
     }
@@ -798,6 +930,9 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Whole => 2_429,
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
+
+            Selection::AdmissionAndCollection => admission::JOBS.len() + 9,
+            Selection::Indexed => 92,
         },
         "selected observation count"
     );
@@ -814,7 +949,15 @@ fn registry_three_forward_work_observations() {
     ]);
 }
 
+mod admission;
+mod collection;
+mod indexes;
+mod locator;
+mod payload;
 mod prefix;
+mod sources;
 mod sparse;
+mod strings;
+mod summary;
 mod supplemental;
 mod whole;

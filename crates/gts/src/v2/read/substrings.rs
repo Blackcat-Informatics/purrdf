@@ -205,6 +205,8 @@ pub enum SubstringVisit<N = u64> {
 /// Substring evidence owned by a completed read of an immutable input.
 ///
 /// Verified clear blob and chunk occurrences expose their exact decoded bodies.
+/// A noncurrent opener withholds all filters. Exact scans remain available
+/// for verified clear units in readable registry 3 segments after final framing.
 /// The reader retains their decoded bytes once during the whole read.
 /// Selection cannot switch to another input or accept a replacement body.
 /// The caller authenticates the audience whose opaque label it supplies.
@@ -297,6 +299,14 @@ impl<'a> WholeSubstringRead<'a> {
             checked.blobs = graph.blobs;
         }
         Ok(checked)
+    }
+
+    #[cfg(test)]
+    pub(in crate::v2) fn verified_index_items(&self) -> Vec<u64> {
+        self.occurrences
+            .iter()
+            .filter_map(|unit| unit.index.as_ref().map(|index| index.position + 1))
+            .collect()
     }
 
     /// List the verified clear unit occurrences for the authorized audience.
@@ -686,10 +696,16 @@ impl BodyLocation {
         blobs: &'b [VerifiedBlob<'_>],
         retained_units: &'b [Cow<'_, [u8]>],
     ) -> Option<&'b [u8]> {
-        match self {
+        let bytes = match self {
             Self::Blob(index) => blobs.get(index).map(|blob| blob.bytes.as_ref()),
             Self::Retained(index) => retained_units.get(index).map(Cow::as_ref),
+        };
+        #[cfg(test)]
+        if let Some(body) = bytes {
+            let counter = &crate::v2::frame::BODY_BYTES;
+            counter.set(counter.get() + body.len() as u64);
         }
+        bytes
     }
 }
 
@@ -759,6 +775,18 @@ impl<'a> Substrings<'a> {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    // Both streams ascend by segment. A current segment can supply exact
+    // bytes even when the complete image cannot authorize any index.
+    pub(in crate::v2) fn scans_only(&mut self, current: impl Iterator<Item = u64>) {
+        let mut current = current.peekable();
+        self.occurrences.retain_mut(|record| {
+            let segment = record.target.segment;
+            while current.next_if(|ordinal| *ordinal < segment).is_some() {}
+            record.index = None;
+            current.peek() == Some(&segment)
+        });
     }
 
     pub(super) fn authorize(&mut self, signatures: &[FrameSignatures]) {

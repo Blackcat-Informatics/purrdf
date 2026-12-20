@@ -377,10 +377,17 @@ pub(super) struct SettledSelection {
     pub(super) segments: Vec<SummarySegment>,
     pub(super) frames: Vec<SelectionRecord>,
     parent_bytes: u64,
+    noncurrent_opener: bool,
 }
 
 impl SettledSelection {
     fn opener(&mut self, opener: SegmentOpener) -> Result<(), ReadFailure> {
+        // Only current segments can supply clear bodies. If any opener
+        // fails, discard all interval and index evidence at settlement.
+        if !opener.state.current() {
+            self.noncurrent_opener = true;
+            return Ok(());
+        }
         if let Some(prior) = self.segments.last_mut() {
             prior.end = match opener.preceding_damage {
                 Some(Tail::Torn { offset, .. }) => offset,
@@ -404,7 +411,7 @@ impl SettledSelection {
         replacement: bool,
         capture: Capture,
     ) -> Result<(), ReadFailure> {
-        let capacity_refused = matches!(capture, Capture::SourceIndex(..))
+        let capacity_refused = matches!(capture, Capture::SourceIndex(..) | Capture::Substring)
             && (matches!(
                 frame.checks.payload,
                 PayloadVerdict::Unchecked(PayloadRefusal::TotalDecoded(_))
@@ -517,8 +524,10 @@ impl SettledSelection {
         audience: &'a [u8],
     ) -> Result<WholeSubstringRead<'a>, ReadFailure> {
         let mut evidence = Substrings::default();
+        let mut scans_only = self.noncurrent_opener;
         let mut signatures = Vec::new();
         for mut record in self.frames {
+            scans_only |= record.capacity_refused;
             record.keep_signatures(&mut signatures)?;
             match record.selection {
                 Some(FrameSelection::Units(units)) => {
@@ -545,6 +554,9 @@ impl SettledSelection {
                 }
                 _ => {}
             }
+        }
+        if scans_only {
+            evidence.scans_only(self.segments.iter().map(|segment| segment.ordinal));
         }
         Ok(WholeSubstringRead::from_forward(
             audience,
@@ -629,7 +641,11 @@ impl SettledSelection {
         output.capture_selection(capture);
         let point = stream.observe_end_with(&mut output)?.point;
         admission?;
-        if !point.end || point.position != bytes.len() as u64 || point.tail.is_some() {
+        if (selection.noncurrent_opener && capture != Capture::Substring)
+            || !point.end
+            || point.position != bytes.len() as u64
+            || point.tail.is_some()
+        {
             return Ok(Self::default());
         }
         if let Some(last) = selection.segments.last_mut() {

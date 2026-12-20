@@ -11,18 +11,18 @@ import { GtsReadLimits, admitGtsSubstringRequests, probeGtsSubstrings, ready } f
 await ready();
 
 test("GTS substring batches preserve BigInt targets and typed host refusals", () => {
-  const image = readFileSync(new URL("../../../gts/tests/fixtures/v2/P5/parity-base.bin", import.meta.url));
-  const digest = Buffer.from("768d616e09d0ebde2228f7a5611507825fe8c0b8468dc65fbc7195129d8093bf", "hex");
+  const image = readFileSync(new URL("../../../gts/tests/fixtures/v2/P5/string-index.plain.bin", import.meta.url));
+  const digest = Buffer.from("b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a3", "hex");
   const missing = (1n << 64n) - 1n;
   const limits = GtsReadLimits.defaults();
   const none = new Uint8Array();
   const probe = (
     maxRequests, maxMatches, memberFlags = Uint8Array.of(0, 0),
-    literalLimit = 5n, readLimits = limits, lengths = Uint32Array.of(4, 1),
+    literalLimit = 5n, readLimits = limits, lengths = Uint32Array.of(3, 2),
   ) => probeGtsSubstrings(
-    image, Uint8Array.of(65), BigUint64Array.of(0n, 0n, 0n, 38n, 2n, 0n, missing, 0n, 38n, 2n),
+    image, Uint8Array.of(65), BigUint64Array.of(0n, 0n, 0n, 5n, 2n, 0n, missing, 0n, 5n, 2n),
     memberFlags, Buffer.concat([digest, digest]), lengths,
-    Uint8Array.of(98, 108, 111, 98, 70), readLimits, maxRequests, maxMatches, literalLimit,
+    Uint8Array.of(121, 97, 107, 70, 70), readLimits, maxRequests, maxMatches, literalLimit,
     none, none, none, new Uint32Array(), none,
   );
   try {
@@ -33,11 +33,11 @@ test("GTS substring batches preserve BigInt targets and typed host refusals", ()
       assert.equal(first.segment, 0n);
       assert.equal(first.position, 0n);
       assert.equal(first.member, undefined);
-      assert.equal(first.targetLength, 38n);
+      assert.equal(first.targetLength, 5n);
       assert.deepEqual(first.targetDigest, Uint8Array.from(digest));
-      assert.deepEqual(first.matches, BigUint64Array.of(8n));
+      assert.deepEqual(first.matches, BigUint64Array.of(2n));
       assert.equal(first.coverage, "scanned");
-      assert.equal(first.bodyBytes, 38n);
+      assert.equal(first.bodyBytes, 5n);
       assert.equal(second.position, missing);
       assert.equal(second.coverage, "incomplete");
       assert.equal(second.indexId, undefined);
@@ -83,19 +83,18 @@ test("GTS substring batches preserve BigInt targets and typed host refusals", ()
     }
 
     const pack = readFileSync(new URL(
-      "../../../gts/tests/fixtures/v2/P4/pack-compressed.one-frame.bin", import.meta.url,
+      "../../../gts/tests/fixtures/v2/P5/string-index.members.bin", import.meta.url,
     ));
-    const memberDigest = Buffer.from("fd333553fcd5a9a21f2f02d8975a121d076261ab21681b642bd99ce82fb597ab", "hex");
     const members = probeGtsSubstrings(
-      pack, Uint8Array.of(65), BigUint64Array.of(0n, 0n, 0n, 3n, 1n),
-      Uint8Array.of(1), memberDigest, Uint32Array.of(3), Buffer.from("abc"),
+      pack, Uint8Array.of(65), BigUint64Array.of(0n, 2n, 1n, 5n, 1n),
+      Uint8Array.of(1), digest, Uint32Array.of(3), Buffer.from("yak"),
       limits, 1n, 1n, 3n, none, none, none, new Uint32Array(), none,
     );
     try {
       assert.equal(members.length, 1);
-      assert.equal(members[0].member, 0n);
+      assert.equal(members[0].member, 1n);
       assert.equal(members[0].coverage, "scanned");
-      assert.deepEqual(members[0].matches, BigUint64Array.of(0n));
+      assert.deepEqual(members[0].matches, BigUint64Array.of(2n));
     } finally {
       members.forEach(result => result.free());
     }

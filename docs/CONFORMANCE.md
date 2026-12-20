@@ -34,12 +34,30 @@ Set `GTS` to its absolute checkout path. Choose a new directory under
 `.stage/` for `OUT`. Keep the expanded input archive in a separate
 directory `INPUTS` that contains `vectors/v2`.
 
-### Forward work and prefix results
+### Forward work, prefixes and indexed reads
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on the current jobs in six P7 descriptions. It requires
-three work-credit jobs and ten prefix jobs, without duplicate identities.
+supplier checker on 105 current jobs from eleven descriptions. The P7
+entries cover three work-credit jobs and ten prefix jobs. The indexed
+selection authenticates its own job list and measures every input digest.
+The comparison rejects duplicate identities and missing fields.
+
+| Entry | Jobs | Evidence |
+| --- | ---: | --- |
+| P1 payload references | 14 | Target resolution, capacity, parity and repair |
+| P5 segment summaries | 18 | Claims, written term IDs and range selection |
+| P5 string indexes | 26 | Twenty reads across both access modes and six key sets |
+| P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
+| P10 snapshot locators | 18 | Whole and forward reads of the specified prefixes and suffixes |
+
+Validate the opener of every generation 2 segment before using selection
+evidence. A registry 3 reader declaration alone does not qualify a file.
+Keep diagnostic comparisons of earlier inputs separate from acceptance.
+For substring and source probes, take only the requested coordinates,
+keys, literals and budgets from the case. Derive decisions, signers,
+locations and charges from the native reader. Check exact offsets by
+scanning independently of the filter.
 
 The core entry points `Stream::core_with_work` and
 `read_core_with_file_outcome` read generation 2 with registry 3 and no
@@ -205,22 +223,39 @@ cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
   v2::forward::session::qualification::sparse::registry_three_sparse_observations
 ```
 
+The admission and collection observer compares one P1 shallow typed failure, the P7
+full and structural closing index arrivals and two sealed snapshot
+reads. It checks each claim against the field in the closing index
+and records visibility under the supplied key inputs. The nine P5
+collection operations use the requested probe and output limits.
+Compare each successful batch with individual probes, then scan the
+stream in logical order. An unavailable unit leaves coverage incomplete.
+Report the collection input's probe limit even when the named source
+case uses a different limit.
+
+```sh
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/admission-and-collection.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::registry_three_admission_and_collection_observations
+```
+
 To compare all observed jobs together, run
 
 ```sh
 cat "$OUT/whole.jsonl" "$OUT/forward.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
-  "$OUT/prefix.observed.jsonl" "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
+  "$OUT/prefix.observed.jsonl" "$OUT/indexed.observed.jsonl" \
+  "$OUT/admission-and-collection.jsonl" "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
   "$OUT/heads.jsonl" "$OUT/admission.jsonl" > "$OUT/observed.jsonl"
 python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/observed.jsonl"
 ```
 
-The combined selection emits 2,703 observations. The full comparison
-reports 2,689 matches, 14 differences and 1,694 missing jobs. Five
-differences concern P1 findings. One P6 and two P7 canonical results
-differ because the files have registry 1 headers. Six P11 results
-differ on acceptance of files with an earlier opener. The comparison
-fails when a job is missing or any field differs.
+Compare all 4,397 current jobs. Count a job only when every requested
+field agrees. Report missing jobs and the first field that differs
+for each mismatch. A missing job or differing field fails the comparison.
+Keep file eligibility separate from the comparison count. The pinned
+P6, P7 and P11 cases include earlier openers that prevent canonical
+verification or certification.
 
 ## Single conformance matrix
 

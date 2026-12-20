@@ -1544,6 +1544,32 @@ fn selection_follows_the_frozen_plans() {
         if label == "attested" {
             let truncated = forward(&file[..file.len() - 1]);
             assert!(truncated.summaries().is_empty(), "{label}");
+
+            // A verified prefix cannot authorize exclusions for a file with
+            // a noncurrent opener, even when the last segment is empty.
+            for registry in [3, 4] {
+                let mut tail = FRAME_HEAD;
+                tail[3] = registry;
+                let joined = [file, &tail].concat();
+                let whole = graph_with_fixture_key(&joined, true, ReadCapacity::default());
+                let [prefix] = whole.summaries() else {
+                    panic!("prefix summary")
+                };
+                let checked = SummaryRead::read_forward(
+                    &joined,
+                    NonZeroUsize::MIN,
+                    ReadLimits::default(),
+                    inputs(),
+                )
+                .unwrap();
+                if registry == 3 {
+                    assert_eq!(prefix.select(&test).unwrap(), expected);
+                    assert_eq!(checked.summaries()[0].select(&test).unwrap(), expected);
+                } else {
+                    assert_eq!(prefix.select(&test).unwrap(), SummaryPlan::FULL_SCAN);
+                    assert!(checked.summaries().is_empty());
+                }
+            }
         }
         run += 1;
     }
@@ -2833,19 +2859,29 @@ fn a_string_index_decided_at_the_end_of_the_input_is_compared() {
     assert_eq!(contradicted, Some(SummaryClaim::Contradicted));
 }
 
-/// The complete frozen compressed pack exposes the verified first chunk as
+/// A compressed pack exposes the verified first chunk as
 /// an exact unit without creating a blob declaration for it.
 #[test]
-fn whole_substrings_scan_the_frozen_compressed_chunk() {
+fn whole_substrings_scan_a_compressed_chunk() {
     use purrdf_gts::v2::{
-        ReadLimits, SignatureInputs, SubstringCoverage, SubstringTarget, ValueName,
-        WholeSubstringRead,
+        FrameCompression, PackMember, ReadLimits, SignatureInputs, SubstringCoverage,
+        SubstringTarget, ValueName, WholeSubstringRead,
     };
 
-    let file = include_bytes!("fixtures/v2/P4/pack-compressed.one-frame.bin");
+    let mut chunk = [0_u8; 1024];
+    chunk[..3].copy_from_slice(b"abc");
+    let mut writer = writer(0).compressed(FrameCompression::level(3).unwrap());
+    writer
+        .add_pack(
+            &[PackMember::Chunk(&chunk)],
+            NonZeroUsize::new(chunk.len()).unwrap(),
+        )
+        .unwrap();
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
     let audience = b"attachments";
     let checked = WholeSubstringRead::read(
-        file,
+        &file,
         ReadLimits::default(),
         &SignatureInputs::default(),
         audience,
@@ -2855,7 +2891,7 @@ fn whole_substrings_scan_the_frozen_compressed_chunk() {
         segment: 0,
         position: 0,
         member: Some(0),
-        name: ValueName::of(b"abc"),
+        name: ValueName::of(&chunk),
     };
     let mut offsets = Vec::new();
     let found = checked
@@ -2866,7 +2902,12 @@ fn whole_substrings_scan_the_frozen_compressed_chunk() {
         purrdf_gts::v2::SubstringDecision::Unknown
     );
     assert_eq!(found.plan.index_id, None);
-    assert_eq!(found.coverage, SubstringCoverage::Scanned { body_bytes: 3 });
+    assert_eq!(
+        found.coverage,
+        SubstringCoverage::Scanned {
+            body_bytes: chunk.len() as u64
+        }
+    );
     assert_eq!(offsets, [0]);
     assert!(checked.occurrences(audience).any(|unit| unit == target));
 }
@@ -3103,6 +3144,63 @@ fn substring_plan(value: &json::Value) -> purrdf_gts::v2::SubstringPlan {
         },
         index_id: identifier(&value[2]),
         signer: identifier(&value[3]),
+    }
+}
+
+/// A noncurrent opener strips filter evidence from the entire image. A
+/// verified clear occurrence in a current segment remains scannable.
+#[test]
+fn exact_substring_scans_survive_loss_of_index_authority() {
+    use purrdf_gts::v2::{
+        ReadLimits, SignatureInputs, SubstringCoverage, SubstringDecision, WholeSubstringRead,
+    };
+
+    let file = substring_fixture("string-index.plain.bin");
+    let audience = b"attachments";
+    let mut foreign = FRAME_HEAD;
+    foreign[3] = 4;
+    // Five bytes admit the unit alone. At 35 the index also fits,
+    // but the next segment's unit does not.
+    for (suffix, decoded, indexed) in [
+        (FRAME_HEAD.as_slice(), u64::MAX, true),
+        (&foreign, u64::MAX, false),
+        (&FRAME_HEAD, 5, false),
+        (&foreign, 5, false),
+        (file, 35, false),
+    ] {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.payload.decoded_bytes_per_read = decoded;
+        let image = [file, suffix].concat();
+        let keys = SignatureInputs::default;
+        for found in [
+            WholeSubstringRead::read(&image, limits, &keys(), audience).unwrap(),
+            WholeSubstringRead::read_forward(&image, NonZeroUsize::MIN, limits, keys(), audience)
+                .unwrap(),
+        ] {
+            let [target] = found.occurrences(audience).collect::<Vec<_>>()[..] else {
+                panic!("only the first clear unit fits");
+            };
+            let mut hits = Vec::new();
+            let result = found
+                .search(target, audience, b"yak", 1, |offset| hits.push(offset))
+                .unwrap();
+            assert_eq!(hits, [2]);
+            assert_eq!(
+                result.coverage,
+                SubstringCoverage::Scanned { body_bytes: 5 }
+            );
+            assert_eq!(result.plan.index_id.is_some(), indexed);
+            if !indexed {
+                assert_eq!(result.plan.decision, SubstringDecision::Unknown);
+                assert_eq!(result.plan.signer, None);
+            }
+            let mut joined = Vec::new();
+            let scanned = found
+                .search_joined(&[target, target], audience, b"akk", |at| joined.push(at))
+                .unwrap();
+            assert_eq!(scanned, Some(10));
+            assert_eq!(joined, [3]);
+        }
     }
 }
 
