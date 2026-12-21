@@ -787,10 +787,9 @@ fn private_slots_count_authentication_separately_from_outer_damage() {
     let release = Release::admit(&prefix, pins, ReadLimits::default(), &mut meter()).unwrap();
     let mut ledger = Ledger::default();
     let mut salt = 0;
-    let mut entropy = |bytes: &mut [u8; 32]| {
+    let mut entropy = || {
         salt += 1;
-        bytes.fill(salt);
-        Ok(())
+        Ok([salt; 32])
     };
     let initial = release
         .initialize(
@@ -824,9 +823,7 @@ fn private_slots_count_authentication_separately_from_outer_damage() {
         Mode::Submit,
         Protection::Private {
             key: &mut epoch(&mut ledger),
-            entropy: &mut |_: &mut [u8; 32]| {
-                Err(crate::writer::RandomnessError::new("entropy unavailable"))
-            },
+            entropy: &mut || Err(crate::writer::RandomnessError::new("entropy unavailable")),
         },
         &mut meter(),
     );

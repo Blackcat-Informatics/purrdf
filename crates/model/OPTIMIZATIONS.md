@@ -97,6 +97,10 @@ to borrow an exact declared spelling and admit a copy of any other key.
 
 ### Fixed state layouts
 
+- `Layout::compile_shared` allocates one shared owner for the compiled
+  field table. Images and patches retain that owner without copying the
+  table. Failure to allocate the owner returns a storage error.
+
 - Compilation validates the whole layout once. The overlap check compares each
   pair of runs whose bounding intervals meet and decides a pair of
   progressions by congruence on the element indices, so its cost is quadratic

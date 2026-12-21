@@ -65,7 +65,7 @@ fn check_layout(
     use purrdf::resource::{LayoutBinding, TermFidelity};
 
     let assignments = [("rank", 1), ("limit", 2)];
-    let layout = Arc::new(Layout::compile(LayoutSpec {
+    let layout = Layout::compile_shared(LayoutSpec {
         schema: SchemaSpec {
             fields: assignments
                 .map(|(name, id)| {
@@ -88,9 +88,9 @@ fn check_layout(
                 .into(),
             reserved: vec![],
         },
-    })?);
+    })?;
     let bound = LayoutBinding::new(mapping, &layout, &assignments)?;
-    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([1; 16]))?;
+    let mut image = StateImage::new(layout.try_clone()?, InstanceId([1; 16]))?;
     let mut data = MutableDataset::new(Arc::clone(input));
     let graph = TermValue::iri(SELECTED);
     let mut read_field = |name: &'static str| -> Result<_, Box<dyn std::error::Error>> {

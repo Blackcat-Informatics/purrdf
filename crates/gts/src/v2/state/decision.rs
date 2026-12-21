@@ -4,11 +4,10 @@
 //! P12 decision fields and recovery selection. Integrity of each slot is
 //! established before parsing its local fields. Only the winner names data.
 
-use super::{Bank, Digest, Error, Geometry, Meter, RequestId, Revision};
+use super::{Bank, Digest, Error, Geometry, Meter, RequestId, Revision, protection::Plain};
 
 const PREFIX: usize = 136;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Decision {
     pub(super) bank: Bank,
     pub(super) identifier: Digest,
@@ -16,7 +15,7 @@ pub(super) struct Decision {
     pub(super) image: Digest,
     pub(super) request: RequestId,
     pub(super) directory: Digest,
-    selection: Vec<u8>,
+    selection: Plain,
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
@@ -74,7 +73,7 @@ impl Decision {
         if generation == 0 && bytes.iter().any(|&byte| byte != 0) {
             return Err(Error::Invalid);
         }
-        let selection = super::copy(bytes)?;
+        let selection = Plain(super::copy(bytes)?);
         Ok(Self {
             bank,
             identifier,
@@ -93,7 +92,7 @@ impl Decision {
             [Some(left), Some(right)] if left.generation == 0 && right.generation == 0 => {
                 // Both initial decisions already match the same image pin, zero
                 // request and zero bitmap. Whole-bank directories differ.
-                if !left.selection.is_empty() && left.directory != right.directory {
+                if !left.selection.0.is_empty() && left.directory != right.directory {
                     return Err(Error::Invalid);
                 }
                 Ok(left)
@@ -110,10 +109,10 @@ impl Decision {
     }
 
     pub(super) fn selected(&self, coordinate: usize) -> Result<Bank, Error> {
-        if self.selection.is_empty() {
+        if self.selection.0.is_empty() {
             return Ok(self.bank);
         }
-        let mask = self.selection.get(coordinate / 8).ok_or(Error::Invalid)?;
+        let mask = self.selection.0.get(coordinate / 8).ok_or(Error::Invalid)?;
         Ok(if mask & (1 << (coordinate % 8)) == 0 {
             Bank::Zero
         } else {
@@ -123,7 +122,7 @@ impl Decision {
 
     pub(super) fn page_generation(&self, generation: u64) -> Result<(), Error> {
         if generation > self.generation
-            || (self.selection.is_empty() && generation != self.generation)
+            || (self.selection.0.is_empty() && generation != self.generation)
         {
             return Err(Error::Invalid);
         }
@@ -136,7 +135,7 @@ impl Decision {
         ids: &[Digest],
         meter: &mut Meter,
     ) -> Result<(), Error> {
-        let directory = directory(&self.selection, ids, meter)?;
+        let directory = directory(&self.selection.0, ids, meter)?;
         if directory != self.directory || meter.unit(image)? != self.image {
             return Err(Error::Invalid);
         }
@@ -148,7 +147,7 @@ impl Decision {
         bytes.try_reserve_exact(pages.div_ceil(8))?;
         bytes.resize(pages.div_ceil(8), 0);
         Ok(Selection {
-            bytes,
+            bytes: Plain(bytes),
             bank: Bank::Zero,
             generation: 0,
             request: RequestId::ZERO,
@@ -156,7 +155,7 @@ impl Decision {
     }
 
     pub(super) fn advance(&self, expected: u64, request: RequestId) -> Result<Selection, Error> {
-        if self.selection.is_empty() {
+        if self.selection.0.is_empty() {
             return Err(Error::Unsupported);
         }
         if request.invocation == [0; 32] {
@@ -173,7 +172,7 @@ impl Decision {
             return Err(Error::Stale);
         }
         Ok(Selection {
-            bytes: super::copy(&self.selection)?,
+            bytes: Plain(super::copy(&self.selection.0)?),
             bank: self.bank.other(),
             generation: self.generation.checked_add(1).ok_or(Error::Overflow)?,
             request,
@@ -207,7 +206,7 @@ fn directory(selection: &[u8], ids: &[Digest], meter: &mut Meter) -> Result<Dige
 
 /// A not-yet-published revision 2 selection.
 pub(super) struct Selection {
-    bytes: Vec<u8>,
+    bytes: Plain,
     pub(super) bank: Bank,
     pub(super) generation: u64,
     request: RequestId,
@@ -215,7 +214,7 @@ pub(super) struct Selection {
 
 impl Selection {
     pub(super) fn flip(&mut self, coordinate: usize) -> Result<Bank, Error> {
-        let byte = self.bytes.get_mut(coordinate / 8).ok_or(Error::Invalid)?;
+        let byte = self.bytes.0.get_mut(coordinate / 8).ok_or(Error::Invalid)?;
         let mask = 1 << (coordinate % 8);
         *byte ^= mask;
         Ok(if *byte & mask == 0 {
@@ -232,15 +231,15 @@ impl Selection {
         meter: &mut Meter,
     ) -> Result<Vec<u8>, Error> {
         let image = meter.unit(image)?;
-        let directory = directory(&self.bytes, ids, meter)?;
+        let directory = directory(&self.bytes.0, ids, meter)?;
         let mut out = Vec::new();
-        out.try_reserve_exact(PREFIX + self.bytes.len())?;
+        out.try_reserve_exact(PREFIX + self.bytes.0.len())?;
         out.extend(self.generation.to_le_bytes());
         out.extend(image);
         out.extend(self.request.invocation);
         out.extend(self.request.digest);
         out.extend(directory);
-        out.extend_from_slice(&self.bytes);
+        out.extend_from_slice(&self.bytes.0);
         Ok(out)
     }
 }

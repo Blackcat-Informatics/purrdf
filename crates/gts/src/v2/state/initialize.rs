@@ -15,7 +15,7 @@ use crate::{
         snapshot::{opener, transport::HEADER},
         writer::{Buffer, state::Segment},
     },
-    writer::RandomnessProvider,
+    writer::RandomnessError,
 };
 use purrdf_lex::cbor::head;
 
@@ -27,8 +27,9 @@ pub enum Protection<'a, 'ledger> {
     Private {
         /// Key and atomic allowances for this instance and epoch.
         key: &'a mut EpochKey<'ledger>,
-        /// Cryptographic random source for a fresh salt per slot.
-        entropy: &'a mut dyn RandomnessProvider,
+        /// Return a fresh, independent 32-byte cryptographic salt for
+        /// each slot. Fail if the source cannot supply all the bytes.
+        entropy: &'a mut dyn FnMut() -> Result<[u8; 32], RandomnessError>,
     },
 }
 

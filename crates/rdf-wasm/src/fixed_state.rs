@@ -25,8 +25,6 @@
 //! `bits`, `signed`, `exponent`, `unit`, `dictionary`, `length`, `table` or
 //! `of`. Table values are UTF-8 text.
 
-use std::sync::Arc;
-
 use purrdf::model::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf::model::layout::{
     AccessError, DictionarySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout, LayoutSpec,
@@ -400,7 +398,7 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
             reserved: wire.reserved,
         },
     };
-    let layout = Arc::new(Layout::compile(spec).map_err(|error| Refusal::native(&error))?);
+    let layout = Layout::compile_shared(spec).map_err(|error| Refusal::native(&error))?;
     StateImage::new(layout, InstanceId([0; 16])).map_err(|error| Refusal::native(&error))
 }
 

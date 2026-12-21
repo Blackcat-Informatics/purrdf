@@ -222,7 +222,7 @@ impl<'a> EpochKey<'a> {
     pub(super) fn reserve<'key>(
         &'key mut self,
         count: u64,
-        random: &'key mut dyn crate::writer::RandomnessProvider,
+        random: &'key mut dyn FnMut() -> Result<[u8; 32], crate::writer::RandomnessError>,
     ) -> Result<Writer<'key, 'a>, Error> {
         if !self.report(None).encryptions.permits(count) {
             return Err(Error::KeyCapacity);
@@ -332,7 +332,7 @@ impl Drop for Plain {
 
 pub(super) struct Writer<'key, 'a> {
     key: &'key EpochKey<'a>,
-    random: &'key mut dyn crate::writer::RandomnessProvider,
+    random: &'key mut dyn FnMut() -> Result<[u8; 32], crate::writer::RandomnessError>,
     remaining: u64,
 }
 
@@ -347,10 +347,7 @@ impl Writer<'_, '_> {
         self.remaining = self.remaining.checked_sub(1).ok_or(Error::Denied)?;
         let padded = bytes.len().next_multiple_of(256);
         let aad = self.key.aad(opener, content)?;
-        let mut salt = [0; 32];
-        self.random
-            .fill_randomizer(&mut salt)
-            .map_err(Error::Entropy)?;
+        let salt = (self.random)().map_err(Error::Entropy)?;
         debit_derivation(meter, aad.len())?;
         let derived = Keys::derive(&self.key.secret, &salt, &aad);
         let cipher = Aes256GcmSiv::new(&derived.key);

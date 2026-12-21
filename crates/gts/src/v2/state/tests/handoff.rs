@@ -174,6 +174,7 @@ fn signed(
 
 struct Fence {
     head: super::Head,
+    clone_head: Option<super::Head>,
     token: u64,
     current: u64,
     revoke_on_install: bool,
@@ -208,10 +209,17 @@ impl Installation for Fence {
         if self.authorize(&record.transition, self.approved, record.creation)? != record.grant {
             return Err(Error::Denied);
         }
-        if self.completed == Some(*record)
-            && self.head == record.candidate
-            && self.pending.is_none()
-        {
+        if let Some(completed) = self.completed {
+            let advanced = match self.approved {
+                Origin::Continue(_) => self.head == record.candidate,
+                Origin::Clone => {
+                    self.head == record.transition.source
+                        && self.clone_head == Some(record.candidate)
+                }
+            };
+            if completed != *record || !advanced || self.pending.is_some() {
+                return Err(Error::Conflict);
+            }
             return Ok(Witness::Advanced);
         }
         if self.head != record.transition.source {
@@ -237,6 +245,9 @@ impl Installation for Fence {
         if self.witness(record)? != Witness::Reserved {
             return Err(Error::Denied);
         }
+        if !self.installed.is_empty() {
+            return Err(Error::Conflict);
+        }
         self.installed = bytes.to_vec();
         if self.interrupted {
             return Err(Error::Unproven);
@@ -255,7 +266,10 @@ impl Installation for Fence {
             return Err(Error::Conflict);
         }
         self.completed = Some(*record);
-        self.head = record.candidate;
+        match self.approved {
+            Origin::Continue(_) => self.head = record.candidate,
+            Origin::Clone => self.clone_head = Some(record.candidate),
+        }
         self.pending = None;
         Ok(())
     }
@@ -298,6 +312,7 @@ const RULES: [Mapping<'static>; 2] = [
 fn fence(head: &super::Head) -> Fence {
     Fence {
         head: *head,
+        clone_head: None,
         token: 1,
         current: 1,
         revoke_on_install: false,
@@ -382,10 +397,9 @@ fn rotation_requires_an_exact_mapping_and_reconciles_the_installed_banks() {
     let source = original.open(&inputs);
     let mut ledger = Ledger::default();
     let mut salt = 0;
-    let mut entropy = |out: &mut [u8; 32]| {
+    let mut entropy = || {
         salt += 1;
-        out.fill(salt);
-        Ok(())
+        Ok([salt; 32])
     };
     let working = source
         .initialize(
@@ -596,6 +610,20 @@ fn rotation_requires_an_exact_mapping_and_reconciles_the_installed_banks() {
         Err(Failure::Indeterminate(Error::Incomplete))
     ));
     assert_eq!(delayed.head, head);
+    delayed.revoke_on_install = false;
+    let mut altered_bytes = candidate.bytes().to_vec();
+    altered_bytes[0] ^= 1;
+    assert!(matches!(
+        switched.resume_installation(
+            &mut delayed,
+            &record,
+            &altered_bytes,
+            Some(&mut key),
+            &mut meter()
+        ),
+        Err(Failure::Indeterminate(Error::Mismatch))
+    ));
+    assert_eq!(delayed.installed.len(), 0);
     let mut success = fence(&head);
     let proof = switched
         .publish(
@@ -647,6 +675,40 @@ fn rotation_requires_an_exact_mapping_and_reconciles_the_installed_banks() {
     host.installed[inactive] ^= 1;
     let reopened = target.open(&inputs);
     let restart = Handoff::compare(&source, &restored, &reopened, origin, &mut meter()).unwrap();
+    // The first fence expired after reservation but before any write.
+    // A restarted verifier needs the retained bytes and the original grant.
+    let completed = restart
+        .resume_installation(
+            &mut delayed,
+            &record,
+            candidate.bytes(),
+            Some(&mut key),
+            &mut Meter::new(limits),
+        )
+        .unwrap();
+    assert_eq!(completed.charges, limits);
+    assert_eq!(delayed.head, record.candidate);
+    assert_eq!(delayed.pending, None);
+    assert!(matches!(
+        restart.resume_installation(
+            &mut delayed,
+            &record,
+            candidate.bytes(),
+            Some(&mut key),
+            &mut meter()
+        ),
+        Err(Failure::Indeterminate(Error::Unproven))
+    ));
+    assert!(matches!(
+        restart.resume_installation(
+            &mut host,
+            &record,
+            candidate.bytes(),
+            Some(&mut key),
+            &mut meter()
+        ),
+        Err(Failure::Indeterminate(Error::Conflict))
+    ));
     restart
         .reconcile(&mut host, &record, Some(&mut key), &mut meter())
         .unwrap();
@@ -689,6 +751,30 @@ fn rotation_requires_an_exact_mapping_and_reconciles_the_installed_banks() {
     assert_ne!(independent.instance, head.instance);
     assert_eq!((independent.epoch, independent.generation), (0, 0));
     assert_eq!(independent.image, head.image);
+    let record = cloned
+        .bind(
+            [1; 32],
+            [3; 32],
+            &writable,
+            Some(&mut clone_key),
+            &mut meter(),
+        )
+        .unwrap();
+    cloned
+        .publish(
+            &mut host,
+            &record,
+            &writable,
+            Some(&mut clone_key),
+            &mut meter(),
+        )
+        .unwrap();
+    let confirmed = cloned
+        .reconcile(&mut host, &record, Some(&mut clone_key), &mut meter())
+        .unwrap();
+    assert_eq!(confirmed.initial_witness, Witness::Advanced);
+    assert_eq!(host.clone_head, Some(independent));
+    assert_eq!(host.head, head);
     assert_eq!(separate.encryptions, 4);
 }
 

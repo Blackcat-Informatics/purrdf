@@ -128,14 +128,18 @@ pub trait Installation {
     fn witness(&self, record: &Reservation) -> Result<Witness, Error>;
 
     /// Compare the source witness, exclude concurrent transitions and
-    /// durably reserve this entire record before installation.
+    /// durably reserve this entire record before installation. Require a
+    /// durable independent copy of the exact prepared bytes before reserving.
     ///
     /// # Errors
     /// Reject an expired grant, changed identity or conflicting reservation.
     fn reserve(&mut self, record: &Reservation) -> Result<(), Error>;
 
     /// Durably install the exact candidate in its distinct file without
-    /// discarding old evidence. Recheck the reservation under the fence.
+    /// discarding old evidence. Recheck the exact reservation under the
+    /// fence at the write itself. Allow a restart only if the destination
+    /// is absent or demonstrably incomplete from this reserved installation.
+    /// Never overwrite a complete, unrelated or ambiguous destination.
     ///
     /// # Errors
     /// Report any write, ordering, identity or durability failure.
@@ -411,7 +415,8 @@ impl<'a> Handoff<'a> {
     }
 
     /// Reserve and install the new file once. On uncertainty use
-    /// [`Self::reconcile`] with the independently retained record.
+    /// [`Self::reconcile`] with the independently retained record. Keep
+    /// the prepared bytes separately until the installed copy verifies.
     ///
     /// # Errors
     /// Refuse a stale or unrelated proposal before mutation. Keep both
@@ -441,24 +446,96 @@ impl<'a> Handoff<'a> {
         if bound != *record || host.witness(record).map_err(Refused)? != Witness::Original {
             return Err(Refused(Error::Mismatch));
         }
+        Self::check_budget(record, meter, schedule).map_err(Refused)?;
+        host.reserve(record).map_err(Indeterminate)?;
+        self.install_reserved(host, record, candidate.bytes(), key, meter)
+            .map_err(Indeterminate)
+    }
+
+    fn check_budget(
+        record: &Reservation,
+        meter: &Meter,
+        schedule: Vec<(Resource, u64)>,
+    ) -> Result<(), Error> {
         // Price the exact post-installation verification before the first write.
         let mut budget = meter.preview();
-        budget
-            .debit(Resource::Written, record.representation.length)
-            .map_err(Refused)?;
+        budget.debit(Resource::Written, record.representation.length)?;
         for (resource, amount) in schedule {
-            budget.debit(resource, amount).map_err(Refused)?;
+            budget.debit(resource, amount)?;
         }
-        host.reserve(record).map_err(Indeterminate)?;
-        if host.witness(record).map_err(Indeterminate)? != Witness::Reserved {
-            return Err(Indeterminate(Error::Unproven));
+        Ok(())
+    }
+
+    /// Finish an interrupted installation from the exact independently
+    /// retained candidate under the original durable reservation. Reacquire
+    /// the full fence and establish that installation never completed.
+    /// Use [`Self::reconcile`] for an installed file or a lost reply.
+    /// No new reservation, encryption or effect is authorized.
+    ///
+    /// # Errors
+    /// Keep both files fenced on any uncertainty, including a different
+    /// grant, missing reservation, changed candidate or failed reread.
+    pub fn resume_installation(
+        &self,
+        host: &mut dyn Installation,
+        record: &Reservation,
+        retained: &[u8],
+        mut key: Option<&mut EpochKey<'_>>,
+        meter: &mut Meter,
+    ) -> Result<Evidence<'a>, Failure> {
+        let resume = || {
+            self.authorize(host, record, key.as_deref())?;
+            if host.witness(record)? != Witness::Reserved {
+                return Err(Error::Unproven);
+            }
+            let pin = record.representation;
+            if record.old_file == record.new_file
+                || pin.length > self.target.maximum
+                || retained.len() as u64 != pin.length
+            {
+                return Err(Error::Mismatch);
+            }
+            let ((), schedule) = meter.record(|meter| {
+                Self::read_cost(meter, pin.length)?;
+                self.check_candidate(record, retained, key.as_deref_mut(), meter)
+            })?;
+            Self::check_budget(record, meter, schedule)?;
+            self.install_reserved(host, record, retained, key, meter)
+        };
+        resume().map_err(Failure::Indeterminate)
+    }
+
+    fn install_reserved(
+        &self,
+        host: &mut dyn Installation,
+        record: &Reservation,
+        bytes: &[u8],
+        key: Option<&mut EpochKey<'_>>,
+        meter: &mut Meter,
+    ) -> Result<Evidence<'a>, Error> {
+        self.authorize(host, record, key.as_deref())?;
+        if host.witness(record)? != Witness::Reserved {
+            return Err(Error::Unproven);
         }
-        meter
-            .debit(Resource::Written, record.representation.length)
-            .map_err(Indeterminate)?;
-        host.install(record, candidate.bytes())
-            .map_err(Indeterminate)?;
-        self.reconcile(host, record, key, meter)
+        meter.debit(Resource::Written, record.representation.length)?;
+        host.install(record, bytes)?;
+        self.finish(host, record, key, meter)
+    }
+
+    fn check_candidate(
+        &self,
+        record: &Reservation,
+        bytes: &[u8],
+        key: Option<&mut EpochKey<'_>>,
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        if meter.unit(bytes)? != record.representation.digest {
+            return Err(Error::Mismatch);
+        }
+        if self.verify(bytes, key, meter)? != record.candidate {
+            return Err(Error::Unproven);
+        }
+        Ok(())
     }
 
     /// Reconcile the exact independently retained journal after a restart
@@ -502,11 +579,8 @@ impl<'a> Handoff<'a> {
         bytes.0.try_reserve_exact(size)?;
         bytes.0.resize(size, 0);
         host.reread(record, &mut bytes.0)?;
-        if meter.unit(&bytes.0)? != pin.digest {
-            return Err(Error::Mismatch);
-        }
-        let actual = self.verify(&bytes.0, key, meter)?;
-        if actual != record.candidate || host.witness(record)? != state {
+        self.check_candidate(record, &bytes.0, key, meter)?;
+        if host.witness(record)? != state {
             return Err(Error::Unproven);
         }
         if state == Witness::Reserved {

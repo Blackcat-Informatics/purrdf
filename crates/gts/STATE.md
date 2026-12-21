@@ -140,12 +140,23 @@ permits recovery without the old key. Use `Handoff::prepare` to initialize
 the candidate with new entropy. Bind both file identities, the new
 manifest and the exact candidate representation with `Handoff::bind`.
 
-Durably reserve the transition and install the new file with
-`Handoff::publish`. The external witness can advance only after the
+Before reserving, durably retain the exact prepared bytes independently
+of the installation target. Use `Handoff::publish` to reserve the
+transition and install the new file. Advance the witness only after the
 installed representation and both initial banks verify. Retain the
-journal independently. After a lost reply use `Handoff::reconcile`
-with the exact saved reservation. It can finish a reserved switch
+journal and prepared bytes until reconciliation. After a lost reply
+use `Handoff::reconcile` with the exact saved reservation. It can finish a reserved switch
 or verify an already advanced one. It never installs another file.
+
+If the exact reservation remains pending and the destination is known
+to be absent or incomplete from that installation, reacquire the full
+fence. Readmit both releases and compare the saved export and mapping.
+Use `Handoff::resume_installation` with the original record and retained
+bytes. Verify the entire prepared representation, head and both banks
+before installing. Recheck the destination and reservation at the write.
+A failed fetch, short read or damaged complete file cannot establish
+permission to overwrite. Never regenerate the candidate on restart.
+
 If no matching reservation or advanced witness is available, keep
 both files fenced. Resume the source only after verifying its old
 authority, bytes and absence of a pending reservation independently.
@@ -157,6 +168,8 @@ Release dependent effects only under a separate grant after agreement.
 ## Key custody
 
 Provide fresh entropy and an independent epoch key for private writes.
+Return one complete 32-byte cryptographic salt per slot from the
+`entropy` callback. Report a source failure with `RandomnessError`.
 Implement `Reservations` on durable atomic storage shared by every holder
 of the same secret outside the file's rollback domain. Reserve all slot
 encryptions before using any salt. Never refund them. Reserve a possible

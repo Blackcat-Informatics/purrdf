@@ -12,10 +12,9 @@ use super::{
 };
 use crate::v2::{fields::Fields, working::label};
 use purrdf_model::layout::{
-    Epoch, FieldRef, FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec, PhysicalSpec,
-    PlacementSpec, SchemaSpec, StateImage, Value,
+    AccessError, Epoch, FieldRef, FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec,
+    PhysicalSpec, PlacementSpec, SchemaSpec, SharedLayout, StateImage, Value,
 };
-use std::sync::Arc;
 
 #[derive(Debug)]
 enum Domain {
@@ -39,7 +38,7 @@ struct Column {
 
 #[derive(Debug)]
 pub(super) struct Table {
-    layout: Arc<Layout>,
+    layout: SharedLayout,
     columns: Vec<Column>,
     occurrences: u64,
 }
@@ -377,7 +376,7 @@ impl Table {
         let runs = fields.len() as u64;
         let compilation = runs * runs + widths * sparse.saturating_sub(1) + runs * 128 + 192;
         meter.debit(Resource::Work, occurrences + compilation)?;
-        let layout = Arc::new(Layout::compile(LayoutSpec {
+        let layout = Layout::compile_shared(LayoutSpec {
             schema: SchemaSpec {
                 fields,
                 records: vec![],
@@ -389,7 +388,7 @@ impl Table {
                 placements,
                 reserved: vec![],
             },
-        })?);
+        })?;
         let mut compiled = Vec::new();
         compiled.try_reserve_exact(columns.len())?;
         for (wire, unit, dictionary, count, domain, size, id) in columns {
@@ -429,7 +428,13 @@ impl Table {
             instance: InstanceId([0; 16]),
             sequence: 0,
         };
-        let image = StateImage::open(Arc::clone(&self.layout), epoch, bytes)?;
+        let image = StateImage::open(
+            self.layout.try_clone().map_err(|_| {
+                AccessError::Storage(purrdf_lex::allocation::StorageError::SizeOverflow)
+            })?,
+            epoch,
+            bytes,
+        )?;
         for column in &self.columns {
             for index in 0..column.count {
                 if let Some(value) = image.read(column.handle, index)? {

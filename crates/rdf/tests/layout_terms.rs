@@ -10,8 +10,6 @@
 #[path = "support/typed_literal.rs"]
 mod typed_literal;
 
-use std::sync::Arc;
-
 use typed_literal::literal;
 
 use purrdf_testkit::text::hex_dump;
@@ -19,7 +17,7 @@ use purrdf_testkit::text::hex_dump;
 use purrdf_core::TermValue;
 use purrdf_model::layout::{
     DictionarySpec, EntrySpec, FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec, PhysicalSpec,
-    PlacementSpec, SchemaSpec, StateImage, TableSpec,
+    PlacementSpec, SchemaSpec, SharedLayout, StateImage, TableSpec,
 };
 use purrdf_rdf::resource::{
     Cardinality, Field, LayoutBinding, LayoutTermError, Mapping, TermFidelity, ValueError,
@@ -38,7 +36,7 @@ fn place(field: u32, bit_offset: u64) -> PlacementSpec {
     }
 }
 
-fn layout() -> Arc<Layout> {
+fn layout() -> SharedLayout {
     let spec = LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
@@ -137,7 +135,7 @@ fn layout() -> Arc<Layout> {
             reserved: vec![],
         },
     };
-    Arc::new(Layout::compile(spec).expect("the declaration compiles"))
+    Layout::compile_shared(spec).expect("the declaration compiles")
 }
 
 const FIELDS: &[Field<'static>] = &[
@@ -219,7 +217,8 @@ fn the_admitted_rdf_domain_round_trips() {
     let layout = layout();
     let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
     let binding = LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("bindable");
-    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([7; 16])).expect("allocated");
+    let mut image =
+        StateImage::new(SharedLayout::clone(&layout), InstanceId([7; 16])).expect("allocated");
     let terms = [
         ("temperature", 0, literal("-40", XsdDatatype::Short)),
         ("temperature", 1, literal("0", XsdDatatype::Short)),
@@ -284,7 +283,8 @@ fn a_noncanonical_lexical_form_is_kept_by_value_or_declined() {
     let layout = layout();
     let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
     let binding = LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("bindable");
-    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([7; 16])).expect("allocated");
+    let mut image =
+        StateImage::new(SharedLayout::clone(&layout), InstanceId([7; 16])).expect("allocated");
     let before = image.as_bytes().to_vec();
     let plus = literal("+02", XsdDatatype::Int);
     let declined = binding.write(&mut image, "count", 0, Some(&plus), TermFidelity::Exact);
@@ -332,7 +332,8 @@ fn a_negative_zero_unsigned_is_zero_by_value_and_refused_exactly() {
     let layout = layout();
     let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
     let binding = LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("bindable");
-    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([7; 16])).expect("allocated");
+    let mut image =
+        StateImage::new(SharedLayout::clone(&layout), InstanceId([7; 16])).expect("allocated");
     binding
         .write(
             &mut image,
@@ -381,7 +382,8 @@ fn terms_outside_the_domain_are_refused() {
     let layout = layout();
     let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
     let binding = LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("bindable");
-    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([7; 16])).expect("allocated");
+    let mut image =
+        StateImage::new(SharedLayout::clone(&layout), InstanceId([7; 16])).expect("allocated");
     let cases = [
         (
             "load",
@@ -480,7 +482,7 @@ fn bindings_outside_the_domain_are_refused() {
 
 /// A scaled field with one unsigned 64-bit count and a reference table, for
 /// the scale and table-value boundaries.
-fn scaled_layout(table_value: &[u8]) -> Arc<Layout> {
+fn scaled_layout(table_value: &[u8]) -> SharedLayout {
     let scaled = |id: u32, name: &str, bits: u8, exponent: i8| {
         FieldSpec::new(
             id,
@@ -520,7 +522,7 @@ fn scaled_layout(table_value: &[u8]) -> Arc<Layout> {
             reserved: vec![],
         },
     };
-    Arc::new(Layout::compile(spec).expect("the declaration compiles"))
+    Layout::compile_shared(spec).expect("the declaration compiles")
 }
 
 const SCALED_FIELDS: &[Field<'static>] = &[
@@ -555,7 +557,8 @@ fn a_scale_is_applied_before_the_count_narrows() {
     let layout = scaled_layout(b"alpha");
     let mapping = Mapping::new("http://example.org/Scaled", SCALED_FIELDS).expect("valid mapping");
     let binding = LayoutBinding::new(&mapping, &layout, SCALED_ASSIGNMENTS).expect("bindable");
-    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([3; 16])).expect("allocated");
+    let mut image =
+        StateImage::new(SharedLayout::clone(&layout), InstanceId([3; 16])).expect("allocated");
     for (field, text) in [
         ("big", "1844674407370955161500000000000000000000"),
         ("small", "0"),
@@ -593,7 +596,8 @@ fn a_decimal_spelling_is_canonical_under_exact_fidelity() {
     let layout = layout();
     let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
     let binding = LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("bindable");
-    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([5; 16])).expect("allocated");
+    let mut image =
+        StateImage::new(SharedLayout::clone(&layout), InstanceId([5; 16])).expect("allocated");
     for spelling in ["-0", "1.50", "0.0"] {
         let term = literal(spelling, XsdDatatype::Decimal);
         assert!(
