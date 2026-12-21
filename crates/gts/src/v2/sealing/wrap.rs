@@ -116,6 +116,53 @@ impl RecipientSecretKey {
         target: &[u8; 32],
         packet: &WrappedKey,
     ) -> Result<SegmentKey, WrapError> {
+        self.unwrap_material(opener, target, packet)
+            .map(SegmentKey::from_material)
+    }
+
+    /// The KEM and the fixed HPKE schedule run for each held wrap.
+    /// Derive the segment keys only after the wrap authenticates.
+    pub(super) fn unwrap_bounded(
+        &self,
+        opener: &[u8; 32],
+        target: &[u8; 32],
+        packet: &WrappedKey,
+        budget: Option<&dyn crate::v2::signature::VerificationBudget>,
+    ) -> Result<Result<SegmentKey, WrapError>, crate::v2::read::ReadStop> {
+        let Some(budget) = budget else {
+            return Ok(self.unwrap_key(opener, target, packet));
+        };
+        budget.hash(packet.encapsulation.len() as u64)?;
+        budget.hash(5 + self.public_key().as_bytes().len() as u64)?;
+        let label = (VERSION.len() + SUITE.len()) as u64;
+        // Labelled extracts, expansions and the 32-byte AEAD message.
+        for length in [
+            label + 9 + 104,
+            label + 11,
+            label + 6,
+            2 + label + 3 + 65 + 1,
+            2 + label + 10 + 65 + 1,
+            32,
+        ] {
+            budget.hash(length)?;
+        }
+        let material = match self.unwrap_material(opener, target, packet) {
+            Ok(material) => material,
+            Err(error) => return Ok(Err(error)),
+        };
+        // P8 section 5 extracts the segment secret and expands two keys.
+        for length in [32, 4, 4] {
+            budget.hash(length)?;
+        }
+        Ok(Ok(SegmentKey::from_material(material)))
+    }
+
+    fn unwrap_material(
+        &self,
+        opener: &[u8; 32],
+        target: &[u8; 32],
+        packet: &WrappedKey,
+    ) -> Result<SecretArray<u8, 32>, WrapError> {
         let shared = self.decapsulate(&packet.encapsulation);
         let (key, nonce) = key_and_nonce(&shared, opener, &self.public_key().identifier(), target);
         let mut material = SecretArray::new([0; 32]);
@@ -128,6 +175,6 @@ impl RecipientSecretKey {
                 &packet.wrapped[32..].as_chunks::<16>().0[0],
             )
             .map_err(|_| WrapError)?;
-        Ok(SegmentKey::from_material(material))
+        Ok(material)
     }
 }

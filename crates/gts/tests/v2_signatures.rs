@@ -1308,6 +1308,7 @@ fn a_randomness_refusal_does_not_publish_a_deterministic_signature() {
         panic!("v2")
     };
     assert_eq!(graph.end, FileEnd::AtAuthenticatedCommit);
+    drop(graph);
 
     let mut cosigned = bytes;
     let configured = key.clone().with_randomness(|out| {
@@ -1323,6 +1324,7 @@ fn a_randomness_refusal_does_not_publish_a_deterministic_signature() {
     };
     assert_eq!(graph.end, FileEnd::AtAuthenticatedCommit);
     assert_eq!(graph.signatures.len(), 2);
+    drop(graph);
     let mut seeds = [0; composite::SECRET_KEY_LENGTH];
     configured.export_seeds(&mut seeds);
     let imported = composite::SigningKey::from_bytes(&seeds).unwrap();

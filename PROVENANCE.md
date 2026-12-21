@@ -147,6 +147,11 @@ assigns verification to the first-generation reader. The supplier's
 [registered-parameter vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/4358f86ef368d446a6c5ac221276bf7d903f3e75/vectors/signed)
 provide additional header cases.
 
+Working state uses the [P12 definition, protection, recovery and publication rules](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P12.md).
+The [state examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P12/INDEX.md)
+provide the page geometry, synthetic private inputs and logical write counts.
+Generation 2 exercises use registry 3 throughout the release and working segment.
+
 The GTS generation 2 wire grammar, segment openers, resync candidate tests, frame links and payload checks follow [P1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/7233d0da06d31cf26e03db1af355b4067fd8dcb6/docs/v2/P1.md)
 and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P2.md).
 New openers and the restriction on segment continuation follow P2-15.

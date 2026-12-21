@@ -4,6 +4,7 @@
 //! Bytewise state projections, signed assertions and bounded native snapshot publication.
 
 mod catalog;
+pub(super) use catalog::opener;
 mod descriptor;
 #[cfg(test)]
 pub(in crate::v2) use descriptor::pages::witnesses;

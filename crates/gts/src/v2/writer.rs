@@ -46,6 +46,7 @@ mod retained;
 mod reuse;
 mod sealing;
 mod signature;
+pub(super) mod state;
 mod summary;
 
 pub use append::{

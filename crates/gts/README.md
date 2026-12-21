@@ -257,6 +257,12 @@ payload bytes, and the opener states no segment length, so a segment ends at
 the next opener or the end of the input. Read the one segment you need fully
 afterwards when payload integrity matters.
 
+Use [working state](STATE.md) for an explicit generation 2 field edit.
+`v2::state::Release` checks the immutable release and the field layout.
+The host supplies fenced storage, a trusted head and any private epoch key.
+Keep the working segment terminal. Export a verified image and manifest
+to a separate immutable file before appending observations.
+
 Use `v2::snapshot::SnapshotWriter` to append native layout blocks and publish a
 catalog to a non-seekable sink. The caller supplies the immutable source's
 current length and certified offers with their first eligible source positions.

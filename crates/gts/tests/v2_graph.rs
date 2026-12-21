@@ -171,8 +171,7 @@ fn stream_profile_retracts_the_overlong_projection_when_a_commit_heals() {
     }
     writer.add_blob(b"witness", None).unwrap();
     let mut bytes = writer.into_inner();
-    let graph = second(&bytes);
-    let commit = graph.frame_wire[200];
+    let commit = second(&bytes).frame_wire[200];
     assert_eq!(commit.frame_type, Some(FrameType::Commit as u64));
     let cut = commit.offset + commit.length;
     let item = Item::first(&bytes[commit.offset..cut]).unwrap().unwrap();
@@ -2208,6 +2207,7 @@ fn unknown_critical_frame_stops_only_its_segment_and_keeps_payload_checks() {
         }
         assert_eq!(graph.stopped_frames, [blob_offset]);
         assert_eq!(graph.blobs.len(), 1);
+        drop(graph);
 
         let payload_end = blob_offset + digest - 2;
         bytes[payload_end - 1] ^= 1;
@@ -3240,6 +3240,7 @@ fn a_malformed_envelope_keeps_an_independent_payload_failure() {
         graph.frame_failures.as_slice(),
         [error] if matches!(error.failure, ReadFailure::PayloadDamage(PayloadDamage::PayloadDigest))
     ));
+    drop(graph);
 
     assert_eq!(bytes.pop(), Some(0x80));
     bytes.extend_from_slice(&[0x81, 0]);
@@ -3770,6 +3771,7 @@ fn a_tail_can_overlap_a_preceding_segments_retained_parity_frame() {
     let mut expected = intact.to_vec();
     expected.push(0);
     assert_eq!(graph.repaired.as_deref(), Some(expected.as_slice()));
+    drop(graph);
 
     let mut capacity = ReadCapacity::default();
     capacity.payload.decoded_bytes_per_read = 589;
@@ -4036,6 +4038,7 @@ fn a_damaged_terms_payload_reserves_the_ids_named_by_later_rows() {
     ));
     assert!(matches!(&rows.failure, ReadFailure::Rows(finding)
         if finding.opaque_term && !finding.forward_reference));
+    drop(graph);
 
     let mut longer = damaged;
     longer.push(0);

@@ -348,7 +348,6 @@ impl FramingDamage {
 }
 
 /// The declared media type and verified bytes of an embedded blob.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct VerifiedBlob<'a> {
     /// Blob identity and length.
@@ -357,6 +356,17 @@ pub struct VerifiedBlob<'a> {
     pub media_type: Option<Cow<'a, str>>,
     /// Verified payload, borrowed for plain storage.
     pub bytes: Cow<'a, [u8]>,
+    pub(super) protected: bool,
+}
+
+purrdf_hash::debug_non_exhaustive!(VerifiedBlob<'_> {});
+
+impl Drop for VerifiedBlob<'_> {
+    fn drop(&mut self) {
+        if self.protected {
+            super::Plaintext::wipe_owned(&mut self.bytes);
+        }
+    }
 }
 
 /// A graph read could not verify or interpret the item at this byte offset.

@@ -365,7 +365,14 @@ impl<'a> KeyTable<'a> {
                         if let Some(kept) = credit.unwrapped(opener, &entry.id, wrap.entry) {
                             kept.clone().ok_or(WrapError)
                         } else {
-                            let result = key.unwrap_key(opener, &entry.id, &wrap.packet);
+                            let result = key
+                                .unwrap_bounded(
+                                    opener,
+                                    &entry.id,
+                                    &wrap.packet,
+                                    credit.verification,
+                                )
+                                .map_err(ReadFailure::Stopped)?;
                             credit.keep_unwrapped(
                                 (opener, &entry.id, wrap.entry),
                                 result.as_ref().ok().cloned(),
@@ -422,6 +429,11 @@ impl<'a> KeyTable<'a> {
                         && (inputs.direct.contains_key(&entry.id) || !entry.wraps.is_empty())
                 }
             })
+    }
+
+    pub(in crate::v2) fn opened_id(&self, index: u64) -> Option<[u8; 32]> {
+        let entry = self.keys.get(usize::try_from(index).ok()?)?;
+        entry.key.as_ref().map(|_| entry.id)
     }
 
     /// Number of admitted entries, used for the clear index check even for keyless reads.

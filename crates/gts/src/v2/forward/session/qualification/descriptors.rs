@@ -56,6 +56,7 @@ impl Segment {
         graph.require_current_registry().unwrap();
         assert!(graph.frame_failures.is_empty());
         assert!(graph.framing_tail.is_none());
+        drop(graph);
         let mut at = Item::first(&data).unwrap().unwrap().bytes().len();
         let mut catalog = Vec::new();
         let mut label = None;

@@ -345,6 +345,34 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         self.seal_record(id, inner, reserve)
     }
 
+    /// Seal an entire immutable carrier as a single blob with no public
+    /// binding or media hint. Include its protected member index. Use
+    /// a fresh audience with a unique context and durably reserve each
+    /// seal across holders as for [`Self::add_private_packs`].
+    ///
+    /// # Errors
+    /// Return an encoding, size, reservation, encryption or write failure.
+    /// Discard the output after an interrupted batch.
+    pub fn add_private_blob(
+        &mut self,
+        id: &[u8; 32],
+        bytes: &[u8],
+        reserve: impl FnMut() -> io::Result<u64>,
+    ) -> Result<(), SealedWriteError> {
+        let mut units = Vec::new();
+        units.try_reserve_exact(1)?;
+        let (digest, payload) = super::packs::private_blob(bytes)?;
+        let payload = crate::v2::read::Plaintext(payload.0);
+        units.push((digest, 0));
+        let pack = PrivatePack {
+            payload: payload.as_slice(),
+            count: 1,
+            unit_bytes: bytes.len() as u64,
+            units,
+        };
+        self.add_private_packs(id, &[pack], reserve)
+    }
+
     /// Seal a batch of validated P4 packs under one key, adding each mandatory member index.
     /// Supply the longest runs permitted by P8 in one call. A later batch under the same key
     /// can start only when its first pack would exceed the preceding run's member limit.

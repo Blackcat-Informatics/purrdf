@@ -427,6 +427,7 @@ pub struct RdfGraph<'a> {
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
     pub blobs: Vec<VerifiedBlob<'a>>,
+    pub(super) private_members: sealing::PrivateMembers,
     /// References to named blobs declared without inline bytes. Empty after an item refusal.
     pub external_blobs: Vec<ExternalBlob<'a>>,
     /// Folded blob declarations grouped by name, including blobs without verified bytes.
@@ -968,31 +969,22 @@ fn read_with_observations<'a>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
-    mut evidence: InitialReadEvidence<'a>,
+    evidence: InitialReadEvidence<'a>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    let mut graph_limits = limits;
-    charge_key_inputs(&mut graph_limits, signatures, sealing, &mut evidence)?;
-    let result = read_and_label(
-        bytes,
-        graph_limits,
-        signatures,
-        sealing,
-        &mut evidence,
-        None,
-    )?;
+    let result = bundle::own_folds(bytes, limits, signatures, sealing, evidence)?;
     evaluate_bundle(result, limits, signatures, sealing)
 }
 
 fn evaluate_bundle<'a>(
     mut result: ReadGraph<'a>,
-    limits: ReadLimits,
+    mut limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<ReadGraph<'a>, ReadError> {
     if let ReadGraph::Second(graph) = &mut result {
         graph.nested_bundle_reads = bundle::evaluate(
             graph,
-            limits,
+            &mut limits,
             signatures,
             sealing,
             report_header::ReaderClaim::FirstAndSecond,
@@ -1049,7 +1041,7 @@ fn whole_file_outcome<'a, 'keys>(
 
 fn complete_whole_file<'a, 'keys>(
     mut result: WholeFileRead<'a, 'keys>,
-    limits: ReadLimits,
+    mut limits: ReadLimits,
     signatures: &'keys SignatureInputs<'keys>,
     sealing: Option<&'a super::sealing::SealingInputs>,
     readers: report_header::ReaderClaim,
@@ -1057,7 +1049,8 @@ fn complete_whole_file<'a, 'keys>(
     if let WholeFileRead::Opened(file) = &mut result
         && let ReadGraph::Second(graph) = &mut file.graph
     {
-        graph.nested_bundle_reads = bundle::evaluate(graph, limits, signatures, sealing, readers)?;
+        graph.nested_bundle_reads =
+            bundle::evaluate(graph, &mut limits, signatures, sealing, readers)?;
     }
     Ok(result)
 }
@@ -1875,7 +1868,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             labelling_size: 0,
             sealing: None,
             failures: super::sealing::OpeningCounts::default(),
-            cryptographic: Credit::new(u64::MAX, signature_inputs.stop()),
+            cryptographic: Credit::whole(u64::MAX, signature_inputs),
             cryptographic_initial: u64::MAX,
             signature_inputs,
             proof_observation: None,
@@ -1911,7 +1904,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     }
 
     fn with_cryptographic_credit(mut self, units: u64) -> Self {
-        self.cryptographic = Credit::new(units, self.signature_inputs.stop());
+        self.cryptographic = Credit::whole(units, self.signature_inputs);
         self.cryptographic_initial = units;
         self
     }

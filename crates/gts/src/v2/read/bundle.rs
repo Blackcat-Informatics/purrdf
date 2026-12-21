@@ -16,6 +16,7 @@ use crate::v2::{
 };
 use crate::{FastMap, FastSet};
 
+use super::Plaintext;
 use super::file_findings::write_legacy_result;
 use super::report_file::RetainedFileReport;
 use super::report_header::ReaderClaim;
@@ -270,6 +271,34 @@ impl NestedBundleRead {
     }
 }
 
+pub(super) fn own_folds<'a>(
+    bytes: &'a [u8],
+    mut limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a crate::v2::sealing::SealingInputs>,
+    mut evidence: super::InitialReadEvidence<'a>,
+) -> Result<ReadGraph<'a>, ReadError> {
+    super::charge_key_inputs(&mut limits, signatures, sealing, &mut evidence)?;
+    super::read_and_label(bytes, limits, signatures, sealing, &mut evidence, None)
+}
+
+// Defer the Bundle traversal until the enclosing audience and the
+// complete member have passed their independent checks.
+pub(in crate::v2) fn read_carrier<'a>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a crate::v2::sealing::SealingInputs>,
+) -> Result<ReadGraph<'a>, ReadError> {
+    own_folds(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        super::InitialReadEvidence::default(),
+    )
+}
+
 impl RdfGraph<'_> {
     /// The separate nested read results, in breadth-first order.
     #[must_use]
@@ -349,7 +378,7 @@ enum Body {
 
 enum ChildBody {
     Reused(Body),
-    Decoded(Vec<u8>),
+    Decoded(Plaintext),
 }
 
 impl Body {
@@ -360,13 +389,13 @@ impl Body {
         }
     }
 
-    fn bytes<'a>(&self, outer: &'a RdfGraph<'_>, decoded: &'a [Vec<u8>]) -> &'a [u8] {
+    fn bytes<'a>(&self, outer: &'a RdfGraph<'_>, decoded: &'a [Plaintext]) -> &'a [u8] {
         match self {
             Self::Empty => &[],
             Self::Slice { owner, extent } => {
                 let bytes: &[u8] = match *owner {
                     BodyOwner::OuterBlob(index) => &outer.blobs[index].bytes,
-                    BodyOwner::Decoded(index) => &decoded[index],
+                    BodyOwner::Decoded(index) => decoded[index].as_slice(),
                 };
                 &bytes[extent.clone()]
             }
@@ -378,7 +407,7 @@ impl Body {
             return Ok(ChildBody::Reused(Self::Empty));
         }
         match child {
-            Cow::Owned(bytes) => Ok(ChildBody::Decoded(bytes)),
+            Cow::Owned(bytes) => Ok(ChildBody::Decoded(Plaintext(bytes))),
             Cow::Borrowed(bytes) => {
                 let Self::Slice { owner, extent } = self else {
                     return Err(ReadFailure::BundleBlobRange);
@@ -403,11 +432,11 @@ impl Body {
 }
 
 impl ChildBody {
-    fn retain(self, decoded: &mut Vec<Vec<u8>>) -> Result<Body, TryReserveError> {
+    fn retain(self, decoded: &mut Vec<Plaintext>) -> Result<Body, TryReserveError> {
         match self {
             Self::Reused(body) => Ok(body),
             Self::Decoded(bytes) => {
-                let extent = 0..bytes.len();
+                let extent = 0..bytes.as_slice().len();
                 let index = decoded.len();
                 push(decoded, bytes)?;
                 Ok(Body::Slice {
@@ -614,6 +643,32 @@ fn storage(error: TryReserveError) -> ReadError {
     }
 }
 
+impl RdfGraph<'_> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native nested read failure"
+    )]
+    pub(in crate::v2) fn finish_carrier(
+        &mut self,
+        mut limits: ReadLimits,
+        signatures: &SignatureInputs<'_>,
+        sealing: &crate::v2::sealing::SealingInputs,
+    ) -> Result<ReadLimits, ReadError> {
+        if reporting_segment(self).is_some() {
+            self.nested_bundle_reads = evaluate(
+                self,
+                &mut limits,
+                signatures,
+                Some(sealing),
+                ReaderClaim::FirstAndSecond,
+            )?;
+        } else {
+            apply_charge(self.whole_read_charge, &mut limits)?;
+        }
+        Ok(limits)
+    }
+}
+
 fn apply_charge(charge: WholeReadCharge, allowance: &mut ReadLimits) -> Result<(), ReadError> {
     *allowance = charge
         .deduct_from(*allowance)
@@ -753,7 +808,7 @@ fn visit(
 )]
 pub(super) fn evaluate(
     graph: &mut RdfGraph<'_>,
-    mut allowance: ReadLimits,
+    allowance: &mut ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&super::super::sealing::SealingInputs>,
     readers: ReaderClaim,
@@ -762,7 +817,7 @@ pub(super) fn evaluate(
         return Ok(Vec::new());
     };
     allowance.labelling.get_or_insert_with(Default::default);
-    apply_charge(graph.whole_read_charge, &mut allowance)?;
+    apply_charge(graph.whole_read_charge, allowance)?;
     let root = collect_claims(graph).map_err(storage)?;
     let mut frontier = Vec::new();
     frontier
@@ -792,7 +847,7 @@ pub(super) fn evaluate(
                 body.bytes(graph, &decoded),
                 (digest, depth),
                 &body,
-                &mut allowance,
+                allowance,
                 signatures,
                 sealing,
                 readers,

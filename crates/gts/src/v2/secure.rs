@@ -20,6 +20,7 @@ use super::{FileEnd, LinkState, SignatureCheck, SignatureStatus, Visibility};
 
 mod whole;
 pub use super::forward::SecureStream;
+pub(super) use whole::{Traversal, observe_input};
 pub use whole::{WholeObservation, WholeReadResult, observe_whole};
 
 type Digest = [u8; 32];
@@ -388,6 +389,28 @@ impl<'a, R> Observed<'a, R> {
     #[must_use]
     pub const fn read_result(&self) -> &R {
         &self.read_result
+    }
+
+    pub(in crate::v2) fn into_read_result(self) -> R {
+        self.read_result
+    }
+
+    // The exact P7 checkpoint message for a complete observation with a
+    // fixed-length expected checkpoint and no separate candidate.
+    pub(in crate::v2) fn checkpoint_length(&self) -> Option<u64> {
+        self.observation.findings.as_ref().ok()?;
+        let policy = self.observation.policy;
+        let keys = policy.required_key_ids.len() as u64;
+        let algorithms = policy.acceptable_algorithms;
+        let head = |n| head::head_len(n) as u64;
+        Some(
+            4 + head(keys)
+                + 34 * keys
+                + head(algorithms.len() as u64)
+                + algorithms.iter().map(|&code| head(code)).sum::<u64>()
+                + 4
+                + 34,
+        )
     }
 
     /// The exact-byte acceptance evidence bound to the native read result.

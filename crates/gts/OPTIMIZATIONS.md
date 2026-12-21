@@ -211,6 +211,25 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   summary. Probing a verified, trusted compressed membership candidate
   decodes at most 65,536 bytes into temporary storage.
 
+- **Private delivery.** The writer borrows the release while preparing
+  the pack directory and stages a complete pack for sealing. A metered
+  whole read retains an index and key identifier per opened blob member.
+  Ordinary reads omit that table. The authenticated original supplies
+  the inner input directly. The host must admit both reads and protect
+  the retained plaintext. See [private delivery](STATE.md#deliver-an-intact-release).
+- **Two banks for working state.** Each logical page has two physical
+  slots. A transaction replaces only changed pages in their opposite
+  banks and publishes one decision. A one-bit edit still requires
+  whole-image verification and the full directory digest. Recovery
+  reads a stable file and authenticates both decisions and the winning
+  pages. The host retains the previous selection across publication.
+  See [working state](STATE.md) for resource accounting and limits.
+  The `v2_state` benchmark reports in-memory reads, writes, hashes and
+  allocation for aligned counters and packed status codes. Submission
+  includes resetting the file to its initial bytes. The append comparison
+  starts with verified immutable objects. The direct edit measures only
+  the raw field store. No measurement includes durable storage latency.
+
 ## Opt-in
 
 | Need | Call |

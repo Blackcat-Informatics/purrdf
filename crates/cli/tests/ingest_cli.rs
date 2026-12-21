@@ -91,6 +91,7 @@ fn authenticated_v2_rows_fixture() -> (Vec<u8>, String, String) {
         panic!("the fixture uses GTS generation 2");
     };
     let key_id = graph.signatures[0].checks[0].key_id;
+    drop(graph);
     let key = format!(
         "{}:composite:{}",
         Lower(&key_id),

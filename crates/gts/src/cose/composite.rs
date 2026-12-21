@@ -96,18 +96,20 @@ pub fn representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
     output
 }
 
-pub(crate) enum ComponentVerificationError {
+pub(crate) enum ComponentVerificationError<E> {
+    Budget(E),
     Length,
     Classical,
     PostQuantum,
     Operation(mldsa65::Error),
 }
 
-pub(crate) fn verify_components(
+pub(crate) fn verify_components<E>(
     key: &[u8],
     message: &[u8],
     signature: &[u8],
-) -> Result<(), ComponentVerificationError> {
+    mut charge: impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), ComponentVerificationError<E>> {
     use ComponentVerificationError as Failure;
 
     let (pq_key, ed_key) = key
@@ -118,13 +120,16 @@ pub(crate) fn verify_components(
         .split_last_chunk::<{ ed25519::SIGNATURE_LENGTH }>()
         .filter(|(prefix, _)| prefix.len() == mldsa65::SIGNATURE_LENGTH)
         .ok_or(Failure::Length)?;
+    charge(message.len()).map_err(Failure::Budget)?;
     let message = representative(message);
+    charge(message.len()).map_err(Failure::Budget)?;
     ed25519::VerifyingKey::verify_encoded_strict(
         ed_key,
         &message,
         &ed25519::Signature::from_bytes(ed_signature),
     )
     .map_err(|_| Failure::Classical)?;
+    charge(message.len() + LABEL.len()).map_err(Failure::Budget)?;
     let key = mldsa65::VerifyingKey::from_bytes(pq_key).map_err(Failure::Operation)?;
     let pq_failure = |error| match error {
         mldsa65::Error::InvalidSignature => Failure::PostQuantum,

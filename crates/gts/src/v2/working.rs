@@ -188,7 +188,7 @@ fn iri(fields: &mut Fields<'_>) -> Result<(), WireError> {
     bounded_text(fields, IRI_LIMIT).map(|_| ())
 }
 
-fn label<'a>(fields: &mut Fields<'a>) -> Result<&'a str, WireError> {
+pub(super) fn label<'a>(fields: &mut Fields<'a>) -> Result<&'a str, WireError> {
     bounded_text(fields, LABEL_LIMIT)
 }
 

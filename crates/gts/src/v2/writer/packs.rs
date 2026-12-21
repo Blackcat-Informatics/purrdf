@@ -63,6 +63,17 @@ impl Pack {
         if self.bodies.0.len().saturating_add(bytes.len()) > self.limit {
             self.flush(writer)?;
         }
+        self.describe(member, media, bytes.len())?;
+        self.bodies.write_all(bytes)?;
+        Ok(())
+    }
+
+    fn describe(
+        &mut self,
+        member: Member,
+        media: Option<&str>,
+        length: usize,
+    ) -> Result<(), SegmentWriteError> {
         let directory = &mut self.directory;
         head::write_head(directory, head::ARRAY, 3)?;
         let kind = match member {
@@ -80,7 +91,7 @@ impl Pack {
                 if blob {
                     write_option(directory, media, head::write_text)?;
                 }
-                self.unit_bytes += bytes.len() as u64;
+                self.unit_bytes += length as u64;
                 push(&mut self.units, (digest, self.count)).map_err(io::Error::other)?;
             }
             Member::Recipe(name, count) => {
@@ -90,21 +101,25 @@ impl Pack {
                 recipe_content(directory, name, RecipeKind::Value, count)?;
             }
         }
-        head::write_head(directory, head::UNSIGNED, bytes.len() as u64)?;
-        self.bodies.write_all(bytes)?;
+        head::write_head(directory, head::UNSIGNED, length as u64)?;
         self.count += 1;
         Ok(())
+    }
+
+    fn payload(&self, bodies: &[u8]) -> io::Result<Buffer> {
+        let mut payload = Buffer::default();
+        head::write_head(&mut payload, head::ARRAY, 2)?;
+        head::write_head(&mut payload, head::ARRAY, self.count as u64)?;
+        payload.write_all(&self.directory.0)?;
+        head::write_bytes(&mut payload, bodies)?;
+        Ok(payload)
     }
 
     fn flush<W: Write>(&mut self, writer: &mut SegmentWriter<W>) -> Result<(), SegmentWriteError> {
         if self.count == 0 {
             return Ok(());
         }
-        let mut payload = Buffer::default();
-        head::write_head(&mut payload, head::ARRAY, 2)?;
-        head::write_head(&mut payload, head::ARRAY, self.count as u64)?;
-        payload.write_all(&self.directory.0)?;
-        head::write_bytes(&mut payload, &self.bodies.0)?;
+        let payload = self.payload(&self.bodies.0)?;
         let position = writer.range.count().get() - 1;
         writer.append(FrameType::Pack, &payload.0, |output| {
             head::write_head(output, head::ARRAY, 2)?;
@@ -127,6 +142,13 @@ impl Pack {
         self.unit_bytes = 0;
         Ok(())
     }
+}
+
+pub(super) fn private_blob(bytes: &[u8]) -> Result<(Digest, Buffer), SegmentWriteError> {
+    let digest = unit_digest(bytes);
+    let mut pack = Pack::unbounded();
+    pack.describe(Member::Blob(digest), None, bytes.len())?;
+    Ok((digest, pack.payload(bytes)?))
 }
 
 fn emit_unit<W: Write>(

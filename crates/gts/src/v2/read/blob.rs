@@ -517,7 +517,7 @@ impl<'a> GraphReader<'a, '_> {
                     member: None,
                     name,
                 };
-                self.store_unit(target, media, bytes, segment)?;
+                self.store_unit(target, media, || Ok(bytes), segment)?;
             }
             FrameType::Recipe | FrameType::Value => {
                 let recipe = RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
@@ -659,7 +659,7 @@ impl<'a> GraphReader<'a, '_> {
         &mut self,
         target: super::SubstringTarget,
         kind: UnitKind<Cow<'a, str>>,
-        bytes: Cow<'a, [u8]>,
+        retain: impl FnOnce() -> Result<Cow<'a, [u8]>, ReadFailure>,
         segment: &mut Segment<'a>,
     ) -> Result<(), ReadFailure> {
         let name = target.name;
@@ -675,12 +675,22 @@ impl<'a> GraphReader<'a, '_> {
         let unit = match kind {
             UnitKind::Blob(media_type) => {
                 let index = self.graph.blobs.len();
+                if let Some(key) = segment.opening_pack
+                    && self.cryptographic.verification.is_some()
+                {
+                    let id = segment
+                        .keys
+                        .opened_id(key)
+                        .ok_or(ReadFailure::SegmentKeyUnavailable)?;
+                    push(&mut self.graph.private_members.0, (index, id))?;
+                }
                 push(
                     &mut self.graph.blobs,
                     VerifiedBlob {
                         name,
                         media_type,
-                        bytes,
+                        bytes: retain()?,
+                        protected: !clear,
                     },
                 )?;
                 if let Some(substrings) = substrings {
@@ -690,9 +700,9 @@ impl<'a> GraphReader<'a, '_> {
             }
             UnitKind::Chunk => match substrings {
                 Some(substrings) => {
-                    Unit::ObservedChunk(substrings.record_retained_unit(target, bytes)?)
+                    Unit::ObservedChunk(substrings.record_retained_unit(target, retain()?)?)
                 }
-                None => Unit::Chunk(bytes),
+                None => Unit::Chunk(retain()?),
             },
         };
         segment.units.entry(name.digest).or_insert(unit);
@@ -869,6 +879,7 @@ impl<'a> GraphReader<'a, '_> {
                         name,
                         media_type,
                         bytes: Cow::Owned(output),
+                        protected: self.sealing.is_some(),
                     },
                 )?;
             }
@@ -973,7 +984,7 @@ impl<'a> GraphReader<'a, '_> {
                         }
                         UnitKind::Blob(media) => UnitKind::Blob(media.map(copy_text).transpose()?),
                     };
-                    self.store_unit(target, kind, retain(bytes)?, segment)?;
+                    self.store_unit(target, kind, || retain(bytes), segment)?;
                 }
                 Member::Recipe(recipe, entries) => {
                     self.rebuild_and_store(

@@ -170,6 +170,7 @@ deps = [
     "purrdf-iri",
     "purrdf-xsd",
     "purrdf-lex",
+    "purrdf-model",
     "purrdf-par",
     "purrdf-zstd",
 ]

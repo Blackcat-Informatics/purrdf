@@ -1021,6 +1021,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/deflate/benches/gzip.rs` | deflate.match-copy, deflate.match-length, deflate.hash-windows |
 | `crates/gts/benches/authoring.rs` | gts.cbor-writer, blake3.hash-many-dispatch, hash.sha256-compress, deflate.match-copy, deflate.match-length |
 | `crates/gts/benches/v2_native_snapshot.rs` | `blake3.hash-many-dispatch`, `blake3.single-block` |
+| `crates/gts/benches/v2_state.rs` | blake3.hash-many-dispatch, blake3.single-block |
 | `crates/gts/benches/blake3_split.rs` | blake3.hash-many-dispatch |
 | `crates/gts/benches/rfc3339.rs` | xsd.rfc3339-lexical |
 | `crates/gts/benches/v2_streaming.rs` | blake3.hash-many-dispatch, blake3.single-block |

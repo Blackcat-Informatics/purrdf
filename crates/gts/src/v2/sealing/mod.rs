@@ -4,6 +4,7 @@
 //! P8 recipient key material, segment key wrapping and sealed content.
 
 mod cipher;
+pub(super) use cipher::hmac;
 mod inner;
 mod keys;
 mod member_layout;

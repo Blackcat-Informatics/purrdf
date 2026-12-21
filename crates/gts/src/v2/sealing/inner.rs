@@ -150,6 +150,12 @@ pub struct OpenedInner<'a> {
     pub payload: Cow<'a, [u8]>,
 }
 
+impl Drop for OpenedInner<'_> {
+    fn drop(&mut self) {
+        crate::v2::read::Plaintext::wipe_owned(&mut self.payload);
+    }
+}
+
 impl<'a> OpenedInner<'a> {
     /// Validate through P8 step nine. Report a resolved inner type before step ten can refuse it.
     ///
@@ -270,9 +276,13 @@ impl<'a> OpenedInner<'a> {
             PayloadState::Damaged(cause) => return Err(ReadFailure::PayloadDamage(cause)),
             PayloadState::Unchecked(cause) => return Err(ReadFailure::PayloadRefusal(cause)),
         };
-        let kind = kind.ok_or(ReadFailure::UnknownFrame(
-            crate::v2::UnknownFrameType::Critical(18),
-        ))?;
+        let Some(kind) = kind else {
+            let mut discarded = payload;
+            crate::v2::read::Plaintext::wipe_owned(&mut discarded);
+            return Err(ReadFailure::UnknownFrame(
+                crate::v2::UnknownFrameType::Critical(18),
+            ));
+        };
         Ok(Self {
             kind,
             content,
@@ -365,7 +375,7 @@ mod tests {
                 &mut PayloadBudget::new(capacity),
                 |_| {},
             )
-            .map(|inner| inner.payload.into_owned())
+            .map(|inner| inner.payload.to_vec())
         };
         assert_eq!(open(&[0x81, 1], 2, 1).unwrap(), [0x80]);
         assert!(matches!(
@@ -470,7 +480,7 @@ mod tests {
                 &mut PayloadBudget::new(ReadCapacity::default().payload),
                 |_| {},
             )
-            .map(|inner| inner.payload.into_owned())
+            .map(|inner| inner.payload.to_vec())
         };
         assert!(matches!(
             open(1023),
@@ -525,7 +535,7 @@ mod tests {
             &mut PayloadBudget::new(ReadCapacity::default().payload),
             |_| {},
         )
-        .map(|inner| inner.payload.into_owned())
+        .map(|inner| inner.payload.to_vec())
     }
 
     fn reason(failure: ReadFailure) -> (MalformedReason, usize) {
@@ -620,7 +630,7 @@ mod tests {
                 &mut PayloadBudget::new(ReadCapacity::default().payload),
                 |kind| resolved = Some(kind),
             );
-            (resolved, result.map(|inner| inner.payload.into_owned()))
+            (resolved, result.map(|inner| inner.payload.to_vec()))
         };
         let (resolved, result) = resolved_by(&[0x82, 9, 0x40]);
         assert_eq!(resolved, Some(Some(InnerKind::Snapshot)));

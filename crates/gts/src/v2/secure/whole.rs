@@ -33,6 +33,28 @@ pub fn observe_whole<'input, 'policy>(
     sealing: Option<&'input crate::v2::sealing::SealingInputs>,
     policy: Policy<'policy>,
 ) -> Result<WholeObservation<'input, 'policy>, ReadError> {
+    observe_input(bytes, limits, signatures, sealing, policy, Traversal::Whole)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::v2) enum Traversal {
+    Whole,
+    // The caller must finish R21 after checking the private grant.
+    DeferBundle,
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the native reader failure"
+)]
+pub(in crate::v2) fn observe_input<'input, 'policy>(
+    bytes: &'input [u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'input crate::v2::sealing::SealingInputs>,
+    policy: Policy<'policy>,
+    traversal: Traversal,
+) -> Result<WholeObservation<'input, 'policy>, ReadError> {
     let identity = ObjectIdentity::of(bytes);
     let mut evidence = Evidence::new(policy);
     if !evidence.valid_policy {
@@ -45,55 +67,60 @@ pub fn observe_whole<'input, 'policy>(
         offset: bytes.len(),
         failure: cause.into(),
     };
-    let (read_result, end, left_out, visibility, refusal) =
-        match read_with_inputs(bytes, limits, signatures, sealing) {
-            Ok(ReadGraph::Second(graph)) => {
-                let incomplete = graph.item_refusal.is_some()
-                    || graph.framing_tail.is_some()
-                    || graph
-                        .resynchronizations
-                        .iter()
-                        .any(|r| matches!(r.damage, Some(FramingDamage::TornTail { .. })));
-                if !incomplete {
-                    observe_graph(&graph, &mut evidence).map_err(admission)?;
-                }
-                let result = (
-                    graph.end,
-                    graph.left_out,
-                    graph.visibility,
-                    incomplete.then_some(Code::InputNotComplete),
-                );
-                (
-                    Ok(ReadGraph::Second(graph)),
-                    result.0,
-                    result.1,
-                    result.2,
-                    result.3,
-                )
+    let read = match traversal {
+        Traversal::Whole => read_with_inputs(bytes, limits, signatures, sealing),
+        Traversal::DeferBundle => {
+            crate::v2::read::bundle::read_carrier(bytes, limits, signatures, sealing)
+        }
+    };
+    let (read_result, end, left_out, visibility, refusal) = match read {
+        Ok(ReadGraph::Second(graph)) => {
+            let incomplete = graph.item_refusal.is_some()
+                || graph.framing_tail.is_some()
+                || graph
+                    .resynchronizations
+                    .iter()
+                    .any(|r| matches!(r.damage, Some(FramingDamage::TornTail { .. })));
+            if !incomplete {
+                observe_graph(&graph, &mut evidence).map_err(admission)?;
             }
-            Err(error) if matches!(error.failure, ReadFailure::Empty) && bytes.is_empty() => (
-                Err(error),
-                FileEnd::NoCommit,
-                0,
-                Visibility::default(),
-                None,
-            ),
-            Ok(graph @ ReadGraph::First(_)) => (
-                Ok(graph),
-                FileEnd::NotRead,
-                0,
-                Visibility::default(),
-                Some(Code::ReadResultInvalid),
-            ),
-            Err(error) if incomplete_read(&error.failure) => (
-                Err(error),
-                FileEnd::NotRead,
-                0,
-                Visibility::default(),
-                Some(Code::InputNotComplete),
-            ),
-            Err(error) => return Err(error),
-        };
+            let result = (
+                graph.end,
+                graph.left_out,
+                graph.visibility,
+                incomplete.then_some(Code::InputNotComplete),
+            );
+            (
+                Ok(ReadGraph::Second(graph)),
+                result.0,
+                result.1,
+                result.2,
+                result.3,
+            )
+        }
+        Err(error) if matches!(error.failure, ReadFailure::Empty) && bytes.is_empty() => (
+            Err(error),
+            FileEnd::NoCommit,
+            0,
+            Visibility::default(),
+            None,
+        ),
+        Ok(graph @ ReadGraph::First(_)) => (
+            Ok(graph),
+            FileEnd::NotRead,
+            0,
+            Visibility::default(),
+            Some(Code::ReadResultInvalid),
+        ),
+        Err(error) if incomplete_read(&error.failure) => (
+            Err(error),
+            FileEnd::NotRead,
+            0,
+            Visibility::default(),
+            Some(Code::InputNotComplete),
+        ),
+        Err(error) => return Err(error),
+    };
     let observation = evidence
         .finish(identity, Access::Whole, end, left_out, visibility, refusal)
         .map_err(admission)?;
