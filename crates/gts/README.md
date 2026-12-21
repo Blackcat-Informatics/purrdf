@@ -147,7 +147,8 @@ Bundle files. Complete RDF projection, snapshot projection, co-signing,
 orphan closure and compaction require registry 3 throughout. A bound
 member with unavailable bytes prevents this check from succeeding.
 Co-signing performs the P6 boundary walk first. For a Bundle it also
-requires a complete view. The default calls use the default read limits
+requires a complete view of the outer file and every nested member,
+including ordinary files with sealed content. The default calls use the default read limits
 without opening keys. Use `append_cosigned_commit_with_inputs` to supply
 read limits, signature inputs and authorized opening keys for this check.
 Orphan closure uses the supplied keys and shares its read budget

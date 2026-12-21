@@ -10,8 +10,7 @@ use super::{Digest, SegmentWriteError, signature::SignedCommit};
 use crate::cose::SigningKeyRef;
 use crate::v2::{
     FrameEnvelope, Generation, Header, Item, ItemKind, Profile, REGISTRY_VERSION, Range, RangeFull,
-    ReadGraph, ReadLimits, SignatureInputs, Visibility, WireError, read_with_inputs,
-    sealing::SealingInputs,
+    ReadGraph, ReadLimits, SignatureInputs, WireError, read_with_inputs, sealing::SealingInputs,
 };
 
 /// An existing file could not accept a co-signer's commit.
@@ -164,7 +163,8 @@ pub fn append_cosigned_commit_with_mode<'a>(
 
 /// Co-sign a prefix with an explicit read allowance and authorized keys
 /// for Bundle admission. Only a declared Bundle needs the whole read.
-/// Its outer file and all nested members share the supplied allowance.
+/// Its outer file and every nested member must be completely visible
+/// under the shared allowance, including members without a profile.
 /// Opening a member grants no authority to sign it.
 ///
 /// # Errors
@@ -319,7 +319,7 @@ fn check_bundle(
     let graph = graph
         .require_complete_content()
         .map_err(SegmentWriteError::source_read)?;
-    if graph.left_out != 0 || !matches!(graph.visibility, Visibility::Complete { .. }) {
+    if !graph.complete_signing_view() {
         return Err(SegmentWriteError::IncompleteFold.into());
     }
     Ok(())

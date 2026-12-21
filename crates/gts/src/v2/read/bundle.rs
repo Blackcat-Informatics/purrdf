@@ -234,6 +234,7 @@ pub struct NestedBundleRead {
     /// Depth relative to the outer file, starting at one.
     pub depth: u8,
     admission: Admission,
+    complete_view: bool,
     prefix: Vec<u8>,
     body: ReportBody,
 }
@@ -323,6 +324,17 @@ pub(in crate::v2) fn read_carrier<'a>(
 }
 
 impl RdfGraph<'_> {
+    // Co-signing requires a complete view even for an ordinary leaf.
+    // This policy is independent of the PF-bundle framing verdict.
+    pub(in crate::v2) fn complete_signing_view(&self) -> bool {
+        self.left_out == 0
+            && matches!(self.visibility, crate::v2::Visibility::Complete { .. })
+            && self
+                .nested_bundle_reads
+                .iter()
+                .all(|read| read.complete_view)
+    }
+
     /// The separate nested read results, in breadth-first order.
     #[must_use]
     pub fn nested_bundle_reads(&self) -> &[NestedBundleRead] {
@@ -763,6 +775,7 @@ fn visit(
     let mut early = [0; 3];
     let mut outgoing = Vec::new();
     let mut admission = Admission::NotFile;
+    let mut complete_view = false;
     let payload = match read {
         WholeFileRead::Unopened(file) => {
             apply_charge(file.charge, allowance)?;
@@ -828,6 +841,8 @@ fn visit(
                             }
                         }
                     }
+                    complete_view =
+                        graph.complete_signing_view() && graph.require_outer_content().is_ok();
                     ReportBody::Second(report)
                 }
             }
@@ -838,6 +853,7 @@ fn visit(
             digest,
             depth,
             admission,
+            complete_view,
             prefix: prefix.into_inner(),
             body: payload,
         },
