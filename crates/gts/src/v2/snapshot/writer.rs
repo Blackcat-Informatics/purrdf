@@ -80,16 +80,22 @@ impl<W: Write> SnapshotWriter<W> {
     }
 
     /// Publish a portable signed segment for a locally certified derivation.
+    /// The public statement identifies the signer, history, state,
+    /// projection, families, quad count and dataset and manifest digests.
     /// The returned location names the authority frame within the segment.
     ///
     /// # Errors
     /// Propagates capacity, signature preparation, extent and sink failures.
     pub fn append_derivation(
         &mut self,
-        certified: &CertifiedDerivation<'_>,
+        derivation: &CertifiedDerivation<'_>,
         key: SigningKeyRef<'_>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_derivation_with_mode(certified, key, crate::v2::CompositeSigning::KeyRandomness)
+        self.append_derivation_with_mode(
+            derivation,
+            key,
+            crate::v2::CompositeSigning::KeyRandomness,
+        )
     }
 
     /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
@@ -100,11 +106,11 @@ impl<W: Write> SnapshotWriter<W> {
     /// including failure of the supplied randomizer.
     pub fn append_derivation_with_mode<'a>(
         &mut self,
-        certified: &CertifiedDerivation<'_>,
+        derivation: &CertifiedDerivation<'_>,
         key: SigningKeyRef<'_>,
         mode: impl Into<crate::v2::CompositeSigning<'a>>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(SnapshotAssertion::Derivation(*certified), key, mode.into())
+        self.append_authority(SnapshotAssertion::Derivation(*derivation), key, mode.into())
     }
 
     /// Publish a portable signed segment selecting a release of this history.
