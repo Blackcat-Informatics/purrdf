@@ -38,8 +38,10 @@ directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 386 current jobs from 29 descriptions. The P7
-entries cover three work-credit jobs and ten prefix jobs. The indexed
+supplier checker on 386 selected jobs from 29 descriptions. The P7
+entries cover three work-credit jobs and ten prefix jobs. Treat these
+13 results as diagnostics. File acceptance requires registry 3 in every
+generation 2 segment, including recovered segments. The indexed
 selection authenticates its own job list and measures every input digest.
 The comparison rejects duplicate identities and missing fields.
 

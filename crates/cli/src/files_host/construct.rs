@@ -31,9 +31,7 @@ pub(super) fn mkdir(parent: &File, name: &str) -> io::Result<()> {
 pub(super) fn no_replace(parent: &File, from: &str, to: &str) -> io::Result<()> {
     let from = component(from)?;
     let to = component(to)?;
-    let fd = parent.as_raw_fd();
-    // SAFETY: Each component is terminated and the directory is live.
-    syscall(unsafe { libc::renameat2(fd, from.as_ptr(), fd, to.as_ptr(), libc::RENAME_NOREPLACE) })
+    from.rename_in(parent, &to, libc::RENAME_NOREPLACE)
 }
 
 // Both fields depend on the Linux ABI, including the width of time_t.

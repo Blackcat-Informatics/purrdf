@@ -115,7 +115,14 @@ impl<'a> Extraction<'a> {
         }
         let mut random = [0u8; 16];
         // SAFETY: The OS fills at most the writable extent of the local array.
-        let size = unsafe { libc::getrandom(random.as_mut_ptr().cast(), random.len(), 0) };
+        let size = unsafe {
+            libc::syscall(
+                libc::SYS_getrandom,
+                random.as_mut_ptr(),
+                random.len(),
+                0_u32,
+            )
+        };
         if size < 0 {
             return Err(io::Error::last_os_error());
         }

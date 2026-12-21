@@ -80,6 +80,26 @@ impl Component {
     const fn as_ptr(&self) -> *const libc::c_char {
         self.0.as_ptr().cast()
     }
+
+    fn rename_in(&self, parent: &File, to: &Self, flags: libc::c_uint) -> io::Result<()> {
+        let fd = parent.as_raw_fd();
+        // SAFETY: The directory and both terminated component names remain
+        // live for the call. Use the kernel ABI on Linux libcs without a wrapper.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                fd,
+                self.as_ptr(),
+                fd,
+                to.as_ptr(),
+                flags,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 fn component(name: &str) -> io::Result<Component> {
@@ -197,14 +217,8 @@ impl<C: Custody> LinuxExchange<C> {
             return Err(changed());
         }
         self.guard(plan)?;
-        let fd = self.parent.as_raw_fd();
-        // SAFETY: The parent and both NUL-terminated component names stay
-        // live throughout this single handle-relative syscall.
-        let result = unsafe {
-            libc::renameat2(fd, left.as_ptr(), fd, right.as_ptr(), libc::RENAME_EXCHANGE)
-        };
-        if result != 0 {
-            return Ok(ExchangeReply::Unknown(io::Error::last_os_error()));
+        if let Err(error) = left.rename_in(&self.parent, &right, libc::RENAME_EXCHANGE) {
+            return Ok(ExchangeReply::Unknown(error));
         }
         Ok(
             match self.guard(plan).and_then(|()| self.parent.sync_all()) {
