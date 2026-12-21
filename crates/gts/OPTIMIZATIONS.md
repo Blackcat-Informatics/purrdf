@@ -235,6 +235,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   records together. Repeated assertions keep their individual
   signatures even when the decoded P4 payload is shared. Retaining
   the complete carrier permits repeated independent judgments.
+- **Guest execution.** Each invocation compiles a fresh program with a
+  bounded operand stack and private storage. Wasm validation records
+  branch destinations and the maximum operand depth of each function.
+  Each call reserves space for its locals and operands in a shared
+  vector. No compiled objects survive the invocation.
+  A bitmap uses one bit per logical image byte to charge
+  overlapping packed writes only once. The transaction retains the output
+  and ordered intents until it verifies the durable decision. See the
+  [invocation limits](STATE.md#invoke-a-released-operation).
 - **Two banks for working state.** Each logical page has two physical
   slots. A transaction replaces only changed pages in their opposite
   banks and publishes one decision. Even a one-bit edit binds the

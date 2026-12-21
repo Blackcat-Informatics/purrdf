@@ -632,6 +632,16 @@ fn observe_job(
     if entry == publication::ENTRY {
         return publication::observe(job, case, suite, &measured);
     }
+    if entry == "P12/executables.json" {
+        assert_eq!(access, "operation");
+        assert_eq!(array(&job["fields"]), &[Json::from("result")]);
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+            ("result", crate::v2::state::observe_executable(case, &input)),
+        ]);
+    }
     if entry == "P12/working-state-evidence/boundaries.json" {
         assert_eq!(access, "operation");
         assert_eq!(
@@ -953,7 +963,7 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
-const INDEXED_JOBS: usize = 387;
+const INDEXED_JOBS: usize = 391;
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
@@ -964,7 +974,7 @@ fn run_selection(selection: Selection<'_>) {
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("8aedaaf36658265d30e5f8b849bc35ff43a691af24e2247e7a6d5e239444a5ba")
+                Some("191f636292cccb37f4f1da18c0e8eab85bc297d4f816bd8a8976bb839f656f8a")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),

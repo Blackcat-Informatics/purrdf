@@ -3,6 +3,7 @@
 
 //! Registry 3 releases carrying the two-page P12 crate layout.
 
+pub(super) mod executable;
 mod handoff;
 #[cfg(target_os = "linux")]
 mod host;
@@ -37,6 +38,22 @@ fn fixture(private: bool) -> (Vec<u8>, Admission) {
 }
 
 fn release_writer(private: bool) -> (SegmentWriter<Vec<u8>>, Admission) {
+    operation_writer(private, None)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Program<'a> {
+    runtime: &'a str,
+    code: &'a [u8],
+    indexed: bool,
+    missing: bool,
+    stale_schema: bool,
+}
+
+fn operation_writer(
+    private: bool,
+    program: Option<Program<'_>>,
+) -> (SegmentWriter<Vec<u8>>, Admission) {
     let n = |i: u64| Value::from(i);
     let absent = || Array(vec![n(1)]);
     let text = |s: &str| Text(s.into());
@@ -76,6 +93,10 @@ fn release_writer(private: bool) -> (SegmentWriter<Vec<u8>>, Admission) {
     ]));
     let mut initial = vec![0; 132];
     initial[30] = 44;
+    if program.is_some() {
+        // Adjacent presence bits bracket the guest's single writable bit.
+        initial[128] = 0b101;
+    }
     let protection = if private {
         Array(vec![
             text("private"),
@@ -113,6 +134,76 @@ fn release_writer(private: bool) -> (SegmentWriter<Vec<u8>>, Admission) {
             referent: Referent::Blob(digest),
         });
     }
+    if let Some(Program {
+        runtime,
+        code,
+        indexed,
+        missing,
+        stale_schema,
+    }) = program
+    {
+        let iri = "https://example.org/execute";
+        let program = "https://example.org/program";
+        let range = || {
+            Array(vec![
+                Array(vec![n(1), n(0), n(3)]),
+                Array(vec![n(2), n(7), n(2)]),
+            ])
+        };
+        let parameter = || {
+            Array(vec![Array(vec![
+                text("amount"),
+                text("uint"),
+                text("one"),
+                n(8),
+            ])])
+        };
+        let descriptor = encode(&Array(vec![
+            text(iri),
+            Array(vec![text(program), pin(code)]),
+            text("run"),
+            text(runtime),
+            n(1),
+            Array(vec![
+                text("https://example.org/definition"),
+                pin(&definition),
+            ]),
+            pin(if stale_schema {
+                b"different schema"
+            } else {
+                &schema
+            }),
+            pin(&layout),
+            parameter(),
+            parameter(),
+            Array(vec![
+                text("read"),
+                text("input"),
+                text("write"),
+                text("effect"),
+                text("output"),
+            ]),
+            range(),
+            range(),
+            Array(vec![text("notify")]),
+            Array(vec![n(1 << 20); 5]),
+        ]));
+        let blob = if missing {
+            ValueName::of(code).digest
+        } else {
+            writer.add_blob(code, None).unwrap()
+        };
+        let id = writer.add_executable(&descriptor).unwrap();
+        if indexed {
+            executable::add_indexes(&mut writer, code, blob);
+        }
+        for (name, referent) in [(program, Referent::Blob(blob)), (iri, Referent::Frame(id))] {
+            links.bindings.push(Binding {
+                term: ResolvedLeaf::Named(rdf.intern_term(Term::Iri(name.into())).unwrap()),
+                referent,
+            });
+        }
+    }
     writer.add_rdf_with_references(&rdf, &links).unwrap();
     let release = writer.add_commit().unwrap();
     (
@@ -133,7 +224,7 @@ fn edit<'a>(admission: Admission, changes: &'a [Change<'a>]) -> Request<'a> {
         invocation: [0x41; 32],
         actor: [0x42; 32],
         audience: [0x43; 32],
-        changes,
+        action: super::Action::Changes(changes),
     }
 }
 
@@ -154,6 +245,7 @@ struct File {
     fail_flush: Option<usize>,
     read_error: Option<io::ErrorKind>,
     receipt_revoked: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+    guest: Option<super::guest::Grant<'static>>,
 }
 
 impl File {
@@ -174,11 +266,16 @@ impl File {
             fail_flush: None,
             read_error: None,
             receipt_revoked: None,
+            guest: None,
         }
     }
 }
 
 impl Storage for File {
+    fn guest(&self, _: &Request<'_>) -> Result<super::guest::Grant<'_>, Error> {
+        self.guest.ok_or(Error::Denied)
+    }
+
     fn continuity(&self, _: super::Authority<'_>) -> Result<Option<super::Continuity>, Error> {
         Ok(self.fence.map(|value| super::Continuity {
             fence: [value; 32],
@@ -190,7 +287,15 @@ impl Storage for File {
             super::Authority::Edit(edit) => (edit.actor, edit.audience),
             super::Authority::Freeze(export) => (export.actor, export.audience),
         };
-        if actor != [0x42; 32] || audience != [0x43; 32] {
+        let authorized = match authority {
+            super::Authority::Edit(request)
+                if matches!(request.action, super::Action::Invoke(_)) =>
+            {
+                actor == [0x61; 32] && audience == [0x62; 32]
+            }
+            _ => actor == [0x42; 32] && audience == [0x43; 32],
+        };
+        if !authorized {
             return Err(Error::Denied);
         }
         Ok(FilePin {
@@ -482,7 +587,7 @@ fn a_retry_needs_the_durable_decision_and_cannot_write() {
         value: Some(&[48, 0]),
     }];
     let mut second = Request {
-        changes: &other,
+        action: super::Action::Changes(&other),
         ..request
     };
     assert!(matches!(

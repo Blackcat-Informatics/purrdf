@@ -152,7 +152,8 @@ certified prefix, and ensure interruption cannot alter adjacent bytes.
 A timed lease or an advisory lock alone cannot supply these guarantees.
 
 Pass a unique invocation and the original expected generation in a
-`Request`. Order changes by field and element without duplicates.
+`Request`. Use `Action::Changes` for direct edits. Order changes by field
+and element without duplicates. Use `Action::Invoke` for a released operation.
 `Release::transact` in `Mode::Submit` rechecks grants, flushes, rereads
 the current selection and checks the witness. It validates a complete
 candidate and reserves work for verification before writing. Each changed
@@ -173,6 +174,73 @@ the witnessed head before and after the barrier and independent reread.
 Publish the immutable image before its manifest in a separate carrier.
 Revision 1 slots permit recovery and freeze only. Mixed slot revisions
 are invalid. The slot revision is independent of the segment registry.
+
+## Invoke a released operation
+
+Use `SegmentWriter::add_executable` to append the P1 descriptor record.
+Bind the operation IRI to the returned frame identifier in the same
+segment before the release commit. Bind the code and definition IRIs
+to their respective blobs. The frame carries no executable bytes.
+
+`Release::inspect_operation` resolves the selected P3 binding and checks
+the descriptor, state definition and program availability without running
+code. Bind the operation IRI, descriptor identifier, ordered inputs and
+ordered observations in an `Invocation`. The request digest covers those
+original bytes. A receipt verifier checks the same request without a VM.
+
+`Storage::guest` denies invocation by default. Supply a separate grant
+for the authenticated actor, audience, release, instance, epoch and
+expected generation under the writer fence. Pin the program, policy,
+runtime and budget. Permit only the named imports, read ranges, write
+ranges, bit masks, disclosures and effects. A write grant alone gives
+no read access. A bulk transfer checks every position and value before
+the first update. A later read sees earlier staged writes.
+
+The portable `guest::WASM` profile accepts Core 1 integer functions,
+direct calls, structured control flow, locals, globals and one bounded
+memory with active data segments. Export `memory` and an entry that
+takes and returns an i32. Meter revision 2 validates every function
+before instantiation. It charges the memory extent before allocation,
+charges each dispatched instruction and limits the explicit call stack
+and nested blocks to 1024 each. Only declared `gts` functions can be
+imported. A start function, table or indirect call is unsupported.
+
+The portable `guest::LUA` profile accepts a subset of UTF-8 Lua 5.4
+source returning a table with one entry function. Meter revision 2
+evaluates the top level before supplying the handle. Use lexical locals,
+assignments, integer expressions, comparisons, `if`, `while`, `byte`,
+`char` and declared `gts` calls. User-defined helper functions and
+general table operations are unsupported. Neither adapter supplies
+ambient host services.
+
+Set finite compilation work and memory ceilings independently of the five
+execution ceilings. Each execution ceiling is the smaller of the grant
+and descriptor limits. Record the exact adapter build, features, meter,
+grants and starting state for replay. Use `Meter::guest_charges` to
+inspect accepted debits even on failure. Charge memory cumulatively,
+including temporary buffers, and count each touched logical byte once.
+Both adapters clear discarded stack slots. Growing the Wasm operand
+stack or linear memory charges the entire replacement buffer before
+copying and clearing the old storage.
+
+Only a new durable publication returns `Publication::execution`.
+Use `Results::record` for the prior state, actor, audience, policy,
+program, runtime and charges. Its committed `head()` binds the resulting
+image and exact request, including inputs and ordered observations.
+Recovery and idempotent retry return no output or intents. After a lost
+publication reply use `Mode::Resolve` with the original request. Recovery
+checks reconciliation authority without requesting a runtime grant.
+
+Use `Results::dispatch` with a separately authorized `guest::EffectHost`
+for an external attempt. All hosts share a durable ledger keyed by
+release, invocation and zero-based intent ordinal. Check the witness
+and disclosure grant, bind the exact request, decision, label and bytes
+to that key and reserve it atomically. Only the first reservation gives
+a send permit. Keep the key pending on a lost response or failed
+settlement. Call `EffectKey::reconcile` to check independent destination
+evidence after discarding the execution result. A pending key never
+permits another send. Neither a signed receipt nor a committed state
+proves that a destination accepted an effect.
 
 ## Reuse verification under an exclusive fence
 

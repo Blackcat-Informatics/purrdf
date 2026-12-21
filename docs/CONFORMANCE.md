@@ -38,7 +38,7 @@ directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 400 selected jobs from 37 descriptions. The P7
+supplier checker on 404 selected jobs from 38 descriptions. The P7
 entries cover three work-credit jobs and ten prefix jobs. Treat these
 13 results as diagnostics. File acceptance requires registry 3 in every
 generation 2 segment, including recovered segments. The indexed
@@ -63,6 +63,7 @@ The comparison rejects duplicate identities and missing fields.
 | P10 compound queries | 29 | Supplied primitive scans, proof sets, graph scopes, multiplicities, partial counts and correlated decisions |
 | P10 descriptor witnesses | 10 | Display labels, lexical keys, tokens, scope, duplicate entries and posting lists |
 | P12 directory boundaries | 5 | Directory digest, proof bytes, chunk length and sibling count for 31 to 4096 pages |
+| P12 executable releases | 4 | Inert inspection, Wasm and Lua publication, absent code and unsupported runtime |
 | PF-files safe extraction | 22 | Component mapping, collisions, link order, metadata, resolution and publication decisions |
 | PF-files publication | 8 | Simulated exchange failures, guarded reversal and authorized recovery of both orientations |
 

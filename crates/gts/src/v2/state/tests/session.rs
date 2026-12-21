@@ -310,11 +310,11 @@ fn interrupted_protected_publication_discards_all_evidence() {
         let second = Request {
             expected: 1,
             invocation: [0x52; 32],
-            changes: &[Change {
+            action: super::super::Action::Changes(&[Change {
                 field: 2,
                 index: 7,
                 value: Some(&[48, 0]),
-            }],
+            }]),
             ..first
         };
         let mut session = Session::new(1 << 20);

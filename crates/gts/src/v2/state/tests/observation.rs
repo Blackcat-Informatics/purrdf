@@ -12,8 +12,7 @@ use super::super::{
     },
 };
 use super::{
-    Admission, Change, Error, File, Mode, Protection, ReadLimits, Release, ValueName, edit,
-    fixture, meter,
+    Change, Error, File, Mode, Protection, ReadLimits, Release, ValueName, edit, fixture, meter,
 };
 use crate::{
     cose::composite,
@@ -458,51 +457,4 @@ fn private_archive(
     assert!(!unverified.accepts(0, false, false));
     delivery.audience[0] ^= 1;
     assert!(matches!(open(&delivery, check), Err(Error::Opaque)));
-}
-
-#[test]
-#[ignore = "requires the pinned P12 executable releases"]
-fn inspect_release_operations_without_loading_code() {
-    use purrdf_hash::hex;
-    use purrdf_lex::json;
-    use std::fs;
-    let root =
-        std::path::PathBuf::from(std::env::var_os("PURRDF_GTS_QUALIFICATION_VECTORS").unwrap())
-            .join("P12");
-    let table = json::read(&fs::read_to_string(root.join("executables.json")).unwrap()).unwrap();
-    let digest = |v: &json::Value| hex::decode_32(v.as_str().unwrap()).unwrap();
-    let pin = |v: &json::Value| {
-        let parts = v.as_array().unwrap();
-        ValueName {
-            digest: digest(&parts[0]),
-            length: parts[1].as_u64().unwrap(),
-        }
-    };
-    let cases = table["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 4);
-    for case in cases {
-        let expected = &case["result"];
-        let file = case["input_file"].as_str().unwrap();
-        let bytes = fs::read(root.join(file)).unwrap();
-        let pins = Admission {
-            release: digest(&case["release"]),
-            definition: pin(&expected["definition"]),
-            previous: None,
-        };
-        let release = Release::admit(&bytes, pins, ReadLimits::default(), &mut meter()).unwrap();
-        let op = release
-            .inspect_operation(case["operation"].as_str().unwrap(), &mut meter())
-            .unwrap_or_else(|error| panic!("{file} inspection failed with {error}"));
-        assert_eq!(op.descriptor, digest(&expected["descriptor"]), "{file}");
-        assert_eq!(op.runtime, expected["runtime"].as_str().unwrap());
-        assert_eq!(op.code, pin(&expected["code"]));
-        assert_eq!(
-            op.code_available,
-            expected["code_available"].as_bool().unwrap()
-        );
-        assert_eq!(op.schema, pin(&expected["schema"]));
-        assert_eq!(op.layout, pin(&expected["layout"]));
-        assert_eq!(op.inputs[0].width, 2);
-        assert_eq!(op.outputs[0].width, 2);
-    }
 }

@@ -7,8 +7,36 @@
 use super::{
     Digest, FramePosition, FrameType, Range, positions::Positions, snapshot_commit, write_frame,
 };
-use crate::v2::snapshot::transport::HEADER;
-use std::io::{self, Write as _};
+use crate::v2::snapshot::transport::{HEADER, REGISTRY};
+use crate::v2::{
+    fields::Fields,
+    state::Error,
+    working::{Working, check_descriptor},
+};
+use std::io::{self, Write};
+
+impl<W: Write> super::SegmentWriter<W> {
+    /// Append an inert P12 operation descriptor and return its effective
+    /// identifier. Bind its operation IRI to that identifier before the
+    /// release commit. Supply the referenced assets separately.
+    ///
+    /// # Errors
+    /// Refuse a malformed or oversized descriptor before writing. Propagate
+    /// range and sink errors. A failed sink may contain a partial frame.
+    pub fn add_executable(&mut self, descriptor: &[u8]) -> Result<Digest, Error> {
+        const CONTENT: &[u8] = &[0x81, 1];
+        crate::v2::state::operations::descriptor_size(descriptor)?;
+        check_descriptor(Fields::new(CONTENT), Fields::new(descriptor), REGISTRY).map_err(
+            |error| match error {
+                Working::Malformed(cause) => Error::Wire(cause),
+                Working::Later(_) => Error::Unsupported,
+            },
+        )?;
+        Ok(self.append(FrameType::Executable, descriptor, |out| {
+            out.write_all(CONTENT)
+        })?)
+    }
+}
 
 pub(in crate::v2) struct Segment<'a> {
     positions: Positions,

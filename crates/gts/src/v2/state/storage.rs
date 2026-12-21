@@ -71,6 +71,18 @@ pub trait Storage {
     /// Deny any access outside those grants.
     fn grant(&self, request: &Request<'_>, access: Access) -> Result<(), Error>;
 
+    /// Grant a pinned runtime and exact capabilities to the actor and
+    /// audience in the authenticated request. Bind this grant to the
+    /// requested operation, instance, epoch and expected generation. Keep
+    /// it valid under the fence and revoke it through [`Self::check`].
+    /// A storage host authorizes no guest execution by default.
+    ///
+    /// # Errors
+    /// Deny missing or revoked permissions.
+    fn guest(&self, _request: &Request<'_>) -> Result<super::guest::Grant<'_>, Error> {
+        Err(Error::Denied)
+    }
+
     /// Require independently witnessed currency before a new write or export.
     /// Compare the exact manifest pin as well as instance, epoch and generation.
     ///

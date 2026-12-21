@@ -25,6 +25,17 @@ struct Descriptor<'a> {
     bytes: Cow<'a, [u8]>,
 }
 
+pub(in crate::v2) fn descriptor_size(bytes: &[u8]) -> Result<u64, Error> {
+    let size = bytes.len() as u64;
+    if size > RECORD {
+        return Err(Error::Capacity {
+            resource: Resource::Decoded,
+            requested: size,
+        });
+    }
+    Ok(size)
+}
+
 impl Drop for Descriptor<'_> {
     fn drop(&mut self) {
         crate::v2::read::Plaintext::wipe_owned(&mut self.bytes);
@@ -141,13 +152,7 @@ impl<'a> Operations<'a> {
         let mut selected = None;
         meter.debit(Resource::Work, self.descriptors.len() as u64)?;
         for descriptor in &self.descriptors {
-            let size = descriptor.bytes.len() as u64;
-            if size > RECORD {
-                return Err(Error::Capacity {
-                    resource: Resource::Decoded,
-                    requested: size,
-                });
-            }
+            let size = descriptor_size(&descriptor.bytes)?;
             meter.debit(Resource::Decoded, size)?;
             meter.debit(Resource::Work, size)?;
             let mut f = Fields::new(&descriptor.bytes);
@@ -251,6 +256,15 @@ impl Release<'_> {
     /// field ranges and exhausted limits. An absent code asset leaves
     /// `code_available` false so the caller can still inspect the contract.
     pub fn inspect_operation(&self, iri: &str, meter: &mut Meter) -> Result<Operation<'_>, Error> {
+        self.operation(iri, false, meter)
+    }
+
+    pub(super) fn operation(
+        &self,
+        iri: &str,
+        require_code: bool,
+        meter: &mut Meter,
+    ) -> Result<Operation<'_>, Error> {
         if iri.is_empty() || iri.len() > crate::v2::working::IRI_LIMIT {
             return Err(Error::Invalid);
         }
@@ -265,7 +279,7 @@ impl Release<'_> {
             .and_then(|_| self.assets.bytes(code, meter))
         {
             Ok(_) => true,
-            Err(Error::Incomplete) => false,
+            Err(Error::Incomplete) if !require_code => false,
             Err(e) => return Err(e),
         };
         let entry = label(&mut f)?;
