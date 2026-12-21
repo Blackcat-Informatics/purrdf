@@ -54,5 +54,10 @@ targets. Check them independently before allowing any traversal.
 The incoming plan checks confinement before construction.
 Retain both trees on an uncertain outcome. Use `LinuxExchange::resume`
 only for an interrupted replacement with the pinned parent and journaled plan.
-Recovery checks both complete trees before releasing the handles.
+This reconstructs a pending replacement. Call `Replacement::recover`
+with an independent `RecoveryGrant` for the intended orientation.
+To accept `Orientation::Replaced`, also supply the original
+`ReplacementGrant`. Recovery checks both complete trees without
+swapping them. Retain both trees and all available evidence while
+the result remains `Publication::Indeterminate`.
 Keep a failed private construction for explicit inspection and cleanup.
