@@ -3,13 +3,11 @@
 
 //! Checked reads and masked writes over a state image.
 
-use std::sync::Arc;
-
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
 use super::bits;
 use super::compile::{Access, FieldRef, Kind, Layout, RecordRef, fits, for_each_span};
-use super::{AccessError, Pin, Value};
+use super::{AccessError, Pin, SharedLayout, Value};
 
 /// The caller's identifier of one state instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -42,7 +40,7 @@ pub struct RelayoutReport {
 /// only a borrow, so a reader can open an image over shared storage.
 #[derive(Debug)]
 pub struct StateImage<B = Vec<u8>> {
-    layout: Arc<Layout>,
+    layout: SharedLayout,
     epoch: Epoch,
     bytes: B,
 }
@@ -50,7 +48,7 @@ pub struct StateImage<B = Vec<u8>> {
 /// Writes staged against one epoch of one layout and applied together.
 #[derive(Debug)]
 pub struct Patch<'v> {
-    layout: Arc<Layout>,
+    layout: SharedLayout,
     epoch: Epoch,
     writes: Vec<Staged<'v>>,
 }
@@ -269,7 +267,7 @@ impl StateImage<Vec<u8>> {
     ///
     /// # Errors
     /// Returns a storage refusal.
-    pub fn new(layout: Arc<Layout>, instance: InstanceId) -> Result<Self, AccessError> {
+    pub fn new(layout: SharedLayout, instance: InstanceId) -> Result<Self, AccessError> {
         let mut bytes = Vec::new();
         Memory::new(&mut Resident).reserve(&mut bytes, layout.size())?;
         bytes.resize(layout.size(), 0);
@@ -292,8 +290,9 @@ impl<B: AsRef<[u8]>> StateImage<B> {
     /// # Errors
     /// Returns [`AccessError::ImageSize`], [`AccessError::Noncanonical`] or
     /// [`AccessError::InvalidStored`] for bytes that do not satisfy the
-    /// layout.
-    pub fn open(layout: Arc<Layout>, epoch: Epoch, bytes: B) -> Result<Self, AccessError> {
+    /// layout. Returns [`AccessError::Storage`] when the span walk
+    /// cannot allocate its cursors.
+    pub fn open(layout: SharedLayout, epoch: Epoch, bytes: B) -> Result<Self, AccessError> {
         let image = bytes.as_ref();
         if image.len() != layout.size() {
             return Err(AccessError::ImageSize {
@@ -339,7 +338,7 @@ impl<B: AsRef<[u8]>> StateImage<B> {
     }
 
     /// The shared immutable descriptor.
-    pub const fn layout(&self) -> &Arc<Layout> {
+    pub const fn layout(&self) -> &SharedLayout {
         &self.layout
     }
 
@@ -476,12 +475,18 @@ impl<B: AsRef<[u8]>> StateImage<B> {
     }
 
     /// Start a patch bound to this image's layout and epoch.
-    pub fn patch<'v>(&self) -> Patch<'v> {
-        Patch {
-            layout: Arc::clone(&self.layout),
+    ///
+    /// # Errors
+    /// Returns a storage refusal if the shared owner count is exhausted.
+    pub fn patch<'v>(&self) -> Result<Patch<'v>, AccessError> {
+        Ok(Patch {
+            layout: self
+                .layout
+                .try_clone()
+                .map_err(|_| StorageError::SizeOverflow)?,
             epoch: self.epoch,
             writes: Vec::new(),
-        }
+        })
     }
 
     /// Move the instance to another layout at the next epoch. Fields that
@@ -494,14 +499,17 @@ impl<B: AsRef<[u8]>> StateImage<B> {
     /// refusal. The source image is unchanged.
     pub fn relayout(
         &self,
-        target: &Arc<Layout>,
+        target: &SharedLayout,
     ) -> Result<(StateImage<Vec<u8>>, RelayoutReport), AccessError> {
         let sequence = self
             .epoch
             .sequence
             .checked_add(1)
             .ok_or(AccessError::Storage(StorageError::SizeOverflow))?;
-        let mut next = StateImage::new(Arc::clone(target), self.epoch.instance)?;
+        let mut next = StateImage::new(
+            target.try_clone().map_err(|_| StorageError::SizeOverflow)?,
+            self.epoch.instance,
+        )?;
         next.epoch.sequence = sequence;
         let mut report = RelayoutReport::default();
         let mut resident = Resident;

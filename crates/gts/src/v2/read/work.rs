@@ -262,9 +262,15 @@ pub(crate) enum Outcome {
 /// The authenticated plaintext of a sealed frame, held while a pending loss
 /// can still replay the frame. Its storage is admitted before it is kept, it
 /// is wiped when it is dropped, and it does not print.
-pub(crate) struct Plaintext(Vec<u8>);
+pub(crate) struct Plaintext(pub(in crate::v2) Vec<u8>);
 
 impl Plaintext {
+    pub(in crate::v2) fn wipe_owned(bytes: &mut std::borrow::Cow<'_, [u8]>) {
+        if let std::borrow::Cow::Owned(bytes) = bytes {
+            purrdf_hash::wipe_secret(bytes);
+        }
+    }
+
     /// Copy `bytes`.
     ///
     /// # Errors
@@ -362,6 +368,7 @@ pub(in crate::v2) struct ObservedDebit {
 /// The remaining value of one credit during a read, and the caller's signal.
 #[derive(Clone, Debug)]
 pub(crate) struct Credit<'a> {
+    pub(in crate::v2) verification: Option<&'a dyn crate::v2::signature::VerificationBudget>,
     remaining: u64,
     stop: Option<&'a dyn StopSignal>,
     ledger: Option<Ledger>,
@@ -372,8 +379,16 @@ pub(crate) struct Credit<'a> {
 }
 
 impl<'a> Credit<'a> {
+    pub(super) fn whole(remaining: u64, keys: &'a SignatureInputs<'a>) -> Self {
+        Self {
+            verification: keys.verification,
+            ..Self::new(remaining, keys.stop())
+        }
+    }
+
     pub(crate) const fn new(remaining: u64, stop: Option<&'a dyn StopSignal>) -> Self {
         Self {
+            verification: None,
             remaining,
             stop,
             ledger: None,

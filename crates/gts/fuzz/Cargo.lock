@@ -136,6 +136,7 @@ dependencies = [
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
+ "purrdf-model",
  "purrdf-par",
  "purrdf-xsd",
  "purrdf-zstd",
@@ -163,6 +164,23 @@ dependencies = [
 
 [[package]]
 name = "purrdf-lex"
+version = "5.1.2"
+dependencies = [
+ "purrdf-hash",
+]
+
+[[package]]
+name = "purrdf-model"
+version = "5.1.2"
+dependencies = [
+ "purrdf-hash",
+ "purrdf-lex",
+ "purrdf-model-derive",
+ "purrdf-xsd",
+]
+
+[[package]]
+name = "purrdf-model-derive"
 version = "5.1.2"
 dependencies = [
  "purrdf-hash",

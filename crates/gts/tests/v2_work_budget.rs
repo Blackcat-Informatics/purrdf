@@ -634,8 +634,10 @@ impl SealedAndSigned {
         .unwrap() else {
             panic!("the file is generation 2");
         };
+        let key_id = discovered.signatures[0].checks[0].key_id;
+        drop(discovered);
         Self {
-            key_id: discovered.signatures[0].checks[0].key_id,
+            key_id,
             wire,
             verifying: signing.verifying_key().to_bytes().to_vec(),
             seed,

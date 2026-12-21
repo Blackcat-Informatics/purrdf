@@ -123,6 +123,7 @@ impl<'a> StateSource<'a> {
         &self,
         location: StateLocation,
         identifier: &[u8; DIGEST_LENGTH],
+        inputs: &SignatureInputs<'_>,
     ) -> Result<StateFold<'a>, ReadError> {
         let offset = location.start;
         let missing = || ReadError {
@@ -135,9 +136,8 @@ impl<'a> StateSource<'a> {
             .starts
             .get(&location.first_segment)
             .ok_or_else(missing)?;
-        let inputs = SignatureInputs::default();
         let mut reader = start
-            .reader(prefix, &inputs, location.first_segment)
+            .reader(prefix, inputs, location.first_segment)
             .map_err(|e| ReadError {
                 offset,
                 failure: e.into(),
@@ -220,10 +220,18 @@ impl<'a> RdfGraph<'a> {
         &self,
         identifier: &[u8; DIGEST_LENGTH],
     ) -> Result<Option<StateFold<'a>>, ReadError> {
+        self.replay_state(identifier, &SignatureInputs::default())
+    }
+
+    pub(in crate::v2) fn replay_state(
+        &self,
+        identifier: &[u8; DIGEST_LENGTH],
+        inputs: &SignatureInputs<'_>,
+    ) -> Result<Option<StateFold<'a>>, ReadError> {
         self.state_source
             .commits
             .named(identifier)
-            .map(|location| self.state_source.replay(location, identifier))
+            .map(|location| self.state_source.replay(location, identifier, inputs))
             .transpose()
     }
 }

@@ -1235,7 +1235,7 @@ fn check_dedicated_run(archive: &[u8], offset: usize) {
     else {
         panic!("the archive is readable");
     };
-    let ReadGraph::Second(graph) = read.graph else {
+    let ReadGraph::Second(graph) = &read.graph else {
         panic!("expected a generation 2 graph");
     };
     graph.require_current_registry().unwrap();
@@ -1244,6 +1244,7 @@ fn check_dedicated_run(archive: &[u8], offset: usize) {
         graph.lineage_findings,
         [(offset, purrdf_gts::v2::LineageFinding::Begins)]
     );
+    drop(read);
 
     let commit = Item::first(&carrier[MINIMAL.len()..]).unwrap().unwrap();
     let commit = &carrier[MINIMAL.len() + commit.bytes().len()..];

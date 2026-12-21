@@ -13,11 +13,10 @@
 #![allow(missing_docs)] // a bench target is not public API
 
 use std::hint::black_box;
-use std::sync::Arc;
 
 use purrdf_model::layout::{
     DictionarySpec, EntrySpec, Epoch, FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec,
-    PhysicalSpec, PlacementSpec, RegionSpec, SchemaSpec, StateImage, Value,
+    PhysicalSpec, PlacementSpec, RegionSpec, SchemaSpec, SharedLayout, StateImage, Value,
 };
 use purrdf_testkit::bench::{BatchSize, Bench, bench_group, bench_main};
 
@@ -131,10 +130,10 @@ fn compile(c: &mut Bench) {
 }
 
 fn exposure_write(c: &mut Bench) {
-    let layout = Arc::new(Layout::compile(pairs()).expect("valid"));
+    let layout = Layout::compile_shared(pairs()).expect("valid");
     let exposure = layout.field(2).expect("declared");
     let temperature = layout.field(1).expect("declared");
-    let mut image = StateImage::new(Arc::clone(&layout), INSTANCE).expect("allocated");
+    let mut image = StateImage::new(SharedLayout::clone(&layout), INSTANCE).expect("allocated");
     let mut raw = [0_u8; 132];
     let mut group = c.benchmark_group("layout-pairs-write");
     group.bench_function("checked-exposure", |b| {
@@ -168,9 +167,9 @@ fn exposure_write(c: &mut Bench) {
 }
 
 fn status_write(c: &mut Bench) {
-    let layout = Arc::new(Layout::compile(status()).expect("valid"));
+    let layout = Layout::compile_shared(status()).expect("valid");
     let status = layout.field(1).expect("declared");
-    let mut image = StateImage::new(Arc::clone(&layout), INSTANCE).expect("allocated");
+    let mut image = StateImage::new(SharedLayout::clone(&layout), INSTANCE).expect("allocated");
     let mut raw = [0_u8; 256];
     let mut group = c.benchmark_group("layout-status-write");
     group.bench_function("checked-two-bit", |b| {
@@ -194,7 +193,7 @@ fn status_write(c: &mut Bench) {
 }
 
 fn open(c: &mut Bench) {
-    let layout = Arc::new(Layout::compile(status()).expect("valid"));
+    let layout = Layout::compile_shared(status()).expect("valid");
     let bytes = [0_u8; 256];
     let epoch = Epoch {
         instance: INSTANCE,
@@ -204,8 +203,12 @@ fn open(c: &mut Bench) {
     group.bench_function("status-256", |b| {
         b.iter(|| {
             black_box(
-                StateImage::open(Arc::clone(&layout), epoch, black_box(bytes.as_slice()))
-                    .expect("canonical"),
+                StateImage::open(
+                    SharedLayout::clone(&layout),
+                    epoch,
+                    black_box(bytes.as_slice()),
+                )
+                .expect("canonical"),
             )
         });
     });

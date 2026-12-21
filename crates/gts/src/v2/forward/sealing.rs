@@ -377,7 +377,7 @@ impl<'a> Seals<'a> {
         scope: &mut Scope<'_>,
         inspect: impl FnOnce(Input<'_>) -> Result<(T, u64), ReadFailure>,
     ) -> Result<(InnerKind, Option<T>), ReadFailure> {
-        let opened = OpenedInner::decode(&plain, scope.registry, scope.budget, |kind| {
+        let opened = OpenedInner::decode(plain.as_slice(), scope.registry, scope.budget, |kind| {
             self.members.opened(kind);
         })?;
         let content = Fields::new(opened.content);
@@ -447,13 +447,13 @@ impl<'a> Seals<'a> {
 #[derive(Debug)]
 pub(super) struct Unsealed {
     key: u64,
-    plain: Vec<u8>,
+    plain: crate::v2::read::Plaintext,
 }
 
 impl Unsealed {
     /// The authenticated plaintext.
     pub(super) fn plain(&self) -> &[u8] {
-        &self.plain
+        self.plain.as_slice()
     }
 
     /// A copy of the key index and plaintext.
@@ -463,7 +463,7 @@ impl Unsealed {
     pub(super) fn duplicate(&self) -> Result<Self, TryReserveError> {
         Ok(Self {
             key: self.key,
-            plain: crate::v2::fields::copy_bytes(&self.plain)?,
+            plain: crate::v2::read::Plaintext::copy_of(self.plain())?,
         })
     }
 }

@@ -35,6 +35,7 @@ mod segment;
 mod signature;
 pub mod snapshot;
 mod sparse;
+pub mod state;
 mod stored_reference;
 mod summary;
 mod terms;

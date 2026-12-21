@@ -625,6 +625,9 @@ pub(super) fn nesting_refusal<'a>(
                 return if typed_failure_before(kind, content, (bytes, point), registry) {
                     state
                 } else {
+                    if let PayloadState::Verified(mut bytes) = state {
+                        super::read::Plaintext::wipe_owned(&mut bytes);
+                    }
                     PayloadState::Unchecked(PayloadRefusal::NestingDepth)
                 };
             }
@@ -857,10 +860,14 @@ pub(super) fn check_plain<'a>(
     }
 }
 
-fn check_digest<'a>(decoded: Cow<'a, [u8]>, expected: &[u8; DIGEST_LENGTH]) -> PayloadState<'a> {
+fn check_digest<'a>(
+    mut decoded: Cow<'a, [u8]>,
+    expected: &[u8; DIGEST_LENGTH],
+) -> PayloadState<'a> {
     if payload_digest(&decoded) == *expected {
         PayloadState::Verified(decoded)
     } else {
+        super::read::Plaintext::wipe_owned(&mut decoded);
         PayloadState::Damaged(PayloadDamage::PayloadDigest)
     }
 }
@@ -915,22 +922,21 @@ pub(super) fn zstd_bytes(
     length: u64,
 ) -> Result<Result<Vec<u8>, PayloadDamage>, PayloadResourceError> {
     let length = usize::try_from(length).map_err(|_| PayloadResourceError::AddressSpace(length))?;
-    let mut output = Vec::new();
+    let mut decoded = super::read::Plaintext(Vec::new());
+    let output = &mut decoded.0;
     output
         .try_reserve_exact(length)
         .map_err(PayloadResourceError::Reserve)?;
     output.resize(length, 0);
-    Ok(
-        match FrameDecoder::new().decode_frame(&mut input, &mut output) {
-            Ok(_) if !input.is_empty() => Err(PayloadDamage::TrailingCompressedBytes),
-            Ok(produced) if produced == length => Ok(output),
-            Ok(produced) => Err(PayloadDamage::DecodeFailed(
-                FrameDecoderError::FrameContentSizeMismatch {
-                    declared: length as u64,
-                    produced: produced as u64,
-                },
-            )),
-            Err(cause) => Err(PayloadDamage::DecodeFailed(cause)),
-        },
-    )
+    Ok(match FrameDecoder::new().decode_frame(&mut input, output) {
+        Ok(_) if !input.is_empty() => Err(PayloadDamage::TrailingCompressedBytes),
+        Ok(produced) if produced == length => Ok(std::mem::take(output)),
+        Ok(produced) => Err(PayloadDamage::DecodeFailed(
+            FrameDecoderError::FrameContentSizeMismatch {
+                declared: length as u64,
+                produced: produced as u64,
+            },
+        )),
+        Err(cause) => Err(PayloadDamage::DecodeFailed(cause)),
+    })
 }

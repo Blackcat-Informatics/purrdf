@@ -17,7 +17,7 @@ pub(in crate::v2) const LOCATOR_POSITION: usize = 3;
 pub(super) const FANOUT: usize = 16;
 pub(super) const MAX_LEVEL: u64 = 64;
 
-pub(super) fn opener() -> [u8; 32] {
+pub(in crate::v2) fn opener() -> [u8; 32] {
     purrdf_hash::blake3::derive_key(crate::v2::header::HEADER_CONTEXT, &HEADER)
 }
 

@@ -7,13 +7,14 @@ use std::collections::TryReserveError;
 use std::io::{self, Cursor, Write};
 
 use crate::v2::WireError;
+use crate::v2::{ReadFailure, read::Plaintext, signature::VerificationBudget};
 use purrdf_aes::Aes256GcmSiv;
 use purrdf_ed25519::constant_time_eq;
-use purrdf_hash::{SecretArray, sha2::Sha256, wipe_secret};
+use purrdf_hash::{SecretArray, sha2::Sha256};
 use purrdf_lex::cbor::head;
 
 /// RFC 2104 over chunks, avoiding a plaintext-sized concatenation.
-pub(super) fn hmac(key: &[u8], parts: &[&[u8]]) -> SecretArray<u8, 32> {
+pub(in crate::v2) fn hmac(key: &[u8], parts: &[&[u8]]) -> SecretArray<u8, 32> {
     let mut pad = SecretArray::new([0u8; 64]);
     if key.len() > 64 {
         pad[..32].copy_from_slice(&Sha256::digest(key));
@@ -125,15 +126,16 @@ impl SegmentKey {
         let payload_length = inner.payload.len();
         let encoded = super::InnerFrame::encoded_size(inner.content.len(), payload_length)?;
         let padded = padded_size(encoded)?;
-        let mut body = Vec::new();
+        let mut clear = Plaintext(Vec::new());
+        let body = &mut clear.0;
         body.try_reserve_exact(padded + 16)?;
-        inner.write(&mut body)?;
+        inner.write(body)?;
         debug_assert_eq!(body.len(), encoded);
         if reserve().map_err(SealError::Reservation)? >= 1 << 32 {
             return Err(SealError::Usage);
         }
         body.resize(padded, 0);
-        let sv = hmac(&self.commitment[..], &[ad, &body]);
+        let sv = hmac(&self.commitment[..], &[ad, body]);
         let cipher = Aes256GcmSiv::new(&self.aead);
         let nonce = &sv.as_chunks::<12>().0[0];
         let tag = cipher
@@ -142,7 +144,7 @@ impl SegmentKey {
         body.extend_from_slice(&tag);
         Ok(SealedPayload {
             synthetic: *sv,
-            ciphertext: body,
+            ciphertext: std::mem::take(body),
         })
     }
 
@@ -161,17 +163,15 @@ impl SegmentKey {
         registry: std::num::NonZeroU64,
         budget: &mut crate::v2::PayloadBudget,
         consume: impl FnOnce(super::OpenedInner<'_>) -> T,
-    ) -> Result<T, crate::v2::ReadFailure> {
+    ) -> Result<T, ReadFailure> {
         let stored_length = ciphertext.len() as u64;
         if !budget.admits_content(stored_length) {
-            return Err(crate::v2::ReadFailure::PayloadRefusal(
+            return Err(ReadFailure::PayloadRefusal(
                 crate::v2::PayloadRefusal::StoredSize(stored_length),
             ));
         }
-        let plain = self
-            .open_padded(address, synthetic, ciphertext)
-            .map_err(crate::v2::ReadFailure::Seal)?;
-        super::OpenedInner::decode(&plain, registry, budget, |_| {}).map(consume)
+        let plain = self.open_padded(address, synthetic, ciphertext, None)?;
+        super::OpenedInner::decode(plain.as_slice(), registry, budget, |_| {}).map(consume)
     }
 
     /// Authenticate the ciphertext and the complete synthetic value before interpreting the plaintext.
@@ -183,30 +183,42 @@ impl SegmentKey {
         address: SealAddress<'_>,
         sv: &[u8; 32],
         ciphertext: &[u8],
-    ) -> Result<Vec<u8>, SealError> {
+        verification: Option<&dyn VerificationBudget>,
+    ) -> Result<Plaintext, ReadFailure> {
         if ciphertext.len() <= 16 || ciphertext.len() > (1 << 27) + 16 {
-            return Err(SealError::Length);
+            return Err(ReadFailure::Seal(SealError::Length));
         }
         let mut storage = [0u8; 160];
-        let ad = address.encode(&mut storage)?;
+        let ad = address.encode(&mut storage).map_err(ReadFailure::Seal)?;
         let (body, tag) = ciphertext.split_at(ciphertext.len() - 16);
-        let mut result = super::super::fields::copy_bytes(body)?;
+        let charge = || {
+            verification.map_or(Ok(()), |budget| {
+                budget
+                    .hash((ad.len() + body.len()) as u64)
+                    .map_err(ReadFailure::Stopped)
+            })
+        };
+        charge()?;
+        let mut result = Plaintext::copy_of(body)
+            .map_err(|error| ReadFailure::Seal(SealError::Allocation(error)))?;
         let cipher = Aes256GcmSiv::new(&self.aead);
         if cipher
             .decrypt_in_place_detached(
                 &sv.as_chunks::<12>().0[0],
                 ad,
-                result.as_mut_slice(),
+                result.0.as_mut_slice(),
                 &tag.as_chunks::<16>().0[0],
             )
             .is_err()
         {
-            wipe_secret(&mut result);
-            return Err(SealError::Aead);
+            return Err(ReadFailure::Seal(SealError::Aead));
         }
-        if !constant_time_eq(sv, &hmac(&self.commitment[..], &[ad, &result])[..]) {
-            wipe_secret(&mut result);
-            return Err(SealError::Commitment);
+        charge()?;
+        if !constant_time_eq(
+            sv,
+            &hmac(&self.commitment[..], &[ad, result.as_slice()])[..],
+        ) {
+            return Err(ReadFailure::Seal(SealError::Commitment));
         }
         Ok(result)
     }
