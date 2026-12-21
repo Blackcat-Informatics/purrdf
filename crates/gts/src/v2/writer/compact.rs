@@ -177,14 +177,10 @@ pub fn write_canonical_segment<W: Write>(
     sink: W,
 ) -> Result<W, SegmentWriteError> {
     let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(blobs.len())
-        .map_err(io::Error::other)?;
+    entries.try_reserve_exact(blobs.len())?;
     for blob in blobs {
         let mut media_types = Vec::new();
-        media_types
-            .try_reserve_exact(blob.media_types.len())
-            .map_err(io::Error::other)?;
+        media_types.try_reserve_exact(blob.media_types.len())?;
         media_types.extend(
             blob.media_types
                 .iter()
@@ -209,9 +205,7 @@ pub fn write_canonical_segment<W: Write>(
         return Err(SegmentWriteError::DuplicateBlob(pair[0].0.name));
     }
     let mut declarations: Vec<(&BlobEntry<'_>, Option<&[u8]>)> = Vec::new();
-    declarations
-        .try_reserve_exact(entries.len())
-        .map_err(io::Error::other)?;
+    declarations.try_reserve_exact(entries.len())?;
     declarations.extend(entries.iter().map(|(entry, bytes)| (entry, *bytes)));
     let constructed = ConstructedCanonical {
         rdf: fold,
@@ -269,18 +263,15 @@ pub fn compact_segment<W: Write>(
 }
 
 fn compaction_error(error: ReadLabellingError) -> SegmentWriteError {
-    match try_boxed(error) {
-        Ok(cause) => SegmentWriteError::SourceLabelling(cause),
-        Err(cause) => SegmentWriteError::Io(io::Error::other(cause)),
-    }
+    try_boxed(error).map_or_else(
+        SegmentWriteError::Allocation,
+        SegmentWriteError::SourceLabelling,
+    )
 }
 
 impl SegmentWriteError {
     pub(in crate::v2) fn source_read(error: crate::v2::ReadError) -> Self {
-        match try_boxed(error) {
-            Ok(cause) => Self::SourceRead(cause),
-            Err(cause) => Self::Io(io::Error::other(cause)),
-        }
+        try_boxed(error).map_or_else(Self::Allocation, Self::SourceRead)
     }
 }
 
@@ -368,8 +359,8 @@ fn write_canonical_parts<W: Write>(
     let counts = labelled.index_counts();
     let digest = labelled.content_digest;
     drop(labelled);
-    let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
-    let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
+    let index = try_boxed(IndexObservations::default())?;
+    let parity = try_boxed(Recorder::new_closing()?)?;
     let mut writer = SegmentWriter::open_with(
         sink,
         Some(parity),
@@ -471,7 +462,7 @@ pub(in crate::v2) fn write_structure<W: Write>(
         |_, label| Ok(BlankLabel::Stored(label)),
         false,
     )?;
-    let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
+    let index = try_boxed(IndexObservations::default())?;
     let mut writer = SegmentWriter::from_opener(sink, opener, index);
     write_prefix(
         &graph.rdf,

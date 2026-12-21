@@ -379,21 +379,24 @@ impl<'a> View<'a> {
             meter.debit(Resource::Work, graph.external_blobs.len() as u64)?;
             declared.try_reserve(graph.external_blobs.len())?;
             for blob in &graph.external_blobs {
-                declared
-                    .entry(blob.name.digest)
-                    .or_insert((blob.name.length, blob.offset));
+                let first = declared.entry(blob.name.digest).or_insert(blob);
+                if first.offset != blob.offset
+                    && evidence::committed_segment(graph, first.offset, meter)?.is_none()
+                {
+                    *first = blob;
+                }
             }
             for &(name, fetched) in external {
                 if visible.hides_blob(&name.digest) {
                     continue;
                 }
-                let Some((length, offset)) = declared.remove(&name.digest) else {
+                let Some(blob) = declared.remove(&name.digest) else {
                     return Err(Error::Mismatch);
                 };
-                if length != name.length || values.contains_key(&name.digest) {
+                if blob.name != name || values.contains_key(&name.digest) {
                     return Err(Error::Mismatch);
                 }
-                positions.insert(name.digest, (offset, 0));
+                positions.insert(name.digest, (blob.offset, 0));
                 if let Some(bytes) = fetched {
                     meter.debit(Resource::Input, bytes.len() as u64)?;
                     if bytes.len() as u64 != name.length || meter.unit(bytes)? != name.digest {

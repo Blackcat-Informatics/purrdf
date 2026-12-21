@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::FastMap;
-use crate::v2::references::StateCatalog;
+use crate::v2::references::{NamedState, StateCatalog};
 use crate::v2::{
     BlobEntry, DIGEST_LENGTH, ExternalBlob, FormedBudget, Item, PayloadBudget, RdfFold,
     ReadCapacity, ReadError, ReadFailure, RebuildResult, ReferenceFindings, ReferenceFold,
@@ -185,7 +185,53 @@ impl<'a> StateSource<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct RunStart {
+    pub(super) segment: u64,
+    offset: usize,
+    materialized: u128,
+}
+
 impl GraphReader<'_, '_> {
+    // These cumulative P7 accounts are monotone. Their sum and the
+    // run's wire extent fit in u128 even at the u64 limits.
+    fn materialized_bytes(&self, decoded: u64) -> u128 {
+        u128::from(decoded)
+            + u128::from(self.formed.charged())
+            + u128::from(self.rebuilt.admitted())
+    }
+
+    pub(super) fn run_start(&self, segment: u64, offset: usize) -> RunStart {
+        RunStart {
+            segment,
+            offset,
+            materialized: self.materialized_bytes(self.payload.charged()),
+        }
+    }
+
+    pub(super) fn named_run(
+        &self,
+        first: RunStart,
+        commit: super::FrameLocation,
+        length: usize,
+        decoded: u64,
+        witness: Option<usize>,
+    ) -> NamedState {
+        let end = commit.offset + length;
+        NamedState {
+            location: StateLocation {
+                first_segment: first.segment,
+                start: first.offset,
+                end,
+                commit,
+                healed_commit: witness.is_some(),
+            },
+            replay_work: (end - first.offset) as u128
+                + witness.unwrap_or_default() as u128
+                + (self.materialized_bytes(decoded) - first.materialized),
+        }
+    }
+
     pub(super) fn remember_state_start(
         &mut self,
         ordinal: u64,
@@ -271,6 +317,41 @@ mod tests {
     use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 
     use crate::v2::{ReadCapacity, ReadGraph, SegmentWriter, read};
+
+    #[test]
+    fn a_broken_successor_cannot_change_the_replay_charge_of_a_held_commit() {
+        use crate::cose::{SigningKeyRef, composite};
+        use crate::v2::{CompositeSigning, Item, references::StateResolution};
+
+        let key = composite::SigningKey::from_bytes(&[19; 64]).unwrap();
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(b"covered", None).unwrap();
+        let id = writer
+            .add_signed_commit_with_mode(
+                &[SigningKeyRef::Composite(&key)],
+                CompositeSigning::Deterministic,
+            )
+            .unwrap();
+        let mut bytes = writer.into_inner();
+        let replay = |input: &[u8]| {
+            let ReadGraph::Second(graph) = read(input, ReadCapacity::default()).unwrap() else {
+                panic!("generation 2")
+            };
+            let StateResolution::Named(state) = graph.state_resolution(&id) else {
+                panic!("missing commit")
+            };
+            assert_eq!(graph.read_state(&id).unwrap().unwrap().blobs.len(), 1);
+            state.replay_work
+        };
+        let original = replay(&bytes);
+        // This payload follows another opener, so its link cannot hold here.
+        let mut other = SegmentWriter::new(Vec::new()).unwrap();
+        other.add_blob(b"unrelated", None).unwrap();
+        let other = other.into_inner();
+        let start = Item::first(&other).unwrap().unwrap().bytes().len();
+        bytes.extend_from_slice(&other[start..]);
+        assert_eq!(replay(&bytes), original);
+    }
 
     #[test]
     fn state_replay_does_not_charge_items_already_held_by_the_previous_run() {

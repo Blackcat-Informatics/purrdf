@@ -10,7 +10,7 @@ use super::{
     observation::FieldRange,
 };
 use crate::{
-    FastMap,
+    FastMap, FastSet,
     v2::{
         Referent, ResolvedLeaf, ResolvedReferent, StateFold, Term,
         fields::{Fields, push},
@@ -47,6 +47,7 @@ pub(in crate::v2) struct Operations<'a> {
     descriptors: Vec<Descriptor<'a>>,
     offsets: Vec<usize>,
     bindings: FastMap<Vec<u8>, Option<(Referent, usize)>>,
+    hidden: FastMap<Digest, FastSet<Vec<u8>>>,
 }
 purrdf_hash::debug_non_exhaustive!(['a] Operations<'a> {});
 
@@ -57,6 +58,7 @@ impl<'a> Operations<'a> {
             descriptors: Vec::new(),
             offsets: Vec::new(),
             bindings: FastMap::default(),
+            hidden: FastMap::default(),
         }
     }
 
@@ -104,9 +106,6 @@ impl<'a> Operations<'a> {
             .zip(std::mem::take(&mut self.offsets))
             .enumerate()
         {
-            if folded.visible.hides_binding(i) {
-                continue;
-            }
             let ResolvedLeaf::Named(id) = binding.term else {
                 continue;
             };
@@ -117,6 +116,18 @@ impl<'a> Operations<'a> {
                 continue;
             }
             let target = binding.referent;
+            if folded.visible.hides_binding(i) {
+                // Suppression applies to the exact pair. A hidden alias
+                // for this frame does not hide its operation IRI.
+                if let Referent::Frame(frame) = target {
+                    meter.debit(Resource::Work, iri.len() as u64)?;
+                    self.hidden.try_reserve(1)?;
+                    let names = self.hidden.entry(frame).or_default();
+                    names.try_reserve(1)?;
+                    names.insert(copy(iri.as_bytes())?);
+                }
+                continue;
+            }
             let valid = match folded.referents.get(&target) {
                 Some(ResolvedReferent::Frame(found)) => {
                     found.segment == self.segment && found.offset < offset
@@ -152,6 +163,12 @@ impl<'a> Operations<'a> {
         let mut selected = None;
         meter.debit(Resource::Work, self.descriptors.len() as u64)?;
         for descriptor in &self.descriptors {
+            if let Some(names) = self.hidden.get(&descriptor.identifier) {
+                meter.debit(Resource::Work, iri.len() as u64)?;
+                if names.contains(iri.as_bytes()) {
+                    continue;
+                }
+            }
             let size = descriptor_size(&descriptor.bytes)?;
             meter.debit(Resource::Decoded, size)?;
             meter.debit(Resource::Work, size)?;

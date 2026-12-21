@@ -77,10 +77,10 @@ impl Graph<'_> {
         match graph.state_resolution(&id) {
             StateResolution::Missing => return Ok(Status::Incomplete),
             StateResolution::Unavailable => return Ok(Status::Unavailable),
-            StateResolution::Named(location) if location.end > manifest => {
+            StateResolution::Named(state) if state.location.end > manifest => {
                 return Ok(Status::Invalid);
             }
-            StateResolution::Named(_) => {}
+            StateResolution::Named(state) => meter.replay(state)?,
         }
         let budget = super::super::meter::Verification::new(meter);
         let state = graph.replay_state(&id, &check.keys.metered(&budget));

@@ -359,7 +359,11 @@ fn a_fault_after_staging_withholds_the_image_outputs_and_ordered_intents() {
         gts.output(h,0,x)
         gts.effect(h,0,gts.read(h,2,7,1))
         gts.effect(h,0,x)";
-    let program = format!("{updates} return 0");
+    let program = format!("--[note]\n{updates} return 0");
+    assert!(matches!(
+        lua("--[=[long comment]=]\nreturn 0", |_| {}).0,
+        Err(Failure::Refused(Error::Unsupported))
+    ));
     let (success, charges) = lua(&program, |_| {});
     let result = success.unwrap();
     let wide = u64::MAX.to_le_bytes();
@@ -771,6 +775,27 @@ fn metadata_selection_and_inspection_leave_invalid_lua_inert() {
     let source = sources.select(index, audience, probe, 1024, 1).unwrap();
     assert_eq!(source.locations, [[4, 0]]);
     assert!(work.guest_charges().is_none());
+}
+
+#[test]
+fn inspection_requires_one_visible_descriptor_for_the_operation() {
+    for suppressed in [true, false] {
+        let program = super::Program {
+            runtime: "lua-5.4",
+            code: b"return {}",
+            suppress_duplicate: Some(suppressed),
+            ..Default::default()
+        };
+        let (writer, pins) = super::operation_writer(false, Some(program));
+        let bytes = writer.into_inner();
+        let release = Release::admit(&bytes, pins, ReadLimits::default(), &mut meter()).unwrap();
+        let result = release.inspect_operation("https://example.org/execute", &mut meter());
+        if suppressed {
+            assert!(result.unwrap().code_available);
+        } else {
+            assert!(matches!(result, Err(Error::Mismatch)));
+        }
+    }
 }
 
 #[test]

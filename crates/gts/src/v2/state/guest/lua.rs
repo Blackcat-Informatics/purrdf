@@ -39,7 +39,10 @@ impl<'a> Scanner<'a> {
                 .source
                 .trim_start_matches([' ', '\t', '\r', '\n', '\x0c', '\x0b']);
             if let Some(rest) = input.strip_prefix("--") {
-                if rest.starts_with('[') {
+                if rest
+                    .strip_prefix('[')
+                    .is_some_and(|tail| tail.trim_start_matches('=').starts_with('['))
+                {
                     return Err(Error::Unsupported);
                 }
                 self.source = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);

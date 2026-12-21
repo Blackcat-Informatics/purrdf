@@ -188,6 +188,12 @@ code. Bind the operation IRI, descriptor identifier, ordered inputs and
 ordered observations in an `Invocation`. The request digest covers those
 original bytes. A receipt verifier checks the same request without a VM.
 
+Before granting guest access, upgrade every required receipt verifier,
+including Python and JavaScript clients, to a build that decodes invocation
+requests. Keep a compatible verifier, the original request and its evidence
+available through rollback. A direct edit has a different request digest.
+Retrying a committed invocation cannot replace its receipt.
+
 `Storage::guest` denies invocation by default. Supply a separate grant
 for the authenticated actor, audience, release, instance, epoch and
 expected generation under the writer fence. Pin the program, policy,
@@ -485,7 +491,10 @@ recipient identifier, HPKE derivations and wrap opening. A successful
 unwrap also charges the segment key derivation. A directly held key
 is already derived. Charge each P8 opening and the following commitment
 check separately, including associated data. Repeat the charges for
-any opening during replay of a named commit.
+any opening during replay of a named commit. Before each release, graph
+or predecessor replay, charge one work unit per encoded byte from the
+run opener through the commit, per byte of any required healing witness
+and per decoded, formed or rebuilt byte charged in that run by P7.
 Before reserving a switch, price the write and replay the exact charge
 order of the candidate walk for the durable reread. Layout compilation
 reserves comparison work for possible overlap candidates. The working

@@ -24,7 +24,7 @@ use super::payload::CandidateRefusal;
 use super::rdf::RowScope;
 use super::references::{
     FrameLocation, FrameOwners, PendingReferences, ReferenceClaims, ReferenceFindings,
-    ReferenceFold, ReferenceLocation, StateLocation,
+    ReferenceFold,
 };
 use super::signature::{AuthenticationProgress, SignatureScope};
 use super::stored_reference::{DirectPayloads, Observed, ObservedPayload, WithHeld};
@@ -113,7 +113,7 @@ use resync::PastChecks;
 pub(super) use resync::past_outcome;
 pub use resync::{ResyncOpener, ResyncPast, ResyncReach};
 pub use state::StateFold;
-use state::StateSource;
+use state::{RunStart, StateSource};
 
 #[cfg(test)]
 pub(in crate::v2) use work::ObservedDebit;
@@ -1596,7 +1596,7 @@ struct Segment<'a> {
     pending_rows: Vec<PendingRows>,
     references: PendingReferences,
     labelling: LabellingSize,
-    state_run: Option<ReferenceLocation>,
+    state_run: Option<RunStart>,
     direct: DirectPayloads<'a>,
 }
 
@@ -1608,6 +1608,9 @@ enum Unit<'a> {
 
 struct GraphFrame<'a> {
     offset: usize,
+    witness_bytes: usize,
+    // A held commit can be delivered after a rejected successor's payload check.
+    decoded_through: u64,
     /// The items the read had counted through this frame, not those it had
     /// already counted ahead of it.
     items_through: u64,
@@ -2519,10 +2522,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         segment.labelling.blob_start = self.blob_claims.len();
         segment.state_run = if header.resync().is_some() || header.lineage().is_none() {
             self.remember_state_start(file_ordinal, offset, items_at_opener)?;
-            Some(ReferenceLocation {
-                segment: file_ordinal,
-                offset,
-            })
+            Some(self.run_start(file_ordinal, offset))
         } else if checked_lineage {
             previous.and_then(|segment| segment.state_run)
         } else {
@@ -3499,6 +3499,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     })?;
                 let frame = GraphFrame {
                     offset,
+                    witness_bytes: witness.as_ref().map_or(0, |frame| frame.bytes().len()),
+                    decoded_through: self.payload.charged(),
                     items_through: self.items
                         - items.complete.len() as u64
                         - u64::from(items.region_counted),
@@ -3648,6 +3650,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     ) -> Result<(), ReadError> {
         let GraphFrame {
             offset,
+            witness_bytes,
+            decoded_through,
             items_through,
             envelope,
             checked,
@@ -3837,20 +3841,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             if kind == Some(FrameType::Commit)
                 && let Some(identifier) = effective
             {
-                let state = segment
-                    .state_run
-                    .filter(|_| valid_commit)
-                    .map(|first| StateLocation {
-                        first_segment: first.segment,
-                        start: first.offset,
-                        end: offset + envelope.bytes().len(),
-                        commit: FrameLocation {
+                let state = segment.state_run.filter(|_| valid_commit).map(|first| {
+                    self.named_run(
+                        first,
+                        FrameLocation {
                             segment: segment.file_ordinal,
                             position,
                             offset,
                         },
-                        healed_commit: link == LinkState::Healed,
-                    });
+                        envelope.bytes().len(),
+                        decoded_through,
+                        (link == LinkState::Healed).then_some(witness_bytes),
+                    )
+                });
                 if let Some(state) = state
                     && segment.seal_layout.has_pending_index()
                 {

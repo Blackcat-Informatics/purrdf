@@ -468,11 +468,15 @@ fn bundle_authoring_requires_bound_current_files_before_writing() {
     writer.add_commit().unwrap();
     let member = writer.into_inner();
     let foreign = [member.clone(), registry::future_segment(&member)].concat();
+    let mut unreadable = Vec::new();
+    fixture_v2::write_header(&mut unreadable, Some(Profile::Bundle), None, None).unwrap();
+    unreadable[7] = 0; // The optional profile must carry a positive code.
     let current = [member.as_slice(), member.as_slice()].concat();
     for child in [
         None,
         Some(b"not a file".as_slice()),
         Some(foreign.as_slice()),
+        Some(unreadable.as_slice()),
         Some(current.as_slice()),
     ] {
         let input = source(child);
@@ -518,6 +522,12 @@ fn bundle_authoring_requires_bound_current_files_before_writing() {
                         count: 1,
                     })
                 ));
+            } else if child == Some(unreadable.as_slice()) {
+                assert!(
+                    matches!(problem, SegmentWriteError::Bundle(BundleWriteProblem::Read { cause, .. })
+                    if cause.offset == 0 && matches!(cause.failure, ReadFailure::Wire(error)
+                        if error.reason == fixture_v2::MalformedReason::UnregisteredValue))
+                );
             } else if child == Some(foreign.as_slice()) {
                 assert!(
                     matches!(problem, SegmentWriteError::Bundle(BundleWriteProblem::Read { cause, .. })

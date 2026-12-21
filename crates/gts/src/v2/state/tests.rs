@@ -48,6 +48,7 @@ struct Program<'a> {
     indexed: bool,
     missing: bool,
     stale_schema: bool,
+    suppress_duplicate: Option<bool>,
 }
 
 fn operation_writer(
@@ -140,6 +141,7 @@ fn operation_writer(
         indexed,
         missing,
         stale_schema,
+        suppress_duplicate,
     }) = program
     {
         let iri = "https://example.org/execute";
@@ -194,6 +196,20 @@ fn operation_writer(
             writer.add_blob(code, None).unwrap()
         };
         let id = writer.add_executable(&descriptor).unwrap();
+        if let Some(suppressed) = suppress_duplicate {
+            let name = rdf.intern_term(Term::Iri(iri.into())).unwrap();
+            let frame = writer.add_executable(&descriptor).unwrap();
+            let duplicate = || Binding {
+                term: ResolvedLeaf::Named(name),
+                referent: Referent::Frame(frame),
+            };
+            links.bindings.push(duplicate());
+            if suppressed {
+                links
+                    .add_suppression(crate::v2::Suppression::Binding(duplicate()))
+                    .unwrap();
+            }
+        }
         if indexed {
             executable::add_indexes(&mut writer, code, blob);
         }

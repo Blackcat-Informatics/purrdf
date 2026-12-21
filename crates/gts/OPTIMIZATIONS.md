@@ -226,11 +226,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   See [page access](STATE.md#verify-one-page-or-field) for the trust
   and disclosure limits.
 - **Observation evidence.** A release replay retains the selected
-  segment's inert descriptors and binding positions for operation
-  inspection. A generic graph read retains no extra program bytes.
+  segment's inert descriptors, binding positions and suppressed
+  frame and IRI pairs for operation inspection. A generic graph read
+  retains no extra program bytes. Each named commit stores its run's
+  replay charge so a verifier can refuse work before reconstructing
+  the selected state.
   Each verified blob and external declaration keeps one frame offset.
   The observation verifier indexes these positions by digest for the
-  duration of the read. Pack members retain their original order.
+  duration of the read and prefers the first committed occurrence.
+  Pack members retain their original order.
   Verification walks the ordered frame, signature and durability
   records together. Repeated assertions keep their individual
   signatures even when the decoded P4 payload is shared. Retaining

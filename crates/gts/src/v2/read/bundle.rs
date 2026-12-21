@@ -154,8 +154,7 @@ pub(in crate::v2) fn validate_authoring(
     source: &RdfGraph<'_>,
 ) -> Result<(), crate::v2::SegmentWriteError> {
     use crate::v2::SegmentWriteError;
-    let claims =
-        collect_claims(graph).map_err(|error| SegmentWriteError::Io(io::Error::other(error)))?;
+    let claims = collect_claims(graph)?;
     if let Some((check, count)) = CHECKS
         .into_iter()
         .zip(claims.early)
@@ -188,19 +187,14 @@ pub(in crate::v2) fn validate_authoring(
             Admission::Current | Admission::Depth => continue,
             Admission::Capacity => BundleWriteProblem::Capacity(digest),
             Admission::NotFile => BundleWriteProblem::NestedFile(digest),
-            other @ (Admission::Registry { .. } | Admission::Unchecked) => {
-                let (offset, failure) = if let Admission::Registry { offset, version } = other {
-                    (
-                        offset,
-                        version.map_or(ReadFailure::MissingContent, ReadFailure::Registry),
-                    )
-                } else {
-                    (0, ReadFailure::UncheckedBundle)
-                };
-                let cause = super::try_boxed(ReadError { offset, failure })
-                    .map_err(|error| SegmentWriteError::Io(io::Error::other(error)))?;
-                BundleWriteProblem::Read { digest, cause }
-            }
+            Admission::Registry(cause) => BundleWriteProblem::Read { digest, cause },
+            Admission::Unchecked => BundleWriteProblem::Read {
+                digest,
+                cause: super::try_boxed(ReadError {
+                    offset: 0,
+                    failure: ReadFailure::UncheckedBundle,
+                })?,
+            },
         };
         return Err(SegmentWriteError::Bundle(issue));
     }
@@ -221,7 +215,7 @@ enum Admission {
     Capacity,
     Depth,
     NotFile,
-    Registry { offset: usize, version: Option<u64> },
+    Registry(Box<ReadError>),
 }
 
 #[derive(Debug)]
@@ -247,11 +241,18 @@ pub struct NestedBundleRead {
 impl NestedBundleRead {
     pub(super) fn registry_failure(&self) -> Option<ReadError> {
         let digest = self.digest;
-        let (offset, failure) = match self.admission {
+        let (offset, failure) = match &self.admission {
             Admission::Current => return None,
             Admission::Unchecked => (0, ReadFailure::UncheckedBundle),
-            Admission::Registry { offset, version } => {
-                (offset, ReadFailure::NestedRegistry { digest, version })
+            Admission::Registry(error) => {
+                let version = match error.failure {
+                    ReadFailure::Registry(version) => Some(version),
+                    _ => None,
+                };
+                (
+                    error.offset,
+                    ReadFailure::NestedRegistry { digest, version },
+                )
             }
             Admission::Capacity => (0, ReadFailure::NestedCapacity(digest)),
             Admission::Depth => (0, ReadFailure::NestedDepth(digest)),
@@ -791,13 +792,7 @@ fn visit(
                     tree.not_a_file = report.verdict.not_a_file;
                     tree.consequences.capacity_limited = report.verdict.capacity_limited;
                     admission = if let Err(error) = graph.current_openers() {
-                        Admission::Registry {
-                            offset: error.offset,
-                            version: match error.failure {
-                                ReadFailure::Registry(version) => Some(version),
-                                _ => None,
-                            },
-                        }
+                        Admission::Registry(super::try_boxed(error).map_err(storage)?)
                     } else if tree.consequences.capacity_limited {
                         Admission::Capacity
                     } else if tree.not_a_file {

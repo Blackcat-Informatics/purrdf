@@ -216,6 +216,7 @@ fn two_validators_disagree_about_the_same_displaced_exposure() {
     assert_eq!(bare.statements[0].signature, Status::Absent);
     assert!(!bare.accepts(0, false, false));
     packed_observation(&other, &check, later.image.as_bytes());
+    external_observation(&other, &check, later.image.as_bytes());
     let historical = other
         .inspect_observations(
             signed.bytes(),
@@ -397,6 +398,53 @@ fn packed_observation(release: &Release<'_>, check: &Check<'_>, pixels: &[u8]) {
     assert_eq!(missing.image, Status::Incomplete);
     assert_eq!(missing.statements[0].completeness, Status::Incomplete);
     assert_eq!(missing.statements[0].missing, [image]);
+}
+
+// A committed external image can follow an uncommitted declaration.
+// Its graph pin requires a fresh replay even when it names the release.
+fn external_observation(release: &Release<'_>, check: &Check<'_>, pixels: &[u8]) {
+    use super::{Meter, Resource, SegmentWriter};
+    let image = ValueName::of(pixels);
+    let state = check.subject.release;
+    let (record, manifest) = release
+        .manifest_for(1, image.digest, Some((state, None)), &mut meter())
+        .unwrap();
+    let check = Check {
+        subject: Subject {
+            generation: 1,
+            image,
+            manifest,
+            ..check.subject
+        },
+        graph: Some(super::super::observation::Graph::State(state)),
+        external: &[(image, Some(pixels))],
+        ..*check
+    };
+    let mut unfinished = SegmentWriter::new(release.prefix.to_vec()).unwrap();
+    unfinished.add_external_blob(image, None).unwrap();
+    let mut writer = SegmentWriter::new(unfinished.into_inner()).unwrap();
+    writer.add_external_blob(image, None).unwrap();
+    writer.add_blob(&record.0, None).unwrap();
+    writer.add_commit().unwrap();
+    let carrier = writer.into_inner();
+    let verify = |work: &mut Meter| {
+        release.verify_observations(&carrier, &check, ReadLimits::default(), work)
+    };
+    let mut work = meter();
+    let report = verify(&mut work).unwrap();
+    assert_eq!(report.image, Status::Verified);
+    assert_eq!(report.statements[0].completeness, Status::Verified);
+    let mut limits = work.charges();
+    assert_eq!(
+        verify(&mut Meter::new(limits)).unwrap().image,
+        Status::Verified
+    );
+    limits[Resource::Work] -= release.prefix.len() as u64;
+    let mut limited = Meter::new(limits);
+    assert!(matches!(verify(&mut limited), Err(Error::Capacity {
+        resource: Resource::Work,
+        requested
+    }) if requested - limited.charges()[Resource::Work] >= release.prefix.len() as u64));
 }
 
 fn private_archive(

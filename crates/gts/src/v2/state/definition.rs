@@ -419,6 +419,12 @@ impl<'a> Release<'a> {
             return Err(Error::Invalid);
         }
         meter.debit(Resource::References, 1)?;
+        let crate::v2::references::StateResolution::Named(named) =
+            graph.state_resolution(&admission.release)
+        else {
+            return Err(Error::Mismatch);
+        };
+        meter.replay(named)?;
         let budget = super::meter::Verification::new(meter);
         let keys = SignatureInputs::default();
         let state = graph.replay_release(&admission.release, &keys.metered(&budget));

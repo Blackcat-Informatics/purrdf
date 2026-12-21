@@ -162,6 +162,13 @@ impl Meter {
         Ok(requested)
     }
 
+    pub(super) fn replay(&mut self, state: crate::v2::references::NamedState) -> Result<(), Error> {
+        self.debit(
+            Resource::Work,
+            u64::try_from(state.replay_work).map_err(|_| Error::Overflow)?,
+        )
+    }
+
     pub(super) fn debit(&mut self, resource: Resource, amount: u64) -> Result<(), Error> {
         let total = self.reserve(resource, amount)?;
         if let Some(schedule) = &mut self.schedule {
