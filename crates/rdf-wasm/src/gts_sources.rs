@@ -455,7 +455,7 @@ fn component(slot: &JsValue) -> Result<TripleComponent, JsValue> {
         .ok_or_else(|| JsError::new("component slot must be 0, 1 or 2").into())
 }
 
-fn bigint<T: TryFrom<JsValue>>(value: &JsValue) -> Result<T, JsValue> {
+pub(crate) fn bigint<T: TryFrom<JsValue>>(value: &JsValue) -> Result<T, JsValue> {
     if !value.is_bigint() {
         return Err(
             JsError::new("a source position, limit or numeric endpoint must be a BigInt").into(),

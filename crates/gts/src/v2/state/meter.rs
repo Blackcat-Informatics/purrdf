@@ -110,6 +110,7 @@ impl std::ops::IndexMut<Resource> for Charges {
 pub struct Meter {
     limits: Charges,
     used: Charges,
+    traffic: super::Traffic,
     schedule: Option<Vec<(Resource, u64)>>,
 }
 
@@ -122,6 +123,7 @@ impl Meter {
         Self {
             limits,
             used: Charges { values: [0; 10] },
+            traffic: super::Traffic::empty(),
             schedule: None,
         }
     }
@@ -165,6 +167,7 @@ impl Meter {
         Self {
             limits: self.limits,
             used: self.used,
+            traffic: super::Traffic::empty(),
             schedule: None,
         }
     }
@@ -183,7 +186,35 @@ impl Meter {
 
     pub(super) fn hash(&mut self, length: u64) -> Result<(), Error> {
         self.debit(Resource::Hashed, length)?;
-        self.debit(Resource::Crypto, 1)
+        self.debit(Resource::Crypto, 1)?;
+        self.traffic.hashed += length;
+        Ok(())
+    }
+
+    pub(super) fn reused(
+        &mut self,
+        logical: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let before = self.traffic.hashed;
+        let result = logical(self);
+        self.traffic.hashed = before;
+        result
+    }
+
+    pub(super) const fn traffic(&self) -> super::Traffic {
+        self.traffic
+    }
+
+    pub(super) const fn requested(&mut self, count: u64) {
+        self.traffic.read += count;
+    }
+
+    pub(super) const fn submitted(&mut self, count: u64) {
+        self.traffic.written += count;
+    }
+
+    pub(super) const fn copied(&mut self, count: u64) {
+        self.traffic.copied += count;
     }
 
     pub(super) fn unit(&mut self, bytes: &[u8]) -> Result<Digest, Error> {

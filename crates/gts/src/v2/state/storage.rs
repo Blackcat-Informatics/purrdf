@@ -46,6 +46,17 @@ pub enum Authority<'a> {
 /// writes by a previous holder. Fence uncertain publication until reconciled.
 /// Keep an externally witnessed head and effect delivery status separately.
 pub trait Storage {
+    /// Supply an exact protected version for this authority, or return
+    /// none to select full verification. A grant change or unaccounted
+    /// write ends the interval. The adapter must enforce continuity at
+    /// every write, including during the transition to its new version.
+    ///
+    /// # Errors
+    /// Propagate storage and authority failures without granting reuse.
+    fn continuity(&self, _authority: Authority<'_>) -> Result<Option<super::Continuity>, Error> {
+        Ok(None)
+    }
+
     /// Check the fence and exact authorized release, definition and file.
     /// Require ordered durability and interrupted-write isolation to the
     /// supplied byte ranges. Authenticate the actor and verify the audience.
@@ -93,9 +104,10 @@ pub(super) struct Locked<'a, 'request> {
     pub(super) maximum: u64,
     pub(super) pin: FilePin,
     pub(super) authority: Authority<'request>,
+    pub(super) proof: Option<super::Continuity>,
 }
 
-fn read_failure(cause: io::Error) -> Error {
+pub(super) fn read_failure(cause: io::Error) -> Error {
     match cause.kind() {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::NotFound => Error::ShortRead(cause),
         _ => Error::Storage(cause),
@@ -111,6 +123,9 @@ impl Locked<'_, '_> {
         if observed != self.pin {
             return Err(Error::Mismatch);
         }
+        if self.proof.is_some() && self.host.continuity(self.authority)? != self.proof {
+            return Err(Error::ContinuityLost);
+        }
         Ok(())
     }
 
@@ -120,18 +135,23 @@ impl Locked<'_, '_> {
         self.check()
     }
 
-    pub(super) fn read(&mut self, meter: &mut Meter) -> Result<Plain, Error> {
+    pub(super) fn reserve_read(&self, meter: &mut Meter) -> Result<(), Error> {
         self.check()?;
         if self.pin.length > self.maximum {
             return Err(Error::Mismatch);
         }
         meter.debit(Resource::Input, self.pin.length)?;
         meter.debit(Resource::Recovery, self.pin.length)?;
-        meter.debit(Resource::Work, self.pin.length)?;
+        meter.debit(Resource::Work, self.pin.length)
+    }
+
+    pub(super) fn read(&mut self, meter: &mut Meter) -> Result<Plain, Error> {
+        self.reserve_read(meter)?;
         let length = usize::try_from(self.pin.length).map_err(|_| Error::Overflow)?;
         let mut bytes = Plain(Vec::new());
         bytes.0.try_reserve_exact(length)?;
         bytes.0.resize(length, 0);
+        meter.requested(self.pin.length);
         self.host.read(0, &mut bytes.0).map_err(read_failure)?;
         self.check()?;
         Ok(bytes)
@@ -146,9 +166,20 @@ impl Locked<'_, '_> {
         self.check()?;
         meter.debit(Resource::Input, expected.len() as u64)?;
         meter.debit(Resource::Work, expected.len() as u64)?;
+        self.confirm(start, expected, meter)
+    }
+
+    pub(super) fn confirm(
+        &mut self,
+        start: usize,
+        expected: &[u8],
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        self.check()?;
         let mut found = Plain(Vec::new());
         found.0.try_reserve_exact(expected.len())?;
         found.0.resize(expected.len(), 0);
+        meter.requested(expected.len() as u64);
         self.host
             .read(start as u64, &mut found.0)
             .map_err(read_failure)?;
@@ -178,8 +209,22 @@ impl Locked<'_, '_> {
         let end = offset.checked_add(bytes.len()).ok_or(Error::Overflow)?;
         let destination = file.get_mut(offset..end).ok_or(Error::Incomplete)?;
         meter.debit(Resource::Written, bytes.len() as u64)?;
+        meter.submitted(bytes.len() as u64);
         self.host.write(self.pin, offset as u64, bytes)?;
+        if let Some(previous) = self.proof {
+            let next = self
+                .host
+                .continuity(self.authority)?
+                .ok_or(Error::ContinuityLost)?;
+            if previous.fence != next.fence
+                || (destination != bytes && previous.version == next.version)
+            {
+                return Err(Error::ContinuityLost);
+            }
+            self.proof = Some(next);
+        }
         destination.copy_from_slice(bytes);
+        meter.copied(bytes.len() as u64);
         Ok(())
     }
 }

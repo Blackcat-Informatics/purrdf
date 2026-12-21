@@ -192,6 +192,7 @@ impl Release<'_> {
         let authority = Authority::Freeze(export);
         let pin = host.check(authority).map_err(Refused)?;
         let mut locked = Locked {
+            proof: None,
             host,
             maximum: self.maximum,
             pin,

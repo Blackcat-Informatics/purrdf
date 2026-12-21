@@ -129,7 +129,6 @@ PRE_EXISTING_BRAND_CASING: frozenset[tuple[str, int]] = frozenset(
         ("crates/rdf-wasm/README.md", 3),
         ("crates/rdf-wasm/js/README.md", 1),
         ("crates/rdf-wasm/src/codec.rs", 1),
-        ("crates/rdf-wasm/src/lib.rs", 4),
         ("crates/rdf/benches/native_codecs.rs", 1),
         ("crates/rdf/src/gts_view.rs", 1),
         ("crates/rdf/src/gts_write.rs", 2),

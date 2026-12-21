@@ -7,14 +7,19 @@
 mod decision;
 mod definition;
 mod delivery;
+mod directory;
 mod freeze;
 mod handoff;
+pub mod host;
 mod initialize;
 mod layout;
 mod meter;
+mod page;
 mod protection;
+mod receipt;
 mod recovery;
 mod request;
+mod session;
 mod slot;
 mod storage;
 #[cfg(test)]
@@ -30,12 +35,21 @@ pub use handoff::{
 pub use initialize::{Candidate, Protection};
 pub use layout::mapping::{Elements, Mapping};
 pub use meter::{Charges, Meter, Resource};
+pub use page::{
+    DecisionPin, Disclosure, FieldRequest, Membership, Page, PageGrant, PageProof, RangePin,
+    RangeSource,
+};
 pub use protection::{
     Allowance, CustodyReport, ENCRYPTIONS, EpochKey, FAILURES, Provisioning, Reservations,
     Thresholds,
 };
+pub use receipt::{
+    AttestedPublication, Current, Finding, Freshness, Issuer, Receipt, ReceiptCheck, ReceiptGrant,
+    ReceiptReport, ReceiptStorage,
+};
 pub use recovery::{Head, Recovery, SelectedPage};
 pub use request::{Change, Request};
+pub use session::{Continuity, Method, Session, Traffic};
 pub use storage::{Access, Authority, FilePin, Storage};
 pub use transaction::{Mode, Publication};
 
@@ -119,6 +133,17 @@ impl fmt::Debug for Rejection {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// P7 refused the recovery opener before any segment could be opened.
+    RecoveryCapacity {
+        /// Original offset of the candidate.
+        offset: usize,
+        /// Bytes required to inspect this candidate.
+        length: usize,
+        /// Decoded total including this candidate.
+        requested_total: u64,
+    },
+    /// The immutable evidence carrier could not be written.
+    Carrier(Box<crate::v2::SegmentWriteError>),
     /// The whole release could not be read.
     Release(Box<ReadError>),
     /// The independently checked release did not meet the strict policy.
@@ -129,6 +154,10 @@ pub enum Error {
     Unsupported,
     /// Required storage is absent.
     Incomplete,
+    /// A pinned range no longer belongs to the same representation.
+    ChangedRepresentation,
+    /// No independently trusted recovery or attestation binds this decision.
+    Untrusted,
     /// An expected extent ended before all of its bytes were read.
     ShortRead(io::Error),
     /// A record, pin, selected page or field violates its contract.
@@ -158,6 +187,8 @@ pub enum Error {
     Conflict,
     /// The request expected a different generation.
     Stale,
+    /// The host lost continuous protection of the working file.
+    ContinuityLost,
     /// A matching invocation needs a durable reread before acceptance.
     RecoveryRequired,
     /// The recovered decision cannot establish the intended outcome.
@@ -177,6 +208,43 @@ purrdf_lex::variant_from!(Error {
     Layout(purrdf_model::layout::LayoutError),Access(purrdf_model::layout::AccessError)
 });
 
+fn unopened(file: crate::v2::UnopenedFile<'_>) -> Error {
+    use crate::v2::{FileFinding, ReadFailure};
+    match file.recovery_finding().unwrap_or_else(|| file.finding()) {
+        FileFinding::ItemCount(item) => ReadError {
+            offset: item.offset,
+            failure: if item.nesting {
+                ReadFailure::NestingBound { limit: item.limit }
+            } else {
+                ReadFailure::ItemCapacity(item.limit)
+            },
+        }
+        .into(),
+        FileFinding::ReadFailed(source) => ReadError {
+            offset: source.offset as usize,
+            failure: ReadFailure::SourceRead(source),
+        }
+        .into(),
+        FileFinding::RecoveryCapacity {
+            offset,
+            length,
+            requested_total,
+        } => Error::RecoveryCapacity {
+            offset,
+            length,
+            requested_total,
+        },
+        FileFinding::UnsupportedGeneration { .. } => Error::Unsupported,
+        _ => Error::Invalid,
+    }
+}
+
+impl From<crate::v2::SegmentWriteError> for Error {
+    fn from(cause: crate::v2::SegmentWriteError) -> Self {
+        purrdf_lex::allocation::try_boxed(cause).map_or_else(Self::Allocation, Self::Carrier)
+    }
+}
+
 impl From<ReadError> for Error {
     fn from(cause: ReadError) -> Self {
         purrdf_lex::allocation::try_boxed(cause).map_or_else(Self::Allocation, Self::Release)
@@ -186,6 +254,7 @@ impl From<ReadError> for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Carrier(e) => Some(e.as_ref()),
             Self::Release(e) => Some(e.as_ref()),
             Self::Rejected(e) => e.read.as_ref().map(|cause| cause as _),
             Self::Wire(e) => Some(e),
@@ -202,6 +271,19 @@ impl std::error::Error for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ChangedRepresentation => {
+                f.write_str("working representation changed between reads")
+            }
+            Self::Untrusted => f.write_str("working decision lacks an independent trust basis"),
+            Self::RecoveryCapacity {
+                offset,
+                length,
+                requested_total,
+            } => write!(
+                f,
+                "P7 recovery at byte {offset} needs {length} bytes and {requested_total} decoded bytes in total"
+            ),
+            Self::Carrier(e) => write!(f, "working state evidence write failed ({e})"),
             Self::Release(e) => write!(f, "working release read failed ({e})"),
             Self::Rejected(e) => write!(
                 f,
@@ -229,6 +311,7 @@ impl fmt::Display for Error {
             Self::Mismatch => f.write_str("working release or definition mismatch"),
             Self::Conflict => f.write_str("invocation already bound to different request"),
             Self::Stale => f.write_str("working generation has changed"),
+            Self::ContinuityLost => f.write_str("continuous storage protection lost"),
             Self::RecoveryRequired => f.write_str("existing decision requires durable recovery"),
             Self::Unproven => f.write_str("durable decision unavailable"),
             Self::Storage(e) => write!(f, "state storage unavailable ({e})"),
@@ -275,6 +358,12 @@ impl purrdf_hash::error::StructuredError for Failure {
 
 impl purrdf_hash::error::StructuredError for Error {
     purrdf_hash::error_visit! {
+        RecoveryCapacity {offset,length,requested_total} => "gts-state-recovery-capacity" {
+            "offset" => Unsigned(*offset as u128),
+            "length" => Unsigned(*length as u128),
+            "requested" => Unsigned(u128::from(*requested_total))
+        },
+        Carrier(cause) => "gts-state-carrier" { "cause" => Cause(cause.as_ref()) },
         Release(cause) => "gts-state-release" { "cause" => Cause(cause.as_ref()) },
         Rejected(e) => "gts-state-rejected" {
             "decision" => Unsigned(u128::from(e.acceptance.decision as u8)),
@@ -283,6 +372,8 @@ impl purrdf_hash::error::StructuredError for Error {
         Wire(cause) => "gts-state-wire" { "cause" => Cause(cause) },
         Unsupported => "gts-state-unsupported" {},
         Incomplete => "gts-state-incomplete" {},
+        ChangedRepresentation => "gts-state-changed-representation" {},
+        Untrusted => "gts-state-untrusted" {},
         ShortRead(cause) => "gts-state-short-read" { "cause" => Cause(cause) },
         Invalid => "gts-state-invalid" {},
         Overflow => "gts-state-overflow" {},
@@ -298,6 +389,7 @@ impl purrdf_hash::error::StructuredError for Error {
         Mismatch => "gts-state-mismatch" {},
         Conflict => "gts-state-conflict" {},
         Stale => "gts-state-stale" {},
+        ContinuityLost => "gts-state-continuity-lost" {},
         RecoveryRequired => "gts-state-recovery-required" {},
         Unproven => "gts-state-unproven" {},
         Storage(cause) => "gts-state-storage" { "cause" => Cause(cause) },

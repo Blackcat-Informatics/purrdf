@@ -348,7 +348,7 @@ ownership, and all limits. Complete examples are in
   **A trip is a returned outcome, never a throw**: read `isComplete`, then `result`, or
   `tripped` with `partial` — where `partial.certainty` states what the rows in hand
   certify (`"certain"` = a lower bound, safe to admit; `"at-most"` = an upper bound;
-  `"unknown"` = no rows at all, plus the operator that withheld them). Both paths carry
+  `"unknown"` = no rows and the query operation that withheld them). Both paths carry
   `evidence`, the per-dimension consumption and ceiling maps a caller sizes the next
   budget from, and `expressionErrors`: every XPath F&O numeric error the execution
   absorbed into an unbound value (an expression error is not a query error), counted
@@ -383,6 +383,19 @@ ownership, and all limits. Complete examples are in
   and `signer`. Frame positions are relative to the segment. Reuse a plan only
   for the exact immutable bytes, test, registry, limits and trust inputs that
   produced it. An unusable test operand gives a full scan. A refused read throws.
+- `accessGtsState(prefix, trusted, host, operation, position, readLimits,
+  limits, index, proof, presence)` verifies a pinned working page or field
+  or produces a compact proof. Use the [working state host contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/gts/STATE.md#host-callbacks)
+  with synchronous callbacks. Pass `"field", 1n` and index `7n` to read
+  field one at element seven. An absent value returns `null` in the
+  `value` property. Native errors carry BigInt `charges` and preserve
+  thrown callback values in `hostCause`.
+- `verifyGtsReceipt` checks a signed decision against the original
+  request and frozen objects. Use the [receipt input contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/gts/STATE.md#receipt-inputs-for-python-and-javascript)
+  and supply the independent policy as `GtsReceiptScope`. Supply the
+  held identifiers, algorithm bytes, concatenated public keys, key
+  lengths and trusted identifiers as separate columns. Check all six
+  judgments before relying on the receipt. No result authorizes effects.
 - `admitGtsSubstringRequests` checks the element counts of the coordinate,
   member flag, digest and literal length columns. It also checks the image and
   literal byte counts against their transfer ceilings. It throws for invalid
@@ -509,8 +522,8 @@ ownership, and all limits. Complete examples are in
 - `shaclLintShapes(shapesTtl, shapesBase?, importIris?, importDocuments?, shapesGraph?)` — certifies a shapes graph: the
   loader's verdict, every result of validating it against the W3C
   `shacl-shacl.ttl`, which implementation every function call binds to, and
-  every validator declared for a built-in component (superseded by the native
-  implementation, never run). Returns a `ShaclLintReport` with `clean`, `findings`, `loadError` and the
+  every validator declared for a built-in component. Built-in components
+  always use native validation. Returns a `ShaclLintReport` with `clean`, `findings`, `loadError` and the
   deterministic `report` text. Call `free()` when done.
 - `entailMaterialize(document, regime, program, importIris, importDocuments, premiseIris, maxStoredFacts?, maxJoinSteps?)` —
   SPARQL entailment-**regime**

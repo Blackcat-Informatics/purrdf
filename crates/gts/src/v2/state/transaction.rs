@@ -101,18 +101,24 @@ struct Prepared<'a> {
 }
 
 impl<'a> Prepared<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the optional protected trees accompany the authenticated base and request"
+    )]
     fn build(
         release: &Release<'_>,
         base: &'a Recovery,
         request: &Request<'_>,
         file: &[u8],
         identity: RequestId,
+        roots: Option<&mut super::session::Roots>,
         protection: &mut Protection<'_, '_>,
         meter: &mut Meter,
     ) -> Result<Self, Error> {
         let mut selection = base.decision.advance(request.expected, identity)?;
         meter.debit(Resource::Work, base.image.as_bytes().len() as u64 * 2)?;
         let mut image = Plain(super::copy(base.image.as_bytes())?);
+        meter.copied(image.0.len() as u64);
         release
             .fields
             .edit(&mut image.0, request.changes, &release.assets, meter)?;
@@ -146,12 +152,13 @@ impl<'a> Prepared<'a> {
             let mut plain = Plain(Vec::new());
             plain.0.try_reserve_exact(8 + range.len())?;
             plain.0.extend(selection.generation.to_le_bytes());
-            plain.0.extend_from_slice(&image.0[range]);
+            plain.0.extend_from_slice(&image.0[range.clone()]);
+            meter.copied(range.len() as u64);
             let update = Update::prepare(slot, file, opener, plain, &mut private, meter)?;
             ids[slot.address.coordinate] = update.identifier;
             pages.push(update);
         }
-        let plain = Plain(selection.encode(&image.0, &ids, meter)?);
+        let plain = Plain(selection.encode_publication(&image.0, &ids, roots, meter)?);
         let decision = Update::prepare(decision_slot, file, opener, plain, &mut private, meter)?;
         Ok(Self {
             pages,
@@ -168,6 +175,7 @@ impl<'a> Prepared<'a> {
         release: &Release<'_>,
         base: &Recovery,
         file: &[u8],
+        protected: bool,
         meter: &Meter,
     ) -> Result<(), Error> {
         let mut remaining = meter.preview();
@@ -187,15 +195,7 @@ impl<'a> Prepared<'a> {
         }
         let check_slot =
             |slot: &Slot, logical: usize, remaining: &mut Meter| -> Result<(), Error> {
-                remaining.debit(Resource::Pages, 1)?;
-                remaining.hash(slot.address.length as u64)?;
-                remaining.hash(slot.identity_length())?;
-                remaining.debit(Resource::Decoded, logical as u64)?;
-                remaining.debit(Resource::Work, slot.address.length as u64)?;
-                if release.definition.key.is_some() {
-                    super::protection::reserve_open(remaining, slot.content(file)?.len(), logical)?;
-                }
-                Ok(())
+                slot.price(release.definition.key.is_some(), file, logical, remaining)
             };
         for update in &self.pages {
             let length = update.slot.frame_length() as u64;
@@ -232,7 +232,11 @@ impl<'a> Prepared<'a> {
                 &mut remaining,
             )?;
         }
-        remaining.hash((lengths.len().div_ceil(8) + 32 * lengths.len()) as u64)?;
+        let directory = (lengths.len().div_ceil(8) + 32 * lengths.len()) as u64;
+        if protected {
+            remaining.debit(Resource::Work, directory + self.image.0.len() as u64)?;
+        }
+        remaining.hash(directory)?;
         remaining.hash(self.image.0.len() as u64)?;
         for resource in [Resource::Fields, Resource::Work] {
             remaining.debit(resource, self.verification[resource])?;
@@ -249,16 +253,22 @@ impl<'a> Prepared<'a> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "installation binds the host, exact local mirror, extents and verification state"
+    )]
     fn install(
         &self,
         release: &Release<'_>,
         locked: &mut Locked<'_, '_>,
-        file: &mut [u8],
+        mirror: &mut Plain,
         extents: &Extents,
+        session: &super::Session,
         protection: &mut Protection<'_, '_>,
         meter: &mut Meter,
     ) -> Result<Publication, Error> {
         let prefix = release.prefix.len();
+        let file = &mut mirror.0;
         for page in &self.pages {
             page.write(locked, file, prefix, meter)?;
         }
@@ -277,8 +287,7 @@ impl<'a> Prepared<'a> {
         }
         self.decision.write(locked, file, prefix, meter)?;
         locked.flush()?;
-        let durable = locked.read(meter)?;
-        let actual = release.read_accessed(&durable.0, protection.key(), false, meter)?;
+        let actual = session.read(release, locked, mirror, protection.key(), meter)?;
         locked.check()?;
         if actual.head.generation != self.generation
             || actual.head.identifier != self.decision.identifier
@@ -310,10 +319,21 @@ impl Release<'_> {
         storage: &mut dyn Storage,
         request: &Request<'_>,
         mode: Mode,
-        mut protection: Protection<'_, '_>,
+        protection: Protection<'_, '_>,
         meter: &mut Meter,
     ) -> Result<Publication, Failure> {
-        let protection = &mut protection;
+        super::Session::new(0).transact(self, storage, request, mode, protection, meter)
+    }
+
+    pub(super) fn execute(
+        &self,
+        storage: &mut dyn Storage,
+        request: &Request<'_>,
+        mode: Mode,
+        protection: &mut Protection<'_, '_>,
+        meter: &mut Meter,
+        session: &mut super::Session,
+    ) -> Result<Publication, Failure> {
         let refusing = if mode == Mode::Resolve {
             Failure::Indeterminate
         } else {
@@ -343,11 +363,21 @@ impl Release<'_> {
             maximum: self.maximum,
             pin,
             authority,
+            proof: None,
         };
+        session
+            .begin(
+                &mut locked,
+                request,
+                mode,
+                self.definition.initial.length,
+                self.definition.pages.len(),
+            )
+            .map_err(refusing)?;
+        let mut file = session.take_file();
         let first = if mode == Mode::Submit {
-            let before = locked.read(meter).map_err(refusing)?;
-            let current = self
-                .read_accessed(&before.0, protection.key(), false, meter)
+            let current = session
+                .read(self, &mut locked, &mut file, protection.key(), meter)
                 .map_err(refusing)?;
             if current.head.request.invocation == request.invocation
                 && current.head.request != identity
@@ -369,14 +399,22 @@ impl Release<'_> {
         } else {
             None
         };
-        // Recovery-only enters here without consulting a cached generation.
-        locked.flush().map_err(Failure::Indeterminate)?;
-        let mut file = locked.read(meter).map_err(Failure::Indeterminate)?;
-        let base = self
-            .read_accessed(&file.0, protection.key(), false, meter)
-            .map_err(Failure::Indeterminate)?;
-        locked.check().map_err(Failure::Indeterminate)?;
-        if first.is_none_or(|head| head.request == identity) {
+        // Once a matching publication is observed, even a loss of
+        // continuity cannot turn this request back into a submission.
+        let resolving = first.is_none_or(|head| head.request == identity);
+        if resolving {
+            session.begin_resolution();
+        }
+        let before_write = |error| match error {
+            Error::ContinuityLost if !resolving => Failure::Refused(error),
+            _ => Failure::Indeterminate(error),
+        };
+        locked.flush().map_err(before_write)?;
+        let base = session
+            .read(self, &mut locked, &mut file, protection.key(), meter)
+            .map_err(before_write)?;
+        locked.check().map_err(before_write)?;
+        if resolving {
             base.decision
                 .retry(request.expected, identity)
                 .map_err(|error| {
@@ -397,22 +435,46 @@ impl Release<'_> {
             return Err(Failure::Indeterminate(Error::Unproven));
         }
         locked.host.current(&base.head).map_err(Failure::Refused)?;
-        let prepared = Prepared::build(self, &base, request, &file.0, identity, protection, meter)
+        session
+            .establish(&locked, request, &base, &file, meter)
             .map_err(Failure::Refused)?;
+        let prepared = Prepared::build(
+            self,
+            &base,
+            request,
+            &file.0,
+            identity,
+            session.roots_mut(),
+            protection,
+            meter,
+        )
+        .map_err(Failure::Refused)?;
         prepared
-            .reserve(self, &base, &file.0, meter)
+            .reserve(self, &base, &file.0, locked.proof.is_some(), meter)
             .map_err(Failure::Refused)?;
         locked.check().map_err(Failure::Refused)?;
         locked.host.current(&base.head).map_err(Failure::Refused)?;
-        prepared
+        let written = meter.traffic().written;
+        let publication = prepared
             .install(
                 self,
                 &mut locked,
-                &mut file.0,
+                &mut file,
                 &base.extents,
+                session,
                 protection,
                 meter,
             )
-            .map_err(Failure::Indeterminate)
+            .map_err(|error| {
+                if meter.traffic().written == written {
+                    before_write(error)
+                } else {
+                    Failure::Indeterminate(error)
+                }
+            })?;
+        session
+            .finish(&locked, file, &publication.head)
+            .map_err(Failure::Indeterminate)?;
+        Ok(publication)
     }
 }

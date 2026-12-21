@@ -34,7 +34,7 @@ const SLOT_LENGTHS: (u64, u64) = (9, 65872);
 /// The P4 algorithm of a pin.
 const PIN_ALGORITHM: u64 = 1;
 /// The longest label, in bytes.
-const LABEL_LIMIT: usize = 255;
+pub(super) const LABEL_LIMIT: usize = 255;
 /// The longest IRI, in bytes.
 const IRI_LIMIT: usize = 4096;
 /// The most members of one list or set.

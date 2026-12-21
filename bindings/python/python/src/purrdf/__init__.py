@@ -76,6 +76,8 @@ _GTS_EXPORTS = (
     "gts_from_quads",
     "select_gts_summaries",
     "select_gts_source_index",
+    "access_gts_state",
+    "verify_gts_receipt",
     "select_gts_statements",
     "probe_gts_substrings",
     "probe_gts_substring_plans",

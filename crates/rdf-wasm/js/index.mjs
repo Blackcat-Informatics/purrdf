@@ -153,6 +153,8 @@ import init, {
   selectGtsSummaries,
   GtsSummaryPlan,
   selectGtsSourceIndex as wasmSelectGtsSourceIndex,
+  accessGtsState as wasmAccessGtsState,
+  verifyGtsReceipt as wasmVerifyGtsReceipt,
   selectGtsStatements as wasmSelectGtsStatements,
   GtsSourceIndexPlan,
   GtsSourceProbe,
@@ -189,6 +191,16 @@ import {
 } from "./pkg/purrdf_jspi.mjs";
 
 let _ready = false;
+
+function verifyGtsReceipt(...args) {
+  assertNotPoisoned();
+  return wasmVerifyGtsReceipt(...args);
+}
+
+function accessGtsState(...args) {
+  assertNotPoisoned();
+  return wasmAccessGtsState(...args);
+}
 
 function selectGtsSourceIndex(...args) {
   assertNotPoisoned();
@@ -1980,6 +1992,8 @@ export {
   selectGtsSummaries,
   GtsSummaryPlan,
   selectGtsSourceIndex,
+  accessGtsState,
+  verifyGtsReceipt,
   selectGtsStatements,
   GtsSourceIndexPlan,
   GtsSourceProbe,

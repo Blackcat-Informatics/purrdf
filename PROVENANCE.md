@@ -151,6 +151,11 @@ Working state uses the [P12 definition, protection, recovery and publication rul
 The [state examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P12/INDEX.md)
 provide the page geometry, synthetic private inputs and logical write counts.
 Generation 2 exercises use registry 3 throughout the release and working segment.
+The [private host sample](crates/gts/tests/golden/working-private.bin) SHA-256 `2d4074204a2c6ca81cbb6acdaac17612fc56785c21b0281ad9334fd2c47e6bab`
+and its [trusted pins](crates/gts/tests/golden/working-private.json) SHA-256 `f44313a369b2b8f210010a7705ee8479c8d49b553fb5a99c5e3fad2225e7b604`
+use a synthetic two-page shipment after one edit. The first 1562 bytes
+are the immutable release. The PurRDF writer and the supplier slot codec
+agree on the complete file. The public test inputs have no production use.
 
 The GTS generation 2 wire grammar, segment openers, resync candidate tests, frame links and payload checks follow [P1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/7233d0da06d31cf26e03db1af355b4067fd8dcb6/docs/v2/P1.md)
 and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P2.md).

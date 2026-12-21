@@ -15,7 +15,7 @@ pub(super) struct Decision {
     pub(super) image: Digest,
     pub(super) request: RequestId,
     pub(super) directory: Digest,
-    selection: Plain,
+    pub(super) selection: Plain,
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
@@ -230,8 +230,21 @@ impl Selection {
         ids: &[Digest],
         meter: &mut Meter,
     ) -> Result<Vec<u8>, Error> {
-        let image = meter.unit(image)?;
-        let directory = directory(&self.bytes.0, ids, meter)?;
+        self.encode_publication(image, ids, None, meter)
+    }
+
+    pub(super) fn encode_publication(
+        &self,
+        image: &[u8],
+        ids: &[Digest],
+        roots: Option<&mut super::session::Roots>,
+        meter: &mut Meter,
+    ) -> Result<Vec<u8>, Error> {
+        let (image, directory) = if let Some(roots) = roots {
+            roots.prepare(self.generation, image, &self.bytes.0, ids, meter)?
+        } else {
+            (meter.unit(image)?, directory(&self.bytes.0, ids, meter)?)
+        };
         let mut out = Vec::new();
         out.try_reserve_exact(PREFIX + self.bytes.0.len())?;
         out.extend(self.generation.to_le_bytes());

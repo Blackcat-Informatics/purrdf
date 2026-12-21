@@ -6,6 +6,9 @@
 mod handoff;
 #[cfg(target_os = "linux")]
 mod host;
+mod page;
+mod receipt;
+mod session;
 
 use super::{
     Access, Admission, Bank, Change, Charges, EpochKey, Error, Failure, FilePin, Head, Meter, Mode,
@@ -133,12 +136,18 @@ struct File {
     data: Vec<u8>,
     head: Head,
     protected: u64,
+    identity: u8,
+    fence: Option<u8>,
+    lose_on_barrier: Option<usize>,
+    lose_on_write: Option<usize>,
+    reads: u64,
     writes: usize,
     bytes: u64,
     fail_write: Option<usize>,
     flushes: usize,
     fail_flush: Option<usize>,
     read_error: Option<io::ErrorKind>,
+    receipt_revoked: Option<std::rc::Rc<std::cell::Cell<bool>>>,
 }
 
 impl File {
@@ -147,17 +156,29 @@ impl File {
             data: bytes.to_vec(),
             head: *head,
             protected: 0,
+            identity: 1,
+            fence: None,
+            lose_on_barrier: None,
+            lose_on_write: None,
+            reads: 0,
             writes: 0,
             bytes: 0,
             fail_write: None,
             flushes: 0,
             fail_flush: None,
             read_error: None,
+            receipt_revoked: None,
         }
     }
 }
 
 impl Storage for File {
+    fn continuity(&self, _: super::Authority<'_>) -> Result<Option<super::Continuity>, Error> {
+        Ok(self.fence.map(|value| super::Continuity {
+            fence: [value; 32],
+            version: ValueName::of(&self.data).digest,
+        }))
+    }
     fn check(&self, authority: super::Authority<'_>) -> Result<FilePin, Error> {
         let (actor, audience) = match authority {
             super::Authority::Edit(edit) => (edit.actor, edit.audience),
@@ -167,13 +188,16 @@ impl Storage for File {
             return Err(Error::Denied);
         }
         Ok(FilePin {
-            identity: [1; 32],
+            identity: [self.identity; 32],
             length: self.data.len() as u64,
             protected: self.protected,
         })
     }
     fn grant(&self, _: &Request<'_>, access: Access) -> Result<(), Error> {
-        if access.field == 2 && access.value.bits == 16 && access.presence.is_none() {
+        if access.value.bits == 16
+            && ((access.field == 2 && access.presence.is_none())
+                || (access.field == 1 && self.fence.is_some() && access.presence.is_some()))
+        {
             Ok(())
         } else {
             Err(Error::Denied)
@@ -191,13 +215,17 @@ impl Storage for File {
             return Err(cause.into());
         }
         let start = usize::try_from(offset).unwrap();
+        self.reads += bytes.len() as u64;
         bytes.copy_from_slice(&self.data[start..start + bytes.len()]);
         Ok(())
     }
     fn write(&mut self, pin: FilePin, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        assert_eq!(pin.identity, [1; 32]);
+        assert_eq!(pin.identity, [self.identity; 32]);
         assert!(offset >= self.protected);
         self.writes += 1;
+        if self.lose_on_write == Some(self.writes) {
+            self.fence = None;
+        }
         let start = usize::try_from(offset).unwrap();
         if self.fail_write == Some(self.writes) {
             let half = bytes.len() / 2;
@@ -210,6 +238,9 @@ impl Storage for File {
     }
     fn barrier(&mut self, _: FilePin) -> io::Result<()> {
         self.flushes += 1;
+        if self.lose_on_barrier == Some(self.flushes) {
+            self.fence = None;
+        }
         if self.fail_flush == Some(self.flushes) {
             return Err(io::Error::other("lost barrier reply"));
         }

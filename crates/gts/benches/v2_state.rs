@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc.
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! In-memory P12 write, freeze and recovery for a fixed 256-byte image.
+//! In-memory P12 write, freeze and recovery for a fixed image.
 //! One exclusive owner. Barriers order calls without simulating durable I/O.
 //! The direct edit omits integrity and recovery. The immutable append
 //! receives an already verified image and manifest.
@@ -11,8 +11,8 @@ use purrdf_gts::v2::{
     Binding, RdfFold, ReadGraph, ReadLimits, ReferenceFold, Referent, ResolvedLeaf, SegmentWriter,
     Term, ValueName,
     state::{
-        Access, Admission, Authority, Change, Charges, Error, Export, FilePin, Frozen, Head, Meter,
-        Mode, Protection, Release, Request, Resource, Storage,
+        Access, Admission, Authority, Change, Charges, Continuity, Error, Export, FilePin, Frozen,
+        Head, Meter, Method, Mode, Protection, Release, Request, Resource, Session, Storage,
     },
 };
 use purrdf_lex::cbor::{
@@ -25,15 +25,13 @@ use std::io;
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-const SIZE: usize = 256;
-
 fn meter() -> Meter {
     Meter::new(Charges {
         values: [1 << 27; 10],
     })
 }
 
-fn release_bytes(page: usize, packed: bool) -> (Vec<u8>, Admission, Vec<u8>) {
+fn release_bytes(size: usize, page: usize, packed: bool) -> (Vec<u8>, Admission, Vec<u8>) {
     let n = |x: u64| Value::from(x);
     let label = |s: &str| Text(s.into());
     let none = || Array(vec![n(1)]);
@@ -44,7 +42,7 @@ fn release_bytes(page: usize, packed: bool) -> (Vec<u8>, Admission, Vec<u8>) {
             n(body.len() as u64),
         ])
     };
-    let mut image = vec![0; SIZE];
+    let mut image = vec![0; size];
     if packed {
         image[64] = 0xf3;
     }
@@ -59,7 +57,7 @@ fn release_bytes(page: usize, packed: bool) -> (Vec<u8>, Admission, Vec<u8>) {
         label(if packed { "status" } else { "counter" }),
         label("one"),
         label(if packed { "enum" } else { "uint" }),
-        n(SIZE as u64 * 8 / width),
+        n(size as u64 * 8 / width),
         bound(0),
         bound(if packed { 3 } else { u64::MAX }),
         if packed {
@@ -83,7 +81,7 @@ fn release_bytes(page: usize, packed: bool) -> (Vec<u8>, Admission, Vec<u8>) {
         pin(&schema),
         pin(&layout),
         pin(&image),
-        Array(vec![n(page as u64); SIZE / page]),
+        Array(vec![n(page as u64); size / page]),
         Array(vec![label("clear"), none()]),
         none(),
     ]));
@@ -121,9 +119,22 @@ struct Memory {
     read: usize,
     written: usize,
     barriers: usize,
+    version: Option<u64>,
 }
 
 impl Storage for Memory {
+    // Simulate protected storage metadata. This benchmark does not
+    // establish durability or detect latent corruption on a real device.
+    fn continuity(&self, _: Authority<'_>) -> Result<Option<Continuity>, Error> {
+        Ok(self.version.map(|number| {
+            let mut version = [0; 32];
+            version[..8].copy_from_slice(&number.to_le_bytes());
+            Continuity {
+                fence: [77; 32],
+                version,
+            }
+        }))
+    }
     fn check(&self, authority: Authority<'_>) -> Result<FilePin, Error> {
         let (actor, audience) = match authority {
             Authority::Edit(e) => (e.actor, e.audience),
@@ -139,7 +150,9 @@ impl Storage for Memory {
         })
     }
     fn grant(&self, _: &Request<'_>, access: Access) -> Result<(), Error> {
-        if access.field == 1 && matches!((access.index, access.value.bits), (257, 2) | (8, 64)) {
+        if access.field == 1
+            && matches!((access.index, access.value.bits), (257, 2) | (8 | 248, 64))
+        {
             Ok(())
         } else {
             Err(Error::Denied)
@@ -161,6 +174,9 @@ impl Storage for Memory {
     fn write(&mut self, _: FilePin, position: u64, bytes: &[u8]) -> io::Result<()> {
         let start = usize::try_from(position).unwrap();
         self.written += bytes.len();
+        if let Some(number) = &mut self.version {
+            *number += 1;
+        }
         self.bytes[start..start + bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
@@ -188,7 +204,7 @@ fn append(frozen: &Frozen) -> Vec<u8> {
 }
 
 fn measure(bench: &mut Bench, page: usize, packed: bool) {
-    let (prefix, pins, mut image) = release_bytes(page, packed);
+    let (prefix, pins, mut image) = release_bytes(256, page, packed);
     let release = Release::admit(&prefix, pins, ReadLimits::default(), &mut meter()).unwrap();
     let initial = release.initialize(Protection::Clear, &mut meter()).unwrap();
     let base = release
@@ -200,6 +216,7 @@ fn measure(bench: &mut Bench, page: usize, packed: bool) {
         read: 0,
         written: 0,
         barriers: 0,
+        version: None,
     };
     let change = Change {
         field: 1,
@@ -303,7 +320,90 @@ fn measure(bench: &mut Bench, page: usize, packed: bool) {
     });
     group.finish();
 }
+// Every measured operation changes one page and advances the decision.
+// The initial publication is identical in all three modes.
+fn repeated(bench: &mut Bench, pages: usize) {
+    let size = pages * 64;
+    let (prefix, pins, _) = release_bytes(size, 64, false);
+    let release = Release::admit(&prefix, pins, ReadLimits::default(), &mut meter()).unwrap();
+    let initial = release.initialize(Protection::Clear, &mut meter()).unwrap();
+    let base = release
+        .recover(initial.bytes(), None, &mut meter())
+        .unwrap();
+    let mut group = bench.benchmark_group("gts_v2_state_repeated");
+    let mut comparison = None;
+    for method in [Method::Full, Method::Establish, Method::Reuse] {
+        let mut file = Memory {
+            bytes: initial.bytes().to_vec(),
+            trusted: base.head(),
+            read: 0,
+            written: 0,
+            barriers: 0,
+            version: (method != Method::Full).then_some(0),
+        };
+        let mut session = Session::new(1 << 24);
+        let update = |file: &mut Memory, session: &mut Session| {
+            if method == Method::Establish {
+                session.discard();
+            }
+            let expected = file.trusted.generation;
+            let next_generation = expected.checked_add(1).unwrap().to_le_bytes();
+            let mut invocation = [0; 32];
+            invocation[..8].copy_from_slice(&next_generation);
+            let request = Request {
+                release: pins.release,
+                definition: pins.definition,
+                expected,
+                invocation,
+                actor: [2; 32],
+                audience: [3; 32],
+                changes: &[Change {
+                    field: 1,
+                    index: if pages > 31 { 248 } else { 8 },
+                    value: Some(&next_generation),
+                }],
+            };
+            let mut cost = meter();
+            let result = session
+                .transact(
+                    &release,
+                    file,
+                    &request,
+                    Mode::Submit,
+                    Protection::Clear,
+                    &mut cost,
+                )
+                .unwrap();
+            file.trusted = result.head;
+            cost.charges()
+        };
+        update(&mut file, &mut session);
+        let before = (file.read, file.written);
+        let window = CurrentThreadWindow::open();
+        let charged = update(&mut file, &mut session);
+        let allocations = window.close();
+        let traffic = session.traffic();
+        assert_eq!(traffic.method, method);
+        assert_eq!(traffic.read, (file.read - before.0) as u64);
+        assert_eq!(traffic.written, (file.written - before.1) as u64);
+        assert_eq!(
+            file.bytes,
+            *comparison.get_or_insert_with(|| file.bytes.clone())
+        );
+        println!(
+            "pages={pages} simulated_storage=memory traffic={traffic:?} allocation={allocations} charges={charged:?}"
+        );
+        group.bench_function(BenchmarkId::new(format!("{method:?}"), pages), |b| {
+            b.iter(|| black_box(update(&mut file, &mut session)));
+        });
+    }
+    group.finish();
+}
+
 fn state(bench: &mut Bench) {
+    for pages in [4, 65] {
+        repeated(bench, pages);
+    }
     for page in [16, 64, 256] {
         for packed in [false, true] {
             measure(bench, page, packed);
