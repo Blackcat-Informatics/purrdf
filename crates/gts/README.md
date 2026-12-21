@@ -350,9 +350,61 @@ projections, partition boundaries and blank mappings against the selected set.
 The certified set exposes its global `dictionary` and `scan`. Missing deciding
 members or blocks leave an incomplete result with its verified rows. A point scan
 translates bound global terms through the deciding dictionary pages. Returned
-rows need additional translations only for free slots. Blank maps are ordered
-by local position. A global blank can be found by its first verified mapping,
-but proving it absent from a member can require every blank-map page.
+rows need additional translations only for free slots. A forward blank map
+orders pairs by local position. A form 3 map also indexes global positions.
+Certification checks every inverse pair against the complete forward tree.
+A bound blank, including one inside a triple term, uses the inverse when
+present. Its absence excludes only that member. A missing deciding page
+leaves the interval incomplete. Without an inverse, proving absence can
+require every forward page.
+
+Use `snapshot::native::compound::evaluate` to combine verified public
+scans. Bind each pattern to an accepted layout or a certified shard set.
+Answer each request with the matching native scan in the requested
+graph, using the same transport limits throughout. Both layouts rank the
+same projection in semantic term order. Use global shard ranks only.
+The evaluator checks the binding before requesting the next scan and
+checks the returned manifest before using a row.
+
+An independent join reads its right side once. A bind join substitutes
+each outer solution into a new request. Existence filters keep the outer
+mapping and the deciding inner proof. Inspect `undecided` for mappings
+whose inner scan could neither supply a witness nor establish absence.
+A missing range can leave a positive witness intact. Use `ask` for that
+proof and `count` to distinguish a lower bound from an exact count.
+Proof indices refer to the primitive answers in `scans`. Keep the
+request and its certified selection alongside each answer for replay.
+
+Both shard writers can emit form 3 for a split blank map, independently
+of paged descriptor requests. P10 section 9 assigns that form to layout
+revision 2. Verify that every reader can reconstruct the new set before
+switching the publication pin. Keep the corresponding reader and member
+pins available for as long as the publication is served. A reader that
+lacks form 3 cannot use the forward root of such a member.
+
+Use `write_native_with_pages` or `write_shard_set_with_pages` to include
+one or more `PageRequest` values. A catalog holds at most one instance
+of each family. The requests select label prefixes, token postings,
+graph and predicate statistics, distinct subject and object domains,
+ordered values or directed reachability. Select a graph and predicate
+in the global dictionary for the last four families. Supply a complete
+public projection to `SnapshotSelection::certify_pages`. The reader checks
+every fence, parameter and row before issuing `CertifiedPages`. Check
+the returned scope against the selection and public audience code 1 at use time.
+Establish core derivation and freshness separately.
+
+Pass the authenticated root to `CertifiedPages::scan` inside
+`judge_descriptors`. A token or label prefix can span several leaves.
+A domain miss excludes a bound term only for its exact role and scope.
+Keep all residuals in a range and recheck the comparison before sorting
+or slicing. Use the unfiltered records when the comparison promotes values.
+Statistics guide planning only. `positive_path_candidate` checks the
+component graph for one positive-length step or path. Verify candidates
+against the source edges and handle zero-length alternatives separately.
+A missing deciding page leaves a required invocation incomplete.
+In accelerator mode the core scan can still decide the answer. Its
+remaining budget reflects all attempted page requests, including
+withheld pages. A fresh core-only query needs its own grant.
 
 Use `v2::compact` to write canonical form 1 from a whole-file fold. It
 preserves hidden content and blob declarations, reports typed refusals

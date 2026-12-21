@@ -2,6 +2,7 @@
 
 //! P10 §8.6 descriptor lookup and local catalog certification.
 
+pub(super) mod pages;
 pub(super) mod query;
 
 use super::catalog::{FANOUT, MAX_LEVEL, parse_page_location};
@@ -65,7 +66,7 @@ pub struct DescriptorRef {
 #[derive(Debug)]
 pub struct DescriptorBlock {
     block: super::SnapshotBlock,
-    start: u64,
+    location: SnapshotLocation,
     depth: u8,
 }
 
@@ -81,6 +82,18 @@ fn descriptor_block<R: SnapshotRangeInput>(
 }
 
 impl DescriptorRef {
+    /// Compare the claim shared by primary and secondary catalog entries
+    /// under P10 QS-12. Packing may change the offset and encoded length.
+    /// Authenticate the located bytes and check the selection separately.
+    #[must_use]
+    pub fn same_claim(self, other: Self) -> bool {
+        self.kind == other.kind
+            && self.revision == other.revision
+            && self.coverage == other.coverage
+            && self.payload.digest == other.payload.digest
+            && self.payload.decoded == other.payload.decoded
+    }
+
     /// Read and authenticate the descriptor root at the catalog location.
     ///
     /// # Errors
@@ -89,9 +102,12 @@ impl DescriptorRef {
         &self,
         reader: &mut SnapshotReader<R>,
     ) -> Result<DescriptorBlock, SnapshotError> {
+        if pages::policy(self.kind, self.revision).is_some() {
+            super::catalog::check_page_size(self.payload.encoded, self.payload.decoded)?;
+        }
         Ok(DescriptorBlock {
             block: descriptor_block(reader, self.payload)?,
-            start: self.payload.start,
+            location: self.payload,
             depth: 0,
         })
     }
@@ -115,13 +131,21 @@ impl DescriptorBlock {
         reader: &mut SnapshotReader<R>,
         reference: core::ops::Range<usize>,
     ) -> Result<Self, SnapshotError> {
-        let depth = next_depth(self.depth)?;
         let mut fields = Fields::new(self.body().get(reference).ok_or(SnapshotError::Extent)?);
-        let location = SnapshotLocation::parse(&mut fields, self.start)?;
+        let location = SnapshotLocation::parse(&mut fields, self.location.start)?;
         fields.finish()?;
+        self.child_at(reader, location)
+    }
+
+    fn child_at<R: SnapshotRangeInput>(
+        &self,
+        reader: &mut SnapshotReader<R>,
+        location: SnapshotLocation,
+    ) -> Result<Self, SnapshotError> {
+        let depth = next_depth(self.depth)?;
         Ok(Self {
             block: descriptor_block(reader, location)?,
-            start: location.start,
+            location,
             depth,
         })
     }
@@ -213,6 +237,7 @@ pub struct CatalogCertificate {
     // A secondary entry omits the complete class list. Carry the classes
     // affected by an unimplemented value through certified prefix scans.
     unsupported: u64,
+    invalid_payload: u64,
 }
 
 /// Caller limits for records retained during discovery. Page reads are
@@ -456,6 +481,7 @@ struct Projection {
     pending: Vec<(DescriptorRef, u64)>,
     mask: u64,
     unsupported: u64,
+    invalid_payload: u64,
 }
 
 impl Projection {
@@ -469,6 +495,8 @@ impl Projection {
                     self.mask |= entry.classes;
                     if !entry.known_policy() {
                         self.unsupported |= entry.classes;
+                    } else if entry.paged_mismatch() {
+                        self.invalid_payload |= entry.classes;
                     }
                     push(&mut self.pending, (entry.descriptor, entry.classes))?;
                 }
@@ -487,10 +515,7 @@ impl Projection {
                 if *remaining & bit == 0 {
                     return Err(SnapshotError::Catalog(CatalogProblem::Projection));
                 }
-                if primary.coverage != entry.coverage
-                    || primary.payload.digest != entry.payload.digest
-                    || primary.payload.decoded != entry.payload.decoded
-                {
+                if !primary.same_claim(entry) {
                     return Err(SnapshotError::Catalog(CatalogProblem::Identity));
                 }
                 *remaining &= !bit;
@@ -575,6 +600,7 @@ impl SnapshotSelection {
             manifest: self.binding().manifest.digest,
             catalog: root.digest,
             unsupported: 0,
+            invalid_payload: 0,
         };
         let matching = certificate
             .filter(|cert| cert.manifest == pins.manifest && cert.catalog == pins.catalog);
@@ -610,6 +636,7 @@ impl SnapshotSelection {
             result?;
             if !certified {
                 pins.unsupported = projection.unsupported;
+                pins.invalid_payload = projection.invalid_payload;
                 projection.finish(mask)?;
             }
             if required && descriptors.is_empty() {

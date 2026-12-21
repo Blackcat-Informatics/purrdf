@@ -10,14 +10,16 @@ use crate::v2::snapshot::SnapshotProjection;
 use crate::v2::{Line, LiteralDirection, RdfFold, Term, TermId};
 
 /// Independent expected rows, shared by the writer and the complete QS-6 comparison.
-pub(super) struct SourceIndex<'a> {
+pub(in crate::v2::snapshot) struct SourceIndex<'a> {
     pub terms: Vec<(NativeTermKey<'a>, TermId)>,
     pub graphs: Vec<(u64, u64)>,
     pub quads: Vec<[u64; 4]>,
 }
 
 impl<'a> SourceIndex<'a> {
-    pub(super) fn new(projection: &'a SnapshotProjection) -> Result<Self, SnapshotError> {
+    pub(in crate::v2::snapshot) fn new(
+        projection: &'a SnapshotProjection,
+    ) -> Result<Self, SnapshotError> {
         let fold = projection.import();
         let mut ranks = Vec::new();
         ranks.try_reserve_exact(fold.terms().len())?;

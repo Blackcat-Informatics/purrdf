@@ -15,7 +15,7 @@ pub(super) const ENTRY: &str = "P10/snapshot-descriptors/cases.json";
 // The abstract operation names each object by a symbol. Use the symbol's
 // bytes as a separate immutable extent. No location is submitted as a
 // physical range or used as a publication pin.
-fn symbol(name: &Json) -> SnapshotLocation {
+pub(super) fn symbol(name: &Json) -> SnapshotLocation {
     let bytes = text(name).as_bytes();
     SnapshotLocation {
         start: 0,
@@ -65,6 +65,11 @@ fn inspect(
     matches: bool,
 ) -> DescriptorInspection {
     use DescriptorInspection as Check;
+    // The abstract §8.6 reader exercises only the single-block revisions.
+    // P10 §8.7 explicitly keeps this capability boundary for statistics.
+    if entry.descriptor.revision != 1 || !matches!(entry.descriptor.kind, 1..=4) {
+        return Check::Unsupported;
+    }
     if !matches {
         return Check::Binding;
     }
@@ -93,18 +98,6 @@ fn inspect(
     } else {
         Check::Advisory
     }
-}
-
-fn finding(value: DescriptorFinding) -> Json {
-    Json::from(match value {
-        DescriptorFinding::Binding => "binding",
-        DescriptorFinding::Unsupported => "unsupported",
-        DescriptorFinding::Withheld(_) => "withheld",
-        DescriptorFinding::Capacity(_) => "capacity",
-        DescriptorFinding::Certification(_) => "certification",
-        DescriptorFinding::Payload => "payload",
-        DescriptorFinding::Unverified => "unverified",
-    })
 }
 
 pub(super) fn observe(case: &Json, document: &Json) -> Json {
@@ -137,7 +130,7 @@ pub(super) fn observe(case: &Json, document: &Json) -> Json {
     if mode != "core_only" {
         assert!(required || mode == "accelerator");
         if card.is_some_and(|c| bindings[text(&c["binding"])] != *selected) {
-            findings.push(finding(DescriptorFinding::Binding));
+            findings.push(Json::from(DescriptorFinding::Binding.code()));
         } else {
             for row in array(&card.unwrap_or(case)["descriptors"]) {
                 if array(&case["disabled"]).contains(&row["id"])
@@ -166,7 +159,7 @@ pub(super) fn observe(case: &Json, document: &Json) -> Json {
                     DescriptorEffect::Candidates | DescriptorEffect::Exclusion => {
                         used.push(row["id"].clone());
                     }
-                    DescriptorEffect::Finding(value) => findings.push(finding(value)),
+                    DescriptorEffect::Finding(value) => findings.push(Json::from(value.code())),
                     DescriptorEffect::Ignored | DescriptorEffect::Bound => {}
                 }
             }

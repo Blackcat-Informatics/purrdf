@@ -6,12 +6,17 @@
 mod catalog;
 mod descriptor;
 #[cfg(test)]
+pub(in crate::v2) use descriptor::pages::witnesses;
+#[cfg(test)]
 pub(in crate::v2) use descriptor::{prefix_count, shapes};
 
+pub use descriptor::pages::{
+    CertifiedPages, PageFamily, PageFilter, PageKey, PageRecord, PageRequest,
+};
 #[cfg(test)]
 pub(in crate::v2) use descriptor::query::Decision;
 pub use descriptor::query::{
-    DescriptorDecision, DescriptorEffect, DescriptorFinding, DescriptorInspection,
+    DescriptorCore, DescriptorDecision, DescriptorEffect, DescriptorFinding, DescriptorInspection,
     DescriptorInvocation, DescriptorOutcome, DescriptorQuery, QueryClass,
 };
 pub use descriptor::{

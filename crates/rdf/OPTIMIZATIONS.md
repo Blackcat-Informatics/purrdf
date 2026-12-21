@@ -32,6 +32,18 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 
 ## Opt-in
 
+- **Certified shard queries.** `ShardDatasetView::with_query_pages`
+  trades additional descriptor reads for fewer member probes on a
+  negative path, a bound domain miss or a narrow object range. Value
+  candidates include the residual interval and require individual source
+  witnesses in global SPOG order. Candidates occupy the admitted result
+  buffer during verification. The per-probe row bound limits component
+  records and ordered candidates. The component graph is native scan
+  scratch outside the live workspace counter. Supplying the optional
+  statistics certificate in accelerator mode reads its pages at setup
+  and retains the frequencies and predicate lists against the workspace
+  grant. Omit that certificate to avoid the setup cost for one probe.
+
 - **Parse from a reader.** `parse_dataset_from_reader(reader, media_type, base)`
   consumes N-Triples, N-Quads and HexTuples one line at a time without holding the
   source text. Other formats are read to a buffer first.

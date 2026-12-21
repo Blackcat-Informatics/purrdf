@@ -156,11 +156,29 @@ impl<W: Write> SnapshotWriter<W> {
         packing: NativePacking,
         additional: &[QuadOrder],
     ) -> Result<SnapshotLocation, SnapshotError> {
+        self.write_native_with_pages(projection, packing, additional, &[])
+    }
+
+    /// Append a native layout with complete paged descriptors. Each request
+    /// names a unique catalog family. Page records use the layout's leaf limit.
+    ///
+    /// # Errors
+    /// Returns the layout errors of [`Self::write_native_layout`], invalid
+    /// parameters, duplicate families or insufficient space for a complete tree.
+    /// Publish only after this method succeeds.
+    pub fn write_native_with_pages(
+        &mut self,
+        projection: &SnapshotProjection,
+        packing: NativePacking,
+        additional: &[QuadOrder],
+        requests: &[crate::v2::snapshot::PageRequest],
+    ) -> Result<SnapshotLocation, SnapshotError> {
         if packing.page_records == 0 || packing.fanout < 2 || packing.target_bytes == 0 {
             return Err(SnapshotError::Capacity);
         }
         let mut source = SourceIndex::new(projection)?;
         let hard = usize::try_from(self.max_decoded()).unwrap_or(usize::MAX);
+        let catalog = self.page_catalog(&source, requests, packing.page_records)?;
         let mut roots = Vec::new();
         let orders = QuadOrder::ALL
             .into_iter()
@@ -213,6 +231,7 @@ impl<W: Write> SnapshotWriter<W> {
                     }
                 }
             }
+            crate::v2::snapshot::descriptor::pages::attach(&mut body, catalog, self.position())?;
             if body.0.len().saturating_add(2) <= limit {
                 return self.append_block(&body.0);
             }
@@ -301,7 +320,7 @@ impl<W: Write> SnapshotWriter<W> {
     }
 }
 
-pub(super) fn frame_error(err: impl Into<SnapshotError>) -> SnapshotError {
+pub(in crate::v2::snapshot) fn frame_error(err: impl Into<SnapshotError>) -> SnapshotError {
     match err.into() {
         SnapshotError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge => SnapshotError::Capacity,
         other => other,

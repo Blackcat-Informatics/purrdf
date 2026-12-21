@@ -938,7 +938,7 @@ impl Derivation<'_, '_> {
 }
 
 /// The ordered key of a typed value: its value kind byte and a 16-byte body.
-fn ordered_key(value: Typed) -> Option<[u8; 17]> {
+pub(in crate::v2) fn ordered_key(value: Typed) -> Option<[u8; 17]> {
     let mut key = [0; 17];
     key[0] = value.kind() as u8;
     match value {

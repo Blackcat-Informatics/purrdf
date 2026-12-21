@@ -294,7 +294,7 @@ impl<W: Write> SnapshotWriter<W> {
     }
 }
 
-fn frame_location(
+pub(super) fn frame_location(
     start: u64,
     body_size: usize,
     max_decoded: u64,

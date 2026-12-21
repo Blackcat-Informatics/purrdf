@@ -337,6 +337,28 @@ deciding member yields an operational error identifying the missing partition.
 If the remaining workspace cannot hold that evidence, the query reports a
 capacity refusal.
 
+For an indexed query, call `with_query_pages` on a fresh view. Supply
+the same publication selection and the results of `certify_pages` for
+the selected families. `ShardPageMode::Accelerator` uses optional pages.
+`ShardPageMode::Required` verifies catalog discovery for each probe
+class. A supported payload without a coverage certificate requires
+a core scan. Missing deciding pages return their block identities
+and distinguish capacity limits from withheld data. A view
+opened without this call reads only the core. Inspect `evidence.pages`
+for the first finding, descriptor work, negative probes and ordered
+value candidates. Supplying a certified optional statistics page in
+accelerator mode loads the frequent objects and characteristic sets
+for join ordering. A characteristic set lists all predicates of a
+subject in one graph. Withheld statistics leave the ordinary estimates
+in place. Every candidate still requires the same source evidence.
+
+The evaluator uses one graph at a time for a bound predicate path.
+A path hit requires ordinary traversal. Domain checks cover bound
+subjects and objects in the same graph. A direct conjunctive value
+filter can select ordered object candidates and their lexical residuals.
+The source supplies each quad, and the original expression decides the
+filter before grouping, ordering or slicing.
+
 ## Selected GTS payloads
 
 `import_gts_events_with_blobs` returns the native dataset and an explicitly

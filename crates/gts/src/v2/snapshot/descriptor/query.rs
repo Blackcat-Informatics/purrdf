@@ -8,7 +8,7 @@ use super::{
     DescriptorScope, SnapshotError, SnapshotLocation, SnapshotRangeInput, SnapshotReader,
     SnapshotSelection,
 };
-use crate::v2::snapshot::native::{NativeAnswer, NativeAnswerGrade};
+use crate::v2::snapshot::native::{NativeAnswer, NativeAnswerGrade, ShardAnswer};
 
 /// The query class selects one required-class bit in the manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +96,22 @@ pub enum DescriptorFinding {
     Unverified,
     /// Local certification exhausted its grant at the specified catalog.
     Certification(SnapshotLocation),
+}
+
+impl DescriptorFinding {
+    /// P10 finding name, independent of the affected extent.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Binding => "binding",
+            Self::Unsupported => "unsupported",
+            Self::Withheld(_) => "withheld",
+            Self::Capacity(_) => "capacity",
+            Self::Certification(_) => "certification",
+            Self::Payload => "payload",
+            Self::Unverified => "unverified",
+        }
+    }
 }
 
 /// Conclusion for the selected class after applying all deciding evidence.
@@ -204,12 +220,13 @@ impl Decision {
         let descriptor = entry.descriptor;
         let serves = entry.classes & self.class.mask() != 0;
         let required = entry.requirement == 1 && serves;
+        let paged = super::pages::policy(descriptor.kind, descriptor.revision);
         let check = if !entry.known_policy()
-            || !matches!(descriptor.kind, 1..=4)
-            || descriptor.revision != 1
+            || (paged.is_none() && (!matches!(descriptor.kind, 1..=4) || descriptor.revision != 1))
         {
             Check::Unsupported
-        } else if (descriptor.kind == 3 && descriptor.coverage != 3)
+        } else if entry.paged_mismatch()
+            || (descriptor.kind == 3 && descriptor.coverage != 3)
             || (descriptor.kind == 4 && descriptor.coverage != 4)
         {
             Check::Payload
@@ -321,10 +338,53 @@ pub struct DescriptorQuery<'a> {
     pub invocation: DescriptorInvocation<'a>,
 }
 
+/// Evidence from one quad scan, borrowed so that the original rows,
+/// missing ranges and member identities remain available to the caller.
+#[derive(Debug, Clone, Copy)]
+pub struct DescriptorCore<'a> {
+    manifest: Option<&'a [u8; 32]>,
+    grade: NativeAnswerGrade,
+    matches: u64,
+}
+
+impl<'a> DescriptorCore<'a> {
+    /// Start with no verified rows before opening a core cursor. A verified
+    /// exclusion can decide absence. An incomplete decision without a
+    /// missing obligation requires the ordinary scan for a witness.
+    #[must_use]
+    pub const fn unscanned(binding: &'a super::SnapshotBinding) -> Self {
+        Self {
+            manifest: Some(&binding.manifest.digest),
+            grade: NativeAnswerGrade::Incomplete,
+            matches: 0,
+        }
+    }
+}
+
+impl<'a> From<&'a NativeAnswer<[u64; 4]>> for DescriptorCore<'a> {
+    fn from(answer: &'a NativeAnswer<[u64; 4]>) -> Self {
+        Self {
+            manifest: answer.evidence.verified.first(),
+            grade: answer.grade,
+            matches: answer.rows.len() as u64 + u64::from(answer.evidence.output_limited),
+        }
+    }
+}
+
+impl<'a> From<&'a ShardAnswer> for DescriptorCore<'a> {
+    fn from(answer: &'a ShardAnswer) -> Self {
+        Self {
+            manifest: answer.verified.first(),
+            grade: answer.grade,
+            matches: answer.rows.len() as u64 + u64::from(answer.output_limited),
+        }
+    }
+}
+
 impl SnapshotSelection {
     /// Judge a core scan and its independently verified descriptor evidence.
     ///
-    /// Supply a native quad scan over this selected dataset, audience and requested
+    /// Supply a native layout or shard set scan over this selected dataset, audience and requested
     /// extent. For a count, each row must represent one distinct covered quad.
     /// The reader authenticates each payload before passing it to the
     /// inspection callback. Check the grammar, selected binding and
@@ -337,12 +397,13 @@ impl SnapshotSelection {
     /// Returns a selector error if the scan names another manifest, or a
     /// transport, storage, catalog or inspection error.
     /// Missing deciding evidence and unsupported claims are query outcomes.
-    /// This policy recognizes revision 1 of kinds 1 through 4. A client
-    /// lacking any of those grammars must return an unsupported inspection.
-    pub fn judge_descriptors<R: SnapshotRangeInput>(
+    /// This policy recognizes kinds 1 through 4 at revision 1 and the paged
+    /// families of P10 §8.7. Return an unsupported inspection for any
+    /// grammar the client lacks.
+    pub fn judge_descriptors<'a, R: SnapshotRangeInput>(
         &self,
         reader: &mut SnapshotReader<R>,
-        core: &NativeAnswer<[u64; 4]>,
+        core: impl Into<DescriptorCore<'a>>,
         query: DescriptorQuery<'_>,
         mut inspect: impl FnMut(
             &mut SnapshotReader<R>,
@@ -351,14 +412,14 @@ impl SnapshotSelection {
         ) -> Result<DescriptorInspection, SnapshotError>,
         mut observe: impl FnMut(Option<DescriptorRef>, DescriptorEffect),
     ) -> Result<DescriptorDecision, SnapshotError> {
-        if core.evidence.verified.first() != Some(&self.binding().manifest.digest) {
+        let core = core.into();
+        if core.manifest != Some(&self.binding().manifest.digest) {
             return Err(SnapshotError::Selector);
         }
         // A quad scan hits its output limit only on the first verified match
         // it cannot retain. The vector of four-rank rows fits in isize bytes,
         // so this extra match cannot overflow a u64.
-        let matches = core.rows.len() as u64 + u64::from(core.evidence.output_limited);
-        let mut decision = Decision::new(query.class, core.grade, matches);
+        let mut decision = Decision::new(query.class, core.grade, core.matches);
         let required = matches!(query.invocation, DescriptorInvocation::Required { .. });
         let mut apply = |reader: &mut SnapshotReader<R>, entry: DescriptorEntry| {
             if !Decision::selects(required, entry.requirement) {
@@ -401,6 +462,14 @@ impl SnapshotSelection {
                             DescriptorEffect::Finding(DescriptorFinding::Unsupported),
                         );
                     }
+                    Ok(discovery)
+                        if discovery.certificate.is_some_and(|proof| {
+                            proof.invalid_payload & query.class.mask() != 0
+                        }) =>
+                    {
+                        decision.block(DescriptorOutcome::Unsupported);
+                        observe(None, DescriptorEffect::Finding(DescriptorFinding::Payload));
+                    }
                     Ok(discovery) => {
                         for descriptor in discovery.descriptors {
                             apply(
@@ -408,7 +477,11 @@ impl SnapshotSelection {
                                 DescriptorEntry {
                                     descriptor,
                                     requirement: 1,
-                                    classes: query.class.mask(),
+                                    classes: super::pages::policy(
+                                        descriptor.kind,
+                                        descriptor.revision,
+                                    )
+                                    .map_or_else(|| query.class.mask(), |(_, classes)| classes),
                                 },
                             )?;
                         }
