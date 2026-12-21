@@ -226,7 +226,9 @@ struct Tree<'a> {
 impl Tree<'_> {
     fn leaf(&mut self, data: &[u8], offset: usize) -> Result<Digest, Error> {
         self.meter.hash(data.len() as u64)?;
-        Ok(self.context.subtree_chaining_value(data, offset as u64))
+        self.context
+            .subtree_chaining_value(data, offset as u64)
+            .ok_or(Error::Invalid)
     }
 
     fn merge(&mut self, left: &Digest, right: &Digest, root: bool) -> Result<Digest, Error> {

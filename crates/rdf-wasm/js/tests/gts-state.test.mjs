@@ -50,6 +50,12 @@ test("GTS state ranges preserve host pins, charges and custody failures", () => 
     verified = false;
     fail = true;
     assert.throws(() => page(limits), e => e.hostCause === "custody failure" && e.charges[0] > 1562n);
+    for (const cause of [new Error("pins unavailable"), Object.freeze(new Error("pins unavailable"))]) {
+      Object.defineProperty(trusted, "bank", { configurable: true, get() { throw cause; } });
+      assert.throws(() => page(limits), e =>
+        (Object.isFrozen(cause) ? e.hostCause === cause : e === cause) &&
+        e.charges.length === limits.length && e.charges.every(n => n === 0n));
+    }
   } finally {
     policy.free();
   }

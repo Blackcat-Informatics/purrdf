@@ -1163,17 +1163,21 @@ pub fn left_subtree_len(input_len: u64) -> u64 {
 /// offset has a chaining value no input produces, so it is refused rather than computed.
 #[must_use]
 pub fn subtree_chaining_value(data: &[u8], input_offset: u64) -> ChainingValue {
+    assert!(!data.is_empty(), "a subtree holds at least one byte");
+    assert!(
+        subtree_aligned(data, input_offset),
+        "a subtree starts at a multiple of its own size"
+    );
     subtree_cv(data, input_offset, Mode::HASH)
 }
 
-fn subtree_cv(data: &[u8], input_offset: u64, mode: Mode) -> ChainingValue {
-    assert!(!data.is_empty(), "a subtree holds at least one byte");
+const fn subtree_aligned(data: &[u8], input_offset: u64) -> bool {
     let chunks = (data.len() as u64).div_ceil(CHUNK as u64);
     let span = chunks.next_power_of_two() * CHUNK as u64;
-    assert!(
-        input_offset.is_multiple_of(span),
-        "a subtree starts at a multiple of its own size"
-    );
+    input_offset.is_multiple_of(span)
+}
+
+fn subtree_cv(data: &[u8], input_offset: u64, mode: Mode) -> ChainingValue {
     let backend = Backend::selected();
     cv_bytes(tree_output(data, input_offset / CHUNK as u64, backend, mode).chaining(backend))
 }
@@ -1248,6 +1252,9 @@ mod tests {
 
     #[test]
     fn subtree_chaining_values_rebuild_the_hash() {
+        let context = DeriveKeyContext::new("directory");
+        assert_eq!(context.subtree_chaining_value(&[], 0), None);
+        assert_eq!(context.subtree_chaining_value(&[0; 2048], 1024), None);
         // Every length class the tree code special-cases: just past one chunk, exact
         // powers of two, the four-chunk subtree, a 64 KiB narrow tree, and a ragged
         // final subtree.
@@ -1256,6 +1263,14 @@ mod tests {
         ] {
             let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
             assert_eq!(rebuilt(&data), hash(&data), "length {len}");
+            let split = left_subtree_len(data.len() as u64) as usize;
+            let (left, right) = data.split_at(split);
+            let a = context.subtree_chaining_value(left, 0).unwrap();
+            let b = context.subtree_chaining_value(right, split as u64).unwrap();
+            assert_eq!(
+                context.merge_subtrees_root(&a, &b).as_bytes(),
+                &context.derive(&data)
+            );
         }
     }
 

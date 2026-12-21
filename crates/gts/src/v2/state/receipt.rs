@@ -22,7 +22,7 @@ use crate::v2::{
 };
 use purrdf_lex::cbor::head;
 
-const DOMAIN: &str = "gts2 decision receipt";
+const RECORD_TAG: &str = "gts2 decision receipt";
 const MAXIMUM: u64 = 1024;
 
 /// Independent grant for one purpose and publication context. Both
@@ -64,7 +64,7 @@ impl<'a> Record<'a> {
         }
         let mut fields = Fields::new(bytes);
         fields.record(15)?;
-        if fields.text()? != DOMAIN {
+        if fields.text()? != RECORD_TAG {
             return Err(Error::Invalid);
         }
         if fields.uint()? != 1 {
@@ -116,7 +116,7 @@ impl<'a> Record<'a> {
         let mut bytes = Buffer::default();
         let h = &self.head;
         head::write_head(&mut bytes, head::ARRAY, 15)?;
-        head::write_text(&mut bytes, DOMAIN)?;
+        head::write_text(&mut bytes, RECORD_TAG)?;
         write_uint(&mut bytes, 1)?;
         head::write_bytes(&mut bytes, &h.release)?;
         write_pin(&mut bytes, h.definition)?;

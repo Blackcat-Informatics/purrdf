@@ -83,12 +83,12 @@ impl DeriveKeyContext {
     /// material at an absolute byte offset. Split the message according
     /// to [`super::left_subtree_len`] and use one context throughout.
     ///
-    /// # Panics
-    /// Panics on empty material or an offset misaligned for the subtree,
-    /// as in [`super::subtree_chaining_value`].
+    /// Return `None` for empty material or an offset that is not a multiple
+    /// of the subtree size rounded up to a power of two 1024-byte chunks.
     #[must_use]
-    pub fn subtree_chaining_value(&self, material: &[u8], offset: u64) -> ChainingValue {
-        super::subtree_cv(material, offset, self.0)
+    pub fn subtree_chaining_value(&self, material: &[u8], offset: u64) -> Option<ChainingValue> {
+        (!material.is_empty() && super::subtree_aligned(material, offset))
+            .then(|| super::subtree_cv(material, offset, self.0))
     }
 
     /// Combine adjacent left and right chaining values from this context

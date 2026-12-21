@@ -342,18 +342,18 @@ fn charged(
             Ok(out)
         }
         Err(refusal) => {
-            let refusal = if refusal.is_object() {
-                refusal
-            } else {
-                let error = JsValue::from(JsError::new("working state host threw a primitive"));
-                set(&error, "hostCause", &refusal)?;
-                error
-            };
-            set(&refusal, "charges", &charges)?;
-            if let Some(cause) = exception {
-                set(&refusal, "hostCause", &cause)?;
+            // A host getter may throw a primitive or a frozen object. Keep
+            // writable native errors intact and wrap other thrown values.
+            if refusal.is_object() && set(&refusal, "charges", &charges).is_ok() {
+                if let Some(cause) = exception {
+                    set(&refusal, "hostCause", &cause)?;
+                }
+                return Err(refusal);
             }
-            Err(refusal)
+            let error = JsValue::from(JsError::new("working state host error"));
+            set(&error, "charges", &charges)?;
+            set(&error, "hostCause", exception.as_ref().unwrap_or(&refusal))?;
+            Err(error)
         }
     }
 }
