@@ -30,9 +30,10 @@ both functions on AES-enabled Arm.
 ## GTS v2 native observations
 
 Use the [pinned supplier suite](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md).
-Set `GTS` to its absolute checkout path. Choose a new directory under
-`.stage/` for `OUT`. Keep the expanded input archive in a separate
-directory `INPUTS` that contains `vectors/v2`.
+Use absolute paths for `GTS`, `OUT` and `INPUTS`. Cargo runs the
+observer from the crate directory. Set `GTS` to the supplier checkout
+and `OUT` to a new directory under `.stage/`. Keep the expanded input
+archive in a separate directory `INPUTS` that contains `vectors/v2`.
 
 ### Forward work, prefixes and indexed reads
 
@@ -224,16 +225,18 @@ of writer acceptance even when the reader reproduces the recorded findings.
 
 ### Registry 3 storage comparisons
 
-Run the 19 P4, P7 and P9 observations on x86-64. Set
-`GTS_ZSTD_REFERENCE` to the executable built by the supplier's
+Run the 19 P4, P7 and P9 observations on x86-64. Export
+`GTS_ZSTD_REFERENCE` with the absolute path of the executable built by the supplier's
 [`scripts/zstd-reference.sh`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/scripts/zstd-reference.sh).
 The observer requires version 10507. Use the pinned corpus checkout
-for `GTS`. The target creates the output directory and authenticates
-the schedule for nine descriptions. It selects the four P4 canonical
-outputs, seven P7 and P9 reads and eight operations on raw payloads.
+for `GTS`. The target creates a new `storage` directory under `OUT` and
+authenticates the schedule for nine descriptions. It selects the four
+P4 canonical outputs, seven P7 and P9 reads and eight operations on raw
+payloads.
 It never opens the four P4 source files as generation 2 inputs.
 
 ```sh
+mkdir -p "$OUT"
 make gts-v2-storage GTS="$GTS" OUT="$OUT/storage"
 python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/storage/storage.observed.jsonl"

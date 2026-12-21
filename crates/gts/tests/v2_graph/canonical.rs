@@ -1605,6 +1605,28 @@ fn the_item_limit_retains_canonical_claims_without_forming_a_fold() {
         complete.segments[2].canonical.structure,
         CanonicalStructureCheck::Verified
     );
+
+    // A future registry has no reference storage verdict in this reader.
+    let foreign = registry::linked_segment(bytes, 4);
+    let ReadGraph::Second(mut graph) = read_with_limits(&foreign, whole).unwrap() else {
+        panic!("expected the canonical claim");
+    };
+    let error = graph
+        .check_reference_storage(|_| panic!("registry admission precedes encoding"))
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        fixture_v2::ReadLabellingError::Segment(fixture_v2::ReadError {
+            offset: 0,
+            failure: ReadFailure::Registry(4)
+        })
+    ));
+    assert_eq!(
+        graph.read_labelling().unwrap().segments[0]
+            .canonical
+            .storage,
+        CanonicalStorageCheck::EncoderNotHeld
+    );
 }
 
 #[test]

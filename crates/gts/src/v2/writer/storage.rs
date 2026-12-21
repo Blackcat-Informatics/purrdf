@@ -8,7 +8,7 @@ use std::io::{self, Write};
 
 use crate::v2::{
     FrameField, FrameType, FrameWireResult, Header, Item, PayloadBudget, PayloadCapacity,
-    PayloadOutcome, PayloadState, REGISTRY_VERSION,
+    PayloadOutcome, PayloadState, REGISTRY_VERSION, ReadError, ReadFailure, ReadLabellingError,
 };
 
 use super::{
@@ -35,25 +35,45 @@ impl Write for Comparison<'_> {
     }
 }
 
-/// Emit the storage projection of a previously admitted segment. A false
-/// result means there is no complete projection to compare.
+/// Only a registry 3 claim can reach the encoder. Keep an ineligible
+/// opener distinct from a failed comparison of an admitted segment.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the segment offset and native read failure without allocating"
+)]
 pub(in crate::v2) fn reconstruct(
     (offset, input): (usize, &[u8]),
     frames: &[FrameWireResult],
     encode: &mut impl FnMut(&[u8]) -> io::Result<Vec<u8>>,
     sink: &mut impl Write,
+) -> Result<bool, ReadLabellingError> {
+    let refusal = |failure| ReadLabellingError::Segment(ReadError { offset, failure });
+    let opener = Item::first(input)
+        .map_err(|e| refusal(ReadFailure::Framing(e)))?
+        .ok_or_else(|| refusal(ReadFailure::MissingContent))?;
+    let header = Header::decode(opener).map_err(|e| refusal(ReadFailure::Wire(e)))?;
+    let registry = header.registry_version().get();
+    if registry != REGISTRY_VERSION {
+        return Err(refusal(ReadFailure::Registry(registry)));
+    }
+    emit((offset, input), opener, header, frames, encode, sink)
+        .map_err(ReadLabellingError::CanonicalStorage)
+}
+
+fn emit(
+    (offset, input): (usize, &[u8]),
+    opener: Item<'_>,
+    header: Header<'_>,
+    frames: &[FrameWireResult],
+    encode: &mut impl FnMut(&[u8]) -> io::Result<Vec<u8>>,
+    sink: &mut impl Write,
 ) -> io::Result<bool> {
-    let Some(opener) = Item::first(input).map_err(io::Error::other)? else {
-        return Ok(false);
-    };
-    let header = Header::decode(opener).map_err(io::Error::other)?;
     let Some(mut anchor) = header.identifier() else {
         return Ok(false);
     };
-    if header.registry_version().get() != REGISTRY_VERSION
-        || frames
-            .iter()
-            .any(|frame| frame.payload != PayloadOutcome::Verified)
+    if frames
+        .iter()
+        .any(|frame| frame.payload != PayloadOutcome::Verified)
     {
         return Ok(false);
     }

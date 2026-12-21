@@ -191,8 +191,9 @@ impl RdfGraph<'_> {
     /// separately with [`Self::require_current_registry`].
     ///
     /// # Errors
-    /// Returns a missing report, resource or encoder error without
-    /// changing any segment result.
+    /// Returns an opener error if a pending claim lacks a registry 3
+    /// header. A missing report, resource failure or encoder error also
+    /// leaves every segment result unchanged.
     pub fn check_reference_storage(
         &mut self,
         mut encode: impl FnMut(&[u8]) -> std::io::Result<Vec<u8>>,
@@ -218,8 +219,7 @@ impl RdfGraph<'_> {
                 .get(segment.wire.clone())
                 .ok_or(Error::MissingFold)?;
             let mut comparison = Comparison(Some(source.1));
-            let complete = reconstruct(source, frames, &mut encode, &mut comparison)
-                .map_err(Error::CanonicalStorage)?;
+            let complete = reconstruct(source, frames, &mut encode, &mut comparison)?;
             let verdict = if complete && comparison.0 == Some(&[]) {
                 Check::Verified
             } else {
