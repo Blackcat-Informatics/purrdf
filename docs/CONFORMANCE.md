@@ -38,7 +38,7 @@ directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 356 current jobs from 27 descriptions. The P7
+supplier checker on 386 current jobs from 29 descriptions. The P7
 entries cover three work-credit jobs and ten prefix jobs. The indexed
 selection authenticates its own job list and measures every input digest.
 The comparison rejects duplicate identities and missing fields.
@@ -59,6 +59,8 @@ The comparison rejects duplicate identities and missing fields.
 | P10 snapshot budgets | 20 | Physical requests, verified pins, missing extents, block and decoded byte limits for cold, observed and cached reads |
 | P10 compound queries | 29 | Supplied primitive scans, proof sets, graph scopes, multiplicities, partial counts and correlated decisions |
 | P10 descriptor witnesses | 10 | Display labels, lexical keys, tokens, scope, duplicate entries and posting lists |
+| PF-files safe extraction | 22 | Component mapping, collisions, link order, metadata, resolution and publication decisions |
+| PF-files publication | 8 | Simulated exchange failures, guarded reversal and authorized recovery of both orientations |
 
 For the paged cases, build the native projection from the supplied
 dictionary and quads. Compare the physical blocks through the catalog

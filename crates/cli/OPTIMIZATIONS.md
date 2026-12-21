@@ -26,6 +26,11 @@
 
 ## Opt-in
 
+- The Linux Files adapter holds a descriptor for each directory and
+  regular file during construction. Verification streams file bytes and
+  keeps inode identities and sorted names for the active directories.
+  Account for the descriptor limit before choosing a tree size.
+
 - **Shape figures without canonical labelling.** `shape --no-labelling`
   keeps the structural counts, histograms and written language-tag census
   without building canonical report lines. Pack certification still uses a

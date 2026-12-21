@@ -96,7 +96,9 @@ impl From<FilesWriteProblem> for SegmentWriteError {
     }
 }
 
-fn checked<'graph>(graph: &'graph RdfGraph<'_>) -> Result<Facts<'graph>, SegmentWriteError> {
+pub(super) fn checked<'graph>(
+    graph: &'graph RdfGraph<'_>,
+) -> Result<Facts<'graph>, SegmentWriteError> {
     let facts = Facts::read(graph).map_err(io::Error::other)?;
     let counts = facts.checks().map_err(io::Error::other)?;
     if let Some((check, count)) = FilesCheck::ALL
@@ -175,7 +177,7 @@ fn entry_bindings<'a>(
         })
 }
 
-fn bindings(
+pub(super) fn bindings(
     graph: &RdfGraph<'_>,
     facts: &Facts<'_>,
 ) -> Result<FastMap<TermId, Referent>, SegmentWriteError> {
