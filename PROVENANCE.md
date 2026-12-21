@@ -234,9 +234,12 @@ Container archive checks follow
 [PF-container](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-container.md).
 The container test inputs come unchanged from the
 [container profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-container).
-Whole-file checks and ordered listings for file trees follow
-[PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-files.md)
-and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-files).
+Whole-file checks, ordered listings, safe extraction and tree publication follow
+[PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/PF-files.md)
+and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/PF-files).
+The symbolic preflight inputs use the
+[fixture definitions](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/python/scripts/gen_safe_extraction_vectors.py)
+where a description omits members of a tree.
 Catalogue authoring, whole-file checks and holder reconciliation follow
 [PF-rollset](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/PF-rollset.md).
 The reader test inputs come unchanged from the

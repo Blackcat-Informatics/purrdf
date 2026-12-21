@@ -629,6 +629,21 @@ fn observe_job(
     }
     let measured = digest(&input);
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
+    if entry == publication::ENTRY {
+        return publication::observe(job, case, suite, &measured);
+    }
+    if entry == "PF-files/safe-extraction.json" {
+        assert_eq!(access, "operation");
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+            (
+                "result",
+                crate::v2::extraction::qualification::observe(case),
+            ),
+        ]);
+    }
     if admission::JOBS.contains(&id) {
         return admission::observe(root, job, suite, case, &input, &measured);
     }
@@ -922,7 +937,7 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
-const INDEXED_JOBS: usize = 343;
+const INDEXED_JOBS: usize = 373;
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
@@ -933,7 +948,7 @@ fn run_selection(selection: Selection<'_>) {
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("e4a5a542900086410ebea374c5eec556cd3291440f8c27eec671cfe11ed73ffe")
+                Some("1f81625a7a40f691473188bbaef3b278daeff3a4d7c6f68daeb3fe197a627486")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -1051,6 +1066,7 @@ mod paged;
 mod payload;
 mod prefix;
 mod proofs;
+mod publication;
 mod sources;
 mod sparse;
 mod strings;

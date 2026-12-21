@@ -18,7 +18,10 @@ use crate::v2::{
 use super::{ProfileCheck, ProfileViolation, slot};
 
 pub(in crate::v2) mod authoring;
+pub mod extraction;
 mod listing;
+mod mapping;
+pub mod publication;
 pub use listing::FilesEntry;
 pub(in crate::v2) use listing::entries;
 

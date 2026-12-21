@@ -67,6 +67,7 @@ pub use payload::{
     PayloadBudget, PayloadCapacity, PayloadCheck, PayloadDamage, PayloadRefusal,
     PayloadResourceError, PayloadState, StoredState,
 };
+pub use profile::files::{extraction, publication};
 pub use profile::{
     ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, FilePermission, FilesCheck,
     FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, RollSetCheck, StreamCheck,

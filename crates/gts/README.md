@@ -430,6 +430,34 @@ link. A rejected append leaves the original bytes intact. Pass
 `Some(Profile::Files)` to `v2::compact` to validate and write the Files profile
 in canonical form.
 
+For extraction, call `v2::extraction::Archive::read` and then `plan`
+before opening a destination. Every generation 2 segment must use
+registry 3. The plan requires a complete visible Files tree, all eleven
+checks and verified bytes for each regular file. Choose exact UTF-8 or
+reversible hexadecimal names for the entire tree. Supply any additional
+reserved names up front. Only exact mapping admits explicitly enabled
+symbolic links to confined, existing targets. The plan refuses special
+objects, ownership changes, set-ID bits, extended attributes, archive
+records and symbolic link metadata. An empty permission set means mode
+zero. An implicit root uses mode 0700. Missing times use the Unix epoch.
+
+`Plan::entries` keeps the path correspondence. `Plan::operations` orders
+creation and metadata updates. `TreeDigest` defines the canonical encoding
+for the expected tree and an independent walk of the host tree. A match
+establishes construction fidelity. Decide authentication, currency and
+deployment authority separately.
+
+`v2::publication::publish` requires independent authority over the original
+destination. It checks both trees before and after the atomic exchange.
+A failed verification permits one reversal only after a fresh check of
+both exchanged identities. A proved restoration is a refusal. On
+`Indeterminate`, keep both names, handles, journal and observations.
+Withhold dependent effects. Use `Replacement::recover` with independent
+authority for the intended orientation. Accepting the new tree also
+requires the replacement grant. Keep the displaced tree until explicit
+commit. The [Linux adapter](../cli/FILES.md)
+provides handle-relative construction and recovery.
+
 The whole reader checks Bundle declarations in the visible default graph.
 Nested files share the outer read's total allowances and are read once, by
 depth and then by encoded blob name. Use `WholeFileRead::write_nested_results`

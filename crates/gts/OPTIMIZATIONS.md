@@ -8,6 +8,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 
 ## Automatic
 
+- A Files extraction plan borrows verified blob bytes and retains the
+  mapped components and operation indices. Preflight holds seven name
+  comparisons per sibling and releases those sets before construction.
+  Hard links share one content digest per inode in each full traversal.
+
 - **Parallel verification in the generation 1 reader.** `reader::read` and
   `read_with_options` recompute every frame's BLAKE3 content id in parallel
   across frames, and fold independent segments in parallel when no content-key

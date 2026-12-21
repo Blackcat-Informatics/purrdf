@@ -98,6 +98,8 @@ mod convert;
 mod describe;
 mod entails;
 mod error;
+#[cfg(target_os = "linux")]
+pub mod files_host;
 mod fingerprint;
 mod format;
 mod glob;

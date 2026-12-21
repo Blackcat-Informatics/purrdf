@@ -141,6 +141,14 @@ anchor = "purrdf_gts::files::validate_symlink_target"
 reason = "Archive symlink targets are member paths, not IRI references: an escape above the extraction root must be refused, where RFC 3986 dot-segment removal clamps at the root and would turn a rejected zip-slip into a silently rewritten path."
 
 [[job.variant]]
+symbol = "purrdf_gts::v2::profile::files::extraction::check_link"
+file = "crates/gts/src/v2/profile/files/extraction.rs"
+detector = "dot-segment-loop"
+criterion = "b"
+anchor = "purrdf_gts::v2::profile::files::extraction::check_link"
+reason = "The Files profile requires each traversed member to exist and forbids symbolic links along the path. Refuse a step above the extraction root, which RFC 3986 resolution would clamp."
+
+[[job.variant]]
 symbol = "purrdf_rdf::native_codecs::okf::reader::resolve_link_path"
 file = "crates/rdf/src/native_codecs/okf/reader.rs"
 detector = "dot-segment-loop"
