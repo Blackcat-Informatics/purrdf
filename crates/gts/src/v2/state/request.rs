@@ -5,8 +5,9 @@
 
 use super::{Digest, Error, Meter, RequestId, Resource, ValueName};
 use crate::v2::{
-    fields::{write_option, write_uint},
+    fields::write_option,
     rdf::UNIT_CONTEXT,
+    signature::{hash_bytes, hash_head},
 };
 use purrdf_lex::cbor::head;
 
@@ -109,21 +110,24 @@ impl Request<'_> {
         meter.debit(Resource::Work, total)?;
         meter.hash(total)?;
         let mut bytes = purrdf_hash::blake3::Hasher::new_derive_key(UNIT_CONTEXT);
-        head::write_head(&mut bytes, head::ARRAY, 7)?;
-        head::write_bytes(&mut bytes, &self.release)?;
+        hash_head(&mut bytes, head::ARRAY, 7);
+        hash_bytes(&mut bytes, &self.release);
         super::definition::write_pin(&mut bytes, self.definition)?;
-        write_uint(&mut bytes, self.expected)?;
+        hash_head(&mut bytes, head::UNSIGNED, self.expected);
         for id in [&self.invocation, &self.actor, &self.audience] {
-            head::write_bytes(&mut bytes, id)?;
+            hash_bytes(&mut bytes, id);
         }
-        head::write_head(&mut bytes, head::ARRAY, 2)?;
+        hash_head(&mut bytes, head::ARRAY, 2);
         head::write_text(&mut bytes, "changes")?;
-        head::write_head(&mut bytes, head::ARRAY, self.changes.len() as u64)?;
+        hash_head(&mut bytes, head::ARRAY, self.changes.len() as u64);
         for change in self.changes {
-            head::write_head(&mut bytes, head::ARRAY, 3)?;
-            write_uint(&mut bytes, change.field)?;
-            write_uint(&mut bytes, change.index)?;
-            write_option::<_, _, std::io::Error>(&mut bytes, change.value, head::write_bytes)?;
+            hash_head(&mut bytes, head::ARRAY, 3);
+            hash_head(&mut bytes, head::UNSIGNED, change.field);
+            hash_head(&mut bytes, head::UNSIGNED, change.index);
+            write_option::<_, _, std::io::Error>(&mut bytes, change.value, |hash, value| {
+                hash_bytes(hash, value);
+                Ok(())
+            })?;
         }
         Ok(RequestId {
             invocation: self.invocation,
