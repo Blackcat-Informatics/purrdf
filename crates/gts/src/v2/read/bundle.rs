@@ -245,14 +245,18 @@ impl NestedBundleRead {
             Admission::Current => return None,
             Admission::Unchecked => (0, ReadFailure::UncheckedBundle),
             Admission::Registry(error) => {
-                let version = match error.failure {
-                    ReadFailure::Registry(version) => Some(version),
-                    _ => None,
+                let failure = match error.failure {
+                    ReadFailure::Wire(cause) => ReadFailure::NestedWire { digest, cause },
+                    ReadFailure::Registry(version) => ReadFailure::NestedRegistry {
+                        digest,
+                        version: Some(version),
+                    },
+                    _ => ReadFailure::NestedRegistry {
+                        digest,
+                        version: None,
+                    },
                 };
-                (
-                    error.offset,
-                    ReadFailure::NestedRegistry { digest, version },
-                )
+                (error.offset, failure)
             }
             Admission::Capacity => (0, ReadFailure::NestedCapacity(digest)),
             Admission::Depth => (0, ReadFailure::NestedDepth(digest)),

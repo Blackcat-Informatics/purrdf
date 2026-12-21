@@ -534,7 +534,14 @@ pub enum ReadFailure {
     NestedDepth([u8; 32]),
     /// The named Bundle member is not a framed generation 2 file.
     NestedFile([u8; 32]),
-    /// A nested generation 2 opener is unreadable or declares another registry.
+    /// A nested generation 2 opener violates its wire grammar.
+    NestedWire {
+        /// P4 digest of the nested file.
+        digest: [u8; 32],
+        /// Wire violation with its item-relative field offset.
+        cause: WireError,
+    },
+    /// A nested generation 2 opener is missing or declares another registry.
     NestedRegistry {
         /// P4 digest of the nested file.
         digest: [u8; 32],
@@ -705,6 +712,11 @@ impl fmt::Display for ReadFailure {
                 "Bundle member {} is not a framed generation 2 file",
                 purrdf_hash::hex::Lower(digest)
             ),
+            Self::NestedWire { digest, cause } => write!(
+                f,
+                "invalid opener in Bundle member {} ({cause})",
+                purrdf_hash::hex::Lower(digest)
+            ),
             Self::NestedRegistry { digest, version } => {
                 write!(
                     f,
@@ -771,7 +783,7 @@ impl std::error::Error for ReadFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Framing(error) => Some(error),
-            Self::Wire(error) => Some(error),
+            Self::Wire(error) | Self::NestedWire { cause: error, .. } => Some(error),
             Self::Segment(error) => Some(error),
             Self::ParityRepair(error) => Some(error),
             Self::Content(error) => Some(error),

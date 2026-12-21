@@ -237,6 +237,14 @@ Recovery and idempotent retry return no output or intents. After a lost
 publication reply use `Mode::Resolve` with the original request. Recovery
 checks reconciliation authority without requesting a runtime grant.
 
+An interruption between publication and the first reservation can lose
+an intent permanently. A recovered decision cannot supply its bytes or
+authorize a send. Do not enable a workflow that requires guaranteed
+delivery through this interface. If the work must survive that gap,
+record the obligation in the committed application state and use a
+separately authorized operation to process it. Never reconstruct a send
+permit from an execution record, receipt or retry.
+
 Use `Results::dispatch` with a separately authorized `guest::EffectHost`
 for an external attempt. All hosts share a durable ledger keyed by
 release, invocation and zero-based intent ordinal. Check the witness

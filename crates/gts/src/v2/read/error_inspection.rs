@@ -57,6 +57,9 @@ impl StructuredError for ReadFailure {
         NestedCapacity(digest) => "gts-v2-read-nested-capacity" { "digest" => Bytes(digest) },
         NestedDepth(digest) => "gts-v2-read-nested-depth" { "digest" => Bytes(digest) },
         NestedFile(digest) => "gts-v2-read-nested-file" { "digest" => Bytes(digest) },
+        NestedWire { digest, cause } => "gts-v2-read-nested-wire" {
+            "digest" => Bytes(digest), "cause" => Cause(cause),
+        },
         NestedRegistry { digest, version } => "gts-v2-read-nested-registry" {
             "digest" => Bytes(digest),
             "version" => Value(version.map_or(ErrorValue::Absent, |v| ErrorValue::Unsigned(u128::from(v)))),

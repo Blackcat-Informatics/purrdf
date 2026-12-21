@@ -523,10 +523,24 @@ fn bundle_authoring_requires_bound_current_files_before_writing() {
                     })
                 ));
             } else if child == Some(unreadable.as_slice()) {
+                let outer = declared(&unreadable);
+                let ReadGraph::Second(nested) =
+                    fixture_v2::read(&outer, ReadCapacity::default()).unwrap()
+                else {
+                    panic!("expected a generation 2 Bundle");
+                };
+                let rejected = nested.require_current_registry().unwrap_err();
+                let ReadFailure::NestedWire { digest, cause } = rejected.failure else {
+                    panic!("expected a member wire violation");
+                };
+                assert_eq!(digest, fixture_v2::ValueName::of(&unreadable).digest);
+                assert_eq!(rejected.offset, 0);
+                assert_eq!(cause.reason, fixture_v2::MalformedReason::UnregisteredValue);
+                assert_eq!(cause.offset, 7);
                 assert!(
-                    matches!(problem, SegmentWriteError::Bundle(BundleWriteProblem::Read { cause, .. })
-                    if cause.offset == 0 && matches!(cause.failure, ReadFailure::Wire(error)
-                        if error.reason == fixture_v2::MalformedReason::UnregisteredValue))
+                    matches!(problem, SegmentWriteError::Bundle(BundleWriteProblem::Read { cause: error, .. })
+                    if error.offset == rejected.offset && matches!(error.failure, ReadFailure::Wire(wire)
+                        if wire == cause))
                 );
             } else if child == Some(foreign.as_slice()) {
                 assert!(
