@@ -22,36 +22,11 @@ const MAX_CRLS: u64 = 16;
 const DIGEST_WIDTH: usize = 64;
 const ARCHIVE_WIDTH: usize = 32;
 
-/// One labelled row of the statement's hash or signer list, as read.
-#[derive(Clone, Copy)]
-struct Row {
-    offset: usize,
-    tag_offset: usize,
-    tag: u64,
-    width: usize,
-}
-
-/// A list's offset and its first two rows.
-#[derive(Clone, Copy)]
-struct Rows {
-    offset: usize,
-    first: [Option<Row>; 2],
-}
-
-/// The statement fields that the policy checks compare after the grammar.
-struct Statement {
-    policy: u64,
-    sequence: u64,
-    sequence_offset: usize,
-    hashes: Rows,
-    signers: Rows,
-}
-
 /// Check a linked certification frame with a verified payload in a whole
 /// input, at `offset` with `length` bytes.
 ///
-/// `first` states that the frame is the first ordinary frame of its
-/// segment, and `registry` is the version its segment declares. Requires the
+/// `opener` is the observed extent of the segment's first item, and
+/// `registry` is the version its segment declares. Requires the
 /// minimal header at a nonzero offset immediately before the frame, the
 /// payload checks of [`check_payload`], and a plain unsigned commit of count
 /// one with an empty payload that ends the segment.
@@ -67,17 +42,15 @@ struct Statement {
 pub(in crate::v2) fn check_carrier(
     bytes: &[u8],
     (offset, length): (usize, usize),
-    first: bool,
+    opener: core::ops::Range<usize>,
     payload: &[u8],
     (registry, declared_end, items_left, depth): (NonZeroU64, bool, u64, Option<usize>),
 ) -> Result<(), ContentError> {
     let header = &crate::v2::snapshot::transport::HEADER;
-    let header_offset = offset.checked_sub(header.len()).filter(|&start| {
-        first && start != 0 && bytes.get(start..offset) == Some(header.as_slice())
-    });
-    let Some(header_offset) = header_offset else {
+    let header_offset = opener.start;
+    if header_offset == 0 || opener.end != offset || bytes.get(opener) != Some(header.as_slice()) {
         return Err(ContentError::Malformed(PLACEMENT));
-    };
+    }
     check_payload(payload, header_offset as u64, registry)?;
     let end = offset.saturating_add(length);
     let tail = bytes.get(end..).unwrap_or_default();
@@ -121,14 +94,19 @@ fn closes_segment(
     {
         return Some(false);
     }
-    match first(&tail[commit.bytes().len()..]) {
-        Ok(Some(_)) if items_left < 2 => None,
+    let rest = &tail[commit.bytes().len()..];
+    if rest.is_empty() {
+        return declared_end.then_some(true);
+    }
+    if items_left < 2 {
+        return None;
+    }
+    match first(rest) {
         Ok(Some(next)) => Some(matches!(
             next.classify(registry),
             Ok(ItemKind::Header | ItemKind::Resync)
         )),
-        Ok(None) => declared_end.then_some(true),
-        Err(_) => None,
+        Ok(None) | Err(_) => None,
     }
 }
 
@@ -252,9 +230,9 @@ pub(in crate::v2) const PLACEMENT: WireError =
 /// Check a verified certification payload whose minimal header starts at
 /// `header_offset`, in a segment declaring `registry`.
 ///
-/// Applies the 1 MiB limit, the deterministic grammar of the record and its
-/// embedded statement in wire order, and then the policy's hash rows, signer
-/// rows, signature count, timestamp presence and revocation-list bound.
+/// Apply the 1 MiB limit and check the record in wire order. Finish the
+/// embedded statement, including hash and signer rows, before the outer
+/// signature list, timestamp and revocation lists.
 /// Under a registry newer than this reader's, a nonzero revision other than
 /// one and a row tag other than one or two are unknown values (P2-62).
 ///
@@ -278,7 +256,7 @@ pub(in crate::v2) fn check_payload(
         header_offset,
         newer,
     )?;
-    let archival = statement.policy == 2;
+    let archival = statement.archival;
     let rows = 1 + u64::from(archival);
     // List counts are judged at the list head, before any element.
     let signatures_offset = fields.offset();
@@ -313,9 +291,14 @@ pub(in crate::v2) fn check_payload(
     for _ in 0..crls {
         fields.bytes()?;
     }
-    fields.finish()?;
-    check_rows(statement.hashes, newer)?;
-    check_rows(statement.signers, newer)
+    fields.finish().map_err(Into::into)
+}
+
+/// Statement fields needed by the outer policy checks.
+struct Statement {
+    archival: bool,
+    sequence: u64,
+    sequence_offset: usize,
 }
 
 fn check_statement(
@@ -376,75 +359,48 @@ fn check_statement(
         return Err(WireError::new(InconsistentCounts, at).into());
     }
     let rows = 1 + u64::from(policy == 2);
-    let hashes = read_rows(&mut fields, rows)?;
-    let signers = read_rows(&mut fields, rows)?;
+    check_rows(&mut fields, rows, newer)?;
+    check_rows(&mut fields, rows, newer)?;
     fields.finish()?;
     Ok(Statement {
-        policy,
+        archival: policy == 2,
         sequence,
         sequence_offset,
-        hashes,
-        signers,
     })
 }
 
-/// Read a list of `[tag, bytes]` rows for shape, retaining the first two. A
-/// count other than `expected` is reported at the list head, before any row.
-fn read_rows(fields: &mut Fields<'_>, expected: u64) -> Result<Rows, WireError> {
-    let offset = fields.offset();
-    let count = fields.array()?;
-    if count != expected {
-        return Err(WireError::new(MalformedReason::InconsistentCounts, offset));
-    }
-    let mut first = [None; 2];
-    for index in 0..count {
-        let at = fields.offset();
-        fields.record(2)?;
-        let tag_offset = fields.offset();
-        let tag = fields.uint()?;
-        let width = fields.bytes()?.len();
-        if let Some(slot) = usize::try_from(index).ok().and_then(|i| first.get_mut(i)) {
-            *slot = Some(Row {
-                offset: at,
-                tag_offset,
-                tag,
-                width,
-            });
-        }
-    }
-    Ok(Rows { offset, first })
-}
-
-/// Compare one row list, whose count the policy already fixed, with the
-/// policy: widths and tags, then order, then the exact list. Under a `newer` registry a nonzero tag other
-/// than one or two is an unknown value.
-fn check_rows(rows: Rows, newer: bool) -> Result<(), ContentError> {
+/// Check each list head before its rows and each row in wire order.
+/// Compare the complete list with the policy only after checking order.
+fn check_rows(fields: &mut Fields<'_>, expected: u64, newer: bool) -> Result<(), ContentError> {
     use MalformedReason::{
-        ForbiddenCombination, UnorderedOrRepeated, UnregisteredValue, WrongLength,
+        ForbiddenCombination, InconsistentCounts, UnorderedOrRepeated, UnregisteredValue,
+        WrongLength,
     };
-    let present = rows.first.iter().flatten();
-    for row in present.clone() {
-        if row.width != DIGEST_WIDTH {
-            return Err(WireError::new(WrongLength, row.offset).into());
-        }
-        match row.tag {
+    let offset = fields.offset();
+    if fields.array()? != expected {
+        return Err(WireError::new(InconsistentCounts, offset).into());
+    }
+    let mut previous = 0;
+    for _ in 0..expected {
+        fields.record(2)?;
+        let at = fields.offset();
+        let tag = fields.uint()?;
+        match tag {
             1 | 2 => {}
             code @ 3.. if newer => {
-                return Err(ContentError::UnknownEnumeration {
-                    code,
-                    offset: row.tag_offset,
-                });
+                return Err(ContentError::UnknownEnumeration { code, offset: at });
             }
-            _ => return Err(WireError::new(UnregisteredValue, row.offset).into()),
+            _ => return Err(WireError::new(UnregisteredValue, at).into()),
         }
+        if tag <= previous {
+            return Err(WireError::new(UnorderedOrRepeated, at).into());
+        }
+        previous = tag;
+        fields.bytes_with_length(DIGEST_WIDTH as u64, WrongLength)?;
     }
-    if let [Some(first), Some(second)] = rows.first
-        && first.tag >= second.tag
-    {
-        return Err(WireError::new(UnorderedOrRepeated, second.offset).into());
-    }
-    if present.zip(1..).any(|(row, required)| row.tag != required) {
-        return Err(WireError::new(ForbiddenCombination, rows.offset).into());
+    // The only increasing pair is [1, 2]. A singleton must be [1].
+    if previous != expected {
+        return Err(WireError::new(ForbiddenCombination, offset).into());
     }
     Ok(())
 }

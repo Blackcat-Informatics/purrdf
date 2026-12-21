@@ -13,6 +13,9 @@ use super::{
 use crate::cose::{SigningKeyRef, composite};
 use crate::mldsa65;
 use crate::v2::signature::{COMPOSITE, SignatureRecord, key_identifier, signature_message};
+use crate::v2::snapshot::{
+    MAX_AUTHORITY_FRAME, SnapshotAssertion, SnapshotError, SnapshotLocation,
+};
 use crate::v2::{HeldKey, SignatureInputs, SignatureStatus};
 
 /// Randomness for composite authorship. Pass a caller-owned random source to
@@ -72,14 +75,14 @@ impl fmt::Display for SignatureWriteError {
                 purrdf_hash::hex::encode(key_id)
             ),
             Self::Preparation(error) => {
-                write!(f, "could not prepare the GTS signed commit ({error})")
+                write!(f, "could not prepare the signed GTS frame ({error})")
             }
-            Self::Signing(error) => write!(f, "could not sign the GTS commit ({error})"),
+            Self::Signing(error) => write!(f, "could not sign the GTS frame ({error})"),
             Self::Verification(error) => {
-                write!(f, "could not verify the GTS commit signature ({error})")
+                write!(f, "could not verify the GTS frame signature ({error})")
             }
             Self::Rejected(status) => {
-                write!(f, "GTS commit signature self-check returned {status:?}")
+                write!(f, "GTS frame signature self-check returned {status:?}")
             }
         }
     }
@@ -273,51 +276,93 @@ impl<'a> Signer<'a> {
     }
 }
 
-/// Signed authority frame followed by its count-one P5 commit.
+/// Signed plain authority frame, ready for either kind of segment.
 pub(in crate::v2) struct PreparedAuthority {
-    pub(in crate::v2) bytes: Vec<u8>,
-    pub(in crate::v2) encoded: usize,
+    pub(in crate::v2) bytes: Buffer,
     pub(in crate::v2) decoded: u64,
     pub(in crate::v2) digest: Digest,
-    pub(in crate::v2) commit: Digest,
+    pub(in crate::v2) identifier: Digest,
 }
 
 pub(in crate::v2) fn prepare_snapshot_authority(
+    assertion: SnapshotAssertion<'_>,
     key: SigningKeyRef<'_>,
     header: &Digest,
+    predecessor: &Digest,
     max_decoded: u64,
     mut mode: CompositeSigning<'_>,
-    encode: impl FnOnce(&Digest, &mut Buffer) -> io::Result<()>,
-) -> Result<PreparedAuthority, crate::v2::snapshot::SnapshotError> {
-    use crate::v2::snapshot::{SnapshotError, SnapshotRole};
+) -> Result<PreparedAuthority, SnapshotError> {
+    use crate::v2::snapshot::SnapshotRole;
 
     let signer = Signer::from_key(key).map_err(SegmentWriteError::from)?;
     let mut payload = Buffer::default();
     payload.write_all(&[0x82, SnapshotRole::Authority as u8])?;
-    encode(&signer.key_id, &mut payload)?;
+    match assertion {
+        SnapshotAssertion::Derivation(d) => d.write_statement(&signer.key_id, &mut payload)?,
+        SnapshotAssertion::Checkpoint(c) => c.write_statement(&signer.key_id, &mut payload)?,
+    }
     let decoded = payload.0.len() as u64;
     if decoded > max_decoded {
         return Err(SnapshotError::Capacity);
     }
     let mut frame = Buffer::default();
-    let (digest, identifier) = super::snapshot_frame_body(&mut frame, header, &payload.0)?;
+    let (digest, identifier) = super::snapshot_frame_body(&mut frame, predecessor, &payload.0)?;
     frame.write_all(&[0x81])?;
     signer
         .sign(header, &identifier, &mut frame, &mut mode)
         .map_err(SegmentWriteError::from)?;
-    let encoded = frame.0.len();
-    let mut range = crate::v2::Range::new(header);
-    range
-        .append(&identifier)
-        .map_err(|_| SnapshotError::Extent)?;
-    let commit = super::snapshot_commit(&mut frame, &identifier, &range)?;
+    if frame.len() > MAX_AUTHORITY_FRAME {
+        return Err(SnapshotError::Extent);
+    }
     Ok(PreparedAuthority {
-        bytes: frame.0,
-        encoded,
+        bytes: frame,
         decoded,
         digest,
-        commit,
+        identifier,
     })
+}
+
+impl<W: Write> SegmentWriter<W> {
+    /// Embed a plain P10 assertion signed for this opener and the current head.
+    /// The returned frame location uses the origin of [`Self::position`].
+    /// The frame participates in ordinary parity and commit cadence. Use
+    /// [`Self::add_commit`] to commit a pending range explicitly.
+    ///
+    /// # Errors
+    /// Returns a signing, extent, allocation or segment write error. A writer
+    /// whose closing index cannot cover a snapshot refuses the frame.
+    /// A failed sink write prevents further appends.
+    pub fn add_snapshot_assertion<'a>(
+        &mut self,
+        assertion: SnapshotAssertion<'_>,
+        key: SigningKeyRef<'_>,
+        mode: impl Into<CompositeSigning<'a>>,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        let predecessor = self.append_head()?;
+        let frame = prepare_snapshot_authority(
+            assertion,
+            key,
+            &self.opener,
+            &predecessor,
+            MAX_AUTHORITY_FRAME as u64,
+            mode.into(),
+        )?;
+        let location = SnapshotLocation {
+            digest: frame.digest,
+            start: self.position(),
+            encoded: frame.bytes.len() as u64,
+            decoded: frame.decoded,
+        };
+        location
+            .start
+            .checked_add(location.encoded)
+            .ok_or(SnapshotError::Extent)?;
+        self.append_with(FrameType::Snapshot, |sink, _| {
+            sink.write_all(&frame.bytes.0)?;
+            Ok(frame.identifier)
+        })?;
+        Ok(location)
+    }
 }
 
 fn prepare_signatures(

@@ -206,7 +206,7 @@ pub(super) struct FrameCapture {
     identities: Option<IdentityHashes>,
     storage_shape: Option<Result<ContentShape, WireError>>,
     content_shape: Option<Result<ContentShape, WireError>>,
-    /// The grammar of a registry three type over a code 21 to 26 content, beside the
+    /// The grammar of a registry three type over a code 19 to 26 content, beside the
     /// registry-free shape, until the segment's registry picks one.
     registered_shape: Option<Result<ContentShape, WireError>>,
     /// The grammar of the content as a reader of registry version one judges
@@ -394,8 +394,6 @@ impl FrameCapture {
                 shape,
                 registered,
                 framing,
-                empty_record: self.elision.lengths[content] == 1
-                    && item_prefix.get(start) == Some(&0x80),
                 parity,
                 identities: identities.map(|candidate| {
                     candidate.map(|(before, hash)| (before, *hash.finalize().as_bytes()))
@@ -1305,12 +1303,12 @@ mod tests {
         );
     }
 
-    /// A registry-three `structural_index` frame with the given content
+    /// A registry three frame with the given content
     /// record, an empty payload and an identifier of the wrong length.
-    fn structural_frame(content: &[u8]) -> Vec<u8> {
+    fn registered_frame(kind: FrameType, content: &[u8]) -> Vec<u8> {
         use purrdf_lex::cbor::head;
 
-        let mut bytes = vec![0x8b, 2, FrameType::StructuralIndex as u8, 0xf4, 0xf4];
+        let mut bytes = vec![0x8b, 2, kind as u8, 0xf4, 0xf4];
         bytes.extend_from_slice(content);
         head::write_head(&mut bytes, head::UNSIGNED, 0).unwrap();
         head::write_bytes(&mut bytes, &crate::v2::payload::payload_digest(&[])).unwrap();
@@ -1321,40 +1319,50 @@ mod tests {
         bytes
     }
 
-    /// Protects P1 section 3.1 and 5: a registry-three structural index whose
-    /// content is not its record has the typed wire error and, with no usable
-    /// stored identifier, no computed identifier, whether the reader keeps the
-    /// content or elides it under a one-byte retention limit. A well-formed
-    /// index retains its identifier in both cases.
+    /// A malformed content record has no computed identifier under P1.
+    /// The R4 finding and identity must agree with and without retention.
     #[test]
-    fn a_structural_index_is_judged_by_its_own_grammar_when_content_is_elided() {
+    fn registered_content_shape_precedes_identity_even_when_elided() {
+        use FrameType::{Certification, Snapshot, StructuralIndex};
+        use MalformedReason::{WrongLength, WrongType};
+
         let mut well_formed = vec![0x82, 2];
         purrdf_lex::cbor::head::write_bytes(&mut well_formed, &[0; 32]).unwrap();
-        for (content, typed, identified) in [
-            (&[0x81, 0][..], Some(MalformedReason::WrongLength), false),
-            (&well_formed[..], None, true),
+        for (kind, content, typed) in [
+            (StructuralIndex, &[0x81, 0][..], Some(WrongLength)),
+            (StructuralIndex, &well_formed[..], None),
+            (Snapshot, &[0x80], None),
+            (Snapshot, &[0x81, 0], Some(WrongLength)),
+            (Snapshot, &[0], Some(WrongType)),
+            (Certification, &[0x80], None),
+            (Certification, &[0x81, 0], Some(WrongLength)),
+            (Certification, &[0], Some(WrongType)),
         ] {
-            let bytes = structural_frame(content);
+            let bytes = registered_frame(kind, content);
             let whole = Item::first(&bytes)
                 .unwrap()
                 .unwrap()
                 .frame()
                 .unwrap()
                 .unwrap();
-            let mut input = InputItem::new(0, 1);
+            let mut input = InputItem::new(0, 0);
             input.receive(&bytes, ([0; 32], None)).unwrap();
             let elided = input.frame().unwrap().envelope().unwrap();
             assert!(elided.content_elision().is_some());
             assert!(whole.content_elision().is_none());
             for envelope in [&whole, &elided] {
-                let link = envelope.check_link(&[0; 32], None, REGISTRY);
+                let wire = envelope.check_wire(&[0; 32], None, REGISTRY);
+                let link = wire.link;
+                if let Some(reason) = typed {
+                    assert_eq!(wire.malformed.map(|error| error.reason), Some(reason));
+                }
                 assert_eq!(
                     link.identity_error.map(|error| error.reason),
                     typed,
                     "{content:?}"
                 );
-                assert_eq!(link.computed_identifier.is_some(), identified);
-                assert_eq!(link.effective_identifier.is_some(), identified);
+                assert_eq!(link.computed_identifier.is_some(), typed.is_none());
+                assert_eq!(link.effective_identifier.is_some(), typed.is_none());
             }
         }
     }

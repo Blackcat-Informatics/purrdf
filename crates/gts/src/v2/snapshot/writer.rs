@@ -4,14 +4,12 @@
 use super::catalog::{CLOSE, FANOUT, LOCATOR, PAGE, opener};
 use super::transport::HEADER;
 use super::{
-    CertifiedDerivation, PublicCheckpoint, SnapshotBinding, SnapshotError, SnapshotLocation,
-    SnapshotRole, SnapshotSelector,
+    CertifiedDerivation, PublicCheckpoint, SnapshotAssertion, SnapshotBinding, SnapshotError,
+    SnapshotLocation, SnapshotRole, SnapshotSelector,
 };
 use crate::cose::SigningKeyRef;
 use crate::v2::fields::{Fields, push, write_option};
-use crate::v2::writer::{
-    Buffer, prepare_snapshot_authority, snapshot_commit, write_snapshot_frame,
-};
+use crate::v2::writer::{prepare_snapshot_authority, snapshot_commit, write_snapshot_frame};
 use crate::v2::{Range, SegmentWriteError};
 use purrdf_lex::cbor::head;
 use std::io::Write;
@@ -106,12 +104,7 @@ impl<W: Write> SnapshotWriter<W> {
         key: SigningKeyRef<'_>,
         mode: impl Into<crate::v2::CompositeSigning<'a>>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(
-            certified,
-            key,
-            mode.into(),
-            CertifiedDerivation::write_statement,
-        )
+        self.append_authority(SnapshotAssertion::Derivation(*certified), key, mode.into())
     }
 
     /// Publish a portable signed segment selecting a release of this history.
@@ -143,30 +136,25 @@ impl<W: Write> SnapshotWriter<W> {
         key: SigningKeyRef<'_>,
         mode: impl Into<crate::v2::CompositeSigning<'a>>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(
-            checkpoint,
-            key,
-            mode.into(),
-            PublicCheckpoint::write_statement,
-        )
+        self.append_authority(SnapshotAssertion::Checkpoint(*checkpoint), key, mode.into())
     }
 
-    fn append_authority<T>(
+    fn append_authority(
         &mut self,
-        statement: &T,
+        assertion: SnapshotAssertion<'_>,
         key: SigningKeyRef<'_>,
         mode: crate::v2::CompositeSigning<'_>,
-        encode: impl FnOnce(&T, &[u8; 32], &mut Buffer) -> std::io::Result<()>,
     ) -> Result<SnapshotLocation, SnapshotError> {
         let predecessor = self.previous.ok_or(SegmentWriteError::IncompleteFrame)?;
         let header = opener();
-        let frame =
-            prepare_snapshot_authority(key, &header, self.max_decoded, mode, |id, sink| {
-                encode(statement, id, sink)
-            })?;
-        if frame.encoded > super::authority::MAX_AUTHORITY_FRAME {
-            return Err(SnapshotError::Extent);
-        }
+        let mut frame =
+            prepare_snapshot_authority(assertion, key, &header, &header, self.max_decoded, mode)?;
+        let encoded = frame.bytes.len() as u64;
+        let mut range = Range::new(&header);
+        range
+            .append(&frame.identifier)
+            .map_err(|_| SnapshotError::Extent)?;
+        let commit = snapshot_commit(&mut frame.bytes, &frame.identifier, &range)?;
         // Reuse a fresh writer's opener; an authority in an existing block run
         // starts a new segment so its signature survives independent relocation.
         let start = if predecessor == header {
@@ -183,13 +171,13 @@ impl<W: Write> SnapshotWriter<W> {
         if start != self.position {
             self.sink.write_all(&HEADER)?;
         }
-        self.sink.write_all(&frame.bytes)?;
-        self.previous = Some(frame.commit);
+        self.sink.write_all(&frame.bytes.into_inner())?;
+        self.previous = Some(commit);
         self.position = end;
         Ok(SnapshotLocation {
             digest: frame.digest,
             start,
-            encoded: frame.encoded as u64,
+            encoded,
             decoded: frame.decoded,
         })
     }

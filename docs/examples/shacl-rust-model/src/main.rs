@@ -52,6 +52,84 @@ struct Book {
     field_note_label_2: Vec<NativeTerm>,
 }
 
+/// A bound field can fit its physical slot and still fail the emitted shape.
+fn check_layout(
+    mapping: &Mapping<'_>,
+    shapes: &PreparedShapes,
+    input: &Arc<RdfDataset>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use purrdf::model::layout::{
+        FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec, PhysicalSpec, PlacementSpec,
+        SchemaSpec, StateImage, Value,
+    };
+    use purrdf::resource::{LayoutBinding, TermFidelity};
+
+    let assignments = [("rank", 1), ("limit", 2)];
+    let layout = Arc::new(Layout::compile(LayoutSpec {
+        schema: SchemaSpec {
+            fields: assignments
+                .map(|(name, id)| {
+                    FieldSpec::new(id, name.into(), KindSpec::Signed { bits: 16 }, None)
+                })
+                .into(),
+            records: vec![],
+            dictionaries: vec![],
+            tables: vec![],
+        },
+        physical: PhysicalSpec {
+            size: 4,
+            placements: assignments
+                .map(|(_, field)| PlacementSpec {
+                    field,
+                    bit_offset: u64::from(field - 1) * 16,
+                    stride_bits: 0,
+                    big_endian: false,
+                })
+                .into(),
+            reserved: vec![],
+        },
+    })?);
+    let bound = LayoutBinding::new(mapping, &layout, &assignments)?;
+    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([1; 16]))?;
+    let mut data = MutableDataset::new(Arc::clone(input));
+    let graph = TermValue::iri(SELECTED);
+    let mut read_field = |name: &'static str| -> Result<_, Box<dyn std::error::Error>> {
+        let field = mapping
+            .fields()
+            .iter()
+            .find(|f| f.name == name)
+            .ok_or("missing field")?;
+        let rows = data.records_for_pattern(
+            Some(&TermValue::iri(BOOK_ID)),
+            Some(&TermValue::iri(field.predicate)),
+            None,
+            GraphMatchValue::Named(&graph),
+        )?;
+        let [row]: [_; 1] = rows.try_into().map_err(|_| "expected a scalar field")?;
+        bound.write(&mut image, name, 0, Some(&row.quad.o), TermFidelity::Exact)?;
+        Ok(row)
+    };
+    let mut rank = read_field("rank")?;
+    read_field("limit")?;
+    assert_eq!(image.as_bytes(), [2, 0, 10, 0]);
+    let selected = GraphSelector::Named(graph);
+    for (value, conforms) in [(9, true), (10, false)] {
+        image.write(layout.field(1)?, 0, Some(Value::Signed(value)))?;
+        assert!(data.remove_record(&rank));
+        rank.quad.o = bound.read(&image, "rank", 0)?.ok_or("missing rank")?;
+        assert!(data.insert_record(&rank)?);
+        let report = validate_resource_graph(&data.freeze()?, &selected, shapes)?;
+        assert_eq!(report.conforms, conforms);
+        if !conforms {
+            assert!(report.results.iter().any(|result| {
+                result.source_constraint_component.as_str() == sh::LESS_THAN_CONSTRAINT_COMPONENT
+                    && matches!(&result.source_shape, Term::NamedNode(iri) if iri.as_str() == RANK_SHAPE)
+            }));
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = parse_dataset(include_bytes!("../data.trig"), TRIG.media_type(), None)?;
     let selected = GraphSelector::Named(TermValue::iri(SELECTED));
@@ -170,6 +248,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let shapes = RdfDataset::union(&[&book_shape, &person_shape])?;
     let from_rust = PreparedShapes::new(Arc::new(from_dataset(&Arc::new(shapes))?));
+    check_layout(&mapping, &from_rust, &input)?;
     for shapes in [&original, &from_rust] {
         assert!(validate_resource_graph(&input, &selected, shapes)?.conforms);
         let class_report = validate_resource_graph(&input, &wrong_class, shapes)?;

@@ -15,7 +15,7 @@ use crate::v2::{
 };
 
 pub(super) type Digest = [u8; 32];
-pub(super) const MAX_AUTHORITY_FRAME: usize = 8192;
+pub(in crate::v2) const MAX_AUTHORITY_FRAME: usize = 8192;
 
 /// One exact native frame range, with the P1 opener and predecessor for its location.
 #[derive(Clone, Copy, Debug)]

@@ -125,7 +125,7 @@ impl FrameType {
         }
     }
 
-    /// Resolve core types and the snapshot type when the segment declares its registry.
+    /// Resolve the frame types assigned by the segment's registry.
     #[must_use]
     pub const fn from_registry(code: u64, registry: NonZeroU64) -> Option<Self> {
         if registry.get() >= super::snapshot::transport::REGISTRY.get() {
@@ -144,20 +144,14 @@ impl FrameType {
         Self::from_code(code)
     }
 
-    /// The type whose own content grammar `registry` applies to `code`: the
-    /// types registry three assigns after the snapshot and certification.
+    /// Resolve the additional content grammars assigned by registry three.
+    /// Core types already have a grammar in the registry-independent check.
     #[must_use]
     pub(super) const fn registered_content(code: u64, registry: NonZeroU64) -> Option<Self> {
-        match Self::from_registry(code, registry) {
-            Some(
-                kind @ (Self::StructuralIndex
-                | Self::Summary
-                | Self::StatePage
-                | Self::Executable
-                | Self::StringIndex
-                | Self::SourceIndex),
-            ) => Some(kind),
-            _ => None,
+        if Self::from_code(code).is_some() {
+            None
+        } else {
+            Self::from_registry(code, registry)
         }
     }
 
@@ -295,13 +289,12 @@ impl ElidedFields {
 #[derive(Debug)]
 pub(super) struct ElidedContent {
     pub(super) shape: Result<(), WireError>,
-    /// The grammar of a type that registry three assigns (codes 21 to 26),
+    /// The grammar of a type that registry three assigns (codes 19 to 26),
     /// which a segment of registry three or later applies in place of
     /// `shape`, with the first enumeration value the registry does not assign.
     pub(super) registered: Result<Option<ValueRefusal>, WireError>,
     /// The content shape as a reader of registry version one judges it.
     pub(super) framing: Result<(), WireError>,
-    pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
 }
@@ -835,17 +828,6 @@ impl<'a> FrameEnvelope<'a> {
                 self.start(FrameField::Transparent),
             ));
         }
-        if matches!(known, Some(FrameType::Snapshot | FrameType::Certification))
-            && !self.content_elision().map_or_else(
-                || self.field(FrameField::Content) == [0x80],
-                |content| content.empty_record,
-            )
-        {
-            return Err(WireError::new(
-                MalformedReason::ForbiddenCombination,
-                self.start(FrameField::FrameType),
-            ));
-        }
         Ok(())
     }
 
@@ -928,7 +910,7 @@ impl<'a> FrameEnvelope<'a> {
         Ok(())
     }
 
-    /// The content grammar of `frame_type` under `registry`: codes 21 to 26
+    /// The content grammar of `frame_type` under `registry`: codes 19 to 26
     /// take their own grammar only where the registry defines them, and are
     /// closed values elsewhere. An enumeration value that the registry does not
     /// assign leaves the record well typed and is returned for the caller to

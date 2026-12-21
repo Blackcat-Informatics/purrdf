@@ -156,6 +156,37 @@ fn a_carrier_is_placed_after_a_nonzero_boundary_and_ends_at_its_commit() {
     assert_eq!(forward_findings(&at_start), forbidden);
 }
 
+/// The bytes of an opaque item cannot stand in for the carrier's opener,
+/// even if its last bytes match and the frame links to the real opener.
+#[test]
+fn the_minimal_header_must_be_the_adjacent_top_level_item() {
+    use v2::forward::{Event, Stream};
+    let (offset, original) = archival();
+    let mut carrier = Carrier::parse(&original, offset);
+    carrier.prefix = HEADER.to_vec();
+    for hidden in [false, true] {
+        if hidden {
+            // The assembled header becomes the body of this byte string.
+            carrier.prefix.extend(HEADER);
+            head::write_head(&mut carrier.prefix, head::BYTES, HEADER.len() as u64).unwrap();
+        }
+        let start = carrier.prefix.len();
+        carrier.statement[7] = Value::from(start as u64);
+        let file = carrier.assemble();
+        let expected = hidden.then_some(MalformedReason::ForbiddenCombination);
+        assert_eq!(judge(&file, start).0, expected.map(|why| (11, why)));
+        let mut findings = Vec::new();
+        Stream::new(ReadCapacity::default())
+            .feed(&file, |event| {
+                if let Event::MalformedContent { cause, .. } = event {
+                    findings.push(cause.reason);
+                }
+            })
+            .unwrap();
+        assert_eq!(findings, expected.as_slice());
+    }
+}
+
 /// The archival carrier's offset in its frozen file, and the file.
 fn archival() -> (usize, Vec<u8>) {
     let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
@@ -167,6 +198,58 @@ fn archival() -> (usize, Vec<u8>) {
         .unwrap();
     let offset = archival["head"][0].as_u64().unwrap() as usize;
     (offset, load("archival-1.gts"))
+}
+
+/// A structurally admitted carrier grants no authority over a source index.
+/// Exclusion needs both a complete comparison and an authenticated prefix.
+#[test]
+fn a_carrier_cannot_authorize_a_rewritten_or_incomplete_index() {
+    use purrdf_hash::hex::{decode, decode_32};
+    use v2::{
+        BindingSourceProbe, BindingSourceRead, HeldKey, ReadLimits, SignatureInputs, SourceDecision,
+    };
+
+    let descriptions = json::read(include_str!("fixtures/v2/P5/source-index.json")).unwrap();
+    let complete = descriptions["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let key = &complete["read"]["held_keys"][0];
+    let key_id = decode_32(key[0].as_str().unwrap()).unwrap();
+    let public = decode(key[2].as_str().unwrap()).unwrap();
+    let keys = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: key[1].as_u64().unwrap(),
+            public_key: &public,
+        }],
+    );
+    let (offset, wire) = archival();
+    let mut carrier = Carrier::parse(&wire, offset);
+    let complete = include_bytes!("fixtures/v2/P5/source-index.all.bin").as_slice();
+    let omitted = include_bytes!("fixtures/v2/P5/source-index.omitted.bin").as_slice();
+    let mut rewritten = complete.to_vec();
+    *rewritten.last_mut().unwrap() ^= 1;
+    let audience = b"example";
+    for (prefix, expected) in [
+        (complete, SourceDecision::Restrict),
+        (&rewritten, SourceDecision::Order),
+        (omitted, SourceDecision::Scan),
+    ] {
+        carrier.prefix = prefix.to_vec();
+        carrier.statement[7] = Value::from(prefix.len() as u64);
+        let file = carrier.assemble();
+        assert_eq!(judge(&file, prefix.len()), (None, vec![]));
+        let read =
+            BindingSourceRead::read(&file, ReadLimits::default(), &keys, None, audience).unwrap();
+        let index = read.indexes(audience).next().unwrap();
+        let probe = BindingSourceProbe::TermIri("urn:s");
+        let plan = read.select(index, audience, probe, u64::MAX, 2).unwrap();
+        assert_eq!(plan.decision, expected);
+    }
 }
 
 /// Every content finding the whole read reports at the certification.
@@ -736,6 +819,20 @@ fn list_counts_are_checked_before_list_elements() {
             Some((11, MalformedReason::InconsistentCounts)),
             "statement list {slot}"
         );
+        // The malformed row precedes the outer signature count.
+        let mut edited = carrier.clone();
+        let mut rows = array(&edited.statement[slot]);
+        let mut row = array(&rows[0]);
+        row[1] = Value::Bytes(vec![0; 63]);
+        rows[0] = Value::Array(row);
+        edited.statement[slot] = Value::Array(rows);
+        edited.certification[1] = Value::Array(Vec::new());
+        let file = edited.assemble();
+        assert_eq!(
+            judge(&file, offset).0,
+            Some((11, MalformedReason::WrongLength))
+        );
+        assert_eq!(forward_findings(&file), [MalformedReason::WrongLength]);
     }
 }
 
