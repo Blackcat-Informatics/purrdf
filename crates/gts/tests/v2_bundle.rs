@@ -15,6 +15,12 @@ use purrdf_gts::v2::{
 use purrdf_lex::cbor::{Limits, Value, decode_deterministic};
 
 fn source(member: Option<&[u8]>) -> Vec<u8> {
+    source_with(|writer| member.map(|bytes| writer.add_blob(bytes, None).unwrap()))
+}
+
+fn source_with(
+    bind: impl FnOnce(&mut fixture_v2::SegmentWriter<Vec<u8>>) -> Option<[u8; 32]>,
+) -> Vec<u8> {
     use fixture_v2::{
         Binding, Line, RdfFold, ReferenceFold, Referent, ResolvedLeaf, SegmentWriter, Term,
     };
@@ -30,10 +36,10 @@ fn source(member: Option<&[u8]>) -> Vec<u8> {
     .map(|iri| fold.intern_term(Term::Iri(Cow::Borrowed(iri))).unwrap());
     fold.add_line(Line::Quad(terms, None)).unwrap();
     let mut references = ReferenceFold::default();
-    if let Some(bytes) = member {
+    if let Some(digest) = bind(&mut writer) {
         references.bindings.push(Binding {
             term: ResolvedLeaf::Named(terms[0]),
-            referent: Referent::Blob(writer.add_blob(bytes, None).unwrap()),
+            referent: Referent::Blob(digest),
         });
     }
     writer.add_rdf_with_references(&fold, &references).unwrap();
@@ -58,15 +64,21 @@ fn declared(member: &[u8]) -> Vec<u8> {
 
 #[test]
 fn nested_registry_checks_leave_bundle_framing_independent() {
-    use fixture_v2::{SegmentWriter, ValueName};
+    use fixture_v2::{
+        CoSignError, CompositeSigning, OrphanClose, SegmentWriter, ValueName,
+        append_cosigned_commit_with_mode, close_orphan,
+    };
+    use purrdf_gts::cose::{SigningKeyRef, composite};
 
+    let signer = composite::SigningKey::from_bytes(&[17; 64]).unwrap();
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_commit().unwrap();
     let member = writer.into_inner();
     let future = registry::future_segment(&member);
     for suffix in [&member, &future] {
         let grandchild = [member.as_slice(), suffix].concat();
-        let input = declared(&declared(&grandchild));
+        let mut input = declared(&declared(&grandchild));
+        input.extend_from_slice(&member);
         let signatures = SignatureInputs::default();
         let WholeFileRead::Opened(core) =
             fixture_v2::read_core_with_dispatch(&input, ReadLimits::default(), &signatures, None)
@@ -84,15 +96,75 @@ fn nested_registry_checks_leave_bundle_framing_independent() {
         };
         assert_eq!(graph.nested_bundle_reads().len(), 2);
         assert_eq!(graph.profile_violations, []);
+        let mut closed = input.clone();
+        let closure = close_orphan(
+            &mut closed,
+            &input,
+            ReadLimits::default(),
+            &signatures,
+            None,
+            |bytes, offset, suffix| {
+                assert_eq!(offset, bytes.len() as u64);
+                bytes.extend_from_slice(suffix);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        let mut candidate = input.clone();
+        let signed = append_cosigned_commit_with_mode(
+            &mut candidate,
+            &[SigningKeyRef::Composite(&signer)],
+            CompositeSigning::Deterministic,
+        );
         if suffix == &member {
             graph.into_complete_rdf().unwrap();
+            signed.unwrap();
+            assert!(candidate.len() > input.len());
+            assert_eq!(closure, OrphanClose::Closed);
+            assert!(closed.len() > input.len());
         } else {
+            assert_eq!(closure, OrphanClose::NotEligible);
+            assert_eq!(closed, input);
+            assert!(matches!(
+                signed,
+                Err(CoSignError::Write(SegmentWriteError::SourceRead(error)))
+                    if matches!(error.failure, ReadFailure::NestedRegistry { version: Some(4), .. })
+            ));
+            assert_eq!(candidate, input);
             let error = graph.into_complete_rdf().unwrap_err();
             assert_eq!(error.offset, member.len());
             assert!(
                 matches!(error.failure, ReadFailure::NestedRegistry { digest, version: Some(4) }
                 if digest == ValueName::of(&grandchild).digest)
             );
+        }
+    }
+}
+
+#[test]
+fn an_external_binding_cannot_establish_the_member_registry() {
+    let leaf = fixture_v2::SegmentWriter::new(Vec::new())
+        .unwrap()
+        .into_inner();
+    let name = fixture_v2::ValueName::of(&leaf);
+    let mut missing = source_with(|writer| {
+        writer.add_external_blob(name, None).unwrap();
+        Some(name.digest)
+    });
+    fixture_v2::write_header(&mut missing, Some(Profile::Bundle), None, None).unwrap();
+    for (available, bytes) in [(true, declared(&leaf)), (false, missing)] {
+        for input in [&bytes, &declared(&bytes)] {
+            let ReadGraph::Second(graph) = read(input, ReadCapacity::default()).unwrap() else {
+                panic!("expected a generation 2 Bundle");
+            };
+            if available {
+                graph.require_current_registry().unwrap();
+            } else {
+                assert!(matches!(
+                    graph.require_current_registry().unwrap_err().failure,
+                    ReadFailure::UncheckedBundle
+                ));
+            }
         }
     }
 }

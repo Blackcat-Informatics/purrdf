@@ -133,7 +133,9 @@ separate candidate bytes to verify their length and digest against that
 observation. Both access modes require a readable registry 3 opener in
 every segment. An earlier opener fails integrity even if the signature
 and checkpoint match. The result retains all six dimensions and their
-ordered findings.
+ordered findings. The checkpoint covers nested files as blobs. It grants
+no acceptance of their contents. Use a whole read to check each member
+before relying on a Bundle. Forward access cannot establish that claim.
 
 Every generation 2 writer declares registry 3, including a resync opener
 after a torn tail. The opener contributes to every subsequent frame
@@ -142,7 +144,14 @@ segment qualify as current output. The diagnostic reader preserves the
 original fields and findings. Use `RdfGraph::require_current_registry`
 to check all observed registry declarations, including those in nested
 Bundle files. Complete RDF projection, snapshot projection, co-signing,
-orphan closure, compaction and certification require registry 3 throughout.
+orphan closure and compaction require registry 3 throughout. A bound
+member with unavailable bytes prevents this check from succeeding.
+Co-signing performs the P6 boundary walk first. For a Bundle it also
+requires a complete view under the default read limits without opening
+keys. Orphan closure uses the supplied keys and shares its read budget
+across the Bundle before labelling the closing segment. Certification
+checks the openers in the certified byte stream. Check nested files
+independently before using their contents.
 Compacting a single segment checks the original file before writing.
 Bundle authoring also checks the members when the source declares no
 profile. The PF-bundle framing findings remain independent.

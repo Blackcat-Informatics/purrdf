@@ -690,7 +690,9 @@ repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
   known, alongside each nested report. Registry checks can inspect these
   records without retaining the nested graphs. Bundle authoring shares
   the source read limits across the tree and visits each distinct member
-  once, even when the source itself declares no profile.
+  once, even when the source itself declares no profile. Co-signing
+  adds a whole read only when an opener declares a Bundle. A header
+  walk alone cannot establish the registry of a nested file.
 - A whole read holds two credits, `labelling_units` and `cryptographic_units` of
   `ReadLimits::work`, each a single remaining value shared by the outer file and
   every nested file it reads, so a nested file starts with what the files before

@@ -188,8 +188,15 @@ pub(in crate::v2) fn validate_authoring(
             Admission::Current | Admission::Depth => continue,
             Admission::Capacity => BundleWriteProblem::Capacity(digest),
             Admission::NotFile => BundleWriteProblem::NestedFile(digest),
-            Admission::Registry { offset, version } => {
-                let failure = version.map_or(ReadFailure::MissingContent, ReadFailure::Registry);
+            other @ (Admission::Registry { .. } | Admission::Unchecked) => {
+                let (offset, failure) = if let Admission::Registry { offset, version } = other {
+                    (
+                        offset,
+                        version.map_or(ReadFailure::MissingContent, ReadFailure::Registry),
+                    )
+                } else {
+                    (0, ReadFailure::UncheckedBundle)
+                };
                 let cause = super::try_boxed(ReadError { offset, failure })
                     .map_err(|error| SegmentWriteError::Io(io::Error::other(error)))?;
                 BundleWriteProblem::Read { digest, cause }
@@ -210,6 +217,7 @@ pub(in crate::v2) fn validate_authoring(
 #[derive(Debug)]
 enum Admission {
     Current,
+    Unchecked,
     Capacity,
     Depth,
     NotFile,
@@ -241,6 +249,7 @@ impl NestedBundleRead {
         let digest = self.digest;
         let (offset, failure) = match self.admission {
             Admission::Current => return None,
+            Admission::Unchecked => (0, ReadFailure::UncheckedBundle),
             Admission::Registry { offset, version } => {
                 (offset, ReadFailure::NestedRegistry { digest, version })
             }
@@ -363,6 +372,17 @@ struct Claims {
     early: [u64; 3],
     targets: Vec<Target>,
     unchecked_terms: u64,
+}
+
+impl Claims {
+    fn complete(&self, graph: &RdfGraph<'_>) -> bool {
+        // A term without a unique blob binding has no nested file.
+        // An oversized or unavailable bound blob has an unread one.
+        self.early[1..] == [0, 0]
+            && self.unchecked_terms == 0
+            && graph.item_refusal.is_none()
+            && matches!(graph.visibility, crate::v2::Visibility::Complete { .. })
+    }
 }
 
 struct Target {
@@ -657,21 +677,15 @@ impl RdfGraph<'_> {
         clippy::result_large_err,
         reason = "preserve the native nested read failure"
     )]
-    pub(in crate::v2) fn finish_carrier(
+    pub(in crate::v2) fn finish_bundle(
         &mut self,
         mut limits: ReadLimits,
         signatures: &SignatureInputs<'_>,
-        sealing: &crate::v2::sealing::SealingInputs,
+        sealing: Option<&crate::v2::sealing::SealingInputs>,
+        readers: ReaderClaim,
     ) -> Result<ReadLimits, ReadError> {
         if reporting_segment(self).is_some() {
-            self.nested_bundle_reads = evaluate(
-                self,
-                &mut limits,
-                signatures,
-                Some(sealing),
-                ReaderClaim::FirstAndSecond,
-            )?;
-            self.require_current_registry()?;
+            self.nested_bundle_reads = evaluate(self, &mut limits, signatures, sealing, readers)?;
         } else {
             apply_charge(self.whole_read_charge, &mut limits)?;
         }
@@ -776,7 +790,7 @@ fn visit(
                     let report = graph.retain_file_read_result(segment).map_err(io_failure)?;
                     tree.not_a_file = report.verdict.not_a_file;
                     tree.consequences.capacity_limited = report.verdict.capacity_limited;
-                    admission = if let Err(error) = graph.require_current_registry() {
+                    admission = if let Err(error) = graph.current_openers() {
                         Admission::Registry {
                             offset: error.offset,
                             version: match error.failure {
@@ -793,6 +807,9 @@ fn visit(
                     };
                     if segment.is_some() {
                         let claims = collect_claims(&graph).map_err(storage)?;
+                        if matches!(admission, Admission::Current) && !claims.complete(&graph) {
+                            admission = Admission::Unchecked;
+                        }
                         early = claims.early;
                         if !tree.not_a_file {
                             tree.children = claims.targets;
@@ -849,6 +866,7 @@ pub(super) fn evaluate(
     allowance.labelling.get_or_insert_with(Default::default);
     apply_charge(graph.whole_read_charge, allowance)?;
     let root = collect_claims(graph).map_err(storage)?;
+    graph.bundle_checked = root.complete(graph);
     let (reports, late) = traverse(
         graph,
         &root.targets,

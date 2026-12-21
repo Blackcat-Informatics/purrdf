@@ -519,6 +519,7 @@ pub struct RdfGraph<'a> {
     whole_read_charge: WholeReadCharge,
     whole_read_limits: ReadLimits,
     orphan_close: Option<Box<orphan::ClosingPrefix>>,
+    bundle_checked: bool,
     nested_bundle_reads: Vec<NestedBundleRead>,
     ordinary_folds: Vec<Option<bool>>,
     readable_openers: Vec<(u64, Range<usize>, OpenerState)>,
@@ -667,6 +668,13 @@ impl RdfGraph<'_> {
     }
 
     pub(super) fn require_complete_content(self) -> Result<Self, ReadError> {
+        let graph = self.require_outer_content()?;
+        graph.require_current_registry()?;
+        Ok(graph)
+    }
+
+    // Private delivery must authorize the member before following Bundle links.
+    pub(super) fn require_outer_content(self) -> Result<Self, ReadError> {
         if let Some((failure, _)) = self.failed_source {
             return Err(ReadError {
                 offset: failure.offset as usize,
@@ -748,7 +756,6 @@ impl RdfGraph<'_> {
                 failure: ReadFailure::OmittedContent,
             });
         }
-        self.require_current_registry()?;
         Ok(self)
     }
 

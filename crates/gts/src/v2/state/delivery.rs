@@ -141,7 +141,8 @@ impl Delivery<'_> {
         let ReadGraph::Second(graph) = graph else {
             return Err(Error::Invalid);
         };
-        let mut graph = graph.require_complete_content()?;
+        let mut graph = graph.require_outer_content()?;
+        graph.current_openers()?;
         if !graph.sealed_member_findings.is_empty()
             || !graph.seal_scope_violations.is_empty()
             || !graph.blob_length_conflicts.is_empty()
@@ -168,8 +169,15 @@ impl Delivery<'_> {
         }
         let index = selected.ok_or(Error::Incomplete)?;
         let budget = super::meter::Verification::new(meter);
-        let remaining = graph.finish_carrier(limits, &self.outer.publishers.metered(&budget), keys);
+        let remaining = graph.finish_bundle(
+            limits,
+            &self.outer.publishers.metered(&budget),
+            Some(keys),
+            crate::v2::read::report_header::ReaderClaim::FirstAndSecond,
+        );
         budget.finish()?;
-        consume(&graph.blobs[index].bytes, remaining?, &evidence, meter)
+        let remaining = remaining?;
+        graph.require_current_registry()?;
+        consume(&graph.blobs[index].bytes, remaining, &evidence, meter)
     }
 }

@@ -32,6 +32,27 @@ impl super::RdfGraph<'_> {
     /// member is relative to that member and zero if no opener can be located.
     /// Outer framing, omitted content and signatures require their own checks.
     pub fn require_current_registry(&self) -> Result<(), ReadError> {
+        if let Some(offset) = self.current_openers()?
+            && !self.bundle_checked
+        {
+            return Err(ReadError {
+                offset,
+                failure: ReadFailure::UncheckedBundle,
+            });
+        }
+        if let Some(error) = self
+            .nested_bundle_reads
+            .iter()
+            .find_map(super::NestedBundleRead::registry_failure)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    // A shallow read establishes the outer openers only. Nested reads
+    // share the traversal of their root and cannot start another one.
+    pub(in crate::v2) fn current_openers(&self) -> Result<Option<usize>, ReadError> {
         let mut bundle_offset = None;
         for segment in self.segments_with_extents() {
             let failure = match segment.opener {
@@ -59,25 +80,7 @@ impl super::RdfGraph<'_> {
                 failure,
             });
         }
-        // A profile-free read has no nested reports, even when the
-        // original opener declares a Bundle. Only the profile reader
-        // can establish that an empty traversal has no members.
-        if let Some(offset) = bundle_offset
-            && super::bundle::reporting_segment(self).is_none()
-        {
-            return Err(ReadError {
-                offset,
-                failure: ReadFailure::UncheckedBundle,
-            });
-        }
-        if let Some(error) = self
-            .nested_bundle_reads
-            .iter()
-            .find_map(super::NestedBundleRead::registry_failure)
-        {
-            return Err(error);
-        }
-        Ok(())
+        Ok(bundle_offset)
     }
 }
 
@@ -523,7 +526,7 @@ pub enum ReadFailure {
     Wire(WireError),
     /// The segment declares a registry outside the current file contract.
     Registry(u64),
-    /// The reader did not check the declared Bundle for nested files.
+    /// The reader could not establish the registries of all Bundle members.
     UncheckedBundle,
     /// The nested read ran out of capacity before establishing eligibility.
     NestedCapacity([u8; 32]),
@@ -685,7 +688,7 @@ impl fmt::Display for ReadFailure {
                 write!(f, "GTS generation 2 requires registry 3, found {version}")
             }
             Self::UncheckedBundle => {
-                f.write_str("read the file with Bundle profile checks to verify nested registries")
+                f.write_str("verify the Bundle with profile checks and all member bytes available")
             }
             Self::NestedCapacity(digest) => write!(
                 f,
