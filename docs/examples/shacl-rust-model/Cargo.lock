@@ -191,6 +191,7 @@ dependencies = [
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
+ "purrdf-model",
  "purrdf-par",
  "purrdf-xsd",
  "purrdf-zstd",
