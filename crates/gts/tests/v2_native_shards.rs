@@ -1236,7 +1236,7 @@ fn rebuilt_label_catalog_requires_exact_fences_classes_and_coverage() {
             "empty" => assert!(result.unwrap().is_none()),
             _ => assert!(
                 matches!(result, Err(SnapshotError::Structure)),
-                "{case}: {result:?}"
+                "expected a structural refusal for {case}"
             ),
         }
     }
