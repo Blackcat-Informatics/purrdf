@@ -383,7 +383,7 @@ fn diagnostic_json(diagnostic: &Diagnostic) -> String {
     )
 }
 
-fn diagnostics_json(diagnostics: &[Diagnostic]) -> String {
+pub(crate) fn diagnostics_json(diagnostics: &[Diagnostic]) -> String {
     format!(
         "[{}]",
         diagnostics

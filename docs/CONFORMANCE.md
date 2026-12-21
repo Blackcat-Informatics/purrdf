@@ -38,7 +38,7 @@ directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 386 selected jobs from 29 descriptions. The P7
+supplier checker on 400 selected jobs from 37 descriptions. The P7
 entries cover three work-credit jobs and ten prefix jobs. Treat these
 13 results as diagnostics. File acceptance requires registry 3 in every
 generation 2 segment, including recovered segments. The indexed
@@ -48,6 +48,7 @@ The comparison rejects duplicate identities and missing fields.
 | Entry | Jobs | Evidence |
 | --- | ---: | --- |
 | P1 payload references | 14 | Target resolution, capacity, parity and repair |
+| P1 and P9 generation dispatch | 9 | Unsupported versions, malformed maps, both generation claims and independent first-generation results |
 | P5 segment summaries | 18 | Claims, written term IDs and range selection |
 | P5 string indexes | 26 | Twenty reads across both access modes and six key sets |
 | P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
@@ -61,8 +62,14 @@ The comparison rejects duplicate identities and missing fields.
 | P10 snapshot budgets | 20 | Physical requests, verified pins, missing extents, block and decoded byte limits for cold, observed and cached reads |
 | P10 compound queries | 29 | Supplied primitive scans, proof sets, graph scopes, multiplicities, partial counts and correlated decisions |
 | P10 descriptor witnesses | 10 | Display labels, lexical keys, tokens, scope, duplicate entries and posting lists |
+| P12 directory boundaries | 5 | Directory digest, proof bytes, chunk length and sibling count for 31 to 4096 pages |
 | PF-files safe extraction | 22 | Component mapping, collisions, link order, metadata, resolution and publication decisions |
 | PF-files publication | 8 | Simulated exchange failures, guarded reversal and authorized recovery of both orientations |
+
+For the detached P12 proofs, derive every identifier from its ordinal.
+Verify the supplied proof against the computed directory digest and
+compare its bytes with a fresh proof. These jobs have no GTS file,
+generation or authority to validate.
 
 For the paged cases, build the native projection from the supplied
 dictionary and quads. Compare the physical blocks through the catalog
@@ -171,13 +178,18 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
 ### Whole-file comparison
 
 The whole-file observer consumes the complete current JSONL schedule
-as emitted by the pinned checker. It selects the 2,429 direct whole
-reads that request only `read_result` with the generation 2 core
-declaration, no simulated source failure and no requirement to hold
+as emitted by the pinned checker. It selects 2,443 whole reads with either generation claim,
+no profiles, no simulated source failure and no requirement to hold
 the reference encoder. The corpus specifies implicit declarations in
 the record header. Selection reads only the declaration. The observer
 executes the native reader on the measured bytes with the case's
 capacities, work credits, signature inputs and sealing inputs.
+
+Two P9 jobs also require `first_generation_result`. Run the native
+first-generation reader separately on the entire input. Supply its
+ordered diagnostic JSON as the companion result. The checker compares
+these bytes with the diagnostic report inside the dispatched P7 envelope.
+This includes any findings for trailing items in the mixed input.
 
 ```sh
 python3 -B "$GTS/scripts/check_v2_conformance.py" --verify --inputs "$INPUTS"
@@ -193,7 +205,7 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
 ```
 
 The final command compares against all 4,397 current jobs. The whole
-selection alone leaves 1,968 missing records and returns a failure.
+selection alone leaves 1,954 missing records and returns a failure.
 Inspect each reported mismatch separately. A successful observation
 run proves execution only. The pinned comparison includes diagnostic
 reads of earlier openers. Only generation 2 files with registry 3 in

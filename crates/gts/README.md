@@ -140,9 +140,17 @@ after a torn tail. The opener contributes to every subsequent frame
 identifier, commit and signature. Only files with registry 3 in every
 segment qualify as current output. The diagnostic reader preserves the
 original fields and findings. Use `RdfGraph::require_current_registry`
-to check all observed registry declarations. Complete RDF projection,
-snapshot projection, co-signing, orphan closure and certification require
-registry 3 throughout. `read_state` describes the selected run alone.
+to check all observed registry declarations, including those in nested
+Bundle files. Complete RDF projection, snapshot projection, co-signing,
+orphan closure, compaction and certification require registry 3 throughout.
+Compacting a single segment checks the original file before writing.
+Bundle authoring also checks the members when the source declares no
+profile. The PF-bundle framing findings remain independent.
+`read_core_with_dispatch` reads either generation without checking
+generation 2 profiles. A declared Bundle needs a profile-enabled read
+to establish the registry of its members. Use `read_with_file_outcome`
+for that check even when the core read reports no nested files.
+`read_state` describes the selected run alone.
 Use `snapshot_projection` to check the source before replay and labelling.
 An earlier opener also fails the canonical header check. A sparse
 answer describes only the requested range and cannot validate a file.
@@ -472,10 +480,10 @@ With both generations enabled, a legacy dispatch charges the delimited
 opener to the shared item allowance. The delegated legacy read uses its
 own per-file limits and returns diagnostics without its fold.
 Pass `Some(Profile::Bundle)` to `v2::compact` to write the canonical file
-with a Bundle declaration. Compaction checks each direct declaration and
-validates its bound bytes with the source reader's limits. It reports
-insufficient capacity separately from an invalid file. The whole reader
-checks the depth of the complete nested tree.
+with a Bundle declaration. Compaction checks the declared members in
+breadth-first order with one allowance from the source reader. Both
+reader and writer count depth from the outer file. Authoring reports
+insufficient capacity separately from an invalid file.
 
 Call `v2::RdfGraph::label_content` on the original read result to obtain the
 canonical lines, placements, statistics, and content digest of the file fold.

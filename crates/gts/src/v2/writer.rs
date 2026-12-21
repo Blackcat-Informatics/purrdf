@@ -40,6 +40,7 @@ mod orphan;
 mod packs;
 mod positions;
 mod rdf;
+pub(super) use rdf::write_value;
 mod references;
 mod resync;
 mod retained;
@@ -131,6 +132,8 @@ pub enum SegmentWriteError {
     Labelling(ViewError<io::Error>),
     /// The source read could not complete the labelling procedure.
     SourceLabelling(Box<ReadLabellingError>),
+    /// The source registry check or a nested file read failed.
+    SourceRead(Box<super::ReadError>),
     /// A canonical frame exceeds the fixed distribution profile ceiling.
     DistributionSize {
         /// Frame whose size prevents distribution.
@@ -208,6 +211,7 @@ impl fmt::Display for SegmentWriteError {
             Self::Signature(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
             Self::SourceLabelling(error) => error.fmt(f),
+            Self::SourceRead(error) => error.fmt(f),
             Self::TermTableAbsent => f.write_str("the GTS v2 segment writer holds no term table"),
             Self::TermHandle { id } => {
                 write!(
@@ -271,6 +275,7 @@ impl std::error::Error for SegmentWriteError {
             Self::ReferenceTerm(error) => Some(error),
             Self::Labelling(error) => Some(error),
             Self::SourceLabelling(error) => Some(error.as_ref()),
+            Self::SourceRead(error) => Some(error.as_ref()),
             Self::IncompleteFrame
             | Self::BlobChunkLimit(_)
             | Self::DictionaryFull
@@ -316,6 +321,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         Signature(cause) => "gts-v2-signature-write" { "cause" => Cause(cause) },
         Labelling(cause) => "gts-v2-index-labelling" { "cause" => Cause(cause) },
         SourceLabelling(cause) => "gts-v2-source-labelling" { "cause" => Cause(cause.as_ref()) },
+        SourceRead(cause) => "gts-v2-source-read" { "cause" => Cause(cause.as_ref()) },
         TermTableAbsent => "gts-v2-term-table-absent" {},
         TermHandle { id } => "gts-v2-term-handle" { "id" => Unsigned(u128::from(*id)) },
         TermPosition { id } => "gts-v2-term-position" { "id" => Unsigned(u128::from(*id)) },

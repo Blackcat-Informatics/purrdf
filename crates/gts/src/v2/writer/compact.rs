@@ -79,7 +79,8 @@ pub enum CompactionStop {
 /// The optional profile code is declared in the output header. A distribution
 /// refuses an oversized frame instead of writing it.
 /// # Errors
-/// Returns a labelling, allocation, range, distribution size or sink
+/// Rejects a source outside registry 3 before writing. Returns a
+/// labelling, allocation, range, distribution size or sink
 /// failure. A sink can contain a partial segment when writing fails.
 pub fn compact<W: Write>(
     graph: &RdfGraph<'_>,
@@ -238,7 +239,8 @@ pub fn write_canonical_segment<W: Write>(
 /// Returns `None` when that read has no own fold for the requested ordinal.
 ///
 /// # Errors
-/// Returns a replay, labelling, allocation, range, distribution size or
+/// Rejects a source outside registry 3 even when the selected segment
+/// uses registry 3. Returns a replay, labelling, allocation, range, distribution size or
 /// sink failure. A sink can contain a partial segment when writing fails.
 pub fn compact_segment<W: Write>(
     graph: &RdfGraph<'_>,
@@ -273,6 +275,15 @@ fn compaction_error(error: ReadLabellingError) -> SegmentWriteError {
     }
 }
 
+impl SegmentWriteError {
+    pub(in crate::v2) fn source_read(error: crate::v2::ReadError) -> Self {
+        match try_boxed(error) {
+            Ok(cause) => Self::SourceRead(cause),
+            Err(cause) => Self::Io(io::Error::other(cause)),
+        }
+    }
+}
+
 fn compact_fold<W: Write>(
     graph: &RdfGraph<'_>,
     source: &RdfGraph<'_>,
@@ -284,6 +295,9 @@ fn compact_fold<W: Write>(
 ) -> Result<Compaction<W>, SegmentWriteError> {
     use CompactionOutcome::{Stopped, Written};
 
+    source
+        .require_current_registry()
+        .map_err(SegmentWriteError::source_read)?;
     let report = |outcome| Compaction {
         outcome,
         left_out: source.left_out,

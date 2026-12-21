@@ -152,6 +152,7 @@ impl ReferenceClaims {
         frames: &FrameOwners,
         blobs: &[BlobEntry<'_>],
         states: &StateCatalog,
+        binding_offsets: Option<&mut Vec<usize>>,
     ) -> Result<ReferenceFold, FoldError> {
         let mut result = ReferenceFold::default();
         if self.bindings.is_empty() && self.suppressions.is_empty() {
@@ -170,6 +171,10 @@ impl ReferenceClaims {
         result.unanchored.sort_unstable_by_key(|at| at.offset);
         result.unanchored.dedup();
         keep_first(&mut bindings, |(_, binding)| binding)?;
+        if let Some(offsets) = binding_offsets {
+            offsets.try_reserve_exact(bindings.len())?;
+            offsets.extend(bindings.iter().map(|(at, _)| at.offset));
+        }
         result.resolve_referents(bindings, frames, blobs, states)?;
 
         result
@@ -371,7 +376,7 @@ mod tests {
         };
         states.record_commit([8; 32], Some(later)).unwrap();
         let result = claims
-            .finish(&mut fold, &FrameOwners::default(), &blobs, &states)
+            .finish(&mut fold, &FrameOwners::default(), &blobs, &states, None)
             .unwrap();
         assert_eq!(result.bindings.len(), 5);
         assert_eq!(

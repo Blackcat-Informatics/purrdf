@@ -262,6 +262,61 @@ granted purpose from an independent policy even when it matches the
 requested purpose. The result carries `signature`, `authority`, `request`,
 `image`, `decision`, `freshness` and `charges`.
 
+## Preserve and check a frozen observation
+
+Freeze the selected generation under the storage lock. Use
+`observation::Subject::frozen` to retain its release, definition,
+instance, epoch, generation and two P4 pins. Preserve the original
+admission and trust inputs separately. An edit to the live file
+cannot update a frozen value.
+
+Call `Release::archive` to append the image and manifest to the
+immutable release in a new registry 3 segment. Pass no attestations
+for an unsigned observation. For each signed judgment the validator
+supplies the outcome, field ranges, optional predicate, purpose,
+audience, policy version, evidence and claimed time. Issue only
+revision 2 statements. Each signer needs a separate grant for the
+exact subject and scope, valid at the supplied trusted instant.
+The signature covers its own blob. A commit covers the segment.
+Refer to an admitted release asset by its existing pin. Supply later
+assets in publication order. The image and manifest may use P4 packs
+or recipes. Only an ordinary blob can carry the statement itself.
+
+On another host, admit the same release and call
+`Release::verify_observations` with the complete original bytes.
+Supply the expected subject and request independently. For an
+execution claim also supply the admitted invocation audience.
+`Release::inspect_operation` checks the descriptor and its bindings
+without loading code. A declaration can name an unavailable program
+or an unknown runtime. Neither inspection nor a signed result
+authorizes execution or dispatch.
+
+Keep each judgment in file order. A signed failure can have a valid
+signature. An unsigned image carries no outcome. A statement that
+omits a signed purpose and audience under revision 1 has unsupported
+scope and authority. Statement revisions do not select a registry.
+Use `Report::accepts` with the required currency and timestamp policy
+for the individual judgment. To read a historical field, apply that
+policy inside `Release::inspect_observations` and grant the requested
+element separately to `Image::read`.
+
+Compare the manifest pin at the witnessed instance, epoch and
+generation. A valid older image can be stale. Keep claimed time,
+trusted verification time and the independently certified upper
+bound distinct. Use `TimeProof::verify` with P11 archival policy,
+independent trust and the entire file. A certification bounds the
+covered statements even if the file has an uncertified suffix.
+Check each judgment's `independent_time` before using the bound.
+For a projection require the original P3 state and the independently
+accepted P10 selection for that audience. Supply `previous_graph`
+separately if a transition cites a projected predecessor.
+
+For confidential transfer seal the entire archive as one P8 blob.
+Use `Delivery::observations` with the recipient grant and the exact
+member pin. The inner read shares the remaining limits. A valid
+outer signature cannot attest an inner statement. Archive or repack
+the exact member bytes inside the authorized audience.
+
 ## Rotate or clone
 
 Supply independent signing grants, strict P7 checkpoints and immutable

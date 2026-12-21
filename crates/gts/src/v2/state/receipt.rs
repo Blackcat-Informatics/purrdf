@@ -3,6 +3,7 @@
 
 //! P12 §9.3 identifies a committed transaction independently of its image.
 
+use super::evidence::{self, KEY_MESSAGE};
 use super::{
     Digest, Error, Export, Failure, Frozen, Head, Meter, Mode, Protection, Publication, Release,
     Request, RequestId, Resource, Storage, ValueName,
@@ -11,11 +12,8 @@ use super::{
 };
 use crate::cose::composite::SigningKey;
 use crate::v2::{
-    CompositeSigning, FrameField, FrameType, Item, LinkState, PayloadOutcome, RdfGraph, ReadGraph,
-    ReadLimits, SegmentWriter, SignatureInputs, SignatureStatus, WholeFileRead,
+    CompositeSigning, ReadLimits, SegmentWriter, SignatureInputs,
     fields::{Fields, write_uint},
-    read::blob::UnitDeclaration,
-    read_second_only_with_file_outcome,
     signature::{COMPOSITE, key_identifier},
     working::label,
     writer::Buffer,
@@ -184,20 +182,33 @@ pub enum Freshness {
 }
 
 impl Current {
-    fn compare(&self, head: &Head) -> Freshness {
+    pub(super) fn manifest_status(
+        &self,
+        instance: Digest,
+        epoch: u64,
+        generation: u64,
+        manifest: ValueName,
+    ) -> Freshness {
         use std::cmp::Ordering;
-        if self.instance != head.instance {
+        if self.instance != instance {
             return Freshness::Invalid;
         }
-        match (head.epoch, head.generation).cmp(&(self.epoch, self.generation)) {
+        match (epoch, generation).cmp(&(self.epoch, self.generation)) {
             Ordering::Less => Freshness::Stale,
             Ordering::Greater => Freshness::Unknown,
-            Ordering::Equal if self.manifest != head.manifest => Freshness::Invalid,
-            Ordering::Equal => match self.decision {
+            Ordering::Equal if self.manifest != manifest => Freshness::Invalid,
+            Ordering::Equal => Freshness::Current,
+        }
+    }
+
+    fn compare(&self, head: &Head) -> Freshness {
+        match self.manifest_status(head.instance, head.epoch, head.generation, head.manifest) {
+            Freshness::Current => match self.decision {
                 None => Freshness::Unknown,
                 Some(id) if head.identifier == id => Freshness::Current,
                 Some(_) => Freshness::Invalid,
             },
+            status => status,
         }
     }
 }
@@ -286,20 +297,7 @@ impl Release<'_> {
             return Err(Error::Invalid);
         }
         let supplied = check.request.identity(meter)?;
-        meter.debit(Resource::Input, carrier.len() as u64)?;
-        let budget = super::meter::Verification::new(meter);
-        let signatures = keys.metered(&budget);
-        let result = read_second_only_with_file_outcome(carrier, limits, &signatures, None)
-            .map_err(Error::from)
-            .and_then(|whole| match whole {
-                WholeFileRead::Opened(file) => Ok(file.graph),
-                WholeFileRead::Unopened(file) => Err(super::unopened(file)),
-            });
-        budget.finish()?;
-        let ReadGraph::Second(graph) = result? else {
-            return Err(Error::Invalid);
-        };
-        let graph = graph.require_complete_content()?;
+        let graph = evidence::read(carrier, limits, keys, meter)?;
         if graph.references.visible.hides_blob(&check.receipt.digest) {
             return Err(Error::Opaque);
         }
@@ -315,7 +313,7 @@ impl Release<'_> {
         }
         let record = Record::decode(&blob.bytes)?;
         let (signature, trusted) =
-            direct_signature(&graph, carrier, check.receipt, record.signer, meter)?;
+            evidence::direct_signature(&graph, carrier, check.receipt, record.signer, meter)?;
         let scope = record.purpose == check.purpose && record.audience == check.request.audience;
         let authority = if !scope {
             Finding::Invalid
@@ -376,78 +374,6 @@ impl Release<'_> {
                 .map_or(Freshness::Unknown, |w| w.compare(&head)),
         })
     }
-}
-
-// Only the signature list at this exact blob frame counts. A later
-// authenticated commit or another signed blob cannot supply it.
-fn direct_signature(
-    graph: &RdfGraph<'_>,
-    carrier: &[u8],
-    name: ValueName,
-    signer: Digest,
-    meter: &mut Meter,
-) -> Result<(Finding, bool), Error> {
-    use crate::v2::SignatureUnverified;
-    meter.debit(Resource::Work, graph.frame_wire.len() as u64)?;
-    meter.debit(Resource::Work, graph.signatures.len() as u64)?;
-    meter.debit(Resource::Work, graph.segment_durability.len() as u64)?;
-    let mut signatures = graph.signatures.iter().peekable();
-    let mut segments = graph.segment_durability.iter().peekable();
-    let mut finding = Finding::Invalid;
-    for frame in &graph.frame_wire {
-        if frame.frame_type != Some(FrameType::Blob as u64)
-            || frame.payload != PayloadOutcome::Verified
-            || frame.link == LinkState::Broken
-            || frame.decoded_length != Some(name.length)
-        {
-            continue;
-        }
-        let item = carrier
-            .get(frame.offset..)
-            .and_then(|tail| tail.get(..frame.length))
-            .ok_or(Error::Invalid)?;
-        meter.debit(Resource::Work, item.len() as u64)?;
-        let item = Item::first_with_depth(item, crate::v2::NESTING_LIMIT)
-            .map_err(|_| Error::Invalid)?
-            .ok_or(Error::Invalid)?;
-        let envelope = item
-            .frame()
-            .map_err(|_| Error::Invalid)?
-            .ok_or(Error::Invalid)?;
-        let mut content = envelope.read_field(FrameField::Content);
-        if UnitDeclaration::read(&mut content, true)?.digest != name.digest {
-            continue;
-        }
-        while signatures.next_if(|s| s.offset < frame.offset).is_some() {}
-        let Some(results) = signatures.next_if(|s| s.offset == frame.offset) else {
-            continue;
-        };
-        while segments.next_if(|s| s.segment < frame.segment).is_some() {}
-        let Some(segment) = segments.peek() else {
-            continue;
-        };
-        if segment.segment != frame.segment
-            || segment.committed_frames == 0
-            || segment
-                .uncommitted_tail
-                .is_some_and(|tail| tail.position <= frame.position)
-        {
-            continue;
-        }
-        meter.debit(Resource::Work, results.checks.len() as u64)?;
-        for check in &results.checks {
-            if check.algorithm == COMPOSITE && check.key_id == signer {
-                match check.status {
-                    SignatureStatus::Valid => return Ok((Finding::Verified, check.authenticated)),
-                    SignatureStatus::Unverified(SignatureUnverified::KeyNotHeld) => {
-                        finding = Finding::Unavailable;
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    Ok((finding, false))
 }
 
 /// Authorized signer and storage boundary for one publication. Enforce
@@ -596,8 +522,8 @@ impl Release<'_> {
                 let frozen = self.freeze(host, &export, protection.key(), meter)?;
                 check(host).map_err(Failure::Refused)?;
                 let body = record.encode(meter).map_err(Failure::Refused)?;
-                let expected =
-                    price_carrier(body.0.len() as u64, meter).map_err(Failure::Refused)?;
+                let expected = evidence::price_segment(&[(body.0.len() as u64, true)], meter)
+                    .map_err(Failure::Refused)?;
                 let mut writer = SegmentWriter::new(Buffer::default())
                     .map_err(Error::Storage)
                     .map_err(Failure::Refused)?;
@@ -628,38 +554,4 @@ impl Release<'_> {
             receipt,
         })
     }
-}
-// Schedule for one uncompressed blob signed under P6 and its plain
-// covering commit. Debit the complete, bounded output before staging it.
-const KEY_MESSAGE: u64 = 5 + crate::cose::composite::PUBLIC_KEY_LENGTH as u64;
-
-fn price_carrier(length: u64, meter: &mut Meter) -> Result<u64, Error> {
-    use crate::cose::composite::{CONTEXT_LENGTH, REPRESENTATIVE_LENGTH, SIGNATURE_LENGTH};
-    use crate::v2::snapshot::transport::HEADER;
-    let width = head::head_len(length) as u64;
-    // The plain frame holds the length twice. Its fixed part includes
-    // the signature record, its key id and the signature string head.
-    let blob = 152 + 2 * width + length + SIGNATURE_LENGTH as u64;
-    let output = HEADER.len() as u64 + blob + 114;
-    meter.debit(Resource::Work, output)?;
-    meter.debit(Resource::Written, output)?;
-    // Header, range leaf, P4 name, payload and P1 identity.
-    for size in [HEADER.len() as u64, 35, length, length, 109 + width] {
-        meter.hash(size)?;
-    }
-    // Both signing and self-verification calculate the key identifier,
-    // subject and representative. The component order differs.
-    let classical = REPRESENTATIVE_LENGTH as u64;
-    let pq = classical + CONTEXT_LENGTH as u64;
-    for (first, second) in [(pq, classical), (classical, pq)] {
-        for size in [KEY_MESSAGE, 104, 32, first, second] {
-            meter.hash(size)?;
-        }
-    }
-    // Second range leaf and node, range root, empty commit payload,
-    // commit identity and its range leaf.
-    for size in [35, 69, 37, 0, 109, 35] {
-        meter.hash(size)?;
-    }
-    Ok(output)
 }

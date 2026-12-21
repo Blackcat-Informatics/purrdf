@@ -8,12 +8,15 @@ mod decision;
 mod definition;
 mod delivery;
 mod directory;
+mod evidence;
 mod freeze;
 mod handoff;
 pub mod host;
 mod initialize;
 mod layout;
 mod meter;
+pub mod observation;
+pub(super) mod operations;
 mod page;
 mod protection;
 mod receipt;
@@ -26,6 +29,9 @@ mod storage;
 mod tests;
 mod transaction;
 
+#[cfg(test)]
+pub(in crate::v2) use tests::page::observe_directory;
+
 pub use definition::{Admission, Previous, Release};
 pub use delivery::{Delivery, Grant};
 pub use freeze::{Export, Frozen, representation_pin};
@@ -35,6 +41,7 @@ pub use handoff::{
 pub use initialize::{Candidate, Protection};
 pub use layout::mapping::{Elements, Mapping};
 pub use meter::{Charges, Meter, Resource};
+pub use operations::{Operation, Parameter};
 pub use page::{
     DecisionPin, Disclosure, FieldRequest, Membership, Page, PageGrant, PageProof, RangePin,
     RangeSource,

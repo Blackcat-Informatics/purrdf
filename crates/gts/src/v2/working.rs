@@ -36,7 +36,7 @@ const PIN_ALGORITHM: u64 = 1;
 /// The longest label, in bytes.
 pub(super) const LABEL_LIMIT: usize = 255;
 /// The longest IRI, in bytes.
-const IRI_LIMIT: usize = 4096;
+pub(super) const IRI_LIMIT: usize = 4096;
 /// The most members of one list or set.
 const MEMBER_LIMIT: u64 = 1024;
 /// The longest byte string a parameter can have, in bytes.
@@ -193,7 +193,10 @@ pub(super) fn label<'a>(fields: &mut Fields<'a>) -> Result<&'a str, WireError> {
 }
 
 /// Nonempty UTF-8 text of at most `limit` bytes.
-fn bounded_text<'a>(fields: &mut Fields<'a>, limit: usize) -> Result<&'a str, WireError> {
+pub(super) fn bounded_text<'a>(
+    fields: &mut Fields<'a>,
+    limit: usize,
+) -> Result<&'a str, WireError> {
     let at = fields.offset();
     let text = fields.text()?;
     if text.is_empty() || text.len() > limit {

@@ -46,8 +46,8 @@ pub(in crate::v2) mod bundle;
 pub use bundle::{BundleCheck, BundleWriteProblem, NestedBundleRead};
 mod entry;
 pub use entry::{
-    read_core_with_file_outcome, read_second_only_with_file_outcome, read_v2_with_failed_source,
-    read_with_file_outcome,
+    read_core_with_dispatch, read_core_with_file_outcome, read_second_only_with_file_outcome,
+    read_v2_with_failed_source, read_with_file_outcome,
 };
 mod error_inspection;
 pub(in crate::v2) mod file_findings;
@@ -524,6 +524,8 @@ pub struct RdfGraph<'a> {
     readable_openers: Vec<(u64, Range<usize>, OpenerState)>,
     own_segments: OwnSegments<'a>,
     state_source: StateSource<'a>,
+    // Set only while replaying a selected P12 release commit.
+    operations: Option<super::state::operations::Operations<'a>>,
 }
 
 /// Evidence needed by the segment appender that is not present in P7 output.
@@ -644,34 +646,6 @@ impl RdfGraph<'_> {
     #[must_use]
     pub fn read_labelling(&self) -> Option<&ReadContentLabelling> {
         self.read_labelling.as_deref()
-    }
-
-    /// Check every observed registry declaration before discarding file evidence.
-    ///
-    /// # Errors
-    /// Returns the first missing, unreadable or noncurrent opener and its offset.
-    /// Framing, omitted content and signatures require their own checks.
-    pub fn require_current_registry(&self) -> Result<(), ReadError> {
-        for segment in self.segments_with_extents() {
-            let failure = match segment.opener {
-                Some(OpenerState::Unreadable(cause)) => ReadFailure::Wire(cause),
-                Some(
-                    OpenerState::Readable { registry, .. }
-                    | OpenerState::LinksUnavailable { registry, .. },
-                ) => {
-                    if registry.get() == super::REGISTRY_VERSION {
-                        continue;
-                    }
-                    ReadFailure::Registry(registry.get())
-                }
-                None => ReadFailure::MissingContent,
-            };
-            return Err(ReadError {
-                offset: segment.bytes.start,
-                failure,
-            });
-        }
-        Ok(())
     }
 
     /// Take the resolved RDF fold of a registry 3 file when the read omitted no content.
@@ -3019,6 +2993,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     &self.frame_owners,
                     &self.graph.blob_set,
                     &self.graph.state_source.commits,
+                    self.graph
+                        .operations
+                        .as_mut()
+                        .and_then(super::state::operations::Operations::origins),
                 )
                 .map_err(|failure| ReadError {
                     offset,
@@ -4342,7 +4320,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             FrameType::StatePage | FrameType::Executable => {
                 let payload = verified_payload(checked.frame.payload.state)?;
                 match frame.working_state_error(kind, &payload, segment.registry) {
-                    None => {}
+                    None => {
+                        if kind == FrameType::Executable
+                            && let Some(operations) = &mut self.graph.operations
+                            && let Some(identifier) = checked.frame.link.effective_identifier
+                        {
+                            operations.record(segment.file_ordinal, offset, identifier, payload)?;
+                        }
+                    }
                     Some(failure @ ReadFailure::Content(_)) => return Err(failure),
                     Some(failure) => {
                         segment.index_content.opaque_frame(Some(kind));

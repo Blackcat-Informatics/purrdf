@@ -30,6 +30,7 @@ pub struct StateFold<'a> {
     /// Folded blob declarations grouped by name.
     pub blob_set: Vec<BlobEntry<'a>>,
     pub(in crate::v2) rebuilds: Vec<RebuildResult>,
+    pub(in crate::v2) operations: Option<crate::v2::state::operations::Operations<'a>>,
 }
 
 #[derive(Default)]
@@ -124,6 +125,7 @@ impl<'a> StateSource<'a> {
         location: StateLocation,
         identifier: &[u8; DIGEST_LENGTH],
         inputs: &SignatureInputs<'_>,
+        operations: bool,
     ) -> Result<StateFold<'a>, ReadError> {
         let offset = location.start;
         let missing = || ReadError {
@@ -143,6 +145,11 @@ impl<'a> StateSource<'a> {
                 failure: e.into(),
             })?;
         reader.state_replay = true;
+        if operations {
+            reader.graph.operations = Some(crate::v2::state::operations::Operations::new(
+                location.commit.segment,
+            ));
+        }
         if location.healed_commit {
             let suffix = &input[location.end..];
             let witness = match start.nesting_depth {
@@ -173,6 +180,7 @@ impl<'a> StateSource<'a> {
             external_blobs: graph.external_blobs,
             blob_set: graph.blob_set,
             rebuilds: graph.rebuilds,
+            operations: graph.operations,
         })
     }
 }
@@ -204,6 +212,13 @@ impl GraphReader<'_, '_> {
 }
 
 impl<'a> RdfGraph<'a> {
+    pub(in crate::v2) fn state_resolution(
+        &self,
+        id: &[u8; DIGEST_LENGTH],
+    ) -> crate::v2::references::StateResolution {
+        self.state_source.commits.lookup(id)
+    }
+
     /// Read the verified run named by a commit's effective identifier.
     ///
     /// Replays the run through the commit using the capacities left at the
@@ -231,7 +246,22 @@ impl<'a> RdfGraph<'a> {
         self.state_source
             .commits
             .named(identifier)
-            .map(|location| self.state_source.replay(location, identifier, inputs))
+            .map(|location| {
+                self.state_source
+                    .replay(location, identifier, inputs, false)
+            })
+            .transpose()
+    }
+
+    pub(in crate::v2) fn replay_release(
+        &self,
+        identifier: &[u8; DIGEST_LENGTH],
+        inputs: &SignatureInputs<'_>,
+    ) -> Result<Option<StateFold<'a>>, ReadError> {
+        self.state_source
+            .commits
+            .named(identifier)
+            .map(|location| self.state_source.replay(location, identifier, inputs, true))
             .transpose()
     }
 }

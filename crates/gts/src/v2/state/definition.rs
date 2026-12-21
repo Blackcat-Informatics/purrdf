@@ -12,7 +12,7 @@ use crate::v2::{
 use crate::{FastMap, FastSet};
 use std::borrow::Cow;
 
-const RECORD: u64 = 1024 * 1024;
+pub(super) const RECORD: u64 = 1024 * 1024;
 
 /// Independent pins for the epoch immediately preceding a migration.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +44,7 @@ pub struct Release<'a> {
     pub(super) definition: Definition,
     pub(super) fields: Table,
     pub(super) assets: Assets<'a>,
+    pub(super) operations: crate::v2::state::operations::Operations<'a>,
 }
 
 impl std::fmt::Debug for Release<'_> {
@@ -420,9 +421,11 @@ impl<'a> Release<'a> {
         meter.debit(Resource::References, 1)?;
         let budget = super::meter::Verification::new(meter);
         let keys = SignatureInputs::default();
-        let state = graph.replay_state(&admission.release, &keys.metered(&budget));
+        let state = graph.replay_release(&admission.release, &keys.metered(&budget));
         budget.finish()?;
-        let state = state?.ok_or(Error::Mismatch)?;
+        let mut state = state?.ok_or(Error::Mismatch)?;
+        let mut operations = state.operations.take().ok_or(Error::Invalid)?;
+        operations.resolve(&state, meter)?;
         let assets = Assets::resolve(state, meter)?;
         let definition = Definition::read(assets.record(admission.definition, meter)?, meter)?;
         definition.check_previous(admission.previous, &assets, meter)?;
@@ -439,6 +442,7 @@ impl<'a> Release<'a> {
             definition,
             fields,
             assets,
+            operations,
         })
     }
 

@@ -31,6 +31,30 @@ pub fn read_core_with_file_outcome<'a, 'keys>(
     )
 }
 
+/// Dispatch both file generations without checking generation 2 profiles.
+///
+/// Pass a first-generation input intact to its reader. Report each declared
+/// generation 2 profile as unchecked. Preserve the generation and profile
+/// declarations even when no segment opens.
+///
+/// # Errors
+/// Returns a native failure that has no unopened-file result.
+pub fn read_core_with_dispatch<'a, 'keys>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a SealingInputs>,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    whole_file_outcome(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        None,
+        report_header::ReaderClaim::CoreWithDispatch,
+    )
+}
+
 /// Read a whole slice, retaining a typed file finding even when no segment opens.
 ///
 /// Uses the same bounded dispatch, recovery and labelling as

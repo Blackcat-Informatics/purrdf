@@ -6,7 +6,8 @@
 mod handoff;
 #[cfg(target_os = "linux")]
 mod host;
-mod page;
+mod observation;
+pub(super) mod page;
 mod receipt;
 mod session;
 
@@ -31,6 +32,11 @@ fn meter() -> Meter {
 }
 
 fn fixture(private: bool) -> (Vec<u8>, Admission) {
+    let (writer, admission) = release_writer(private);
+    (writer.into_inner(), admission)
+}
+
+fn release_writer(private: bool) -> (SegmentWriter<Vec<u8>>, Admission) {
     let n = |i: u64| Value::from(i);
     let absent = || Array(vec![n(1)]);
     let text = |s: &str| Text(s.into());
@@ -110,7 +116,7 @@ fn fixture(private: bool) -> (Vec<u8>, Admission) {
     writer.add_rdf_with_references(&rdf, &links).unwrap();
     let release = writer.add_commit().unwrap();
     (
-        writer.into_inner(),
+        writer,
         Admission {
             release,
             definition: ValueName::of(&definition),

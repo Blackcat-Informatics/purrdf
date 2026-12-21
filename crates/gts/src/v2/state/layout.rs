@@ -487,12 +487,30 @@ impl super::Release<'_> {
         {
             return Err(Error::Mismatch);
         }
+        self.fields.read_checked(
+            &selected.image,
+            field,
+            index,
+            |access| grant(selected.head, access),
+            meter,
+        )
+    }
+}
+
+impl Table {
+    pub(super) fn read_checked<'image, B: AsRef<[u8]>>(
+        &self,
+        image: &'image StateImage<B>,
+        field: u64,
+        index: u64,
+        grant: impl FnOnce(super::Access) -> Result<(), Error>,
+        meter: &mut Meter,
+    ) -> Result<Option<Value<'image>>, Error> {
         meter.debit(Resource::Fields, 1)?;
-        let access = self.fields.access(field, index)?;
-        grant(selected.head, access)?;
-        let column = self.fields.column(field)?;
+        grant(self.access(field, index)?)?;
+        let column = self.column(field)?;
         meter.debit(Resource::Work, column.size as u64 + 1)?;
-        Ok(selected.image.read(column.handle, index)?)
+        Ok(image.read(column.handle, index)?)
     }
 }
 

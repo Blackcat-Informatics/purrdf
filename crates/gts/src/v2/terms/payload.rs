@@ -577,6 +577,34 @@ fn variant(
     Ok((offset, count, read_enum(fields, last, registry)?))
 }
 
+fn seconds_in_range(seconds: i128, offset: usize) -> Result<i64, WireError> {
+    if !(-62_135_596_800..=253_402_300_799).contains(&seconds) {
+        return Err(WireError::new(MalformedReason::OutOfRange, offset));
+    }
+    Ok(i64::try_from(seconds).expect("admitted years fit i64 seconds"))
+}
+
+fn nanos_in_range(nanos: u64, offset: usize) -> Result<u32, WireError> {
+    if nanos >= 1_000_000_000 {
+        return Err(WireError::new(MalformedReason::OutOfRange, offset));
+    }
+    Ok(u32::try_from(nanos).expect("admitted nanoseconds fit u32"))
+}
+
+pub(in crate::v2) fn check_time(seconds: i64, nanos: u32) -> Result<(), WireError> {
+    seconds_in_range(i128::from(seconds), 0)?;
+    nanos_in_range(u64::from(nanos), 0)?;
+    Ok(())
+}
+
+pub(in crate::v2) fn time_parts(fields: &mut Fields<'_>) -> Result<(i64, u32), WireError> {
+    let start = fields.offset();
+    let seconds = seconds_in_range(fields.int()?, start)?;
+    let end = fields.offset();
+    let nanos = nanos_in_range(fields.uint()?, end)?;
+    Ok((seconds, nanos))
+}
+
 fn read_value<'a>(
     fields: &mut Fields<'a>,
     registry: NonZeroU64,
@@ -590,19 +618,10 @@ fn read_value<'a>(
         2 => TypedValue::Unsigned(fields.uint()?),
         3 => TypedValue::Integer(fields.int()?),
         4 => {
-            let offset = fields.offset();
-            let seconds = fields.int()?;
-            if !(-62_135_596_800..=253_402_300_799).contains(&seconds) {
-                return Err(WireError::new(MalformedReason::OutOfRange, offset).into());
-            }
-            let offset = fields.offset();
-            let nanoseconds = fields.uint()?;
-            if nanoseconds >= 1_000_000_000 {
-                return Err(WireError::new(MalformedReason::OutOfRange, offset).into());
-            }
+            let (seconds, nanoseconds) = time_parts(fields)?;
             TypedValue::Time {
-                seconds: i64::try_from(seconds).expect("admitted years fit i64 seconds"),
-                nanoseconds: u32::try_from(nanoseconds).expect("admitted nanoseconds fit u32"),
+                seconds,
+                nanoseconds,
             }
         }
         5 => TypedValue::Octets(fields.bytes()?),

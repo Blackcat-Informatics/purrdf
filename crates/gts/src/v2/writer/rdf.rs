@@ -563,7 +563,7 @@ fn write_literal_forms<'a>(
     list(output, &indexes, |output, &index| uint(output, index))
 }
 
-pub(super) fn write_value(output: &mut impl Write, value: &LiteralValue) -> io::Result<()> {
+pub(in crate::v2) fn write_value(output: &mut impl Write, value: &LiteralValue) -> io::Result<()> {
     array(
         output,
         if matches!(value, LiteralValue::Time(..)) {

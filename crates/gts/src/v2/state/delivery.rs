@@ -54,6 +54,80 @@ impl Delivery<'_> {
         meter: &mut Meter,
         consume: impl FnOnce(&Release<'_>, &Acceptance, &mut Meter) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.with_member(
+            carrier,
+            limits,
+            meter,
+            |bytes, remaining, evidence, meter| {
+                let release = Release::admit_signed(
+                    bytes,
+                    admission,
+                    remaining,
+                    inner.publishers,
+                    &inner.checkpoint,
+                    inner.opening,
+                    meter,
+                )?;
+                consume(&release, evidence, meter)
+            },
+        )
+    }
+
+    /// Verify the original observation carrier for the admitted release
+    /// under the remaining shared limits. The callback may keep the
+    /// complete inner bytes under the same audience policy. Check the
+    /// individual judgments before using the image or relying on a claim.
+    ///
+    /// # Errors
+    /// Return an opaque refusal for missing credentials. Refuse a different
+    /// audience or member, invalid credentials, failed inner read or
+    /// exhausted budget before invoking the callback.
+    pub fn observations<T>(
+        &self,
+        carrier: &[u8],
+        release: &Release<'_>,
+        check: &super::observation::Check<'_>,
+        limits: ReadLimits,
+        meter: &mut Meter,
+        consume: impl FnOnce(
+            &[u8],
+            super::observation::Report,
+            Option<super::observation::Image<'_>>,
+            &mut Meter,
+        ) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if check
+            .requested
+            .use_for
+            .is_none_or(|(_, audience)| audience != self.audience)
+        {
+            return Err(Error::Opaque);
+        }
+        self.with_member(carrier, limits, meter, |bytes, remaining, _, meter| {
+            release.inspect_observations(bytes, check, remaining, meter, |report, image, meter| {
+                consume(bytes, report, image, meter)
+            })
+        })
+    }
+
+    /// Lend an exact authenticated private carrier to the host. Use the
+    /// remaining capacities and the same meter for one inner read. Never
+    /// follow a second wrapper. The outer signature grants no authority
+    /// over an inner statement. Keep the entire result in the authorized
+    /// audience.
+    ///
+    /// # Errors
+    /// Return an opaque refusal before disclosing member metadata if
+    /// opening keys are missing. Refuse a different audience or member,
+    /// invalid outer credentials or an exhausted budget. Propagate the
+    /// host's own result.
+    fn with_member<T>(
+        &self,
+        carrier: &[u8],
+        limits: ReadLimits,
+        meter: &mut Meter,
+        consume: impl FnOnce(&[u8], ReadLimits, &Acceptance, &mut Meter) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let keys = self.outer.opening.ok_or(Error::Opaque)?;
         let (graph, evidence) = Release::authenticate(
             carrier,
@@ -96,15 +170,6 @@ impl Delivery<'_> {
         let budget = super::meter::Verification::new(meter);
         let remaining = graph.finish_carrier(limits, &self.outer.publishers.metered(&budget), keys);
         budget.finish()?;
-        let release = Release::admit_signed(
-            &graph.blobs[index].bytes,
-            admission,
-            remaining?,
-            inner.publishers,
-            &inner.checkpoint,
-            inner.opening,
-            meter,
-        )?;
-        consume(&release, &evidence, meter)
+        consume(&graph.blobs[index].bytes, remaining?, &evidence, meter)
     }
 }

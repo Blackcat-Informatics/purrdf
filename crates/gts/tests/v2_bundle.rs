@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Native Bundle traversal over unchanged profile fixtures.
+//! Native Bundle traversal and registry 3 authoring.
+
+use purrdf_gts::v2 as fixture_v2;
+#[path = "support/registry.rs"]
+mod registry;
 
 use purrdf_gts::v2::{
     BundleCheck, BundleWriteProblem, CompactionOutcome, FileFinding, Profile, ReadCapacity,
@@ -9,6 +13,163 @@ use purrdf_gts::v2::{
     compact_segment, read, read_second_only_with_file_outcome,
 };
 use purrdf_lex::cbor::{Limits, Value, decode_deterministic};
+
+fn source(member: Option<&[u8]>) -> Vec<u8> {
+    use fixture_v2::{
+        Binding, Line, RdfFold, ReferenceFold, Referent, ResolvedLeaf, SegmentWriter, Term,
+    };
+    use std::borrow::Cow;
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    let mut fold = RdfFold::default();
+    let terms = [
+        "urn:m",
+        purrdf_iri::vocab::rdf::TYPE,
+        "https://w3id.org/gts/pf/bundle#NestedFile",
+    ]
+    .map(|iri| fold.intern_term(Term::Iri(Cow::Borrowed(iri))).unwrap());
+    fold.add_line(Line::Quad(terms, None)).unwrap();
+    let mut references = ReferenceFold::default();
+    if let Some(bytes) = member {
+        references.bindings.push(Binding {
+            term: ResolvedLeaf::Named(terms[0]),
+            referent: Referent::Blob(writer.add_blob(bytes, None).unwrap()),
+        });
+    }
+    writer.add_rdf_with_references(&fold, &references).unwrap();
+    writer.add_commit().unwrap();
+    writer.into_inner()
+}
+
+fn sample_member(sample: &[u8]) -> Vec<u8> {
+    let ReadGraph::Second(graph) = read(sample, ReadCapacity::default()).unwrap() else {
+        panic!("expected a generation 2 sample");
+    };
+    registry::linked_segment(&graph.blobs[0].bytes, 3)
+}
+
+// Declare the Bundle on the wire so a foreign descendant can exercise
+// the reader without passing through the checked authoring path.
+fn declared(member: &[u8]) -> Vec<u8> {
+    let mut bytes = source(Some(member));
+    fixture_v2::write_header(&mut bytes, Some(Profile::Bundle), None, None).unwrap();
+    bytes
+}
+
+#[test]
+fn nested_registry_checks_leave_bundle_framing_independent() {
+    use fixture_v2::{SegmentWriter, ValueName};
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let member = writer.into_inner();
+    let future = registry::future_segment(&member);
+    for suffix in [&member, &future] {
+        let grandchild = [member.as_slice(), suffix].concat();
+        let input = declared(&declared(&grandchild));
+        let signatures = SignatureInputs::default();
+        let WholeFileRead::Opened(core) =
+            fixture_v2::read_core_with_dispatch(&input, ReadLimits::default(), &signatures, None)
+                .unwrap()
+        else {
+            panic!("expected an opened file");
+        };
+        let ReadGraph::Second(core) = core.graph else {
+            panic!("expected a generation 2 Bundle");
+        };
+        let error = core.into_complete_rdf().unwrap_err();
+        assert!(matches!(error.failure, ReadFailure::UncheckedBundle));
+        let ReadGraph::Second(graph) = read(&input, ReadCapacity::default()).unwrap() else {
+            panic!("expected a generation 2 source");
+        };
+        assert_eq!(graph.nested_bundle_reads().len(), 2);
+        assert_eq!(graph.profile_violations, []);
+        if suffix == &member {
+            graph.into_complete_rdf().unwrap();
+        } else {
+            let error = graph.into_complete_rdf().unwrap_err();
+            assert_eq!(error.offset, member.len());
+            assert!(
+                matches!(error.failure, ReadFailure::NestedRegistry { digest, version: Some(4) }
+                if digest == ValueName::of(&grandchild).digest)
+            );
+        }
+    }
+}
+
+#[test]
+fn authoring_counts_depth_and_shares_the_budget_across_descendants() {
+    use fixture_v2::{Item, SegmentWriter, ValueName};
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+
+    let author = |child: &[u8], items| {
+        let input = source(Some(child));
+        let capacity = ReadCapacity {
+            items,
+            ..ReadCapacity::default()
+        };
+        let ReadGraph::Second(graph) = read(&input, capacity).unwrap() else {
+            panic!("expected a generation 2 source");
+        };
+        let mut sink = Vec::new();
+        let result = compact(
+            &graph,
+            Some(Profile::Bundle),
+            Limit::new(u64::MAX),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+            &mut sink,
+        );
+        match result {
+            Ok(report) => {
+                assert!(matches!(report.outcome, CompactionOutcome::Written(_)));
+                assert_ne!(sink, [] as [u8; 0]);
+                Ok(())
+            }
+            Err(error) => {
+                assert_eq!(sink, [] as [u8; 0]);
+                Err(error)
+            }
+        }
+    };
+    let leaf = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let child = declared(&leaf);
+    let mut rest = child.as_slice();
+    let mut count = 0;
+    while let Some(item) = Item::first(rest).unwrap() {
+        count += 1;
+        rest = &rest[item.bytes().len()..];
+    }
+    for items in [count, count + 1] {
+        let capacity = ReadCapacity {
+            items,
+            ..ReadCapacity::default()
+        };
+        let ReadGraph::Second(graph) = read(&child, capacity).unwrap() else {
+            panic!("expected the declared Bundle");
+        };
+        if items == count {
+            assert!(
+                matches!(graph.require_current_registry().unwrap_err().failure,
+                ReadFailure::NestedCapacity(digest) if digest == ValueName::of(&leaf).digest)
+            );
+        } else {
+            graph.require_current_registry().unwrap();
+        }
+    }
+    assert!(matches!(author(&child, count),
+        Err(SegmentWriteError::Bundle(BundleWriteProblem::Capacity(digest)))
+        if digest == ValueName::of(&leaf).digest));
+    author(&child, count + 1).unwrap();
+    let fourth = declared(&declared(&child));
+    author(&fourth, u64::MAX).unwrap();
+    assert!(matches!(
+        author(&declared(&fourth), u64::MAX),
+        Err(SegmentWriteError::Bundle(BundleWriteProblem::Check {
+            check: BundleCheck::Depth,
+            count: 1,
+        }))
+    ));
+}
 
 #[test]
 fn whole_item_refusal_precedes_opener_body_depth_check() {
@@ -33,13 +194,16 @@ fn whole_item_refusal_precedes_opener_body_depth_check() {
 fn segment_authoring_uses_source_read_limits_for_nested_bytes() {
     use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 
-    let input = include_bytes!("fixtures/v2/PF-bundle/bundle-shared-formed.bin");
+    let member = sample_member(include_bytes!(
+        "fixtures/v2/PF-bundle/bundle-shared-formed.bin"
+    ));
+    let input = source(Some(&member));
     let keys = SignatureInputs::default();
     for formed_budget in [35, 36] {
         let mut limits = ReadLimits::default();
         limits.second_generation.formed_bytes = formed_budget;
         let WholeFileRead::Opened(file) =
-            read_second_only_with_file_outcome(input, limits, &keys, None).unwrap()
+            read_second_only_with_file_outcome(&input, limits, &keys, None).unwrap()
         else {
             panic!("fixture did not open");
         };
@@ -76,7 +240,25 @@ fn bundle_labelling_refusal_stays_in_nested_result_without_preventing_authoring(
     use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
     use purrdf_gts::v2::ReadLabellingLimits;
 
-    let input = include_bytes!("fixtures/v2/PF-bundle/bundle-shared-labelled.bin");
+    let member = sample_member(include_bytes!(
+        "fixtures/v2/PF-bundle/bundle-shared-labelled.bin"
+    ));
+    let unprofiled = source(Some(&member));
+    let ReadGraph::Second(graph) = read(&unprofiled, ReadCapacity::default()).unwrap() else {
+        panic!("expected a generation 2 source");
+    };
+    let CompactionOutcome::Written(input) = compact(
+        &graph,
+        Some(Profile::Bundle),
+        Limit::new(u64::MAX),
+        &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        Vec::new(),
+    )
+    .unwrap()
+    .outcome
+    else {
+        panic!("expected a complete Bundle");
+    };
     let keys = SignatureInputs::default();
     // Each nested file's own fold and file fold weigh 86 bytes apiece.
     for bytes_per_read in [171, 172] {
@@ -85,7 +267,7 @@ fn bundle_labelling_refusal_stays_in_nested_result_without_preventing_authoring(
             bytes_per_read,
             ..ReadLabellingLimits::default()
         });
-        let read = read_second_only_with_file_outcome(input, limits, &keys, None).unwrap();
+        let read = read_second_only_with_file_outcome(&input, limits, &keys, None).unwrap();
         let mut sidecar = Vec::new();
         read.write_nested_results(&mut sidecar, |_| panic!("expected generation 2"))
             .unwrap();
@@ -206,20 +388,24 @@ fn assert_nested_item_refusal(remaining: u64) {
 }
 
 #[test]
-fn bundle_authoring_refuses_unbound_and_nonfile_terms_without_writing() {
+fn bundle_authoring_requires_bound_current_files_before_writing() {
     use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 
     let keys = SignatureInputs::default();
-    let unbound = include_bytes!("fixtures/v2/PF-bundle/bundle-binding-none.bin");
-    let not_a_file = include_bytes!("fixtures/v2/PF-bundle/bundle-not-a-file.bin");
-    let bound = include_bytes!("fixtures/v2/PF-bundle/bundle-read-order.bin");
-    for (input, valid) in [
-        (unbound.as_slice(), false),
-        (not_a_file.as_slice(), false),
-        (bound.as_slice(), true),
+    let mut writer = fixture_v2::SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let member = writer.into_inner();
+    let foreign = [member.clone(), registry::future_segment(&member)].concat();
+    let current = [member.as_slice(), member.as_slice()].concat();
+    for child in [
+        None,
+        Some(b"not a file".as_slice()),
+        Some(foreign.as_slice()),
+        Some(current.as_slice()),
     ] {
+        let input = source(child);
         let read =
-            read_second_only_with_file_outcome(input, ReadLimits::default(), &keys, None).unwrap();
+            read_second_only_with_file_outcome(&input, ReadLimits::default(), &keys, None).unwrap();
         let WholeFileRead::Opened(file) = read else {
             panic!("fixture did not open");
         };
@@ -234,7 +420,7 @@ fn bundle_authoring_refuses_unbound_and_nonfile_terms_without_writing() {
             &mut LabellingCapacity::new(u64::MAX, u64::MAX),
             &mut bytes,
         );
-        if valid {
+        if child == Some(current.as_slice()) {
             assert!(matches!(
                 result.unwrap().outcome,
                 CompactionOutcome::Written(_)
@@ -248,10 +434,11 @@ fn bundle_authoring_refuses_unbound_and_nonfile_terms_without_writing() {
             let ReadGraph::Second(graph) = file.graph else {
                 panic!("compacted Bundle did not dispatch to generation 2");
             };
-            assert_eq!(graph.nested_bundle_reads().len(), 3);
+            assert_eq!(graph.nested_bundle_reads().len(), 1);
+            graph.require_current_registry().unwrap();
         } else {
             let problem = result.unwrap_err();
-            if input == unbound {
+            if child.is_none() {
                 assert!(matches!(
                     problem,
                     SegmentWriteError::Bundle(BundleWriteProblem::Check {
@@ -259,6 +446,11 @@ fn bundle_authoring_refuses_unbound_and_nonfile_terms_without_writing() {
                         count: 1,
                     })
                 ));
+            } else if child == Some(foreign.as_slice()) {
+                assert!(
+                    matches!(problem, SegmentWriteError::Bundle(BundleWriteProblem::Read { cause, .. })
+                    if cause.offset == member.len() && matches!(cause.failure, ReadFailure::Registry(4)))
+                );
             } else {
                 assert!(matches!(
                     problem,

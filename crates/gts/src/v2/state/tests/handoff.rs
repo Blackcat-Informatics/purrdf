@@ -781,8 +781,7 @@ fn rotation_requires_an_exact_mapping_and_reconciles_the_installed_banks() {
 #[test]
 fn private_delivery_checks_the_complete_original_before_host_access() {
     use crate::v2::{
-        Audience, RecipientWriter, WrapRecipient,
-        sealing::{RecipientInput, RecipientSecretKey, SealingInputs, SegmentKey},
+        sealing::SealingInputs,
         state::{Delivery, Grant},
     };
     let signer = composite::SigningKey::from_bytes(&[0x42; 64]).unwrap();
@@ -798,34 +797,7 @@ fn private_delivery_checks_the_complete_original_before_host_access() {
     );
     let original = signed(&signer, None, false, DRAFT);
     let id = [0x59; 32];
-    let key_bytes = [0x65; 32];
-    let key = SegmentKey::from_bytes(key_bytes);
-    let seed = [0x5e; 32];
-    let recipient = RecipientSecretKey::from_seed(&seed);
-    let recipients = [WrapRecipient {
-        public: recipient.public_key(),
-        randomness: &[0x68; 64],
-    }];
-    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
-    writer
-        .add_audience(Audience {
-            id,
-            key: &key,
-            recipients: &recipients,
-            context: b"confidential",
-        })
-        .unwrap();
-    let mut uses = 0..;
-    writer
-        .add_private_blob(&id, &original.bytes, || Ok(uses.next().unwrap()))
-        .unwrap();
-    writer
-        .add_signed_commit_with_mode(
-            &[SigningKeyRef::Composite(&signer)],
-            CompositeSigning::Deterministic,
-        )
-        .unwrap();
-    let bytes = writer.into_inner();
+    let (bytes, keys) = seal_member(&signer, id, &original.bytes);
     assert!(
         !bytes
             .windows(original.definition.len())
@@ -837,15 +809,6 @@ fn private_delivery_checks_the_complete_original_before_host_access() {
         opening: None,
         checkpoint: policy.issue_checkpoint(&original.bytes).unwrap(),
     };
-    let keys = SealingInputs::new(
-        &[],
-        &[RecipientInput {
-            suite: 1,
-            id: recipient.public_key().identifier(),
-            seed: &seed,
-        }],
-    )
-    .unwrap();
     let empty = SealingInputs::default();
     let mut delivery = Delivery {
         audience: id,
@@ -939,4 +902,53 @@ fn private_delivery_checks_the_complete_original_before_host_access() {
             },
         )
         .unwrap();
+}
+
+pub(super) fn seal_member(
+    signer: &composite::SigningKey,
+    id: [u8; 32],
+    member: &[u8],
+) -> (Vec<u8>, crate::v2::sealing::SealingInputs) {
+    use crate::v2::{
+        Audience, RecipientWriter, WrapRecipient,
+        sealing::{RecipientInput, RecipientSecretKey, SealingInputs, SegmentKey},
+    };
+    let key_bytes = [0x65; 32];
+    let key = SegmentKey::from_bytes(key_bytes);
+    let seed = [0x5e; 32];
+    let recipient = RecipientSecretKey::from_seed(&seed);
+    let recipients = [WrapRecipient {
+        public: recipient.public_key(),
+        randomness: &[0x68; 64],
+    }];
+    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+    writer
+        .add_audience(Audience {
+            id,
+            key: &key,
+            recipients: &recipients,
+            context: b"confidential",
+        })
+        .unwrap();
+    let mut uses = 0..;
+    writer
+        .add_private_blob(&id, member, || Ok(uses.next().unwrap()))
+        .unwrap();
+    writer
+        .add_signed_commit_with_mode(
+            &[SigningKeyRef::Composite(signer)],
+            CompositeSigning::Deterministic,
+        )
+        .unwrap();
+    let bytes = writer.into_inner();
+    let keys = SealingInputs::new(
+        &[],
+        &[RecipientInput {
+            suite: 1,
+            id: recipient.public_key().identifier(),
+            seed: &seed,
+        }],
+    )
+    .unwrap();
+    (bytes, keys)
 }
