@@ -346,20 +346,21 @@ fn repeated(bench: &mut Bench, pages: usize) {
             if method == Method::Establish {
                 session.discard();
             }
-            let number = file.trusted.generation + 1;
+            let expected = file.trusted.generation;
+            let next_generation = expected.checked_add(1).unwrap().to_le_bytes();
             let mut invocation = [0; 32];
-            invocation[..8].copy_from_slice(&number.to_le_bytes());
+            invocation[..8].copy_from_slice(&next_generation);
             let request = Request {
                 release: pins.release,
                 definition: pins.definition,
-                expected: number - 1,
+                expected,
                 invocation,
                 actor: [2; 32],
                 audience: [3; 32],
                 changes: &[Change {
                     field: 1,
                     index: if pages > 31 { 248 } else { 8 },
-                    value: Some(&number.to_le_bytes()),
+                    value: Some(&next_generation),
                 }],
             };
             let mut cost = meter();
