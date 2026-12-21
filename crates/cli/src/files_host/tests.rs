@@ -7,6 +7,7 @@ use super::{
     ALGORITHM, Custody, DirectoryId, ExchangePlan, Extraction, File, LinuxExchange, Outcome, id,
     inspect, io, walk,
 };
+use purrdf_core::collections::{ListVocab, build_rdf_list};
 use purrdf_gts::v2::{
     Binding, FilesBlob, Line, RdfFold, ReadLimits, ReferenceFold, Referent, ResolvedLeaf, Term,
     TypedValue, ValueName, append_files_segment,
@@ -34,9 +35,11 @@ fn archive(data: &[u8]) -> Vec<u8> {
     let kind = vocabulary(&mut fold, "kind");
     let path = vocabulary(&mut fold, "path");
     let rdf_type = iri(&mut fold, rdf::TYPE);
-    let first = iri(&mut fold, rdf::FIRST);
-    let rest = iri(&mut fold, rdf::REST);
-    let nil = iri(&mut fold, rdf::NIL);
+    let lists = ListVocab {
+        first: iri(&mut fold, rdf::FIRST),
+        rest: iri(&mut fold, rdf::REST),
+        nil: iri(&mut fold, rdf::NIL),
+    };
     let source = iri(&mut fold, "https://example.org/state.gts");
     for (name, role) in [
         ("docs", "Directory"),
@@ -68,8 +71,9 @@ fn archive(data: &[u8]) -> Vec<u8> {
                 property(&mut fold, subject, permission, value);
             }
         }
-        let mut head = nil;
-        for part in [name, "docs"]
+        let mut members = Vec::new();
+        let mut cells = Vec::new();
+        for part in ["docs", name]
             .into_iter()
             .take(if name == "docs" { 1 } else { 2 })
         {
@@ -83,10 +87,17 @@ fn archive(data: &[u8]) -> Vec<u8> {
             let value = fold
                 .intern_literal_value(TypedValue::Octets(part.as_bytes()))
                 .unwrap();
-            property(&mut fold, cell, first, value);
-            property(&mut fold, cell, rest, head);
-            head = cell;
+            cells.push(cell);
+            members.push(value);
         }
+        let head = build_rdf_list(
+            members,
+            &lists,
+            |index| cells[index],
+            |s, p, o| {
+                property(&mut fold, s, p, o);
+            },
+        );
         property(&mut fold, subject, path, head);
         if role == "HardLink" {
             let key = vocabulary(&mut fold, "hardLinkOf");

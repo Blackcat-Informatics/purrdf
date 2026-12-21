@@ -34,8 +34,9 @@ impl Default for TreeDigest {
 
 impl TreeDigest {
     fn bytes(&mut self, bytes: &[u8]) {
-        self.0.update(&(bytes.len() as u64).to_le_bytes());
-        self.0.update(bytes);
+        purrdf_hash::frame::frame_le_with(bytes, &mut |part| {
+            self.0.update(part);
+        });
     }
 
     fn header(&mut self, depth: usize, name: &str, tag: u8) {
