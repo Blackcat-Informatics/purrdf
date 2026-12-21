@@ -1,20 +1,31 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Whole-file observations with the P7 generation 2 core declaration.
+//! Whole-file observations with either P7 generation claim and no profiles.
 
 use super::{
     Json, array, fs, held_fields, hex, key_id, limits, prefix, run_selection, signature_inputs,
     text, uint,
 };
+use crate::v2::read::report_header::ReaderClaim;
 use crate::v2::sealing::{RecipientInput, SealingInputs, SegmentInput};
-use crate::v2::{HeldKey, ReadLimits, SignatureInputs, read_core_with_file_outcome};
+use crate::v2::{
+    HeldKey, ReadLimits, SignatureInputs, read_core_with_dispatch, read_core_with_file_outcome,
+};
 use purrdf_lex::cbor::{self, Value, head};
 use std::path::{Path, PathBuf};
 
 pub(super) fn requested(job: &Json) -> bool {
-    text(&job["access"]) == "whole"
-        && matches!(array(&job["fields"]), [field] if text(field) == "read_result")
+    if text(&job["access"]) != "whole" {
+        return false;
+    }
+    match array(&job["fields"]) {
+        [field] => text(field) == "read_result",
+        [field, companion] => {
+            text(field) == "read_result" && text(companion) == "first_generation_result"
+        }
+        _ => false,
+    }
 }
 
 /// P7 §1 and the suite README supply implicit arguments in the first six
@@ -31,7 +42,12 @@ pub(super) fn declaration(case: &Json) -> [Value; 6] {
     })
 }
 
-pub(super) fn core_inputs(case: &Json) -> Option<Value> {
+pub(super) struct CoreInputs {
+    pub(super) readers: ReaderClaim,
+    pub(super) keys: Value,
+}
+
+pub(super) fn core_inputs(case: &Json) -> Option<CoreInputs> {
     if case.get("read").is_some_and(|options| {
         options.get("read_failure").is_some()
             || options
@@ -41,8 +57,12 @@ pub(super) fn core_inputs(case: &Json) -> Option<Value> {
         return None;
     }
     let [readers, registry, profiles, capacity, marks, signatures] = declaration(case);
-    if prefix::uint(&readers) != 1
-        || prefix::uint(&registry) != crate::v2::REGISTRY_VERSION
+    let readers = match prefix::uint(&readers) {
+        1 => ReaderClaim::Core,
+        2 => ReaderClaim::CoreWithDispatch,
+        _ => return None,
+    };
+    if prefix::uint(&registry) != crate::v2::REGISTRY_VERSION
         || !prefix::array(&profiles).is_empty()
         || prefix::array(&marks) != [Value::from(1_u8)]
     {
@@ -54,7 +74,10 @@ pub(super) fn core_inputs(case: &Json) -> Option<Value> {
         1,
         "whole access"
     );
-    Some(signatures)
+    Some(CoreInputs {
+        readers,
+        keys: signatures,
+    })
 }
 
 pub(super) fn implicit_keys(inputs: &Value) -> SignatureInputs<'_> {
@@ -134,10 +157,10 @@ pub(super) fn observe(
     case: &Json,
     bytes: &[u8],
     measured: &str,
-    inputs: &Value,
+    inputs: &CoreInputs,
 ) -> Json {
     let id = text(&job["id"]);
-    assert_eq!(array(&job["fields"]), [Json::from("read_result")], "{id}");
+    assert!(requested(job), "{id}");
     assert_eq!(text(&case["capacity"]["access"]), "whole", "{id}");
     let (second_generation, work, labelling) = limits(&case["capacity"]);
     let limits = ReadLimits {
@@ -148,8 +171,14 @@ pub(super) fn observe(
     };
     let read = case.get("read");
     let field = |key: &str| read.and_then(|values| values.get(key));
+    let dispatch = inputs.readers.reads_first();
+    let claim = if dispatch {
+        "first_and_second"
+    } else {
+        "second_only"
+    };
     if let Some(readers) = field("readers") {
-        assert_eq!(text(readers), "second_only", "{id}");
+        assert_eq!(text(readers), claim, "{id}");
     }
     if let Some(version) = field("registry_version") {
         assert_eq!(uint(version), crate::v2::REGISTRY_VERSION, "{id}");
@@ -171,7 +200,7 @@ pub(super) fn observe(
             .collect()
     });
     let signatures = match (field("trusted_keys"), field("held_keys")) {
-        (None, None) => implicit_keys(inputs),
+        (None, None) => implicit_keys(&inputs.keys),
         (Some(_), Some(_)) => signature_inputs(&case["read"], &public_keys),
         _ => panic!("{id}: incomplete key inputs"),
     };
@@ -180,17 +209,42 @@ pub(super) fn observe(
         Some(value) if value.as_array().is_some_and(Vec::is_empty) => None,
         Some(value) => Some(sealing_input(value)),
     };
-    let file = read_core_with_file_outcome(bytes, limits, &signatures, sealing.as_ref())
-        .unwrap_or_else(|error| panic!("{id}: {error}"));
-    let mut report = Vec::new();
-    file.write_read_result(&mut report, |_| panic!("{id}: legacy dispatch"))
-        .unwrap_or_else(|error| panic!("{id}: {error}"));
-    Json::object([
+    let file = if dispatch {
+        read_core_with_dispatch(bytes, limits, &signatures, sealing.as_ref())
+    } else {
+        read_core_with_file_outcome(bytes, limits, &signatures, sealing.as_ref())
+    }
+    .unwrap_or_else(|error| panic!("{id}: {error}"));
+    let mut fields = vec![
         ("id", Json::from(id)),
         ("suite_sha256", Json::from(suite)),
         ("input_sha256", Json::from(measured)),
-        ("read_result", Json::from(hex::encode(&report).as_str())),
-    ])
+    ];
+    // P9-3 leaves the result encoding to the first-generation reader.
+    // Compare its ordered diagnostic report from two independent reads.
+    let companion = array(&job["fields"]).len() == 2;
+    if companion {
+        assert!(dispatch, "{id}");
+        let direct = crate::reader::read_with_limits(
+            bytes,
+            crate::reader::ReadOptions::new(true, None),
+            limits.first_generation,
+        )
+        .unwrap_or_else(|error| panic!("{id}: {error}"));
+        let result = crate::replication::diagnostics_json(&direct.diagnostics);
+        fields.push((
+            "first_generation_result",
+            Json::String(hex::encode(result.as_bytes())),
+        ));
+    }
+    let mut report = Vec::new();
+    file.write_read_result(&mut report, |graph| {
+        assert!(companion, "{id}: unexpected first-generation dispatch");
+        Ok(crate::replication::diagnostics_json(&graph.diagnostics).into_bytes())
+    })
+    .unwrap_or_else(|error| panic!("{id}: {error}"));
+    fields.push(("read_result", Json::String(hex::encode(&report))));
+    Json::object(fields)
 }
 
 #[test]

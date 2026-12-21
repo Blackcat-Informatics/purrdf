@@ -11,8 +11,9 @@ use purrdf_gts::v2::{
     Binding, RdfFold, ReadGraph, ReadLimits, ReferenceFold, Referent, ResolvedLeaf, SegmentWriter,
     Term, ValueName,
     state::{
-        Access, Admission, Authority, Change, Charges, Continuity, Error, Export, FilePin, Frozen,
-        Head, Meter, Method, Mode, Protection, Release, Request, Resource, Session, Storage,
+        Access, Action, Admission, Authority, Change, Charges, Continuity, Error, Export, FilePin,
+        Frozen, Head, Meter, Method, Mode, Protection, Release, Request, Resource, Session,
+        Storage,
     },
 };
 use purrdf_lex::cbor::{
@@ -234,7 +235,7 @@ fn measure(bench: &mut Bench, page: usize, packed: bool) {
         invocation: [1; 32],
         actor: [2; 32],
         audience: [3; 32],
-        changes: &[change],
+        action: Action::Changes(&[change]),
     };
     let update = |file: &mut Memory, used: &mut Meter| {
         release
@@ -357,11 +358,11 @@ fn repeated(bench: &mut Bench, pages: usize) {
                 invocation,
                 actor: [2; 32],
                 audience: [3; 32],
-                changes: &[Change {
+                action: Action::Changes(&[Change {
                     field: 1,
                     index: if pages > 31 { 248 } else { 8 },
                     value: Some(&next_generation),
-                }],
+                }]),
             };
             let mut cost = meter();
             let result = session

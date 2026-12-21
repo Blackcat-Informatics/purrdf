@@ -5,8 +5,8 @@
 //! storage object and require a fresh durable recovery to report success.
 
 use super::{
-    Bank, Digest, Error, Failure, Head, Meter, Protection, Recovery, Release, Request, RequestId,
-    Resource, Revision, Storage,
+    Action, Bank, Digest, Error, Failure, Head, Meter, Protection, Recovery, Release, Request,
+    RequestId, Resource, Revision, Storage,
     decision::Decision,
     protection::{Plain, Writer},
     slot::{Extents, Parts, Slot},
@@ -35,6 +35,8 @@ pub struct Publication {
     pub written: u64,
     /// True for a recovery-only or idempotent reply.
     pub recovered: bool,
+    /// Guest result of this new publication. Absent for edits and retries.
+    pub execution: Option<super::guest::Results>,
 }
 
 struct Update<'a> {
@@ -92,6 +94,7 @@ impl<'a> Update<'a> {
 }
 
 struct Prepared<'a> {
+    execution: Option<super::guest::Staged>,
     pages: Vec<Update<'a>>,
     decision: Update<'a>,
     image: Plain,
@@ -111,6 +114,7 @@ impl<'a> Prepared<'a> {
         request: &Request<'_>,
         file: &[u8],
         identity: RequestId,
+        dispatch: Option<super::guest::Dispatch<'_>>,
         roots: Option<&mut super::session::Roots>,
         protection: &mut Protection<'_, '_>,
         meter: &mut Meter,
@@ -119,9 +123,16 @@ impl<'a> Prepared<'a> {
         meter.debit(Resource::Work, base.image.as_bytes().len() as u64 * 2)?;
         let mut image = Plain(super::copy(base.image.as_bytes())?);
         meter.copied(image.0.len() as u64);
-        release
-            .fields
-            .edit(&mut image.0, request.changes, &release.assets, meter)?;
+        let execution = match (request.action, dispatch) {
+            (Action::Changes(changes), None) => {
+                release
+                    .fields
+                    .edit(&mut image.0, changes, &release.assets, meter)?;
+                None
+            }
+            (Action::Invoke(_), Some(guest)) => Some(guest.run(release, &mut image.0, meter)?),
+            _ => return Err(Error::Invalid),
+        };
         let previous = meter.charges();
         release.fields.open(&image.0, &release.assets, meter)?;
         let mut verification = meter.charges();
@@ -161,6 +172,7 @@ impl<'a> Prepared<'a> {
         let plain = Plain(selection.encode_publication(&image.0, &ids, roots, meter)?);
         let decision = Update::prepare(decision_slot, file, opener, plain, &mut private, meter)?;
         Ok(Self {
+            execution,
             pages,
             decision,
             image,
@@ -258,7 +270,7 @@ impl<'a> Prepared<'a> {
         reason = "installation binds the host, exact local mirror, extents and verification state"
     )]
     fn install(
-        &self,
+        self,
         release: &Release<'_>,
         locked: &mut Locked<'_, '_>,
         mirror: &mut Plain,
@@ -302,6 +314,7 @@ impl<'a> Prepared<'a> {
             changed: self.pages.len(),
             written: self.pages.iter().map(Update::length).sum::<u64>() + self.decision.length(),
             recovered: false,
+            execution: self.execution.map(|staged| staged.commit(&actual.head)),
         })
     }
 }
@@ -339,25 +352,43 @@ impl Release<'_> {
         } else {
             Failure::Refused
         };
-        if request.release != self.admission.release
-            || request.definition != self.admission.definition
-        {
-            return Err(refusing(Error::Mismatch));
-        }
         let authority = super::Authority::Edit(request);
         let pin = storage.check(authority).map_err(refusing)?;
-        let identity = request.identity(meter).map_err(refusing)?;
-        for &change in request.changes {
-            meter.debit(Resource::Fields, 1).map_err(refusing)?;
-            let access = self
-                .fields
-                .access(change.field, change.index)
-                .map_err(refusing)?;
-            if change.value.is_none() && access.presence.is_none() {
-                return Err(refusing(Error::Invalid));
+        let identify = |meter: &mut Meter| {
+            if request.release != self.admission.release
+                || request.definition != self.admission.definition
+            {
+                return Err(refusing(Error::Mismatch));
             }
-            storage.grant(request, access).map_err(refusing)?;
-        }
+            request.identity(meter).map_err(refusing)
+        };
+        let (identity, invocation) = match request.action {
+            Action::Invoke(_) if mode == Mode::Resolve => (identify(meter)?, None),
+            Action::Invoke(call) => {
+                let grant = storage.guest(request).map_err(refusing)?;
+                let identity = identify(meter)?;
+                let operation = self
+                    .operation(call.operation, true, meter)
+                    .map_err(refusing)?;
+                super::guest::contract(self, &grant, &operation, call, meter).map_err(refusing)?;
+                (identity, Some((call, operation)))
+            }
+            Action::Changes(changes) => {
+                let identity = identify(meter)?;
+                for &change in changes {
+                    meter.debit(Resource::Fields, 1).map_err(refusing)?;
+                    let access = self
+                        .fields
+                        .access(change.field, change.index)
+                        .map_err(refusing)?;
+                    if change.value.is_none() && access.presence.is_none() {
+                        return Err(refusing(Error::Invalid));
+                    }
+                    storage.grant(request, access).map_err(refusing)?;
+                }
+                (identity, None)
+            }
+        };
         let mut locked = Locked {
             host: storage,
             maximum: self.maximum,
@@ -429,6 +460,7 @@ impl Release<'_> {
                 changed: 0,
                 written: 0,
                 recovered: true,
+                execution: None,
             });
         }
         if first != Some(base.head) {
@@ -444,6 +476,13 @@ impl Release<'_> {
             request,
             &file.0,
             identity,
+            invocation.map(|(call, operation)| super::guest::Dispatch {
+                storage: locked.host,
+                request,
+                previous: base.head,
+                call,
+                operation,
+            }),
             session.roots_mut(),
             protection,
             meter,

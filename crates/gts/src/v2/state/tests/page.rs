@@ -373,8 +373,46 @@ fn crossing_proof_binds_the_complete_identifier_and_the_order_of_siblings() {
     ));
 }
 
-// The supplier's directory records are hash inputs. No GTS file or
-// historical registry is admitted by this comparison.
+// P12 directory boundaries use a clear selection bitmap and little-endian
+// ordinals as identifiers. Only the geometry and detached proof are inputs.
+pub(in crate::v2) fn observe_directory(
+    case: &purrdf_lex::json::Value,
+    proof: &[u8],
+) -> ([u8; 32], purrdf_lex::json::Value) {
+    use purrdf_lex::{cbor, json::Value as Json};
+
+    let number = |key: &str| usize::try_from(case[key].as_u64().unwrap()).unwrap();
+    let count = number("page_count");
+    let coordinate = number("coordinate");
+    let plan = Interval::new(count, coordinate).unwrap();
+    let bitmap = count.div_ceil(8);
+    let mut dir = vec![0; bitmap];
+    for index in 0..count {
+        dir.extend((index as u64).to_le_bytes());
+        dir.extend([0; 24]);
+    }
+    let digest = ValueName::of(&dir).digest;
+    let start = bitmap + 32 * coordinate;
+    let id = dir[start..start + 32].try_into().unwrap();
+    plan.verify(proof, &dir[..bitmap], id, &digest, &mut meter())
+        .unwrap();
+    let encoded = plan.encode(&dir, &digest, &mut meter()).unwrap();
+    assert_eq!(encoded.0, proof);
+    let record = cbor::decode(&encoded.0, cbor::Limits::DEFAULT).unwrap();
+    let fields = record.as_array().unwrap();
+    let result = Json::object([
+        (
+            "chunks_length",
+            Json::from(fields[3].as_bytes().unwrap().len() as u64),
+        ),
+        (
+            "siblings",
+            Json::from(fields[4].as_array().unwrap().len() as u64),
+        ),
+    ]);
+    (digest, result)
+}
+
 #[test]
 #[ignore = "requires the pinned P12 directory evidence"]
 fn pinned_directory_and_page_hash_inputs() {
@@ -387,31 +425,6 @@ fn pinned_directory_and_page_hash_inputs() {
     let load = |file: &str| json::read(&fs::read_to_string(root.join(file)).unwrap()).unwrap();
     let digest = |field: &json::Value| hex::decode_32(field.as_str().unwrap()).unwrap();
     let number = |field: &json::Value| usize::try_from(field.as_u64().unwrap()).unwrap();
-    let boundaries = load("boundaries.json");
-    let entries = boundaries["cases"].as_array().unwrap();
-    assert_eq!(entries.len(), 5);
-    for case in entries {
-        let count = number(&case["page_count"]);
-        let coordinate = number(&case["coordinate"]);
-        let mut dir = vec![0; count.div_ceil(8)];
-        for index in 0..count {
-            dir.extend((index as u64).to_le_bytes());
-            dir.extend([0; 24]);
-        }
-        let proof = fs::read(root.join(case["proof"]["input_file"].as_str().unwrap())).unwrap();
-        let plan = Interval::new(count, coordinate).unwrap();
-        let expected = digest(&case["directory_digest"]);
-        assert_eq!(ValueName::of(&dir).digest, expected);
-        assert_eq!(plan.encode(&dir, &expected, &mut meter()).unwrap().0, proof);
-        plan.verify(
-            &proof,
-            &dir[..count.div_ceil(8)],
-            &digest(&case["identifier"]),
-            &expected,
-            &mut meter(),
-        )
-        .unwrap();
-    }
     let cases = load("cases.json");
     let proofs = cases["proofs"].as_array().unwrap();
     assert_eq!(proofs.len(), 7);

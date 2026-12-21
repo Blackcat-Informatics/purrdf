@@ -152,7 +152,8 @@ certified prefix, and ensure interruption cannot alter adjacent bytes.
 A timed lease or an advisory lock alone cannot supply these guarantees.
 
 Pass a unique invocation and the original expected generation in a
-`Request`. Order changes by field and element without duplicates.
+`Request`. Use `Action::Changes` for direct edits. Order changes by field
+and element without duplicates. Use `Action::Invoke` for a released operation.
 `Release::transact` in `Mode::Submit` rechecks grants, flushes, rereads
 the current selection and checks the witness. It validates a complete
 candidate and reserves work for verification before writing. Each changed
@@ -173,6 +174,87 @@ the witnessed head before and after the barrier and independent reread.
 Publish the immutable image before its manifest in a separate carrier.
 Revision 1 slots permit recovery and freeze only. Mixed slot revisions
 are invalid. The slot revision is independent of the segment registry.
+
+## Invoke a released operation
+
+Use `SegmentWriter::add_executable` to append the P1 descriptor record.
+Bind the operation IRI to the returned frame identifier in the same
+segment before the release commit. Bind the code and definition IRIs
+to their respective blobs. The frame carries no executable bytes.
+
+`Release::inspect_operation` resolves the selected P3 binding and checks
+the descriptor, state definition and program availability without running
+code. Bind the operation IRI, descriptor identifier, ordered inputs and
+ordered observations in an `Invocation`. The request digest covers those
+original bytes. A receipt verifier checks the same request without a VM.
+
+Before granting guest access, upgrade every required receipt verifier,
+including Python and JavaScript clients, to a build that decodes invocation
+requests. Keep a compatible verifier, the original request and its evidence
+available through rollback. A direct edit has a different request digest.
+Retrying a committed invocation cannot replace its receipt.
+
+`Storage::guest` denies invocation by default. Supply a separate grant
+for the authenticated actor, audience, release, instance, epoch and
+expected generation under the writer fence. Pin the program, policy,
+runtime and budget. Permit only the named imports, read ranges, write
+ranges, bit masks, disclosures and effects. A write grant alone gives
+no read access. A bulk transfer checks every position and value before
+the first update. A later read sees earlier staged writes.
+
+The portable `guest::WASM` profile accepts Core 1 integer functions,
+direct calls, structured control flow, locals, globals and one bounded
+memory with active data segments. Export `memory` and an entry that
+takes and returns an i32. Meter revision 2 validates every function
+before instantiation. It charges the memory extent before allocation,
+charges each dispatched instruction and limits the explicit call stack
+and nested blocks to 1024 each. Only declared `gts` functions can be
+imported. A start function, table or indirect call is unsupported.
+
+The portable `guest::LUA` profile accepts a subset of UTF-8 Lua 5.4
+source returning a table with one entry function. Meter revision 2
+evaluates the top level before supplying the handle. Use lexical locals,
+assignments, integer expressions, comparisons, `if`, `while`, `byte`,
+`char` and declared `gts` calls. User-defined helper functions and
+general table operations are unsupported. Neither adapter supplies
+ambient host services.
+
+Set finite compilation work and memory ceilings independently of the five
+execution ceilings. Each execution ceiling is the smaller of the grant
+and descriptor limits. Record the exact adapter build, features, meter,
+grants and starting state for replay. Use `Meter::guest_charges` to
+inspect accepted debits even on failure. Charge memory cumulatively,
+including temporary buffers, and count each touched logical byte once.
+Both adapters clear discarded stack slots. Growing the Wasm operand
+stack or linear memory charges the entire replacement buffer before
+copying and clearing the old storage.
+
+Only a new durable publication returns `Publication::execution`.
+Use `Results::record` for the prior state, actor, audience, policy,
+program, runtime and charges. Its committed `head()` binds the resulting
+image and exact request, including inputs and ordered observations.
+Recovery and idempotent retry return no output or intents. After a lost
+publication reply use `Mode::Resolve` with the original request. Recovery
+checks reconciliation authority without requesting a runtime grant.
+
+An interruption between publication and the first reservation can lose
+an intent permanently. A recovered decision cannot supply its bytes or
+authorize a send. Do not enable a workflow that requires guaranteed
+delivery through this interface. If the work must survive that gap,
+record the obligation in the committed application state and use a
+separately authorized operation to process it. Never reconstruct a send
+permit from an execution record, receipt or retry.
+
+Use `Results::dispatch` with a separately authorized `guest::EffectHost`
+for an external attempt. All hosts share a durable ledger keyed by
+release, invocation and zero-based intent ordinal. Check the witness
+and disclosure grant, bind the exact request, decision, label and bytes
+to that key and reserve it atomically. Only the first reservation gives
+a send permit. Keep the key pending on a lost response or failed
+settlement. Call `EffectKey::reconcile` to check independent destination
+evidence after discarding the execution result. A pending key never
+permits another send. Neither a signed receipt nor a committed state
+proves that a destination accepted an effect.
 
 ## Reuse verification under an exclusive fence
 
@@ -261,6 +343,61 @@ separately. The grant interval includes both endpoints. Supply the
 granted purpose from an independent policy even when it matches the
 requested purpose. The result carries `signature`, `authority`, `request`,
 `image`, `decision`, `freshness` and `charges`.
+
+## Preserve and check a frozen observation
+
+Freeze the selected generation under the storage lock. Use
+`observation::Subject::frozen` to retain its release, definition,
+instance, epoch, generation and two P4 pins. Preserve the original
+admission and trust inputs separately. An edit to the live file
+cannot update a frozen value.
+
+Call `Release::archive` to append the image and manifest to the
+immutable release in a new registry 3 segment. Pass no attestations
+for an unsigned observation. For each signed judgment the validator
+supplies the outcome, field ranges, optional predicate, purpose,
+audience, policy version, evidence and claimed time. Issue only
+revision 2 statements. Each signer needs a separate grant for the
+exact subject and scope, valid at the supplied trusted instant.
+The signature covers its own blob. A commit covers the segment.
+Refer to an admitted release asset by its existing pin. Supply later
+assets in publication order. The image and manifest may use P4 packs
+or recipes. Only an ordinary blob can carry the statement itself.
+
+On another host, admit the same release and call
+`Release::verify_observations` with the complete original bytes.
+Supply the expected subject and request independently. For an
+execution claim also supply the admitted invocation audience.
+`Release::inspect_operation` checks the descriptor and its bindings
+without loading code. A declaration can name an unavailable program
+or an unknown runtime. Neither inspection nor a signed result
+authorizes execution or dispatch.
+
+Keep each judgment in file order. A signed failure can have a valid
+signature. An unsigned image carries no outcome. A statement that
+omits a signed purpose and audience under revision 1 has unsupported
+scope and authority. Statement revisions do not select a registry.
+Use `Report::accepts` with the required currency and timestamp policy
+for the individual judgment. To read a historical field, apply that
+policy inside `Release::inspect_observations` and grant the requested
+element separately to `Image::read`.
+
+Compare the manifest pin at the witnessed instance, epoch and
+generation. A valid older image can be stale. Keep claimed time,
+trusted verification time and the independently certified upper
+bound distinct. Use `TimeProof::verify` with P11 archival policy,
+independent trust and the entire file. A certification bounds the
+covered statements even if the file has an uncertified suffix.
+Check each judgment's `independent_time` before using the bound.
+For a projection require the original P3 state and the independently
+accepted P10 selection for that audience. Supply `previous_graph`
+separately if a transition cites a projected predecessor.
+
+For confidential transfer seal the entire archive as one P8 blob.
+Use `Delivery::observations` with the recipient grant and the exact
+member pin. The inner read shares the remaining limits. A valid
+outer signature cannot attest an inner statement. Archive or repack
+the exact member bytes inside the authorized audience.
 
 ## Rotate or clone
 
@@ -362,7 +499,10 @@ recipient identifier, HPKE derivations and wrap opening. A successful
 unwrap also charges the segment key derivation. A directly held key
 is already derived. Charge each P8 opening and the following commitment
 check separately, including associated data. Repeat the charges for
-any opening during replay of a named commit.
+any opening during replay of a named commit. Before each release, graph
+or predecessor replay, charge one work unit per encoded byte from the
+run opener through the commit, per byte of any required healing witness
+and per decoded, formed or rebuilt byte charged in that run by P7.
 Before reserving a switch, price the write and replay the exact charge
 order of the candidate walk for the durable reread. Layout compilation
 reserves comparison work for possible overlap candidates. The working

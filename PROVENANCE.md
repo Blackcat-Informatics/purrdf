@@ -149,7 +149,10 @@ provide additional header cases.
 
 Working state uses the [P12 definition, protection, recovery and publication rules](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P12.md).
 The [state examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P12/INDEX.md)
-provide the page geometry, synthetic private inputs and logical write counts.
+provide the page geometry, synthetic private inputs, validation scope
+and logical write counts. The [executable examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P12/executables.json)
+provide the independent release and operation inputs for inspection and
+the two programs for the [P12 invocation ABI](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P12.md#6-invocation-abi).
 Generation 2 exercises use registry 3 throughout the release and working segment.
 The [private host sample](crates/gts/tests/golden/working-private.bin) SHA-256 `2d4074204a2c6ca81cbb6acdaac17612fc56785c21b0281ad9334fd2c47e6bab`
 and its [trusted pins](crates/gts/tests/golden/working-private.json) SHA-256 `f44313a369b2b8f210010a7705ee8479c8d49b553fb5a99c5e3fad2225e7b604`

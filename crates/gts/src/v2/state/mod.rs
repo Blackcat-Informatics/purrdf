@@ -8,12 +8,16 @@ mod decision;
 mod definition;
 mod delivery;
 mod directory;
+mod evidence;
 mod freeze;
+pub mod guest;
 mod handoff;
 pub mod host;
 mod initialize;
 mod layout;
 mod meter;
+pub mod observation;
+pub(super) mod operations;
 mod page;
 mod protection;
 mod receipt;
@@ -26,6 +30,11 @@ mod storage;
 mod tests;
 mod transaction;
 
+#[cfg(test)]
+pub(in crate::v2) use tests::executable::observe_executable;
+#[cfg(test)]
+pub(in crate::v2) use tests::page::observe_directory;
+
 pub use definition::{Admission, Previous, Release};
 pub use delivery::{Delivery, Grant};
 pub use freeze::{Export, Frozen, representation_pin};
@@ -35,6 +44,7 @@ pub use handoff::{
 pub use initialize::{Candidate, Protection};
 pub use layout::mapping::{Elements, Mapping};
 pub use meter::{Charges, Meter, Resource};
+pub use operations::{Operation, Parameter};
 pub use page::{
     DecisionPin, Disclosure, FieldRequest, Membership, Page, PageGrant, PageProof, RangePin,
     RangeSource,
@@ -48,7 +58,7 @@ pub use receipt::{
     ReceiptReport, ReceiptStorage,
 };
 pub use recovery::{Head, Recovery, SelectedPage};
-pub use request::{Change, Request};
+pub use request::{Action, Change, Invocation, Request};
 pub use session::{Continuity, Method, Session, Traffic};
 pub use storage::{Access, Authority, FilePin, Storage};
 pub use transaction::{Mode, Publication};
@@ -152,6 +162,19 @@ pub enum Error {
     Wire(WireError),
     /// The operation or storage primitive is unsupported.
     Unsupported,
+    /// Execution stopped before the next metered operation.
+    Cancelled,
+    /// The adapter trapped before publication.
+    Trap,
+    /// The guest returned a nonzero status or an incomplete or invalid result.
+    InvalidResult,
+    /// The guest meter refused the next debit.
+    GuestCapacity {
+        /// First exhausted guest resource.
+        cost: guest::Cost,
+        /// Cumulative cost including the refused debit.
+        requested: u64,
+    },
     /// Required storage is absent.
     Incomplete,
     /// A pinned range no longer belongs to the same representation.
@@ -292,6 +315,12 @@ impl fmt::Display for Error {
             ),
             Self::Wire(e) => write!(f, "invalid working record ({e})"),
             Self::Unsupported => f.write_str("unsupported working-state operation"),
+            Self::Cancelled => f.write_str("working-state invocation cancelled"),
+            Self::Trap => f.write_str("working-state guest trap"),
+            Self::InvalidResult => f.write_str("invalid working-state guest result"),
+            Self::GuestCapacity { cost, requested } => {
+                write!(f, "guest {cost:?} requires {requested} units")
+            }
             Self::Incomplete => f.write_str("required state extent missing"),
             Self::ShortRead(e) => write!(f, "incomplete state extent ({e})"),
             Self::Invalid => f.write_str("invalid working state"),
@@ -371,6 +400,13 @@ impl purrdf_hash::error::StructuredError for Error {
         },
         Wire(cause) => "gts-state-wire" { "cause" => Cause(cause) },
         Unsupported => "gts-state-unsupported" {},
+        Cancelled => "gts-state-cancelled" {},
+        Trap => "gts-state-guest-trap" {},
+        InvalidResult => "gts-state-guest-result" {},
+        GuestCapacity { cost, requested } => "gts-state-guest-capacity" {
+            "resource" => Record(cost),
+            "requested" => Unsigned(u128::from(*requested))
+        },
         Incomplete => "gts-state-incomplete" {},
         ChangedRepresentation => "gts-state-changed-representation" {},
         Untrusted => "gts-state-untrusted" {},

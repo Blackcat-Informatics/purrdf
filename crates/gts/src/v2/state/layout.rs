@@ -299,6 +299,53 @@ impl Table {
         }
         Ok(())
     }
+
+    pub(super) fn check_transfer(
+        &self,
+        field: u64,
+        rows: std::slice::ChunksExact<'_, u8>,
+        assets: &Assets<'_>,
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        let column = self.column(field)?;
+        // Check every field before modifying even the private tentative image.
+        let optional = self.layout.describe(column.handle)?.presence.is_some();
+        for row in rows {
+            match row {
+                [0, data @ ..] if optional && data.iter().all(|&b| b == 0) => {}
+                [1, data @ ..] => {
+                    let value = column.decode(data).map_err(|_| Error::Trap)?;
+                    column
+                        .domain
+                        .check(value, assets, meter)
+                        .map_err(|error| match error {
+                            Error::Invalid => Error::Trap,
+                            other => other,
+                        })?;
+                }
+                _ => return Err(Error::Trap),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_transfer(
+        &self,
+        image: &mut StateImage<&mut [u8]>,
+        field: u64,
+        first: u64,
+        rows: std::slice::ChunksExact<'_, u8>,
+    ) -> Result<(), Error> {
+        let column = self.column(field)?;
+        for (i, row) in rows.enumerate() {
+            let value = (row[0] == 1)
+                .then(|| column.decode(&row[1..]))
+                .transpose()?;
+            image.write(column.handle, first + i as u64, value)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn compile(
         schema: &[u8],
         layout: &[u8],
@@ -487,12 +534,30 @@ impl super::Release<'_> {
         {
             return Err(Error::Mismatch);
         }
+        self.fields.read_checked(
+            &selected.image,
+            field,
+            index,
+            |access| grant(selected.head, access),
+            meter,
+        )
+    }
+}
+
+impl Table {
+    pub(super) fn read_checked<'image, B: AsRef<[u8]>>(
+        &self,
+        image: &'image StateImage<B>,
+        field: u64,
+        index: u64,
+        grant: impl FnOnce(super::Access) -> Result<(), Error>,
+        meter: &mut Meter,
+    ) -> Result<Option<Value<'image>>, Error> {
         meter.debit(Resource::Fields, 1)?;
-        let access = self.fields.access(field, index)?;
-        grant(selected.head, access)?;
-        let column = self.fields.column(field)?;
+        grant(self.access(field, index)?)?;
+        let column = self.column(field)?;
         meter.debit(Resource::Work, column.size as u64 + 1)?;
-        Ok(selected.image.read(column.handle, index)?)
+        Ok(image.read(column.handle, index)?)
     }
 }
 

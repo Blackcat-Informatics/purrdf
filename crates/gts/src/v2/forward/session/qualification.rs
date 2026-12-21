@@ -609,7 +609,7 @@ fn observe_job(
     job: &Json,
     suite: &str,
     case: &Json,
-    inputs: Option<&cbor::Value>,
+    inputs: Option<&whole::CoreInputs>,
     document: &Json,
 ) -> Json {
     let root = frozen.root.as_path();
@@ -631,6 +631,31 @@ fn observe_job(
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
     if entry == publication::ENTRY {
         return publication::observe(job, case, suite, &measured);
+    }
+    if entry == "P12/executables.json" {
+        assert_eq!(access, "operation");
+        assert_eq!(array(&job["fields"]), &[Json::from("result")]);
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+            ("result", crate::v2::state::observe_executable(case, &input)),
+        ]);
+    }
+    if entry == "P12/working-state-evidence/boundaries.json" {
+        assert_eq!(access, "operation");
+        assert_eq!(
+            array(&job["fields"]),
+            &[Json::from("directory_digest"), Json::from("result")]
+        );
+        let (directory, result) = crate::v2::state::observe_directory(case, &input);
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+            ("directory_digest", Json::from(hex::encode(&directory))),
+            ("result", result),
+        ]);
     }
     if entry == "PF-files/safe-extraction.json" {
         assert_eq!(access, "operation");
@@ -731,6 +756,7 @@ fn observe_job(
             inputs.expect("whole inputs"),
         );
     }
+    let inputs = inputs.map(|core| &core.keys);
     if array(&job["fields"]).len() == 1 {
         return direct_forward(
             job,
@@ -937,7 +963,7 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
-const INDEXED_JOBS: usize = 373;
+const INDEXED_JOBS: usize = 391;
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
@@ -948,7 +974,7 @@ fn run_selection(selection: Selection<'_>) {
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("1f81625a7a40f691473188bbaef3b278daeff3a4d7c6f68daeb3fe197a627486")
+                Some("191f636292cccb37f4f1da18c0e8eab85bc297d4f816bd8a8976bb839f656f8a")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -1003,7 +1029,7 @@ fn run_selection(selection: Selection<'_>) {
             &array(&document["cases"])[row.parse::<usize>().expect("numeric row")]
         };
         let inputs = match selection {
-            Selection::Whole => {
+            Selection::Whole | Selection::Indexed if whole::requested(job) => {
                 let Some(inputs) = whole::core_inputs(case) else {
                     continue;
                 };
@@ -1021,7 +1047,10 @@ fn run_selection(selection: Selection<'_>) {
                 assert_eq!(prefix::uint(&registry), crate::v2::REGISTRY_VERSION, "{id}");
                 assert_eq!(prefix::array(&capacity)[10], cbor::Value::from(2_u8));
                 assert_eq!(prefix::array(&marks), [cbor::Value::from(1_u8)]);
-                Some(keys)
+                Some(whole::CoreInputs {
+                    readers: crate::v2::read::report_header::ReaderClaim::Core,
+                    keys,
+                })
             }
             _ => None,
         };
@@ -1033,7 +1062,7 @@ fn run_selection(selection: Selection<'_>) {
         count,
         match selection {
             Selection::Forward(expected) => expected.len(),
-            Selection::Whole => 2_429,
+            Selection::Whole => 2_443,
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
             Selection::AdmissionAndCollection => admission::JOBS.len() + 9,

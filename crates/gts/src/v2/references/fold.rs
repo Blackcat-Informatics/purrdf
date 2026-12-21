@@ -37,21 +37,29 @@ pub struct StateLocation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) struct NamedState {
+    pub(in crate::v2) location: StateLocation,
+    // Encoded and materialized bytes through this commit, including
+    // the witness needed to replay a healed link.
+    pub(in crate::v2) replay_work: u128,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::v2) enum StateResolution {
-    Named(StateLocation),
+    Named(NamedState),
     Missing,
     Unavailable,
 }
 
 /// Commit identifiers in file order, retaining the first commit that names a state.
 #[derive(Debug, Default)]
-pub(in crate::v2) struct StateCatalog(FastMap<Digest, Option<StateLocation>>);
+pub(in crate::v2) struct StateCatalog(FastMap<Digest, Option<NamedState>>);
 
 impl StateCatalog {
     pub(in crate::v2) fn record_commit(
         &mut self,
         identifier: Digest,
-        state: Option<StateLocation>,
+        state: Option<NamedState>,
     ) -> Result<(), FoldError> {
         if let Some(earlier) = self.0.get_mut(&identifier) {
             if earlier.is_none() {
@@ -73,7 +81,11 @@ impl StateCatalog {
     }
 
     pub(in crate::v2) fn named(&self, identifier: &Digest) -> Option<StateLocation> {
-        self.0.get(identifier).copied().flatten()
+        self.0
+            .get(identifier)
+            .copied()
+            .flatten()
+            .map(|state| state.location)
     }
 }
 
@@ -152,6 +164,7 @@ impl ReferenceClaims {
         frames: &FrameOwners,
         blobs: &[BlobEntry<'_>],
         states: &StateCatalog,
+        binding_offsets: Option<&mut Vec<usize>>,
     ) -> Result<ReferenceFold, FoldError> {
         let mut result = ReferenceFold::default();
         if self.bindings.is_empty() && self.suppressions.is_empty() {
@@ -170,6 +183,10 @@ impl ReferenceClaims {
         result.unanchored.sort_unstable_by_key(|at| at.offset);
         result.unanchored.dedup();
         keep_first(&mut bindings, |(_, binding)| binding)?;
+        if let Some(offsets) = binding_offsets {
+            offsets.try_reserve_exact(bindings.len())?;
+            offsets.extend(bindings.iter().map(|(at, _)| at.offset));
+        }
         result.resolve_referents(bindings, frames, blobs, states)?;
 
         result
@@ -242,7 +259,7 @@ impl ReferenceFold {
                         ResolvedReferent::Frame,
                     ),
                     Referent::State(digest) => match states.lookup(digest) {
-                        StateResolution::Named(location) => ResolvedReferent::State(location),
+                        StateResolution::Named(state) => ResolvedReferent::State(state.location),
                         StateResolution::Missing => {
                             ResolvedReferent::Missing(MissingReferent::State)
                         }
@@ -354,10 +371,14 @@ mod tests {
             },
             healed_commit: false,
         };
+        let named = |location| super::NamedState {
+            location,
+            replay_work: 0,
+        };
         let mut states = StateCatalog::default();
         states.record_commit([7; 32], None).unwrap();
         states.record_commit([8; 32], None).unwrap();
-        states.record_commit([8; 32], Some(state)).unwrap();
+        states.record_commit([8; 32], Some(named(state))).unwrap();
         let later = StateLocation {
             first_segment: 1,
             start: 210,
@@ -369,9 +390,9 @@ mod tests {
             },
             healed_commit: false,
         };
-        states.record_commit([8; 32], Some(later)).unwrap();
+        states.record_commit([8; 32], Some(named(later))).unwrap();
         let result = claims
-            .finish(&mut fold, &FrameOwners::default(), &blobs, &states)
+            .finish(&mut fold, &FrameOwners::default(), &blobs, &states, None)
             .unwrap();
         assert_eq!(result.bindings.len(), 5);
         assert_eq!(

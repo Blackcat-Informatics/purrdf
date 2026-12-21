@@ -249,11 +249,11 @@ fn transaction_evidence_distinguishes_equal_images_and_never_resolves_a_displace
             Finding::Mismatch
         );
         let conflict = Request {
-            changes: &[Change {
+            action: super::super::Action::Changes(&[Change {
                 field: 2,
                 index: 7,
                 value: Some(&[48, 0]),
-            }],
+            }]),
             ..*request
         };
         assert_eq!(

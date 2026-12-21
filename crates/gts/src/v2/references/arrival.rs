@@ -175,6 +175,7 @@ mod tests {
                     &FrameOwners::default(),
                     &[],
                     &StateCatalog::default(),
+                    None,
                 )
                 .unwrap();
             if committed {

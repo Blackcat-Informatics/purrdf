@@ -12,6 +12,8 @@ use crate::v2::{ProfileCapability, REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES,
 pub(in crate::v2) enum ReaderClaim {
     /// Generation 2 with no application profiles.
     Core,
+    /// Both generations with no generation 2 application profiles.
+    CoreWithDispatch,
     SecondOnly,
     #[default]
     FirstAndSecond,
@@ -19,11 +21,11 @@ pub(in crate::v2) enum ReaderClaim {
 
 impl ReaderClaim {
     pub(in crate::v2) const fn reads_first(self) -> bool {
-        matches!(self, Self::FirstAndSecond)
+        matches!(self, Self::CoreWithDispatch | Self::FirstAndSecond)
     }
 
     pub(in crate::v2) const fn checks_profiles(self) -> bool {
-        !matches!(self, Self::Core)
+        matches!(self, Self::SecondOnly | Self::FirstAndSecond)
     }
 
     pub(super) const fn whole_profiles(self) -> &'static [ProfileCapability] {

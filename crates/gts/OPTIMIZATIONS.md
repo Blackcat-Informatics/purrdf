@@ -225,6 +225,29 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   A field with a separate presence page requires a second page check.
   See [page access](STATE.md#verify-one-page-or-field) for the trust
   and disclosure limits.
+- **Observation evidence.** A release replay retains the selected
+  segment's inert descriptors, binding positions and suppressed
+  frame and IRI pairs for operation inspection. A generic graph read
+  retains no extra program bytes. Each named commit stores its run's
+  replay charge so a verifier can refuse work before reconstructing
+  the selected state.
+  Each verified blob and external declaration keeps one frame offset.
+  The observation verifier indexes these positions by digest for the
+  duration of the read and prefers the first committed occurrence.
+  Pack members retain their original order.
+  Verification walks the ordered frame, signature and durability
+  records together. Repeated assertions keep their individual
+  signatures even when the decoded P4 payload is shared. Retaining
+  the complete carrier permits repeated independent judgments.
+- **Guest execution.** Each invocation compiles a fresh program with a
+  bounded operand stack and private storage. Wasm validation records
+  branch destinations and the maximum operand depth of each function.
+  Each call reserves space for its locals and operands in a shared
+  vector. No compiled objects survive the invocation.
+  A bitmap uses one bit per logical image byte to charge
+  overlapping packed writes only once. The transaction retains the output
+  and ordered intents until it verifies the durable decision. See the
+  [invocation limits](STATE.md#invoke-a-released-operation).
 - **Two banks for working state.** Each logical page has two physical
   slots. A transaction replaces only changed pages in their opposite
   banks and publishes one decision. Even a one-bit edit binds the
@@ -667,6 +690,13 @@ allocation across source read sizes), `benches/v2_native_snapshot.rs` and
 `benches/rfc3339.rs` (RFC 3339 `modified` stamps). All are report-only, and the
 repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- A Bundle read keeps the first rejected opener offset and registry, when
+  known, alongside each nested report. Registry checks can inspect these
+  records without retaining the nested graphs. Bundle authoring shares
+  the source read limits across the tree and visits each distinct member
+  once, even when the source itself declares no profile. Co-signing
+  adds a whole read only when an opener declares a Bundle. A header
+  walk alone cannot establish the registry of a nested file.
 - A whole read holds two credits, `labelling_units` and `cryptographic_units` of
   `ReadLimits::work`, each a single remaining value shared by the outer file and
   every nested file it reads, so a nested file starts with what the files before

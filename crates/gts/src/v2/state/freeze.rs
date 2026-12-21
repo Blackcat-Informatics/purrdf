@@ -8,9 +8,11 @@ use super::{
     Authority, Digest, EpochKey, Error, Head, Meter, Release, Resource, Storage, ValueName,
     definition::write_pin, protection::Plain, storage::Locked,
 };
-use crate::v2::{fields::write_uint, writer::Buffer};
+use crate::v2::{
+    fields::{write_option, write_uint},
+    writer::Buffer,
+};
 use purrdf_lex::cbor::head;
-use std::io::Write as _;
 
 /// A full-image export grant request. Verify both identities and the exact
 /// independent head under the storage fence before releasing any bytes.
@@ -90,12 +92,25 @@ impl Release<'_> {
         digest: Digest,
         meter: &mut Meter,
     ) -> Result<(Plain, ValueName), Error> {
+        self.manifest_for(generation, digest, None, meter)
+    }
+
+    pub(super) fn manifest_for(
+        &self,
+        generation: u64,
+        digest: Digest,
+        graph: Option<(Digest, Option<Digest>)>,
+        meter: &mut Meter,
+    ) -> Result<(Plain, ValueName), Error> {
         let image = ValueName {
             digest,
             length: self.definition.initial.length,
         };
         let mut out = Buffer::default();
-        meter.debit(Resource::Work, MANIFEST_WORK)?;
+        let extra = graph.map_or(0, |(_, projection)| {
+            36 + 34 * u64::from(projection.is_some())
+        });
+        meter.debit(Resource::Work, MANIFEST_WORK + extra)?;
         head::write_head(&mut out, head::ARRAY, 12)?;
         head::write_text(&mut out, "gts2 frozen state")?;
         write_uint(&mut out, 1)?;
@@ -107,8 +122,12 @@ impl Release<'_> {
         write_pin(&mut out, self.definition.layout)?;
         write_uint(&mut out, generation)?;
         write_pin(&mut out, image)?;
-        // No graph or projection is asserted in this unsigned observation.
-        out.write_all(&[0x81, 1, 0x81, 1])?;
+        write_option(&mut out, graph, |w, (state, _)| {
+            crate::v2::references::write_referent(w, &crate::v2::Referent::State(state))
+        })?;
+        write_option(&mut out, graph.and_then(|(_, pin)| pin), |w, pin| {
+            head::write_bytes(w, &pin)
+        })?;
         let bytes = Plain(out.into_inner());
         let pin = ValueName {
             digest: meter.unit(&bytes.0)?,

@@ -331,7 +331,9 @@ impl Session {
         let mut result =
             release.execute(storage, request, mode, &mut protection, meter, &mut attempt);
         self.traffic = attempt.traffic;
-        if matches!(result, Err(Failure::Refused(Error::ContinuityLost))) {
+        if meter.guest_charges().is_none()
+            && matches!(result, Err(Failure::Refused(Error::ContinuityLost)))
+        {
             attempt.discard();
             self.traffic.method = Method::Full;
             result = release.execute(

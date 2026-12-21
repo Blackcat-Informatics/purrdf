@@ -6,6 +6,10 @@
 
 use std::borrow::Cow;
 
+use purrdf_gts::v2 as fixture_v2;
+#[path = "support/registry.rs"]
+mod registry;
+
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit, LoweringRefusal};
 use purrdf_gts::v2::{
     CanonicalBlob, CompactionOutcome, CompactionStop, ContentLabellingRefusal, FrameCompression,
@@ -104,20 +108,50 @@ fn direct_canonical_output_equals_write_read_compact_at_the_reference_level() {
 }
 
 #[test]
-fn a_skipped_second_segment_does_not_admit_single_segment_compaction() {
-    let input = include_bytes!("fixtures/v2/P1/links-unavailable-lineage-not-compared.bin");
-    let ReadGraph::Second(source) = read(input, ReadCapacity::default()).unwrap() else {
-        panic!("the fixture reads as GTS v2");
-    };
-    assert_eq!(source.segment_extents().count(), 2);
-    assert_eq!(source.skipped_segments.len(), 1);
-    assert_own_fold_charge_precedes_file(&source);
+fn a_noncurrent_suffix_prevents_whole_and_selected_segment_compaction() {
+    use fixture_v2::{ReadFailure, compact_segment};
+
+    let first = direct(&fold(3), 12);
+    let opener = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let foreign = registry::future_segment(&opener);
+    for (suffix, current) in [(&foreign, false), (&opener, true)] {
+        let input = [first.as_slice(), suffix].concat();
+        let ReadGraph::Second(source) = read(&input, ReadCapacity::default()).unwrap() else {
+            panic!("expected generation 2");
+        };
+        for selected in [false, true] {
+            let mut capacity = LabellingCapacity::new(u64::MAX, u64::MAX);
+            let mut sink = Vec::new();
+            let limit = Limit::new(u64::MAX);
+            let result = if selected {
+                compact_segment(&source, 0, None, limit, &mut capacity, &mut sink)
+                    .map(Option::unwrap)
+            } else {
+                compact(&source, None, limit, &mut capacity, &mut sink)
+            };
+            if current {
+                assert!(matches!(
+                    result.unwrap().outcome,
+                    CompactionOutcome::Written(_)
+                ));
+                assert_ne!(sink, [] as [u8; 0]);
+            } else {
+                assert!(matches!(result, Err(SegmentWriteError::SourceRead(error))
+                    if error.offset == first.len() && matches!(error.failure, ReadFailure::Registry(4))));
+                assert_eq!(sink, [] as [u8; 0]);
+                assert_eq!(capacity.total(), 0);
+            }
+        }
+    }
 }
 
 #[test]
 fn an_omitted_binding_does_not_admit_single_segment_compaction() {
-    let input = include_bytes!("fixtures/v2/P3/bindings-forward-reference.bin");
-    let ReadGraph::Second(source) = read(input, ReadCapacity::default()).unwrap() else {
+    let input = registry::linked_segment(
+        include_bytes!("fixtures/v2/P3/bindings-forward-reference.bin"),
+        3,
+    );
+    let ReadGraph::Second(source) = read(&input, ReadCapacity::default()).unwrap() else {
         panic!("the fixture reads as GTS v2");
     };
     assert_eq!(source.segment_extents().count(), 1);

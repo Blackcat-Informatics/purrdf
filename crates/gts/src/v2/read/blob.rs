@@ -70,6 +70,8 @@ fn content_enum(
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ExternalBlob<'a> {
+    /// Offset of the frame declaring this external name.
+    pub(in crate::v2) offset: usize,
     /// BLAKE3 name and declared byte length.
     pub name: ValueName,
     /// Declared media type.
@@ -517,7 +519,7 @@ impl<'a> GraphReader<'a, '_> {
                     member: None,
                     name,
                 };
-                self.store_unit(target, media, || Ok(bytes), segment)?;
+                self.store_unit(location.0, target, media, || Ok(bytes), segment)?;
             }
             FrameType::Recipe | FrameType::Value => {
                 let recipe = RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
@@ -650,13 +652,18 @@ impl<'a> GraphReader<'a, '_> {
         self.claim_blob(name, false, media.map(retain).transpose()?, offset)?;
         push(
             &mut self.graph.external_blobs,
-            ExternalBlob { name, media_type },
+            ExternalBlob {
+                offset,
+                name,
+                media_type,
+            },
         )?;
         Ok(())
     }
 
     fn store_unit(
         &mut self,
+        offset: usize,
         target: super::SubstringTarget,
         kind: UnitKind<Cow<'a, str>>,
         retain: impl FnOnce() -> Result<Cow<'a, [u8]>, ReadFailure>,
@@ -687,6 +694,7 @@ impl<'a> GraphReader<'a, '_> {
                 push(
                     &mut self.graph.blobs,
                     VerifiedBlob {
+                        offset,
                         name,
                         media_type,
                         bytes: retain()?,
@@ -801,7 +809,7 @@ impl<'a> GraphReader<'a, '_> {
                 Err(_) => false,
             };
             (
-                rebuilt.and_then(|bytes| self.store_rebuild(name, kind, bytes)),
+                rebuilt.and_then(|bytes| self.store_rebuild(offset, name, kind, bytes)),
                 has_all_units,
             )
         };
@@ -864,6 +872,7 @@ impl<'a> GraphReader<'a, '_> {
 
     fn store_rebuild(
         &mut self,
+        offset: usize,
         name: ValueName,
         kind: RecipeKind<Cow<'a, str>>,
         output: Vec<u8>,
@@ -876,6 +885,7 @@ impl<'a> GraphReader<'a, '_> {
                 push(
                     &mut self.graph.blobs,
                     VerifiedBlob {
+                        offset,
                         name,
                         media_type,
                         bytes: Cow::Owned(output),
@@ -984,7 +994,7 @@ impl<'a> GraphReader<'a, '_> {
                         }
                         UnitKind::Blob(media) => UnitKind::Blob(media.map(copy_text).transpose()?),
                     };
-                    self.store_unit(target, kind, || retain(bytes), segment)?;
+                    self.store_unit(offset, target, kind, || retain(bytes), segment)?;
                 }
                 Member::Recipe(recipe, entries) => {
                     self.rebuild_and_store(

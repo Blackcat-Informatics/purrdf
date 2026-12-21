@@ -24,7 +24,7 @@ use super::payload::CandidateRefusal;
 use super::rdf::RowScope;
 use super::references::{
     FrameLocation, FrameOwners, PendingReferences, ReferenceClaims, ReferenceFindings,
-    ReferenceFold, ReferenceLocation, StateLocation,
+    ReferenceFold,
 };
 use super::signature::{AuthenticationProgress, SignatureScope};
 use super::stored_reference::{DirectPayloads, Observed, ObservedPayload, WithHeld};
@@ -46,8 +46,8 @@ pub(in crate::v2) mod bundle;
 pub use bundle::{BundleCheck, BundleWriteProblem, NestedBundleRead};
 mod entry;
 pub use entry::{
-    read_core_with_file_outcome, read_second_only_with_file_outcome, read_v2_with_failed_source,
-    read_with_file_outcome,
+    read_core_with_dispatch, read_core_with_file_outcome, read_second_only_with_file_outcome,
+    read_v2_with_failed_source, read_with_file_outcome,
 };
 mod error_inspection;
 pub(in crate::v2) mod file_findings;
@@ -113,7 +113,7 @@ use resync::PastChecks;
 pub(super) use resync::past_outcome;
 pub use resync::{ResyncOpener, ResyncPast, ResyncReach};
 pub use state::StateFold;
-use state::StateSource;
+use state::{RunStart, StateSource};
 
 #[cfg(test)]
 pub(in crate::v2) use work::ObservedDebit;
@@ -519,11 +519,14 @@ pub struct RdfGraph<'a> {
     whole_read_charge: WholeReadCharge,
     whole_read_limits: ReadLimits,
     orphan_close: Option<Box<orphan::ClosingPrefix>>,
+    bundle_checked: bool,
     nested_bundle_reads: Vec<NestedBundleRead>,
     ordinary_folds: Vec<Option<bool>>,
     readable_openers: Vec<(u64, Range<usize>, OpenerState)>,
     own_segments: OwnSegments<'a>,
     state_source: StateSource<'a>,
+    // Set only while replaying a selected P12 release commit.
+    operations: Option<super::state::operations::Operations<'a>>,
 }
 
 /// Evidence needed by the segment appender that is not present in P7 output.
@@ -646,34 +649,6 @@ impl RdfGraph<'_> {
         self.read_labelling.as_deref()
     }
 
-    /// Check every observed registry declaration before discarding file evidence.
-    ///
-    /// # Errors
-    /// Returns the first missing, unreadable or noncurrent opener and its offset.
-    /// Framing, omitted content and signatures require their own checks.
-    pub fn require_current_registry(&self) -> Result<(), ReadError> {
-        for segment in self.segments_with_extents() {
-            let failure = match segment.opener {
-                Some(OpenerState::Unreadable(cause)) => ReadFailure::Wire(cause),
-                Some(
-                    OpenerState::Readable { registry, .. }
-                    | OpenerState::LinksUnavailable { registry, .. },
-                ) => {
-                    if registry.get() == super::REGISTRY_VERSION {
-                        continue;
-                    }
-                    ReadFailure::Registry(registry.get())
-                }
-                None => ReadFailure::MissingContent,
-            };
-            return Err(ReadError {
-                offset: segment.bytes.start,
-                failure,
-            });
-        }
-        Ok(())
-    }
-
     /// Take the resolved RDF fold of a registry 3 file when the read omitted no content.
     ///
     /// Use this at dataset-only boundaries that cannot return the read
@@ -693,6 +668,13 @@ impl RdfGraph<'_> {
     }
 
     pub(super) fn require_complete_content(self) -> Result<Self, ReadError> {
+        let graph = self.require_outer_content()?;
+        graph.require_current_registry()?;
+        Ok(graph)
+    }
+
+    // Private delivery must authorize the member before following Bundle links.
+    pub(super) fn require_outer_content(self) -> Result<Self, ReadError> {
         if let Some((failure, _)) = self.failed_source {
             return Err(ReadError {
                 offset: failure.offset as usize,
@@ -774,7 +756,6 @@ impl RdfGraph<'_> {
                 failure: ReadFailure::OmittedContent,
             });
         }
-        self.require_current_registry()?;
         Ok(self)
     }
 
@@ -1615,7 +1596,7 @@ struct Segment<'a> {
     pending_rows: Vec<PendingRows>,
     references: PendingReferences,
     labelling: LabellingSize,
-    state_run: Option<ReferenceLocation>,
+    state_run: Option<RunStart>,
     direct: DirectPayloads<'a>,
 }
 
@@ -1627,6 +1608,9 @@ enum Unit<'a> {
 
 struct GraphFrame<'a> {
     offset: usize,
+    witness_bytes: usize,
+    // A held commit can be delivered after a rejected successor's payload check.
+    decoded_through: u64,
     /// The items the read had counted through this frame, not those it had
     /// already counted ahead of it.
     items_through: u64,
@@ -2538,10 +2522,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         segment.labelling.blob_start = self.blob_claims.len();
         segment.state_run = if header.resync().is_some() || header.lineage().is_none() {
             self.remember_state_start(file_ordinal, offset, items_at_opener)?;
-            Some(ReferenceLocation {
-                segment: file_ordinal,
-                offset,
-            })
+            Some(self.run_start(file_ordinal, offset))
         } else if checked_lineage {
             previous.and_then(|segment| segment.state_run)
         } else {
@@ -3019,6 +3000,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     &self.frame_owners,
                     &self.graph.blob_set,
                     &self.graph.state_source.commits,
+                    self.graph
+                        .operations
+                        .as_mut()
+                        .and_then(super::state::operations::Operations::origins),
                 )
                 .map_err(|failure| ReadError {
                     offset,
@@ -3514,6 +3499,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     })?;
                 let frame = GraphFrame {
                     offset,
+                    witness_bytes: witness.as_ref().map_or(0, |frame| frame.bytes().len()),
+                    decoded_through: self.payload.charged(),
                     items_through: self.items
                         - items.complete.len() as u64
                         - u64::from(items.region_counted),
@@ -3663,6 +3650,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     ) -> Result<(), ReadError> {
         let GraphFrame {
             offset,
+            witness_bytes,
+            decoded_through,
             items_through,
             envelope,
             checked,
@@ -3852,20 +3841,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             if kind == Some(FrameType::Commit)
                 && let Some(identifier) = effective
             {
-                let state = segment
-                    .state_run
-                    .filter(|_| valid_commit)
-                    .map(|first| StateLocation {
-                        first_segment: first.segment,
-                        start: first.offset,
-                        end: offset + envelope.bytes().len(),
-                        commit: FrameLocation {
+                let state = segment.state_run.filter(|_| valid_commit).map(|first| {
+                    self.named_run(
+                        first,
+                        FrameLocation {
                             segment: segment.file_ordinal,
                             position,
                             offset,
                         },
-                        healed_commit: link == LinkState::Healed,
-                    });
+                        envelope.bytes().len(),
+                        decoded_through,
+                        (link == LinkState::Healed).then_some(witness_bytes),
+                    )
+                });
                 if let Some(state) = state
                     && segment.seal_layout.has_pending_index()
                 {
@@ -4342,7 +4330,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             FrameType::StatePage | FrameType::Executable => {
                 let payload = verified_payload(checked.frame.payload.state)?;
                 match frame.working_state_error(kind, &payload, segment.registry) {
-                    None => {}
+                    None => {
+                        if kind == FrameType::Executable
+                            && let Some(operations) = &mut self.graph.operations
+                            && let Some(identifier) = checked.frame.link.effective_identifier
+                        {
+                            operations.record(segment.file_ordinal, offset, identifier, payload)?;
+                        }
+                    }
                     Some(failure @ ReadFailure::Content(_)) => return Err(failure),
                     Some(failure) => {
                         segment.index_content.opaque_frame(Some(kind));

@@ -110,6 +110,7 @@ impl std::ops::IndexMut<Resource> for Charges {
 pub struct Meter {
     limits: Charges,
     used: Charges,
+    pub(super) guest: Option<super::guest::Budget>,
     traffic: super::Traffic,
     schedule: Option<Vec<(Resource, u64)>>,
 }
@@ -123,6 +124,7 @@ impl Meter {
         Self {
             limits,
             used: Charges { values: [0; 10] },
+            guest: None,
             traffic: super::Traffic::empty(),
             schedule: None,
         }
@@ -140,6 +142,13 @@ impl Meter {
         self.used
     }
 
+    /// Accepted debits for guest execution, including a refused attempt.
+    /// Returns none when no guest meter was entered.
+    #[must_use]
+    pub const fn guest_charges(&self) -> Option<super::guest::Budget> {
+        self.guest
+    }
+
     pub(super) fn reserve(&self, resource: Resource, amount: u64) -> Result<u64, Error> {
         let requested = self.used[resource]
             .checked_add(amount)
@@ -151,6 +160,13 @@ impl Meter {
             });
         }
         Ok(requested)
+    }
+
+    pub(super) fn replay(&mut self, state: crate::v2::references::NamedState) -> Result<(), Error> {
+        self.debit(
+            Resource::Work,
+            u64::try_from(state.replay_work).map_err(|_| Error::Overflow)?,
+        )
     }
 
     pub(super) fn debit(&mut self, resource: Resource, amount: u64) -> Result<(), Error> {
@@ -167,6 +183,7 @@ impl Meter {
         Self {
             limits: self.limits,
             used: self.used,
+            guest: self.guest,
             traffic: super::Traffic::empty(),
             schedule: None,
         }

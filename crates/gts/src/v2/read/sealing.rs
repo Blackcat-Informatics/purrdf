@@ -15,7 +15,7 @@ pub(super) struct ClearIndexes {
     pub(super) sealed: bool,
     first_wire: Option<usize>,
     admitted: u64,
-    pub(super) awaiting_states: Vec<([u8; 32], crate::v2::StateLocation)>,
+    pub(super) awaiting_states: Vec<([u8; 32], crate::v2::references::NamedState)>,
 }
 
 impl ClearIndexes {

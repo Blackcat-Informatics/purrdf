@@ -3,6 +3,7 @@
 
 use core::fmt;
 use core::num::NonZeroU64;
+use std::collections::TryReserveError;
 use std::io::{self, Write};
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit, ViewError};
@@ -40,6 +41,7 @@ mod orphan;
 mod packs;
 mod positions;
 mod rdf;
+pub(super) use rdf::write_value;
 mod references;
 mod resync;
 mod retained;
@@ -131,6 +133,10 @@ pub enum SegmentWriteError {
     Labelling(ViewError<io::Error>),
     /// The source read could not complete the labelling procedure.
     SourceLabelling(Box<ReadLabellingError>),
+    /// The source registry check or a nested file read failed.
+    SourceRead(Box<super::ReadError>),
+    /// Storage for the segment or its source diagnostics could not be reserved.
+    Allocation(TryReserveError),
     /// A canonical frame exceeds the fixed distribution profile ceiling.
     DistributionSize {
         /// Frame whose size prevents distribution.
@@ -208,6 +214,8 @@ impl fmt::Display for SegmentWriteError {
             Self::Signature(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
             Self::SourceLabelling(error) => error.fmt(f),
+            Self::SourceRead(error) => error.fmt(f),
+            Self::Allocation(error) => error.fmt(f),
             Self::TermTableAbsent => f.write_str("the GTS v2 segment writer holds no term table"),
             Self::TermHandle { id } => {
                 write!(
@@ -271,6 +279,8 @@ impl std::error::Error for SegmentWriteError {
             Self::ReferenceTerm(error) => Some(error),
             Self::Labelling(error) => Some(error),
             Self::SourceLabelling(error) => Some(error.as_ref()),
+            Self::SourceRead(error) => Some(error.as_ref()),
+            Self::Allocation(error) => Some(error),
             Self::IncompleteFrame
             | Self::BlobChunkLimit(_)
             | Self::DictionaryFull
@@ -316,6 +326,8 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         Signature(cause) => "gts-v2-signature-write" { "cause" => Cause(cause) },
         Labelling(cause) => "gts-v2-index-labelling" { "cause" => Cause(cause) },
         SourceLabelling(cause) => "gts-v2-source-labelling" { "cause" => Cause(cause.as_ref()) },
+        SourceRead(cause) => "gts-v2-source-read" { "cause" => Cause(cause.as_ref()) },
+        Allocation(cause) => "gts-v2-segment-allocation" { "cause" => Cause(cause) },
         TermTableAbsent => "gts-v2-term-table-absent" {},
         TermHandle { id } => "gts-v2-term-handle" { "id" => Unsigned(u128::from(*id)) },
         TermPosition { id } => "gts-v2-term-position" { "id" => Unsigned(u128::from(*id)) },
@@ -343,11 +355,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
     }
 }
 
-impl From<io::Error> for SegmentWriteError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
+purrdf_lex::variant_from!(SegmentWriteError { Io(io::Error), Allocation(TryReserveError) });
 
 /// The zstd level of canonical segments written without an explicit choice.
 pub(crate) const CANONICAL_LEVEL: i32 = 12;
