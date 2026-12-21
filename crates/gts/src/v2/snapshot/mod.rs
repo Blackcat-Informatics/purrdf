@@ -44,9 +44,10 @@ mod freshness;
 mod statement;
 mod trust;
 
+pub(super) use authority::MAX_AUTHORITY_FRAME;
 pub use authority::{AuthorityFrame, AuthorityProof, AuthorityRejection};
 pub use freshness::{CheckpointGrant, Freshness, check_freshness};
-pub use statement::{PublicCheckpoint, authority_statement_issuer};
+pub use statement::{PublicCheckpoint, SnapshotAssertion, authority_statement_issuer};
 pub use trust::{
     AcceptedSnapshot, CertifiedDerivation, Derivation, DerivationEvidence, DerivationGrant,
     DerivationScope, ManifestIntegrity, NativeReconstruction, SelectedSnapshot, check_derivation,

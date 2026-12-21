@@ -167,6 +167,12 @@ impl<'a> ParityStream<'a> {
         self.items.len()
     }
 
+    /// The original top-level opener, before any protected items.
+    pub(in crate::v2) fn opener_extent(&self) -> Range<usize> {
+        // Construction records the opener at position zero.
+        self.items[0].bytes.clone()
+    }
+
     pub(in crate::v2) fn item_lengths(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
         self.items.iter().map(|item| item.bytes.len())
     }

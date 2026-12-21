@@ -4363,7 +4363,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 match super::certification::admission::check_carrier(
                     self.bytes,
                     (offset, frame.bytes().len()),
-                    position == 0,
+                    segment.parity.opener_extent(),
                     &payload,
                     (
                         segment.registry,

@@ -27,6 +27,15 @@ pub struct PublicCheckpoint {
     pub state: Digest,
 }
 
+/// A public assertion that can be signed under the current segment opener.
+#[derive(Clone, Copy, Debug)]
+pub enum SnapshotAssertion<'a> {
+    /// The selected layout matches its independently reconstructed projection.
+    Derivation(CertifiedDerivation<'a>),
+    /// This release selects the named state in a public history.
+    Checkpoint(PublicCheckpoint),
+}
+
 #[derive(Debug)]
 pub(super) enum Statement<'a> {
     Derivation(SelectedSnapshot<'a>),

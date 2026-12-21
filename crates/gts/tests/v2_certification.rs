@@ -178,9 +178,19 @@ fn registry_three_certification_accepts_its_exact_checkpoint() {
     for chunk in file.chunks(61) {
         checked.feed(chunk).unwrap();
     }
-    let report = checked.into_report();
+    let report = checked.report().unwrap();
     assert_eq!(report.checkpoint, CheckpointRelation::Exact);
     assert!(report.matches_checkpoint(&pin));
+
+    // The evidence survives an ordinary append only for the original extent.
+    let mut suffix = SegmentWriter::new(Vec::new()).unwrap();
+    suffix.add_blob(b"additional bytes", None).unwrap();
+    suffix.add_commit().unwrap();
+    checked.feed(&suffix.into_inner()).unwrap();
+    let extended = checked.into_report();
+    assert_eq!(extended.head.as_ref(), Some(&pin));
+    assert_eq!(extended.status, Status::UncertifiedSuffix);
+    assert!(!extended.matches_checkpoint(&pin));
 }
 
 #[test]

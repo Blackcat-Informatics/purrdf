@@ -267,6 +267,13 @@ immutable extent and pin addressable until the new publication is complete and
 durable.
 Use `append_derivation` or `append_checkpoint` to issue a complete signed
 assertion segment that can also be distributed independently.
+Use `SegmentWriter::add_snapshot_assertion` for a checkpoint or
+certified derivation within an ordinary segment. The signature binds
+the actual opener and the frame identifier binds the current predecessor.
+An embedded assertion follows the segment's ordinary lineage and commit
+cadence. Commit the range before claiming inclusion. Moving an assertion
+to a different opener or predecessor requires a new signature.
+
 `SnapshotReader::open` checks the publication at an immutable extent's end.
 `BootstrapRead::Exact` fetches the locator and then its bounded segment.
 `BootstrapRead::Prefetch` can fetch both in one logical suffix of up to 429

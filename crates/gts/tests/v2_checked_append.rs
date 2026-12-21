@@ -913,13 +913,16 @@ fn boundary_outcome_still_requires_filler_when_the_whole_read_ends_torn() {
 }
 
 fn placed_head_lineage(bytes: &[u8], offset: usize) -> Option<purrdf_gts::v2::Lineage<&[u8]>> {
+    placed_header(bytes, offset).lineage()
+}
+
+fn placed_header(bytes: &[u8], offset: usize) -> purrdf_gts::v2::Header<'_> {
     let mut budget = PayloadBudget::new(ReadLimits::default().second_generation.payload);
     ResyncScan::new(bytes)
         .scan(offset..offset + 1, &mut budget)
         .unwrap()
         .unwrap()
         .header
-        .lineage()
 }
 
 #[test]
@@ -1562,6 +1565,12 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
 /// segment uses a dedicated opener.
 #[test]
 fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
+    use purrdf_gts::cose::{SigningKeyRef, composite};
+    use purrdf_gts::v2::snapshot::{
+        AuthorityFrame, AuthorityRejection, PublicCheckpoint, SnapshotAssertion,
+    };
+    use purrdf_gts::v2::{CompositeSigning, HeldKey};
+
     let cases = purrdf_lex::json::read(include_str!("fixtures/v2/P7/admission.json")).unwrap();
     let row = |label: &str| {
         cases["cases"]
@@ -1589,8 +1598,10 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
     let signatures = SignatureInputs::default();
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"first segment", None).unwrap();
-    writer.add_commit().unwrap();
+    let state = writer.add_commit().unwrap();
     let mut file = writer.into_inner();
+    let signer = composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+    let mut assertion = None;
     for ordinal in first..=last {
         let start = file.len();
         let CheckedAppend::Opened {
@@ -1614,7 +1625,23 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
             panic!("a readable prefix is appended to");
         };
         assert_eq!(outcome, AppendOutcome::Appended);
+        let opener = *writer.head().unwrap();
         writer.add_blob(b"appended segment", None).unwrap();
+        if ordinal == last {
+            let predecessor = *writer.head().unwrap();
+            let location = writer
+                .add_snapshot_assertion(
+                    SnapshotAssertion::Checkpoint(PublicCheckpoint {
+                        history: [17; 32],
+                        release: ordinal,
+                        state,
+                    }),
+                    SigningKeyRef::Composite(&signer),
+                    CompositeSigning::Deterministic,
+                )
+                .unwrap();
+            assertion = Some((start, opener, predecessor, location));
+        }
         writer.add_commit().unwrap();
         file = writer.into_inner();
         let lineage = placed_head_lineage(&file, start).unwrap();
@@ -1629,10 +1656,49 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
         panic!("generation two");
     };
     assert_eq!(graph.segment_durability.len(), 7);
+    graph.require_current_registry().unwrap();
+    assert_eq!(graph.invalid_commits, []);
     assert_eq!(
         graph.lineage_findings,
         [] as [(usize, purrdf_gts::v2::LineageFinding); 0]
     );
+    let (start, opener, predecessor, location) = assertion.unwrap();
+    let header = placed_header(&file, start);
+    assert_eq!(header.identifier().unwrap(), opener);
+    let at = usize::try_from(location.start).unwrap();
+    let frame = AuthorityFrame {
+        bytes: &file[at..at + usize::try_from(location.encoded).unwrap()],
+        registry: header.registry_version(),
+        opener,
+        predecessor,
+    };
+    let key_id = graph.signatures[0].checks[0].key_id;
+    let public = signer.verifying_key().to_bytes();
+    let keys = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            algorithm: 2,
+            key_id,
+            public_key: &public,
+        }],
+    );
+    assert_eq!(frame.verify(&keys).unwrap().unwrap().signer(), &key_id);
+    let moved = AuthorityFrame {
+        opener: state,
+        ..frame
+    };
+    assert!(matches!(
+        moved.verify(&keys).unwrap(),
+        Err(AuthorityRejection::Signature(_))
+    ));
+    let first_frame = AuthorityFrame {
+        predecessor: opener,
+        ..frame
+    };
+    assert!(matches!(
+        first_frame.verify(&keys).unwrap(),
+        Err(AuthorityRejection::Link)
+    ));
 }
 
 /// Protects P1 section 6.3a at the writer: a supplied dedicated segment with an

@@ -25,6 +25,14 @@ type assertion likewise stay out of the writable fields. A conditional
 count or datatype does not restrict the native field, but still applies
 when the original graph constraint is active.
 
+Use the same resource mapping for `LayoutBinding::new` and
+`emit_resource_shapes`. The example reads the selected book's rank and
+limit into two signed 16-bit fields. Both 9 and 10 fit in the rank field.
+After projecting each edit back to a canonical term, the emitted shape
+accepts 9 and rejects 10 because rank must be less than the limit of 10.
+The layout checks storage width and exact term fidelity. The shape checks
+the declared RDF datatype, cardinality and cross-field relation.
+
 Two books reference one author. The generated book and an application
 record derived with the resource attribute share one mapping. The example
 decodes the generated JSON into the application record and changes one
