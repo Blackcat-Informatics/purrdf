@@ -77,7 +77,7 @@ impl Account {
     pub(super) fn retain_missing<T>(
         &self,
         entries: Vec<T>,
-        error: fn(Shared<Vec<T>>) -> ShardQueryError,
+        error: impl FnOnce(Shared<Vec<T>>) -> ShardQueryError,
     ) -> ShardQueryError {
         let mut grant = self.grant();
         let mut memory = grant.memory();
@@ -106,7 +106,7 @@ impl Account {
 
 #[derive(Debug)]
 pub(super) struct Grant {
-    account: Account,
+    pub(super) account: Account,
     held: usize,
 }
 

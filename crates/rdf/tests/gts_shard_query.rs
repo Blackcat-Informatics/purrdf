@@ -42,18 +42,18 @@ const EMPTY: &str = "PREFIX e: <https://example.org/> SELECT ?g WHERE { GRAPH ?g
 type Requests = Mutex<Vec<(u8, u64, usize)>>;
 
 fn object<'a>(bytes: &'a [u8], tag: u8, log: &'a Requests) -> (u64, impl SnapshotRangeInput + 'a) {
-    object_withheld(bytes, tag, log, None)
+    object_withheld(bytes, tag, log, [])
 }
 
 fn object_withheld<'a>(
     bytes: &'a [u8],
     tag: u8,
     log: &'a Requests,
-    unavailable: Option<u64>,
+    unavailable: impl AsRef<[u64]> + 'a,
 ) -> (u64, impl SnapshotRangeInput + 'a) {
     (bytes.len() as u64, move |pos: u64, target: &mut [u8]| {
         log.lock().unwrap().push((tag, pos, target.len()));
-        if Some(pos) == unavailable {
+        if unavailable.as_ref().contains(&pos) {
             return Ok(None);
         }
         let start = usize::try_from(pos).unwrap();
@@ -388,6 +388,349 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
     ));
 }
 
+fn path_source() -> SnapshotProjection {
+    use purrdf_gts::v2::{Line, RdfFold, SegmentWriter, Term};
+    let mut fold = RdfFold::default();
+    let [a, b, c, graph, p, q] = ["urn:a", "urn:b", "urn:c", "urn:g", "urn:p", "urn:q"]
+        .map(|iri| fold.intern_term(Term::Iri(iri.into())).unwrap());
+    for (from, to, g) in [
+        (a, b, None),
+        (b, a, None),
+        (b, c, None),
+        (c, a, Some(graph)),
+    ] {
+        fold.add_line(Line::Quad([from, p, to], g)).unwrap();
+    }
+    let datatype = fold
+        .intern_term(Term::Iri(purrdf_xsd::datatype::XSD_INTEGER.into()))
+        .unwrap();
+    for (subject, lexical) in [(a, "07"), (b, "7"), (b, "8"), (c, "-2")] {
+        let value = fold
+            .intern_term(Term::Typed {
+                lexical: lexical.into(),
+                datatype,
+            })
+            .unwrap();
+        fold.add_line(Line::Quad([subject, q, value], None))
+            .unwrap();
+    }
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf(&fold).unwrap();
+    let state = writer.add_commit().unwrap();
+    visible_snapshot_projection(&writer.into_inner(), &hex::encode(&state))
+}
+
+// A certified miss can avoid the member. A hit still needs its source edge.
+#[test]
+fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses() {
+    use purrdf_gts::v2::snapshot::native::{NativePacking, QuadOrder, ShardInput};
+    use purrdf_gts::v2::snapshot::{
+        DescriptorFinding, DescriptorLimits, PageFamily, PageRequest, SnapshotBinding,
+        SnapshotOffer, SnapshotWriter,
+    };
+    use purrdf_rdf::gts::ShardPageMode;
+    use purrdf_sparql_eval::QueryGovernors;
+
+    let source = path_source();
+    let resident = dataset_from_gts_v2_fold(source.import()).unwrap();
+    let offer = |manifest| SnapshotOffer {
+        binding: SnapshotBinding {
+            manifest,
+            state: *source.state(),
+            variant: source.variant(),
+            authority: None,
+        },
+        dataset: *source.dataset_digest(),
+        position: (0, 1),
+    };
+    let log = Requests::default();
+    let select = |wire: &[u8]| {
+        let (size, input) = object(wire, 0, &log);
+        let mut reader = SnapshotReader::new(size, LIMITS.transport, input);
+        let catalog = reader.open(BootstrapRead::Exact, None).unwrap();
+        reader.select(&catalog, None).unwrap().unwrap()
+    };
+    let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let layout = writer
+        .write_native_layout(&source, NativePacking::default(), &[])
+        .unwrap();
+    let member = writer.publish(&[offer(layout)]).unwrap().0;
+    let selected = select(&member);
+    let engine = NativeSparqlEngine::new();
+    // Datatypes inside literals have no separate wire rank.
+    let families = [
+        PageFamily::Paths(0, 5),
+        PageFamily::Domains(0, 5),
+        PageFamily::Values(0, 6, 3),
+        PageFamily::Statistics(0, 6, 4),
+    ];
+    for required in [false, true] {
+        let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+        let layout = writer
+            .write_shard_set_with_pages(
+                &source,
+                QuadOrder::Spog,
+                &[ShardInput {
+                    source: &source,
+                    selected: &selected,
+                    upper: ShardBound::End,
+                    blank_map: &[],
+                }],
+                NativePacking {
+                    page_records: 1,
+                    ..NativePacking::default()
+                },
+                &families.map(|family| PageRequest { family, required }),
+            )
+            .unwrap();
+        let wire = writer.publish(&[offer(layout)]).unwrap().0;
+        let selection = select(&wire);
+        let set = NativeShardSet::open(&selection, [6; 32]).unwrap();
+        let (size, input) = object(&wire, 0, &log);
+        let mut reader = SnapshotReader::new(size, LIMITS.transport, input);
+        let trust = set
+            .reconstruct(&mut reader, &source, |_| {
+                let (size, input) = object(&member, 1, &log);
+                Ok(Some((size, input, &source)))
+            })
+            .unwrap()
+            .unwrap();
+        let proof = StrictShardProjection::certify(&set, trust, &source, &mut reader).unwrap();
+        let pages = families.map(|family| {
+            selection
+                .certify_pages(&mut reader, &source, family)
+                .unwrap()
+                .unwrap()
+        });
+        let mode = if required {
+            ShardPageMode::Required {
+                limits: DescriptorLimits {
+                    primaries: 4,
+                    matches: 4,
+                },
+                certificate: None,
+            }
+        } else {
+            ShardPageMode::Accelerator
+        };
+        let view = |deny, available: bool| {
+            let (bytes, requests) = (&member, &log);
+            ShardDatasetView::new(
+                &set,
+                &proof,
+                object_withheld(&wire, 0, requests, deny),
+                move |_| Ok(available.then(|| object(bytes, 1, requests))),
+                LIMITS,
+            )
+            .unwrap()
+        };
+        let accelerated = |deny, available| {
+            view(deny, available)
+                .with_query_pages(&selection, &pages, mode)
+                .unwrap()
+        };
+        let negative = "SELECT * WHERE { <urn:c> <urn:p>+ <urn:a> }";
+        let positive = "SELECT * WHERE { <urn:a> <urn:p>+ <urn:c> }";
+        let star = "SELECT ?s ?x WHERE { ?s <urn:q> ?x . ?s <urn:p> ?o } ORDER BY ?s ?x";
+        let withheld_statistics = [pages[3].entry().descriptor.payload.start];
+        if !required {
+            let indexed = accelerated(&[][..], true);
+            let iri = |name: &str| {
+                indexed
+                    .term_id_by_value(&TermValue::Iri(name.into()))
+                    .unwrap()
+                    .unwrap()
+            };
+            let (p, q) = (iri("urn:p"), iri("urn:q"));
+            // Two of the three q subjects also have p. The estimate
+            // rounds down and never replaces the manifest bound.
+            assert_eq!(
+                indexed.star_estimate(GraphMatch::Default, q, None, std::iter::once(p)),
+                Some(2)
+            );
+            assert_eq!(
+                indexed.star_estimate(GraphMatch::Named(iri("urn:g")), q, None, std::iter::once(p)),
+                None
+            );
+            assert_eq!(
+                indexed
+                    .workspace_candidate_bound(None, Some(q), None, GraphMatch::Default)
+                    .unwrap(),
+                view(&[], true)
+                    .workspace_candidate_bound(None, Some(q), None, GraphMatch::Default)
+                    .unwrap()
+            );
+            let held = engine
+                .query_fallible_view(
+                    &accelerated(&withheld_statistics, true),
+                    request(star),
+                    &QueryOptions::EMPTY,
+                )
+                .unwrap();
+            assert_eq!(held.result.solutions().unwrap().1.len(), 5);
+            assert_eq!(held.evidence.pages.characteristic_sets, 0);
+            assert!(matches!(
+                held.evidence.pages.first_finding,
+                Some(DescriptorFinding::Withheld(_))
+            ));
+        }
+        let range = "SELECT ?s ?x WHERE { ?s <urn:q> ?x FILTER(?x >= 7 && ?x <= 7) } ORDER BY ?s";
+        let promoted = "SELECT ?s WHERE { ?s <urn:q> ?x FILTER(?x >= 7.0) } ORDER BY ?s LIMIT 2";
+        for (query, excludes) in [
+            (star, false),
+            (range, false),
+            (promoted, false),
+            (negative, true),
+            (positive, false),
+            ("SELECT * WHERE { <urn:a> ^<urn:p>+ <urn:c> }", true),
+            ("SELECT * WHERE { <urn:c> ^<urn:p>+ <urn:a> }", false),
+            ("SELECT * WHERE { <urn:c> <urn:p>* <urn:c> }", false),
+            ("SELECT * WHERE { <urn:c> <urn:p>+ <urn:c> }", true),
+            ("SELECT * WHERE { <urn:a> <urn:p>+ <urn:a> }", false),
+            (
+                "SELECT * WHERE { GRAPH <urn:g> { <urn:c> <urn:p>+ <urn:a> } }",
+                false,
+            ),
+            ("SELECT * WHERE { <urn:c> <urn:p> ?o }", true),
+            (
+                "SELECT ?s WHERE { VALUES ?s { <urn:a> <urn:a> UNDEF } ?s <urn:p> ?o } ORDER BY ?s",
+                false,
+            ),
+        ] {
+            let plan = engine.prepare_query(query, None).unwrap();
+            let expected = engine
+                .query_prepared(&resident, &plan, &[], &QueryOptions::EMPTY)
+                .unwrap();
+            let core = engine
+                .query_prepared_fallible_view(
+                    &view(&[][..], true),
+                    &plan,
+                    &[],
+                    &QueryOptions::EMPTY,
+                )
+                .unwrap();
+            assert_eq!(expected.solutions(), core.result.solutions(), "{query}");
+            assert_eq!(core.evidence.pages.inspected, 0);
+            log.lock().unwrap().clear();
+            let answer = engine
+                .query_prepared_governed_fallible_view(
+                    &accelerated(&[], true),
+                    &plan,
+                    &[],
+                    &QueryOptions::EMPTY,
+                    &QueryGovernors::METERED,
+                )
+                .unwrap()
+                .into_complete()
+                .unwrap();
+            assert_eq!(expected.solutions(), answer.result.solutions(), "{query}");
+            if query == star && !required {
+                assert_eq!(answer.evidence.view.pages.characteristic_sets, 2);
+                assert_eq!(answer.result.solutions().unwrap().1.len(), 5);
+            } else if query == range {
+                assert_eq!(answer.evidence.view.pages.value_candidates, 2);
+                assert_eq!(answer.result.solutions().unwrap().1.len(), 2);
+            } else if query == promoted {
+                assert_eq!(answer.evidence.view.pages.value_candidates, 0);
+            }
+            if excludes {
+                assert_eq!(answer.evidence.view.pages.excluded, 1, "{query}");
+                assert!(
+                    log.lock().unwrap().iter().all(|&(tag, _, _)| tag == 0),
+                    "{query}"
+                );
+            }
+        }
+        assert!(matches!(
+            engine.query_fallible_view(
+                &accelerated(&[], false),
+                request(positive),
+                &QueryOptions::EMPTY,
+            ),
+            Err(FallibleSparqlError::Operational {
+                error: ShardQueryError::Incomplete(_),
+                ..
+            })
+        ));
+        let at = pages[0].entry().descriptor.payload.start;
+        let denied = [at, pages[1].entry().descriptor.payload.start];
+        let held = engine.query_fallible_view(
+            &accelerated(&denied, true),
+            request(negative),
+            &QueryOptions::EMPTY,
+        );
+        if required {
+            // Without coverage proof, supported pages can neither exclude the
+            // positive witness nor make a readable query unsupported.
+            let uncertified = view(&[], true)
+                .with_query_pages(&selection, &[], mode)
+                .unwrap();
+            let answer = engine
+                .query_fallible_view(&uncertified, request(positive), &QueryOptions::EMPTY)
+                .unwrap();
+            assert_eq!(answer.result.solutions().unwrap().1.len(), 1);
+            assert_eq!(answer.evidence.pages.excluded, 0);
+            assert_eq!(
+                answer.evidence.pages.first_finding,
+                Some(DescriptorFinding::Unverified)
+            );
+            // A bad value page decides the outcome even after an unverified
+            // or withheld domain page. Keep every missing extent as well.
+            let mut damaged = wire.clone();
+            let value = pages[2].entry().descriptor.payload;
+            damaged[usize::try_from(value.start).unwrap()] ^= 1;
+            let domain = pages[1].entry().descriptor.payload;
+            for withheld in [false, true] {
+                let unavailable = withheld.then_some(domain.start);
+                let damaged_view = ShardDatasetView::new(
+                    &set,
+                    &proof,
+                    object_withheld(&damaged, 0, &log, unavailable.as_slice()),
+                    |_| Ok(Some(object(&member, 1, &log))),
+                    LIMITS,
+                )
+                .unwrap()
+                .with_query_pages(&selection, &[], mode)
+                .unwrap();
+                let Err(FallibleSparqlError::Operational {
+                    error: ShardQueryError::UnsupportedDescriptor { finding, missing },
+                    ..
+                }) =
+                    engine.query_fallible_view(&damaged_view, request(range), &QueryOptions::EMPTY)
+                else {
+                    panic!("damaged required value payload must prevent a core answer");
+                };
+                assert_eq!(finding, DescriptorFinding::Payload);
+                assert_eq!(
+                    missing.as_ref().map(|m| m[0].location),
+                    withheld.then_some(domain)
+                );
+            }
+            let Err(FallibleSparqlError::Operational {
+                error: ShardQueryError::Missing(blocks),
+                ..
+            }) = held
+            else {
+                panic!("required path cannot be decided with both roots withheld");
+            };
+            assert_eq!(blocks.len(), denied.len());
+            for start in denied {
+                assert!(
+                    blocks
+                        .iter()
+                        .any(|b| !b.capacity && b.location.start == start)
+                );
+            }
+        } else {
+            let answer = held.unwrap();
+            assert_eq!(answer.result.solutions().unwrap().1.len(), 0);
+            assert!(
+                matches!(answer.evidence.pages.first_finding,Some(DescriptorFinding::Withheld(loc)) if loc.start==at)
+            );
+        }
+    }
+}
+
 fn literal_source(language: &str) -> SnapshotProjection {
     use purrdf_gts::v2::{Line, LiteralDirection, RdfFold, SegmentWriter, Term};
     let mut fold = RdfFold::default();
@@ -546,7 +889,7 @@ fn strict_shards_bind_datatypes_and_nested_terms_and_refuse_even_collision_free_
             let narrow = ShardDatasetView::new(
                 &set,
                 &proof,
-                object_withheld(&wire, 0, &log, Some(withheld)),
+                object_withheld(&wire, 0, &log, [withheld]),
                 |_| Ok(Some(object(&member, 1, &log))),
                 ShardQueryLimits { rows: 1, ..LIMITS },
             )

@@ -100,18 +100,6 @@ fn inspect(
     }
 }
 
-fn finding(value: DescriptorFinding) -> Json {
-    Json::from(match value {
-        DescriptorFinding::Binding => "binding",
-        DescriptorFinding::Unsupported => "unsupported",
-        DescriptorFinding::Withheld(_) => "withheld",
-        DescriptorFinding::Capacity(_) => "capacity",
-        DescriptorFinding::Certification(_) => "certification",
-        DescriptorFinding::Payload => "payload",
-        DescriptorFinding::Unverified => "unverified",
-    })
-}
-
 pub(super) fn observe(case: &Json, document: &Json) -> Json {
     let class = match text(&case["query"]["class"]) {
         "pattern_scan" => QueryClass::Pattern,
@@ -142,7 +130,7 @@ pub(super) fn observe(case: &Json, document: &Json) -> Json {
     if mode != "core_only" {
         assert!(required || mode == "accelerator");
         if card.is_some_and(|c| bindings[text(&c["binding"])] != *selected) {
-            findings.push(finding(DescriptorFinding::Binding));
+            findings.push(Json::from(DescriptorFinding::Binding.code()));
         } else {
             for row in array(&card.unwrap_or(case)["descriptors"]) {
                 if array(&case["disabled"]).contains(&row["id"])
@@ -171,7 +159,7 @@ pub(super) fn observe(case: &Json, document: &Json) -> Json {
                     DescriptorEffect::Candidates | DescriptorEffect::Exclusion => {
                         used.push(row["id"].clone());
                     }
-                    DescriptorEffect::Finding(value) => findings.push(finding(value)),
+                    DescriptorEffect::Finding(value) => findings.push(Json::from(value.code())),
                     DescriptorEffect::Ignored | DescriptorEffect::Bound => {}
                 }
             }

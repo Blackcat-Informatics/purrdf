@@ -1222,6 +1222,24 @@ pub trait DatasetView {
         Ok(None)
     }
 
+    /// Prove that no positive-length path of this predicate connects the
+    /// bound endpoints in this graph. A self path requires a cycle. Only
+    /// complete evidence for the current selection permits `true`. A
+    /// `false` result requires ordinary traversal to decide membership.
+    /// Evaluate any zero-length alternative separately.
+    ///
+    /// # Errors
+    /// Returns the original read error when required evidence is unavailable.
+    fn excludes_positive_path(
+        &self,
+        _from: Self::Id,
+        _predicate: Self::Id,
+        _to: Self::Id,
+        _graph: GraphMatch<Self::Id>,
+    ) -> Result<bool, Self::ReadError> {
+        Ok(false)
+    }
+
     /// A size hint for the number of quads, if known.
     fn len_hint(&self) -> Option<u64> {
         None
@@ -1347,6 +1365,20 @@ pub trait DatasetView {
         g: GraphMatch<Self::Id>,
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_;
 
+    /// Ordinary candidates for a conjunctive value filter on the object.
+    /// Preserve the planned order, multiplicity and graph scope. Omit a
+    /// candidate only when a certified comparison rules it out. Include
+    /// all residuals and leave exact evaluation to the caller.
+    fn quads_for_value_range(
+        &self,
+        plan: &Self::ProbePlan,
+        [s, p, o]: [Option<Self::Id>; 3],
+        graph: GraphMatch<Self::Id>,
+        _range: crate::AnnotationValueRange<'_>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        self.quads_for_pattern_with_plan(plan, s, p, o, graph)
+    }
+
     /// An upper-bound cardinality estimate for `(s, p, o, g)`, FOR COST RANKING ONLY
     /// (never an exact `COUNT`). The default materializes the pattern and counts it;
     /// a backend with index bounds overrides this with an `O(log n)` estimate.
@@ -1414,6 +1446,22 @@ pub trait DatasetView {
         AccessCost::from_cardinality(
             self.cardinality_estimate(pattern.s, pattern.p, pattern.o, pattern.g),
         )
+    }
+
+    /// Estimate the rows of a predicate in a single graph after restricting
+    /// its subject variable to those with all the companion predicates.
+    /// The object, when given, is a constant. Return `None` for unknown scopes.
+    /// Use only to rank joins. Even zero cannot exclude a candidate, bound
+    /// allocation or decide a count. Include these inputs in the statistics
+    /// fingerprint when supplying estimates.
+    fn star_estimate(
+        &self,
+        _graph: GraphMatch<Self::Id>,
+        _predicate: Self::Id,
+        _object: Option<Self::Id>,
+        _companions: impl Iterator<Item = Self::Id> + Clone,
+    ) -> Option<u64> {
+        None
     }
 
     /// The number of distinct interned terms this view addresses.
@@ -2756,6 +2804,17 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     }
 
     #[inline]
+    fn excludes_positive_path(
+        &self,
+        from: Self::Id,
+        predicate: Self::Id,
+        to: Self::Id,
+        graph: GraphMatch<Self::Id>,
+    ) -> Result<bool, Self::ReadError> {
+        (**self).excludes_positive_path(from, predicate, to, graph)
+    }
+
+    #[inline]
     fn len_hint(&self) -> Option<u64> {
         (**self).len_hint()
     }
@@ -2809,6 +2868,17 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     }
 
     #[inline]
+    fn quads_for_value_range(
+        &self,
+        plan: &Self::ProbePlan,
+        bounds: [Option<Self::Id>; 3],
+        graph: GraphMatch<Self::Id>,
+        range: crate::AnnotationValueRange<'_>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        (**self).quads_for_value_range(plan, bounds, graph, range)
+    }
+
+    #[inline]
     fn cardinality_estimate(
         &self,
         s: Option<Self::Id>,
@@ -2832,6 +2902,17 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     #[inline]
     fn cost(&self, pattern: ProbePattern<Self::Id>, plan: &Self::ProbePlan) -> AccessCost {
         (**self).cost(pattern, plan)
+    }
+
+    #[inline]
+    fn star_estimate(
+        &self,
+        graph: GraphMatch<Self::Id>,
+        predicate: Self::Id,
+        object: Option<Self::Id>,
+        companions: impl Iterator<Item = Self::Id> + Clone,
+    ) -> Option<u64> {
+        (**self).star_estimate(graph, predicate, object, companions)
     }
 
     #[inline]

@@ -208,6 +208,8 @@ pub(super) fn prepare<'a, D: DatasetView>(
     key.field(DOMAIN.as_bytes())?;
     key.field(statistics.source().as_bytes())?;
     key.number(statistics.fingerprint())?;
+    // View-specific star estimates can differ for the same statistics owner.
+    key.number(dataset.stats_fingerprint())?;
     key.number(dataset.term_count())?;
     let support = dataset.statement_indexes();
     key.field(&[

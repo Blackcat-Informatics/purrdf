@@ -82,6 +82,18 @@ fn descriptor_block<R: SnapshotRangeInput>(
 }
 
 impl DescriptorRef {
+    /// Compare the claim shared by primary and secondary catalog entries
+    /// under P10 QS-12. Packing may change the offset and encoded length.
+    /// Authenticate the located bytes and check the selection separately.
+    #[must_use]
+    pub fn same_claim(self, other: Self) -> bool {
+        self.kind == other.kind
+            && self.revision == other.revision
+            && self.coverage == other.coverage
+            && self.payload.digest == other.payload.digest
+            && self.payload.decoded == other.payload.decoded
+    }
+
     /// Read and authenticate the descriptor root at the catalog location.
     ///
     /// # Errors
@@ -503,10 +515,7 @@ impl Projection {
                 if *remaining & bit == 0 {
                     return Err(SnapshotError::Catalog(CatalogProblem::Projection));
                 }
-                if primary.coverage != entry.coverage
-                    || primary.payload.digest != entry.payload.digest
-                    || primary.payload.decoded != entry.payload.decoded
-                {
+                if !primary.same_claim(entry) {
                     return Err(SnapshotError::Catalog(CatalogProblem::Identity));
                 }
                 *remaining &= !bit;

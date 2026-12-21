@@ -27,6 +27,31 @@ trait PairSource<I: ViewTermId>: Send {
     fn next(&mut self) -> Result<Option<Pair<I>>, EvalError>;
 }
 
+impl<D: DatasetView + Sync> PathCtx<'_, D> {
+    fn excludes_bound_pair(&self, from: D::Id, to: D::Id) -> Result<bool, EvalError> {
+        use super::{GraphScope, PathOp};
+
+        let GraphScope::One(graph) = self.scope else {
+            return Ok(false);
+        };
+        if self.stopped() || (from == to && self.program.is_reflexive()) {
+            return Ok(false);
+        }
+        let (root, forward) = self.program.normalize_direction(ROOT_OP, true);
+        let (PathOp::OneOrMore(inner) | PathOp::ZeroOrMore(inner)) = self.program.ops[root] else {
+            return Ok(false);
+        };
+        let (step, forward) = self.program.normalize_direction(inner, forward);
+        let PathOp::Predicate(Some(predicate)) = self.program.ops[step] else {
+            return Ok(false);
+        };
+        let (s, o) = if forward { (from, to) } else { (to, from) };
+        self.dataset
+            .excludes_positive_path(s, predicate, o, graph)
+            .map_err(|error| self.workspace.source_error(error))
+    }
+}
+
 struct Pairs<'d, D: DatasetView + Sync> {
     ctx: PathCtx<'d, D>,
     mode: Mode<D::Id>,
@@ -109,6 +134,9 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
                     self.started = true;
                     if !self.bag {
                         let root = *subject;
+                        if self.ctx.excludes_bound_pair(root, *object)? {
+                            return Ok(None);
+                        }
                         // A set membership probe keeps its original coalesced witness.
                         let reached = reach(ROOT_OP, *subject, true, &self.ctx)?;
                         self.ctx.storage.check()?;

@@ -98,6 +98,22 @@ pub enum DescriptorFinding {
     Certification(SnapshotLocation),
 }
 
+impl DescriptorFinding {
+    /// P10 finding name, independent of the affected extent.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Binding => "binding",
+            Self::Unsupported => "unsupported",
+            Self::Withheld(_) => "withheld",
+            Self::Capacity(_) => "capacity",
+            Self::Certification(_) => "certification",
+            Self::Payload => "payload",
+            Self::Unverified => "unverified",
+        }
+    }
+}
+
 /// Conclusion for the selected class after applying all deciding evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DescriptorOutcome {
@@ -329,6 +345,20 @@ pub struct DescriptorCore<'a> {
     manifest: Option<&'a [u8; 32]>,
     grade: NativeAnswerGrade,
     matches: u64,
+}
+
+impl<'a> DescriptorCore<'a> {
+    /// Start with no verified rows before opening a core cursor. A verified
+    /// exclusion can decide absence. An incomplete decision without a
+    /// missing obligation requires the ordinary scan for a witness.
+    #[must_use]
+    pub const fn unscanned(binding: &'a super::SnapshotBinding) -> Self {
+        Self {
+            manifest: Some(&binding.manifest.digest),
+            grade: NativeAnswerGrade::Incomplete,
+            matches: 0,
+        }
+    }
 }
 
 impl<'a> From<&'a NativeAnswer<[u64; 4]>> for DescriptorCore<'a> {

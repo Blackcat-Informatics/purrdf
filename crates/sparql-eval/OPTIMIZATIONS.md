@@ -8,6 +8,16 @@ contract; this file covers cost.
 
 ## Automatic
 
+- **Certified path and value probes.** Bound repetitions of one predicate
+  can use a graph-specific proof of absence. Zero-length alternatives
+  and positive witnesses use ordinary path semantics. Direct conjunctive
+  filters lend parsed bounds to the object scan. Eligible backends can
+  skip disjoint value ranges while the full filter still checks every
+  returned candidate. For one graph the join planner can rank patterns
+  sharing a subject variable by the estimated number of rows whose
+  subjects have every requested predicate. A zero estimate has no
+  exclusion force and cannot reduce a workspace bound.
+
 - **Interned evaluation.** Constants resolve to a dataset id once; solutions are compared as
   integers; a computed `FILTER`/`BIND` value that already exists in the dataset is promoted
   to its interned id.

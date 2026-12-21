@@ -4,6 +4,7 @@
 //! A strict RDF query session over a certified P10 public shard set.
 
 mod account;
+mod pages;
 mod ranges;
 mod terms;
 pub use terms::ShardTermGuard;
@@ -29,6 +30,8 @@ use purrdf_lex::allocation::{Memory, Resident, Shared, StorageError};
 use super::dataset_from_gts_v2_snapshot;
 use crate::{RdfDiagnostic, TermValue};
 use account::{Account, Grant};
+use pages::{AccessPlan, PageAccess, PageProbe};
+pub use pages::{ShardPageEvidence, ShardPageMode};
 use ranges::{Cached, Sources};
 
 /// A global P10 rank or a datatype IRI which exists only inside literals.
@@ -57,6 +60,8 @@ pub struct ShardQueryEvidence {
     pub selection: ShardSetIdentity,
     /// Physical reads and native decoding since this view was opened.
     pub traffic: SnapshotTraffic,
+    /// Descriptor probes, exclusions and findings for this operation.
+    pub pages: ShardPageEvidence,
     /// Current charge for caches, rows, term guards, retained missing-data evidence and evaluator reservations.
     pub live_bytes: u64,
     /// Highest simultaneous charged workspace. This excludes native decode buffers and
@@ -70,6 +75,13 @@ pub struct ShardQueryEvidence {
 pub enum ShardQueryError {
     /// The certificate, source and requested publication disagree.
     Selection,
+    /// A required descriptor lacks a supported coverage law or payload.
+    UnsupportedDescriptor {
+        /// First required claim that made this class unsupported.
+        finding: purrdf_gts::v2::snapshot::DescriptorFinding,
+        /// Other deciding extents withheld or over budget in the same probe.
+        missing: Option<Shared<Vec<purrdf_gts::v2::snapshot::native::MissingSnapshotBlock>>>,
+    },
     /// Strict RDF conversion refused a projected term.
     Rdf(Shared<RdfDiagnostic>),
     /// Normalization would change term identity or projected quad multiplicity.
@@ -78,7 +90,7 @@ pub enum ShardQueryError {
     Native(Shared<SnapshotError>),
     /// Required member intervals or authenticated blocks could not be obtained.
     Incomplete(Shared<Vec<MissingShard>>),
-    /// A required dictionary or graph page could not be obtained.
+    /// Required dictionary, graph or descriptor pages could not be obtained.
     Missing(Shared<Vec<purrdf_gts::v2::snapshot::native::MissingSnapshotBlock>>),
     /// A row, workspace or output limit was reached.
     Capacity,
@@ -105,6 +117,11 @@ impl fmt::Display for ShardQueryError {
                 f.write_str("strict RDF conversion changes the selected bytewise snapshot")
             }
             Self::Selection => f.write_str("snapshot RDF proof and selection disagree"),
+            Self::UnsupportedDescriptor { finding, .. } => write!(
+                f,
+                "unsupported required snapshot descriptor ({})",
+                finding.code()
+            ),
             Self::Storage(e) => e.fmt(f),
             Self::Interrupted => f.write_str("snapshot read interrupted by a panicking callback"),
             Self::Term => f.write_str("term outside the certified snapshot RDF domain"),
@@ -134,6 +151,10 @@ purrdf_lex::variant_from!(ShardQueryError { Storage(StorageError) });
 impl purrdf_hash::error::StructuredError for ShardQueryError {
     purrdf_hash::error_visit! {
         Selection => "gts-shard-query-selection" {},
+        UnsupportedDescriptor { finding, missing } => "gts-shard-query-unsupported-descriptor" {
+            "finding" => Text(finding.code()),
+            "entries" => List(missing.as_deref().map_or(&[][..], Vec::as_slice).iter().map(|e| purrdf_hash::error::ErrorValue::Record(e)))
+        },
         Normalization => "gts-shard-query-normalization" {},
         Rdf(e) => "gts-shard-query-rdf" { "cause" => Cause(&**e) },
         Native(e) => "gts-shard-query-native" { "cause" => Cause(&**e) },
@@ -307,6 +328,7 @@ pub struct ShardQueryLimits {
 struct Operation<R, F, T> {
     reader: SnapshotReader<Cached<R>>,
     members: Sources<F, T>,
+    pages: ShardPageEvidence,
 }
 
 /// A fresh, fallible SPARQL dataset view over a certified immutable shard set.
@@ -314,6 +336,7 @@ struct Operation<R, F, T> {
 pub struct ShardDatasetView<'a, R, F, T> {
     set: &'a NativeShardSet,
     proof: &'a StrictShardProjection,
+    pages: Option<PageAccess<'a>>,
     operation: Mutex<Operation<R, F, T>>,
     account: Account,
     limits: ShardQueryLimits,
@@ -352,7 +375,12 @@ where
         Ok(Self {
             set,
             proof,
-            operation: Mutex::new(Operation { reader, members }),
+            pages: None,
+            operation: Mutex::new(Operation {
+                reader,
+                members,
+                pages: ShardPageEvidence::default(),
+            }),
             account,
             limits,
         })
@@ -401,6 +429,7 @@ where
         p: Option<ShardTermId>,
         o: Option<ShardTermId>,
         g: GraphMatch<ShardTermId>,
+        range: Option<purrdf_core::AnnotationValueRange<'_>>,
     ) -> Result<(Vec<[u64; 4]>, Grant), ShardQueryError> {
         let mut grant = self.account.grant();
         let pattern = || {
@@ -423,25 +452,60 @@ where
             return Ok((Vec::new(), grant));
         };
         self.read(|op| {
-            let answer = self.set.scan_with_row_memory(
-                &mut op.reader,
-                &self.proof.trust,
-                pattern,
-                QuadOrder::Spog,
-                self.limits.rows,
-                |m| op.members.resolve(m),
-                &mut grant.memory(),
-            )?;
-            if !answer.missing.is_empty() {
-                return Err(self
-                    .account
-                    .retain_missing(answer.missing, ShardQueryError::Incomplete));
-            }
-            if answer.output_limited {
-                return Err(ShardQueryError::Capacity);
-            }
-            Ok((answer.rows, grant))
+            let plan = match &self.pages {
+                Some(pages) => pages.plan(
+                    op,
+                    PageProbe::Pattern(pattern, range),
+                    self.limits.rows,
+                    &mut grant,
+                )?,
+                None => AccessPlan::Core,
+            };
+            let rows = match plan {
+                AccessPlan::Core => self.core_rows(op, pattern, &mut grant)?,
+                AccessPlan::Absent => Vec::new(),
+                AccessPlan::Values(rows) => {
+                    for candidate @ &[s, _, o, _] in &rows {
+                        let mut exact = pattern;
+                        exact.slots[0] = NonZeroU64::new(s);
+                        exact.slots[2] = NonZeroU64::new(o);
+                        let mut scratch = self.account.grant();
+                        let witnesses = self.core_rows(op, exact, &mut scratch)?;
+                        if witnesses.as_slice() != core::slice::from_ref(candidate) {
+                            return Err(ShardQueryError::Selection);
+                        }
+                    }
+                    rows
+                }
+            };
+            Ok((rows, grant))
         })
+    }
+
+    fn core_rows(
+        &self,
+        op: &mut Operation<R, F, T>,
+        pattern: NativePattern,
+        grant: &mut Grant,
+    ) -> Result<Vec<[u64; 4]>, ShardQueryError> {
+        let answer = self.set.scan_with_row_memory(
+            &mut op.reader,
+            &self.proof.trust,
+            pattern,
+            QuadOrder::Spog,
+            self.limits.rows,
+            |m| op.members.resolve(m),
+            &mut grant.memory(),
+        )?;
+        if !answer.missing.is_empty() {
+            return Err(self
+                .account
+                .retain_missing(answer.missing, ShardQueryError::Incomplete));
+        }
+        if answer.output_limited {
+            return Err(ShardQueryError::Capacity);
+        }
+        Ok(answer.rows)
     }
 }
 
@@ -497,7 +561,22 @@ where
         o: Option<Self::Id>,
         g: GraphMatch<Self::Id>,
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
-        let result = self.scan(s, p, o, g);
+        self.quads_for_value_range(
+            &(),
+            [s, p, o],
+            g,
+            purrdf_core::AnnotationValueRange::default(),
+        )
+    }
+    fn quads_for_value_range(
+        &self,
+        (): &(),
+        [s, p, o]: [Option<Self::Id>; 3],
+        g: GraphMatch<Self::Id>,
+        range: purrdf_core::AnnotationValueRange<'_>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        let filtered = range.lower.is_some() || range.upper.is_some();
+        let result = self.scan(s, p, o, g, filtered.then_some(range));
         result
             .into_iter()
             .flat_map(move |(rows, grant)| {
@@ -519,6 +598,37 @@ where
             .take_while(|_| self.read_error().is_none())
     }
     fn probe_plan(&self, _: bool, _: bool, _: bool, _: GraphMatch<Self::Id>) {}
+    fn excludes_positive_path(
+        &self,
+        from: Self::Id,
+        predicate: Self::Id,
+        to: Self::Id,
+        graph: GraphMatch<Self::Id>,
+    ) -> Result<bool, Self::ReadError> {
+        let Some(pages) = &self.pages else {
+            return Ok(false);
+        };
+        let [Id::Wire(s), Id::Wire(p), Id::Wire(o)] = [from.0, predicate.0, to.0] else {
+            return Ok(false);
+        };
+        let g = match graph {
+            GraphMatch::Default => 0,
+            GraphMatch::Named(ShardTermId(Id::Wire(rank))) => rank.get(),
+            _ => return Ok(false),
+        };
+        let probe = PageProbe::Path {
+            graph: g,
+            predicate: p.get(),
+            from: s.get(),
+            to: o.get(),
+        };
+        self.read(|op| {
+            Ok(matches!(
+                pages.plan(op, probe, self.limits.rows, &mut self.account.grant())?,
+                AccessPlan::Absent
+            ))
+        })
+    }
     fn quads_for_pattern_with_plan(
         &self,
         (): &(),
@@ -568,13 +678,26 @@ where
         let bound = self.cardinality_estimate(s, p, o, g);
         self.read_error().map_or(Ok(Some(bound)), Err)
     }
+    fn star_estimate(
+        &self,
+        graph: GraphMatch<Self::Id>,
+        predicate: Self::Id,
+        object: Option<Self::Id>,
+        companions: impl Iterator<Item = Self::Id> + Clone,
+    ) -> Option<u64> {
+        self.pages
+            .as_ref()?
+            .statistics
+            .as_ref()?
+            .estimate(graph, predicate, object, &companions)
+    }
     fn stats_fingerprint(&self) -> u64 {
         // The certified manifest commits to every count used by the planner.
-        u64::from_be_bytes(
-            self.set.identity().manifest[..8]
-                .try_into()
-                .expect("manifest digests contain 32 bytes"),
-        )
+        let estimates = self
+            .pages
+            .as_ref()
+            .is_some_and(|pages| pages.statistics.is_some());
+        purrdf_hash::fixed::hash_one(&(self.set.identity().manifest, estimates))
     }
     fn term_count(&self) -> u64 {
         self.proof.term_count
@@ -621,6 +744,7 @@ where
         let evidence = ShardQueryEvidence {
             selection: self.set.identity(),
             traffic: op.reader.traffic(),
+            pages: op.pages,
             live_bytes: book.live,
             peak_bytes: book.peak,
         };
