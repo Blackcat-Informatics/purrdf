@@ -277,6 +277,7 @@ impl<'a> EpochKey<'a> {
         let (sealed, commitment) = rest.split_at(rest.len() - 32);
         let (body, tag) = sealed.split_at(sealed.len() - 16);
         let mut plain = Plain(super::copy(body)?);
+        meter.copied(body.len() as u64);
         // Preflight the full budget before spending a lifetime reservation.
         reserve_open(&mut meter.preview(), content.len(), length)?;
         if !self.report(None).failures.permits(1) {
@@ -356,6 +357,7 @@ impl Writer<'_, '_> {
         stored.try_reserve_exact(padded + 80)?;
         stored.extend(salt);
         stored.extend_from_slice(bytes);
+        meter.copied(bytes.len() as u64);
         stored.resize(32 + padded, 0);
         let Ok(tag) = cipher.encrypt_in_place_detached(&derived.nonce, &aad, &mut stored[32..])
         else {

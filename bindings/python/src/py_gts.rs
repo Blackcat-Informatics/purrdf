@@ -1019,6 +1019,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(to_rdf_xml, m)?)?;
     m.add_function(wrap_pyfunction!(from_rdf_xml, m)?)?;
     crate::py_gts_dataset::register(m)?;
+    m.add_function(wrap_pyfunction!(crate::py_gts_state::access_gts_state, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_state::verify_gts_receipt,
+        m
+    )?)?;
     m.add_class::<crate::py_gts_sources::PyGtsSourceTerms>()?;
     m.add_function(wrap_pyfunction!(
         crate::py_gts_sources::select_gts_source_index,

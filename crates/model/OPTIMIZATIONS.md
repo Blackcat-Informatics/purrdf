@@ -124,6 +124,10 @@ to borrow an exact declared spelling and admit a copy of any other key.
   an enum or reference field and of a field governed by a presence map, since
   only those can hold a stored value that a read refuses; no other element is
   read.
+- `Layout::read_parts` decodes one element from the bytes covering
+  its span and the byte containing its presence bit, if any. This
+  avoids allocating an image for an authenticated range read. The
+  caller must bind both ranges to the same verified selection.
 
 The layout spends space only on its declaration: the 132-byte pair fixture
 holds 128 bytes of values and a 4-byte presence bitmap, and the 256-byte

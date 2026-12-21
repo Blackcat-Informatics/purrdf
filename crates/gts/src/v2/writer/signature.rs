@@ -115,6 +115,35 @@ purrdf_lex::variant_from!(SignatureWriteError {
 purrdf_lex::variant_from!(SegmentWriteError { Signature(SignatureWriteError) });
 
 impl<W: Write> SegmentWriter<W> {
+    // P12 statements sign their ordinary, complete blob directly. Stage
+    // the frame and self-check its signature before appending any bytes.
+    pub(in crate::v2) fn attest_blob(
+        &mut self,
+        bytes: &[u8],
+        key: &composite::SigningKey,
+        mode: CompositeSigning<'_>,
+    ) -> Result<super::ValueName, SegmentWriteError> {
+        let name = super::ValueName::of(bytes);
+        let previous = self.append_head()?;
+        let mut body = Buffer::default();
+        let identifier = write_frame_body(&mut body, &previous, FrameType::Blob, bytes, |out| {
+            super::write_blob_content(out, &name.digest, None)
+        })?;
+        let records = prepare_signatures(
+            &[SigningKeyRef::Composite(key)],
+            &self.opener,
+            &identifier,
+            mode,
+        )?;
+        self.append_with(FrameType::Blob, |out, _| {
+            out.write_all(&body.0)?;
+            out.write_all(&records.0)?;
+            Ok(identifier)
+        })?;
+        self.retain_blob(name, true, None)?;
+        Ok(name)
+    }
+
     /// Append a commit with individually self-verified composite signatures.
     ///
     /// Supply dedicated component keys for composite signers. The signature

@@ -217,10 +217,18 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   Ordinary reads omit that table. The authenticated original supplies
   the inner input directly. The host must admit both reads and protect
   the retained plaintext. See [private delivery](STATE.md#deliver-an-intact-release).
+- **Page membership.** A pinned lookup reads the opener, one decision
+  and one page. Full directory verification fetches the other selected
+  identifiers without their payloads. A compact proof trades those
+  requests for at most two directory chunks and sixteen sibling values.
+  The verifier retains one offset per coordinate in a single bank.
+  A field with a separate presence page requires a second page check.
+  See [page access](STATE.md#verify-one-page-or-field) for the trust
+  and disclosure limits.
 - **Two banks for working state.** Each logical page has two physical
   slots. A transaction replaces only changed pages in their opposite
-  banks and publishes one decision. A one-bit edit still requires
-  whole-image verification and the full directory digest. Recovery
+  banks and publishes one decision. Even a one-bit edit binds the
+  whole image and the full directory digest. Independent recovery
   reads a stable file and authenticates both decisions and the winning
   pages. The host retains the previous selection across publication.
   See [working state](STATE.md) for resource accounting and limits.
@@ -229,6 +237,14 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   includes resetting the file to its initial bytes. The append comparison
   starts with verified immutable objects. The direct edit measures only
   the raw field store. No measurement includes durable storage latency.
+- **Repeated publication.** With [continuous protection](STATE.md#reuse-verification-under-an-exclusive-fence),
+  a writer can retain a verified file, image and directory in private
+  memory. It reads both decisions and changed slots and hashes changed
+  chunks and their ancestors. Budget the entire retained set. The first
+  edit builds both trees and short images can cost more to retain than
+  to verify again. The `v2_state` repeated edit cases compare full reads,
+  establishment and continued use with simulated storage version checks.
+  The simulation excludes the cost of providing storage protection.
 
 ## Opt-in
 

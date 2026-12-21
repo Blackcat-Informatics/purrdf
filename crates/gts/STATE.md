@@ -67,6 +67,81 @@ Use `representation_pin` over the entire byte snapshot for range delivery.
 Retain that exact snapshot across requests. Damage to an inactive slot
 changes this validator even if the selected generation remains unchanged.
 
+## Verify one page or field
+
+Use `Recovery::decision_pin` under a trusted full recovery or supply
+an independent attestation of that result. Bind the immutable prefix
+and exact representation to the release. Keep a shared lock or take
+an immutable snapshot. A network adapter must enforce a strong
+validator on each range and report the identity observed in its
+response. Abort the operation on any change.
+
+Implement `RangeSource::authorize` to require that binding, the
+decision, the audience and the requested disclosure. Keep intermediate
+directory bytes and equality information inside the verifier. Require
+a separate proof grant to export them through `Recovery::prove_page`.
+The proof includes adjacent identifiers. Restrict its handling even
+when no opening key accompanies it.
+
+Choose `Membership::Directory` to check selected identifiers at their
+computed offsets, or pass a single compact proof for each required
+coordinate. Never retry a contradiction with another method. Use
+`PageGrant::read_page` for a whole logical page. Use
+`PageGrant::read_field` to lend only the typed value to the recipient.
+The latter also checks a distant presence bit under the same decision.
+An absent element must contain zero value bits.
+
+Membership proves no other page, whole image, durability or freshness.
+Measure range requests in the adapter. Read the separate operation
+meters for fetched bytes, proof bytes, decoded data and hash work.
+
+### Host callbacks
+
+Call `access_gts_state` in Python or `accessGtsState` in JavaScript
+with the exact release prefix, independent pins, synchronous host,
+operation and position. Pass the release read limits and ten operation
+ceilings in `Charges` order. Use bytes and unsigned integers in Python,
+and Uint8Array and BigInt in JavaScript. The returned `charges` include
+prefix admission. Native refusals carry the charges accepted before
+the refusal and retain the first host exception as `__cause__` or
+`hostCause`.
+
+Use the following fields for the trusted record. All digests and opaque
+identifiers occupy 32 bytes.
+
+| Scope | Fields |
+| --- | --- |
+| Release | `release`, `definition`, `definition_length`, `instance`, `epoch` |
+| Nonzero epoch | `previous_definition`, `previous_definition_length`, `previous_manifest`, `previous_manifest_length` |
+| Decision | `decision`, `bank`, `generation`, `image`, `manifest`, `manifest_length`, `invocation`, `request` |
+| Host | `identity`, `length`, `validator`, `audience` |
+
+For `page` or `proof`, the position is a zero-based coordinate. For
+`field`, supply the field identifier and its zero-based `index`.
+Omit `proof` for directory verification. Supply `presence` as a
+second proof or the string `directory` exactly when the presence
+bit occupies another page. Only `proof` returns directory evidence.
+It requires full recovery and explicit permission to disclose the proof.
+
+Keep the host inside the trusted verifier. Implement these methods.
+
+- `authorize(decision, audience, identity, length, validator, kind, position, index)`
+  checks the exact grant throughout the operation. For private
+  verification require authority to handle the selection, neighbouring
+  identifiers and equality information internally, even for a field read.
+- `fetch(identity, length, validator, offset, count)` returns the observed
+  `identity`, `length`, `validator` and exact `data` in one record. Return
+  None or null for a missing range. Raise an exception on transport failure.
+- For private slots, `key(name)` supplies the 32-byte assigned secret or
+  None or null. Keep its source and lifetime under host protection.
+  `remaining()` reports remaining failed opens. `opening()` durably
+  reserves one attempt and returns its unsigned token. Zero is valid.
+  Use None or null for an unknown count or unavailable reservation.
+  Never return a boolean. `verified(token)` refunds that exact reservation.
+  `report(remaining, lostBank)` notifies the custodian. Missing report
+  fields use None or undefined. Both notifications must complete
+  synchronously and return None or undefined.
+
 ## Publish and reconcile
 
 The host implements `Storage`. It must exclude other writers, readers
@@ -98,6 +173,94 @@ the witnessed head before and after the barrier and independent reread.
 Publish the immutable image before its manifest in a separate carrier.
 Revision 1 slots permit recovery and freeze only. Mixed slot revisions
 are invalid. The slot revision is independent of the segment registry.
+
+## Reuse verification under an exclusive fence
+
+Use `Session::new(maximum_retained)` for repeated edits of one
+protected object. Call `Session::transact` with the same inputs as
+`Release::transact` and the admitted release. Keep the session inside
+the private boundary of the recovered image. Discard it before releasing
+the fence. Freeze, handoff and reconciliation require independent reads.
+
+Implement `Storage::continuity` only when the host detects every change
+to every byte, including corruption, rollback and writes through other
+handles. Bind the fence to the object, writer, grants and key assignment.
+Return an exact version on each check. Advance that version under the
+same fence only for the admitted writes. Retire the fence on any
+unexplained change. Keep the ordinary authority, key ledger, extent,
+durability and witness checks in force.
+
+Read `Session::traffic` after each attempt. `Full` covers ordinary reads,
+unavailable protection, insufficient retention and retries.
+`Establish` starts with full recovery and a full durable reread.
+`Reuse` checks both decisions and verifies changed slots from storage.
+Both protected methods retain the file mirror, selected image, page
+generations and directory with separate bounded hash trees. The
+directory includes selection bits and identifiers. Each tree holds
+twice the number of 1024-byte chunks minus one node.
+
+For a new submission, loss of continuity before writing discards the
+retained evidence and restarts full verification under the remaining
+budget. Once a matching request is recognized, recovery is the only
+permitted operation. Loss of continuity during reconciliation or after
+a write gives an indeterminate outcome. Keep the file fenced. The
+traffic report counts actual range requests in bytes, hash inputs,
+payload copies, writes submitted and storage retained. Measure any
+work inside the storage adapter separately. The meter still charges
+the full logical verification and additional work for the trees.
+
+## Verify a decision receipt
+
+Two requests can publish identical image and manifest bytes. Use
+`Release::publish_attested` to bind a specific request to the decision
+that published it. Keep the writer fence through the final authority
+check. The host verifies publication history and witnesses the new head.
+The engine rereads and freezes that head, signs the receipt blob directly
+and writes a covering commit in a separate immutable carrier.
+
+Check the publication result before the receipt result. A signing or
+disclosure failure leaves the published edit in place. A retry supplies
+no new receipt. Retain the complete original carrier, release, request,
+image, manifest and independent evidence under the applicable retention
+policy. Preserve the exact bytes across export or migration. Use private
+delivery for confidential content and verify inside the authorized host.
+
+Call `Release::verify_receipt` with the original objects. Compare each of
+the six judgments independently. Verify the signature with the held
+key. Authority also requires P6 trust and a matching grant.
+A different invocation gives `mismatch`. Reusing the invocation
+for another request gives `conflict`. Direct decision verification needs
+the original publication record. A grant permitting reliance on the
+signer alone can give `attested` when that record is absent.
+A matching manifest without a witnessed decision gives `unknown`
+freshness. A conflicting decision at that head gives `invalid`. An
+older publication can remain verifiable and `stale`. Never use these
+results to authorize a retry, execution, validation or effect delivery.
+
+### Receipt inputs for Python and JavaScript
+
+Pass the immutable prefix, complete carrier, canonical P1 request,
+logical image and unsigned manifest in that order. Keep both optional
+manifest fields absent. Supply a separate trusted record, requested
+purpose, read limits, ten meter ceilings and P6 keys. Each file has
+its own P7 budget. The five inputs share the P12 budget. Give each
+identifier as 32 bytes and each time as signed Unix seconds. Use
+integers in Python and BigInt in JavaScript. Use booleans for flags.
+
+| Trusted inputs | Fields |
+| --- | --- |
+| Always | `release`, `definition`, `definition_length`, `epoch`, `receipt`, `receipt_length`, `time`, `grant`, `publication`, `current` |
+| Nonzero epoch | `previous_definition`, `previous_definition_length`, `previous_manifest`, `previous_manifest_length` |
+| Grant for this release and epoch | `signer`, `grant_purpose`, `audience`, `grant_instance`, `valid_from`, `valid_through`, `rely_on_signer` |
+| Independent publication | `instance`, `generation`, `decision`, `image`, `manifest`, `manifest_length`, `invocation`, `request` |
+| Current witness | `current_instance`, `current_epoch`, `current_generation`, `current_manifest`, `current_manifest_length`, `witnessed_decision` |
+| Witnessed decision | `current_decision` |
+
+The trusted `request` field holds a digest. Supply the request bytes
+separately. The grant interval includes both endpoints. Supply the
+granted purpose from an independent policy even when it matches the
+requested purpose. The result carries `signature`, `authority`, `request`,
+`image`, `decision`, `freshness` and `charges`.
 
 ## Rotate or clone
 
@@ -209,8 +372,8 @@ padding. Work units include these conservative bounds.
 Each P1 payload digest and identifier is a separate hash. A private slot
 also charges extraction, three expansion blocks, the commitment and the
 cipher with associated data. Authentication failure can stop before the
-cipher. Publication hashes the entire logical image and directory and
-charges all verification reads again. The publication byte count includes
+cipher. Publication charges the entire logical image, directory and
+all repeated verification reads. The publication byte count includes
 each changed payload and its two 32-byte integrity fields, plus those of
 the new decision. Account for host reads, writes, journal storage and
 durability separately.

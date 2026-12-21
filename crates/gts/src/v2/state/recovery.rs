@@ -108,6 +108,24 @@ struct Snapshot<'a> {
 }
 
 impl Slot {
+    pub(super) fn price(
+        &self,
+        private: bool,
+        input: &[u8],
+        logical: usize,
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        meter.debit(Resource::Pages, 1)?;
+        meter.hash(self.address.length as u64)?;
+        meter.hash(self.identity_length())?;
+        meter.debit(Resource::Decoded, logical as u64)?;
+        meter.debit(Resource::Work, self.address.length as u64)?;
+        if private {
+            super::protection::reserve_open(meter, self.content(input)?.len(), logical)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn open(
         &self,
         input: &[u8],
@@ -120,6 +138,18 @@ impl Slot {
         let Some(parts) = self.verify(input, opener, meter)? else {
             return Ok(None);
         };
+        self.open_verified(input, opener, key, length, &parts, meter)
+    }
+
+    pub(super) fn open_verified(
+        &self,
+        input: &[u8],
+        opener: &Digest,
+        key: &mut Option<&mut EpochKey<'_>>,
+        length: usize,
+        parts: &slot::Parts<'_>,
+        meter: &mut Meter,
+    ) -> Result<Option<(Digest, Plain)>, Error> {
         meter.debit(Resource::Decoded, length as u64)?;
         meter.debit(Resource::Work, parts.stored.len() as u64)?;
         let plain = if let Some(key) = key {
@@ -136,7 +166,9 @@ impl Slot {
             if parts.stored.len() != length {
                 return Err(Error::Invalid);
             }
-            Plain(super::copy(parts.stored)?)
+            let clear = Plain(super::copy(parts.stored)?);
+            meter.copied(parts.stored.len() as u64);
+            clear
         };
         Ok(Some((parts.identifier, plain)))
     }
@@ -184,6 +216,7 @@ impl Snapshot<'_> {
         self,
         release: &Release<'_>,
         initial: bool,
+        roots: Option<&super::session::Roots>,
         key: &mut Option<&mut EpochKey<'_>>,
         meter: &mut Meter,
     ) -> Result<Recovery, Error> {
@@ -209,6 +242,23 @@ impl Snapshot<'_> {
         image.0.try_reserve_exact(size)?;
         for coordinate in 0..count {
             let bank = decision.selected(coordinate)?;
+            let length = self.geometry.pages[coordinate] as usize;
+            if let Some((page, bytes)) = roots
+                .map(|retained| retained.page(coordinate, bank, image.0.len(), length))
+                .transpose()?
+                .flatten()
+            {
+                let slot = self.extents.get(bank, coordinate)?;
+                meter.reused(|cost| {
+                    slot.price(self.geometry.key.is_some(), self.input, length + 8, cost)
+                })?;
+                decision.page_generation(page.generation)?;
+                pages.push(page);
+                ids.push(page.identifier);
+                image.0.extend_from_slice(bytes);
+                meter.copied(length as u64);
+                continue;
+            }
             let (page, bytes) = self.page(bank, coordinate, key, meter)?;
             decision.page_generation(page.generation)?;
             if initial {
@@ -220,8 +270,13 @@ impl Snapshot<'_> {
             pages.push(page);
             ids.push(page.identifier);
             image.0.extend_from_slice(&bytes.0[8..]);
+            meter.copied(length as u64);
         }
-        decision.verify(&image.0, &ids, meter)?;
+        if let Some(roots) = roots {
+            roots.verify(&decision, &image.0, &ids, meter)?;
+        } else {
+            decision.verify(&image.0, &ids, meter)?;
+        }
         let image = release.fields.open(image, &release.assets, meter)?;
         let (manifest, pin) = release.manifest(decision.generation, decision.image, meter)?;
         let head = Head {
@@ -281,8 +336,19 @@ impl Release<'_> {
     pub(super) fn read_accessed(
         &self,
         input: &[u8],
+        key: Option<&mut EpochKey<'_>>,
+        initial: bool,
+        meter: &mut Meter,
+    ) -> Result<Recovery, Error> {
+        self.walk(input, key, initial, None, meter)
+    }
+
+    pub(super) fn walk(
+        &self,
+        input: &[u8],
         mut key: Option<&mut EpochKey<'_>>,
         initial: bool,
+        protected: Option<(&super::session::Roots, &mut super::storage::Locked<'_, '_>)>,
         meter: &mut Meter,
     ) -> Result<Recovery, Error> {
         if input.get(..self.prefix.len()).ok_or(Error::Incomplete)? != self.prefix {
@@ -294,6 +360,12 @@ impl Release<'_> {
         }
         let geometry = self.geometry(revision);
         let extents = Extents::walk(input, self.prefix.len(), &geometry, meter)?;
+        let roots = if let Some((roots, locked)) = protected {
+            roots.confirm(input, locked, &extents, meter)?;
+            Some(roots)
+        } else {
+            None
+        };
         match (geometry.key, key.as_ref()) {
             (Some(name), Some(epoch)) => epoch.check(name)?,
             (Some(_), None) => return Err(Error::Opaque),
@@ -305,6 +377,6 @@ impl Release<'_> {
             extents,
             geometry,
         }
-        .select(self, initial, &mut key, meter)
+        .select(self, initial, roots, &mut key, meter)
     }
 }

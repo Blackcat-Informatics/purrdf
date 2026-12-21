@@ -3,7 +3,7 @@
 
 //! Admission and mode selection for independent-message BLAKE3.
 
-use super::{Backend, CHUNK, Hash, KEYED_HASH, Mode, hash_mode, hash_on};
+use super::{Backend, CHUNK, ChainingValue, Hash, KEYED_HASH, Mode, hash_mode, hash_on};
 use crate::dispatch::Backend as _;
 
 /// Maximum bytes per independent message in a batch. Longer messages can use
@@ -77,6 +77,37 @@ impl DeriveKeyContext {
     #[inline]
     pub fn derive(&self, material: &[u8]) -> [u8; 32] {
         hash_mode(material, &self.0).0
+    }
+
+    /// Return the non-root chaining value of a complete subtree of key
+    /// material at an absolute byte offset. Split the message according
+    /// to [`super::left_subtree_len`] and use one context throughout.
+    ///
+    /// # Panics
+    /// Panics on empty material or an offset misaligned for the subtree,
+    /// as in [`super::subtree_chaining_value`].
+    #[must_use]
+    pub fn subtree_chaining_value(&self, material: &[u8], offset: u64) -> ChainingValue {
+        super::subtree_cv(material, offset, self.0)
+    }
+
+    /// Combine adjacent left and right chaining values from this context
+    /// into their non-root parent. Preserve message order and tree shape.
+    #[must_use]
+    pub fn merge_subtrees_non_root(
+        &self,
+        left: &ChainingValue,
+        right: &ChainingValue,
+    ) -> ChainingValue {
+        super::merged_cv(left, right, self.0)
+    }
+
+    /// Finish a derivation from its two top-level chaining values, in
+    /// message order under this context. Use [`Self::derive`] directly
+    /// for a message of at most 1024 bytes.
+    #[must_use]
+    pub fn merge_subtrees_root(&self, left: &ChainingValue, right: &ChainingValue) -> Hash {
+        super::merged_root(left, right, self.0)
     }
 
     /// Derive 32 bytes per independent input without rehashing the context.

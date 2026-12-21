@@ -165,7 +165,7 @@ impl Slot {
     pub(super) fn frame_length(&self) -> usize {
         self.end - self.start
     }
-    fn parse(
+    pub(super) fn parse(
         input: &[u8],
         start: usize,
         geometry: &Geometry<'_>,

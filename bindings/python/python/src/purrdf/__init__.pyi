@@ -1307,6 +1307,35 @@ def select_gts_summaries(
     refusal also raises ``ValueError``.
     """
 
+def access_gts_state(
+    prefix: bytes,
+    trusted: Mapping[str, bytes | int] | None,
+    host: Any,
+    operation: TypingLiteral["page", "proof", "field"],
+    position: int,
+    *,
+    read_limits: GtsReadLimits,
+    limits: Sequence[int],
+    index: int | None = ...,
+    proof: bytes | None = ...,
+    presence: bytes | TypingLiteral["directory"] | None = ...,
+) -> dict[str, Any]: ...
+
+def verify_gts_receipt(
+    prefix: bytes,
+    carrier: bytes,
+    request: bytes,
+    image: bytes,
+    manifest: bytes,
+    trusted: Mapping[str, bytes | int | bool | str],
+    purpose: str,
+    *,
+    read_limits: GtsReadLimits,
+    limits: Sequence[int],
+    held_keys: Sequence[tuple[bytes, int, bytes]],
+    trusted_keys: Sequence[bytes],
+) -> dict[str, Any]: ...
+
 class GtsSourceTerms:
     """Arena of exact GTS source terms. Text arguments are UTF-8 bytes."""
 
@@ -3187,6 +3216,8 @@ _gts_to_duckdb = gts_to_duckdb
 _gts_to_parquet = gts_to_parquet
 _select_gts_summaries = select_gts_summaries
 _select_gts_source_index = select_gts_source_index
+_access_gts_state = access_gts_state
+_verify_gts_receipt = verify_gts_receipt
 _select_gts_statements = select_gts_statements
 _probe_gts_substrings = probe_gts_substrings
 _probe_gts_substring_plans = probe_gts_substring_plans
@@ -3229,6 +3260,8 @@ class gts:
     gts_to_parquet = _gts_to_parquet
     select_gts_summaries = _select_gts_summaries
     select_gts_source_index = _select_gts_source_index
+    access_gts_state = _access_gts_state
+    verify_gts_receipt = _verify_gts_receipt
     select_gts_statements = _select_gts_statements
     probe_gts_substrings = _probe_gts_substrings
     probe_gts_substring_plans = _probe_gts_substring_plans

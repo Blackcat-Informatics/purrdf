@@ -85,6 +85,9 @@ fixed-key table hasher.
 - **Subtree building blocks.** `blake3::subtree_chaining_value`,
   `merge_subtrees_non_root`, `merge_subtrees_root` and `left_subtree_len` let a
   caller hash independent aligned ranges separately and merge them.
+  A `DeriveKeyContext` provides the same operations for a single
+  derivation domain. Keep the absolute offset of each range and use
+  the root operation only at the top of the tree.
 - **Order-independent accounting.** Use `multiset::Multiset256` for incremental
   drift checks over independently established members. Distinct multisets
   can share a sum and population. For a row-set identity, supply sorted

@@ -4009,6 +4009,99 @@ export class GtsSourceIndexPlan {
   readonly signer: Uint8Array | undefined;
 }
 
+/** Pins from a trusted recovery or independent attestation. */
+export interface GtsStatePins {
+  release: Uint8Array;
+  definition: Uint8Array;
+  definition_length: bigint;
+  instance: Uint8Array;
+  epoch: bigint;
+  generation: bigint;
+  bank: 0n | 1n;
+  decision: Uint8Array;
+  image: Uint8Array;
+  manifest: Uint8Array;
+  manifest_length: bigint;
+  invocation: Uint8Array;
+  request: Uint8Array;
+  identity: Uint8Array;
+  length: bigint;
+  validator: Uint8Array;
+  audience: Uint8Array;
+  previous_definition?: Uint8Array;
+  previous_definition_length?: bigint;
+  previous_manifest?: Uint8Array;
+  previous_manifest_length?: bigint;
+}
+
+/** Keep all callbacks inside the authorized verifier. Private reads require the custody methods. */
+export interface GtsStateHost {
+  authorize(decision: Uint8Array, audience: Uint8Array, identity: Uint8Array, length: bigint,
+    validator: Uint8Array, kind: "page" | "field" | "proof", position: bigint, index?: bigint): boolean;
+  fetch(identity: Uint8Array, length: bigint, validator: Uint8Array, offset: bigint, count: bigint):
+    { identity: Uint8Array; length: bigint; validator: Uint8Array; data: Uint8Array } | null;
+  key?(name: Uint8Array): Uint8Array | null;
+  remaining?(): bigint | null;
+  opening?(): bigint | null;
+  verified?(token: bigint): void;
+  report?(remaining: bigint | undefined, lostBank: number | undefined): void;
+}
+
+/** Supply independent evidence for the requested purpose. All times are Unix seconds. */
+export type GtsReceiptScope = Pick<GtsStatePins,
+  "release" | "definition" | "definition_length" | "epoch" |
+  "previous_definition" | "previous_definition_length" | "previous_manifest" |
+  "previous_manifest_length"> & {
+    receipt: Uint8Array; receipt_length: bigint; time: bigint;
+  } & (
+    | { grant: false }
+    | { grant: true; grant_purpose: string; signer: Uint8Array; audience: Uint8Array; grant_instance: Uint8Array;
+        valid_from: bigint; valid_through: bigint; rely_on_signer: boolean }
+  ) & (
+    | { publication: false }
+    | ({ publication: true } & Pick<GtsStatePins,
+        "instance" | "generation" | "decision" | "image" | "manifest" |
+        "manifest_length" | "invocation" | "request">)
+  ) & (
+    | { current: false }
+    | ({ current: true; current_instance: Uint8Array; current_epoch: bigint;
+         current_generation: bigint; current_manifest: Uint8Array;
+         current_manifest_length: bigint } & (
+           | { witnessed_decision: false }
+           | { witnessed_decision: true; current_decision: Uint8Array }
+         ))
+  );
+
+/** Verify the original immutable receipt. No judgment authorizes retry or effects. */
+export function verifyGtsReceipt(
+  prefix: Uint8Array, carrier: Uint8Array, request: Uint8Array, image: Uint8Array,
+  manifest: Uint8Array, trusted: GtsReceiptScope, purpose: string, readLimits: GtsReadLimits,
+  limits: readonly bigint[] | BigUint64Array, heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array, heldPublicKeys: Uint8Array, heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): {
+  charges: bigint[];
+  signature: "verified" | "invalid" | "unavailable";
+  authority: "verified" | "invalid" | "untrusted";
+  request: "verified" | "mismatch" | "conflict";
+  image: "verified" | "invalid";
+  decision: "verified" | "attested" | "invalid" | "incomplete";
+  freshness: "current" | "stale" | "unknown" | "invalid";
+};
+
+/** A proof requires a full recovery grant. Omit the proof for directory verification. */
+export function accessGtsState(
+  prefix: Uint8Array, trusted: GtsStatePins | null, host: GtsStateHost,
+  operation: "page" | "field" | "proof", position: bigint, readLimits: GtsReadLimits,
+  limits: readonly bigint[] | BigUint64Array, index?: bigint, proof?: Uint8Array,
+  presence?: "directory" | Uint8Array,
+): { charges: bigint[] } & (
+  | { proof: Uint8Array }
+  | { value: bigint | boolean | Uint8Array | null }
+  | { data: Uint8Array; decision: Uint8Array; coordinate: bigint; bank: bigint;
+      generation: bigint; identifier: Uint8Array }
+);
+
 /**
  * Select a source index from one completed read. Omit the graph for the default graph.
  * A dictionary hit identifies a definition. Check row use separately.

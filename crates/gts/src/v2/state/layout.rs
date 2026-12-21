@@ -261,6 +261,25 @@ impl Table {
         })
     }
 
+    pub(super) fn read_parts<'a>(
+        &self,
+        access: super::Access,
+        value: &'a [u8],
+        presence: Option<u8>,
+        assets: &Assets<'_>,
+        meter: &mut Meter,
+    ) -> Result<Option<Value<'a>>, Error> {
+        let column = self.column(access.field)?;
+        meter.debit(Resource::Work, value.len() as u64 + 1)?;
+        let decoded = self
+            .layout
+            .read_parts(column.handle, access.index, value, presence)?;
+        if let Some(element) = decoded {
+            column.domain.check(element, assets, meter)?;
+        }
+        Ok(decoded)
+    }
+
     pub(super) fn edit(
         &self,
         bytes: &mut [u8],

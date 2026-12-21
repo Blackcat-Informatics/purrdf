@@ -312,10 +312,9 @@ impl<'a> Release<'a> {
     ) -> Result<Self, Error> {
         meter.debit(Resource::Input, prefix.len() as u64)?;
         let keys = SignatureInputs::default();
-        let WholeFileRead::Opened(file) =
-            read_second_only_with_file_outcome(prefix, limits, &keys, None)?
-        else {
-            return Err(Error::Invalid);
+        let file = match read_second_only_with_file_outcome(prefix, limits, &keys, None)? {
+            WholeFileRead::Opened(file) => file,
+            WholeFileRead::Unopened(file) => return Err(super::unopened(file)),
         };
         Self::resolve(prefix, admission, file.graph, None, meter)
     }

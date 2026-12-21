@@ -218,6 +218,51 @@ fn decode<'s>(
     })
 }
 
+impl Layout {
+    /// Decode one element from its exact byte range and the byte containing
+    /// its optional presence bit. Supply the bytes identified by the compiled
+    /// spans from one immutable image. Validate the origin and integrity of
+    /// both ranges independently. Adjacent bits do not enter the result.
+    ///
+    /// # Errors
+    /// Reject a stale field, an invalid element index, a different extent,
+    /// missing or extra presence data, nonzero absent bits or an invalid
+    /// stored value. No other part of the image is validated.
+    pub fn read_parts<'a>(
+        &self,
+        field: FieldRef,
+        index: u64,
+        bytes: &'a [u8],
+        presence: Option<u8>,
+    ) -> Result<Option<Value<'a>>, AccessError> {
+        let access = self.access(field)?;
+        let offset = access.element(index)?;
+        let bit = offset % 8;
+        let end = bit + u64::from(access.width);
+        if bytes.len() as u64 != end.div_ceil(8) {
+            return Err(outside(access, index));
+        }
+        match (access.presence, presence) {
+            (Some(slot), Some(byte)) => {
+                let flag = self.access(self.slot_ref(slot))?.element(index)?;
+                if byte & (1 << (flag % 8)) == 0 {
+                    return absent(bytes, bit, end, offset - bit);
+                }
+            }
+            (None, None) => {}
+            _ => return Err(mismatch(access)),
+        }
+        decode(self, access, bytes, index, bit).map(Some)
+    }
+}
+
+fn absent(bytes: &[u8], bit: u64, end: u64, origin: u64) -> Result<Option<Value<'_>>, AccessError> {
+    match bits::first_set(bytes, bit, end) {
+        Some(set) => Err(AccessError::Noncanonical { bit: origin + set }),
+        None => Ok(None),
+    }
+}
+
 /// Store a checked value, or zero for absence, without touching other bits.
 fn store(
     bytes: &mut [u8],
@@ -373,10 +418,7 @@ impl<B: AsRef<[u8]>> StateImage<B> {
                 .ok_or_else(|| outside(presence, index))?;
             if flag == 0 {
                 let width = u64::from(access.width);
-                return match bits::first_set(bytes, bit, bit + width) {
-                    Some(bit) => Err(AccessError::Noncanonical { bit }),
-                    None => Ok(None),
-                };
+                return absent(bytes, bit, bit + width, 0);
             }
         }
         decode(&self.layout, access, bytes, index, bit).map(Some)

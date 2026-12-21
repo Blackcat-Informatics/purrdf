@@ -46,6 +46,7 @@ pub const SIGNATURE_LENGTH: usize = mldsa65::SIGNATURE_LENGTH + ed25519::SIGNATU
 // These are standard-mandated domain spellings, frozen by the pinned drafts.
 const PREFIX: Domain = Domain::new(b"CompositeAlgorithmSignatures2025");
 const LABEL: Domain = Domain::new(b"COMPSIG-MLDSA65-Ed25519-SHA512");
+pub(crate) const CONTEXT_LENGTH: usize = LABEL.len();
 /// Empty application context adds one length byte before the message prehash.
 pub const REPRESENTATIVE_LENGTH: usize = PREFIX.len() + LABEL.len() + 1 + 64;
 

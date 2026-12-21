@@ -34,7 +34,7 @@ pub enum Backend {
     Avx2,
     /// Sixteen chunks with AVX-512F, and single blocks with AVX-512F/VL.
     Avx512,
-    /// Four chunks on little-endian AArch64 NEON.
+    /// Four chunks on little-endian `AArch64` NEON.
     Neon,
     /// Four chunks on wasm SIMD128.
     Wasm128,
@@ -1163,6 +1163,10 @@ pub fn left_subtree_len(input_len: u64) -> u64 {
 /// offset has a chaining value no input produces, so it is refused rather than computed.
 #[must_use]
 pub fn subtree_chaining_value(data: &[u8], input_offset: u64) -> ChainingValue {
+    subtree_cv(data, input_offset, Mode::HASH)
+}
+
+fn subtree_cv(data: &[u8], input_offset: u64, mode: Mode) -> ChainingValue {
     assert!(!data.is_empty(), "a subtree holds at least one byte");
     let chunks = (data.len() as u64).div_ceil(CHUNK as u64);
     let span = chunks.next_power_of_two() * CHUNK as u64;
@@ -1171,22 +1175,30 @@ pub fn subtree_chaining_value(data: &[u8], input_offset: u64) -> ChainingValue {
         "a subtree starts at a multiple of its own size"
     );
     let backend = Backend::selected();
-    cv_bytes(tree_output(data, input_offset / CHUNK as u64, backend, Mode::HASH).chaining(backend))
+    cv_bytes(tree_output(data, input_offset / CHUNK as u64, backend, mode).chaining(backend))
 }
 
 /// The chaining value of the parent of two adjacent subtrees, when that parent is not the
 /// root of the tree.
 #[must_use]
 pub fn merge_subtrees_non_root(left: &ChainingValue, right: &ChainingValue) -> ChainingValue {
+    merged_cv(left, right, Mode::HASH)
+}
+
+fn merged_cv(left: &ChainingValue, right: &ChainingValue, mode: Mode) -> ChainingValue {
     let backend = Backend::selected();
-    cv_bytes(parent(cv_words(left), cv_words(right), Mode::HASH).chaining(backend))
+    cv_bytes(parent(cv_words(left), cv_words(right), mode).chaining(backend))
 }
 
 /// The hash of an input whose two top-level subtrees have chaining values `left` and
 /// `right`: the tree's root.
 #[must_use]
 pub fn merge_subtrees_root(left: &ChainingValue, right: &ChainingValue) -> Hash {
-    parent(cv_words(left), cv_words(right), Mode::HASH).root(Backend::selected())
+    merged_root(left, right, Mode::HASH)
+}
+
+fn merged_root(left: &ChainingValue, right: &ChainingValue, mode: Mode) -> Hash {
+    parent(cv_words(left), cv_words(right), mode).root(Backend::selected())
 }
 
 fn cv_bytes(words: [u32; 8]) -> ChainingValue {

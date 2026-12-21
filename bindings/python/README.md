@@ -12,9 +12,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 PurRDF is a from-scratch, dependency-light [RDF 1.2](https://www.w3.org/TR/rdf12-concepts/)
 engine — parsers and serializers, SPARQL, SHACL, ShEx, canonicalization, and the
-GTS graph-transport container — written in Rust and carried verbatim into Python, JavaScript,
-and C (the GTS container reaches Python and C; the JavaScript package does not expose
-it). The `purrdf` package is the Python surface of that one engine: the same
+GTS graph-transport container — written in Rust with Python, JavaScript
+and C bindings. The `purrdf` package gives Python applications the same
 byte-identical semantics in every language, including triple terms, reifiers, and
 base-direction literals that most incumbent libraries do not carry.
 
@@ -974,6 +973,43 @@ Parquet writing uses the native codec; `purrdf[parquet]` supplies PyArrow for
 reading the resulting files.
 
 The same entry points are grouped under `purrdf.gts` for discoverability.
+
+### Read a field at a verified working decision
+
+Use the [working state host contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/gts/STATE.md#host-callbacks)
+to supply trusted pins and synchronous range and custody callbacks.
+For example, this reads element seven of field one with separate proofs
+for the value and its presence bit.
+
+```python
+result = purrdf.gts.access_gts_state(
+    prefix, trusted, host, "field", 1, index=7,
+    proof=value_proof, presence=presence_proof,
+    read_limits=purrdf.GtsReadLimits(), limits=ceilings,
+)
+value = result["value"]
+```
+
+The result distinguishes an absent value (`None`) from a present zero.
+Check `charges` on the result or native refusal.
+
+### Verify a committed request
+
+Use the [receipt input contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/gts/STATE.md#receipt-inputs-for-python-and-javascript)
+to supply the original bytes, independent authority and witnesses.
+Each held key is a tuple of key identifier, algorithm and public bytes.
+Supply the trusted identifiers separately.
+
+```python
+report = purrdf.gts.verify_gts_receipt(
+    prefix, carrier, request, image, manifest, trusted, "publish",
+    read_limits=purrdf.GtsReadLimits(), limits=ceilings,
+    held_keys=held, trusted_keys=trusted_ids,
+)
+```
+
+Check all six judgments. A current manifest alone cannot identify a
+transaction when two requests produce the same image.
 
 ## Learn more
 

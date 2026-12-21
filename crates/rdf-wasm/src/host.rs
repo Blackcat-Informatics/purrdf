@@ -60,6 +60,10 @@ impl ByteView {
         })
     }
 
+    pub(crate) fn copy_into(&self, destination: &mut [u8]) -> Result<(), JsValue> {
+        copy_bytes(&self.source, destination)
+    }
+
     pub(crate) fn copy(self, maximum: usize) -> Result<CapturedBytes, ByteCaptureError> {
         let length = self.length;
         if length > maximum {
@@ -74,7 +78,10 @@ impl ByteView {
             .reserve(&mut bytes, length)
             .map_err(ByteCaptureError::Storage)?;
         bytes.resize(length, 0);
-        copy_bytes(&self.source, &mut bytes).map_err(ByteCaptureError::Host)?;
+        if let Err(cause) = self.copy_into(&mut bytes) {
+            purrdf_hash::wipe_secret(&mut bytes);
+            return Err(ByteCaptureError::Host(cause));
+        }
         Ok(CapturedBytes {
             bytes,
             _admission: admission,
