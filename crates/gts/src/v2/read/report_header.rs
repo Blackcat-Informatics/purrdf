@@ -6,7 +6,9 @@ use std::io::{self, Write};
 use purrdf_lex::cbor::head;
 
 use super::{ReadCapacity, ReadLabellingLimits, ReadWork, SignatureInputs};
-use crate::v2::{ProfileCapability, REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES, forward};
+use crate::v2::{
+    Profile, ProfileCapability, REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES, forward,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::v2) enum ReaderClaim {
@@ -14,6 +16,8 @@ pub(in crate::v2) enum ReaderClaim {
     Core,
     /// Both generations with no generation 2 application profiles.
     CoreWithDispatch,
+    /// Both generations and the complete check set for one generation 2 profile.
+    Single(Profile),
     SecondOnly,
     #[default]
     FirstAndSecond,
@@ -21,15 +25,26 @@ pub(in crate::v2) enum ReaderClaim {
 
 impl ReaderClaim {
     pub(in crate::v2) const fn reads_first(self) -> bool {
-        matches!(self, Self::CoreWithDispatch | Self::FirstAndSecond)
+        matches!(
+            self,
+            Self::CoreWithDispatch | Self::FirstAndSecond | Self::Single(_)
+        )
     }
 
     pub(in crate::v2) const fn checks_profiles(self) -> bool {
         matches!(self, Self::SecondOnly | Self::FirstAndSecond)
     }
 
-    pub(super) const fn whole_profiles(self) -> &'static [ProfileCapability] {
-        if self.checks_profiles() {
+    pub(super) fn whole_profiles(self) -> &'static [ProfileCapability] {
+        if let Self::Single(profile) = self {
+            // Each typed profile has exactly one advertised whole-read capability.
+            std::slice::from_ref(
+                WHOLE_PROFILE_CAPABILITIES
+                    .iter()
+                    .find(|entry| entry.profile == profile)
+                    .expect("each profile has a whole-read capability"),
+            )
+        } else if self.checks_profiles() {
             WHOLE_PROFILE_CAPABILITIES
         } else {
             &[]

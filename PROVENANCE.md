@@ -170,6 +170,11 @@ bind the resulting commit head and public key.
 The canonical writer uses the header constants in [P7 section 4.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P7.md).
 The current canonical check requires registry 3. The historical comparison
 in section 4.6 of that revision is outside this contract.
+The storage check follows [P7 sections 4.3 and 4.4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#44-the-reference-encoder-and-the-bytes-claim).
+The x86-64 qualification host runs the supplier's
+[reference filter](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/ts/reference/zstd_reference.c).
+Its [build script](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/scripts/zstd-reference.sh)
+checks the libzstd 1.5.7 source archive digest.
 The recovery scanner charges a correctly placed candidate before delimiting
 its tail, as specified in [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P1.md#67-finding-a-resync-item-where-framing-is-lost).
 When an unfinished witness exceeds the retained prefix, forward recovery uses the last established
@@ -350,6 +355,12 @@ revision d2f278cc holds different bytes for both. The whole-read admission rows 
 copies from the [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P8/snapshot-recipient),
 checked against its `SHA256SUMS`. The frame follows
 [P5 section 4.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P5.md#41a-the-structural_index-frame).
+Private inline reads and the recipient observations use
+[P8 sections 6.9, 6.10 and 10](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P8.md)
+and the source, publication, materials and cases from that revision of
+[the recipient suite](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P8/snapshot-recipient).
+Key validation and cancellation follow
+[P7 section 2.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md).
 Direct blob authoring derives the substring filter and declaration posting
 from the written occurrence under
 [P4 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P4.md#11-unit-occurrences-for-substring-search)

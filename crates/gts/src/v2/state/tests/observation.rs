@@ -181,6 +181,34 @@ fn two_validators_disagree_about_the_same_displaced_exposure() {
         .find(|blob| blob.bytes.windows(15).any(|v| v == b"gts2 validation"))
         .unwrap();
     evidence_limit(&other, &check, unsigned.bytes(), &assertion.bytes);
+    // A valid direct signature on an unscoped P12 statement authenticates
+    // the record, but cannot authorize a purpose in the registry 3 archive.
+    {
+        use purrdf_lex::cbor::{self, Value, Value::Array};
+        let mut unscoped = cbor::decode(&assertion.bytes, cbor::Limits::DEFAULT).unwrap();
+        let Array(fields) = &mut unscoped else {
+            panic!("expected a validation record");
+        };
+        fields[1] = Value::from(1_u64);
+        fields.drain(5..7);
+        let mut writer = super::SegmentWriter::new(unsigned.bytes().to_vec()).unwrap();
+        writer
+            .attest_blob(
+                &cbor::encode(&unscoped),
+                &key_a,
+                CompositeSigning::Deterministic,
+            )
+            .unwrap();
+        writer.add_commit().unwrap();
+        let inspected = other
+            .verify_observations(&writer.into_inner(), &check, limits, &mut meter())
+            .unwrap();
+        let row = &inspected.statements[0];
+        assert_eq!(row.signature, Status::Verified);
+        assert_eq!(row.scope, Status::Unsupported);
+        assert_eq!(row.authority, Status::Unsupported);
+        assert!(!inspected.accepts(0, false, false));
+    }
     segment.add_blob(&assertion.bytes, None).unwrap();
     let external = ValueName::of(b"independent log");
     segment.add_external_blob(external, None).unwrap();

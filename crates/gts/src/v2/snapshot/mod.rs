@@ -42,12 +42,16 @@ pub use writer::{SnapshotOffer, SnapshotWriter};
 
 mod authority;
 mod freshness;
+mod private;
+mod recipient;
 mod statement;
 mod trust;
 
 pub(super) use authority::MAX_AUTHORITY_FRAME;
 pub use authority::{AuthorityFrame, AuthorityProof, AuthorityRejection};
 pub use freshness::{CheckpointGrant, Freshness, check_freshness};
+pub use private::{RecipientGrant, RecipientSession};
+pub use recipient::{RecipientScope, RecipientVisibility, may_disclose_to};
 pub use statement::{PublicCheckpoint, SnapshotAssertion, authority_statement_issuer};
 pub use trust::{
     AcceptedSnapshot, CertifiedDerivation, Derivation, DerivationEvidence, DerivationGrant,

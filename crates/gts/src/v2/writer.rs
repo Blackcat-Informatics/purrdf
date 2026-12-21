@@ -49,6 +49,7 @@ mod reuse;
 mod sealing;
 mod signature;
 pub(super) mod state;
+pub(super) mod storage;
 mod summary;
 
 pub use append::{
@@ -66,7 +67,10 @@ pub use compression::{CompressionLevelError, FrameCompression};
 pub use container::{
     ContainerBlob, ContainerExportCommits, ContainerWriteError, append_container_export,
 };
-pub use cosign::{CoSignError, append_cosigned_commit, append_cosigned_commit_with_mode};
+pub use cosign::{
+    CoSignError, append_cosigned_commit, append_cosigned_commit_with_inputs,
+    append_cosigned_commit_with_mode,
+};
 pub(super) use dictionary::Dictionary;
 pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
@@ -1099,7 +1103,7 @@ impl<W: Write> SegmentWriter<W> {
         let compressed = match &mut self.compression {
             Some(encoder) if payload.len() >= COMPRESSION_THRESHOLD => {
                 let stored = encoder.compress(payload);
-                if stored.len().saturating_add(16) < payload.len() {
+                if storage::use_compressed(&stored, payload) {
                     Some(stored)
                 } else {
                     encoder.recycle(stored);
@@ -1473,6 +1477,17 @@ where
         head::write_bytes(&mut identity, digest)?;
     }
     let identifier = *hasher.finalize().as_bytes();
+    write_storage(sink, stored, length, parts)?;
+    head::write_bytes(sink, &identifier)?;
+    Ok(identifier)
+}
+
+fn write_storage<'a>(
+    sink: &mut impl Write,
+    stored: StoredForm<'_>,
+    length: u64,
+    parts: impl IntoIterator<Item = &'a [u8]>,
+) -> io::Result<()> {
     match stored {
         StoredForm::Compressed(compressed) => {
             const CODEC: NonZeroU64 = NonZeroU64::new(ZSTD).expect("zstd has a registered code");
@@ -1497,8 +1512,7 @@ where
             }
         }
     }
-    head::write_bytes(sink, &identifier)?;
-    Ok(identifier)
+    Ok(())
 }
 
 /// Encode the unique three-item segment for this certification payload.

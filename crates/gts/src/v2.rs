@@ -109,9 +109,9 @@ pub use read::{
     SubstringSearch, SubstringTarget, SubstringVisit, UncommittedTail, UnopenedFile,
     UnprotectedTail, UnreferencedUnit, VerifiedBlob, Visibility, WholeFileRead, WholeSubstringRead,
     detect_generation_with_capacity, read, read_core_with_dispatch, read_core_with_file_outcome,
-    read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
-    read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
-    read_with_signature_inputs,
+    read_profile_with_dispatch, read_second_only_with_file_outcome, read_v2_with_failed_source,
+    read_with_file_outcome, read_with_inputs, read_with_limits,
+    read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 pub(crate) use read::{ConversionRead, ReportError};
 pub use read::{
@@ -146,10 +146,11 @@ pub use writer::{
     ReuseCounters, ReuseRetained, SegmentSummary, SegmentWriteError, SegmentWriter,
     SignatureWriteError, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryLaw,
     TermHandle, TermTableBound, ValueRange, append_checked, append_checked_with,
-    append_container_export, append_cosigned_commit, append_cosigned_commit_with_mode,
-    append_dedicated_checked, append_files_segment, close_orphan, compact, compact_segment,
-    compact_with, rdf_segment_bytes, write_canonical_segment, write_indexed_blob_segment,
-    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
+    append_container_export, append_cosigned_commit, append_cosigned_commit_with_inputs,
+    append_cosigned_commit_with_mode, append_dedicated_checked, append_files_segment, close_orphan,
+    compact, compact_segment, compact_with, rdf_segment_bytes, write_canonical_segment,
+    write_indexed_blob_segment, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
+    write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

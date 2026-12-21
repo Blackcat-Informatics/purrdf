@@ -21,6 +21,7 @@ use crate::v2::forward::{
     UncommittedFrameTail,
 };
 use crate::v2::parity::qualification as parity;
+use crate::v2::sealing::qualification as sealing;
 use crate::v2::{
     HeldKey, PayloadCapacity, ProfileViolation, ReadCapacity, ReadLabellingLimits, ReadStopped,
     ReadWork, SignatureInputs,
@@ -629,6 +630,16 @@ fn observe_job(
     }
     let measured = digest(&input);
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
+    if matches!(entry, storage::CHUNKER | storage::CHOICE) {
+        assert_eq!(access, "operation");
+        assert_eq!(array(&job["fields"]), &[Json::from("result")]);
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+            ("result", storage::operation(entry, &input)),
+        ]);
+    }
     if entry == publication::ENTRY {
         return publication::observe(job, case, suite, &measured);
     }
@@ -672,9 +683,18 @@ fn observe_job(
     if admission::JOBS.contains(&id) {
         return admission::observe(root, job, suite, case, &input, &measured);
     }
-    if entry == crate::v2::snapshot::witnesses::ENTRY {
+    if entry == crate::v2::snapshot::witnesses::ENTRY
+        || entry == recipient::ENTRY
+        || sealing::ENTRIES.contains(&entry)
+    {
         assert_eq!(access, "operation");
-        let mut fields = crate::v2::snapshot::witnesses::observe(document, id);
+        let mut fields = match entry {
+            crate::v2::snapshot::witnesses::ENTRY => {
+                crate::v2::snapshot::witnesses::observe(document, id)
+            }
+            recipient::ENTRY => recipient::observe(frozen, document, id),
+            _ => sealing::observe(entry, case),
+        };
         fields.extend([
             ("id", job["id"].clone()),
             ("suite_sha256", Json::from(suite)),
@@ -748,6 +768,7 @@ fn observe_job(
     }
     if access == "whole" {
         return whole::observe(
+            frozen,
             job,
             suite,
             case,
@@ -886,6 +907,8 @@ enum Selection<'a> {
     Forward(&'a [&'a str]),
     DirectForward,
     Whole,
+    Storage,
+    Recipient,
     Sparse,
     Indexed,
     AdmissionAndCollection,
@@ -963,7 +986,7 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
-const INDEXED_JOBS: usize = 391;
+const INDEXED_JOBS: usize = 422;
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
@@ -974,7 +997,13 @@ fn run_selection(selection: Selection<'_>) {
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("191f636292cccb37f4f1da18c0e8eab85bc297d4f816bd8a8976bb839f656f8a")
+                Some("74334afd1fc2318f3545055157b8b036a092d9a7c417dd2deb22aae61220526f")
+            }
+            Selection::Storage => {
+                Some("ff77f7eadf281405b76eb868cf4630f6b027126e96afbe229d79f995b4574af5")
+            }
+            Selection::Recipient => {
+                Some("8d45e79ee805537a87baaf2e6a12a0302e4ac1bf2196a83f2b2ba45ed895d380")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -987,10 +1016,11 @@ fn run_selection(selection: Selection<'_>) {
     } else {
         assert_eq!(
             jobs.len(),
-            if matches!(selection, Selection::Indexed) {
-                INDEXED_JOBS
-            } else {
-                4_397
+            match selection {
+                Selection::Indexed => INDEXED_JOBS,
+                Selection::Storage => 23,
+                Selection::Recipient => 34,
+                _ => 4_397,
             },
             "current schedule"
         );
@@ -998,6 +1028,7 @@ fn run_selection(selection: Selection<'_>) {
     let output = settings("PURRDF_GTS_QUALIFICATION_OUTPUT");
     let mut writer = BufWriter::new(File::create_new(&output).expect("new observation output"));
     let mut count = 0;
+    let mut differences = Vec::new();
     let mut description = None;
     for job in &jobs {
         let id = text(&job["id"]);
@@ -1010,6 +1041,11 @@ fn run_selection(selection: Selection<'_>) {
             }
             Selection::DirectForward if !forward_result(job) => continue,
             Selection::Whole if !whole::requested(job) => continue,
+            Selection::Storage
+                if text(&job["access"]) != "operation" && !storage::READS.contains(&id) =>
+            {
+                continue;
+            }
             Selection::Sparse if text(&job["access"]) != "sparse" => continue,
             _ => {}
         }
@@ -1017,7 +1053,10 @@ fn run_selection(selection: Selection<'_>) {
             description = Some((entry, frozen.description(entry)));
         }
         let (_, document) = description.as_ref().expect("loaded case description");
-        let case = if entry == crate::v2::snapshot::witnesses::ENTRY {
+        let case = if matches!(
+            entry,
+            crate::v2::snapshot::witnesses::ENTRY | recipient::ENTRY
+        ) {
             document
         } else {
             let row = if let Some((row, access)) = row.split_once('/') {
@@ -1029,8 +1068,11 @@ fn run_selection(selection: Selection<'_>) {
             &array(&document["cases"])[row.parse::<usize>().expect("numeric row")]
         };
         let inputs = match selection {
+            Selection::Storage if storage::READS.contains(&id) => {
+                Some(whole::reader_inputs(case, true).expect("storage inputs"))
+            }
             Selection::Whole | Selection::Indexed if whole::requested(job) => {
-                let Some(inputs) = whole::core_inputs(case) else {
+                let Some(inputs) = whole::reader_inputs(case, false) else {
                     continue;
                 };
                 Some(inputs)
@@ -1055,6 +1097,13 @@ fn run_selection(selection: Selection<'_>) {
             _ => None,
         };
         let observed = observe_job(&frozen, job, &suite, case, inputs.as_ref(), document);
+        if matches!(selection, Selection::Storage) {
+            for field in array(&job["fields"]).iter().map(text) {
+                if observed[field] != case[field] {
+                    differences.push((id, field));
+                }
+            }
+        }
         writeln!(writer, "{}", json::write_compact(&observed)).expect("write observation");
         count += 1;
     }
@@ -1063,6 +1112,8 @@ fn run_selection(selection: Selection<'_>) {
         match selection {
             Selection::Forward(expected) => expected.len(),
             Selection::Whole => 2_443,
+            Selection::Storage => storage::READS.len() + 8,
+            Selection::Recipient => 34,
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
             Selection::AdmissionAndCollection => admission::JOBS.len() + 9,
@@ -1071,6 +1122,10 @@ fn run_selection(selection: Selection<'_>) {
         "selected observation count"
     );
     writer.flush().expect("flush observations");
+    assert!(
+        differences.is_empty(),
+        "storage differences {differences:?}"
+    );
 }
 
 #[test]
@@ -1096,8 +1151,10 @@ mod payload;
 mod prefix;
 mod proofs;
 mod publication;
+mod recipient;
 mod sources;
 mod sparse;
+mod storage;
 mod strings;
 mod summary;
 mod supplemental;

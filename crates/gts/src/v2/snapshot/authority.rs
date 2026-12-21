@@ -92,6 +92,15 @@ impl<'a> AuthorityFrame<'a> {
         self,
         keys: &SignatureInputs<'_>,
     ) -> Result<Result<AuthorityProof<'a>, AuthorityRejection>, ReadFailure> {
+        self.verify_for(keys, None, None)
+    }
+
+    pub(super) fn verify_for(
+        self,
+        keys: &SignatureInputs<'_>,
+        audience: Option<&Digest>,
+        credit: Option<&mut crate::v2::read::Credit<'_>>,
+    ) -> Result<Result<AuthorityProof<'a>, AuthorityRejection>, ReadFailure> {
         if self.bytes.len() > MAX_AUTHORITY_FRAME {
             return Ok(Err(AuthorityRejection::FrameSize(self.bytes.len())));
         }
@@ -147,7 +156,7 @@ impl<'a> AuthorityFrame<'a> {
             .record(2)
             .and_then(|()| fields.fixed_uint(3, MalformedReason::UnregisteredValue))
             .map_err(AuthorityRejection::Wire)
-            .and_then(|()| parse_body(fields.remaining()))
+            .and_then(|()| parse_body(fields.remaining(), audience))
         {
             Ok((signer, statement)) if signer == *signature.key_id => {
                 AuthorityProof { signer, statement }
@@ -155,9 +164,12 @@ impl<'a> AuthorityFrame<'a> {
             Ok(_) => return Ok(Err(AuthorityRejection::IssuerMismatch)),
             Err(cause) => return Ok(Err(cause)),
         };
-        let status = keys
-            .verify(&signature, &self.opener, &id)
-            .map_err(ReadFailure::Signature)?;
+        if let Some(credit) = credit.as_deref() {
+            credit
+                .observe(crate::v2::StageTag::SignatureVerification)
+                .map_err(ReadFailure::Stopped)?;
+        }
+        let status = keys.verify(&signature, &self.opener, &id, 0, credit)?;
         Ok(if status != SignatureStatus::Valid {
             Err(AuthorityRejection::Signature(status))
         } else if keys.trusted_keys().binary_search(signature.key_id).is_err() {
@@ -165,6 +177,25 @@ impl<'a> AuthorityFrame<'a> {
         } else {
             Ok(proof)
         })
+    }
+}
+
+impl purrdf_hash::error::StructuredError for AuthorityRejection {
+    purrdf_hash::error_visit! {
+        FrameSize(size) => "authority-frame-size" { "bytes" => ByteCount(*size as u128) },
+        ManifestSize(size) => "authority-manifest-size" { "bytes" => ByteCount(*size as u128) },
+        Framing(cause) => "authority-framing" { "cause" => Cause(cause) },
+        Wire(cause) => "authority-wire" { "cause" => Cause(cause) },
+        Envelope => "authority-envelope" {},
+        Link => "authority-link" {},
+        Payload => "authority-payload" {},
+        RoleOrRevision => "authority-role-or-revision" {},
+        IssuerMismatch => "authority-issuer-mismatch" {},
+        Signature(status) => "authority-signature" { "status" => Record(status) },
+        UntrustedKey(id) => "authority-untrusted-key" { "key" => Bytes(id) },
+        Purpose => "authority-purpose" {},
+        Binding => "authority-binding" {},
+        Grant => "authority-grant" {},
     }
 }
 

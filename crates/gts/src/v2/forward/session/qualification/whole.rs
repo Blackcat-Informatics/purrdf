@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Whole-file observations with either P7 generation claim and no profiles.
+//! Whole-file observations with either P7 generation claim and the selected profiles.
 
 use super::{
     Json, array, fs, held_fields, hex, key_id, limits, prefix, run_selection, signature_inputs,
-    text, uint,
+    storage, text, uint,
 };
 use crate::v2::read::report_header::ReaderClaim;
 use crate::v2::sealing::{RecipientInput, SealingInputs, SegmentInput};
 use crate::v2::{
     HeldKey, ReadLimits, SignatureInputs, read_core_with_dispatch, read_core_with_file_outcome,
+    read_profile_with_dispatch,
 };
 use purrdf_lex::cbor::{self, Value, head};
 use std::path::{Path, PathBuf};
@@ -47,23 +48,28 @@ pub(super) struct CoreInputs {
     pub(super) keys: Value,
 }
 
-pub(super) fn core_inputs(case: &Json) -> Option<CoreInputs> {
+pub(super) fn reader_inputs(case: &Json, storage: bool) -> Option<CoreInputs> {
     if case.get("read").is_some_and(|options| {
         options.get("read_failure").is_some()
-            || options
-                .get("holds_reference_encoder")
-                .is_some_and(|flag| flag.as_bool() != Some(false))
+            || !storage
+                && options
+                    .get("holds_reference_encoder")
+                    .is_some_and(|flag| flag.as_bool() != Some(false))
     }) {
         return None;
     }
     let [readers, registry, profiles, capacity, marks, signatures] = declaration(case);
-    let readers = match prefix::uint(&readers) {
-        1 => ReaderClaim::Core,
-        2 => ReaderClaim::CoreWithDispatch,
+    let readers = match (prefix::uint(&readers), prefix::array(&profiles)) {
+        (1, []) => ReaderClaim::Core,
+        (2, []) => ReaderClaim::CoreWithDispatch,
+        (2, [profile])
+            if storage && prefix::array(profile) == [Value::from(1_u8), Value::from(5_u8)] =>
+        {
+            ReaderClaim::Single(crate::v2::Profile::Dist)
+        }
         _ => return None,
     };
     if prefix::uint(&registry) != crate::v2::REGISTRY_VERSION
-        || !prefix::array(&profiles).is_empty()
         || prefix::array(&marks) != [Value::from(1_u8)]
     {
         return None;
@@ -152,6 +158,7 @@ fn sealing_input(value: &Json) -> SealingInputs {
 }
 
 pub(super) fn observe(
+    frozen: &super::Frozen,
     job: &Json,
     suite: &str,
     case: &Json,
@@ -160,7 +167,8 @@ pub(super) fn observe(
     inputs: &CoreInputs,
 ) -> Json {
     let id = text(&job["id"]);
-    assert!(requested(job), "{id}");
+    let storage_case = storage::READS.contains(&id);
+    assert!(requested(job) || storage_case, "{id}");
     assert_eq!(text(&case["capacity"]["access"]), "whole", "{id}");
     let (second_generation, work, labelling) = limits(&case["capacity"]);
     let limits = ReadLimits {
@@ -189,10 +197,9 @@ pub(super) fn observe(
     );
     assert!(matches!(field("marks"), None | Some(Json::Null)), "{id}");
     assert!(field("read_failure").is_none(), "{id}");
-    assert!(
-        field("holds_reference_encoder").is_none_or(|value| value.as_bool() == Some(false)),
-        "{id}"
-    );
+    let holder = field("holds_reference_encoder")
+        .is_some_and(|flag| flag.as_bool().expect("encoder capability"));
+    assert!(storage_case || !holder, "{id}");
     let public_keys: Vec<_> = field("held_keys").map_or_else(Vec::new, |held| {
         array(held)
             .iter()
@@ -209,7 +216,9 @@ pub(super) fn observe(
         Some(value) if value.as_array().is_some_and(Vec::is_empty) => None,
         Some(value) => Some(sealing_input(value)),
     };
-    let file = if dispatch {
+    let mut file = if let ReaderClaim::Single(profile) = inputs.readers {
+        read_profile_with_dispatch(bytes, profile, limits, &signatures, sealing.as_ref())
+    } else if dispatch {
         read_core_with_dispatch(bytes, limits, &signatures, sealing.as_ref())
     } else {
         read_core_with_file_outcome(bytes, limits, &signatures, sealing.as_ref())
@@ -222,7 +231,14 @@ pub(super) fn observe(
     ];
     // P9-3 leaves the result encoding to the first-generation reader.
     // Compare its ordered diagnostic report from two independent reads.
-    let companion = array(&job["fields"]).len() == 2;
+    if storage_case {
+        fields.extend(storage::observe(
+            frozen, job, case, &mut file, bytes, limits, holder,
+        ));
+    }
+    let companion = array(&job["fields"])
+        .iter()
+        .any(|key| text(key) == "first_generation_result");
     if companion {
         assert!(dispatch, "{id}");
         let direct = crate::reader::read_with_limits(

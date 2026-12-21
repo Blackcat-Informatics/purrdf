@@ -31,6 +31,30 @@ pub fn read_core_with_file_outcome<'a, 'keys>(
     )
 }
 
+/// Dispatch both generations and check only the selected generation 2 profile.
+///
+/// Report other declared profiles as unchecked. Use this entry point when
+/// comparing readers that advertise the same single P7 capability.
+///
+/// # Errors
+/// Returns a native failure that has no unopened-file result.
+pub fn read_profile_with_dispatch<'a, 'keys>(
+    bytes: &'a [u8],
+    profile: crate::v2::Profile,
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a SealingInputs>,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    whole_file_outcome(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        None,
+        report_header::ReaderClaim::Single(profile),
+    )
+}
+
 /// Dispatch both file generations without checking generation 2 profiles.
 ///
 /// Pass a first-generation input intact to its reader. Report each declared

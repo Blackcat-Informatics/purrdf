@@ -22,7 +22,7 @@ pub(super) struct IndexObservations {
     pub(super) runs: TypeRuns,
     pub(super) content: IndexContent,
     lengths: Vec<u64>,
-    written: u64,
+    pub(super) written: u64,
     pub(super) retained: Option<Retained>,
     /// Close with a `structural_index`, which claims no fold.
     pub(super) structural: bool,
@@ -69,7 +69,11 @@ impl IndexObservations {
         push(&mut self.lengths, length).map_err(io::Error::other)
     }
 
-    fn write_accelerators(&self, sink: &mut impl Write, index_offset: u64) -> io::Result<()> {
+    pub(super) fn write_accelerators(
+        &self,
+        sink: &mut impl Write,
+        index_offset: u64,
+    ) -> io::Result<()> {
         let mut bytes = 0;
         let mut offsets = RecordingWriter {
             sink,

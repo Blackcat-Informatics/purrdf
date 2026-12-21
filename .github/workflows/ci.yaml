@@ -488,9 +488,11 @@ jobs:
           sparse-checkout: |
             scripts
             vectors/v2/P1
+            vectors/v2/P4
             vectors/v2/P5
             vectors/v2/P6
             vectors/v2/P7
+            vectors/v2/P8
             vectors/v2/P9
             vectors/v2/P10
             vectors/v2/P12
@@ -500,6 +502,28 @@ jobs:
       - name: Compare GTS reads and index operations with the supplier corpus
         if: matrix.shard == 'lib'
         run: make gts-v2-forward GTS="$GITHUB_WORKSPACE/.stage/gts-supplier" OUT="$RUNNER_TEMP/gts-forward"
+
+      - name: Check out the P7 reference encoder for the qualification host
+        if: matrix.shard == 'lib'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: Blackcat-Informatics/gmeow-gts
+          ref: 9f03004569002d8b9bf3669e0110e56f4e77c254
+          path: .stage/gts-encoder
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            ts/reference
+
+      - name: Build the P7 reference encoder
+        if: matrix.shard == 'lib'
+        run: |
+          .stage/gts-encoder/scripts/zstd-reference.sh > "$RUNNER_TEMP/gts-encoder.env"
+          grep '^GTS_ZSTD_REFERENCE=' "$RUNNER_TEMP/gts-encoder.env" >> "$GITHUB_ENV"
+
+      - name: Compare GTS canonical storage on x86-64
+        if: matrix.shard == 'lib'
+        run: make gts-v2-storage GTS="$GITHUB_WORKSPACE/.stage/gts-supplier" OUT="$RUNNER_TEMP/gts-storage"
 
       - name: Test downstream preserve-order feature unification
         if: matrix.shard == 'lib'

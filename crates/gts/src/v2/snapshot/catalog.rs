@@ -195,7 +195,7 @@ impl SnapshotSelection {
     }
 }
 
-fn check_family_roots(f: &mut Fields<'_>, parent: u64) -> Result<(), SnapshotError> {
+fn check_family_roots(f: &mut Fields<'_>, parent: u64, private: bool) -> Result<(), SnapshotError> {
     let mut prev = None;
     for _ in 0..f.array()? {
         f.record(2)?;
@@ -212,6 +212,8 @@ fn check_family_roots(f: &mut Fields<'_>, parent: u64) -> Result<(), SnapshotErr
             for _ in 0..f.array()? {
                 f.closed_value()?;
             }
+        } else if private && f.remaining().first() == Some(&0x86) {
+            return Err(SnapshotError::UnsupportedPrivateLayout);
         } else {
             SnapshotLocation::parse(f, parent)?;
         }
@@ -530,6 +532,32 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             return Ok(None);
         };
         let manifest = self.read_block(binding.manifest, SnapshotRole::Block)?;
+        let selected = self.parse_manifest(binding, catalog.publication(), manifest)?;
+        if let Some(selector) = selector {
+            let candidate = match selector {
+                SnapshotSelector::State(..) => {
+                    SnapshotSelector::State(binding.variant, binding.state)
+                }
+                SnapshotSelector::Dataset(..) => {
+                    SnapshotSelector::Dataset(binding.variant, selected.dataset)
+                }
+                SnapshotSelector::Manifest(..) => {
+                    SnapshotSelector::Manifest(binding.variant, binding.manifest.digest)
+                }
+            };
+            if candidate != selector {
+                return Err(SnapshotError::Selector);
+            }
+        }
+        Ok(Some(selected))
+    }
+
+    pub(super) fn parse_manifest(
+        &self,
+        binding: SnapshotBinding,
+        publication: [u8; 32],
+        manifest: SnapshotBlock,
+    ) -> Result<SnapshotSelection, SnapshotError> {
         let mut f = Fields::new(manifest.body());
         let width = f.array()?;
         if width < 2 || f.uint()? != 0 {
@@ -537,13 +565,16 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         }
         let revision = f.uint()?;
         let sharded = manifest_form(revision, width)?;
+        if manifest.is_private() && (width == 8 || sharded) {
+            return Err(SnapshotError::UnsupportedPrivateLayout);
+        }
         let dataset = *f.fixed_bytes()?;
         let counts = [f.uint()?, f.uint()?, f.uint()?];
         let start = f.offset();
         if sharded {
             super::native::ShardRoots::read(&mut f, binding.manifest.start)?;
         } else {
-            check_family_roots(&mut f, binding.manifest.start)?;
+            check_family_roots(&mut f, binding.manifest.start, manifest.is_private())?;
         }
         let roots = start..f.offset();
         let descriptor_catalog = if width == 8 {
@@ -556,25 +587,9 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             None
         };
         f.finish()?;
-        if let Some(selector) = selector {
-            let candidate = match selector {
-                SnapshotSelector::State(..) => {
-                    SnapshotSelector::State(binding.variant, binding.state)
-                }
-                SnapshotSelector::Dataset(..) => {
-                    SnapshotSelector::Dataset(binding.variant, dataset)
-                }
-                SnapshotSelector::Manifest(..) => {
-                    SnapshotSelector::Manifest(binding.variant, binding.manifest.digest)
-                }
-            };
-            if candidate != selector {
-                return Err(SnapshotError::Selector);
-            }
-        }
-        Ok(Some(SnapshotSelection {
+        Ok(SnapshotSelection {
             extent: self.size,
-            publication: catalog.publication(),
+            publication,
             revision,
             binding,
             dataset,
@@ -582,7 +597,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             manifest,
             roots,
             descriptor_catalog,
-        }))
+        })
     }
 
     fn lookup(
@@ -649,7 +664,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
     }
 }
 
-fn check_commit(bytes: &[u8], root: &[u8; 32]) -> Result<[u8; 32], SnapshotError> {
+pub(super) fn check_commit(bytes: &[u8], root: &[u8; 32]) -> Result<[u8; 32], SnapshotError> {
     let frame = exact_frame(bytes)?;
     if frame.field(FrameField::Storage) != [0x81, 1]
         || frame.field(FrameField::Signatures) != [0x80]

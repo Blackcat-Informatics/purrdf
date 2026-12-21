@@ -75,6 +75,13 @@ pub(in crate::v2) struct PendingKey<'a> {
 }
 
 impl PendingKey<'_> {
+    pub(in crate::v2) fn matches_direct(&self, id: &[u8; 32], context: &[u8]) -> bool {
+        self.cipher == 1
+            && self.id == *id
+            && self.context.as_ref() == context
+            && self.wraps.is_empty()
+    }
+
     pub(in crate::v2) fn snapshot(&self) -> PendingKey<'_> {
         PendingKey {
             position: self.position,
