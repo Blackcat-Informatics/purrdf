@@ -24,6 +24,10 @@ Fresh publication requires an absent destination and atomic no-replace.
 For replacement, use `inspect` under custody to obtain the old pin,
 authorize that exact tree and supply its grant. Keep the original
 and the journal until the new destination is durable and verified.
+Inspection and recovery hash the stored symbolic link targets without
+following them. A pin on the old tree establishes no confinement of its
+targets. Check them independently before allowing any traversal.
+The incoming plan checks confinement before construction.
 Retain both trees on an uncertain outcome. After interruption use
 `LinuxExchange::resume` with the pinned parent and journaled plan.
 Recovery checks both complete trees before releasing the handles.

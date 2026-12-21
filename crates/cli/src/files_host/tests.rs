@@ -291,11 +291,21 @@ fn handoff(old: &[u8], new: &[u8]) {
         fs::read(temp.path().join(request.staging()).join("docs/state.gts")).unwrap(),
         old
     );
+    let directory = File::open(&docs).unwrap();
+    let modified = directory.metadata().unwrap().modified().unwrap();
     File::create_new(docs.join("extra")).unwrap();
+    directory.set_modified(modified).unwrap();
+    assert_eq!(directory.metadata().unwrap().modified().unwrap(), modified);
     assert_ne!(
         inspect(&open(), destination, &lease(true)).unwrap().digest,
         after.digest()
     );
+    // Inspection pins the old tree without resolving its symbolic links.
+    let outside = temp.path().join("outside");
+    std::os::unix::fs::symlink("../../outside", docs.join("outward")).unwrap();
+    let pin = inspect(&open(), destination, &lease(true)).unwrap();
+    fs::write(outside, b"outside the displaced tree").unwrap();
+    assert_eq!(inspect(&open(), destination, &lease(true)).unwrap(), pin);
 }
 
 #[test]

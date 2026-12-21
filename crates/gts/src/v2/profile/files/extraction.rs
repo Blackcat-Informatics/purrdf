@@ -82,6 +82,21 @@ impl std::error::Error for Error {
     }
 }
 
+impl purrdf_hash::error::StructuredError for Error {
+    purrdf_hash::error_visit! {
+        Read(cause) => "gts-files-extraction-read" { "cause" => Cause(cause) },
+        Profile => "gts-files-extraction-profile" {},
+        Tree(cause) => "gts-files-extraction-tree" { "cause" => Cause(cause) },
+        Capacity(cause) => "gts-files-extraction-capacity" { "cause" => Cause(cause) },
+        MissingBlob(term) => "gts-files-extraction-missing-blob" { "term" => Unsigned(term.index() as u128) },
+        Control => "gts-files-extraction-control" {},
+        Entry { term, problem } => "gts-files-extraction-entry" {
+            "term" => Unsigned(term.index() as u128),
+            "problem" => Record(problem),
+        },
+    }
+}
+
 /// A preflight failure at a specific entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -116,6 +131,29 @@ pub enum Restricted {
     Attribute,
     /// Set-user-ID or set-group-ID mode.
     SetId,
+}
+
+impl purrdf_hash::error::StructuredError for Problem {
+    purrdf_hash::error_visit! {
+        Name(problem) => "gts-files-name" { "problem" => Record(problem) },
+        Path => "gts-files-path" {},
+        HardLink => "gts-files-hard-link" {},
+        SymbolicLink => "gts-files-symbolic-link" {},
+        Escape => "gts-files-escape" {},
+        Target => "gts-files-target" {},
+        Metadata => "gts-files-metadata" {},
+        Authority(operation) => "gts-files-authority" { "operation" => Record(operation) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Restricted {
+    purrdf_hash::error_visit! {
+        Special => "gts-files-special" {},
+        Acl => "gts-files-acl" {},
+        Owner => "gts-files-owner" {},
+        Attribute => "gts-files-attribute" {},
+        SetId => "gts-files-set-id" {},
+    }
 }
 
 #[derive(Clone, Copy)]

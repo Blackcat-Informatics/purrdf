@@ -213,10 +213,13 @@ pub(super) fn measure(root: &File, check: &impl Fn() -> io::Result<()>) -> io::R
 
 /// Observe an existing destination before granting replacement authority.
 /// Use a single component and an exclusively held parent directory.
+/// The pin covers symbolic link contents without following the links.
+/// It proves neither target existence nor confinement. Before trusting
+/// the old tree, independently authorize any traversal of those links.
 ///
 /// # Errors
-/// Refuse unsupported entries, links outside the tree, changed identities,
-/// missing custody and incomplete observations.
+/// Refuse unsupported entries, hard links with names outside the tree,
+/// changed identities, missing custody and incomplete observations.
 pub fn inspect(parent: &File, destination: &str, custody: &impl Custody) -> io::Result<TreePin> {
     super::component(destination)?;
     let parent_id = id(parent)?;

@@ -37,6 +37,25 @@ pub enum NameError {
     Encoding,
 }
 
+impl purrdf_hash::error::StructuredError for NameError {
+    purrdf_hash::error_visit! {
+        Component => "gts-files-name-component" {},
+        Utf8 => "gts-files-name-utf8" {},
+        Length => "gts-files-name-length" {},
+        Forbidden => "gts-files-name-forbidden" {},
+        Device => "gts-files-name-device" {},
+        Control => "gts-files-name-control" {},
+        Collision(keys) => "gts-files-name-collision" { "keys" => Record(keys) },
+        Encoding => "gts-files-name-encoding" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Collisions {
+    purrdf_hash::error_visit! {
+        @tuple self (mask) => "gts-files-collisions" { "mask" => Unsigned(u128::from(*mask)) }
+    }
+}
+
 /// Sibling comparisons under which distinct names coincide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Collisions(u8);
