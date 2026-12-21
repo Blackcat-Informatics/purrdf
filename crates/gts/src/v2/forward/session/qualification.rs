@@ -632,16 +632,29 @@ fn observe_job(
     if admission::JOBS.contains(&id) {
         return admission::observe(root, job, suite, case, &input, &measured);
     }
-    if matches!(entry, crate::v2::snapshot::shapes::ENTRY | decisions::ENTRY) {
+    if entry == crate::v2::snapshot::witnesses::ENTRY {
+        assert_eq!(access, "operation");
+        let mut fields = crate::v2::snapshot::witnesses::observe(document, id);
+        fields.extend([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+        ]);
+        return Json::object(fields);
+    }
+    if matches!(
+        entry,
+        crate::v2::snapshot::shapes::ENTRY | decisions::ENTRY | compound::ENTRY
+    ) {
         assert_eq!(access, "operation");
         assert_eq!(array(&job["fields"]), &[Json::from("expected")]);
-        let result = if entry == decisions::ENTRY {
-            decisions::observe(case, document)
-        } else {
-            Json::from(crate::v2::snapshot::shapes::observe(
+        let result = match entry {
+            decisions::ENTRY => decisions::observe(case, document),
+            compound::ENTRY => compound::observe(case, document),
+            _ => Json::from(crate::v2::snapshot::shapes::observe(
                 case,
                 descriptors::BOUNDS,
-            ))
+            )),
         };
         return Json::object([
             ("id", job["id"].clone()),
@@ -909,7 +922,7 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
-const INDEXED_JOBS: usize = 304;
+const INDEXED_JOBS: usize = 343;
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
@@ -920,7 +933,7 @@ fn run_selection(selection: Selection<'_>) {
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("1934a1251b902330ab8e77996b51d421825068a995c9be0fc9270f5bb5b4bd18")
+                Some("e4a5a542900086410ebea374c5eec556cd3291440f8c27eec671cfe11ed73ffe")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -959,18 +972,21 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Sparse if text(&job["access"]) != "sparse" => continue,
             _ => {}
         }
-        let row = if let Some((row, access)) = row.split_once('/') {
-            assert_eq!(access, text(&job["access"]), "{id}");
-            row
-        } else {
-            row
-        };
-        let row = row.parse::<usize>().expect("numeric row");
         if !matches!(description, Some((name, _)) if name == entry) {
             description = Some((entry, frozen.description(entry)));
         }
         let (_, document) = description.as_ref().expect("loaded case description");
-        let case = &array(&document["cases"])[row];
+        let case = if entry == crate::v2::snapshot::witnesses::ENTRY {
+            document
+        } else {
+            let row = if let Some((row, access)) = row.split_once('/') {
+                assert_eq!(access, text(&job["access"]), "{id}");
+                row
+            } else {
+                row
+            };
+            &array(&document["cases"])[row.parse::<usize>().expect("numeric row")]
+        };
         let inputs = match selection {
             Selection::Whole => {
                 let Some(inputs) = whole::core_inputs(case) else {
@@ -1026,6 +1042,7 @@ fn registry_three_forward_work_observations() {
 mod admission;
 mod budget;
 mod collection;
+mod compound;
 mod decisions;
 mod descriptors;
 mod indexes;

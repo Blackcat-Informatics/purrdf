@@ -466,6 +466,12 @@ explicit trusted-input choice.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
   workspace, physical requests, decoded bytes and output allocations across page
   sizes and quad orders; use it to pick a page size for your access pattern.
+- **Compound scans.** `snapshot::native::compound::evaluate` retains each
+  consulted answer and one proof per observed mapping. An independent
+  join bounds pair comparisons separately from output rows. A bind join
+  trades those comparisons for a scan per outer mapping. Set the scan
+  limit for the entire plan and keep the physical reader budget cumulative.
+  A distinct projection uses a set of borrowed mappings during reduction.
 
 ## Payload reuse
 

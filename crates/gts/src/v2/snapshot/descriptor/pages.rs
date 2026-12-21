@@ -5,6 +5,8 @@
 
 mod derive;
 mod read;
+#[cfg(test)]
+pub(in crate::v2) mod witnesses;
 mod write;
 pub use write::PageRequest;
 pub(in crate::v2::snapshot) use write::attach;

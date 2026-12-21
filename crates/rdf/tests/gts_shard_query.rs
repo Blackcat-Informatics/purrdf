@@ -662,11 +662,14 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
         if required {
             // Without coverage proof, supported pages can neither exclude the
             // positive witness nor make a readable query unsupported.
-            let uncertified = view(&[], true)
-                .with_query_pages(&selection, &[], mode)
-                .unwrap();
             let answer = engine
-                .query_fallible_view(&uncertified, request(positive), &QueryOptions::EMPTY)
+                .query_fallible_view(
+                    &view(&[], true)
+                        .with_query_pages(&selection, &[], mode)
+                        .unwrap(),
+                    request(positive),
+                    &QueryOptions::EMPTY,
+                )
                 .unwrap();
             assert_eq!(answer.result.solutions().unwrap().1.len(), 1);
             assert_eq!(answer.evidence.pages.excluded, 0);

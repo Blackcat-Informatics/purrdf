@@ -4,6 +4,7 @@
 //! Dictionary, named graph and sorted quad families of a P10 bytewise projection.
 
 mod certify_set;
+pub mod compound;
 #[cfg(test)]
 pub(in crate::v2) use certify_set::translate_key;
 mod directory;

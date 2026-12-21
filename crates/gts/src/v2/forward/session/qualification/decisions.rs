@@ -15,7 +15,7 @@ pub(super) const ENTRY: &str = "P10/snapshot-descriptors/cases.json";
 // The abstract operation names each object by a symbol. Use the symbol's
 // bytes as a separate immutable extent. No location is submitted as a
 // physical range or used as a publication pin.
-fn symbol(name: &Json) -> SnapshotLocation {
+pub(super) fn symbol(name: &Json) -> SnapshotLocation {
     let bytes = text(name).as_bytes();
     SnapshotLocation {
         start: 0,

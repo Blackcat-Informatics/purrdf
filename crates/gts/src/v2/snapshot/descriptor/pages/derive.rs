@@ -26,7 +26,7 @@ fn lower(input: &str) -> Result<String, SnapshotError> {
         .map_err(SnapshotError::Storage)
 }
 
-fn text(
+pub(super) fn text(
     rows: &mut Vec<PageRecord>,
     subject: u64,
     lexical: &str,
@@ -147,12 +147,16 @@ impl PageFamily {
                 }
             }
         }
-        // Label precedes its aliases in unsigned byte order. All other
-        // families have no data outside the sort key.
-        rows.sort_unstable();
-        rows.dedup_by(|a, b| a.key == b.key);
+        canonicalize(&mut rows);
         Ok(rows)
     }
+}
+
+// The least label precedes its aliases in unsigned byte order.
+// Other families have no data outside the sort key.
+pub(super) fn canonicalize(rows: &mut Vec<PageRecord>) {
+    rows.sort_unstable();
+    rows.dedup_by(|a, b| a.key == b.key);
 }
 
 fn statistics(

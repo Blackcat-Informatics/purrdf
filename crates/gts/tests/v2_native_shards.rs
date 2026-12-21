@@ -551,35 +551,77 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
         .unwrap();
     assert_eq!(no_members.grade, NativeAnswerGrade::Absent);
     assert!(!member_requested);
-    let p = NativePattern {
-        slots: [None, NonZeroU64::new(7), None],
-        graph: NativeGraphScope::Default,
+    use purrdf_gts::v2::snapshot::native::compound::{
+        Count, Limits, Pattern, Refusal, Scan, Slot, Step, evaluate,
     };
-    let q = NativePattern {
-        slots: [None, NonZeroU64::new(8), NonZeroU64::new(9)],
-        graph: NativeGraphScope::Default,
+    let term = |n| Slot::Term(NonZeroU64::new(n).unwrap());
+    let shared = Slot::Variable("blank");
+    let scan = |slots| Pattern {
+        source: certified.into(),
+        slots,
     };
-    let first = valid
-        .scan(&mut io, &certified, p, QuadOrder::Posg, 10, both)
-        .unwrap();
-    let second = valid
-        .scan(&mut io, &certified, q, QuadOrder::Posg, 10, both)
-        .unwrap();
-    assert_eq!(
-        (first.grade, second.grade),
-        (NativeAnswerGrade::Exact, NativeAnswerGrade::Exact)
-    );
-    let projected: Vec<_> = first
-        .rows
-        .iter()
-        .flat_map(|left| {
-            second
-                .rows
-                .iter()
-                .filter_map(move |right| (left[2] == right[0]).then_some(left[2]))
-        })
-        .collect();
-    assert_eq!(projected, [10, 10]);
+    let p = scan([Slot::Variable("s"), term(7), shared, Slot::DefaultGraph]);
+    let q = scan([shared, term(8), term(9), Slot::DefaultGraph]);
+    let steps = [
+        Step::Join(q),
+        Step::Project {
+            variables: &["blank"],
+            distinct: false,
+        },
+    ];
+    let limits = Limits {
+        rows: 2,
+        scans: 2,
+        pairs: 2,
+    };
+    let mut read = |_, request| {
+        valid
+            .scan(&mut io, &certified, request, QuadOrder::Posg, 10, both)
+            .map(Scan::Shards)
+    };
+    let joined = evaluate(p, &steps, limits, &mut read).unwrap();
+    assert_eq!(joined.count(), Count::Exact(2));
+    assert_eq!(joined.deciding(), Some(&[0, 1][..]));
+    for row in joined.rows() {
+        assert_eq!(row.values(), &[("blank", NonZeroU64::new(10).unwrap())]);
+        assert_eq!(row.proof(), &[0, 1]);
+    }
+    for bound in [
+        Limits { rows: 1, ..limits },
+        Limits { scans: 1, ..limits },
+        Limits { pairs: 1, ..limits },
+    ] {
+        assert!(matches!(
+            evaluate(p, &steps, bound, &mut read),
+            Err(Refusal::Evaluation(SnapshotError::Capacity))
+        ));
+    }
+    let mut invalid = p;
+    invalid.slots[0] = Slot::DefaultGraph;
+    assert!(matches!(
+        evaluate(invalid, &steps, limits, &mut read),
+        Err(Refusal::Evaluation(SnapshotError::Structure))
+    ));
+    // The split layout certifies the same projection under a different manifest.
+    let split_q = Pattern {
+        source: proof.into(),
+        ..q
+    };
+    assert!(matches!(
+        evaluate(p, &[Step::Join(split_q)], limits, &mut read),
+        Err(Refusal::Failed(1, SnapshotError::Selector))
+    ));
+    let mixed = evaluate(p, &[Step::Join(split_q)], limits, |step, request| {
+        if step == 0 {
+            read(step, request)
+        } else {
+            paged
+                .scan(&mut cold(None), &proof, request, QuadOrder::Posg, 10, both)
+                .map(Scan::Shards)
+        }
+    })
+    .unwrap();
+    assert_eq!(mixed.count(), Count::Exact(2));
     let stale = valid.scan(&mut io, &certified, pattern, QuadOrder::Spog, 10, |m| {
         Ok(Some(object(if m.state == *left.state() {
             bytes!("left")

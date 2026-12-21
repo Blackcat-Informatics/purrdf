@@ -6,6 +6,8 @@
 mod catalog;
 mod descriptor;
 #[cfg(test)]
+pub(in crate::v2) use descriptor::pages::witnesses;
+#[cfg(test)]
 pub(in crate::v2) use descriptor::{prefix_count, shapes};
 
 pub use descriptor::pages::{

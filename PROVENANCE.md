@@ -380,6 +380,13 @@ Native snapshot dictionary, graph and permutation fixtures are byte copies of th
 The independent member publications and their global blank mappings come from the
 [P10 revision-two shard corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-shards).
 
+The composition rules follow
+[P10 section 7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P10.md#7-compound-query-evidence).
+The native observer uses the
+[primitive scan inputs](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P10/snapshot-query-evidence/cases.json)
+and [lexical witnesses](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P10/snapshot-descriptors/witnesses.json)
+from the same suite.
+
 The paged descriptor reader and writer follow
 [P10 sections 8.7 and 9](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P10.md#87-paged-query-descriptors).
 The complete [descriptor segment](crates/gts/tests/fixtures/v2/P10/paged-descriptors.bin)
