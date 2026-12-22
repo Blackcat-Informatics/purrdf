@@ -25,10 +25,10 @@ pub struct BindingQuery {
     pub location_limit: u64,
 }
 
-/// Authenticated restriction applied to clear binding or suppression rows.
+/// Authenticated restriction applied to clear source occurrences.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct BindingRestriction {
+pub struct SourceRestriction {
     /// Segment, covered interval and identity of the verified index.
     pub index: SourceIndexEntry,
     /// Authenticated signer covering the complete prefix through the index.
@@ -37,9 +37,9 @@ pub struct BindingRestriction {
     pub locations: usize,
 }
 
-impl StructuredError for BindingRestriction {
+impl StructuredError for SourceRestriction {
     purrdf_hash::error_visit! {
-        @record self { index, signer, locations } => "gts-binding-restriction" {
+        @record self { index, signer, locations } => "gts-source-restriction" {
             "segment" => Unsigned(u128::from(self.index.segment)),
             "position" => Unsigned(u128::from(self.index.position)),
             "family" => Unsigned(self.index.family as u128),
@@ -61,14 +61,14 @@ pub struct BindingCoverage {
     /// Distinct folded bindings checked after posting exclusions.
     pub examined: usize,
     /// Signed intervals used to narrow the binding search.
-    pub restrictions: Vec<BindingRestriction>,
+    pub restrictions: Vec<SourceRestriction>,
     /// Offset of the first frame carrying this exact blob suppression,
     /// including an unmatched selector. It does not prove a declaration exists.
     pub suppression_offset: Option<usize>,
     /// Distinct folded suppression entries checked after posting exclusions.
     pub suppressions_examined: usize,
     /// Signed intervals used to narrow the blob suppression search.
-    pub suppression_restrictions: Vec<BindingRestriction>,
+    pub suppression_restrictions: Vec<SourceRestriction>,
 }
 
 impl StructuredError for BindingCoverage {
@@ -214,6 +214,53 @@ impl BindingSelection {
     }
 }
 
+impl SourceIndexRead<'_> {
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub(super) fn restrict<K: Into<crate::v2::summary::SourceKey>>(
+        &self,
+        family: SourceIndexFamily,
+        payload_limit: u64,
+        location_limit: u64,
+        key: impl Fn(u64, crate::v2::ReadLimits) -> Result<Option<K>, TryReserveError>,
+        mut visit: impl FnMut(SourceIndexEntry, &[[u64; 2]]) -> Result<(), TryReserveError>,
+    ) -> Result<Vec<SourceRestriction>, ReadError> {
+        let mut restrictions = Vec::new();
+        let mut cached = None;
+        let mut key_for_segment = |segment, limits| {
+            if let Some((prior, encoded)) = cached
+                && prior == segment
+            {
+                return Ok(encoded);
+            }
+            let encoded = key(segment, limits)?.map(Into::<crate::v2::summary::SourceKey>::into);
+            cached = Some((segment, encoded));
+            Ok(encoded)
+        };
+        for entry in self.entries() {
+            let index = entry.index();
+            if index.family != family || !entry.restricts() {
+                continue;
+            }
+            let plan =
+                self.select_retained(entry, payload_limit, location_limit, &mut key_for_segment)?;
+            let (SourceDecision::Restrict, Some(signer)) = (plan.decision, plan.signer) else {
+                continue;
+            };
+            push(
+                &mut restrictions,
+                SourceRestriction {
+                    index,
+                    signer,
+                    locations: plan.locations.len(),
+                },
+            )
+            .map_err(allocation)?;
+            visit(index, &plan.locations).map_err(allocation)?;
+        }
+        Ok(restrictions)
+    }
+}
+
 /// Folded records in first occurrence order. The offset and original ordinal
 /// survive skipped entries and duplicate removal. Only clear frames have a
 /// position in the posting domain. All other records stay in the scan.
@@ -234,31 +281,14 @@ impl<T> Candidates<'_, T> {
         family: SourceIndexFamily,
         key: impl Fn(u64, crate::v2::ReadLimits) -> Result<Option<[u8; 32]>, TryReserveError>,
         mut examine: impl FnMut(usize) -> Result<(), TryReserveError>,
-    ) -> Result<Vec<BindingRestriction>, ReadError> {
-        let mut restrictions = Vec::new();
-        for entry in sources.entries() {
-            let index = entry.index();
-            if index.family != family || !entry.restricts() {
-                continue;
-            }
-            let plan =
-                sources.select_retained(entry, query.payload_limit, query.location_limit, &key)?;
-            let (SourceDecision::Restrict, Some(signer)) = (plan.decision, plan.signer) else {
-                continue;
-            };
-            push(
-                &mut restrictions,
-                BindingRestriction {
-                    index,
-                    signer,
-                    locations: plan.locations.len(),
-                },
-            )
-            .map_err(allocation)?;
-            self.visit(index, &plan.locations, &mut examine)
-                .map_err(allocation)?;
-        }
-        Ok(restrictions)
+    ) -> Result<Vec<SourceRestriction>, ReadError> {
+        sources.restrict(
+            family,
+            query.payload_limit,
+            query.location_limit,
+            key,
+            |index, locations| self.visit(index, locations, &mut examine),
+        )
     }
 
     fn visit(

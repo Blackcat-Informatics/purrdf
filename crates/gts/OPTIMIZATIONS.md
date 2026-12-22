@@ -22,7 +22,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   independently. Use the shared galloping search to skip runs omitted
   by authenticated postings. Check every residual, uncovered row and
   opened seal. An unmatched suppression keeps its own frame offset.
-  Use `read` to omit these extra tables.
+  Keep one slot per decoded definition for dictionary and typed value
+  probes. Slots share the resolved terms and stored values of the fold.
+  A temporary map from term handles to value positions lasts for the
+  read. Authenticated postings skip nonmatching slots in clear frames.
+  Compare candidate octets in full. Use `read` to omit these extra tables.
 
 - A Files extraction plan borrows verified blob bytes and retains the
   mapped components and operation indices. Preflight holds seven name

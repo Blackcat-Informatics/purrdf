@@ -60,7 +60,9 @@ mod own_segment;
 pub(super) use orphan::read_for_orphan_close;
 pub(super) mod adjacency_sources;
 mod binding_query;
-pub use binding_query::{BindingCoverage, BindingQuery, BindingRestriction, BindingSelection};
+pub use binding_query::{BindingCoverage, BindingQuery, BindingSelection, SourceRestriction};
+mod definition_query;
+pub use definition_query::{DefinitionOccurrence, DefinitionQuery, DefinitionSelection};
 pub(super) mod binding_sources;
 pub(super) mod dictionary_sources;
 mod references;
@@ -428,6 +430,7 @@ pub struct RdfGraph<'a> {
         Vec<binding_sources::SourceEvidence<'a>>,
     )>,
     statement_rows: Option<statement_query::StatementRows>,
+    definition_frames: Option<Box<definition_query::DefinitionCapture>>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -1820,6 +1823,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             SelectionCapture::StatementRows | SelectionCapture::FoldQuery => {
                 let families = if matches!(capture, SelectionCapture::FoldQuery) {
+                    self.graph.definition_frames = Some(
+                        try_boxed(definition_query::DefinitionCapture::default()).map_err(
+                            |cause| ReadError {
+                                offset: 0,
+                                failure: cause.into(),
+                            },
+                        )?,
+                    );
                     self.reference_claims.origins = Some(
                         try_boxed(super::references::ReferenceOrigins::default()).map_err(
                             |error| ReadError {
@@ -4146,7 +4157,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             FrameType::Terms => {
                 let ids = checked.terms.as_ref().map(|terms| (terms.start, terms.end));
-                let marks = self.observe_terms_frame(&mut checked, offset, segment)?;
+                let marks =
+                    self.observe_terms_frame(&mut checked, offset, segment, position, false)?;
                 if segment.registry.get() >= super::snapshot::transport::REGISTRY.get()
                     && let Some((start, end)) = ids
                     && let (Ok(first), Ok(count)) =
@@ -4377,6 +4389,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         checked: &mut SegmentFrame<'_>,
         offset: usize,
         segment: &mut Segment<'_>,
+        position: u64,
+        sealed: bool,
     ) -> Result<Vec<(u64, super::summary::Mark)>, ReadFailure> {
         let reservation = checked.terms.as_mut().ok_or(ReadFailure::MissingContent)?;
         let decoded = match reservation.content.take() {
@@ -4405,6 +4419,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             _ => Vec::new(),
         };
+        let decoded_count = terms.as_ref().map(|frame| frame.terms.len());
         let record_labels = terms.is_some() && self.stop_after_segment && segment.canonical_claim;
         if let Some(decoded) = &terms
             && self.source_failure.is_none()
@@ -4415,6 +4430,18 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .dictionary
             .observe_terms(&mut self.graph.rdf, reservation, terms, &self.values)
             .map_err(ReadFailure::Fold)?;
+        if let Some(frames) = self.graph.definition_frames.as_mut()
+            && let Some(count) = decoded_count
+        {
+            frames.capture(
+                segment,
+                position,
+                sealed,
+                reservation,
+                count,
+                &self.graph.rdf,
+            )?;
+        }
         if record_labels {
             let mut start = reservation.start;
             for (kind, count) in reservation.runs() {

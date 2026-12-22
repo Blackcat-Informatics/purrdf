@@ -355,6 +355,22 @@ This selector leaves the bindings intact. The fields
 lookup separately. Each restriction covers one source interval.
 A low probe limit keeps that interval in the scan.
 
+Set `AttachmentRelations::dictionary` to a predicate IRI, an operand
+fold and a term handle for an exact source term. Set
+`AttachmentRelations::values` to a predicate IRI and two inclusive
+endpoints of the same stored kind. Use equal endpoints for octets.
+Each predicate relates a visible term to the zero-based position of
+its definition in `evidence.dictionary.rows` or `evidence.values.rows`.
+Each row gives the original segment, frame position, ordinal and
+sealing flag. Multiple definitions of one term keep separate rows.
+
+A visible line or selected named binding supplies a use, including
+inside a triple term. A datatype by itself supplies no separate use.
+The value relation matches only typed storage forms. A lexical
+definition can compare equal in a SPARQL filter without contributing
+a stored value. Invalid endpoints fail the query. Insufficient probe
+credit leaves the full interval in the scan.
+
 Set `AttachmentRelations::statements` to a `StatementRelations` value
 to join visible source occurrences from the same file. Choose the exact
 binding components and annotation tests in one source term arena. The
@@ -390,7 +406,8 @@ RDF term have a separate count. Declaring a search requires a verified
 visible body for every selected named target before query execution. A missing
 body stops the operation, including for negation and exact counts.
 The byte-buffer API checks the row limit independently on visible
-RDF lines, named bindings, matched statement occurrences and offsets.
+RDF lines, named bindings, each definition table, matched statement
+occurrences and offsets.
 The limit applies before SPARQL evaluation. The reader can examine
 more physical rows than the query retains.
 The record includes complete negative searches, the applicable index
@@ -400,7 +417,7 @@ signature alone does not authenticate the file.
 
 For repeated execution, prepare `gts::AttachmentView` from
 `gts::v2::AttachmentRead` in the umbrella crate. Use `read_indexed` when
-declaring statement predicates. Pair the view's `dataset()`
+declaring statement, dictionary or value predicates. Pair the view's `dataset()`
 and `options()` for both preparation and governed execution. Inspect
 `losses()` for language tag normalization. Use `indexed: false` to
 compare against full body, statement and relation scans under identical visibility.

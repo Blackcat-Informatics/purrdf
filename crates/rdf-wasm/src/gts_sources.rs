@@ -486,6 +486,26 @@ impl GtsSourceProbe {
         Ok(Self { inner })
     }
 
+    pub(crate) fn dictionary_term(
+        &self,
+    ) -> Result<(core::cell::Ref<'_, SourceQueryTerms>, TermId), JsValue> {
+        let Probe::Terms(terms, Test::Dictionary(Dictionary::Definition(term))) = &self.inner
+        else {
+            return Err(JsError::new("expected a bound dictionary definition").into());
+        };
+        Ok((terms.try_borrow().map_err(|_| terms::busy())?, *term))
+    }
+
+    pub(crate) fn value_range(&self) -> Result<[TypedValue<'_>; 2], JsValue> {
+        match &self.inner {
+            Probe::ScalarRange(range) => Ok(*range),
+            Probe::OctetRange([lower, upper]) => {
+                Ok([TypedValue::Octets(lower), TypedValue::Octets(upper)])
+            }
+            _ => Err(JsError::new("expected a typed value range").into()),
+        }
+    }
+
     fn with_native<T>(
         &self,
         select: impl FnOnce(SourceSelectionProbe<'_>) -> Result<T, JsValue>,
@@ -498,12 +518,8 @@ impl GtsSourceProbe {
             },
             Probe::Referent(value) => BindingSourceProbe::Referent(value),
             Probe::Declaration(id) => BindingSourceProbe::Declaration(id),
-            Probe::ScalarRange(range) => return select(SourceSelectionProbe::TypedValue(*range)),
-            Probe::OctetRange([lower, upper]) => {
-                return select(SourceSelectionProbe::TypedValue([
-                    TypedValue::Octets(lower),
-                    TypedValue::Octets(upper),
-                ]));
+            Probe::ScalarRange(_) | Probe::OctetRange(_) => {
+                return select(SourceSelectionProbe::TypedValue(self.value_range()?));
             }
             Probe::Terms(terms, probe) => {
                 let terms = terms.try_borrow().map_err(|_| terms::busy())?;

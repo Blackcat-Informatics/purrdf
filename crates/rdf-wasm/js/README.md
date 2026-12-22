@@ -386,7 +386,9 @@ ownership, and all limits. Complete examples are in
   arena and `undefined` for unconstrained components, annotation predicate
   or annotation object. To select one blob before searching, pass
   its digest as a 32-byte `Uint8Array` after the statement tuple.
-  Use `null` for the tuple when omitting statements. See the
+  After the digest, pass `["urn:def", terms, s]` to join definitions
+  of a term and `["urn:stored", "integer", 6n, 8n]` to join stored
+  integers from 6 through 8. Pass `null` for omitted arguments. See the
   [visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
 - `new GtsShardInputs(limits)` collects public files under `GtsReadLimits`.
   Call `add(publicationPin, statePin, bytes, source)` with four

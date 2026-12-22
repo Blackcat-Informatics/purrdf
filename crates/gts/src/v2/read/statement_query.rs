@@ -640,8 +640,16 @@ fn resolve_operands(
         ) => Some(term.index()),
         _ => None,
     });
+    resolve_handles(operands, source, handles)
+}
+
+pub(super) fn resolve_handles<const N: usize>(
+    operands: &RdfFold,
+    source: &RdfFold,
+    handles: [Option<usize>; N],
+) -> Result<[Option<TermId>; N], TryReserveError> {
     let Some(last) = handles.into_iter().flatten().max() else {
-        return Ok([None; 5]);
+        return Ok([None; N]);
     };
     let count = operands.terms().len().min(last.saturating_add(1));
     let mut translated = Vec::new();

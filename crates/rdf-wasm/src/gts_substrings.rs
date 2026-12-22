@@ -16,7 +16,7 @@ use crate::dataset::GtsReadLimits;
 use crate::gts_summary::{copy_identifier, gts_error_to_js, signature_inputs};
 use crate::operation::native_diagnostic_to_js;
 
-/// Run SPARQL with declared binding, byte-offset and physical statement predicates.
+/// Run SPARQL with binding, byte-offset, statement and definition predicates.
 /// The key columns and audience follow the substring search contract.
 ///
 /// # Errors
@@ -46,6 +46,10 @@ pub fn query_gts_attachments(
     count_iri: Option<String>,
     statement: Option<crate::gts_sources::GtsStatementPattern>,
     binding_digest: Option<Vec<u8>>,
+    dictionary_iri: Option<String>,
+    definition: Option<crate::gts_sources::GtsSourceProbe>,
+    values_iri: Option<String>,
+    range: Option<crate::gts_sources::GtsSourceProbe>,
 ) -> Result<String, JsValue> {
     use crate::gts_sources::{bigint, capture_error};
     use crate::host::{ByteCaptureError, CapturedBytes};
@@ -109,11 +113,28 @@ pub fn query_gts_attachments(
             payload_limit: limits.total_decoded_bytes as u64,
             location_limit: limits.rows as u64,
         });
+    let operands;
+    let dictionary = match (dictionary_iri.as_deref(), definition.as_ref()) {
+        (None, None) => None,
+        (Some(iri), Some(probe)) => {
+            let term;
+            (operands, term) = probe.dictionary_term()?;
+            Some((iri, operands.fold(), term))
+        }
+        _ => return Err(JsError::new("supply a dictionary predicate and probe together").into()),
+    };
+    let values = match (values_iri.as_deref(), range.as_ref()) {
+        (None, None) => None,
+        (Some(iri), Some(probe)) => Some((iri, probe.value_range()?)),
+        _ => return Err(JsError::new("supply a value predicate and range together").into()),
+    };
     let relations = purrdf::gts::AttachmentRelations {
         binding_iri,
         binding,
         search,
         statements,
+        dictionary,
+        values,
         indexed,
     };
     let answer = purrdf::gts::query_gts_attachments(

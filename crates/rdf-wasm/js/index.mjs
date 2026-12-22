@@ -1832,6 +1832,8 @@ export function queryGtsAttachments(
   heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
   statements = null,
   bindingDigest = null,
+  dictionary = null,
+  values = null,
 ) {
   assertNotPoisoned();
   if (typeof indexed !== "boolean") throw new TypeError("indexed must be a boolean");
@@ -1844,6 +1846,31 @@ export function queryGtsAttachments(
   const [iri, literal, limit] = search === null ? [undefined, new Uint8Array(), 0n] : search;
   if (search !== null && typeof iri !== "string") throw new TypeError("expected a hit predicate IRI");
   const [needle] = captureGtsColumn(literal, "Uint8Array");
+  let dictionaryIri, definition, valuesIri, range;
+  if (dictionary !== null) {
+    if (!Array.isArray(dictionary) || dictionary.length !== 3 || typeof dictionary[0] !== "string") {
+      throw new TypeError("expected a dictionary predicate, terms and a handle");
+    }
+    dictionaryIri = dictionary[0];
+    definition = GtsSourceProbe.definition(dictionary[1], dictionary[2]);
+  }
+  if (values !== null) {
+    if (!Array.isArray(values) || values.length !== 4 || typeof values[0] !== "string") {
+      throw new TypeError("expected a value predicate, kind and two endpoints");
+    }
+    const [predicate, kind, lower, upper] = values;
+    valuesIri = predicate;
+    if (kind === "time") {
+      if (!Array.isArray(lower) || lower.length !== 2 || !Array.isArray(upper) || upper.length !== 2) {
+        throw new TypeError("expected seconds and nanoseconds for each timestamp");
+      }
+      range = GtsSourceProbe.timeRange(lower[0], lower[1], upper[0], upper[1]);
+    } else if (kind === "octets") {
+      range = GtsSourceProbe.octetRange(captureGtsColumn(lower, "Uint8Array")[0], captureGtsColumn(upper, "Uint8Array")[0]);
+    } else {
+      range = GtsSourceProbe.scalarRange(kind, lower, upper);
+    }
+  }
   let occurrence, count, pattern;
   if (statements !== null) {
     if (!Array.isArray(statements) || statements.length < 4 || statements.length > 6) {
@@ -1864,7 +1891,7 @@ export function queryGtsAttachments(
   }
   return queryGtsAttachmentsNative(
     image, scope, query, bindingIri, indexed, readLimits, iri, needle, limit, ...keys,
-    occurrence, count, pattern, digest,
+    occurrence, count, pattern, digest, dictionaryIri, definition, valuesIri, range,
   );
 }
 

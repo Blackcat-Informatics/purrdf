@@ -151,6 +151,18 @@ pub enum LiteralValue {
 }
 
 impl LiteralValue {
+    pub(in crate::v2) fn as_typed(&self) -> TypedValue<'_> {
+        match self {
+            Self::Boolean(value) => TypedValue::Boolean(*value),
+            Self::Unsigned(value) => TypedValue::Unsigned(*value),
+            Self::Integer(value) => TypedValue::Integer(*value),
+            Self::Time(seconds, nanoseconds) => TypedValue::Time {
+                seconds: *seconds,
+                nanoseconds: *nanoseconds,
+            },
+            Self::Octets(bytes) => TypedValue::Octets(bytes),
+        }
+    }
     pub(super) fn copy(value: TypedValue<'_>) -> Result<Self, FoldError> {
         Ok(match value {
             TypedValue::Boolean(value) => Self::Boolean(value),

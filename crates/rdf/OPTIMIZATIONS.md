@@ -21,7 +21,9 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   per matched annotation. Indexed selection uses authenticated statement
   and adjacency postings before joining the visible rows. It retains a
   fixed record per applied restriction, including empty postings.
-  An exhaustive query checks every occurrence against the pattern.
+  Dictionary and value predicates share the visible term projection.
+  Keep one witness per matching definition with a visible use, including
+  aliases. An exhaustive query checks every occurrence against the pattern.
 
 - **CSVW patterns.** Table annotation visits one column at a time. The
   first component that needs a regular format compiles it. All rows and

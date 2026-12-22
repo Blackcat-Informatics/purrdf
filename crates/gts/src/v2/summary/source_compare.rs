@@ -987,23 +987,11 @@ pub(in crate::v2) fn typed_source_key(
     [lower, upper]: [TypedValue<'_>; 2],
     limits: ReadLimits,
 ) -> Option<SourceKey> {
-    let first = Typed::of(lower);
-    let last = Typed::of(upper);
-    // Charge [lower, upper], including its array head.
-    let encoded = 1 + typed_value_bytes(lower)? + typed_value_bytes(upper)?;
-    if encoded > u128::from(limits.second_generation.payload.decoded_bytes_per_frame)
-        || first.kind() != last.kind()
-        || first > last
-    {
-        return None;
-    }
+    let [first, last] = admit_typed_range(
+        [lower, upper],
+        u128::from(limits.second_generation.payload.decoded_bytes_per_frame),
+    )?;
     if let TypedValue::Octets(bytes) = lower {
-        let TypedValue::Octets(other) = upper else {
-            return None;
-        };
-        if bytes != other {
-            return None;
-        }
         let key = octets_key(bytes);
         return Some(SourceKey::TypedRange {
             first: key,
@@ -1014,6 +1002,26 @@ pub(in crate::v2) fn typed_source_key(
         first: ordered_key(first)?,
         last: ordered_key(last)?,
     })
+}
+
+/// P7 §3.9c endpoints within the supplied decoded test ceiling.
+pub(in crate::v2) fn admit_typed_range(
+    [lower, upper]: [TypedValue<'_>; 2],
+    ceiling: u128,
+) -> Option<[Typed; 2]> {
+    // Charge the array head and both records before touching octet contents.
+    if 1 + typed_value_bytes(lower)? + typed_value_bytes(upper)? > ceiling {
+        return None;
+    }
+    let first = Typed::of(lower);
+    let last = Typed::of(upper);
+    if first.kind() != last.kind()
+        || first > last
+        || (matches!(lower, TypedValue::Octets(_)) && lower != upper)
+    {
+        return None;
+    }
+    Some([first, last])
 }
 
 fn typed_value_bytes(value: TypedValue<'_>) -> Option<u128> {
