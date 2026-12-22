@@ -1830,6 +1830,7 @@ export async function streamToDataset(quadStream) {
 export function queryGtsAttachments(
   bytes, audience, query, bindingIri, indexed, readLimits, search,
   heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  statements = null,
 ) {
   assertNotPoisoned();
   if (typeof indexed !== "boolean") throw new TypeError("indexed must be a boolean");
@@ -1840,8 +1841,27 @@ export function queryGtsAttachments(
   const [iri, literal, limit] = search === null ? [undefined, new Uint8Array(), 0n] : search;
   if (search !== null && typeof iri !== "string") throw new TypeError("expected a hit predicate IRI");
   const [needle] = captureGtsColumn(literal, "Uint8Array");
+  let occurrence, count, pattern;
+  if (statements !== null) {
+    if (!Array.isArray(statements) || statements.length < 4 || statements.length > 6) {
+      throw new TypeError("expected statement predicates, terms and a pattern");
+    }
+    occurrence = statements[0];
+    count = statements[1];
+    if (typeof occurrence !== "string" || typeof count !== "string") {
+      throw new TypeError("expected two statement predicate IRIs");
+    }
+    const components = statements[3];
+    if (!Array.isArray(components) || components.length !== 3) {
+      throw new TypeError("expected three statement components");
+    }
+    pattern = new GtsStatementPattern(
+      statements[2], components[0], components[1], components[2], statements[4], statements[5],
+    );
+  }
   return queryGtsAttachmentsNative(
     image, scope, query, bindingIri, indexed, readLimits, iri, needle, limit, ...keys,
+    occurrence, count, pattern,
   );
 }
 

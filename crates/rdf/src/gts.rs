@@ -27,7 +27,8 @@ pub(crate) use generation_two::validate_v2_composites;
 pub use generation_two::{
     AttachmentAnswer, AttachmentCoverage, AttachmentEvidence, AttachmentRelations,
     AttachmentSearch, AttachmentView, GTS_OPENER_PROBE_BYTES, GtsDatasetReadError, GtsV2Dataset,
-    GtsV2DatasetError, dataset_from_gts_v2_fold, dataset_from_gts_v2_fold_with_language_tag_forms,
+    GtsV2DatasetError, StatementCoverage, StatementRelations, StatementWitness,
+    dataset_from_gts_v2_fold, dataset_from_gts_v2_fold_with_language_tag_forms,
     dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener, query_gts_attachments,
     read_gts_dataset, read_gts_v2_dataset, read_gts_v2_rdf_dataset,
 };

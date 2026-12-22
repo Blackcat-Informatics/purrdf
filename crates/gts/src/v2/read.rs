@@ -914,6 +914,7 @@ enum SelectionCapture {
     Substrings,
     SourceIndexes(binding_sources::SourceFamilies),
     StatementRows,
+    FoldQuery,
 }
 
 #[derive(Default)]
@@ -1797,25 +1798,30 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         reason = "preserve the native allocation cause without another allocation"
     )]
     fn with_selection(mut self, capture: SelectionCapture) -> Result<Self, ReadError> {
+        if matches!(
+            capture,
+            SelectionCapture::Substrings | SelectionCapture::FoldQuery
+        ) {
+            self.graph.substrings = Some(try_boxed(substrings::Substrings::default()).map_err(
+                |error| ReadError {
+                    offset: 0,
+                    failure: error.into(),
+                },
+            )?);
+        }
         match capture {
-            SelectionCapture::None => {}
+            SelectionCapture::None | SelectionCapture::Substrings => {}
             SelectionCapture::SummaryRows => self.graph.summary_rows = Some(Vec::new()),
-            SelectionCapture::Substrings => {
-                self.graph.substrings = Some(
-                    try_boxed(substrings::Substrings::default()).map_err(|error| ReadError {
-                        offset: 0,
-                        failure: error.into(),
-                    })?,
-                );
-            }
             SelectionCapture::SourceIndexes(family) => {
                 self.graph.source_indexes = Some((family, Vec::new()));
             }
-            SelectionCapture::StatementRows => {
-                self.graph.source_indexes = Some((
-                    binding_sources::SourceFamilies::One(super::SourceIndexFamily::Statement),
-                    Vec::new(),
-                ));
+            SelectionCapture::StatementRows | SelectionCapture::FoldQuery => {
+                let families = if matches!(capture, SelectionCapture::FoldQuery) {
+                    binding_sources::SourceFamilies::All
+                } else {
+                    binding_sources::SourceFamilies::One(super::SourceIndexFamily::Statement)
+                };
+                self.graph.source_indexes = Some((families, Vec::new()));
                 self.graph.statement_rows = Some(statement_query::StatementRows::default());
             }
         }

@@ -70,6 +70,7 @@ fn source<'a>(bytes: &'a [u8], trust: &SignatureInputs<'_>) -> AttachmentRead<'a
 fn relations(indexed: bool) -> AttachmentRelations<'static> {
     AttachmentRelations {
         binding_iri: "urn:bind",
+        statements: None,
         search: Some(AttachmentSearch {
             iri: "urn:hit",
             literal: b"aba",
@@ -144,6 +145,89 @@ fn visible_fold_joins_both_ways_preserving_nested_blanks_multiplicity_and_offset
             AttachmentView::prepare(&read, config).unwrap_err().code,
             code
         );
+    }
+}
+
+#[test]
+fn occurrence_pages_keep_physical_counts_across_rdf_set_union() {
+    use core::num::NonZeroU64;
+    use purrdf_gts::v2::StatementPattern;
+
+    let mut input = file(Vec::new(), b"ababa", false);
+    let operands = || {
+        let mut fold = RdfFold::default();
+        let ids = ["urn:other", "urn:evidence", "urn:doc"]
+            .map(|iri| fold.intern_term(Term::Iri(iri.into())).unwrap());
+        (fold, ids)
+    };
+    for count in [2, 7] {
+        let (mut fold, [r, p, target]) = operands();
+        let triple = fold.intern_term(Term::Triple([target, p, r])).unwrap();
+        fold.add_line(Line::ReifierBinding([r, triple], None))
+            .unwrap();
+        fold.add_line(Line::Annotation(
+            [r, p, target],
+            NonZeroU64::new(count).unwrap(),
+            None,
+        ))
+        .unwrap();
+        let mut writer = SegmentWriter::new(input).unwrap();
+        writer.add_rdf(&fold).unwrap();
+        writer.add_commit().unwrap();
+        input = writer.into_inner();
+    }
+    let (terms, [r, p, target]) = operands();
+    let statements = StatementRelations {
+        occurrence_iri: "urn:occurrence",
+        count_iri: "urn:count",
+        operands: &terms,
+        pattern: StatementPattern {
+            components: [Some(target), None, Some(r)],
+            annotation_predicate: Some(p),
+            annotation_object: None,
+        },
+        payload_limit: u64::MAX,
+        location_limit: u64::MAX,
+    };
+    let query = "SELECT ?row ?count ?at WHERE {
+        ?r <urn:evidence> <urn:doc> . ?r <urn:occurrence> ?row .
+        ?row <urn:count> ?count . ?r <urn:bind> ?digest . ?digest <urn:hit> ?at
+    } ORDER BY ?row ?at LIMIT 2 OFFSET 1";
+    let run = |relations, rows| {
+        let mut limits = GtsReadLimits::DEFAULT;
+        limits.rows = rows;
+        query_gts_attachments(
+            &input,
+            b"public",
+            limits,
+            &SignatureInputs::default(),
+            relations,
+            query,
+        )
+    };
+    for indexed in [false, true] {
+        let mut config = relations(indexed);
+        config.statements = Some(statements);
+        assert_eq!(run(config, 3).unwrap_err().code, "rdf-ir-gts-read-limit");
+        let answer = run(config, 4).unwrap();
+        let evidence = answer.evidence.statements.unwrap();
+        assert_eq!(evidence.examined, 4);
+        assert_eq!(
+            evidence
+                .rows
+                .iter()
+                .map(|row| (row.segment, row.annotation_count))
+                .collect::<Vec<_>>(),
+            [(1, None), (1, Some(2)), (2, None), (2, Some(7))]
+        );
+        let expected = [[1, 2, 2], [3, 7, 0]]
+            .map(|row| row.map(|value| Some(TermValue::integer(value))).to_vec());
+        assert_eq!(rows(answer.result), expected);
+        config.statements = Some(StatementRelations {
+            count_iri: "urn:hit",
+            ..statements
+        });
+        assert_eq!(run(config, 4).unwrap_err().code, "gts-attachment-relation");
     }
 }
 

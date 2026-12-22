@@ -322,7 +322,7 @@ messages and attaches the native fields as `native_cause` and `native_cause_json
 
 Use `gts::query_gts_attachments` with the complete generation 2 file,
 audience, read limits, signature inputs, declared relations and SPARQL.
-The caller supplies both predicate IRIs. For example, declare
+The caller supplies distinct predicate IRIs. For example, declare
 `urn:bind` for bindings and `urn:hit` for a search for the bytes
 `aba`. This query finds the offsets for each selected attachment.
 
@@ -342,6 +342,30 @@ back to metadata. They add no quads. Their scope is the complete file,
 including a readable uncommitted suffix. A graph clause scopes the RDF
 patterns. It does not select a different file or a historical commit.
 
+Set `AttachmentRelations::statements` to a `StatementRelations` value
+to join visible source occurrences from the same file. Choose the exact
+binding components and annotation tests in one source term arena. The
+first predicate relates a reifier to each matched physical row. The
+second relates an annotation row to its original count. A binding row
+has no count. With `urn:occurrence` and `urn:count` as these predicates,
+this query returns each matching annotation and its attachment hits.
+
+```sparql
+SELECT ?row ?count ?offset WHERE {
+  ?reifier <urn:occurrence> ?row .
+  ?row <urn:count> ?count .
+  ?reifier <urn:bind> ?digest .
+  ?digest <urn:hit> ?offset
+} ORDER BY ?row ?offset
+```
+
+Use `?row` as a zero-based index into `evidence.statements.rows` for
+this answer. The record gives the segment, frame position, row ordinal,
+sealing flag and optional annotation count. Occurrences remain separate
+when the same RDF triple appears in several frames. The table precedes
+SPARQL filtering and pagination. `evidence.statements.examined` counts
+physical candidates inspected after any signed exclusions.
+
 Omit the search to inspect unresolved bindings. The inventory reports
 each target as verified, unavailable or undeclared. Suppression can
 hide a declaration independently of a binding. Ground leaves with no
@@ -349,17 +373,18 @@ RDF term have a separate count. Declaring a search requires a verified
 visible body for every named target before query execution. A missing
 body stops the operation, including for negation and exact counts.
 The byte-buffer API checks the read limit for rows independently on
-visible RDF lines, named bindings and offsets before any join.
+visible RDF lines, named bindings, statement occurrences and offsets.
 The record includes complete negative searches, the applicable index
 and signer, scanned bytes, hit counts and the number of unauthenticated
 suppression frames. The caller authenticates the audience. An index
 signature alone does not authenticate the file.
 
 For repeated execution, prepare `gts::AttachmentView` from
-`gts::v2::AttachmentRead` in the umbrella crate. Pair its `dataset()`
+`gts::v2::AttachmentRead` in the umbrella crate. Use `read_indexed` when
+declaring statement predicates. Pair the view's `dataset()`
 and `options()` for both preparation and governed execution. Inspect
 `losses()` for language tag normalization. Use `indexed: false` to
-compare against full body and relation scans under identical visibility.
+compare against full body, statement and relation scans under identical visibility.
 
 ## Querying public GTS snapshot shards
 

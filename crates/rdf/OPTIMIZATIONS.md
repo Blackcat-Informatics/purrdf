@@ -13,7 +13,11 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   support bound lookups in either direction. Ties retain source order.
   Disable indexing to omit those arrays and scan the complete bodies
   and relation rows. The query governor counts fence comparisons and
-  candidate rows separately from the initial search budget.
+  candidate rows separately from the initial search budget. Statement
+  predicates retain one witness per matched physical row and one count
+  per matched annotation. Indexed selection uses authenticated statement
+  postings before joining the visible rows. An exhaustive query checks
+  every occurrence against the pattern.
 
 - **CSVW patterns.** Table annotation visits one column at a time. The
   first component that needs a regular format compiles it. All rows and

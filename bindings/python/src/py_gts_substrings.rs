@@ -20,11 +20,21 @@ use crate::py_store::presentation::native_error;
 type TargetRow = (u64, u64, Option<u64>, [u8; 32], u64);
 type RequestRow<'py> = (TargetRow, Bound<'py, PyBytes>, u64);
 type SignatureRows = (Vec<HeldKeyRow>, Vec<Vec<u8>>);
+type StatementInput<'py> = (
+    String,
+    String,
+    PyRef<'py, crate::py_gts_sources::PyGtsSourceTerms>,
+    (Option<u64>, Option<u64>, Option<u64>),
+    Option<u64>,
+    Option<u64>,
+);
 
 /// Query the complete visible file with explicit binding and optional hit predicates.
 /// Supply search as (predicate IRI, literal bytes, probe credit per blob).
+/// Supply statements as (occurrence IRI, count IRI, terms, component handles,
+/// annotation predicate handle, annotation object handle).
 #[pyfunction]
-#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, held_keys=None, trusted_keys=None))]
+#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, statements=None, held_keys=None, trusted_keys=None))]
 #[expect(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
@@ -39,6 +49,7 @@ pub(crate) fn query_gts_attachments<'py>(
     indexed: bool,
     read_limits: &PyGtsReadLimits,
     search: Option<(String, Bound<'py, PyBytes>, u64)>,
+    statements: Option<StatementInput<'py>>,
     held_keys: Option<&Bound<'py, PySequence>>,
     trusted_keys: Option<&Bound<'py, PySequence>>,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -54,9 +65,34 @@ pub(crate) fn query_gts_attachments<'py>(
             max_bytes: limits.total_decoded_bytes,
             max_matches: limits.rows,
         });
+    let statements = if let Some((
+        occurrence_iri,
+        count_iri,
+        terms,
+        components,
+        predicate,
+        object,
+    )) = &statements
+    {
+        let pattern = terms
+            .0
+            .statement_pattern((*components).into(), [*predicate, *object])
+            .map_err(native_gts_error)?;
+        Some(purrdf::gts::StatementRelations {
+            occurrence_iri,
+            count_iri,
+            operands: terms.0.fold(),
+            pattern,
+            payload_limit: limits.total_decoded_bytes as u64,
+            location_limit: limits.rows as u64,
+        })
+    } else {
+        None
+    };
     let relations = purrdf::gts::AttachmentRelations {
         binding_iri,
         search,
+        statements,
         indexed,
     };
     let answer = py

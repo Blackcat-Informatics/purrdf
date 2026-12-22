@@ -12,7 +12,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   verified blobs and clear unit indexes together. It maps a declaration
   to its first verified body. Only an index for that exact occurrence
   can exclude a scan. Search a recipe over the verified reconstruction
-  so a match can cross a chunk boundary.
+  so a match can cross a chunk boundary. `read_indexed` also retains
+  physical statement occurrences and all six source families. This
+  shares one file read and term arena across attachment and statement
+  probes. Use `read` to omit these extra tables.
 
 - A Files extraction plan borrows verified blob bytes and retains the
   mapped components and operation indices. Preflight holds seven name

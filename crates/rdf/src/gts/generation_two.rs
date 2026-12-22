@@ -25,7 +25,8 @@ use crate::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfTextDir
 mod attachments;
 pub use attachments::{
     AttachmentAnswer, AttachmentCoverage, AttachmentEvidence, AttachmentRelations,
-    AttachmentSearch, AttachmentView, query_gts_attachments,
+    AttachmentSearch, AttachmentView, StatementCoverage, StatementRelations, StatementWitness,
+    query_gts_attachments,
 };
 
 /// A native RDF dataset and the transport graph that supplied its lines.

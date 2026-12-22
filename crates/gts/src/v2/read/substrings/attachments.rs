@@ -11,8 +11,10 @@ use super::{
     SubstringVisit, WholeSubstringRead, read_with_observations, visit_matches,
 };
 use crate::FastMap;
+use crate::v2::read::statement_query::StatementEvidence;
 use crate::v2::{
-    RdfFold, ReferenceFold, Referent, ResolvedLeaf, TermId, Visibility, sealing::SealingInputs,
+    RdfFold, ReferenceFold, Referent, ResolvedLeaf, SourceIndexRead, StatementMatches,
+    StatementPattern, StatementQuery, TermId, Visibility, sealing::SealingInputs,
 };
 
 /// Availability of a named blob in the visible file fold.
@@ -41,6 +43,7 @@ pub struct AttachmentRead<'a> {
     references: ReferenceFold,
     declarations: FastMap<Digest, Declaration>,
     search: WholeSubstringRead<'a>,
+    statements: Option<StatementEvidence<'a>>,
     unauthenticated_suppress: u64,
 }
 
@@ -61,8 +64,51 @@ impl<'a> AttachmentRead<'a> {
         sealing: Option<&'a SealingInputs>,
         audience: &'a [u8],
     ) -> Result<Option<Self>, ReadError> {
+        Self::capture(
+            bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SelectionCapture::Substrings,
+        )
+    }
+
+    /// Read visible attachments, physical statement rows and the six source
+    /// index families together. All use the same immutable image, recipient
+    /// inputs and caller-authenticated audience. Generation one returns `None`.
+    ///
+    /// # Errors
+    /// Returns a read, registry, visibility or evidence allocation failure.
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub fn read_indexed(
+        bytes: &'a [u8],
+        limits: ReadLimits,
+        signatures: &SignatureInputs<'_>,
+        sealing: Option<&'a SealingInputs>,
+        audience: &'a [u8],
+    ) -> Result<Option<Self>, ReadError> {
+        Self::capture(
+            bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SelectionCapture::FoldQuery,
+        )
+    }
+
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    fn capture(
+        bytes: &'a [u8],
+        limits: ReadLimits,
+        signatures: &SignatureInputs<'_>,
+        sealing: Option<&'a SealingInputs>,
+        audience: &'a [u8],
+        selection: SelectionCapture,
+    ) -> Result<Option<Self>, ReadError> {
         let capture = InitialReadEvidence {
-            selection: SelectionCapture::Substrings,
+            selection,
             ..InitialReadEvidence::default()
         };
         let ReadGraph::Second(graph) =
@@ -81,6 +127,9 @@ impl<'a> AttachmentRead<'a> {
                 failure: ReadFailure::OmittedContent,
             });
         };
+        let statements = matches!(selection, SelectionCapture::FoldQuery)
+            .then(|| StatementEvidence::take(&mut graph, limits, audience))
+            .transpose()?;
         graph.retain_visible_rdf();
         let visible = &graph.references.visible;
         let mut declarations = FastMap::default();
@@ -119,6 +168,7 @@ impl<'a> AttachmentRead<'a> {
             rdf: graph.rdf,
             references: graph.references,
             declarations,
+            statements,
             search: WholeSubstringRead {
                 audience,
                 item_limit: limits.second_generation.items,
@@ -129,6 +179,44 @@ impl<'a> AttachmentRead<'a> {
             },
             unauthenticated_suppress,
         }))
+    }
+
+    /// Borrow the source directory retained by [`Self::read_indexed`].
+    /// Source postings may refer to hidden rows. Check visibility separately.
+    #[must_use]
+    pub fn source_indexes(&self) -> Option<&SourceIndexRead<'a>> {
+        self.statements.as_ref().map(|rows| &rows.sources)
+    }
+
+    /// Join visible physical statements by reifier over this file. Both
+    /// limits apply per posting probe. Zero payload credit forces a scan.
+    /// The returned term handles belong to [`Self::rdf`].
+    ///
+    /// # Errors
+    /// Returns missing content without [`Self::read_indexed`], or the
+    /// underlying probe or storage failure.
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub fn select_statements(
+        &self,
+        operands: &RdfFold,
+        pattern: StatementPattern,
+        payload_limit: u64,
+        location_limit: u64,
+    ) -> Result<StatementMatches<'_>, ReadError> {
+        let statements = self.statements.as_ref().ok_or(ReadError {
+            offset: 0,
+            failure: ReadFailure::MissingContent,
+        })?;
+        statements.select(
+            &self.rdf,
+            StatementQuery {
+                operands,
+                pattern,
+                include_hidden: false,
+                payload_limit,
+                location_limit,
+            },
+        )
     }
 
     /// File terms with the visible RDF lines. Binding handles use this same arena.

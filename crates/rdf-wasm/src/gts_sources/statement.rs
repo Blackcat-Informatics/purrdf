@@ -27,6 +27,16 @@ pub struct GtsStatementPattern {
     pattern: StatementPattern,
 }
 
+impl GtsStatementPattern {
+    pub(crate) fn operands(&self) -> Result<core::cell::Ref<'_, SourceQueryTerms>, JsValue> {
+        self.terms.try_borrow().map_err(|_| terms::busy())
+    }
+
+    pub(crate) const fn pattern(&self) -> StatementPattern {
+        self.pattern
+    }
+}
+
 #[wasm_bindgen]
 impl GtsStatementPattern {
     /// Resolve a pattern while retaining its arena independently of the
@@ -139,7 +149,7 @@ pub fn select_gts_statements(
     let limits = read_limits.inner;
     let data = CapturedBytes::capture(data, limits.encoded_input_bytes)
         .map_err(|error| capture_error(error, limits))?;
-    let terms = pattern.terms.try_borrow().map_err(|_| terms::busy())?;
+    let terms = pattern.operands()?;
     let query = StatementQuery {
         operands: terms.fold(),
         pattern: pattern.pattern,

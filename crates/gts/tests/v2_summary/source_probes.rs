@@ -1219,6 +1219,33 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
         annotation_object: None,
         ..pattern
     };
+    // A mixed directory must never apply another family's signed absence
+    // to a statement, or expose a hidden annotation to the visible join.
+    let combined = purrdf_gts::v2::AttachmentRead::read_indexed(
+        SOURCE_ALL,
+        ReadLimits::default(),
+        &signatures,
+        None,
+        b"example",
+    )
+    .unwrap()
+    .unwrap();
+    let directory = combined.source_indexes().unwrap();
+    assert_eq!(directory.indexes(b"example").count(), 6);
+    assert_eq!(directory.indexes(b"foreign").count(), 0);
+    for test in [pattern, without_annotation, wrong_slot.pattern] {
+        let actual = combined
+            .select_statements(&graph.rdf, test, u64::MAX, 16)
+            .unwrap();
+        let single = source
+            .select(StatementQuery {
+                pattern: test,
+                ..visible
+            })
+            .unwrap();
+        assert_eq!(actual.rows(), single.rows());
+        assert_eq!(actual.examined_rows(), single.examined_rows());
+    }
     assert_eq!(
         source
             .select(StatementQuery {
@@ -1251,6 +1278,8 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
         .unwrap();
     let mut writer = SegmentWriter::new(SOURCE_ALL.to_vec()).unwrap();
     writer.add_rdf(&appended_fold).unwrap();
+    // Refusing an unreferenced value rebuild withholds acceleration only.
+    writer.add_value(&[b'x'; 4096]).unwrap();
     writer.add_commit().unwrap();
     let image = writer.into_inner();
     let fresh =
@@ -1277,6 +1306,30 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
     };
     assert_eq!(appended_row.segment, 1);
     assert!(admitted.examined_rows() < fallback.examined_rows());
+    let mut limited = ReadLimits::default();
+    limited.second_generation.rebuilt_bytes = 4095;
+    let unindexed = purrdf_gts::v2::AttachmentRead::read_indexed(
+        &image,
+        limited,
+        &signatures,
+        None,
+        b"example",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        unindexed
+            .source_indexes()
+            .unwrap()
+            .indexes(b"example")
+            .count(),
+        0
+    );
+    let scanned = unindexed
+        .select_statements(&graph.rdf, appended_query.pattern, u64::MAX, 16)
+        .unwrap();
+    assert_eq!(scanned.rows(), fallback.rows());
+    assert_eq!(scanned.examined_rows(), fallback.examined_rows());
 
     let raw = [0x29; 32];
     let key = SegmentKey::from_bytes(raw);
