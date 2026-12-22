@@ -498,6 +498,7 @@ jobs:
             vectors/v2/P10
             vectors/v2/P12
             vectors/v2/PF-files
+            vectors/v2/PF-stream
             docs/v2
 
       - name: Compare GTS reads and index operations with the supplier corpus

@@ -40,8 +40,9 @@ archive in a separate directory `INPUTS` that contains `vectors/v2`.
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
 supplier checker on 469 selected jobs from 44 descriptions. The
-native harness compares another 46 detached authority operations
-with the corresponding rows in two pinned descriptions. The P7
+native harness compares 46 detached authority operations from two
+descriptions and 29 admission jobs from 13 descriptions. These
+selections have their own authenticated schedules. The P7 stream
 entries cover three work-credit jobs and ten prefix jobs. Treat these
 13 results as diagnostics. File acceptance requires registry 3 in every
 generation 2 segment, including recovered segments. The indexed
@@ -51,12 +52,15 @@ The comparison rejects duplicate identities and missing fields.
 | Entry | Jobs | Evidence |
 | --- | ---: | --- |
 | P1 payload references | 14 | Target resolution, capacity, parity and repair |
+| P1 admission | 9 | Shallow typed failure, checked append and the recovery marker |
 | P1 and P9 generation dispatch | 9 | Unsupported versions, malformed maps, both generation claims and independent first-generation results |
 | P5 segment summaries | 18 | Claims, written term IDs and range selection |
 | P5 string indexes | 26 | Twenty reads across both access modes and six key sets |
 | P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
 | P5 range roots and proofs | 55 | Every prefix root, inclusion and consistency proof bytes, detached verification and findings |
 | P5 parity | 3 | Field tables, matrix coefficients and two erased data shards |
+| P6 signatures | 2 | Composite key identity, deterministic signature and verification |
+| P7 admission and records | 16 | Closing indexes, seals, custody, append lineage, empty input and two example declarations |
 | P8 sealing | 31 | Standalone cipher, HMAC, key schedule, recipient key length and X-Wing known answers |
 | P8 recipient snapshots | 34 | Source visibility, disclosure, delegated inline queries and reuse under fresh grants |
 | P10 snapshot locators | 18 | Whole and forward reads of the specified prefixes and suffixes |
@@ -72,6 +76,18 @@ The comparison rejects duplicate identities and missing fields.
 | P12 executable releases | 4 | Inert inspection, Wasm and Lua publication, absent code and unsupported runtime |
 | PF-files safe extraction | 22 | Component mapping, collisions, link order, metadata, resolution and publication decisions |
 | PF-files publication | 8 | Simulated exchange failures, guarded reversal and authorized recovery of both orientations |
+| PF-stream examples | 2 | Encoded stream and container profile findings |
+
+The admission selection checks every requested field against the pinned
+case or its authenticated companion. An empty file accepts an append.
+Foreign and first-generation inputs leave the sink untouched. Verify
+the emitted recovery marker against the supplied pattern. Check index
+claims on both bytewise and whole-prefix feeds. Construct the signed
+tail, sealed index and append examples locally with registry 3 and
+collect their actual positions, deliveries and findings. Compare
+visibility with and without the supplied snapshot key. Neither a
+profile finding encoded in isolation nor a documented reader declaration
+qualifies a file or grants a capability.
 
 The P8 recipient cases use the original source and private publication.
 Each successful cold query makes four range requests. A warm query under
@@ -346,20 +362,16 @@ cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
   v2::forward::session::qualification::sparse::registry_three_sparse_observations
 ```
 
-The admission and collection observer compares one P1 shallow typed failure, the P7
-full and structural closing index arrivals and two sealed snapshot
-reads. It checks each claim against the field in the closing index
-and records visibility under the supplied key inputs. The nine P5
-collection operations use the requested probe and output limits.
+The nine P5 collection operations use the requested probe and output limits.
 Compare each successful batch with individual probes, then scan the
 stream in logical order. An unavailable unit leaves coverage incomplete.
 Report the collection input's probe limit even when the named source
 case uses a different limit.
 
 ```sh
-export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/admission-and-collection.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/collection.jsonl"
 cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
-  v2::forward::session::qualification::registry_three_admission_and_collection_observations
+  v2::forward::session::qualification::registry_three_collection_observations
 ```
 
 To compare all observed jobs together, run
@@ -367,7 +379,9 @@ To compare all observed jobs together, run
 ```sh
 cat "$OUT/whole.jsonl" "$OUT/forward.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
   "$OUT/prefix.observed.jsonl" "$OUT/indexed.observed.jsonl" \
-  "$OUT/admission-and-collection.jsonl" "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
+  "$OUT/recipient.observed.jsonl" "$OUT/authority.observed.jsonl" "$OUT/admission.observed.jsonl" \
+  "$OUT/storage/storage.observed.jsonl" "$OUT/collection.jsonl" \
+  "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
   "$OUT/heads.jsonl" "$OUT/admission.jsonl" > "$OUT/observed.jsonl"
 python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/observed.jsonl"

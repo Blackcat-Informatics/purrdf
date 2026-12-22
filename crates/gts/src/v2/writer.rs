@@ -34,6 +34,8 @@ mod cosign;
 mod dictionary;
 mod files;
 mod index;
+#[cfg(test)]
+pub(super) use index::tests::index_admission;
 mod index_frames;
 mod indexed_blob;
 mod live_terms;

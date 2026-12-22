@@ -1,25 +1,50 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! P1 shallow failure precedence, P7 closing index arrivals and sealed snapshot admission.
+//! Native admission, append, signature and profile observations for the pinned supplier suite.
 
-use std::path::Path;
+mod construction;
+mod records;
 
-use super::{Event, Json, Stream, arrival_value, cbor, key_id, load_json, prefix, text, uint};
+use super::{Event, Json, Stream, arrival_value, cbor, key_id, prefix, text, uint};
 use crate::v2::forward::{Claim, FrameFold, OpaqueReason};
 use crate::v2::sealing::{KeyFindingReason, SealingInputs, SegmentInput};
 use crate::v2::{
     BudgetResource, FileEnd, FrameField, FrameRecordFinding, FrameType, Item, PayloadOutcome,
     ReadCapacity, ReadGraph, ReadLimits, ReadWork, SignatureInputs, Visibility, WholeFileRead,
-    read_core_with_file_outcome, read_with_inputs,
+    read_core_with_dispatch, read_core_with_file_outcome,
 };
 
-pub(super) const JOBS: [&str; 5] = [
+pub(super) const JOBS: [&str; 29] = [
     "P1/nesting-precedence-shallow-v3-graph-tag-typed-failure.json#0",
+    "P1/append-empty-file.json#0",
+    "P1/append-foreign-incomplete.json#0",
+    "P1/append-foreign-undelimitable.json#0",
+    "P1/append-generation.json#0",
+    "P1/append-generation.json#1",
+    "P1/append-generation.json#2",
+    "P1/append-torn-first-header.json#2",
+    "P1/resync-marker.json#0",
+    "P6/key-id-composite.json#0",
+    "P6/sign-composite-reproduce.json#0",
     "P7/admission.json#0",
     "P7/admission.json#1",
+    "P7/admission.json#2",
+    "P7/admission.json#3",
+    "P7/admission.json#4",
+    "P7/admission.json#6",
+    "P7/admission.json#7",
+    "P7/admission.json#8",
+    "P7/admission.json#9",
+    "P7/admission.json#11",
+    "P7/admission.json#12",
     "P7/admission.json#14",
     "P7/admission.json#15",
+    "P7/conformance__claim.json#0",
+    "P7/conformance__claim.json#1",
+    "P7/secure-acceptance.json#9",
+    "PF-stream/pf-example-bytes.json#0",
+    "PF-stream/pf-example-bytes.json#1",
 ];
 
 fn check_claim(bytes: &[u8], offset: usize, kind: Claim, payload: &[u8]) {
@@ -111,13 +136,18 @@ fn claims(bytes: &[u8], width: usize, structural: bool) -> Vec<(&'static str, Js
     fields
 }
 
-fn snapshot(root: &Path, job: &Json, case: &Json, bytes: &[u8]) -> Vec<(&'static str, Json)> {
+fn snapshot(
+    frozen: &super::Frozen,
+    job: &Json,
+    case: &Json,
+    bytes: &[u8],
+) -> Vec<(&'static str, Json)> {
     assert_eq!(
         uint(&case["reader_registry_version"]),
         crate::v2::REGISTRY_VERSION
     );
     let keys = case.get("segment_key").map(|name| {
-        let materials = load_json(&root.join(text(&job["references"]["materials"])));
+        let materials = frozen.description(text(&job["references"]["materials"]));
         let material = &materials["segment_keys"][text(name)];
         let key = key_id(&material["test_key"]);
         SealingInputs::new(
@@ -129,13 +159,27 @@ fn snapshot(root: &Path, job: &Json, case: &Json, bytes: &[u8]) -> Vec<(&'static
         )
         .unwrap()
     });
-    let ReadGraph::Second(graph) = read_with_inputs(
+    let claims = frozen.description("P7/conformance__claim.json");
+    let record = super::array(&claims["cases"])
+        .iter()
+        .map(|entry| &entry["record"])
+        .find(|record| super::array(&record["profiles"]).is_empty())
+        .expect("whole read without profiles");
+    assert_eq!(record["registry_version"], case["reader_registry_version"]);
+    assert_eq!(uint(&record["readers"]["value"]), 2);
+    assert_eq!(text(&record["capacity"]["access"]), "whole");
+    let signatures = SignatureInputs::default();
+    let file = read_core_with_dispatch(
         bytes,
-        ReadLimits::default(),
-        &SignatureInputs::default(),
+        read_limits(&record["capacity"]),
+        &signatures,
         keys.as_ref(),
     )
-    .unwrap() else {
+    .unwrap();
+    let WholeFileRead::Opened(opened) = &file else {
+        panic!("opener")
+    };
+    let ReadGraph::Second(graph) = &opened.graph else {
         panic!("generation 2")
     };
     graph.require_current_registry().unwrap();
@@ -186,18 +230,22 @@ fn snapshot(root: &Path, job: &Json, case: &Json, bytes: &[u8]) -> Vec<(&'static
     fields
 }
 
+fn read_limits(capacity: &Json) -> ReadLimits {
+    let (second_generation, work, labelling) = super::limits(capacity);
+    ReadLimits {
+        second_generation,
+        work,
+        labelling: Some(labelling),
+        ..ReadLimits::default()
+    }
+}
+
 // Compare the earliest typed error and the ordinary P7 report from one read.
 fn shallow(case: &Json, bytes: &[u8]) -> Vec<(&'static str, Json)> {
     let read = &case["read"];
     assert_eq!(text(&read["readers"]), "second_only");
     assert_eq!(uint(&read["registry_version"]), crate::v2::REGISTRY_VERSION);
-    let (second_generation, work, labelling) = super::limits(&case["capacity"]);
-    let limits = ReadLimits {
-        second_generation,
-        work,
-        labelling: Some(labelling),
-        ..ReadLimits::default()
-    };
+    let limits = read_limits(&case["capacity"]);
     let signatures = SignatureInputs::default();
     let file = read_core_with_file_outcome(bytes, limits, &signatures, None).unwrap();
     let WholeFileRead::Opened(opened) = &file else {
@@ -249,7 +297,7 @@ fn shallow(case: &Json, bytes: &[u8]) -> Vec<(&'static str, Json)> {
 }
 
 pub(super) fn observe(
-    root: &Path,
+    frozen: &super::Frozen,
     job: &Json,
     suite: &str,
     case: &Json,
@@ -260,17 +308,38 @@ pub(super) fn observe(
     if let Some(mode) = case.get("mode") {
         assert_eq!(text(mode), access);
     }
-    let mut fields = match access {
-        "forward" => {
+    let (entry, _) = text(&job["id"]).split_once('#').unwrap();
+    let mut fields = match (entry, access) {
+        ("P1/resync-marker.json", "operation") => construction::marker(bytes),
+        (name, "operation") if name.starts_with("P1/append-") => construction::dispatch(bytes),
+        ("P6/key-id-composite.json", "operation") => records::identifier(bytes),
+        ("P6/sign-composite-reproduce.json", "operation") => records::signature(frozen, job, case),
+        ("P7/secure-acceptance.json", "record") => records::empty(case, bytes),
+        ("P7/conformance__claim.json", "operation") => records::claim(case),
+        ("PF-stream/pf-example-bytes.json", "operation") => records::profile(case),
+        ("P7/admission.json", _) if text(&job["input_file"]) == entry => match text(&case["label"])
+        {
+            "sealed-member" => construction::sealed(),
+            "profile-parity" => construction::parity(),
+            "ordinary-append" => construction::lineage(false),
+            "embedded-authority" => construction::lineage(true),
+            label => crate::v2::writer::index_admission(label),
+        },
+        ("P7/admission.json", "forward") => {
             let structural = text(&case["label"]) == "structural";
             let wide = claims(bytes, bytes.len(), structural);
             assert_eq!(wide, claims(bytes, 1, structural));
             wide
         }
-        "whole" if text(&job["id"]) == JOBS[0] => shallow(case, bytes),
-        "whole" => snapshot(root, job, case, bytes),
+        (_, "whole") if text(&job["id"]) == JOBS[0] => shallow(case, bytes),
+        ("P7/admission.json", "whole") => snapshot(frozen, job, case, bytes),
         _ => unreachable!(),
     };
+    let requested = super::array(&job["fields"]);
+    assert_eq!(requested.len(), fields.len());
+    for field in requested.iter().map(text) {
+        assert!(fields.iter().any(|(name, _)| *name == field), "{field}");
+    }
     fields.extend([
         ("id", job["id"].clone()),
         ("suite_sha256", Json::from(suite)),

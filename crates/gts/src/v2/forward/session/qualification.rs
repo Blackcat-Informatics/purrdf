@@ -685,7 +685,7 @@ fn observe_job(
         ]);
     }
     if admission::JOBS.contains(&id) {
-        return admission::observe(root, job, suite, case, &input, &measured);
+        return admission::observe(frozen, job, suite, case, &input, &measured);
     }
     if entry == crate::v2::snapshot::witnesses::ENTRY
         || entry == recipient::ENTRY
@@ -916,7 +916,8 @@ enum Selection<'a> {
     Authority,
     Sparse,
     Indexed,
-    AdmissionAndCollection,
+    Admission,
+    Collection,
 }
 
 fn settings(key: &str) -> PathBuf {
@@ -987,8 +988,14 @@ fn registry_three_indexed_observations() {
 
 #[test]
 #[ignore = "requires the authenticated external GTS suite and current job list"]
-fn registry_three_admission_and_collection_observations() {
-    run_selection(Selection::AdmissionAndCollection);
+fn registry_three_collection_observations() {
+    run_selection(Selection::Collection);
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and selected admission jobs"]
+fn registry_three_admission_observations() {
+    run_selection(Selection::Admission);
 }
 
 const INDEXED_JOBS: usize = 422;
@@ -1013,6 +1020,9 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Authority => {
                 Some("0e3f9d2d4f02cbba1926eef27f32209faca558082c62de5b3d763d113c3fa3a4")
             }
+            Selection::Admission => {
+                Some("63242fe03d80efb2e2e1f6b38e9aafcc938e610890de7c82b82de901da91c979")
+            }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
         },
@@ -1029,6 +1039,7 @@ fn run_selection(selection: Selection<'_>) {
                 Selection::Storage => 23 + storage::CONVERSIONS,
                 Selection::Recipient => 34,
                 Selection::Authority => 67,
+                Selection::Admission => 48,
                 _ => 4_397,
             },
             "current schedule"
@@ -1045,11 +1056,8 @@ fn run_selection(selection: Selection<'_>) {
         let id = text(&job["id"]);
         let (entry, row) = id.rsplit_once('#').expect("case entry and row");
         match selection {
-            Selection::AdmissionAndCollection
-                if entry != collection::ENTRY && !admission::JOBS.contains(&id) =>
-            {
-                continue;
-            }
+            Selection::Admission if !admission::JOBS.contains(&id) => continue,
+            Selection::Collection if entry != collection::ENTRY => continue,
             Selection::DirectForward if !forward_result(job) => continue,
             Selection::Whole if !whole::requested(job) => continue,
             Selection::Storage
@@ -1136,9 +1144,18 @@ fn run_selection(selection: Selection<'_>) {
             _ => None,
         };
         let observed = observe_job(&frozen, job, &suite, case, inputs.as_ref(), document);
-        if matches!(selection, Selection::Storage) {
+        if matches!(selection, Selection::Storage | Selection::Admission) {
             for field in array(&job["fields"]).iter().map(text) {
-                if observed[field] != case[field] {
+                let companion;
+                let expected =
+                    if entry == "P6/sign-composite-reproduce.json" && field == "value_sha256" {
+                        let name = text(&job["references"]["value_file"]);
+                        companion = Json::from(digest(&frozen.bytes(name)));
+                        &companion
+                    } else {
+                        &case[field]
+                    };
+                if &observed[field] != expected {
                     differences.push((id, field));
                 }
             }
@@ -1156,7 +1173,8 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Authority => 46,
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
-            Selection::AdmissionAndCollection => admission::JOBS.len() + 9,
+            Selection::Admission => admission::JOBS.len(),
+            Selection::Collection => 9,
             Selection::Indexed => INDEXED_JOBS,
         },
         "selected observation count"
@@ -1164,7 +1182,7 @@ fn run_selection(selection: Selection<'_>) {
     writer.flush().expect("flush observations");
     assert!(
         differences.is_empty(),
-        "storage differences {differences:?}"
+        "observation differences {differences:?}"
     );
 }
 
