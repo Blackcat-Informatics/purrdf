@@ -732,6 +732,12 @@ repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
   offered, so a list with repeated entries pays for every repetition. The
   canonical check of a segment that claims the canonical form pays the labelling
   of its own fold a second time, as one debit and without a second run.
+- P9 conversion charges a single labelling credit across the mapped
+  source, compaction and all three runs of the result read. It keeps
+  the size and weight limits of each read separate. The caller can
+  cancel with `reader::convert_with_stop` at stage boundaries and
+  before debits. A proof holder reads the result independently with
+  the ordinary P7 stages.
 - A forward read (`forward::Stream::with_work`) holds the cryptographic credit
   only, because it runs no labelling. It debits the key-input schedule when the
   stream is created, and the key resolutions, openings and signature checks of

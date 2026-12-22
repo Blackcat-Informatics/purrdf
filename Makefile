@@ -618,14 +618,25 @@ gts-v2-storage: ## Compare the registry 3 storage cases with the P7 reference en
 	export PURRDF_GTS_QUALIFICATION_VECTORS="$$GTS/vectors/v2"; \
 	export PURRDF_GTS_QUALIFICATION_JOBS="$$OUT/storage.jobs.jsonl"; \
 	export PURRDF_GTS_QUALIFICATION_OUTPUT="$$OUT/storage.observed.jsonl"; \
+	export LC_ALL=C; \
 	for name in P4/canon-blob-set-preserved P4/canon-hidden P4/canon-value-region-literals \
 	    P4/canon-value-region-typed-octets P7/canonical__construction P7/read__sealed-snapshot \
 	    P9/convert__storage-two-converters P4/chunker-restart P7/canonical__constants__storage-choice; do \
 		python3 -B "$$GTS/scripts/check_v2_conformance.py" --scope current --entry "$$name.json" --list >> "$$PURRDF_GTS_QUALIFICATION_JOBS"; \
 	done; \
+	for entry in "$$GTS"/vectors/v2/P9/convert__*.json "$$GTS"/vectors/v2/P9/proof__*.json; do \
+		name=$${entry##*/}; \
+		case "$$name" in \
+		    convert__not-first-generation.json|convert__storage-two-converters.json|\
+		    convert__anonymous-blank-snapshots.json|convert__snapshot-blank-same-label-twice.json|\
+		    convert__snapshot-label-one-scope.json|convert__snapshot-label-two-snapshots.json|\
+		    convert__snapshot-triple-over-blank.json|convert__suppress-term-of-segment-node.json) continue ;; \
+		esac; \
+		python3 -B "$$GTS/scripts/check_v2_conformance.py" --scope current --entry "P9/$$name" --list >> "$$PURRDF_GTS_QUALIFICATION_JOBS"; \
+	done; \
 	cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
 		v2::forward::session::qualification::storage::registry_three_storage_observations; \
-	test "$$(wc -l < "$$PURRDF_GTS_QUALIFICATION_OUTPUT")" -eq 19
+	test "$$(wc -l < "$$PURRDF_GTS_QUALIFICATION_OUTPUT")" -eq 129
 
 # CI runs the matrix split across runners through CONFORMANCE_ARGS: one
 # `--shard NAME --emit-results FILE` per shard, then one `--from-results DIR` that

@@ -238,15 +238,15 @@ of writer acceptance even when the reader reproduces the recorded findings.
 
 ### Registry 3 storage comparisons
 
-Run the 19 P4, P7 and P9 observations on x86-64. Export
+Run the 129 P4, P7 and P9 observations on x86-64. Export
 `GTS_ZSTD_REFERENCE` with the absolute path of the executable built by the supplier's
 [`scripts/zstd-reference.sh`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/scripts/zstd-reference.sh).
 The observer requires version 10507. Use the pinned corpus checkout
 for `GTS`. The target creates a new `storage` directory under `OUT` and
-authenticates the schedule for nine descriptions. It selects the four
-P4 canonical outputs, seven P7 and P9 reads and eight operations on raw
-payloads.
-It never opens the four P4 source files as generation 2 inputs.
+authenticates the schedule for 117 descriptions. It selects four
+P4 canonical outputs, seven P7 and P9 reads, eight operations on raw
+payloads and 110 P9 conversion jobs. It never opens the four P4 source
+files as generation 2 inputs.
 
 ```sh
 mkdir -p "$OUT"
@@ -255,9 +255,9 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/storage/storage.observed.jsonl"
 ```
 
-The Rust test checks the 19 observations against the authenticated
+The Rust test checks the 129 observations against the authenticated
 records. The final command is a diagnostic over the entire schedule.
-With this file alone it reports 4,378 missing records and exits 1.
+With this file alone it reports 4,268 missing records and exits 1.
 Inspect field mismatches separately.
 
 The selection includes the P4 declaration projections, P7 construction
@@ -266,6 +266,15 @@ encoder access in P9. Compare converter proof fields independently of
 the reader's storage verdict. The raw operations check P4 chunk
 boundaries and the P7 thresholds of 64 input bytes and a saving
 greater than 16 bytes.
+
+For P9 the input file supplies the first source. A group can also embed
+additional first-generation sources in its conversion records. The
+observer converts each input, verifies the proof against the reconstructed
+registry 3 file and reports the measured bytes or stop. One grouped
+case has an earlier registry in the first source. Seven other jobs
+require the digest of a separate result file whose opener declares
+registry 1. The selection excludes all eight jobs. Agreement with an
+inline registry 3 result cannot qualify the separate file.
 
 ### Generic certification admission and explicit verification
 
@@ -430,7 +439,7 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | JSON Schema draft-07 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 1841 | 0 | 0 | 0 | GREEN |
 | GTS transport (frozen vectors) | gmeow-gts frozen corpus, vectors/ | 38 | 1 | 1 | 0 | GREEN |
 | rdflib LSP drop-in gate | rdflib 7.6 own tests | 79 | 7 | 7 | 0 | GREEN |
-| Python binding suite | first-party (incl. compat differential vs rdflib) | 1596 | 4 | 4 | 0 | GREEN |
+| Python binding suite | first-party (incl. compat differential vs rdflib) | 1597 | 4 | 4 | 0 | GREEN |
 <!-- END GENERATED: conformance-matrix -->
 
 The RDFLib row states the required scoreboard under native XSD string-subtype
@@ -584,7 +593,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `matrix/sparql-embedding-knn-first-party` | SPARQL embedding kNN (first-party) | test function | case | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | `owl2/dl-consistency` | Entailment (OWL 2 DL consistency) | W3C OWL 2 census entry | case | 489 | 482 | 262 | 262 | 0 | 0 | 0 | 0 | 220 | 7 | 0 | 3 |
 | `owl2/rl-entailment` | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 census entry | case | 489 | 50 | 50 | 50 | 0 | 0 | 0 | 0 | 0 | 439 | 0 | 6 |
-| `python/binding-suite` | Python binding suite | pytest test node | case | 1601 | 1601 | 1600 | 1596 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 96 |
+| `python/binding-suite` | Python binding suite | pytest test node | case | 1602 | 1602 | 1601 | 1597 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 97 |
 | `python/rdflib-gate` | rdflib LSP drop-in gate | pytest test node | case | 86 | 86 | 86 | 79 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 21 |
 | `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 66 | 66 | 66 | 66 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 6 |
 | `rdfc12/profile-corpus` | RDF 1.2 canonicalization profile | manifest entry | apart | 26 | 26 | 26 | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 2 |
@@ -767,7 +776,7 @@ the inventory holds no peer result.
 | GeoSPARQL 1.1 determinism corpus | first-party, `purrdf_geo::determinism::CORPUS` | **20 / 20** geometries · 0 ledgered. Counts corpus geometries, not test functions. Their WKT/GeoJSON bytes, DE-9IM matrices, exact planar measures and IEEE encodings fold into the single `GOLDEN_DIGEST` in `crates/geo/tests/determinism.rs`; the conformance matrix compares the printed digest with that frozen source value. The polygon/mixed-collection length correction includes polygon boundaries and selects the greatest dimension-total; its deliberate byte change is documented beside the golden. This row grades deterministic planar output, not independent OGC semantic conformance or the geographic numerical corpus. No OGC GeoSPARQL conformance suite is vendored or claimed. The twelve first-party SHACL cases mirror the published validator using caller-selected `example.org` vocabulary; nine query-rewrite, nine scalar-function and four layout cases run separately in `make check`. The explicit carrier-only scalar adapter registers twelve construction/serialization refusals and checks representative named errors rather than plausible default answers. The standard geographic adapter additionally implements `transform`, `buffer` and `metricBuffer` through its selected operation/profile law; nine construction/serialization functions remain named hard errors. The neutral geographic kernel's numerical, geometry, cover, ownership and host cases are separate acceptance, not additional entries in this twenty-geometry row. Native digest execution, release WASM compilation and actual portable/SIMD geographic transcript execution are distinct checks (`make check`, `make wasm`, `make geo-determinism`). |
 | RDFC-1.0 canonicalization | W3C fixtures, `crates/rdf/tests/fixtures/rdfc/` | **65** vectors (64 eval + 1 negative), green |
 | rdflib drop-in (LSP) gate | rdflib 7.6 own vendored tests | Required current-gate scoreboard: **79** pass · 7 strict-xfail (ledgered) |
-| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1596** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
+| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1597** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
 | GTS transport | frozen cross-language vectors, `vectors/` | **38 / 39** folds match their committed `<id>.expected.json` byte-for-byte. The sole ledgered vector, `15b-anon-bnode-union`, differs only in anonymous blank-node spelling. Its N-Quads must be RDF-isomorphic and all other oracle fields must match exactly. The harness rejects any unlisted difference or stale ledger entry. This count excludes the signed corpus, whose differences the `signed_corpus` harness lists separately. |
 
 The carried GTS fold count does not include the upstream

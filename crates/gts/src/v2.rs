@@ -113,7 +113,7 @@ pub use read::{
     read_with_file_outcome, read_with_inputs, read_with_limits,
     read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
-pub(crate) use read::{ConversionRead, ReportError};
+pub(crate) use read::{ConversionRead, ReportError, observe as observe_work};
 pub use read::{
     StatementMatches, StatementOccurrence, StatementPattern, StatementQuery, StatementQueryRead,
 };

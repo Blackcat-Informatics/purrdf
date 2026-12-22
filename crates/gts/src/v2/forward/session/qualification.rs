@@ -630,6 +630,10 @@ fn observe_job(
     }
     let measured = digest(&input);
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
+    if storage::is_conversion(entry) {
+        assert_eq!(access, "whole");
+        return storage::conversions(entry, case, job, &input, suite, &measured);
+    }
     if matches!(entry, storage::CHUNKER | storage::CHOICE) {
         assert_eq!(access, "operation");
         assert_eq!(array(&job["fields"]), &[Json::from("result")]);
@@ -1001,7 +1005,7 @@ fn run_selection(selection: Selection<'_>) {
                 Some("74334afd1fc2318f3545055157b8b036a092d9a7c417dd2deb22aae61220526f")
             }
             Selection::Storage => {
-                Some("ff77f7eadf281405b76eb868cf4630f6b027126e96afbe229d79f995b4574af5")
+                Some("5d91985e5e3c894ca66dd73037bb6685c4b64fba1abf5db022fbbc3ac9614f38")
             }
             Selection::Recipient => {
                 Some("8d45e79ee805537a87baaf2e6a12a0302e4ac1bf2196a83f2b2ba45ed895d380")
@@ -1022,7 +1026,7 @@ fn run_selection(selection: Selection<'_>) {
             jobs.len(),
             match selection {
                 Selection::Indexed => INDEXED_JOBS,
-                Selection::Storage => 23,
+                Selection::Storage => 23 + storage::CONVERSIONS,
                 Selection::Recipient => 34,
                 Selection::Authority => 67,
                 _ => 4_397,
@@ -1049,7 +1053,9 @@ fn run_selection(selection: Selection<'_>) {
             Selection::DirectForward if !forward_result(job) => continue,
             Selection::Whole if !whole::requested(job) => continue,
             Selection::Storage
-                if text(&job["access"]) != "operation" && !storage::READS.contains(&id) =>
+                if text(&job["access"]) != "operation"
+                    && !storage::READS.contains(&id)
+                    && !storage::is_conversion(entry) =>
             {
                 continue;
             }
@@ -1145,7 +1151,7 @@ fn run_selection(selection: Selection<'_>) {
         match selection {
             Selection::Forward(expected) => expected.len(),
             Selection::Whole => 2_443,
-            Selection::Storage => storage::READS.len() + 8,
+            Selection::Storage => storage::READS.len() + 8 + storage::CONVERSIONS,
             Selection::Recipient => 34,
             Selection::Authority => 46,
             Selection::DirectForward => 89,

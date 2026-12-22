@@ -86,8 +86,9 @@ pub use substrings::{
     SubstringCoverage, SubstringDecision, SubstringPlan, SubstringPlanBatchError, SubstringProbe,
     SubstringSearch, SubstringTarget, SubstringVisit, WholeSubstringRead,
 };
+pub(crate) use work::observe;
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
-pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};
+pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent};
 
 use blob::{BlobClaim, RebuildBudget, UnitUsage};
 pub use blob::{BlobEntry, ExternalBlob, RebuildResult, RebuildState, UnreferencedUnit};

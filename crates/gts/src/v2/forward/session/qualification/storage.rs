@@ -10,7 +10,7 @@ use purrdf_core::canonical_labelling::{Kind, LabellingCapacity, Limit};
 use purrdf_lex::cbor::head;
 
 use super::{Frozen, Json, Selection, array, digest, hex, run_selection, settings, text};
-use crate::reader::{ConversionCapacity, convert, verify_conversion_proof};
+use crate::reader::{ConversionCapacity, ConversionProof, convert, verify_conversion_proof};
 use crate::v2::{
     CompactionOutcome, FrameType, RdfGraph, ReadGraph, ReadLimits, SegmentWriter, SignatureInputs,
     WholeFileRead, compact, read_core_with_file_outcome,
@@ -18,6 +18,8 @@ use crate::v2::{
 };
 
 pub(super) const CHUNKER: &str = "P4/chunker-restart.json";
+mod conversions;
+pub(super) use conversions::{CONVERSIONS, conversions, is_conversion};
 pub(super) const CHOICE: &str = "P7/canonical__constants__storage-choice.json";
 pub(super) const READS: &[&str] = &[
     "P4/canon-blob-set-preserved.json#1",
@@ -189,6 +191,10 @@ fn conversion(source: &[u8], bytes: &[u8], limits: ReadLimits, converter_holds: 
             .unwrap()
             .holds()
     );
+    proof_record(proof)
+}
+
+fn proof_record(proof: ConversionProof) -> Json {
     let mut record = vec![0x84];
     head::write_bytes(&mut record, &proof.source_bytes).unwrap();
     head::write_bytes(&mut record, &proof.content).unwrap();
