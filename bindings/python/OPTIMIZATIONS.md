@@ -8,6 +8,9 @@ and how to shape use for speed or for memory.
 
 ## Automatic
 
+- **Public GTS shards.** `GtsShardSet` copies admitted input bytes
+  once, then releases the GIL during certification and query execution.
+  Reuse the certified handle for queries over the same publication.
 - **The GIL is released for heavy work.** Parsing, serialization, canonicalization, GTS
   fold and emit, SPARQL query and update evaluation, SHACL and ShEx validation,
   entailment materialization, slice analysis, SSSOM and ranked retrieval convert

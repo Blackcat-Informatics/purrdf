@@ -99,6 +99,7 @@ mod dataset;
 pub mod entail;
 mod factory;
 mod fixed_state;
+mod gts_shards;
 mod gts_sources;
 mod gts_state;
 mod gts_substrings;

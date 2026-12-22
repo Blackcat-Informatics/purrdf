@@ -170,6 +170,67 @@ fn graph_queries(bench: &mut Bench) {
                 assert_eq!(lookup.grade, NativeAnswerGrade::Exact);
                 NonZeroU64::new(lookup.rows[0]).unwrap()
             });
+            // All but one row in g1 has p1 and each binds the same object.
+            // The other subject supplies the one p0 witness for that object.
+            if page_records == 256 && additional.is_empty() {
+                use purrdf_gts::v2::snapshot::native::compound::{
+                    Count, Limits, Pattern, Scan, Slot, Step, evaluate,
+                };
+                let pattern = |name, predicate| Pattern {
+                    source: (&accepted).into(),
+                    slots: [
+                        Slot::Variable(name),
+                        Slot::Term(predicate),
+                        Slot::Variable("o"),
+                        Slot::Term(g1),
+                    ],
+                };
+                let outer = pattern("s", p1);
+                let inner = pattern("other", p0);
+                for (name, step) in [("join", Step::Join(inner)), ("bind", Step::Bind(inner))] {
+                    let run = || {
+                        let mut ranges = reader(&file);
+                        let rows = evaluate(
+                            outer,
+                            &[step],
+                            Limits {
+                                rows: QUADS,
+                                scans: QUADS,
+                                pairs: QUADS,
+                            },
+                            |_, request| {
+                                native
+                                    .scan(
+                                        &mut ranges,
+                                        &accepted,
+                                        native.preferred_order(request),
+                                        request,
+                                        QUADS,
+                                    )
+                                    .map(Scan::Native)
+                            },
+                        )
+                        .unwrap();
+                        (rows, ranges.traffic())
+                    };
+                    let window = CurrentThreadWindow::open();
+                    let (rows, work) = run();
+                    let cost = window.close();
+                    assert_eq!(rows.count(), Count::Exact(QUADS / 2 - 1));
+                    assert_eq!(rows.scans().len(), 2);
+                    println!(
+                        "plan={name} scans={} requests={} physical={} decoded={} rows={} {cost}",
+                        rows.scans().len(),
+                        work.requests,
+                        work.physical,
+                        work.decoded,
+                        rows.rows().len()
+                    );
+                    group.bench_function(BenchmarkId::new("repeated", name), |b| {
+                        b.iter(|| black_box(run()));
+                    });
+                }
+            }
             for (name, graph, slots, hits) in [
                 ("gp_absent", g0, [None, Some(p1), None], 0),
                 ("gp_one", g1, [None, Some(p0), None], 1),

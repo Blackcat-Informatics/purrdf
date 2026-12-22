@@ -540,14 +540,25 @@ explicit trusted-input choice.
   no mirror.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
   without concatenating its chunks.
+- **HTTP range reads.** The direct and HTTP transports share one request
+  budget and reserve one exact output buffer per admitted range. A fixed
+  length and strong validator let the host reject a changed representation
+  before consuming a response body. The HTTP reader retains no response
+  cache. Use the existing exact or suffix bootstrap according to the byte
+  and request limits.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
   workspace, physical requests, decoded bytes and output allocations across page
   sizes and quad orders; use it to pick a page size for your access pattern.
 - **Compound scans.** `snapshot::native::compound::evaluate` retains each
   consulted answer and one proof per observed mapping. An independent
-  join bounds pair comparisons separately from output rows. A bind join
-  trades those comparisons for a scan per outer mapping. Set the scan
+  join bounds pair comparisons separately from output rows. A correlated
+  step keeps a table of the distinct substituted patterns and their
+  witnesses until the step ends. A bind join retains all matching rows.
+  Existence filters retain at most the first matching witness per pattern.
+  A repeated substitution reuses even an incomplete result. Set the scan
   limit for the entire plan and keep the physical reader budget cumulative.
+  Use the `repeated` cases in `benches/v2_native_snapshot.rs` to compare
+  an independent join with a bind join over the same named graph.
   A distinct projection uses a set of borrowed mappings during reduction.
 
 ## Payload reuse

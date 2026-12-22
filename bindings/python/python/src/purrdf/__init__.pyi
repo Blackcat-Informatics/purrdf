@@ -1336,6 +1336,27 @@ def verify_gts_receipt(
     trusted_keys: Sequence[bytes],
 ) -> dict[str, Any]: ...
 
+_ShardFile = tuple[bytes, bytes, bytes, bytes]
+
+class GtsShardSet:
+    """A public set with independently authorized source and publication pins."""
+
+    def __init__(
+        self,
+        history: bytes,
+        projection: TypingLiteral["visible", "whole"],
+        set: _ShardFile,
+        members: Sequence[_ShardFile],
+        pages: Sequence[int],
+        read_limits: GtsReadLimits,
+    ) -> None: ...
+    def query(
+        self,
+        query: str,
+        mode: TypingLiteral["core", "accelerator", "required"],
+        workspace: int,
+    ) -> dict[str, Any]: ...
+
 class GtsSourceTerms:
     """Arena of exact GTS source terms. Text arguments are UTF-8 bytes."""
 
@@ -3226,6 +3247,7 @@ _RdfDataset = RdfDataset
 _GtsFoldViewNative = GtsFoldViewNative
 _GtsReadLimits = GtsReadLimits
 _GtsSourceTerms = GtsSourceTerms
+_GtsShardSet = GtsShardSet
 
 _gts_GtsBlobLimits = GtsBlobLimits
 _gts_GtsBlobUsage = GtsBlobUsage
@@ -3270,6 +3292,7 @@ class gts:
     RdfDataset: TypeAlias = _RdfDataset
     GtsFoldViewNative: TypeAlias = _GtsFoldViewNative
     GtsSourceTerms: TypeAlias = _GtsSourceTerms
+    GtsShardSet: TypeAlias = _GtsShardSet
 
 # ── Slice tooling (bindings/python/src/py_slice.rs, purrdf_native.slice) ─────────
 # Project artifact/dependency tooling, surfaced as `purrdf.slice`.

@@ -17,6 +17,10 @@ const CASES: &[(&str, &[&str])] = &[
         &["selectGtsSummaries follows the frozen plans and refuses unreadable input"],
     ),
     (
+        "gts-shards.test.mjs",
+        &["GTS shard inputs admit byte views and return pinned evidence across WASM"],
+    ),
+    (
         "gts-sources.test.mjs",
         &["GTS source plans preserve full-width coordinates and native read refusals"],
     ),

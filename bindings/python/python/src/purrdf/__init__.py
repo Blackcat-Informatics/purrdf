@@ -68,6 +68,7 @@ _gts.__doc__ = (
 _GTS_EXPORTS = (
     "GtsReadLimits",
     "GtsSourceTerms",
+    "GtsShardSet",
     "GtsBlobLimits",
     "GtsBlobUsage",
     "GtsBlobOmission",

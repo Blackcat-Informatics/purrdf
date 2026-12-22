@@ -320,6 +320,39 @@ messages and attaches the native fields as `native_cause` and `native_cause_json
 
 ## Querying public GTS snapshot shards
 
+For complete byte buffers, call `gts::ShardArchive::certify`. Supply
+the authorized history identifier, the visible or whole projection,
+the set file and every member. Each `ShardFile` pairs a publication
+with its original source. Supply identical publication bytes for
+states that share a publication. Authorize the 32-byte publication
+commit and source state independently of the supplied bytes. Only registry 3
+files qualify. Certification checks each whole file, reconstructs the
+selected state and verifies the partition and requested descriptors.
+It establishes derivation. The application controls freshness.
+Call `view` for each new request and pass it to the fallible evaluator.
+The archive reports certification traffic separately from query reads.
+Both counters exclude whole-file admission.
+
+Python and JavaScript accept the same four integers per page family.
+Use global ranks for the graph and predicate. Graph zero selects the
+default graph. Supply at most one group per kind. An empty list
+requests no page certificates.
+
+| Kind | Family | Fourth integer |
+| --- | --- | --- |
+| 3 | Statistics | Frequent object limit from 1 through 64 |
+| 5 | Domains | 0 |
+| 6 | Ordered values | Value kind from 1 through 4 |
+| 7 | Directed paths | 0 |
+
+The field order is kind, graph, predicate, parameter. A requested
+certificate must verify before the handle becomes available. Choose
+`core`, `accelerator` or `required` for each query. The result record
+contains the complete SPARQL answer and the evidence described below.
+An operational failure publishes no rows.
+
+### Range-backed views
+
 Call `gts::StrictShardProjection::certify` with the reconstructed native shard
 set, its certificate, the selected P3 projection and a dictionary reader.
 Certification checks strict RDF admission and requires the selected terms and

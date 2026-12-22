@@ -435,7 +435,7 @@ impl GtsSourceProbe {
     }
 }
 
-fn identifier32(identifier: &[u8]) -> Result<[u8; 32], JsValue> {
+pub(crate) fn identifier32(identifier: &[u8]) -> Result<[u8; 32], JsValue> {
     identifier
         .try_into()
         .map_err(|_| JsError::new("a source identifier must contain 32 bytes").into())

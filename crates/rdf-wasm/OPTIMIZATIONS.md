@@ -9,6 +9,9 @@ cover what the build does for a caller and how a caller shapes use of it.
 
 ## Automatic
 
+- `GtsShardInputs.add` captures the two byte views and checks their
+  combined size before copying into the final buffers. Certification
+  consumes the inputs. Reuse `GtsShardSet` to avoid repeating it.
 - The wasm artifact is built with WebAssembly SIMD (`+simd128`), so byte scanning in
   the parsers runs through the SIMD backend with no call-site action. The runtime
   must support wasm SIMD.

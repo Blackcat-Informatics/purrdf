@@ -46,6 +46,27 @@ pub struct ShardPageEvidence {
     pub first_finding: Option<DescriptorFinding>,
 }
 
+impl purrdf_hash::error::StructuredError for ShardPageEvidence {
+    purrdf_hash::error_visit! {
+        @record self { characteristic_sets, inspected, excluded, value_candidates, first_finding } => "gts-shard-query-pages" {
+            "characteristic_sets" => Unsigned(u128::from(self.characteristic_sets)),
+            "inspected" => Unsigned(u128::from(self.inspected)),
+            "excluded" => Unsigned(u128::from(self.excluded)),
+            "value_candidates" => Unsigned(u128::from(self.value_candidates)),
+            "finding" => Value(self.first_finding.as_ref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |finding| purrdf_hash::error::ErrorValue::Code(finding.code())
+            )),
+            "location" => Value(match &self.first_finding {
+                Some(DescriptorFinding::Capacity(location)
+                    | DescriptorFinding::Certification(location)
+                    | DescriptorFinding::Withheld(location)) => purrdf_hash::error::ErrorValue::Record(location),
+                _ => purrdf_hash::error::ErrorValue::Absent,
+            }),
+        }
+    }
+}
+
 pub(super) struct PageAccess<'a> {
     selection: &'a SnapshotSelection,
     proofs: &'a [CertifiedPages],

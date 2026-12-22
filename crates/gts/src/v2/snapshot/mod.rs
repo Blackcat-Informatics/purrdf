@@ -24,8 +24,10 @@ pub use descriptor::{
     CatalogCertificate, CatalogProblem, DescriptorBlock, DescriptorDiscovery, DescriptorEntry,
     DescriptorLimits, DescriptorRef, DescriptorScope,
 };
+mod http;
 pub mod native;
 pub(in crate::v2) use catalog::{LOCATOR_POSITION, ObservedClose, linked_payload};
+pub use http::{HttpRangeRequest, HttpRangeResponse, HttpSnapshot};
 mod object;
 pub use object::{DeclaredSnapshot, SnapshotMember, SnapshotOccurrence, SnapshotStorage};
 pub use transport::SnapshotRangeInput;
@@ -59,7 +61,7 @@ pub use trust::{
 };
 
 #[cfg(test)]
-mod authority_tests;
+pub(in crate::v2) mod authority_tests;
 
 use core::fmt;
 use std::io;

@@ -152,6 +152,8 @@ import init, {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
+  GtsShardInputs,
+  GtsShardSet,
   selectGtsSourceIndex as wasmSelectGtsSourceIndex,
   accessGtsState as wasmAccessGtsState,
   verifyGtsReceipt as wasmVerifyGtsReceipt,
@@ -179,7 +181,7 @@ import init, {
   flattenDocument,
   frameDocument,
 } from "./pkg/purrdf_wasm.js";
-import { captureGtsColumn } from "./pkg/purrdf_bytes.mjs";
+import { captureBytes, captureGtsColumn } from "./pkg/purrdf_bytes.mjs";
 import {
   assertAsyncQueries,
   assertNotPoisoned,
@@ -213,6 +215,32 @@ function selectGtsStatements(...args) {
 }
 
 // The generated argument conversions can run before the native poison gate.
+function shardPin(value) {
+  const pin = captureBytes(value);
+  if (pin.length !== 32) throw new RangeError("GTS shard pins require 32 bytes");
+  return pin;
+}
+
+const addShard = GtsShardInputs.prototype.add;
+GtsShardInputs.prototype.add = function (publication, state, bytes, source) {
+  assertNotPoisoned();
+  return addShard.call(this, shardPin(publication), shardPin(state), bytes, source);
+};
+
+const certifyShards = GtsShardInputs.prototype.certify;
+GtsShardInputs.prototype.certify = function (history, projection, pages) {
+  assertNotPoisoned();
+  const [view, count] = captureGtsColumn(pages, "BigUint64Array");
+  if (count > 16) throw new RangeError("GTS shard sets accept at most four page families");
+  return certifyShards.call(this, shardPin(history), projection, view);
+};
+
+const queryShards = GtsShardSet.prototype.queryJson;
+GtsShardSet.prototype.queryJson = function (...args) {
+  assertNotPoisoned();
+  return queryShards.apply(this, args);
+};
+
 for (const name of [
   "bindingIri", "bindingTerm", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange",
   "statementReifier", "statementTarget", "statementComponent", "annotationPredicate", "annotationObject",
@@ -1991,6 +2019,8 @@ export {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
+  GtsShardInputs,
+  GtsShardSet,
   selectGtsSourceIndex,
   accessGtsState,
   verifyGtsReceipt,

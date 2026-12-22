@@ -914,6 +914,23 @@ name and must never be installed alongside the genuine
 environment. It is a separate distribution (never bundled into the main `purrdf`
 wheel) precisely so environments that need the real rdflib simply omit it.
 
+## Query a public GTS shard set
+
+Pass the set and each member as a tuple of publication pin, source
+state pin, publication bytes and source bytes. Use `bytes` for all
+four fields and for the history identifier. Authorize the 32-byte
+identifiers independently. See the [projection and page contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-public-gts-snapshot-shards).
+
+```python
+archive = purrdf.gts.GtsShardSet(history, "visible", public_set, members, [], limits)
+answer = archive.query("ASK { ?s ?p ?o }", "core", 16_000_000)
+```
+
+The last argument bounds query workspace in bytes. The native record
+dictionary contains both the complete result and its evidence.
+Use `purrdf.GtsReadLimits` for the combined encoded input allowance
+and the per-file limits.
+
 ## GTS graph transport and relational rows
 
 GTS is PurRDF's single-file, content-addressed, append-only container for RDF 1.2

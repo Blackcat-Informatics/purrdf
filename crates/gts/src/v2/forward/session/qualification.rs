@@ -909,6 +909,7 @@ enum Selection<'a> {
     Whole,
     Storage,
     Recipient,
+    Authority,
     Sparse,
     Indexed,
     AdmissionAndCollection,
@@ -1005,6 +1006,9 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Recipient => {
                 Some("8d45e79ee805537a87baaf2e6a12a0302e4ac1bf2196a83f2b2ba45ed895d380")
             }
+            Selection::Authority => {
+                Some("0e3f9d2d4f02cbba1926eef27f32209faca558082c62de5b3d763d113c3fa3a4")
+            }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
         },
@@ -1020,6 +1024,7 @@ fn run_selection(selection: Selection<'_>) {
                 Selection::Indexed => INDEXED_JOBS,
                 Selection::Storage => 23,
                 Selection::Recipient => 34,
+                Selection::Authority => 67,
                 _ => 4_397,
             },
             "current schedule"
@@ -1030,6 +1035,8 @@ fn run_selection(selection: Selection<'_>) {
     let mut count = 0;
     let mut differences = Vec::new();
     let mut description = None;
+    let authority =
+        matches!(selection, Selection::Authority).then(|| authority::Inputs::load(&frozen));
     for job in &jobs {
         let id = text(&job["id"]);
         let (entry, row) = id.rsplit_once('#').expect("case entry and row");
@@ -1053,6 +1060,32 @@ fn run_selection(selection: Selection<'_>) {
             description = Some((entry, frozen.description(entry)));
         }
         let (_, document) = description.as_ref().expect("loaded case description");
+        if let Some(authority) = &authority {
+            assert_eq!(text(&job["access"]), "operation");
+            assert_eq!(text(&job["scope"]), "current");
+            assert_eq!(text(&job["suite_sha256"]), suite);
+            assert_eq!(text(&job["input_file"]), entry);
+            let measured = digest(&frozen.bytes(entry));
+            assert_eq!(text(&job["input_sha256"]), measured);
+            let Some(mut fields) = authority::observe(authority, &frozen, job, document) else {
+                continue;
+            };
+            assert!(
+                fields
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .eq(array(&job["fields"]).iter().map(text))
+            );
+            fields.extend([
+                ("id", job["id"].clone()),
+                ("suite_sha256", Json::from(suite.as_str())),
+                ("input_sha256", Json::from(measured)),
+            ]);
+            writeln!(writer, "{}", json::write_compact(&Json::object(fields)))
+                .expect("write authority observation");
+            count += 1;
+            continue;
+        }
         let case = if matches!(
             entry,
             crate::v2::snapshot::witnesses::ENTRY | recipient::ENTRY
@@ -1114,6 +1147,7 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Whole => 2_443,
             Selection::Storage => storage::READS.len() + 8,
             Selection::Recipient => 34,
+            Selection::Authority => 46,
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
             Selection::AdmissionAndCollection => admission::JOBS.len() + 9,
@@ -1139,6 +1173,7 @@ fn registry_three_forward_work_observations() {
 }
 
 mod admission;
+mod authority;
 mod budget;
 mod collection;
 mod compound;

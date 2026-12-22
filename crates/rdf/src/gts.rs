@@ -38,8 +38,8 @@ mod shard_view;
 mod snapshot;
 mod substrings;
 pub use shard_view::{
-    ShardDatasetView, ShardPageEvidence, ShardPageMode, ShardQueryError, ShardQueryEvidence,
-    ShardQueryLimits, ShardTermGuard, ShardTermId, StrictShardProjection,
+    ShardArchive, ShardDatasetView, ShardFile, ShardPageEvidence, ShardPageMode, ShardQueryError,
+    ShardQueryEvidence, ShardQueryLimits, ShardTermGuard, ShardTermId, StrictShardProjection,
 };
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
 pub use substrings::{

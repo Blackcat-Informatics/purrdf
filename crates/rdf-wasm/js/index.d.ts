@@ -3883,6 +3883,22 @@ export function xsdValueCompare(
   rightDatatype: string,
 ): -1 | 0 | 1 | undefined;
 
+/** Add the public set first, followed by each member and its original source. */
+export class GtsShardInputs {
+  constructor(limits: GtsReadLimits);
+  free(): void;
+  add(publication: Uint8Array, state: Uint8Array, bytes: Uint8Array, source: Uint8Array): void;
+  /** Consumes these files. The page array holds kind, graph, predicate and parameter groups. */
+  certify(history: Uint8Array, projection: "visible" | "whole", pages: BigUint64Array): GtsShardSet;
+}
+
+/** A certified public set with independent transport accounting per query. */
+export class GtsShardSet {
+  private constructor();
+  free(): void;
+  queryJson(query: string, mode: "core" | "accelerator" | "required", workspace: bigint): string;
+}
+
 /**
  * The plan of one admitted GTS segment summary for one test: the covered
  * ordinary frames, and whether a scan may skip their row bodies.

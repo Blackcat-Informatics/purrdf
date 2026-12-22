@@ -39,7 +39,9 @@ archive in a separate directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 469 selected jobs from 44 descriptions. The P7
+supplier checker on 469 selected jobs from 44 descriptions. The
+native harness compares another 46 detached authority operations
+with the corresponding rows in two pinned descriptions. The P7
 entries cover three work-credit jobs and ten prefix jobs. Treat these
 13 results as diagnostics. File acceptance requires registry 3 in every
 generation 2 segment, including recovered segments. The indexed
@@ -64,6 +66,7 @@ The comparison rejects duplicate identities and missing fields.
 | P10 paged descriptors | 22 | Split keys, certified coverage, ordered residuals, paths, shard mappings, repeated bindings and visibility |
 | P10 snapshot budgets | 20 | Physical requests, verified pins, missing extents, block and decoded byte limits for cold, observed and cached reads |
 | P10 compound queries | 29 | Supplied primitive scans, proof sets, graph scopes, multiplicities, partial counts and correlated decisions |
+| P10 public authority | 46 | Manifest integrity, exact derivation grants, independent release selection and linked invocations |
 | P10 descriptor witnesses | 10 | Display labels, lexical keys, tokens, scope, duplicate entries and posting lists |
 | P12 directory boundaries | 5 | Directory digest, proof bytes, chunk length and sibling count for 31 to 4096 pages |
 | P12 executable releases | 4 | Inert inspection, Wasm and Lua publication, absent code and unsupported runtime |
@@ -76,6 +79,16 @@ the same grant makes three. A change of principal or policy blocks reuse
 before any further request. The comparison covers the inline manifest
 and its nested registry 3 derivation. A successful range query alone
 cannot establish the outer commitment.
+
+For P10 authority, authenticate the manifest range and each signed
+registry 3 segment. Check the direct signature and covering commit
+before applying an independent grant. Treat state identifiers as
+caller inputs. Compare 19 delegation cases, 13 checkpoint cases,
+one combined case and 13 linked invocations. Check each invocation
+against its source digest and arguments. The two descriptions also
+contain 19 operations requiring local reconstruction and two requiring
+publication discovery. Their source prefixes cannot qualify under
+registry 3. Leave these 21 observations absent from the combined run.
 
 For the detached P12 proofs, derive every identifier from its ordinal.
 Verify the supplied proof against the computed directory digest and
