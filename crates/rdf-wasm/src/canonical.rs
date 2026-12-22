@@ -4,6 +4,7 @@
 //! Explicit synchronous canonical-search requests and immutable receipt envelopes.
 
 use crate::host::reflect_set as set_property;
+use crate::operation::native_json;
 use purrdf_core::CanonicalizationControl;
 use purrdf_validate::canonical::{execute, native_canonical_cause, parse_policy, receipts_json};
 use wasm_bindgen::prelude::*;
@@ -20,9 +21,7 @@ impl CanonicalCause {
     /// Exact fields read from the original owned native cause.
     #[wasm_bindgen(getter)]
     pub fn json(&self) -> Result<String, JsError> {
-        purrdf_validate::native_error::to_json(&self.cause)
-            .map(|value| value.to_string())
-            .map_err(|error| JsError::new(&error.to_string()))
+        native_json(&self.cause).map_err(|error| JsError::new(&error.to_string()))
     }
 }
 
@@ -126,12 +125,12 @@ pub(crate) fn attach_evidence(
         if let Some(cause) = cause
             && crate::host::reflect_get(&refused, "nativeCauseJson")?.is_undefined()
         {
-            let fields = purrdf_validate::native_error::to_json(cause)
-                .map_err(|failure| JsError::new(&failure.to_string()))?;
+            let fields =
+                native_json(cause).map_err(|failure| JsError::new(&failure.to_string()))?;
             if !set_property(
                 &refused,
                 &JsValue::from_str("nativeCauseJson"),
-                &JsValue::from_str(&fields.to_string()),
+                &JsValue::from_str(&fields),
             )? {
                 return Err(JsError::new("cannot attach native canonicalization cause").into());
             }

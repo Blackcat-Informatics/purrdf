@@ -7,7 +7,7 @@ use crate::dataset::GtsReadLimits;
 use crate::gts_sources::{bigint, identifier32};
 use crate::gts_summary::gts_error_to_js;
 use crate::host::{ByteCaptureError, ByteView};
-use crate::operation::native_diagnostic_to_js;
+use crate::operation::{native_diagnostic_to_js, native_json};
 
 fn view(input: &JsValue) -> Result<ByteView, JsValue> {
     ByteView::capture(input).map_err(|error| match error {
@@ -99,8 +99,6 @@ impl GtsShardSet {
             .0
             .query(query, mode, bigint(workspace)?)
             .map_err(native_diagnostic_to_js)?;
-        purrdf_validate::native_error::to_json(&answer)
-            .map(|value| value.to_string())
-            .map_err(gts_error_to_js)
+        native_json(&answer).map_err(gts_error_to_js)
     }
 }

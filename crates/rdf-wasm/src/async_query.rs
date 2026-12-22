@@ -2943,24 +2943,32 @@ impl AsyncJob {
     /// The job's failure's typed presentation as its JSON record — a SPARQL parse
     /// failure's `sparql-parse-*` identity and typed parameters — or `undefined` when the
     /// failure carries none (or the job did not fail, or has not finished).
+    ///
+    /// # Errors
+    /// Throws if the compact presentation cannot be written.
     #[wasm_bindgen(getter, js_name = errorPresentation)]
-    pub fn error_presentation(&self) -> Option<String> {
+    pub fn error_presentation(&self) -> Result<Option<String>, JsError> {
         self.inner
             .error
             .borrow()
             .as_ref()
             .and_then(JobError::presentation_json)
+            .transpose()
     }
 
     /// A failure's original diagnostic JSON, or `undefined` for unfinished or
     /// successful jobs. Capacity counts and line positions are decimal strings.
+    ///
+    /// # Errors
+    /// Throws if the compact diagnostic cannot be written.
     #[wasm_bindgen(getter, js_name = errorDiagnosticJson)]
-    pub fn error_diagnostic_json(&self) -> Option<String> {
+    pub fn error_diagnostic_json(&self) -> Result<Option<String>, JsError> {
         self.inner
             .error
             .borrow()
             .as_ref()
-            .and_then(JobError::diagnostic_json)
+            .map(JobError::diagnostic_json)
+            .transpose()
     }
 
     /// Execution receipt retained by a failed operation.

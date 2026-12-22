@@ -300,6 +300,13 @@ An embedded assertion follows the segment's ordinary lineage and commit
 cadence. Commit the range before claiming inclusion. Moving an assertion
 to a different opener or predecessor requires a new signature.
 
+For `check_freshness`, obtain the current release from an independent
+channel that prevents rollback. Supply the actual opener for each
+checkpoint. Only valid registry 3 checkpoints with the appropriate
+grant can confirm or contradict that release. Resolve any unsupported
+carrier that could change the selection before relying on
+`Freshness::Current`. Inspect individual records with `AuthorityFrame::verify`.
+
 `SnapshotReader::open` checks the publication at an immutable extent's end.
 `BootstrapRead::Exact` fetches the locator and then its bounded segment.
 `BootstrapRead::Prefetch` can fetch both in one logical suffix of up to 429

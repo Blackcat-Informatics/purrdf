@@ -152,7 +152,7 @@ import init, {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
-  GtsShardInputs,
+  GtsShardInputs as WasmGtsShardInputs,
   GtsShardSet,
   selectGtsSourceIndex as wasmSelectGtsSourceIndex,
   accessGtsState as wasmAccessGtsState,
@@ -221,19 +221,24 @@ function shardPin(value) {
   return pin;
 }
 
-const addShard = GtsShardInputs.prototype.add;
-GtsShardInputs.prototype.add = function (publication, state, bytes, source) {
-  assertNotPoisoned();
-  return addShard.call(this, shardPin(publication), shardPin(state), bytes, source);
-};
+class GtsShardInputs extends WasmGtsShardInputs {
+  constructor(limits) {
+    assertNotPoisoned();
+    super(limits);
+  }
 
-const certifyShards = GtsShardInputs.prototype.certify;
-GtsShardInputs.prototype.certify = function (history, projection, pages) {
-  assertNotPoisoned();
-  const [view, count] = captureGtsColumn(pages, "BigUint64Array");
-  if (count > 16) throw new RangeError("GTS shard sets accept at most four page families");
-  return certifyShards.call(this, shardPin(history), projection, view);
-};
+  add(publication, state, bytes, source) {
+    assertNotPoisoned();
+    return super.add(shardPin(publication), shardPin(state), bytes, source);
+  }
+
+  certify(history, projection, pages) {
+    assertNotPoisoned();
+    const [view, count] = captureGtsColumn(pages, "BigUint64Array");
+    if (count > 16) throw new RangeError("GTS shard sets accept at most four page families");
+    return super.certify(shardPin(history), projection, view);
+  }
+}
 
 const queryShards = GtsShardSet.prototype.queryJson;
 GtsShardSet.prototype.queryJson = function (...args) {

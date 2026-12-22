@@ -2818,19 +2818,19 @@ pub(crate) mod tests {
                 assert_eq!(error.code(), diagnostic.code);
                 assert_eq!(error.rendered(), diagnostic.to_string());
                 assert_eq!(
-                    error.diagnostic_json(),
-                    Some(diagnostic.to_json().to_string())
+                    error.diagnostic_json().unwrap(),
+                    diagnostic.to_json().to_string()
                 );
                 assert!(error.presentation_json().is_none());
             }
         }
         assert_eq!(
-            JobError::message(SHACL_CODE, "invalid shapes").diagnostic_json(),
-            Some(
-                purrdf_core::RdfDiagnostic::error(SHACL_CODE, "invalid shapes")
-                    .to_json()
-                    .to_string()
-            )
+            JobError::message(SHACL_CODE, "invalid shapes")
+                .diagnostic_json()
+                .unwrap(),
+            purrdf_core::RdfDiagnostic::error(SHACL_CODE, "invalid shapes")
+                .to_json()
+                .to_string()
         );
     }
 
