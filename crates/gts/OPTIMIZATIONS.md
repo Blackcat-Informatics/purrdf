@@ -566,7 +566,12 @@ explicit trusted-input choice.
   sizes and quad orders; use it to pick a page size for your access pattern.
 - **Compound scans.** `snapshot::native::compound::evaluate` retains each
   consulted answer and one proof per observed mapping. An independent
-  join bounds pair comparisons separately from output rows. A correlated
+  join bounds pair comparisons separately from output rows. It checks
+  actual rank order on shared variables before merging. For ordered
+  inputs the join advances through the right side by rank and replays
+  each equal run for duplicate left bindings. This costs an order check
+  on the input mappings and needs no second table. Unordered inputs
+  retain the full pair charge. A correlated
   step keeps a table of the distinct substituted patterns and their
   witnesses until the step ends. A bind join retains all matching rows.
   Existence filters retain at most the first matching witness per pattern.
@@ -574,6 +579,7 @@ explicit trusted-input choice.
   limit for the entire plan and keep the physical reader budget cumulative.
   Use the `repeated` cases in `benches/v2_native_snapshot.rs` to compare
   an independent join with a bind join over the same named graph.
+  The `subject` case reports the pairs checked in an ordered self join.
   A distinct projection uses a set of borrowed mappings during reduction.
 
 ## Payload reuse

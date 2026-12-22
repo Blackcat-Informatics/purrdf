@@ -6,6 +6,7 @@
 mod account;
 mod archive;
 mod pages;
+mod probes;
 mod ranges;
 mod terms;
 pub use archive::{ShardArchive, ShardFile};
@@ -15,8 +16,8 @@ use core::{fmt, num::NonZeroU64};
 use std::sync::Mutex;
 
 use purrdf_core::{
-    DatasetView, FallibleDatasetView, GraphMatch, QuadIds, ViewOperationStatus, ViewTermId,
-    WorkspaceReservation,
+    DatasetView, FallibleDatasetView, GraphMatch, QuadIds, StatisticsStream, SubjectOrderedScan,
+    ViewOperationStatus, ViewTermId, WorkspaceReservation,
 };
 use purrdf_gts::v2::Term;
 use purrdf_gts::v2::snapshot::native::{
@@ -34,6 +35,8 @@ use crate::{RdfDiagnostic, TermValue};
 use account::{Account, Grant};
 use pages::{AccessPlan, PageAccess, PageProbe};
 pub use pages::{ShardPageEvidence, ShardPageMode};
+pub use probes::ShardScanEvidence;
+use probes::{Probes, Rows, SubjectCursor};
 use ranges::{Cached, Sources};
 
 /// A global P10 rank or a datatype IRI which exists only inside literals.
@@ -64,6 +67,8 @@ pub struct ShardQueryEvidence {
     pub traffic: SnapshotTraffic,
     /// Descriptor probes, exclusions and findings for this operation.
     pub pages: ShardPageEvidence,
+    /// Native scans, retained probe reuse and ordered subject cursors.
+    pub scans: ShardScanEvidence,
     /// Current charge for caches, rows, term guards, retained missing-data evidence and evaluator reservations.
     pub live_bytes: u64,
     /// Highest simultaneous charged workspace. This excludes native decode buffers and
@@ -73,7 +78,7 @@ pub struct ShardQueryEvidence {
 
 impl purrdf_hash::error::StructuredError for ShardQueryEvidence {
     purrdf_hash::error_visit! {
-        @record self { selection, traffic, pages, live_bytes, peak_bytes } => "gts-shard-query-evidence" {
+        @record self { selection, traffic, pages, scans, live_bytes, peak_bytes } => "gts-shard-query-evidence" {
             "history" => Bytes(&self.selection.history),
             "publication" => Bytes(&self.selection.publication),
             "state" => Bytes(&self.selection.state),
@@ -89,6 +94,7 @@ impl purrdf_hash::error::StructuredError for ShardQueryEvidence {
             "blocks" => Unsigned(u128::from(self.traffic.blocks)),
             "verified_frames" => Unsigned(u128::from(self.traffic.verified_frames)),
             "pages" => Record(&self.pages),
+            "scans" => Record(&self.scans),
             "live_bytes" => ByteCount(u128::from(self.live_bytes)),
             "peak_bytes" => ByteCount(u128::from(self.peak_bytes)),
         }
@@ -355,6 +361,14 @@ struct Operation<R, F, T> {
     reader: SnapshotReader<Cached<R>>,
     members: Sources<F, T>,
     pages: ShardPageEvidence,
+    probes: Probes,
+}
+
+#[derive(Clone, Copy)]
+enum ProbeKind<'a> {
+    Pattern,
+    Ordered,
+    Range(purrdf_core::AnnotationValueRange<'a>),
 }
 
 /// A fresh, fallible SPARQL dataset view over a certified immutable shard set.
@@ -406,6 +420,7 @@ where
                 reader,
                 members,
                 pages: ShardPageEvidence::default(),
+                probes: Probes::new(&account, limits.rows),
             }),
             account,
             limits,
@@ -422,7 +437,23 @@ where
         if let Some(err) = &self.account.usage().failure {
             return Err(err.clone());
         }
-        run(&mut op).map_err(|e| self.account.fail(e))
+        // A host callback can unwind while the operation is locked.
+        // Cursors own only the account and their rows. Publish interruption
+        // there before unwinding releases the operation mutex.
+        struct PendingRead<'a>(Option<&'a Account>);
+        impl Drop for PendingRead<'_> {
+            fn drop(&mut self) {
+                if let Some(account) = self.0 {
+                    account.fail(ShardQueryError::Interrupted);
+                }
+            }
+        }
+        let mut pending = PendingRead(Some(&self.account));
+        let result = run(&mut op).map_err(|e| self.account.fail(e));
+        pending.0 = None;
+        // Publish failures before the next consumer can acquire the lock.
+        drop(op);
+        result
     }
     fn graph_ranks(&self, graph: Option<NonZeroU64>) -> impl Iterator<Item = ShardTermId> + '_ {
         self.read(|op| {
@@ -455,8 +486,8 @@ where
         p: Option<ShardTermId>,
         o: Option<ShardTermId>,
         g: GraphMatch<ShardTermId>,
-        range: Option<purrdf_core::AnnotationValueRange<'_>>,
-    ) -> Result<(Vec<[u64; 4]>, Grant), ShardQueryError> {
+        kind: ProbeKind<'_>,
+    ) -> Result<Rows, ShardQueryError> {
         let mut grant = self.account.grant();
         let pattern = || {
             let mut slots = [None; 3];
@@ -475,9 +506,23 @@ where
             Some(NativePattern { slots, graph })
         };
         let Some(pattern) = pattern() else {
-            return Ok((Vec::new(), grant));
+            return Ok(Rows::Owned(Vec::new(), grant));
         };
         self.read(|op| {
+            let range = match kind {
+                ProbeKind::Range(range) => Some(range),
+                ProbeKind::Pattern => None,
+                ProbeKind::Ordered => {
+                    op.probes.evidence.ordered = op.probes.evidence.ordered.saturating_add(1);
+                    None
+                }
+            };
+            // A filtered descriptor result does not cover an ordinary scan.
+            // Required discovery also runs independently for each invocation.
+            let reuse = range.is_none() && self.pages.as_ref().is_some_and(PageAccess::accelerator);
+            if reuse && let Some(rows) = op.probes.get(pattern) {
+                return Ok(rows);
+            }
             let plan = match &self.pages {
                 Some(pages) => pages.plan(
                     op,
@@ -504,7 +549,11 @@ where
                     rows
                 }
             };
-            Ok((rows, grant))
+            if reuse {
+                op.probes.retain(pattern, rows, grant)
+            } else {
+                Ok(Rows::Owned(rows, grant))
+            }
         })
     }
 
@@ -514,6 +563,7 @@ where
         pattern: NativePattern,
         grant: &mut Grant,
     ) -> Result<Vec<[u64; 4]>, ShardQueryError> {
+        op.probes.evidence.started = op.probes.evidence.started.saturating_add(1);
         let answer = self.set.scan_with_row_memory(
             &mut op.reader,
             &self.proof.trust,
@@ -523,6 +573,11 @@ where
             |m| op.members.resolve(m),
             &mut grant.memory(),
         )?;
+        op.probes.evidence.rows = op
+            .probes
+            .evidence
+            .rows
+            .saturating_add(answer.rows.len() as u64);
         if !answer.missing.is_empty() {
             return Err(self
                 .account
@@ -601,27 +656,48 @@ where
         g: GraphMatch<Self::Id>,
         range: purrdf_core::AnnotationValueRange<'_>,
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
-        let filtered = range.lower.is_some() || range.upper.is_some();
-        let result = self.scan(s, p, o, g, filtered.then_some(range));
-        result
-            .into_iter()
-            .flat_map(move |(rows, grant)| {
-                rows.into_iter().map(move |r| {
-                    let _hold = &grant;
-                    let id = |n| {
-                        ShardTermId(Id::Wire(
-                            NonZeroU64::new(n).expect("verified P10 term rank"),
-                        ))
-                    };
-                    QuadIds {
-                        s: id(r[0]),
-                        p: id(r[1]),
-                        o: id(r[2]),
-                        g: NonZeroU64::new(r[3]).map(|n| ShardTermId(Id::Wire(n))),
-                    }
-                })
-            })
-            .take_while(|_| self.read_error().is_none())
+        let kind = if range.lower.is_some() || range.upper.is_some() {
+            ProbeKind::Range(range)
+        } else {
+            ProbeKind::Pattern
+        };
+        // A failed scan records its error on the view before returning.
+        SubjectCursor::new(self.scan(s, p, o, g, kind).ok(), None, None)
+    }
+    fn may_scan_in_subject_order(
+        &self,
+        predicate: Option<Self::Id>,
+        object: Option<Self::Id>,
+        graph: GraphMatch<Self::Id>,
+    ) -> bool {
+        // A broad ordered arm must fit even when a selective driver would
+        // otherwise let a point lookup succeed at a much smaller row limit.
+        self.pages.as_ref().is_some_and(PageAccess::accelerator)
+            && self.cardinality_estimate(None, predicate, object, graph) <= self.limits.rows as u64
+    }
+    fn ordered_subject_quads(
+        &self,
+        stream: StatisticsStream,
+        first: Option<Self::Id>,
+        last: Option<Self::Id>,
+        predicate: Option<Self::Id>,
+        object: Option<Self::Id>,
+        graph: GraphMatch<Self::Id>,
+    ) -> Option<impl SubjectOrderedScan<Self::Id> + '_> {
+        if !self.may_scan_in_subject_order(predicate, object, graph) {
+            return None;
+        }
+        // Strict projections have a single asserted stream. The source
+        // already translates and sorts every contributing member in SPOG order.
+        let rows = if stream == StatisticsStream::Asserted
+            && first.zip(last).is_none_or(|(a, b)| a <= b)
+        {
+            self.scan(None, predicate, object, graph, ProbeKind::Ordered)
+                .ok()
+        } else {
+            None
+        };
+        Some(SubjectCursor::new(rows, first, last))
     }
     fn probe_plan(&self, _: bool, _: bool, _: bool, _: GraphMatch<Self::Id>) {}
     fn excludes_positive_path(
@@ -771,6 +847,7 @@ where
             selection: self.set.identity(),
             traffic: op.reader.traffic(),
             pages: op.pages,
+            scans: op.probes.evidence,
             live_bytes: book.live,
             peak_bytes: book.peak,
         };

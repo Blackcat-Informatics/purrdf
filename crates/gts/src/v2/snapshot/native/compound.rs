@@ -181,6 +181,23 @@ impl<'a> Witness<'a> {
 }
 
 impl<'a> Pattern<'a> {
+    // A scan provider chooses its own physical order. A rank can
+    // exclude pairs only when both actual inputs bind it in order.
+    fn merge_key(self, left: &[Witness<'_>], right: &[Witness<'_>]) -> Option<&'a str> {
+        self.slots.into_iter().find_map(|slot| {
+            let Slot::Variable(name) = slot else {
+                return None;
+            };
+            let ordered = |rows: &[Witness<'_>]| {
+                // None sorts before every rank. A bound first row and
+                // monotone keys therefore also prove total binding.
+                rows.first().and_then(|row| row.lookup(name)).is_some()
+                    && rows.iter().map(|row| row.lookup(name)).is_sorted()
+            };
+            (ordered(left) && ordered(right)).then_some(name)
+        })
+    }
+
     fn substitute(mut self, row: &Witness<'_>) -> Self {
         for slot in &mut self.slots {
             if let Slot::Variable(k) = *slot
@@ -304,6 +321,7 @@ pub struct Solutions<'a> {
     complete: bool,
     deciding: Vec<usize>,
     scans: Vec<Scan>,
+    candidate_pairs: usize,
 }
 
 impl<'a> Solutions<'a> {
@@ -322,6 +340,12 @@ impl<'a> Solutions<'a> {
     #[must_use]
     pub fn scans(&self) -> &[Scan] {
         &self.scans
+    }
+    /// Pairs checked for full compatibility across all independent joins.
+    /// Rank comparisons that skip disjoint runs consume no pair allowance.
+    #[must_use]
+    pub const fn candidate_pairs(&self) -> usize {
+        self.candidate_pairs
     }
     /// Proof of the complete bag. A partial answer has no such proof.
     #[must_use]
@@ -433,17 +457,29 @@ where
             return Ok(());
         }
         self.output.complete &= complete;
-        let pairs = left
-            .len()
-            .checked_mul(rows.len())
-            .ok_or(SnapshotError::Capacity)?;
-        self.limits.pairs = self
-            .limits
-            .pairs
-            .checked_sub(pairs)
-            .ok_or(SnapshotError::Capacity)?;
+        let key = right.merge_key(&left, &rows);
+        let mut run = 0..rows.len();
+        let mut previous = None;
         for outer in left {
-            for inner in &rows {
+            if let Some(name) = key {
+                let rank = outer.lookup(name);
+                if rank != previous {
+                    use purrdf_core::gallop::run_end;
+                    let start = run_end(&rows, run.start, |row| row.lookup(name) < rank);
+                    let end = run_end(&rows, start, |row| row.lookup(name) == rank);
+                    run = start..end;
+                    previous = rank;
+                }
+            }
+            // Replay the full run for every equal outer mapping. Other
+            // shared variables still require exact compatibility.
+            self.output.candidate_pairs = self
+                .output
+                .candidate_pairs
+                .checked_add(run.len())
+                .filter(|&pairs| pairs <= self.limits.pairs)
+                .ok_or(SnapshotError::Capacity)?;
+            for inner in &rows[run.clone()] {
                 if outer.compatible(inner) {
                     self.emit(outer.combine(inner)?)?;
                 }
@@ -545,6 +581,7 @@ pub fn evaluate<'a>(
         output: Solutions {
             rows: Vec::new(),
             scans: Vec::new(),
+            candidate_pairs: 0,
             undecided: Vec::new(),
             deciding: Vec::new(),
             complete: false,

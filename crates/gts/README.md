@@ -464,7 +464,12 @@ same projection in semantic term order. Use global shard ranks only.
 The evaluator checks the binding before requesting the next scan and
 checks the returned manifest before using a row.
 
-An independent join reads its right side once. A bind join or existence
+An independent join reads its right side once. When both sides bind
+a shared variable in ascending rank order, the join pairs equal runs.
+It tests the remaining variables for each candidate and preserves the
+input order and proof of each pair. Otherwise it tests the full product.
+Use `candidate_pairs` to inspect the cumulative charge against `Limits::pairs`.
+A bind join or existence
 filter substitutes each outer solution into the inner pattern. Within
 that step, equal substitutions in the same graph share a consultation.
 Every outer mapping retains its own multiplicity and the index of the

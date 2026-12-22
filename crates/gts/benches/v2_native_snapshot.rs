@@ -187,7 +187,11 @@ fn graph_queries(bench: &mut Bench) {
                 };
                 let outer = pattern("s", p1);
                 let inner = pattern("other", p0);
-                for (name, step) in [("join", Step::Join(inner)), ("bind", Step::Bind(inner))] {
+                for (name, step) in [
+                    ("join", Step::Join(inner)),
+                    ("bind", Step::Bind(inner)),
+                    ("subject", Step::Join(outer)),
+                ] {
                     let run = || {
                         let mut ranges = reader(&file);
                         let rows = evaluate(
@@ -219,12 +223,13 @@ fn graph_queries(bench: &mut Bench) {
                     assert_eq!(rows.count(), Count::Exact(QUADS / 2 - 1));
                     assert_eq!(rows.scans().len(), 2);
                     println!(
-                        "plan={name} scans={} requests={} physical={} decoded={} rows={} {cost}",
+                        "plan={name} scans={} requests={} physical={} decoded={} rows={} pairs={} {cost}",
                         rows.scans().len(),
                         work.requests,
                         work.physical,
                         work.decoded,
-                        rows.rows().len()
+                        rows.rows().len(),
+                        rows.candidate_pairs()
                     );
                     group.bench_function(BenchmarkId::new("repeated", name), |b| {
                         b.iter(|| black_box(run()));

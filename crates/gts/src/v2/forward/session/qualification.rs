@@ -1109,7 +1109,7 @@ fn run_selection(selection: Selection<'_>) {
                 Some("8d45e79ee805537a87baaf2e6a12a0302e4ac1bf2196a83f2b2ba45ed895d380")
             }
             Selection::Authority => {
-                Some("0e3f9d2d4f02cbba1926eef27f32209faca558082c62de5b3d763d113c3fa3a4")
+                Some("327b22b09d676d2d869c6b51666157080b3e719a15fcec746e4aeaeda7857056")
             }
             Selection::Admission => {
                 Some("28b5bbf76909f25d563d735bc968f549fddb5d8a8182fb233dd25021b906fb5e")
@@ -1136,7 +1136,7 @@ fn run_selection(selection: Selection<'_>) {
                 Selection::Primitives => PRIMITIVE_JOBS,
                 Selection::Storage => 26 + storage::CONVERSIONS + storage::payloads::ROWS,
                 Selection::Recipient => 34,
-                Selection::Authority => 67,
+                Selection::Authority => 85,
                 Selection::Admission => 75,
                 Selection::Publication => 45,
                 _ => 4_397,
@@ -1292,7 +1292,7 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Storage =>
                 storage::READS.len() + 8 + storage::CONVERSIONS + storage::payloads::ROWS,
             Selection::Recipient => 34,
-            Selection::Authority => 46,
+            Selection::Authority => 52,
             Selection::DirectForward => 90,
             Selection::Sparse => 100,
             Selection::Admission => admission::JOBS.len(),
@@ -1327,6 +1327,7 @@ mod collection;
 mod compound;
 mod decisions;
 mod descriptors;
+mod discovery;
 mod indexes;
 mod locator;
 mod paged;

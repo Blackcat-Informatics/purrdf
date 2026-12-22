@@ -372,8 +372,10 @@ hide a declaration independently of a binding. Ground leaves with no
 RDF term have a separate count. Declaring a search requires a verified
 visible body for every named target before query execution. A missing
 body stops the operation, including for negation and exact counts.
-The byte-buffer API checks the read limit for rows independently on
-visible RDF lines, named bindings, statement occurrences and offsets.
+The byte-buffer API checks the row limit independently on visible
+RDF lines, named bindings, matched statement occurrences and offsets.
+The limit applies before SPARQL evaluation. The reader can examine
+more physical rows than the query retains.
 The record includes complete negative searches, the applicable index
 and signer, scanned bytes, hit counts and the number of unauthenticated
 suppression frames. The caller authenticates the audience. An index
@@ -452,6 +454,20 @@ accelerator mode loads the frequent objects and characteristic sets
 for join ordering. A characteristic set lists all predicates of a
 subject in one graph. Withheld statistics leave the ordinary estimates
 in place. Every candidate still requires the same source evidence.
+
+Accelerator mode shares complete quad probes within one query. Each
+input mapping retains its own results, including duplicate rows in
+`VALUES`. An unbound position and a bound position use distinct probes.
+Patterns with one shared subject can use the evaluator's ordered join
+over two or more predicates. Each arm reads global subject ranks across
+the selected members. A query with a small row limit keeps ordinary
+probes if the manifest cannot bound the entire arm within that limit.
+
+Inspect `evidence.scans` alongside the transport counters. `started`
+counts core quad scans and `rows` counts the rows they supplied before
+SPARQL evaluation. `ordered` counts subject cursors including replays.
+`reused` counts complete results served again without a new scan.
+Value ranges and required descriptor checks always run independently.
 
 The evaluator uses one graph at a time for a bound predicate path.
 A path hit requires ordinary traversal. Domain checks cover bound

@@ -40,7 +40,7 @@ archive in a separate directory `INPUTS` that contains `vectors/v2`.
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
 supplier checker on 530 selected jobs from 100 descriptions. The
-native harness compares 46 detached authority operations from two
+native harness compares 52 authority and discovery operations from three
 descriptions, 39 admission jobs from 20 descriptions and 19 publication
 operations from one description. These
 selections have their own authenticated schedules. The P7 stream
@@ -74,6 +74,7 @@ The comparison rejects duplicate identities and missing fields.
 | P10 paged descriptors | 22 | Split keys, certified coverage, ordered residuals, paths, shard mappings, repeated bindings and visibility |
 | P10 snapshot budgets | 20 | Physical requests, verified pins, missing extents, block and decoded byte limits for cold, observed and cached reads |
 | P10 compound queries | 29 | Supplied primitive scans, proof sets, graph scopes, multiplicities, partial counts and correlated decisions |
+| P10 standalone discovery | 6 | Reproduced publication, explicit and default selections, repacked leaf ranges and a linked invocation |
 | P10 public authority | 46 | Manifest integrity, exact derivation grants, independent release selection and linked invocations |
 | P10 descriptor witnesses | 10 | Display labels, lexical keys, tokens, scope, duplicate entries and posting lists |
 | P12 directory boundaries | 5 | Directory digest, proof bytes, chunk length and sibling count for 31 to 4096 pages |
@@ -111,10 +112,18 @@ registry 3 segment. Check the direct signature and covering commit
 before applying an independent grant. Treat state identifiers as
 caller inputs. Compare 19 delegation cases, 13 checkpoint cases,
 one combined case and 13 linked invocations. Check each invocation
-against its source digest and arguments. The two descriptions also
-contain 19 operations requiring local reconstruction and two requiring
-publication discovery. Their source prefixes cannot qualify under
-registry 3. Leave these 21 observations absent from the combined run.
+against its source digest and arguments. Leave out the 19 local
+reconstructions and the invocation for an appended publication.
+Their required source prefixes cannot qualify under registry 3.
+
+For standalone discovery, verify every segment and the closing
+commit of the supplied layout before measuring cold access.
+Reproduce the publication suffix from the single offer. Compare
+the state selector with the default selection under both exact and
+prefetched reads. Check the linked invocation against the measured
+transport. Read the SPOG leaf in each packing and compare its ranks,
+dataset digest and physical ranges. These checks establish publication
+integrity and transport only. They do not certify the source fold.
 
 For the detached P12 proofs, derive every identifier from its ordinal.
 Verify the supplied proof against the computed directory digest and

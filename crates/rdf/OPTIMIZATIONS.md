@@ -63,6 +63,17 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   and retains the frequencies and predicate lists against the workspace
   grant. Omit that certificate to avoid the setup cost for one probe.
 
+- **Repeated shard probes.** Accelerator mode retains complete probes
+  by their three bound or free positions and exact graph scope. The
+  per-probe row limit also bounds total retained rows across probes.
+  Each empty result consumes one slot. Further probes that do not fit
+  own their rows until the cursor closes. Both the lookup table and
+  retained batches count against live workspace. Core mode avoids this
+  retention. Ordered subject joins can hold several arms at once. They
+  seek within the global SPOG order and replay equal subjects from the
+  same batch while it is retained. Use `evidence.scans` to compare
+  repeated work with the additional peak workspace.
+
 - **Parse from a reader.** `parse_dataset_from_reader(reader, media_type, base)`
   consumes N-Triples, N-Quads and HexTuples one line at a time without holding the
   source text. Other formats are read to a buffer first.

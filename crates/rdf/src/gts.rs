@@ -41,7 +41,8 @@ mod snapshot;
 mod substrings;
 pub use shard_view::{
     ShardArchive, ShardDatasetView, ShardFile, ShardPageEvidence, ShardPageMode, ShardQueryError,
-    ShardQueryEvidence, ShardQueryLimits, ShardTermGuard, ShardTermId, StrictShardProjection,
+    ShardQueryEvidence, ShardQueryLimits, ShardScanEvidence, ShardTermGuard, ShardTermId,
+    StrictShardProjection,
 };
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
 pub use substrings::{
