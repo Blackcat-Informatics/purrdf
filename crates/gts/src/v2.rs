@@ -83,7 +83,7 @@ pub use rdf::{
 pub use read::adjacency_sources::{AdjacencySourceProbe, AdjacencySourceRead};
 pub use read::binding_sources::{
     BindingSourceIndex, BindingSourcePlan, BindingSourceProbe, BindingSourceRead, SourceDecision,
-    SourceIndexEntry, SourcePlan,
+    SourceIndexEntry, SourceIndexRead, SourcePlan,
 };
 pub use read::dictionary_sources::{DictionarySourceProbe, DictionarySourceRead};
 pub use read::source_selection::{

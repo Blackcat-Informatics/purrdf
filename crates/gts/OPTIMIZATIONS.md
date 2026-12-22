@@ -12,7 +12,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   verified blobs and clear unit indexes together. It maps a declaration
   to its first verified body. Only an index for that exact occurrence
   can exclude a scan. Search a recipe over the verified reconstruction
-  so a match can cross a chunk boundary.
+  so a match can cross a chunk boundary. `read_indexed` also retains
+  physical statement occurrences and all six source families. This
+  shares one file read and term arena across attachment and statement
+  probes. Use `read` to omit these extra tables.
 
 - A Files extraction plan borrows verified blob bytes and retains the
   mapped components and operation indices. Preflight holds seven name
@@ -151,7 +154,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   input can resolve its terms through the settled prefix.
 - **Source selection from settled reads.** The binding, statement, suppression,
   adjacency, dictionary and typed value selectors retain at most one
-  directory entry per admitted index of the selected family. Whole reads
+  directory entry per admitted index of the selected family.
+  `SourceIndexRead` retains all six families in one directory for mixed
+  probes. This keeps more postings live than a single family lookup.
+  It shares the file read, signer checks and dictionary parent budget.
+  Whole reads
   borrow verified posting payloads from the immutable image. Forward reads
   own the payloads used in verified comparisons, including after link healing
   or replay. The item and decoded-byte limits bound this retained evidence.
@@ -187,9 +194,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   its earlier charge is released before admitting the candidate. If the
   candidate does not fit, ancestor lookup scans and direct lookup can still
   use the verified postings. An allocator refusal while preparing a
-  candidate returns an error. The forward read copies each index's reachable
-  terms from its comparison arena, including terms from an earlier
-  dictionary prefix. Term handles stay local to that index.
+  candidate returns an error. Both readers charge each index separately
+  for its parent mappings and reachable terms. They copy these terms
+  from the comparison arena, including terms from an earlier dictionary
+  prefix. Repeated terms in separate indexes consume separate space.
+  A later refusal leaves earlier evidence available.
   The walk visits each parent identity once, keeps its physical aliases, and
   charges each posting lookup against the shared payload limit.
   Typed value probes admit the encoded range before deriving ordered keys.

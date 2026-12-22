@@ -421,7 +421,7 @@ pub struct RdfGraph<'a> {
     substrings: Option<Box<substrings::Substrings<'a>>>,
     summary_rows: Option<Vec<summary_read::SummaryRow>>,
     source_indexes: Option<(
-        super::SourceIndexFamily,
+        binding_sources::SourceFamilies,
         Vec<binding_sources::SourceEvidence<'a>>,
     )>,
     statement_rows: Option<statement_query::StatementRows>,
@@ -912,8 +912,9 @@ enum SelectionCapture {
     None,
     SummaryRows,
     Substrings,
-    SourceIndexes(super::SourceIndexFamily),
+    SourceIndexes(binding_sources::SourceFamilies),
     StatementRows,
+    FoldQuery,
 }
 
 #[derive(Default)]
@@ -1797,22 +1798,30 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         reason = "preserve the native allocation cause without another allocation"
     )]
     fn with_selection(mut self, capture: SelectionCapture) -> Result<Self, ReadError> {
+        if matches!(
+            capture,
+            SelectionCapture::Substrings | SelectionCapture::FoldQuery
+        ) {
+            self.graph.substrings = Some(try_boxed(substrings::Substrings::default()).map_err(
+                |error| ReadError {
+                    offset: 0,
+                    failure: error.into(),
+                },
+            )?);
+        }
         match capture {
-            SelectionCapture::None => {}
+            SelectionCapture::None | SelectionCapture::Substrings => {}
             SelectionCapture::SummaryRows => self.graph.summary_rows = Some(Vec::new()),
-            SelectionCapture::Substrings => {
-                self.graph.substrings = Some(
-                    try_boxed(substrings::Substrings::default()).map_err(|error| ReadError {
-                        offset: 0,
-                        failure: error.into(),
-                    })?,
-                );
-            }
             SelectionCapture::SourceIndexes(family) => {
                 self.graph.source_indexes = Some((family, Vec::new()));
             }
-            SelectionCapture::StatementRows => {
-                self.graph.source_indexes = Some((super::SourceIndexFamily::Statement, Vec::new()));
+            SelectionCapture::StatementRows | SelectionCapture::FoldQuery => {
+                let families = if matches!(capture, SelectionCapture::FoldQuery) {
+                    binding_sources::SourceFamilies::All
+                } else {
+                    binding_sources::SourceFamilies::One(super::SourceIndexFamily::Statement)
+                };
+                self.graph.source_indexes = Some((families, Vec::new()));
                 self.graph.statement_rows = Some(statement_query::StatementRows::default());
             }
         }
@@ -4461,13 +4470,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let Some((family, interval)) = super::summary::source_claim(content) else {
             return Ok(());
         };
-        let mut parents = (family == super::SourceIndexFamily::Dictionary as u64
-            && self
-                .graph
-                .source_indexes
-                .as_ref()
-                .is_some_and(|(requested, _)| *requested == super::SourceIndexFamily::Dictionary))
-        .then(|| super::summary::ParentCapture::new(self.dictionary_parent_remaining));
+        let requested = self
+            .graph
+            .source_indexes
+            .as_ref()
+            .and_then(|(families, _)| families.requested(family));
+        let mut parents = (requested == Some(super::SourceIndexFamily::Dictionary))
+            .then(|| super::summary::ParentCapture::new(self.dictionary_parent_remaining));
         let claim = super::summary::compare_source_index_with_parents(
             &segment.summary_store,
             family,
@@ -4481,14 +4490,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.graph
                 .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
         }
-        if let (Some((captured_family, sources)), Some(identifier)) =
-            (&mut self.graph.source_indexes, identifier)
-            && *captured_family as u64 == family
+        if let (Some((_, sources)), Some(captured_family), Some(identifier)) =
+            (&mut self.graph.source_indexes, requested, identifier)
         {
             let bytes = frame.read_field(FrameField::Payload).bytes()?;
             if let Some(entry) = binding_sources::SourceIndexEntry::admitted(
                 (segment.file_ordinal, position, identifier),
-                *captured_family,
+                captured_family,
                 content,
                 interval,
                 claim,
@@ -4497,11 +4505,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     .then_some(Cow::Borrowed(bytes));
                 let mut evidence = binding_sources::SourceEvidence::new(entry, offset, verified);
                 if claim == super::summary::SummaryClaim::Verified
-                    && let Some((remaining, entries)) =
+                    && let Some(entries) =
                         parents.and_then(super::summary::ParentCapture::into_entries)
+                    && let Some(retained) = dictionary_sources::RetainedParents::capture(
+                        entries,
+                        (&self.graph.rdf, None),
+                        self.dictionary_parent_remaining,
+                    )?
                 {
-                    self.dictionary_parent_remaining = remaining;
-                    evidence.parents = Some(entries);
+                    self.dictionary_parent_remaining -= retained.bytes();
+                    evidence.parents = Some(retained);
                 }
                 super::fields::push(sources, evidence)?;
             }

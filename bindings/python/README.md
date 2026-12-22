@@ -928,7 +928,11 @@ answer = purrdf.gts.query_gts_attachments(
 )
 ```
 
-Omit `search` to inspect bindings with missing bodies. See the
+Omit `search` to inspect bindings with missing bodies. Pass
+`statements=("urn:occurrence", "urn:count", terms, (s, p, o), ap, ao)`
+to join physical statement rows. Supply a `GtsSourceTerms` arena and
+handles for the three target components, annotation predicate and
+annotation object. Use `None` for each unconstrained position. See the
 [visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
 
 ## Query a public GTS shard set

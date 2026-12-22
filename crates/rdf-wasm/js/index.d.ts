@@ -4272,7 +4272,9 @@ export function probeGtsSubstrings(
 
 /** SPARQL result and visible binding coverage as native record JSON.
  * The search tuple holds the hit predicate, literal octets and probe limit per blob.
- * Pass null to inspect bindings without requiring attachment bytes. */
+ * Pass null to inspect bindings without requiring attachment bytes.
+ * The optional statement tuple gives occurrence and count IRIs, a term arena,
+ * three component handles and annotation predicate and object handles. */
 export function queryGtsAttachments(
   bytes: Uint8Array,
   audience: Uint8Array,
@@ -4286,6 +4288,11 @@ export function queryGtsAttachments(
   heldPublicKeys: Uint8Array,
   heldPublicKeyLengths: Uint32Array,
   trustedKeyIds: Uint8Array,
+  statements?: readonly [
+    string, string, GtsSourceTerms,
+    readonly [bigint | undefined, bigint | undefined, bigint | undefined],
+    bigint?, bigint?,
+  ] | null,
 ): string;
 
 /** An owned search result for one ordered stream of exact GTS occurrences. */

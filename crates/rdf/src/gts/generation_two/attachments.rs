@@ -3,6 +3,7 @@
 //! Caller-declared relations join visible metadata to attachment byte offsets.
 
 mod relation;
+mod statements;
 #[cfg(test)]
 mod tests;
 
@@ -23,7 +24,8 @@ use purrdf_sparql_eval::{
 };
 
 use self::relation::Relation;
-use super::{native_id, project_terms, read_diagnostic, term_reference_error};
+pub use self::statements::{StatementCoverage, StatementRelations, StatementWitness};
+use super::{Projection, WireId, native_id, project_terms, read_diagnostic, term_reference_error};
 use crate::gts::substrings::SearchBudget;
 use crate::gts::{admit_gts_substring_input, authenticated_gts_read_limits_v1};
 use crate::{RdfDataset, RdfDiagnostic};
@@ -50,6 +52,8 @@ pub struct AttachmentRelations<'a> {
     pub binding_iri: &'a str,
     /// Omit the search to inspect bindings even when a body is unavailable.
     pub search: Option<AttachmentSearch<'a>>,
+    /// Join visible physical reifier and annotation occurrences to the same terms.
+    pub statements: Option<StatementRelations<'a>>,
     /// Build ordered lookups and permit authenticated substring exclusions.
     /// Disable both to compare with exhaustive execution.
     pub indexed: bool,
@@ -125,6 +129,8 @@ pub struct AttachmentEvidence {
     pub unauthenticated_suppress: u64,
     /// One entry for each digest in the named relation, in first binding order.
     pub targets: Vec<AttachmentCoverage>,
+    /// Physical identities retained when statement predicates are declared.
+    pub statements: Option<StatementCoverage>,
 }
 
 impl StructuredError for AttachmentEvidence {
@@ -147,6 +153,9 @@ impl StructuredError for AttachmentEvidence {
             Some("targets"),
             self.targets.iter().map(|entry| ErrorValue::Record(entry)),
         );
+        if let Some(statements) = &self.statements {
+            visitor.value(Some("statements"), ErrorValue::Record(statements));
+        }
     }
 }
 
@@ -183,7 +192,7 @@ impl StructuredError for AttachmentAnswer {
 /// Read one public file and evaluate a query over explicitly declared relations.
 /// The host authenticates the audience and supplies trust for index exclusions.
 /// The read's decoded ceiling also caps the total search bytes. Its row
-/// ceiling bounds each of the visible RDF, named binding and offset tables.
+/// ceiling bounds each visible RDF, binding, statement and offset table.
 /// A smaller search budget takes precedence.
 ///
 /// # Errors
@@ -208,7 +217,12 @@ pub fn query_gts_attachments(
         search.max_bytes = search.max_bytes.min(limits.total_decoded_bytes);
         search.max_matches = search.max_matches.min(limits.rows);
     }
-    let read = AttachmentRead::read(
+    let prepare = if relations.statements.is_some() {
+        AttachmentRead::read_indexed
+    } else {
+        AttachmentRead::read
+    };
+    let read = prepare(
         bytes,
         authenticated_gts_read_limits_v1(limits),
         signatures,
@@ -229,7 +243,7 @@ pub fn query_gts_attachments(
             GtsReadLimitError::rows(rows.max(bindings), limits),
         ));
     }
-    let view = AttachmentView::prepare(&read, relations)?;
+    let view = AttachmentView::prepare_bounded(&read, relations, Some(limits))?;
     drop(read);
     let result = view.query(query)?;
     Ok(AttachmentAnswer {
@@ -240,6 +254,7 @@ pub fn query_gts_attachments(
 
 impl AttachmentView {
     /// Project visible lines and named bindings with one native term translation.
+    /// Declaring statement relations requires [`AttachmentRead::read_indexed`].
     /// A requested search visits each distinct digest once before evaluating
     /// SPARQL, even if a later join, filter or limit removes all its matches.
     ///
@@ -250,31 +265,74 @@ impl AttachmentView {
         read: &AttachmentRead<'_>,
         relations: AttachmentRelations<'_>,
     ) -> Result<Self, RdfDiagnostic> {
+        Self::prepare_bounded(read, relations, None)
+    }
+
+    fn prepare_bounded(
+        read: &AttachmentRead<'_>,
+        relations: AttachmentRelations<'_>,
+        limits: Option<GtsReadLimits>,
+    ) -> Result<Self, RdfDiagnostic> {
         let mut resident = Resident;
         let memory = &mut Memory::new(&mut resident);
-        validate_iri_with_memory(relations.binding_iri, memory)?;
-        if let Some(search) = relations.search {
-            validate_iri_with_memory(search.iri, memory)?;
-            if search.iri == relations.binding_iri {
+        let predicates = [
+            Some(relations.binding_iri),
+            relations.search.map(|search| search.iri),
+            relations.statements.map(|pair| pair.occurrence_iri),
+            relations.statements.map(|pair| pair.count_iri),
+        ];
+        for (at, predicate) in predicates.iter().enumerate() {
+            let Some(iri) = predicate else { continue };
+            validate_iri_with_memory(iri, memory)?;
+            if predicates[..at].contains(predicate) {
                 return Err(RdfDiagnostic::error(
                     "gts-attachment-relation",
-                    "binding and search predicates must differ",
+                    "all declared GTS relation predicates must differ",
                 ));
             }
         }
+        let selected = if let Some(pair) = relations.statements {
+            let matches = read
+                .select_statements(
+                    pair.operands,
+                    pair.pattern,
+                    if relations.indexed {
+                        pair.payload_limit
+                    } else {
+                        0
+                    },
+                    pair.location_limit,
+                )
+                .map_err(read_diagnostic)?;
+            if let Some(limits) = limits
+                && matches.rows().len() > limits.rows
+            {
+                return Err(crate::gts_core::read_limit_failure(
+                    GtsReadLimitError::rows(matches.rows().len(), limits),
+                ));
+            }
+            Some((pair, matches))
+        } else {
+            None
+        };
+        let reifiers = selected
+            .iter()
+            .flat_map(|(_, matches)| matches.rows())
+            .filter_map(statements::reifier);
         let mut losses = LossLedger::new();
         let projection = project_terms(
             read.rdf(),
             Some(&mut losses),
             None,
             0,
-            read.bindings().filter_map(|(term, _)| term),
+            read.bindings().filter_map(|(term, _)| term).chain(reifiers),
         )?;
         let mut evidence = AttachmentEvidence {
             bindings: 0,
             unanchored: 0,
             unauthenticated_suppress: read.unauthenticated_suppress(),
             targets: Vec::new(),
+            statements: None,
         };
         let mut bindings = Vec::new();
         let mut seen = FastMap::default();
@@ -283,12 +341,7 @@ impl AttachmentView {
                 evidence.unanchored += 1;
                 continue;
             };
-            let value = projection.dataset.term_value_with_memory(
-                native_id(&projection.terms, term)?,
-                memory,
-                |_| term_reference_error(),
-                |cause, _| RdfDiagnostic::from(cause),
-            )?;
+            let value = projection.relation_term(term, memory)?;
             let key = name(&digest, memory)?;
             memory.push(&mut bindings, [value, key])?;
             if !seen.contains_key(&digest) {
@@ -310,6 +363,15 @@ impl AttachmentView {
         drop(seen);
         evidence.bindings = bindings.len();
         let mut registry = PropertyFunctionRegistry::new();
+        if let Some((pair, matches)) = selected {
+            evidence.statements = Some(pair.register(
+                matches,
+                &projection,
+                &mut registry,
+                relations.indexed,
+                memory,
+            )?);
+        }
         registry.register(
             memory.string(relations.binding_iri)?,
             Arc::new(Relation::build(bindings, relations.indexed, memory)?),
@@ -401,6 +463,21 @@ impl AttachmentView {
                 substitutions: &[],
             },
             &self.options(),
+        )
+    }
+}
+
+impl Projection {
+    fn relation_term(
+        &self,
+        term: WireId,
+        memory: &mut Memory<'_, Resident>,
+    ) -> Result<TermValue, RdfDiagnostic> {
+        self.dataset.term_value_with_memory(
+            native_id(&self.terms, term)?,
+            memory,
+            |_| term_reference_error(),
+            |cause, _| RdfDiagnostic::from(cause),
         )
     }
 }

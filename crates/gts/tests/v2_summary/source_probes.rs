@@ -1219,6 +1219,33 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
         annotation_object: None,
         ..pattern
     };
+    // A mixed directory must never apply another family's signed absence
+    // to a statement, or expose a hidden annotation to the visible join.
+    let combined = purrdf_gts::v2::AttachmentRead::read_indexed(
+        SOURCE_ALL,
+        ReadLimits::default(),
+        &signatures,
+        None,
+        b"example",
+    )
+    .unwrap()
+    .unwrap();
+    let directory = combined.source_indexes().unwrap();
+    assert_eq!(directory.indexes(b"example").count(), 6);
+    assert_eq!(directory.indexes(b"foreign").count(), 0);
+    for test in [pattern, without_annotation, wrong_slot.pattern] {
+        let actual = combined
+            .select_statements(&graph.rdf, test, u64::MAX, 16)
+            .unwrap();
+        let single = source
+            .select(StatementQuery {
+                pattern: test,
+                ..visible
+            })
+            .unwrap();
+        assert_eq!(actual.rows(), single.rows());
+        assert_eq!(actual.examined_rows(), single.examined_rows());
+    }
     assert_eq!(
         source
             .select(StatementQuery {
@@ -1251,6 +1278,8 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
         .unwrap();
     let mut writer = SegmentWriter::new(SOURCE_ALL.to_vec()).unwrap();
     writer.add_rdf(&appended_fold).unwrap();
+    // Refusing an unreferenced value rebuild withholds acceleration only.
+    writer.add_value(&[b'x'; 4096]).unwrap();
     writer.add_commit().unwrap();
     let image = writer.into_inner();
     let fresh =
@@ -1277,6 +1306,30 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
     };
     assert_eq!(appended_row.segment, 1);
     assert!(admitted.examined_rows() < fallback.examined_rows());
+    let mut limited = ReadLimits::default();
+    limited.second_generation.rebuilt_bytes = 4095;
+    let unindexed = purrdf_gts::v2::AttachmentRead::read_indexed(
+        &image,
+        limited,
+        &signatures,
+        None,
+        b"example",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        unindexed
+            .source_indexes()
+            .unwrap()
+            .indexes(b"example")
+            .count(),
+        0
+    );
+    let scanned = unindexed
+        .select_statements(&graph.rdf, appended_query.pattern, u64::MAX, 16)
+        .unwrap();
+    assert_eq!(scanned.rows(), fallback.rows());
+    assert_eq!(scanned.examined_rows(), fallback.examined_rows());
 
     let raw = [0x29; 32];
     let key = SegmentKey::from_bytes(raw);
@@ -2466,8 +2519,9 @@ fn adjacency_source_probes_admit_explicit_empty_graphs() {
 #[test]
 fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     use purrdf_gts::v2::{
-        DictionarySourceProbe, DictionarySourceRead, HeldKey, Line, RdfFold, SignatureInputs,
-        SourceDecision, Term, TripleComponent,
+        BindingSourceProbe, DictionarySourceProbe, DictionarySourceRead, HeldKey, Line, RdfFold,
+        SignatureInputs, SourceDecision, SourceIndexRead, SourceIndexRequest, SourceSelectionProbe,
+        Term, TripleComponent,
     };
     use purrdf_hash::hex::{decode, decode_32};
 
@@ -2660,6 +2714,55 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     assert_eq!(ancestors.locations, [[0, 6], [0, 7]]);
     assert_eq!(ancestors.signer, Some(key_id));
     assert_eq!(walk(&forward, exact, 2), ancestors);
+    // The same physical directory can serve mixed probes. Coordinates
+    // from another family must never authorize an empty answer.
+    let binding = &case["result"]["plans"][0];
+    for directory in [
+        SourceIndexRead::prepare(SOURCE_ALL, limits, &signatures(), None, audience).unwrap(),
+        SourceIndexRead::prepare_forward(
+            SOURCE_ALL,
+            NonZeroUsize::MIN,
+            limits,
+            signatures(),
+            None,
+            audience,
+        )
+        .unwrap(),
+    ] {
+        let request = SourceIndexRequest {
+            segment: index.segment,
+            position: index.position,
+            probe: SourceSelectionProbe::DictionaryAncestors(
+                &ancestor_terms,
+                TripleComponent::Object,
+                leaf,
+            ),
+            payload_limit: exact,
+            location_limit: 2,
+        };
+        assert_eq!(
+            directory.select_index(audience, request).unwrap().plan,
+            ancestors
+        );
+        let mixed = SourceIndexRequest {
+            probe: SourceSelectionProbe::Binding(BindingSourceProbe::TermIri("urn:s")),
+            payload_limit: u64::MAX,
+            location_limit: u64::MAX,
+            ..request
+        };
+        let wrong = directory.select_index(audience, mixed).unwrap();
+        assert_eq!(wrong.plan.decision, SourceDecision::Scan);
+        assert_eq!(wrong.comparison, None);
+        let bound = SourceIndexRequest {
+            position: binding["item"].as_u64().unwrap() - 1,
+            ..mixed
+        };
+        let foreign = directory.select_index(b"other", bound).unwrap();
+        assert_eq!(foreign.plan.decision, SourceDecision::Scan);
+        assert_eq!(foreign.comparison, None);
+        let selected = directory.select_index(audience, bound).unwrap();
+        assert_frozen_source_plan(&selected.plan, &binding["plan"]);
+    }
     let prefix = &SOURCE_ALL[..offset_of_nth_frame(SOURCE_ALL, 26, 5)];
     let final_index = DictionarySourceRead::read_forward(
         prefix,

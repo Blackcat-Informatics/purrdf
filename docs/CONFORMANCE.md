@@ -39,13 +39,13 @@ archive in a separate directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 529 selected jobs from 99 descriptions. The
+supplier checker on 530 selected jobs from 100 descriptions. The
 native harness compares 46 detached authority operations from two
 descriptions, 39 admission jobs from 20 descriptions and 19 publication
 operations from one description. These
 selections have their own authenticated schedules. The P7 stream
-entries cover three work-credit jobs and ten prefix jobs. Treat these
-13 results as diagnostics. File acceptance requires registry 3 in every
+entries cover three work-credit jobs and eleven prefix jobs. Treat these
+14 results as diagnostics. File acceptance requires registry 3 in every
 generation 2 segment, including recovered segments. The indexed
 selection authenticates its own job list and measures every input digest.
 The comparison rejects duplicate identities and missing fields.
@@ -167,7 +167,9 @@ The core entry points `Stream::core_with_work` and
 `read_core_with_file_outcome` read generation 2 with registry 3 and no
 application profiles. A generation 1 opener yields an unsupported-generation
 finding. A readable segment with a profile yields a profile-not-checked
-finding. The ordinary readers retain their generation and profile checks.
+finding. Use `Stream::core_with_dispatch` for declarations that accept
+either generation without application profiles. The ordinary readers
+retain their generation and profile checks.
 The observations use the core entry points to match the P7 input
 declarations. The native encoder emits the complete report at each point.
 
@@ -175,8 +177,9 @@ The forward observer compares one-byte feeds with the widest feeds that
 preserve observation points. The chunking case also uses seven-byte and
 4,096-byte feeds. At each every-prefix boundary, a fresh reader declares
 end and must reproduce both the live report and its ordered arrivals.
-Prefix observations include the file, segment and frame records at all
-87 points. Work observations include the debits and terminal stops.
+Prefix observations include the requested file, segment and frame
+records. Observe the undelimitable first byte at both end declarations.
+Work observations include the debits and terminal stops.
 
 | Forward case | Cryptographic units spent | Outcome |
 | --- | ---: | --- |
@@ -355,8 +358,8 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
 ### Forward results and sparse queries
 
 Use the same current schedule and verified inputs. The forward observer
-runs 48 jobs that request only a final forward `read_result` and 41
-additional core jobs that also request `stream_points`. The ten prefix
+runs 48 jobs that request only a final forward `read_result` and 42
+additional core jobs that also request `stream_points`. The eleven prefix
 jobs in the CI selection have separate output. Feed the full input up
 to each requested boundary and then repeat with one-byte chunks. Compare
 the arrival listing, report digest and requested finding and fold fields
@@ -367,6 +370,14 @@ query, the host records every requested range including a failed request.
 The two index payloads in the admission case use the given type runs
 with empty directories. This exercises the sparse claim check without
 inventing file offsets for that case.
+
+The full comparison reports a difference for `P7/stream-read-failed.json`.
+The source fails at byte 17 for eight bytes. P7-52 requires the
+undelimitable input finding from the point it occurs. Keep that finding
+for the first 17 bytes and record the terminal read failure separately.
+The frozen `failed_read_result` contains only the latter finding, so the
+stream point digest differs too. The independent uninterrupted read
+agrees. Keep all three fields in the comparison.
 
 ```sh
 zstd -d --long=27 --output-dir-flat="$INPUTS/vectors/v2/P7" \
@@ -407,7 +418,7 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
 ```
 
 Compare all 4,397 current jobs. Count a job only when every requested
-field agrees. Report missing jobs and the first field that differs
+field agrees. Report missing jobs and every field that differs
 for each mismatch. A missing job or differing field fails the comparison.
 Keep file eligibility separate from the comparison count. The pinned
 P6, P7 and P11 cases include earlier openers that prevent canonical

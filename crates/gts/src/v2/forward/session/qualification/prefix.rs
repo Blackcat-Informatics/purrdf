@@ -47,6 +47,7 @@ fn finding(value: &cbor::Value) -> Json {
         7 => "malformed_value",
         UNDELIMITABLE_INPUT => "undelimitable_input",
         TORN_TAIL => "torn_tail",
+        10 => "read_failed",
         11 => "chain_break",
         12 => "healed_link",
         13 => "damaged_frame",

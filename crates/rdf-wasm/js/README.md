@@ -380,7 +380,11 @@ ownership, and all limits. Complete examples are in
   binding predicate, index flag, read limits, search tuple and the five
   key columns used by `probeGtsSubstrings`. The tuple holds the hit
   predicate, literal bytes and a bigint probe limit per blob. Pass
-  `null` to query bindings alone. See the
+  `null` to omit the search. After the key columns, optionally pass
+  `["urn:occurrence", "urn:count", terms, [s, p, o], ap, ao]` to join
+  physical statement rows. Use handles from the same `GtsSourceTerms`
+  arena and `undefined` for unconstrained components, annotation predicate
+  or annotation object. See the
   [visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
 - `new GtsShardInputs(limits)` collects public files under `GtsReadLimits`.
   Call `add(publicationPin, statePin, bytes, source)` with four

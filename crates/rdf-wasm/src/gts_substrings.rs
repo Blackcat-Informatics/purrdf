@@ -16,7 +16,7 @@ use crate::dataset::GtsReadLimits;
 use crate::gts_summary::{copy_identifier, gts_error_to_js, signature_inputs};
 use crate::operation::native_diagnostic_to_js;
 
-/// Run SPARQL with a declared binding predicate and an optional byte-offset predicate.
+/// Run SPARQL with declared binding, byte-offset and physical statement predicates.
 /// The key columns and audience follow the substring search contract.
 ///
 /// # Errors
@@ -42,6 +42,9 @@ pub fn query_gts_attachments(
     held_public_keys: &[u8],
     held_public_key_lengths: &[u32],
     trusted_key_ids: &[u8],
+    occurrence_iri: Option<String>,
+    count_iri: Option<String>,
+    statement: Option<crate::gts_sources::GtsStatementPattern>,
 ) -> Result<String, JsValue> {
     use crate::gts_sources::{bigint, capture_error};
     use crate::host::{ByteCaptureError, CapturedBytes};
@@ -72,9 +75,34 @@ pub fn query_gts_attachments(
     });
     let input = CapturedBytes::capture(data, limits.encoded_input_bytes)
         .map_err(|cause| capture_error(cause, limits))?;
+    let terms;
+    let statements = match (
+        occurrence_iri.as_deref(),
+        count_iri.as_deref(),
+        statement.as_ref(),
+    ) {
+        (None, None, None) => None,
+        (Some(occurrence_iri), Some(count_iri), Some(statement)) => {
+            terms = statement.operands()?;
+            Some(purrdf::gts::StatementRelations {
+                occurrence_iri,
+                count_iri,
+                operands: terms.fold(),
+                pattern: statement.pattern(),
+                payload_limit: limits.total_decoded_bytes as u64,
+                location_limit: limits.rows as u64,
+            })
+        }
+        _ => {
+            return Err(
+                JsError::new("supply both statement predicates and a pattern together").into(),
+            );
+        }
+    };
     let relations = purrdf::gts::AttachmentRelations {
         binding_iri,
         search,
+        statements,
         indexed,
     };
     let answer = purrdf::gts::query_gts_attachments(
