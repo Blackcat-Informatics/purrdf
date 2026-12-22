@@ -682,13 +682,6 @@ fn io_failure(error: io::Error) -> ReadError {
     }
 }
 
-fn storage(error: TryReserveError) -> ReadError {
-    ReadError {
-        offset: 0,
-        failure: error.into(),
-    }
-}
-
 impl RdfGraph<'_> {
     #[expect(
         clippy::result_large_err,
@@ -809,7 +802,9 @@ fn visit(
                     tree.not_a_file = report.verdict.not_a_file;
                     tree.consequences.capacity_limited = report.verdict.capacity_limited;
                     admission = if let Err(error) = graph.current_openers() {
-                        Admission::Registry(super::try_boxed(error).map_err(storage)?)
+                        Admission::Registry(
+                            super::try_boxed(error).map_err(ReadError::fold_allocation)?,
+                        )
                     } else if tree.consequences.capacity_limited {
                         Admission::Capacity
                     } else if tree.not_a_file {
@@ -818,7 +813,7 @@ fn visit(
                         Admission::Current
                     };
                     if segment.is_some() {
-                        let claims = collect_claims(&graph).map_err(storage)?;
+                        let claims = collect_claims(&graph).map_err(ReadError::fold_allocation)?;
                         if matches!(admission, Admission::Current) && !claims.complete(&graph) {
                             admission = Admission::Unchecked;
                         }
@@ -828,7 +823,7 @@ fn visit(
                             if depth < MAX_DEPTH {
                                 outgoing
                                     .try_reserve_exact(tree.children.len())
-                                    .map_err(storage)?;
+                                    .map_err(ReadError::fold_allocation)?;
                                 for target in &tree.children {
                                     let bytes =
                                         std::mem::take(&mut graph.blobs[target.verified].bytes);
@@ -880,7 +875,7 @@ pub(super) fn evaluate(
     };
     allowance.labelling.get_or_insert_with(Default::default);
     apply_charge(graph.whole_read_charge, allowance)?;
-    let root = collect_claims(graph).map_err(storage)?;
+    let root = collect_claims(graph).map_err(ReadError::fold_allocation)?;
     graph.bundle_checked = root.complete(graph);
     let (reports, late) = traverse(
         graph,
@@ -891,7 +886,7 @@ pub(super) fn evaluate(
         readers,
     )?;
     for finding in violations(segment, root.early, late) {
-        push(&mut graph.profile_violations, finding).map_err(storage)?;
+        push(&mut graph.profile_violations, finding).map_err(ReadError::fold_allocation)?;
     }
     graph
         .profile_violations
@@ -912,14 +907,18 @@ fn traverse(
     readers: ReaderClaim,
 ) -> Result<(Vec<NestedBundleRead>, [u64; 2]), ReadError> {
     let mut frontier = Vec::new();
-    frontier.try_reserve_exact(targets.len()).map_err(storage)?;
+    frontier
+        .try_reserve_exact(targets.len())
+        .map_err(ReadError::fold_allocation)?;
     frontier.extend(
         targets
             .iter()
             .map(|target| (target.digest, Body::outer_blob(target.verified, graph))),
     );
     let mut scheduled = FastSet::default();
-    scheduled.try_reserve(frontier.len()).map_err(storage)?;
+    scheduled
+        .try_reserve(frontier.len())
+        .map_err(ReadError::fold_allocation)?;
     scheduled.extend(frontier.iter().map(|(digest, _)| *digest));
     let mut decoded = Vec::new();
     let mut reports = Vec::new();
@@ -953,24 +952,29 @@ fn traverse(
                 }
                 error
             })?;
-            by_name.try_reserve(1).map_err(storage)?;
+            by_name.try_reserve(1).map_err(ReadError::fold_allocation)?;
             by_name.insert(digest, tree.len());
-            push(&mut tree, visited.tree).map_err(storage)?;
-            push(&mut result_segments, (visited.segment, visited.early)).map_err(storage)?;
-            push(&mut reports, visited.report).map_err(storage)?;
+            push(&mut tree, visited.tree).map_err(ReadError::fold_allocation)?;
+            push(&mut result_segments, (visited.segment, visited.early))
+                .map_err(ReadError::fold_allocation)?;
+            push(&mut reports, visited.report).map_err(ReadError::fold_allocation)?;
             for (child, bytes) in visited.outgoing {
                 if !scheduled.contains(&child) {
-                    scheduled.try_reserve(1).map_err(storage)?;
+                    scheduled
+                        .try_reserve(1)
+                        .map_err(ReadError::fold_allocation)?;
                     scheduled.insert(child);
-                    let body = bytes.retain(&mut decoded).map_err(storage)?;
-                    push(&mut next, (child, body)).map_err(storage)?;
+                    let body = bytes
+                        .retain(&mut decoded)
+                        .map_err(ReadError::fold_allocation)?;
+                    push(&mut next, (child, body)).map_err(ReadError::fold_allocation)?;
                 }
             }
         }
         frontier = next;
     }
 
-    settle_tree(&mut tree, &by_name).map_err(storage)?;
+    settle_tree(&mut tree, &by_name).map_err(ReadError::fold_allocation)?;
     for ((report, (segment, early)), node) in reports.iter_mut().zip(result_segments).zip(&tree) {
         if report.depth == MAX_DEPTH
             && node.consequences.too_deep

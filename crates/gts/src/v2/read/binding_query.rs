@@ -206,10 +206,10 @@ impl BindingSelection {
         };
         (first_binding..references.bindings.len())
             .try_for_each(binding)
-            .map_err(allocation)?;
+            .map_err(ReadError::fold_allocation)?;
         (first_suppression..references.suppressions.len())
             .try_for_each(suppression)
-            .map_err(allocation)?;
+            .map_err(ReadError::fold_allocation)?;
         Ok(Self { terms, coverage })
     }
 }
@@ -254,8 +254,8 @@ impl SourceIndexRead<'_> {
                     locations: plan.locations.len(),
                 },
             )
-            .map_err(allocation)?;
-            visit(index, &plan.locations).map_err(allocation)?;
+            .map_err(ReadError::fold_allocation)?;
+            visit(index, &plan.locations).map_err(ReadError::fold_allocation)?;
         }
         Ok(restrictions)
     }
@@ -323,13 +323,6 @@ impl<T> Candidates<'_, T> {
             }
         }
         Ok(())
-    }
-}
-
-fn allocation(error: TryReserveError) -> ReadError {
-    ReadError {
-        offset: 0,
-        failure: error.into(),
     }
 }
 

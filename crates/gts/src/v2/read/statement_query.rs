@@ -322,7 +322,7 @@ impl<'a> StatementEvidence<'a> {
                 .iter()
                 .all(|row| matches!(row.line, Line::Annotation(_, _, g) if g == graph))
             {
-                push(&mut adjacency, (ordinal, graph)).map_err(query_allocation)?;
+                push(&mut adjacency, (ordinal, graph)).map_err(ReadError::fold_allocation)?;
             }
         }
         Ok(Self {
@@ -339,11 +339,14 @@ impl<'a> StatementEvidence<'a> {
         query: StatementQuery<'_>,
     ) -> Result<StatementMatches<'f>, ReadError> {
         let probes = query.pattern.probes();
-        let resolved = resolve_operands(query.operands, fold, probes).map_err(query_allocation)?;
+        let resolved =
+            resolve_operands(query.operands, fold, probes).map_err(ReadError::fold_allocation)?;
         let mut restrictions = Vec::new();
         let mut edges = self.adjacency.iter().copied().peekable();
-        let mut bindings = RowRanges::all(&self.rows.bindings).map_err(query_allocation)?;
-        let mut annotations = RowRanges::all(&self.rows.annotations).map_err(query_allocation)?;
+        let mut bindings =
+            RowRanges::all(&self.rows.bindings).map_err(ReadError::fold_allocation)?;
+        let mut annotations =
+            RowRanges::all(&self.rows.annotations).map_err(ReadError::fold_allocation)?;
         let mut segment = None;
         let mut keys = [None; 5];
         let mut edge_keys = FastMap::default();
@@ -373,7 +376,7 @@ impl<'a> StatementEvidence<'a> {
                     )?;
                     annotations
                         .restrict(index, &plan, test, &mut restrictions)
-                        .map_err(query_allocation)?;
+                        .map_err(ReadError::fold_allocation)?;
                 }
                 continue;
             }
@@ -409,7 +412,7 @@ impl<'a> StatementEvidence<'a> {
                 };
                 candidates
                     .restrict(index, &plan, test, &mut restrictions)
-                    .map_err(query_allocation)?;
+                    .map_err(ReadError::fold_allocation)?;
             }
         }
         let mut rows = Vec::new();
@@ -428,7 +431,7 @@ impl<'a> StatementEvidence<'a> {
                     })
                 })
             {
-                push(&mut rows, row).map_err(query_allocation)?;
+                push(&mut rows, row).map_err(ReadError::fold_allocation)?;
             }
         }
         join_annotations(&mut rows, query.pattern)?;
@@ -564,7 +567,7 @@ fn join_annotations(
             Line::Annotation([reifier, ..], _, _) => (reifier, &mut annotations),
             _ => continue,
         };
-        matches.try_reserve(1).map_err(query_allocation)?;
+        matches.try_reserve(1).map_err(ReadError::fold_allocation)?;
         matches.insert(reifier);
     }
     let require_annotation =
@@ -673,11 +676,4 @@ pub(super) fn resolve_handles<const N: usize>(
         translated.push(mapped.and_then(|term| source.find_term(&term)));
     }
     Ok(handles.map(|id| translated.get(id?).copied().flatten()))
-}
-
-fn query_allocation(error: TryReserveError) -> ReadError {
-    ReadError {
-        offset: 0,
-        failure: ReadFailure::from(error),
-    }
 }

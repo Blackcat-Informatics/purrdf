@@ -283,6 +283,16 @@ pub struct ItemRefusal {
     pub nesting: bool,
 }
 
+impl ReadError {
+    /// Storage for a fold or query spans frames and has no single byte offset.
+    pub(super) fn fold_allocation(error: std::collections::TryReserveError) -> Self {
+        Self {
+            offset: 0,
+            failure: error.into(),
+        }
+    }
+}
+
 impl From<RecoveryDepth> for ReadError {
     fn from(depth: RecoveryDepth) -> Self {
         let RecoveryDepth {

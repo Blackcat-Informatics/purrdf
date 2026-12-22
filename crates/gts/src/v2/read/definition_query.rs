@@ -143,14 +143,10 @@ impl DefinitionEvidence {
         payload_limit: u64,
         location_limit: u64,
     ) -> Result<DefinitionSelection, ReadError> {
-        let allocation = |cause: TryReserveError| ReadError {
-            offset: 0,
-            failure: cause.into(),
-        };
         let (family, exact) = match query {
             DefinitionQuery::Term(operands, term) => {
-                let [resolved] =
-                    resolve_handles(operands, fold, [Some(term.index())]).map_err(allocation)?;
+                let [resolved] = resolve_handles(operands, fold, [Some(term.index())])
+                    .map_err(ReadError::fold_allocation)?;
                 (SourceIndexFamily::Dictionary, resolved)
             }
             DefinitionQuery::Values(range) => {
@@ -238,7 +234,7 @@ impl DefinitionEvidence {
         for frame in &self.frames[next..] {
             (0..frame.slots.len())
                 .try_for_each(|at| examine(frame, at))
-                .map_err(allocation)?;
+                .map_err(ReadError::fold_allocation)?;
         }
         Ok(DefinitionSelection {
             examined,
