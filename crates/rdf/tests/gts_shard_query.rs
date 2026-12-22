@@ -844,9 +844,8 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
             assert_eq!(roomy.result.solutions(), ordinary.result.solutions());
             assert!(roomy.evidence.scans.ordered > 0);
 
-            // Withhold a member page needed only by the unbound q arm.
-            // The driver binds a, so the dependent probe needs only q(a).
-            let selective = |deny: Option<u64>| {
+            // Certify the frequencies only when testing a change of driver.
+            let selective = |deny: Option<u64>, stats: bool| {
                 let requests = &log;
                 let bytes = &member;
                 ShardDatasetView::new(
@@ -864,42 +863,63 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                     LIMITS,
                 )
                 .unwrap()
-                .with_query_pages(&selection, &[], mode)
+                .with_query_pages(&selection, if stats { &pages[3..] } else { &[] }, mode)
                 .unwrap()
             };
-            log.lock().unwrap().clear();
-            let query = |deny| {
-                engine
-                    .query_fallible_view(&selective(deny), request(narrow), &QueryOptions::EMPTY)
+            // With certified frequencies the second arm of the reversed
+            // query is cheaper. In either order, withholding an unrelated
+            // member page must affect only the unbound dependent scan.
+            let reversed = "SELECT ?s ?x WHERE { ?s <urn:p> ?x . ?s <urn:q> 7 } ORDER BY ?x";
+            for (text, stats, dependent, count, matches) in
+                [(narrow, false, q, 4, 1), (reversed, true, p, 3, 2)]
+            {
+                let query = |deny| {
+                    engine
+                        .query_fallible_view(
+                            &selective(deny, stats),
+                            request(text),
+                            &QueryOptions::EMPTY,
+                        )
+                        .unwrap()
+                };
+                let expected = engine
+                    .query_prepared(
+                        &resident,
+                        &engine.prepare_query(text, None).unwrap(),
+                        &[],
+                        &QueryOptions::EMPTY,
+                    )
+                    .unwrap();
+                log.lock().unwrap().clear();
+                let full = query(None);
+                assert_eq!(full.result.solutions(), expected.solutions());
+                assert_eq!(full.result.solutions().unwrap().1.len(), matches);
+                assert_eq!(full.evidence.scans.ordered, 2);
+                let needed = core::mem::take(&mut *log.lock().unwrap());
+                let broad = |deny| {
+                    let data = selective(deny, false);
+                    let count = data
+                        .quads_for_pattern(None, Some(dependent), None, GraphMatch::Default)
+                        .count();
+                    data.read_error().map_or(Ok(count), Err)
+                };
+                assert_eq!(broad(None).unwrap(), count);
+                let unrelated = log
+                    .lock()
                     .unwrap()
-            };
-            let full = query(None);
-            assert_eq!(full.result.solutions(), one.result.solutions());
-            assert_eq!(full.evidence.scans.ordered, 2);
-            let needed = core::mem::take(&mut *log.lock().unwrap());
-            let broad = |deny| {
-                let data = selective(deny);
-                let count = data
-                    .quads_for_pattern(None, Some(q), None, GraphMatch::Default)
-                    .count();
-                data.read_error().map_or(Ok(count), Err)
-            };
-            assert_eq!(broad(None).unwrap(), 4);
-            let unrelated = log
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|request| request.0 == 1 && !needed.contains(request))
-                .expect("the whole arm reads additional member pages")
-                .1;
-            assert_eq!(
-                query(Some(unrelated)).result.solutions(),
-                one.result.solutions()
-            );
-            assert!(matches!(
-                broad(Some(unrelated)),
-                Err(ShardQueryError::Incomplete(_))
-            ));
+                    .iter()
+                    .find(|request| request.0 == 1 && !needed.contains(request))
+                    .expect("the whole arm reads additional member pages")
+                    .1;
+                assert_eq!(
+                    query(Some(unrelated)).result.solutions(),
+                    expected.solutions()
+                );
+                assert!(matches!(
+                    broad(Some(unrelated)),
+                    Err(ShardQueryError::Incomplete(_))
+                ));
+            }
 
             // Each of the three arms has two rows for b. The third arm
             // must replay its equal-subject run for every preceding pair.
@@ -933,7 +953,20 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                         .unwrap()
                 };
                 let core = run(None);
-                let merged = run(Some(mode));
+                // Omit q statistics for the concurrent probes. The bound p
+                // arm must drive both overlapping reads of q(b).
+                let merged = if query == concurrent {
+                    engine
+                        .query_prepared_fallible_view(
+                            &selective(None, false),
+                            &plan,
+                            &[],
+                            &QueryOptions::EMPTY,
+                        )
+                        .unwrap()
+                } else {
+                    run(Some(mode))
+                };
                 assert_eq!(expected.solutions(), core.result.solutions());
                 assert_eq!(merged.result.solutions(), core.result.solutions());
                 assert_eq!(merged.result.solutions().unwrap().1.len(), count);
@@ -945,6 +978,7 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                     assert_eq!(scans.started, 3);
                     assert_eq!(scans.rows, 7);
                 } else if query == concurrent {
+                    assert!(scans.ordered >= 3);
                     assert_eq!(scans.started, 2);
                     assert_eq!(scans.rows, 3);
                 } else {

@@ -76,7 +76,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   fits. Closing the last reader returns its buffer to an empty slot.
   Required growth can evict the table and every idle buffer. Core
   mode avoids retention.
-  Ordered joins probe each distinct driver subject. A self-join can
+  Ordered joins use the ordinary cost plan, including certified
+  characteristic sets when available. The first pattern in the query
+  can therefore remain a dependent probe. Each such probe reads only
+  the subjects reached by its driver. A self-join can
   share the active driver. When a complete arm is idle in the cache,
   the dependent cursor copies only the matching run in
   global SPOG order. The copy costs one row buffer but leaves the whole

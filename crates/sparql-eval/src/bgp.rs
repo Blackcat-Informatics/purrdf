@@ -503,13 +503,13 @@ fn compile_bgp<D: DatasetView + Sync>(
 fn eval_compiled_bgp<D: DatasetView + Sync>(
     program: &CompiledBgp<D::Id>,
     input: Option<crate::eval::PositiveInput<'_, D::Id>>,
-    selected_order: Option<BgpOrder>,
+    mut selected_order: Option<BgpOrder>,
     window: Option<&crate::shapes::window::WindowSpec>,
     ctx: &EvalCtx<'_, D>,
 ) -> Result<SolutionSeq<D::Id>, EvalError> {
     if input.is_none()
         && window.is_none()
-        && let Some(rows) = subject_merge::evaluate(program, ctx)?
+        && let Some(rows) = subject_merge::evaluate(program, ctx, &mut selected_order)?
     {
         return Ok(rows);
     }
@@ -665,7 +665,7 @@ pub(crate) enum BgpStart<'a, I: ViewTermId, P> {
 pub(crate) fn start_bgp_cursor<'a, D: DatasetView + Sync>(
     patterns: &[TriplePattern],
     input: Option<crate::eval::PositiveInput<'_, D::Id>>,
-    selected_order: Option<BgpOrder>,
+    mut selected_order: Option<BgpOrder>,
     ctx: &EvalCtx<'a, D>,
 ) -> Result<BgpStart<'a, D::Id, D::ProbePlan>, EvalError> {
     if patterns.is_empty() {
@@ -686,9 +686,10 @@ pub(crate) fn start_bgp_cursor<'a, D: DatasetView + Sync>(
         .map(|(_, spec)| spec);
     if input.is_none()
         && window.is_none()
-        && let Some((cursor, projection)) = subject_merge::start_with(&program, ctx, || {
-            BgpProjection::new_admitted(&program.working, &ctx.growth)
-        })?
+        && let Some((cursor, projection)) =
+            subject_merge::start_with(&program, ctx, &mut selected_order, || {
+                BgpProjection::new_admitted(&program.working, &ctx.growth)
+            })?
     {
         program.projection = Some(projection);
         return Ok(BgpStart::Cursor(BgpCursor {

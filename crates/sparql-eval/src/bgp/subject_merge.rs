@@ -7,7 +7,7 @@ use purrdf_core::{
     DatasetView, GraphMatch, QuadIds, StatisticsStream, SubjectOrderedScan, ViewTermId,
 };
 
-use super::{CompiledBgp, CompiledPattern, Pos, bind_row};
+use super::{BgpOrder, CompiledBgp, CompiledPattern, Pos, bind_row, plan_or_cached_order};
 use crate::dataset_spec::GraphScope;
 use crate::eval::EvalCtx;
 use crate::solution::{RetainedRow, SolutionSeq};
@@ -15,13 +15,18 @@ use crate::workspace::AdmittedVec;
 use crate::{EvalError, WorkspaceBox};
 
 struct Arm<I> {
+    index: usize,
     predicate: I,
     object: Option<I>,
     graph: GraphMatch<I>,
 }
 
 impl<I: ViewTermId> Arm<I> {
-    fn from_pattern(pattern: &CompiledPattern<I>, graph: GraphMatch<I>) -> Option<Self> {
+    fn from_pattern(
+        index: usize,
+        pattern: &CompiledPattern<I>,
+        graph: GraphMatch<I>,
+    ) -> Option<Self> {
         let Pos::Bound(predicate) = pattern.p else {
             return None;
         };
@@ -31,6 +36,7 @@ impl<I: ViewTermId> Arm<I> {
             Pos::Triple(_) => return None,
         };
         Some(Self {
+            index,
             predicate,
             object,
             graph,
@@ -119,8 +125,9 @@ impl<I: ViewTermId, S: SubjectOrderedScan<I>> SubjectOrderedScan<I> for MergeStr
 pub(super) fn start<'a, D: DatasetView + Sync>(
     program: &CompiledBgp<D::Id>,
     ctx: &EvalCtx<'a, D>,
+    order: &mut Option<BgpOrder>,
 ) -> Result<Option<Cursor<'a, D::Id>>, EvalError> {
-    Ok(start_with(program, ctx, || Ok(()))?.map(|(cursor, ())| cursor))
+    Ok(start_with(program, ctx, order, || Ok(()))?.map(|(cursor, ())| cursor))
 }
 
 type PreparedCursor<'a, I, T> = (Cursor<'a, I>, T);
@@ -130,6 +137,7 @@ type PreparedCursor<'a, I, T> = (Cursor<'a, I>, T);
 pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
     program: &CompiledBgp<D::Id>,
     ctx: &EvalCtx<'a, D>,
+    order: &mut Option<BgpOrder>,
     prepare: impl FnOnce() -> Result<T, EvalError>,
 ) -> Result<Option<PreparedCursor<'a, D::Id, T>>, EvalError> {
     // Finite execution and evidence retain their existing charge sequence.
@@ -142,10 +150,10 @@ pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
     {
         return Ok(None);
     }
-    let Some(patterns @ [driver, _, ..]) = program.compiled.as_deref() else {
+    let Some(patterns @ [first, _, ..]) = program.compiled.as_deref() else {
         return Ok(None);
     };
-    let Pos::Slot(subject) = driver.s else {
+    let Pos::Slot(subject) = first.s else {
         return Ok(None);
     };
     let GraphScope::One(graph) = ctx.active_dataset.scope_for(ctx.active_graph) else {
@@ -155,7 +163,7 @@ pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
     // constructing a potentially much larger run product. Complete structural
     // selection before opening a source cursor or admitting its storage.
     for (index, pattern) in patterns.iter().enumerate() {
-        let Some(arm) = Arm::from_pattern(pattern, graph) else {
+        let Some(arm) = Arm::from_pattern(index, pattern, graph) else {
             return Ok(None);
         };
         if !matches!(pattern.s, Pos::Slot(key) if key == subject)
@@ -170,11 +178,31 @@ pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
             return Ok(None);
         }
     }
-    let required_arm = |pattern: &CompiledPattern<D::Id>| {
-        Arm::from_pattern(pattern, graph)
+    // A buffered driver opens every participating member before its
+    // first yield. Preserve the ordinary order so a dependent point
+    // probe cannot become an unbound read of unrelated member pages.
+    // A planning decline hands this same order to ordinary evaluation.
+    let planned = if ctx.dataset.subject_join_headroom(patterns.len()).is_some() {
+        if order.is_none() {
+            *order = Some(plan_or_cached_order(
+                patterns,
+                ctx.dataset,
+                &GraphScope::One(graph),
+                &[],
+                ctx.bgp_order_cache,
+                &ctx.growth,
+            )?);
+        }
+        order.as_deref()
+    } else {
+        None
+    };
+    let required_arm = |position: usize| {
+        let index = planned.map_or(position, |indices| indices[position]);
+        Arm::from_pattern(index, &patterns[index], graph)
             .ok_or_else(|| EvalError::internal("ordered join lost an eligible pattern"))
     };
-    let driver_arm = required_arm(driver)?;
+    let driver_arm = required_arm(0)?;
     let retained = prepare()?;
     let width = program.working.len();
     let setup = if let Some(room) = ctx.dataset.subject_join_headroom(patterns.len()) {
@@ -222,16 +250,17 @@ pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
         return Ok(None);
     }
     let driver_scan = Scan::new(rows, &ctx.growth)?;
-    let probes = match &patterns[1..] {
-        [only] => Probes::One(Probe::new(required_arm(only)?)),
-        many => {
-            let mut probes = AdmittedVec::with_capacity(many.len(), &ctx.growth)?;
-            for pattern in many {
-                probes.push_reserved(Probe::new(required_arm(pattern)?));
-            }
-            Probes::Many(probes)
+    let probes = if patterns.len() == 2 {
+        Probes::One(Probe::new(required_arm(1)?))
+    } else {
+        let mut probes = AdmittedVec::with_capacity(patterns.len() - 1, &ctx.growth)?;
+        for index in 1..patterns.len() {
+            probes.push_reserved(Probe::new(required_arm(index)?));
         }
+        Probes::Many(probes)
     };
+    // Each arm now carries its original binding columns.
+    *order = None;
 
     let unit = RetainedRow::from_cells(width, core::iter::repeat_n(None, width), &ctx.growth)?;
     Ok(Some((
@@ -518,7 +547,8 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                     .group
                     .ok_or_else(|| EvalError::internal("ordered product lost its subject key"))?;
                 let probes = self.probes.as_mut_slice();
-                if let Some(prefix) = probes[depth].next(&patterns[depth + 1], key, ctx)? {
+                let pattern = &patterns[probes[depth].arm.index];
+                if let Some(prefix) = probes[depth].next(pattern, key, ctx)? {
                     let next = depth + 1;
                     let Some(probe) = probes.get_mut(next) else {
                         return Ok(Some(prefix));
@@ -552,7 +582,8 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                 driver
             };
             self.driver.pop();
-            if let Some(prefix) = bind_row(&self.unit, &patterns[0], &driver, ctx)?
+            if let Some(prefix) =
+                bind_row(&self.unit, &patterns[self.driver_arm.index], &driver, ctx)?
                 && !dominated(&prefix)?
             {
                 self.probes.as_mut_slice()[0].begin(driver.s, prefix, ctx)?;
@@ -606,8 +637,9 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
 pub(super) fn evaluate<D: DatasetView + Sync>(
     program: &CompiledBgp<D::Id>,
     ctx: &EvalCtx<'_, D>,
+    order: &mut Option<BgpOrder>,
 ) -> Result<Option<SolutionSeq<D::Id>>, EvalError> {
-    let Some(mut cursor) = start(program, ctx)? else {
+    let Some(mut cursor) = start(program, ctx, order)? else {
         return Ok(None);
     };
     let mut output = AdmittedVec::new(&ctx.growth);
