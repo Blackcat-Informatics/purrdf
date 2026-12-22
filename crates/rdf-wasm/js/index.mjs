@@ -1831,9 +1831,12 @@ export function queryGtsAttachments(
   bytes, audience, query, bindingIri, indexed, readLimits, search,
   heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
   statements = null,
+  bindingDigest = null,
 ) {
   assertNotPoisoned();
   if (typeof indexed !== "boolean") throw new TypeError("indexed must be a boolean");
+  const digest = bindingDigest === null ? undefined : captureGtsColumn(bindingDigest, "Uint8Array")[0];
+  if (digest !== undefined && digest.length !== 32) throw new RangeError("bindingDigest requires 32 bytes");
   const [image] = captureGtsColumn(bytes, "Uint8Array");
   const [scope, ...keys] = captureGtsAudienceAndKeys(
     audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
@@ -1861,7 +1864,7 @@ export function queryGtsAttachments(
   }
   return queryGtsAttachmentsNative(
     image, scope, query, bindingIri, indexed, readLimits, iri, needle, limit, ...keys,
-    occurrence, count, pattern,
+    occurrence, count, pattern, digest,
   );
 }
 

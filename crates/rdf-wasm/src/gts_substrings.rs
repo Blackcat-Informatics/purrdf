@@ -45,6 +45,7 @@ pub fn query_gts_attachments(
     occurrence_iri: Option<String>,
     count_iri: Option<String>,
     statement: Option<crate::gts_sources::GtsStatementPattern>,
+    binding_digest: Option<Vec<u8>>,
 ) -> Result<String, JsValue> {
     use crate::gts_sources::{bigint, capture_error};
     use crate::host::{ByteCaptureError, CapturedBytes};
@@ -99,8 +100,18 @@ pub fn query_gts_attachments(
             );
         }
     };
+    let binding = binding_digest
+        .as_deref()
+        .map(crate::gts_sources::identifier32)
+        .transpose()?
+        .map(|digest| purrdf::gts::v2::BindingQuery {
+            digest,
+            payload_limit: limits.total_decoded_bytes as u64,
+            location_limit: limits.rows as u64,
+        });
     let relations = purrdf::gts::AttachmentRelations {
         binding_iri,
+        binding,
         search,
         statements,
         indexed,

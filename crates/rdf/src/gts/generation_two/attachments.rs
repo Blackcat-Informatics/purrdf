@@ -15,7 +15,8 @@ use purrdf_core::ir::validate::validate_iri_with_memory;
 use purrdf_core::{DatasetView, FastMap, LossLedger, SparqlRequest, SparqlResult, TermValue};
 use purrdf_gts::reader::{GtsReadLimitError, GtsReadLimits};
 use purrdf_gts::v2::{
-    AttachmentRead, AttachmentStatus, SignatureInputs, SubstringCoverage, SubstringPlan,
+    AttachmentRead, AttachmentStatus, BindingCoverage, BindingQuery, SignatureInputs,
+    SubstringCoverage, SubstringPlan,
 };
 use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 use purrdf_lex::allocation::{Memory, Resident};
@@ -50,6 +51,9 @@ pub struct AttachmentSearch<'a> {
 pub struct AttachmentRelations<'a> {
     /// Predicate for (RDF term, lowercase hexadecimal digest as a simple literal).
     pub binding_iri: &'a str,
+    /// Limit the binding and hit relations to one exact blob referent.
+    /// An absent selection retains all visible bindings.
+    pub binding: Option<BindingQuery>,
     /// Omit the search to inspect bindings even when a body is unavailable.
     pub search: Option<AttachmentSearch<'a>>,
     /// Join visible physical reifier and annotation occurrences to the same terms.
@@ -125,6 +129,8 @@ pub struct AttachmentEvidence {
     pub bindings: usize,
     /// Visible ground bindings without an RDF term. These cannot join the RDF relation.
     pub unanchored: usize,
+    /// Examined bindings and signed restrictions for a requested blob.
+    pub selection: Option<BindingCoverage>,
     /// Applied suppression frames without verified authentication.
     pub unauthenticated_suppress: u64,
     /// One entry for each digest in the named relation, in first binding order.
@@ -136,6 +142,9 @@ pub struct AttachmentEvidence {
 impl StructuredError for AttachmentEvidence {
     fn visit<'a>(&'a self, visitor: &mut dyn ErrorVisitor<'a>) {
         visitor.variant("gts-attachment-evidence");
+        if let Some(selection) = &self.selection {
+            visitor.value(Some("selection"), ErrorValue::Record(selection));
+        }
         visitor.value(
             Some("bindings"),
             ErrorValue::Unsigned(self.bindings as u128),
@@ -217,11 +226,18 @@ pub fn query_gts_attachments(
         search.max_bytes = search.max_bytes.min(limits.total_decoded_bytes);
         search.max_matches = search.max_matches.min(limits.rows);
     }
-    let prepare = if relations.statements.is_some() {
-        AttachmentRead::read_indexed
-    } else {
-        AttachmentRead::read
-    };
+    if let Some(selection) = &mut relations.binding {
+        selection.payload_limit = selection
+            .payload_limit
+            .min(limits.total_decoded_bytes as u64);
+        selection.location_limit = selection.location_limit.min(limits.rows as u64);
+    }
+    let prepare =
+        if relations.statements.is_some() || (relations.indexed && relations.binding.is_some()) {
+            AttachmentRead::read_indexed
+        } else {
+            AttachmentRead::read
+        };
     let read = prepare(
         bytes,
         authenticated_gts_read_limits_v1(limits),
@@ -255,7 +271,7 @@ pub fn query_gts_attachments(
 impl AttachmentView {
     /// Project visible lines and named bindings with one native term translation.
     /// Declaring statement relations requires [`AttachmentRead::read_indexed`].
-    /// A requested search visits each distinct digest once before evaluating
+    /// A requested search visits each distinct selected digest once before evaluating
     /// SPARQL, even if a later join, filter or limit removes all its matches.
     ///
     /// # Errors
@@ -319,24 +335,48 @@ impl AttachmentView {
             .iter()
             .flat_map(|(_, matches)| matches.rows())
             .filter_map(statements::reifier);
+        let selection = relations
+            .binding
+            .map(|mut query| {
+                if !relations.indexed {
+                    query.payload_limit = 0;
+                }
+                read.select_bindings(query).map_err(read_diagnostic)
+            })
+            .transpose()?;
+        let selected_bindings = || {
+            let scoped = selection.iter().flat_map(|selected| {
+                selected
+                    .terms
+                    .iter()
+                    .map(|&term| (term, selected.coverage.digest))
+            });
+            scoped.chain(
+                read.bindings()
+                    .take(if selection.is_some() { 0 } else { usize::MAX }),
+            )
+        };
         let mut losses = LossLedger::new();
         let projection = project_terms(
             read.rdf(),
             Some(&mut losses),
             None,
             0,
-            read.bindings().filter_map(|(term, _)| term).chain(reifiers),
+            selected_bindings()
+                .filter_map(|(term, _)| term)
+                .chain(reifiers),
         )?;
         let mut evidence = AttachmentEvidence {
             bindings: 0,
             unanchored: 0,
+            selection: None,
             unauthenticated_suppress: read.unauthenticated_suppress(),
             targets: Vec::new(),
             statements: None,
         };
         let mut bindings = Vec::new();
         let mut seen = FastMap::default();
-        for (term, digest) in read.bindings() {
+        for (term, digest) in selected_bindings() {
             let Some(term) = term else {
                 evidence.unanchored += 1;
                 continue;
@@ -361,6 +401,7 @@ impl AttachmentView {
             }
         }
         drop(seen);
+        evidence.selection = selection.map(|selection| selection.coverage);
         evidence.bindings = bindings.len();
         let mut registry = PropertyFunctionRegistry::new();
         if let Some((pair, matches)) = selected {

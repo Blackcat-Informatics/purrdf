@@ -1530,6 +1530,7 @@ def query_gts_attachments(
     statements: tuple[
         str, str, GtsSourceTerms, tuple[int | None, int | None, int | None], int | None, int | None
     ] | None = ...,
+    binding_digest: bytes | None = ...,
     held_keys: Sequence[tuple[bytes, int, bytes]] | None = ...,
     trusted_keys: Sequence[bytes] | None = ...,
 ) -> dict[str, Any]: ...

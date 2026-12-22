@@ -59,6 +59,8 @@ mod outcome;
 mod own_segment;
 pub(super) use orphan::read_for_orphan_close;
 pub(super) mod adjacency_sources;
+mod binding_query;
+pub use binding_query::{BindingCoverage, BindingQuery, BindingRestriction, BindingSelection};
 pub(super) mod binding_sources;
 pub(super) mod dictionary_sources;
 mod references;
@@ -1818,6 +1820,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             SelectionCapture::StatementRows | SelectionCapture::FoldQuery => {
                 let families = if matches!(capture, SelectionCapture::FoldQuery) {
+                    self.reference_claims.origins = Some(
+                        try_boxed(super::references::ReferenceOrigins::default()).map_err(
+                            |error| ReadError {
+                                offset: 0,
+                                failure: error.into(),
+                            },
+                        )?,
+                    );
                     binding_sources::SourceFamilies::All
                 } else {
                     binding_sources::SourceFamilies::Statements
@@ -4169,6 +4179,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 );
                 if observed.is_ok() {
                     Self::retain_reference_source(kind, &bytes, position, segment)?;
+                    if let Some(origins) = &mut self.reference_claims.origins {
+                        let frames = if kind == FrameType::Bindings {
+                            &mut origins.binding_frames
+                        } else {
+                            &mut origins.suppression_frames
+                        };
+                        super::fields::push(frames, ((segment.file_ordinal, position), offset))?;
+                    }
                 }
                 match observed {
                     Ok(()) if kind == FrameType::Suppress => {

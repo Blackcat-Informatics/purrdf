@@ -97,7 +97,8 @@ pub use read::summary_read::{SummaryGraphQuery, SummaryGraphScan, SummaryRead, S
 pub use read::suppression_sources::SuppressionSourceRead;
 pub use read::typed_value_sources::TypedValueSourceRead;
 pub use read::{
-    AttachmentRead, AttachmentStatus, BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem,
+    AttachmentRead, AttachmentStatus, BindingCoverage, BindingQuery, BindingRestriction,
+    BindingSelection, BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem,
     DetectionCapacity, ExternalBlob, FileEnd, FileFinding, FrameRecordFinding, FrameRecordParts,
     FrameSignatures, FrameWireFindings, FrameWireResult, FramingDamage, GraphIndexCheck,
     ItemRefusal, LineageFinding, NestedBundleRead, OpenedFile, OrderedContent, ParityRecovery,

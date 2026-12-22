@@ -70,6 +70,7 @@ fn source<'a>(bytes: &'a [u8], trust: &SignatureInputs<'_>) -> AttachmentRead<'a
 fn relations(indexed: bool) -> AttachmentRelations<'static> {
     AttachmentRelations {
         binding_iri: "urn:bind",
+        binding: None,
         statements: None,
         search: Some(AttachmentSearch {
             iri: "urn:hit",
@@ -228,6 +229,43 @@ fn occurrence_pages_keep_physical_counts_across_rdf_set_union() {
             ..statements
         });
         assert_eq!(run(config, 4).unwrap_err().code, "gts-attachment-relation");
+    }
+}
+
+/// A declared digest limits the attachment inventory before search and
+/// preserves the independent visibility of its bindings and declaration.
+#[test]
+fn exact_referent_keeps_other_hidden_bodies_out_of_the_selected_search() {
+    let bytes = file(file(Vec::new(), b"hidden", true), b"ababa", false);
+    let trust = SignatureInputs::default();
+    for indexed in [false, true] {
+        let config = relations(indexed);
+        let select = |binding| {
+            query_gts_attachments(
+                &bytes,
+                b"public",
+                GtsReadLimits::DEFAULT,
+                &trust,
+                AttachmentRelations { binding, ..config },
+                REVERSE,
+            )
+        };
+        let mut query = BindingQuery {
+            digest: ValueName::of(b"hidden").digest,
+            payload_limit: u64::MAX,
+            location_limit: u64::MAX,
+        };
+        assert_eq!(select(None).unwrap_err().code, "gts-attachment-incomplete");
+        assert_eq!(
+            select(Some(query)).unwrap_err().code,
+            "gts-attachment-incomplete"
+        );
+        query.digest = ValueName::of(b"ababa").digest;
+        let selected = select(Some(query)).unwrap();
+        assert_eq!(selected.evidence.targets.len(), 1);
+        assert_eq!(selected.evidence.targets[0].digest, query.digest);
+        assert_eq!(selected.evidence.bindings, 2);
+        assert_eq!(rows(selected.result).len(), 6);
     }
 }
 

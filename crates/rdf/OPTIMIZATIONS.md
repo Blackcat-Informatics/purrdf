@@ -8,7 +8,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 ## Automatic
 
 - **Visible attachments.** `gts::AttachmentView` charges one search
-  per distinct bound digest. It retains one row per binding and one
+  per distinct selected digest. An exact blob selection retains one
+  handle per matching binding and one record per applied interval
+  for each binding or suppression probe.
+  The relation retains one row per selected binding and one
   per offset. With `indexed` enabled, two ordinal arrays per relation
   support bound lookups in either direction. Ties retain source order.
   Disable indexing to omit those arrays and scan the complete bodies

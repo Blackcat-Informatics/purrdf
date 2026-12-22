@@ -4274,7 +4274,8 @@ export function probeGtsSubstrings(
  * The search tuple holds the hit predicate, literal octets and probe limit per blob.
  * Pass null to inspect bindings without requiring attachment bytes.
  * The optional statement tuple gives occurrence and count IRIs, a term arena,
- * three component handles and annotation predicate and object handles. */
+ * three component handles and annotation predicate and object handles.
+ * A 32-byte binding digest selects one blob for both bindings and hits. */
 export function queryGtsAttachments(
   bytes: Uint8Array,
   audience: Uint8Array,
@@ -4293,6 +4294,7 @@ export function queryGtsAttachments(
     readonly [bigint | undefined, bigint | undefined, bigint | undefined],
     bigint?, bigint?,
   ] | null,
+  bindingDigest?: Uint8Array | null,
 ): string;
 
 /** An owned search result for one ordered stream of exact GTS occurrences. */

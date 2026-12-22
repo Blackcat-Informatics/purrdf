@@ -11,6 +11,7 @@ use super::{
     SubstringVisit, WholeSubstringRead, read_with_observations, visit_matches,
 };
 use crate::FastMap;
+use crate::v2::read::binding_query::{BindingQuery, BindingSelection};
 use crate::v2::read::statement_query::StatementEvidence;
 use crate::v2::{
     RdfFold, ReferenceFold, Referent, ResolvedLeaf, SourceIndexRead, StatementMatches,
@@ -251,6 +252,18 @@ impl<'a> AttachmentRead<'a> {
                 };
                 Some((term, digest))
             })
+    }
+
+    /// Select visible bindings for one exact blob referent in file order.
+    /// A missing index, absent trust or exceeded probe limit keeps the full
+    /// interval. Report an exact blob suppression even if no declaration
+    /// matches it. Declaration visibility does not remove a binding.
+    ///
+    /// # Errors
+    /// Returns a native allocation failure or inconsistent origin evidence.
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub fn select_bindings(&self, query: BindingQuery) -> Result<BindingSelection, ReadError> {
+        BindingSelection::select(&self.rdf, &self.references, self.source_indexes(), query)
     }
 
     /// Resolve the name against visible declarations alone.

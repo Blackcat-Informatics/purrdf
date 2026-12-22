@@ -107,6 +107,7 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
     // Both source bindings name the blob. The unresolved second binding
     // remains a candidate even when the same digest is tested under a different tag.
     let digest = ValueName::of(b"kayak").digest;
+    check_binding_selection(&trust(vec![key_id]), digest);
     let referent_cases: &[(Referent, &[[u64; 2]])] = &[
         (Referent::Blob(digest), &[[5, 0], [5, 1]]),
         (Referent::Frame(digest), &[[5, 1]]),
@@ -490,6 +491,70 @@ fn binding_source_plans_keep_repeated_bindings_and_suppressed_declarations() {
         assert_eq!((scan.first_frame, scan.frame_count), (0, 0));
         assert_eq!(scan.locations, [] as [[u64; 2]; 0]);
         assert_eq!((scan.index_id, scan.signer), (None, None));
+    }
+}
+
+/// A residual in a signed binding interval stays eligible. A later
+/// segment outside the index can still supply the requested referent
+/// and its suppression even without a declaration.
+fn check_binding_selection(signatures: &purrdf_gts::v2::SignatureInputs<'_>, original: [u8; 32]) {
+    use purrdf_gts::v2::{
+        AttachmentRead, Binding, BindingQuery, BindingRestriction, RdfFold, ReferenceFold,
+        Referent, ResolvedLeaf, Term, ValueName,
+    };
+    let mut rdf = RdfFold::default();
+    let term = rdf.intern_term(Term::Iri("urn:later".into())).unwrap();
+    let mut references = ReferenceFold::default();
+    let digest = ValueName::of(b"later").digest;
+    references.bindings.push(Binding {
+        term: ResolvedLeaf::Named(term),
+        referent: Referent::Blob(digest),
+    });
+    references
+        .add_suppression(purrdf_gts::v2::Suppression::Blob(digest))
+        .unwrap();
+    let mut writer = SegmentWriter::new(SOURCE_ALL.to_vec()).unwrap();
+    writer.add_rdf_with_references(&rdf, &references).unwrap();
+    writer.add_commit().unwrap();
+    let image = writer.into_inner();
+    let read =
+        AttachmentRead::read_indexed(&image, ReadLimits::default(), signatures, None, b"example")
+            .unwrap()
+            .unwrap();
+    for (name, hits, examined) in [(digest, 1, 2), (original, 2, 3)] {
+        let probe = |payload_limit| {
+            read.select_bindings(BindingQuery {
+                digest: name,
+                payload_limit,
+                location_limit: 2,
+            })
+            .unwrap()
+        };
+        let selected = probe(u64::MAX);
+        let scan = probe(0);
+        assert_eq!(selected.terms, scan.terms);
+        assert_eq!(selected.terms.len(), hits);
+        assert_eq!(selected.coverage.examined, examined);
+        assert_eq!(selected.coverage.restrictions.len(), 1);
+        assert_eq!(selected.coverage.restrictions[0].index.segment, 0);
+        assert_eq!(scan.coverage.restrictions, [] as [BindingRestriction; 0]);
+        assert_eq!(scan.coverage.examined, 3);
+        assert_eq!(
+            selected.coverage.suppression_offset,
+            scan.coverage.suppression_offset
+        );
+        assert_eq!(
+            selected.coverage.suppression_offset.is_some(),
+            name == digest
+        );
+        assert_eq!(selected.coverage.suppressions_examined, 1);
+        assert_eq!(selected.coverage.suppression_restrictions.len(), 1);
+        assert_eq!(selected.coverage.suppression_restrictions[0].locations, 0);
+        assert_eq!(scan.coverage.suppressions_examined, 2);
+        assert_eq!(
+            scan.coverage.suppression_restrictions,
+            [] as [BindingRestriction; 0]
+        );
     }
 }
 

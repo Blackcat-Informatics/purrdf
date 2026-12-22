@@ -30,11 +30,12 @@ type StatementInput<'py> = (
 );
 
 /// Query the complete visible file with explicit binding and optional hit predicates.
+/// Supply a 32-byte binding digest to restrict bindings and searches to one blob.
 /// Supply search as (predicate IRI, literal bytes, probe credit per blob).
 /// Supply statements as (occurrence IRI, count IRI, terms, component handles,
 /// annotation predicate handle, annotation object handle).
 #[pyfunction]
-#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, statements=None, held_keys=None, trusted_keys=None))]
+#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, statements=None, binding_digest=None, held_keys=None, trusted_keys=None))]
 #[expect(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
@@ -50,6 +51,7 @@ pub(crate) fn query_gts_attachments<'py>(
     read_limits: &PyGtsReadLimits,
     search: Option<(String, Bound<'py, PyBytes>, u64)>,
     statements: Option<StatementInput<'py>>,
+    binding_digest: Option<&Bound<'py, PyBytes>>,
     held_keys: Option<&Bound<'py, PySequence>>,
     trusted_keys: Option<&Bound<'py, PySequence>>,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -89,8 +91,18 @@ pub(crate) fn query_gts_attachments<'py>(
     } else {
         None
     };
+    let binding = if let Some(bytes) = binding_digest {
+        Some(purrdf_gts::v2::BindingQuery {
+            digest: crate::py_gts_summary::digest(bytes.as_bytes(), "binding_digest")?,
+            payload_limit: limits.total_decoded_bytes as u64,
+            location_limit: limits.rows as u64,
+        })
+    } else {
+        None
+    };
     let relations = purrdf::gts::AttachmentRelations {
         binding_iri,
+        binding,
         search,
         statements,
         indexed,

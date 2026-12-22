@@ -384,7 +384,9 @@ ownership, and all limits. Complete examples are in
   `["urn:occurrence", "urn:count", terms, [s, p, o], ap, ao]` to join
   physical statement rows. Use handles from the same `GtsSourceTerms`
   arena and `undefined` for unconstrained components, annotation predicate
-  or annotation object. See the
+  or annotation object. To select one blob before searching, pass
+  its digest as a 32-byte `Uint8Array` after the statement tuple.
+  Use `null` for the tuple when omitting statements. See the
   [visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
 - `new GtsShardInputs(limits)` collects public files under `GtsReadLimits`.
   Call `add(publicationPin, statePin, bytes, source)` with four

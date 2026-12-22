@@ -117,8 +117,20 @@ pub enum ResolvedReferent {
     Missing(MissingReferent),
 }
 
+/// First occurrences for exact reference probes on an immutable file read.
+#[derive(Debug, Default)]
+pub(in crate::v2) struct ReferenceOrigins {
+    pub(in crate::v2) binding_frames: Vec<((u64, u64), usize)>,
+    pub(in crate::v2) suppression_frames: Vec<((u64, u64), usize)>,
+    /// Suppression claims already retain their file offsets.
+    pub(in crate::v2) binding_offsets: Vec<usize>,
+    pub(in crate::v2) binding_ordinals: Vec<usize>,
+    pub(in crate::v2) suppression_ordinals: Vec<usize>,
+}
+
 #[derive(Default)]
 pub(in crate::v2) struct ReferenceClaims {
+    pub(in crate::v2) origins: Option<Box<ReferenceOrigins>>,
     bindings: Vec<(ReferenceLocation, Binding<ScopedLeaf>)>,
     suppressions: Vec<(ReferenceLocation, Suppression<ScopedLeaf>)>,
 }
@@ -127,6 +139,7 @@ pub(in crate::v2) struct ReferenceClaims {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ReferenceFold {
+    pub(in crate::v2) origins: Option<Box<ReferenceOrigins>>,
     /// Distinct admitted bindings in first occurrence order.
     pub bindings: Vec<Binding<ResolvedLeaf>>,
     /// Distinct admitted suppression entries in first occurrence order.
@@ -145,16 +158,25 @@ impl ReferenceClaims {
     pub(in crate::v2) fn binding(
         &mut self,
         at: ReferenceLocation,
+        ordinal: usize,
         binding: Binding<ScopedLeaf>,
     ) -> Result<(), FoldError> {
+        if let Some(origins) = &mut self.origins {
+            push(&mut origins.binding_offsets, at.offset)?;
+            push(&mut origins.binding_ordinals, ordinal)?;
+        }
         push(&mut self.bindings, (at, binding)).map_err(FoldError::from)
     }
 
     pub(in crate::v2) fn suppression(
         &mut self,
         at: ReferenceLocation,
+        ordinal: usize,
         entry: Suppression<ScopedLeaf>,
     ) -> Result<(), FoldError> {
+        if let Some(origins) = &mut self.origins {
+            push(&mut origins.suppression_ordinals, ordinal)?;
+        }
         push(&mut self.suppressions, (at, entry)).map_err(FoldError::from)
     }
 
@@ -182,7 +204,17 @@ impl ReferenceClaims {
         }
         result.unanchored.sort_unstable_by_key(|at| at.offset);
         result.unanchored.dedup();
-        keep_first(&mut bindings, |(_, binding)| binding)?;
+        result.origins = self.origins;
+        keep_first(
+            &mut bindings,
+            |(_, binding)| binding,
+            |keep| {
+                if let Some(origins) = &mut result.origins {
+                    retain_marked(&mut origins.binding_offsets, keep);
+                    retain_marked(&mut origins.binding_ordinals, keep);
+                }
+            },
+        )?;
         if let Some(offsets) = binding_offsets {
             offsets.try_reserve_exact(bindings.len())?;
             offsets.extend(bindings.iter().map(|(at, _)| at.offset));
@@ -204,7 +236,15 @@ impl ReferenceClaims {
             blobs.iter().map(|blob| blob.name.digest),
             &result.suppressions,
         )?;
-        keep_first(&mut result.suppressions, |claim| &claim.entry)?;
+        keep_first(
+            &mut result.suppressions,
+            |claim| &claim.entry,
+            |keep| {
+                if let Some(origins) = &mut result.origins {
+                    retain_marked(&mut origins.suppression_ordinals, keep);
+                }
+            },
+        )?;
         Ok(result)
     }
 }
@@ -282,6 +322,7 @@ impl ReferenceFold {
 fn keep_first<T, K: Eq + Hash + ?Sized>(
     entries: &mut Vec<T>,
     key: impl Fn(&T) -> &K,
+    aligned: impl FnOnce(&[bool]),
 ) -> Result<(), FoldError> {
     let mut keep = Vec::new();
     keep.try_reserve_exact(entries.len())?;
@@ -290,9 +331,15 @@ fn keep_first<T, K: Eq + Hash + ?Sized>(
         seen.try_reserve(entries.len())?;
         keep.extend(entries.iter().map(|entry| seen.insert(key(entry))));
     }
-    let mut keep = keep.into_iter();
-    entries.retain(|_| keep.next().expect("one retention decision per entry"));
+    aligned(&keep);
+    retain_marked(entries, &keep);
     Ok(())
+}
+
+fn retain_marked<T>(entries: &mut Vec<T>, keep: &[bool]) {
+    debug_assert_eq!(entries.len(), keep.len());
+    let mut keep = keep.iter();
+    entries.retain(|_| *keep.next().expect("one retention decision per entry"));
 }
 
 #[cfg(test)]
@@ -339,6 +386,7 @@ mod tests {
             claims
                 .binding(
                     location(at),
+                    0,
                     Binding {
                         term: leaf(term),
                         referent,
@@ -349,6 +397,7 @@ mod tests {
         claims
             .suppression(
                 location(80),
+                0,
                 Suppression::Binding(Binding {
                     term: leaf(a),
                     referent: missing,

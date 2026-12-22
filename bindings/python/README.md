@@ -928,7 +928,8 @@ answer = purrdf.gts.query_gts_attachments(
 )
 ```
 
-Omit `search` to inspect bindings with missing bodies. Pass
+Omit `search` to inspect bindings with missing bodies. Supply
+`binding_digest` as 32 bytes to select one blob before searching. Pass
 `statements=("urn:occurrence", "urn:count", terms, (s, p, o), ap, ao)`
 to join physical statement rows. Supply a `GtsSourceTerms` arena and
 handles for the three target components, annotation predicate and

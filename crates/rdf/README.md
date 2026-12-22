@@ -342,6 +342,19 @@ back to metadata. They add no quads. Their scope is the complete file,
 including a readable uncommitted suffix. A graph clause scopes the RDF
 patterns. It does not select a different file or a historical commit.
 
+Set `AttachmentRelations::binding` to a `v2::BindingQuery` to select
+one blob digest before building the binding and hit relations. Omit
+the selection to include every visible binding. A selection leaves
+the RDF dataset and statement relations unchanged. The inventory
+counts only the selected bindings. Inspect `evidence.selection` for
+the digest, examined binding count and authenticated restrictions.
+The optional `suppression_offset` identifies the first frame carrying
+an exact blob suppression even when there is no declaration to hide.
+This selector leaves the bindings intact. The fields
+`suppressions_examined` and `suppression_restrictions` describe that
+lookup separately. Each restriction covers one source interval.
+A low probe limit keeps that interval in the scan.
+
 Set `AttachmentRelations::statements` to a `StatementRelations` value
 to join visible source occurrences from the same file. Choose the exact
 binding components and annotation tests in one source term arena. The
@@ -374,7 +387,7 @@ Omit the search to inspect unresolved bindings. The inventory reports
 each target as verified, unavailable or undeclared. Suppression can
 hide a declaration independently of a binding. Ground leaves with no
 RDF term have a separate count. Declaring a search requires a verified
-visible body for every named target before query execution. A missing
+visible body for every selected named target before query execution. A missing
 body stops the operation, including for negation and exact counts.
 The byte-buffer API checks the row limit independently on visible
 RDF lines, named bindings, matched statement occurrences and offsets.
