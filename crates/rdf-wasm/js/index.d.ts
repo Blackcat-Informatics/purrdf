@@ -4270,6 +4270,24 @@ export function probeGtsSubstrings(
   trustedKeyIds: Uint8Array,
 ): GtsSubstringPlan[];
 
+/** SPARQL result and visible binding coverage as native record JSON.
+ * The search tuple holds the hit predicate, literal octets and probe limit per blob.
+ * Pass null to inspect bindings without requiring attachment bytes. */
+export function queryGtsAttachments(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  query: string,
+  bindingIri: string,
+  indexed: boolean,
+  readLimits: GtsReadLimits,
+  search: readonly [string, Uint8Array, bigint] | null,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): string;
+
 /** An owned search result for one ordered stream of exact GTS occurrences. */
 export class GtsJoinedSubstringResult {
   private constructor();

@@ -1518,6 +1518,19 @@ def search_gts_joined_substrings(
     and scanned bytes. An exceeded limit raises an error without a partial batch.
     """
 
+def query_gts_attachments(
+    data: bytes,
+    audience: bytes,
+    query: str,
+    binding_iri: str,
+    *,
+    indexed: bool,
+    read_limits: GtsReadLimits,
+    search: tuple[str, bytes, int] | None = ...,
+    held_keys: Sequence[tuple[bytes, int, bytes]] | None = ...,
+    trusted_keys: Sequence[bytes] | None = ...,
+) -> dict[str, Any]: ...
+
 def probe_gts_substrings(
     data: bytes,
     audience: bytes,
@@ -3241,6 +3254,7 @@ _access_gts_state = access_gts_state
 _verify_gts_receipt = verify_gts_receipt
 _select_gts_statements = select_gts_statements
 _probe_gts_substrings = probe_gts_substrings
+_query_gts_attachments = query_gts_attachments
 _probe_gts_substring_plans = probe_gts_substring_plans
 _search_gts_joined_substrings = search_gts_joined_substrings
 _RdfDataset = RdfDataset
@@ -3286,6 +3300,7 @@ class gts:
     verify_gts_receipt = _verify_gts_receipt
     select_gts_statements = _select_gts_statements
     probe_gts_substrings = _probe_gts_substrings
+    query_gts_attachments = _query_gts_attachments
     probe_gts_substring_plans = _probe_gts_substring_plans
     search_gts_joined_substrings = _search_gts_joined_substrings
     # Declare these types with `TypeAlias` for use in annotations.

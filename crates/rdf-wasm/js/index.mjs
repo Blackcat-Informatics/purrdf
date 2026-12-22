@@ -168,6 +168,7 @@ import init, {
   admitGtsSubstringRequests,
   probeGtsSubstringPlans as probeGtsSubstringPlansNative,
   probeGtsSubstrings as probeGtsSubstringsNative,
+  queryGtsAttachments as queryGtsAttachmentsNative,
   searchGtsJoinedSubstrings as searchGtsJoinedSubstringsNative,
   GtsJoinedSubstringResult,
   GtsSubstringDecision,
@@ -1824,6 +1825,24 @@ export async function streamToDataset(quadStream) {
   const sink = new Sink();
   for await (const quad of quadStream) sink.push(quad);
   return sink.finish();
+}
+
+export function queryGtsAttachments(
+  bytes, audience, query, bindingIri, indexed, readLimits, search,
+  heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  assertNotPoisoned();
+  if (typeof indexed !== "boolean") throw new TypeError("indexed must be a boolean");
+  const [image] = captureGtsColumn(bytes, "Uint8Array");
+  const [scope, ...keys] = captureGtsAudienceAndKeys(
+    audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+  const [iri, literal, limit] = search === null ? [undefined, new Uint8Array(), 0n] : search;
+  if (search !== null && typeof iri !== "string") throw new TypeError("expected a hit predicate IRI");
+  const [needle] = captureGtsColumn(literal, "Uint8Array");
+  return queryGtsAttachmentsNative(
+    image, scope, query, bindingIri, indexed, readLimits, iri, needle, limit, ...keys,
+  );
 }
 
 function probeGtsSubstrings(

@@ -305,7 +305,7 @@ fn read_image<'a>(
     .map_err(|error| native_diagnostic("gts-substring-read", error))
 }
 
-struct SearchBudget {
+pub(super) struct SearchBudget {
     max_bytes: usize,
     remaining_bytes: u128,
     max_matches: usize,
@@ -313,7 +313,7 @@ struct SearchBudget {
 }
 
 impl SearchBudget {
-    const fn new(max_bytes: usize, max_matches: usize) -> Self {
+    pub(super) const fn new(max_bytes: usize, max_matches: usize) -> Self {
         Self {
             max_bytes,
             remaining_bytes: max_bytes as u128,
@@ -322,7 +322,7 @@ impl SearchBudget {
         }
     }
 
-    fn visit<N: Into<u128>>(
+    pub(super) fn visit<N: Into<u128>>(
         &mut self,
         event: SubstringVisit<N>,
         matches: &mut Vec<N>,

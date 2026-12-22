@@ -630,7 +630,7 @@ impl GtsSourceIndexPlan {
     }
 }
 
-fn capture_error(error: ByteCaptureError, limits: NativeReadLimits) -> JsValue {
+pub(crate) fn capture_error(error: ByteCaptureError, limits: NativeReadLimits) -> JsValue {
     match error {
         ByteCaptureError::Host(error) => error,
         ByteCaptureError::Length => coded_type_error(

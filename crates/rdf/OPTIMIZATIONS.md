@@ -7,6 +7,14 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 
 ## Automatic
 
+- **Visible attachments.** `gts::AttachmentView` charges one search
+  per distinct bound digest. It retains one row per binding and one
+  per offset. With `indexed` enabled, two ordinal arrays per relation
+  support bound lookups in either direction. Ties retain source order.
+  Disable indexing to omit those arrays and scan the complete bodies
+  and relation rows. The query governor counts fence comparisons and
+  candidate rows separately from the initial search budget.
+
 - **CSVW patterns.** Table annotation visits one column at a time. The
   first component that needs a regular format compiles it. All rows and
   list components in that column share the result, including a compile

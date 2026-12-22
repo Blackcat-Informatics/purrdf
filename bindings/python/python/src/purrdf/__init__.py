@@ -80,6 +80,7 @@ _GTS_EXPORTS = (
     "access_gts_state",
     "verify_gts_receipt",
     "select_gts_statements",
+    "query_gts_attachments",
     "probe_gts_substrings",
     "probe_gts_substring_plans",
     "search_gts_joined_substrings",

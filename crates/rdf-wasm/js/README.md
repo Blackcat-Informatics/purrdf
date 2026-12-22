@@ -375,6 +375,13 @@ ownership, and all limits. Complete examples are in
   decimals are exact at any length, where a JavaScript `number` keeps 53 bits; each
   returns `undefined` for an unmapped datatype, a lexical form outside its datatype's
   lexical space, or (comparison only) incomparable values.
+- `queryGtsAttachments` returns the SPARQL result and visible binding
+  inventory as native record JSON. Supply the image, audience, query,
+  binding predicate, index flag, read limits, search tuple and the five
+  key columns used by `probeGtsSubstrings`. The tuple holds the hit
+  predicate, literal bytes and a bigint probe limit per blob. Pass
+  `null` to query bindings alone. See the
+  [visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
 - `new GtsShardInputs(limits)` collects public files under `GtsReadLimits`.
   Call `add(publicationPin, statePin, bytes, source)` with four
   `Uint8Array` values for the set and then each member. The pins and

@@ -608,6 +608,11 @@ impl<'a> GraphReader<'a, '_> {
         Ok(())
     }
 
+    fn note_incomplete_blob(&mut self, offset: usize) {
+        let first = &mut self.graph.first_incomplete_blob;
+        *first = Some(first.map_or(offset, |earlier| earlier.min(offset)));
+    }
+
     fn verify_blob_unit(
         &mut self,
         unit: UnitDeclaration<'_>,
@@ -619,8 +624,14 @@ impl<'a> GraphReader<'a, '_> {
             Ok(Some(name))
         } else {
             push(&mut self.graph.damaged_unit_offsets, offset)?;
-            self.graph
-                .retain_content_failure(offset, ReadFailure::BlobDigest)?;
+            self.note_incomplete_blob(offset);
+            push(
+                &mut self.graph.frame_failures,
+                ReadError {
+                    offset,
+                    failure: ReadFailure::BlobDigest,
+                },
+            )?;
             Ok(None)
         }
     }
@@ -836,8 +847,10 @@ impl<'a> GraphReader<'a, '_> {
                         self.values.record(name, None)
                     }
                     .map_err(ReadFailure::Fold)?;
-                } else {
+                } else if matches!(state, RebuildState::Refused { .. }) {
                     self.graph.note_content_omission(offset);
+                } else {
+                    self.note_incomplete_blob(offset);
                 }
                 push(
                     &mut self.graph.frame_failures,

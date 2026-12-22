@@ -9,6 +9,10 @@ cover what the build does for a caller and how a caller shapes use of it.
 
 ## Automatic
 
+- `queryGtsAttachments` checks the image and literal against their
+  transfer ceilings before each copy. Disable indexing to omit the
+  relation lookup arrays and scan every bound body.
+
 - `GtsShardInputs.add` captures the two byte views and checks their
   combined size before copying into the final buffers. Certification
   consumes the inputs. Reuse `GtsShardSet` to avoid repeating it.

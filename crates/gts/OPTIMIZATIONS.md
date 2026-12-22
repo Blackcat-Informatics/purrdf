@@ -8,6 +8,12 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 
 ## Automatic
 
+- `v2::AttachmentRead` retains visible file lines, reference evidence,
+  verified blobs and clear unit indexes together. It maps a declaration
+  to its first verified body. Only an index for that exact occurrence
+  can exclude a scan. Search a recipe over the verified reconstruction
+  so a match can cross a chunk boundary.
+
 - A Files extraction plan borrows verified blob bytes and retains the
   mapped components and operation indices. Preflight holds seven name
   comparisons per sibling and releases those sets before construction.

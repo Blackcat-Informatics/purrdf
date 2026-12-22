@@ -8,6 +8,10 @@ and how to shape use for speed or for memory.
 
 ## Automatic
 
+- `query_gts_attachments` borrows immutable bytes and releases the GIL
+  for the complete read, search and query. Disable `indexed` to omit
+  the per-column lookup tables. The result retains the search coverage.
+
 - **Public GTS shards.** `GtsShardSet` copies admitted input bytes
   once, then releases the GIL during certification and query execution.
   Reuse the certified handle for queries over the same publication.

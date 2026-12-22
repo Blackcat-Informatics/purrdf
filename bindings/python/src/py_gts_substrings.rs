@@ -21,6 +21,59 @@ type TargetRow = (u64, u64, Option<u64>, [u8; 32], u64);
 type RequestRow<'py> = (TargetRow, Bound<'py, PyBytes>, u64);
 type SignatureRows = (Vec<HeldKeyRow>, Vec<Vec<u8>>);
 
+/// Query the complete visible file with explicit binding and optional hit predicates.
+/// Supply search as (predicate IRI, literal bytes, probe credit per blob).
+#[pyfunction]
+#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, held_keys=None, trusted_keys=None))]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::needless_pass_by_value,
+    reason = "PyO3 extracts the search tuple by value alongside the query and trust inputs"
+)]
+pub(crate) fn query_gts_attachments<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyBytes>,
+    audience: &Bound<'py, PyBytes>,
+    query: &str,
+    binding_iri: &str,
+    indexed: bool,
+    read_limits: &PyGtsReadLimits,
+    search: Option<(String, Bound<'py, PyBytes>, u64)>,
+    held_keys: Option<&Bound<'py, PySequence>>,
+    trusted_keys: Option<&Bound<'py, PySequence>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (data, audience, limits) = (data.as_bytes(), audience.as_bytes(), read_limits.inner);
+    let (held, trusted) = signature_rows(held_keys, trusted_keys)?;
+    let signatures = signature_inputs(&held, &trusted)?;
+    let search = search
+        .as_ref()
+        .map(|(iri, bytes, credit)| purrdf::gts::AttachmentSearch {
+            iri,
+            literal: bytes.as_bytes(),
+            probe_limit: *credit,
+            max_bytes: limits.total_decoded_bytes,
+            max_matches: limits.rows,
+        });
+    let relations = purrdf::gts::AttachmentRelations {
+        binding_iri,
+        search,
+        indexed,
+    };
+    let answer = py
+        .detach(|| {
+            purrdf::gts::query_gts_attachments(
+                data,
+                audience,
+                limits,
+                &signatures,
+                relations,
+                query,
+            )
+        })
+        .map_err(|cause| native_error(py, &cause))?;
+    crate::py_native_fields::inspect(py, &answer)
+}
+
 fn target_from_row((segment, position, member, digest, length): TargetRow) -> SubstringTarget {
     SubstringTarget {
         segment,

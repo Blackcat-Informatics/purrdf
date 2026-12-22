@@ -914,6 +914,23 @@ name and must never be installed alongside the genuine
 environment. It is a separate distribution (never bundled into the main `purrdf`
 wheel) precisely so environments that need the real rdflib simply omit it.
 
+## Query visible GTS attachments
+
+Pass the binding predicate and an optional tuple containing the search
+predicate, exact literal bytes and probe credit per blob. The result
+dictionary includes the SPARQL answer and coverage of each target.
+
+```python
+answer = purrdf.gts.query_gts_attachments(
+    data, audience, "SELECT * { ?file <urn:bind> ?d . ?d <urn:hit> ?at }",
+    "urn:bind", search=("urn:hit", b"aba", 100),
+    read_limits=purrdf.GtsReadLimits(), indexed=True,
+)
+```
+
+Omit `search` to inspect bindings with missing bodies. See the
+[visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
+
 ## Query a public GTS shard set
 
 Pass the set and each member as a tuple of publication pin, source

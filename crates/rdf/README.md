@@ -318,6 +318,49 @@ the original blob digest and native codec cause; no partial rows are returned.
 These public errors are non-exhaustive. Python keeps its existing `ValueError`
 messages and attaches the native fields as `native_cause` and `native_cause_json`.
 
+## Querying visible GTS attachments
+
+Use `gts::query_gts_attachments` with the complete generation 2 file,
+audience, read limits, signature inputs, declared relations and SPARQL.
+The caller supplies both predicate IRIs. For example, declare
+`urn:bind` for bindings and `urn:hit` for a search for the bytes
+`aba`. This query finds the offsets for each selected attachment.
+
+```sparql
+SELECT ?file ?digest ?offset WHERE {
+  ?document <urn:has> ?file .
+  ?file <urn:bind> ?digest .
+  ?digest <urn:hit> ?offset
+} ORDER BY ?file ?offset
+```
+
+The binding relation pairs each visible named term with its lowercase
+hexadecimal blob digest as a simple literal. The search relation pairs
+each distinct digest with its overlapping zero-based byte offsets as
+integers. The same relations support starting with hits and joining
+back to metadata. They add no quads. Their scope is the complete file,
+including a readable uncommitted suffix. A graph clause scopes the RDF
+patterns. It does not select a different file or a historical commit.
+
+Omit the search to inspect unresolved bindings. The inventory reports
+each target as verified, unavailable or undeclared. Suppression can
+hide a declaration independently of a binding. Ground leaves with no
+RDF term have a separate count. Declaring a search requires a verified
+visible body for every named target before query execution. A missing
+body stops the operation, including for negation and exact counts.
+The byte-buffer API checks the read limit for rows independently on
+visible RDF lines, named bindings and offsets before any join.
+The record includes complete negative searches, the applicable index
+and signer, scanned bytes, hit counts and the number of unauthenticated
+suppression frames. The caller authenticates the audience. An index
+signature alone does not authenticate the file.
+
+For repeated execution, prepare `gts::AttachmentView` from
+`gts::v2::AttachmentRead` in the umbrella crate. Pair its `dataset()`
+and `options()` for both preparation and governed execution. Inspect
+`losses()` for language tag normalization. Use `indexed: false` to
+compare against full body and relation scans under identical visibility.
+
 ## Querying public GTS snapshot shards
 
 For complete byte buffers, call `gts::ShardArchive::certify`. Supply
