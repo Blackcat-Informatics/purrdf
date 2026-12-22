@@ -91,6 +91,18 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
+        file: "crates/gts/src/v2/state/guest/mod.rs",
+        name: "ENTRY_CALLS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/gts/src/v2/state/guest/mod.rs",
+        name: "READ_BYTES",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
         file: "crates/gts/src/v2/frame.rs",
         name: "BODY_BYTES",
         safety: Safety::NotCompiledIn,

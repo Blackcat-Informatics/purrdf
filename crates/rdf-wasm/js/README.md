@@ -679,7 +679,10 @@ operation error keeps its code, receipt and other available fields. Read the
 secondary exception from `diagnosticError`, `presentationError`,
 `nativeCauseJsonError` or `nativeCauseError`. A failed asynchronous receipt
 parse leaves the original `executionReceiptJson` and the exception in
-`executionReceiptError`. Free any returned `nativeCause` after use.
+`executionReceiptError`. A synchronous canonicalization refusal carries
+`canonicalizationJson` even if the native cause cannot be rendered. If
+the host refuses to attach that receipt, `canonicalizationJsonError`
+holds the exception. Free any returned `nativeCause` after use.
 
 A SPARQL parse failure also carries its typed condition as `error.presentation`: a
 stable `messageId` (`sparql-parse-lex`, `sparql-parse-syntax`,

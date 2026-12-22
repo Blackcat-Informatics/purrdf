@@ -1246,9 +1246,12 @@ export class CanonicalCause {
   free(): void;
 }
 
-/** A canonicalizing request's refusal, with evidence even when no run started. */
+/** A canonicalizing request's refusal. An empty receipt list means no run started. */
 export interface CanonicalizationFailure extends Error {
-  readonly canonicalizationJson: string;
+  readonly canonicalizationJson?: string;
+  readonly canonicalizationJsonError?: unknown;
+  readonly nativeCauseJsonError?: unknown;
+  readonly nativeCauseError?: unknown;
   readonly nativeCauseJson?: string;
   /** Free this owned native cause when the refusal is no longer needed. */
   readonly nativeCause?: CanonicalCause | YamlSourceCause;
@@ -1784,6 +1787,7 @@ export interface PurrdfError extends Error {
   readonly nativeCauseJsonError?: unknown;
   readonly nativeCauseError?: unknown;
   readonly executionReceiptError?: unknown;
+  readonly canonicalizationJsonError?: unknown;
   readonly canonicalizationJson?: string;
   readonly nativeCauseJson?: string;
   /** Free this owned cause when the operation error is no longer needed. */

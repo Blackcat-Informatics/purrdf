@@ -20,6 +20,7 @@ const {
   ready,
   Dataset,
   DataFactory,
+  ShaclImportError,
   shaclValidateToSarif,
   shaclEntail,
   version,
@@ -408,6 +409,44 @@ test("DataFactory builds a directional literal and quoted triple", () => {
 
 test("malformed input throws (never a silent empty result)", () => {
   assert.throws(() => Dataset.parse("@prefix ex: <http://example.org/", "turtle"));
+});
+
+test("worker replies with the original failure even when native cause rendering fails", async (t) => {
+  const failure = Object.assign(new Error("parse failed"), {
+    code: "parse-failure", executionReceiptJson: '{"state":"failed"}', canonicalizationJson: "[]",
+    nativeCauseJsonError: new Error("rendering failed"),
+    nativeCause: {
+      get json() { throw new Error("cannot render again"); },
+      free: t.mock.fn(),
+    },
+  });
+  t.mock.method(Dataset, "parse", () => { throw failure; });
+  const id = "cause-failure";
+  await workerMessageHandler({ origin: "", data: { id, op: "parse", args: { text: "", format: "turtle" } } });
+  const reply = structuredClone(workerMessages.find((message) => message.id === id));
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, failure.message);
+  assert.equal(reply.code, failure.code);
+  assert.equal(reply.executionReceiptJson, failure.executionReceiptJson);
+  assert.equal(reply.canonicalizationJson, failure.canonicalizationJson);
+  assert.equal(reply.nativeCauseJson, undefined);
+  assert.equal(reply.nativeCauseJsonUnavailable, true);
+  assert.equal(failure.nativeCause.free.mock.callCount(), 1);
+});
+
+test("a failed SHACL cause getter still returns the import refusal and releases its owner", async (t) => {
+  await workerCall("parse", { text: PLAIN, format: "turtle" });
+  const shapes = `@prefix owl: <http://www.w3.org/2002/07/owl#> .
+    <https://example.org/shape> a owl:Ontology ; owl:imports <https://example.org/missing> .`;
+  const release = t.mock.method(ShaclImportError.prototype, "free");
+  t.mock.getter(ShaclImportError.prototype, "nativeCauseJson", () => { throw new Error("no JSON"); });
+  const id = "import-failure";
+  await workerMessageHandler({ origin: "", data: { id, op: "shaclValidate", args: { shapes } } });
+  const reply = structuredClone(workerMessages.find((message) => message.id === id));
+  assert.equal(reply.ok, false);
+  assert.match(reply.error, /example.org\/missing/);
+  assert.equal(reply.nativeCauseJsonUnavailable, true);
+  assert.equal(release.mock.callCount(), 1);
 });
 
 test("SERVICE query throws (never-silent federation hard-fail)", () => {

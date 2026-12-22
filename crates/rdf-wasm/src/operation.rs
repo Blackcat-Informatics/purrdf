@@ -492,7 +492,7 @@ impl JobError {
 
 impl CodedError {
     // Preserve the secondary exception itself. Rendering it could fail for the same reason.
-    fn attach(&self, field: &str, failure: &str, value: Result<JsValue, JsValue>) {
+    pub(crate) fn attach(&self, field: &str, failure: &str, value: Result<JsValue, JsValue>) {
         let refusal = match value
             .and_then(|v| crate::host::reflect_set(self.as_ref(), &JsValue::from_str(field), &v))
         {
@@ -508,7 +508,7 @@ impl CodedError {
 extern "C" {
     /// The host's `Error` constructor: a failure is a real `Error` carrying its code.
     #[wasm_bindgen(js_name = Error)]
-    type CodedError;
+    pub(crate) type CodedError;
 
     #[wasm_bindgen(constructor, js_class = "Error")]
     fn new(message: &str) -> CodedError;
@@ -526,7 +526,7 @@ extern "C" {
     fn set_canonicalization_json(this: &CodedError, receipts: &str);
 
     #[wasm_bindgen(method, indexing_setter)]
-    fn set_failure(this: &CodedError, field: &str, refusal: &JsValue);
+    pub(crate) fn set_failure(this: &CodedError, field: &str, refusal: &JsValue);
 
     /// The host's `JSON.parse`, which builds a presentation record as a plain object.
     #[wasm_bindgen(catch, js_namespace = JSON, js_name = parse)]

@@ -39,6 +39,10 @@ pub(super) fn observe(entry: &str, bytes: &[u8]) -> Json {
             ])
         }
         cut if cut.starts_with("P4/chunker-cut-") => Json::object([("lengths", lengths(bytes))]),
+        "P5/parity-span-full" => {
+            assert_eq!(bytes, []);
+            parity_sizes()
+        }
         "P6/composite-message-representative" => Json::object([
             ("message", encoded(bytes)),
             (
@@ -174,6 +178,23 @@ fn lengths(mut input: &[u8]) -> Json {
         input = &input[length..];
     }
     Json::array(chunks)
+}
+
+// P5 section 6.5. Measure a queued full span and a short closing
+// span in a single recording, without constructing a file.
+fn parity_sizes() -> Json {
+    use crate::v2::parity::{Recorder, SPAN_BYTES};
+    let mut recorder = Recorder::new_closing().unwrap();
+    recorder.record(&vec![0; SPAN_BYTES + 65_536]).unwrap();
+    let short = recorder.finish_closing().unwrap().unwrap();
+    let mut queued = recorder.drain();
+    let full = queued.next().unwrap();
+    assert!(queued.next().is_none());
+    assert_eq!(full.end, short.first);
+    Json::object([
+        ("full", Json::from(full.payload.len())),
+        ("short", Json::from(short.payload.len())),
+    ])
 }
 
 fn table(bytes: &[u8]) -> Json {

@@ -313,6 +313,9 @@ pub(super) fn observe(
     }
     let (entry, _) = text(&job["id"]).split_once('#').unwrap();
     let mut fields = match (entry, access) {
+        ("P12/publication.json", "operation") => {
+            vec![("result", construction::publication(frozen, case))]
+        }
         ("P1/resync-marker.json", "operation") => construction::marker(bytes),
         (name, "operation") if name.starts_with("P1/append-") => construction::dispatch(bytes),
         ("P6/key-id-composite.json", "operation") => records::identifier(bytes),

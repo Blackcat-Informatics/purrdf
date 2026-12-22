@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! P1 and P7 construction recipes. Only the P1 dispatch probes take file bytes.
+//! P1 and P7 construction recipes and P12 publication operations.
 
 use super::Json;
 use crate::v2::{
@@ -111,9 +111,9 @@ pub(super) fn marker(input: &[u8]) -> Fields {
     )]
 }
 
-pub(super) fn sealed() -> Fields {
+fn sealed_blob(input: &[u8]) -> (Vec<u8>, sealing::SealingInputs) {
     use sealing::{SealingInputs, SegmentInput, SegmentKey};
-    let k = [0x68; 32];
+    let k = purrdf_hash::blake3::derive_key("test member", input);
     let key = SegmentKey::from_bytes(k);
     let id = [9; 32];
     let mut writer = RecipientWriter::new(Vec::new()).unwrap();
@@ -125,10 +125,9 @@ pub(super) fn sealed() -> Fields {
             context: b"member evidence",
         })
         .unwrap();
-    let member = ValueName::of(b"row");
     let mut nonce = 0;
     writer
-        .add_private_blob(&id, b"row", || {
+        .add_private_blob(&id, input, || {
             nonce += 1;
             Ok(nonce)
         })
@@ -138,6 +137,12 @@ pub(super) fn sealed() -> Fields {
         .unwrap();
     let bytes = writer.into_inner();
     let keys = SealingInputs::new(&[SegmentInput { id, key: &k }], &[]).unwrap();
+    (bytes, keys)
+}
+
+pub(super) fn sealed() -> Fields {
+    let member = ValueName::of(b"row");
+    let (bytes, keys) = sealed_blob(b"row");
     let [opaque, opened] = [None, Some(&keys)].map(|granted| {
         let graph = whole(&bytes, granted);
         assert_eq!(
@@ -155,6 +160,62 @@ pub(super) fn sealed() -> Fields {
     });
     assert_eq!(opaque, opened);
     vec![("p8_28_findings", opened)]
+}
+
+pub(super) fn publication(frozen: &super::super::Frozen, case: &Json) -> Json {
+    use super::text;
+    use crate::v2::{Visibility, state};
+    let examples = frozen.description("P12/executables.json");
+    let releases = ["wasm", "lua"].map(|name| {
+        let example = super::super::array(&examples["cases"])
+            .iter()
+            .find(|row| text(&row["label"]) == name)
+            .unwrap();
+        let bytes = frozen.bytes(&format!("P12/{}", text(&example["input_file"])));
+        (example, bytes)
+    });
+    if text(&case["label"]) != "private-release" {
+        return state::observe_publication(case, &releases);
+    }
+    // P12 section 7 allows exactly one P8 wrapping level. Check that
+    // unsealing restores the original release, then withhold the key.
+    let calls = state::guest::ENTRY_CALLS.get();
+    let mut disclosures = 0;
+    for (record, release) in &releases {
+        let (bytes, keys) = sealed_blob(release);
+        let opened = whole(&bytes, Some(&keys));
+        let member = opened
+            .blobs
+            .iter()
+            .find(|blob| blob.name == ValueName::of(release))
+            .unwrap();
+        assert!(member.bytes.as_ref() == release.as_slice());
+        let inner = whole(&member.bytes, None);
+        let count = inner
+            .frame_wire
+            .iter()
+            .filter(|frame| frame.frame_type == Some(FrameType::Executable as u64))
+            .count();
+        assert_eq!(count, 1, "{}", text(&record["label"]));
+        let denied = whole(&bytes, None);
+        assert!(
+            matches!(denied.visibility,Visibility::Incomplete{unopened_sealed,..} if unopened_sealed > 0)
+        );
+        assert!(denied.blobs.iter().all(|blob| blob.name != member.name));
+        disclosures += denied
+            .frame_wire
+            .iter()
+            .filter(|frame| frame.frame_type == Some(FrameType::Executable as u64))
+            .count();
+    }
+    Json::object([
+        ("visibility", Json::from("opaque")),
+        ("descriptor_disclosures", Json::from(disclosures)),
+        (
+            "guest_calls",
+            Json::from(state::guest::ENTRY_CALLS.get() - calls),
+        ),
+    ])
 }
 
 pub(super) fn parity() -> Fields {

@@ -9,6 +9,8 @@ import {
   ready,
   DataFactory,
   Dataset,
+  ShaclImportError,
+  ShaclProductRefusal,
   shaclValidateToSarif,
   shaclEntail,
   version,
@@ -22,11 +24,30 @@ function canonicalValue(result, receipts) {
 }
 
 function errorRecord(error) {
-  const cause = error?.nativeCause;
-  try {
-    return { error: String(error?.message ?? error), code: error?.code,
-      canonicalizationJson: error?.canonicalizationJson, nativeCauseJson: cause?.json };
-  } finally { cause?.free(); }
+  // The package renders the cause once. Retrying through the handle can
+  // throw before the worker sends the request ID back to the page.
+  const record = {
+    error: String(error?.message ?? error), code: error?.code,
+    canonicalizationJson: error?.canonicalizationJson,
+    executionReceiptJson: error?.executionReceiptJson,
+    canonicalizationJsonUnavailable: Object.hasOwn(error ?? {}, "canonicalizationJsonError"),
+    nativeCauseJsonUnavailable: Object.hasOwn(error ?? {}, "nativeCauseJsonError"),
+  };
+  if (!record.nativeCauseJsonUnavailable) {
+    try { record.nativeCauseJson = error?.nativeCauseJson; }
+    catch { record.nativeCauseJsonUnavailable = true; }
+  }
+  // A SHACL getter would create another owner. Only free a handle
+  // already attached to the error, then release the refusal itself.
+  if (Object.hasOwn(error ?? {}, "nativeCause")) {
+    try { error.nativeCause?.free(); }
+    catch { record.nativeCauseReleaseFailed = true; }
+  }
+  if (error instanceof ShaclImportError || error instanceof ShaclProductRefusal) {
+    try { error.free(); }
+    catch { record.refusalReleaseFailed = true; }
+  }
+  return record;
 }
 
 /** The 9 codecs that can PARSE — every format the engine registers. */
@@ -178,8 +199,8 @@ const HANDLERS = {
               )
             : ds.serialize(f);
       } catch (e) {
-        entry.error = String(e?.message ?? e);
-        if (typeof e?.code === "string") entry.errorCode = e.code;
+        const { code, ...failure } = errorRecord(e);
+        Object.assign(entry, failure, { errorCode: code });
       }
       entry.text = text;
       if (text != null) {

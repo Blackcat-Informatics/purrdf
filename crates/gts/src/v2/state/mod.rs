@@ -31,7 +31,7 @@ mod tests;
 mod transaction;
 
 #[cfg(test)]
-pub(in crate::v2) use tests::executable::observe_executable;
+pub(in crate::v2) use tests::executable::{observe_executable, observe_publication};
 #[cfg(test)]
 pub(in crate::v2) use tests::page::observe_directory;
 #[cfg(test)]

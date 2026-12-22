@@ -685,7 +685,7 @@ fn observe_job(
             ),
         ]);
     }
-    if admission::JOBS.contains(&id) {
+    if matches!(selection, Selection::Publication) || admission::JOBS.contains(&id) {
         return admission::observe(frozen, job, suite, case, &input, &measured);
     }
     if entry == crate::v2::snapshot::witnesses::ENTRY
@@ -936,6 +936,7 @@ enum Selection<'a> {
     Sparse,
     Indexed,
     Primitives,
+    Publication,
     Admission,
     Collection,
 }
@@ -1019,12 +1020,18 @@ fn registry_three_admission_observations() {
 }
 
 const INDEXED_JOBS: usize = 422;
-const PRIMITIVE_JOBS: usize = 59;
+const PRIMITIVE_JOBS: usize = 60;
 
 #[test]
 #[ignore = "requires the authenticated external GTS suite and primitive jobs"]
 fn registry_three_primitive_observations() {
     run_selection(Selection::Primitives);
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and publication jobs"]
+fn registry_three_publication_observations() {
+    run_selection(Selection::Publication);
 }
 
 fn run_selection(selection: Selection<'_>) {
@@ -1051,7 +1058,10 @@ fn run_selection(selection: Selection<'_>) {
                 Some("63242fe03d80efb2e2e1f6b38e9aafcc938e610890de7c82b82de901da91c979")
             }
             Selection::Primitives => {
-                Some("570953d0b7513b13bdad44cc8f2c13072412c20ede3ab786de4b24e61e99fd31")
+                Some("331a6cd68cc08d4e6bbf5f0384d97f857ec1f67c9a8390dda6aad62affeeb939")
+            }
+            Selection::Publication => {
+                Some("e878c4df26f9560960d6dd548006e3ee8d68e94669430f49828545b4c4d9b68b")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -1071,6 +1081,7 @@ fn run_selection(selection: Selection<'_>) {
                 Selection::Recipient => 34,
                 Selection::Authority => 67,
                 Selection::Admission => 48,
+                Selection::Publication => 45,
                 _ => 4_397,
             },
             "current schedule"
@@ -1087,6 +1098,7 @@ fn run_selection(selection: Selection<'_>) {
         let id = text(&job["id"]);
         let (entry, row) = id.rsplit_once('#').expect("case entry and row");
         match selection {
+            Selection::Publication if text(&job["input_file"]) != entry => continue,
             Selection::Admission if !admission::JOBS.contains(&id) => continue,
             Selection::Collection if entry != collection::ENTRY => continue,
             Selection::DirectForward if !forward_result(job) => continue,
@@ -1184,7 +1196,10 @@ fn run_selection(selection: Selection<'_>) {
             inputs.as_ref(),
             document,
         );
-        if matches!(selection, Selection::Storage | Selection::Admission) {
+        if matches!(
+            selection,
+            Selection::Storage | Selection::Admission | Selection::Publication
+        ) {
             for field in array(&job["fields"]).iter().map(text) {
                 let companion;
                 let expected =
@@ -1215,6 +1230,7 @@ fn run_selection(selection: Selection<'_>) {
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
             Selection::Admission => admission::JOBS.len(),
+            Selection::Publication => 19,
             Selection::Collection => 9,
             Selection::Primitives => PRIMITIVE_JOBS,
             Selection::Indexed => INDEXED_JOBS,

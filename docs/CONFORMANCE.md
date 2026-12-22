@@ -39,9 +39,10 @@ archive in a separate directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 528 selected jobs from 98 descriptions. The
+supplier checker on 529 selected jobs from 99 descriptions. The
 native harness compares 46 detached authority operations from two
-descriptions and 32 admission jobs from 13 descriptions. These
+descriptions, 32 admission jobs from 13 descriptions and 19 publication
+operations from one description. These
 selections have their own authenticated schedules. The P7 stream
 entries cover three work-credit jobs and ten prefix jobs. Treat these
 13 results as diagnostics. File acceptance requires registry 3 in every
@@ -60,7 +61,7 @@ The comparison rejects duplicate identities and missing fields.
 | P5 string indexes | 26 | Twenty reads across both access modes and six key sets |
 | P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
 | P5 range roots and proofs | 55 | Every prefix root, inclusion and consistency proof bytes, detached verification and findings |
-| P5 parity | 3 | Field tables, matrix coefficients and two erased data shards |
+| P5 parity | 4 | Field tables, matrix coefficients, two erased data shards and encoded span sizes |
 | P6 signatures | 4 | Composite key identity, subject, message representative, deterministic signature and verification |
 | P7 admission and records | 19 | Closing indexes, sealed storage, custody, append lineage, dedicated segments, empty input and two example declarations |
 | P8 sealing | 31 | Standalone cipher, HMAC, key schedule, recipient key length and X-Wing known answers |
@@ -76,6 +77,7 @@ The comparison rejects duplicate identities and missing fields.
 | P10 descriptor witnesses | 10 | Display labels, lexical keys, tokens, scope, duplicate entries and posting lists |
 | P12 directory boundaries | 5 | Directory digest, proof bytes, chunk length and sibling count for 31 to 4096 pages |
 | P12 executable releases | 4 | Inert inspection, Wasm and Lua publication, absent code and unsupported runtime |
+| P12 publication operations | 19 | Private release visibility, interrupted decisions, arithmetic, guest calls and resource limits |
 | PF-files safe extraction | 22 | Component mapping, collisions, link order, metadata, resolution and publication decisions |
 | PF-files publication | 8 | Simulated exchange failures, guarded reversal and authorized recovery of both orientations |
 | PF-stream examples | 2 | Encoded stream and container profile findings |
@@ -393,7 +395,7 @@ To compare all observed jobs together, run
 cat "$OUT/whole.jsonl" "$OUT/forward.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
   "$OUT/prefix.observed.jsonl" "$OUT/indexed.observed.jsonl" \
   "$OUT/recipient.observed.jsonl" "$OUT/authority.observed.jsonl" "$OUT/admission.observed.jsonl" \
-  "$OUT/primitives.observed.jsonl" \
+  "$OUT/primitives.observed.jsonl" "$OUT/publication.observed.jsonl" \
   "$OUT/storage/storage.observed.jsonl" "$OUT/collection.jsonl" \
   "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
   "$OUT/heads.jsonl" "$OUT/admission.jsonl" > "$OUT/observed.jsonl"
