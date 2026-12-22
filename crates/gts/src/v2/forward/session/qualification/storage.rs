@@ -10,7 +10,7 @@ use purrdf_core::canonical_labelling::{Kind, LabellingCapacity, Limit};
 use purrdf_lex::cbor::head;
 
 use super::{Frozen, Json, Selection, array, digest, hex, run_selection, settings, text};
-use crate::reader::{ConversionCapacity, convert, verify_conversion_proof};
+use crate::reader::{ConversionCapacity, ConversionProof, convert, verify_conversion_proof};
 use crate::v2::{
     CompactionOutcome, FrameType, RdfGraph, ReadGraph, ReadLimits, SegmentWriter, SignatureInputs,
     WholeFileRead, compact, read_core_with_file_outcome,
@@ -18,6 +18,9 @@ use crate::v2::{
 };
 
 pub(super) const CHUNKER: &str = "P4/chunker-restart.json";
+mod conversions;
+pub(super) mod payloads;
+pub(super) use conversions::{CONVERSIONS, conversions, is_conversion};
 pub(super) const CHOICE: &str = "P7/canonical__constants__storage-choice.json";
 pub(super) const READS: &[&str] = &[
     "P4/canon-blob-set-preserved.json#1",
@@ -25,6 +28,9 @@ pub(super) const READS: &[&str] = &[
     "P4/canon-value-region-literals.json#1",
     "P4/canon-value-region-typed-octets.json#1",
     "P7/canonical__construction.json#0",
+    "P7/read__not-this-format.json#0",
+    "P7/read__not-this-format.json#1",
+    "P7/read__not-this-format.json#2",
     "P7/read__sealed-snapshot.json#0",
     "P7/read__sealed-snapshot.json#1",
     "P9/convert__storage-two-converters.json#0",
@@ -189,6 +195,10 @@ fn conversion(source: &[u8], bytes: &[u8], limits: ReadLimits, converter_holds: 
             .unwrap()
             .holds()
     );
+    proof_record(proof)
+}
+
+fn proof_record(proof: ConversionProof) -> Json {
     let mut record = vec![0x84];
     head::write_bytes(&mut record, &proof.source_bytes).unwrap();
     head::write_bytes(&mut record, &proof.content).unwrap();
@@ -206,6 +216,17 @@ pub(super) fn observe(
     limits: ReadLimits,
     holder: bool,
 ) -> Vec<(&'static str, Json)> {
+    if text(&job["id"]).starts_with("P7/read__not-this-format.json#") {
+        assert!(holder);
+        let WholeFileRead::Unopened(input) = file else {
+            panic!("foreign input opened as a segment")
+        };
+        assert!(matches!(
+            input.finding(),
+            crate::v2::FileFinding::NotThisFormat { .. }
+        ));
+        return Vec::new();
+    }
     let WholeFileRead::Opened(opened) = file else {
         panic!("storage input did not open");
     };

@@ -345,7 +345,7 @@ pub(super) fn recipe_content(
     head::write_head(output, head::UNSIGNED, count)
 }
 
-fn gear_table() -> &'static [u64; 256] {
+pub(in crate::v2) fn gear_table() -> &'static [u64; 256] {
     GEAR_TABLE.get_or_init(|| {
         let mut xof = Hasher::new_derive_key("gts2 gear table").finalize_xof();
         core::array::from_fn(|_| {
@@ -394,7 +394,7 @@ impl ChunkScan {
     }
 }
 
-pub(super) fn cut(bytes: &[u8]) -> usize {
+pub(in crate::v2) fn cut(bytes: &[u8]) -> usize {
     if bytes.len() <= MIN_CHUNK {
         return bytes.len();
     }

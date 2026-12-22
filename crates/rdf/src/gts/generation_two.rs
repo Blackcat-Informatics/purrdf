@@ -22,6 +22,12 @@ use purrdf_lex::allocation::{CapacitySpace, Memory, Resident, StorageError, reta
 use crate::gts_language_fold::{FoldSite, record_language_fold_loss};
 use crate::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfTextDirection, TermId};
 
+mod attachments;
+pub use attachments::{
+    AttachmentAnswer, AttachmentCoverage, AttachmentEvidence, AttachmentRelations,
+    AttachmentSearch, AttachmentView, query_gts_attachments,
+};
+
 /// A native RDF dataset and the transport graph that supplied its lines.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -279,13 +285,32 @@ fn project_v2_fold(
 
 fn project_v2_fold_scoped(
     fold: &RdfFold,
+    losses: Option<&mut LossLedger>,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+    scope_base: u64,
+) -> Result<(Arc<RdfDataset>, u64), RdfDiagnostic> {
+    let projected = project_terms(fold, losses, census, scope_base, [])?;
+    Ok((projected.dataset, projected.scope_count))
+}
+
+struct Projection {
+    dataset: Arc<RdfDataset>,
+    scope_count: u64,
+    terms: Vec<TermSlot>,
+}
+
+fn project_terms(
+    fold: &RdfFold,
     mut losses: Option<&mut LossLedger>,
     mut census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     scope_base: u64,
-) -> Result<(Arc<RdfDataset>, u64), RdfDiagnostic> {
+    roots: impl IntoIterator<Item = WireId>,
+) -> Result<Projection, RdfDiagnostic> {
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
-    let mut terms = used_terms(fold, &mut memory)?;
+    let mut roots = roots.into_iter().peekable();
+    let keep_terms = roots.peek().is_some();
+    let mut terms = used_terms(fold, roots, &mut memory)?;
 
     let mut builder = RdfDatasetBuilder::new();
     let mut scopes = FastMap::default();
@@ -402,8 +427,14 @@ fn project_v2_fold_scoped(
             _ => return Err(line_error()),
         }
     }
-    memory.release_vec(terms)?;
-    Ok((builder.freeze()?, scope_count))
+    if !keep_terms {
+        memory.release_vec(std::mem::take(&mut terms))?;
+    }
+    Ok(Projection {
+        dataset: builder.freeze()?,
+        scope_count,
+        terms,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -415,12 +446,16 @@ enum TermSlot {
 
 fn used_terms(
     fold: &RdfFold,
+    roots: impl IntoIterator<Item = WireId>,
     memory: &mut Memory<'_, Resident>,
 ) -> Result<Vec<TermSlot>, RdfDiagnostic> {
     let mut terms = Vec::new();
     let count = fold.terms().len();
     memory.reserve(&mut terms, count)?;
     terms.resize(count, TermSlot::Unused);
+    for id in roots {
+        *terms.get_mut(id.index()).ok_or_else(term_reference_error)? = TermSlot::Needed;
+    }
     mark_used_terms(fold, &mut terms)?;
     Ok(terms)
 }
@@ -434,7 +469,7 @@ pub(crate) fn validate_v2_composites(fold: &RdfFold) -> Result<(), RdfDiagnostic
     }
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
-    let used = used_terms(fold, &mut memory)?;
+    let used = used_terms(fold, [], &mut memory)?;
     for (slot, term) in used.iter().zip(fold.terms()) {
         if let (TermSlot::Needed, Term::Typed { lexical, datatype }) = (slot, term) {
             let Some(Term::Iri(datatype)) = fold.term(*datatype) else {

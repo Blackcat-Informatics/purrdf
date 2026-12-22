@@ -251,11 +251,11 @@ impl Refusal {
     /// error whose fields cannot be rendered is refused under its own code
     /// and says why, rather than losing them silently.
     fn native(error: &(impl StructuredError + std::fmt::Display)) -> Self {
-        match purrdf_validate::native_error::to_json(error) {
+        match crate::operation::native_json(error) {
             Ok(fields) => Self {
                 message: error.to_string(),
                 code: variant_code(error),
-                native_cause_json: Some(fields.to_string()),
+                native_cause_json: Some(fields),
             },
             Err(inspection) => Self::host(
                 format!("{error}; its fields cannot be inspected: {inspection}"),

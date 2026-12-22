@@ -808,29 +808,12 @@ test("inserting a triple term past the dataset's limit is the dataset's typed re
 test("a synchronous failure carries its code; the well-formed neighbour answers", () => {
   const engine = new QueryEngine();
   const ds = Dataset.parse(TRIG, "trig");
-  let parse;
-  try {
-    engine.select(ds, "SELECT WHERE {");
-  } catch (error) {
-    parse = error;
-  }
-  assert.ok(parse instanceof Error);
-  assert.equal(parse.code, "native-sparql-query-parse");
-  assert.match(parse.message, /^error native-sparql-query-parse: /);
-  let unconfigured;
-  try {
-    engine.select(ds, "SELECT * WHERE { SERVICE <https://example.org/sparql> { ?s ?p ?o } }");
-  } catch (error) {
-    unconfigured = error;
-  }
-  assert.equal(unconfigured.code, "native-sparql-service-unconfigured");
-  let update;
-  try {
-    engine.update(ds, "INSERT DATA {").dataset;
-  } catch (error) {
-    update = error;
-  }
-  assert.equal(update.code, "native-sparql-update-parse");
+  assert.throws(() => engine.select(ds, "SELECT WHERE {"), {
+    name: "Error", code: "native-sparql-query-parse", message: /^error native-sparql-query-parse: /,
+  });
+  const service = "SELECT * WHERE { SERVICE <https://example.org/sparql> { ?s ?p ?o } }";
+  assert.throws(() => engine.select(ds, service), { code: "native-sparql-service-unconfigured" });
+  assert.throws(() => engine.update(ds, "INSERT DATA {"), { code: "native-sparql-update-parse" });
   assert.equal(engine.select(ds, "SELECT ?s WHERE { ?s ?p ?o }").rowCount, 3);
 });
 
@@ -843,17 +826,33 @@ test("the synchronous and asynchronous lanes answer and refuse identically", asy
   assert.equal(await engine.queryRawAsync(ds, query).then(result => result.body), engine.queryRaw(ds, query).body);
   const explained = engine.explainQuery(ds, query).body;
   assert.equal(await engine.explainQueryAsync(ds, query).then(result => result.body), explained);
-  let syncError;
+  const failure = await engine.queryAsync(ds, "ASK {").catch(error => error);
+  assert.ok(failure instanceof Error);
+  assert.throws(() => engine.query(ds, "ASK {"), { code: failure.code, message: failure.message });
+});
+
+test("query errors keep their code and receipt when optional records fail", async () => {
+  const engine = new QueryEngine(), ds = new Dataset(), parse = JSON.parse;
+  const fault = new Error("host record refused");
   try {
-    engine.query(ds, "ASK {");
-  } catch (error) {
-    syncError = error;
-  }
-  await assert.rejects(engine.queryAsync(ds, "ASK {"), (error) => {
-    assert.equal(error.message, syncError.message);
-    assert.equal(error.code, syncError.code);
-    return true;
-  });
+    for (const field of ["diagnostic", "presentation"]) {
+      JSON.parse = text => {
+        const record = parse(text);
+        if (field === "diagnostic" ? record?.schema === "purrdf-diagnostic-v1" : record?.messageId) throw fault;
+        return record;
+      };
+      const check = error => {
+        assert.equal(error.code, "native-sparql-query-parse");
+        assert.equal(error[field + "Error"], fault);
+        assert.ok(field === "diagnostic" ? error.presentation : error.diagnostic);
+        return true;
+      };
+      assert.throws(() => engine.query(ds, "ASK {"),
+        e => check(e) && parse(e.executionReceiptJson).state === "not-started");
+      await assert.rejects(engine.queryAsync(ds, "ASK {"),
+        e => check(e) && !!e.evidence.async && e.executionReceipt.state === "not-started");
+    }
+  } finally { JSON.parse = parse; ds.free(); engine.free(); }
 });
 
 // `Dataset.snapshot()` is an independent copy: each side changes alone.

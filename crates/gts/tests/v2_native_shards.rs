@@ -586,6 +586,73 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
         assert_eq!(row.values(), &[("blank", NonZeroU64::new(10).unwrap())]);
         assert_eq!(row.proof(), &[0, 1]);
     }
+    // Two different subjects share a global blank. Their identical inner
+    // pattern fits one consultation, even when the deciding member is missing.
+    for step in [Step::Bind(q), Step::Exists(q)] {
+        let rows = evaluate(p, &[step, steps[1]], limits, &mut read).unwrap();
+        assert_eq!(rows.count(), joined.count());
+        assert_eq!(rows.deciding(), joined.deciding());
+        for (actual, expected) in rows.rows().iter().zip(joined.rows()) {
+            assert_eq!(actual.values(), expected.values());
+            assert_eq!(actual.proof(), expected.proof());
+        }
+    }
+    let mut incomplete = |step, request| {
+        if !matches!(step, 1 | 3) {
+            read(step, request)
+        } else {
+            valid
+                .scan(
+                    &mut reader(bytes!("set-complete")),
+                    &certified,
+                    request,
+                    QuadOrder::Posg,
+                    10,
+                    withheld,
+                )
+                .map(Scan::Shards)
+        }
+    };
+    let uncertain = [Step::NotExists(q), Step::Bind(q)];
+    let pending = evaluate(p, &uncertain, limits, &mut incomplete).unwrap();
+    assert_eq!(pending.count(), Count::LowerBound(0));
+    assert_eq!(pending.ask(), None);
+    assert_eq!(pending.undecided().len(), 2);
+    for outer in pending.undecided() {
+        assert_eq!(outer.proof(), &[0, 1]);
+    }
+    let absent = scan([shared, term(8), term(9), term(empty_id)]);
+    let decided = evaluate(
+        p,
+        &[Step::NotExists(q), Step::Join(absent)],
+        Limits { scans: 3, ..limits },
+        &mut incomplete,
+    )
+    .unwrap();
+    assert_eq!(decided.count(), Count::Exact(0));
+    assert_eq!(decided.deciding(), Some(&[2][..]));
+    assert!(decided.undecided().is_empty());
+    // One undecided subject survives the first filter. The other joins
+    // twice and both products need the missing member at the last filter.
+    let other = scan([Slot::Variable("other"), term(7), shared, Slot::DefaultGraph]);
+    let filters = [Step::Exists(p), Step::Join(other), Step::NotExists(q)];
+    let capacity = Limits { scans: 5, ..limits };
+    assert!(matches!(
+        evaluate(p, &filters, capacity, &mut incomplete),
+        Err(Refusal::Evaluation(SnapshotError::Capacity))
+    ));
+    let full = evaluate(
+        p,
+        &filters,
+        Limits {
+            rows: 3,
+            ..capacity
+        },
+        incomplete,
+    )
+    .unwrap();
+    assert_eq!(full.undecided().len(), 3);
+    assert_eq!(full.count(), Count::LowerBound(0));
     for bound in [
         Limits { rows: 1, ..limits },
         Limits { scans: 1, ..limits },

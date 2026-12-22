@@ -114,6 +114,17 @@ pub struct CompleteSparqlResult<Evidence> {
     pub evidence: RetainedEvidence<Evidence>,
 }
 
+impl<Evidence: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for CompleteSparqlResult<Evidence>
+{
+    purrdf_hash::error_visit! {
+        @record self { result, evidence } => "sparql-complete" {
+            "result" => Record(&self.result),
+            "evidence" => Record(&*self.evidence),
+        }
+    }
+}
+
 impl<Evidence> CompleteSparqlResult<Evidence> {
     /// Decompose the completeness certificate into result and evidence.
     #[must_use]

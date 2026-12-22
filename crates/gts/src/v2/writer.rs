@@ -27,6 +27,8 @@ use super::{
 
 mod append;
 mod blob;
+#[cfg(test)]
+pub(super) use blob::{cut, gear_table};
 mod compact;
 mod compression;
 mod container;
@@ -34,6 +36,8 @@ mod cosign;
 mod dictionary;
 mod files;
 mod index;
+#[cfg(test)]
+pub(super) use index::tests::index_admission;
 mod index_frames;
 mod indexed_blob;
 mod live_terms;
@@ -41,6 +45,8 @@ mod orphan;
 mod packs;
 mod positions;
 mod rdf;
+#[cfg(test)]
+pub(super) use rdf::iri_payload;
 pub(super) use rdf::write_value;
 mod references;
 mod resync;

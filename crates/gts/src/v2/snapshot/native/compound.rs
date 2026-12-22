@@ -312,7 +312,8 @@ impl<'a> Solutions<'a> {
     pub fn rows(&self) -> &[Witness<'a>] {
         &self.rows
     }
-    /// Outer mappings left undecided by the last existence filter.
+    /// Outer mappings left undecided by existence filters, in plan order.
+    /// A complete empty join discharges all earlier uncertainty.
     #[must_use]
     pub fn undecided(&self) -> &[Witness<'a>] {
         &self.undecided
@@ -352,7 +353,7 @@ impl<'a> Solutions<'a> {
 /// limits remain the responsibility of the scan provider.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Maximum observed rows in any one primitive or intermediate bag.
+    /// Maximum rows in any primitive, intermediate bag or retained undecided bag.
     pub rows: usize,
     /// Cumulative number of primitive consultations.
     pub scans: usize,
@@ -375,6 +376,7 @@ where
         &mut self,
         step: usize,
         pattern: Pattern<'a>,
+        existence_only: bool,
     ) -> Result<(bool, Vec<Witness<'a>>), Refusal> {
         let source = pattern.source;
         if self.source.state != source.state
@@ -402,6 +404,9 @@ where
         for &row in rows {
             if let Some(solution) = pattern.witness(row, index)? {
                 push(&mut observed, solution).map_err(SnapshotError::from)?;
+                if existence_only {
+                    break;
+                }
             }
         }
         push(&mut self.output.scans, answer).map_err(SnapshotError::from)?;
@@ -417,10 +422,11 @@ where
     }
 
     fn join(&mut self, step: usize, right: Pattern<'a>) -> Result<(), Refusal> {
-        let (complete, rows) = self.scan(step, right)?;
+        let (complete, rows) = self.scan(step, right, false)?;
         let left = core::mem::take(&mut self.output.rows);
         if complete && rows.is_empty() {
             self.output.complete = true;
+            self.output.undecided.clear();
             self.output.deciding.clear();
             push(&mut self.output.deciding, self.output.scans.len() - 1)
                 .map_err(SnapshotError::from)?;
@@ -452,21 +458,38 @@ where
         mode: Step<'a>,
         inner: Pattern<'a>,
     ) -> Result<(), Refusal> {
+        // QS-17. One step fixes the source, manifest and variable names.
+        // Only substituted ranks can change, including the graph rank.
+        // Keep the first consultation in driver order, even if incomplete.
+        let binding = matches!(mode, Step::Bind(_));
+        let mut probes = crate::FastMap::default();
         for mut outer in core::mem::take(&mut self.output.rows) {
-            let index = self.output.scans.len();
-            let (complete, rows) = self.scan(step, inner.substitute(&outer))?;
-            if matches!(mode, Step::Bind(_)) {
-                self.output.complete &= complete;
+            let pattern = inner.substitute(&outer);
+            let key = pattern.native()?.ranks();
+            let (index, complete, rows) = if let Some(probe) = probes.get(&key) {
+                probe
+            } else {
+                let index = self.output.scans.len();
+                let (complete, rows) = self.scan(step, pattern, !binding)?;
+                probes.try_reserve(1).map_err(SnapshotError::from)?;
+                probes.entry(key).or_insert((index, complete, rows))
+            };
+            if binding {
+                self.output.complete &= *complete;
                 for row in rows {
-                    self.emit(outer.combine(&row)?)?;
+                    self.emit(outer.combine(row)?)?;
                 }
-            } else if rows.is_empty() && !complete {
+            } else if rows.is_empty() && !*complete {
+                if self.output.undecided.len() == self.limits.rows {
+                    return Err(SnapshotError::Capacity.into());
+                }
                 self.output.complete = false;
+                push(&mut outer.proof, *index).map_err(SnapshotError::from)?;
                 push(&mut self.output.undecided, outer).map_err(SnapshotError::from)?;
             } else if rows.is_empty() == matches!(mode, Step::NotExists(_)) {
                 // The inner consultation supplies either one positive witness or
                 // complete absence. Do not project its private variables.
-                push(&mut outer.proof, index).map_err(SnapshotError::from)?;
+                push(&mut outer.proof, *index).map_err(SnapshotError::from)?;
                 self.emit(outer)?;
             }
         }
@@ -499,8 +522,9 @@ impl Solutions<'_> {
 /// zero. Later steps are numbered from one, including projections. Supply
 /// a certified native scan or global shard scan for the requested pattern
 /// and the corresponding step's manifest. Keep the same physical limits
-/// throughout. A correlated step can issue several requests. Each answer
-/// occupies one position in the proof transcript. A deciding empty operand
+/// throughout. Each correlated step consults each distinct substituted
+/// pattern once, in first occurrence order. Equal substitutions share
+/// one proof index and retain every outer mapping. A deciding empty operand
 /// prevents later requests.
 ///
 /// # Errors
@@ -526,13 +550,10 @@ pub fn evaluate<'a>(
             complete: false,
         },
     };
-    (op.output.complete, op.output.rows) = op.scan(0, first)?;
+    (op.output.complete, op.output.rows) = op.scan(0, first, false)?;
     for (index, &step) in steps.iter().enumerate() {
         if op.output.complete && op.output.rows.is_empty() {
             break;
-        }
-        if !matches!(step, Step::Project { .. }) {
-            op.output.undecided.clear();
         }
         match step {
             Step::Join(right) => op.join(index + 1, right)?,

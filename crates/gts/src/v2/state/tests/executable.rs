@@ -539,13 +539,7 @@ fn compilation_and_initialization_fail_before_guest_calls() {
     })) if requested == (1 << 32) + 25)
     );
     assert_eq!(charges.unwrap().execution[2], 0);
-    for (runtime, source) in [
-        ("lua-5.4", &b"return {run=function(h) return @ end}"[..]),
-        (
-            "wasm-core-1",
-            &b"\0asm\x01\0\0\0\x01\x05\xff\xff\xff\xff\x0f"[..],
-        ),
-    ] {
+    for (runtime, source) in INVALID_PROGRAMS {
         let (failure, charges) = run_program(runtime, source, |_| {});
         assert!(matches!(failure, Err(Failure::Refused(Error::Invalid))));
         assert_eq!(charges.unwrap().execution[2], 0);
@@ -582,17 +576,8 @@ fn compilation_and_initialization_fail_before_guest_calls() {
 
 #[test]
 fn wasm_checks_the_full_region_and_the_transfer_width_before_copying() {
-    // One defined memory and an entry returning read(handle, 2, 7, 1, address, capacity).
-    const READ: &[u8] = b"\0asm\x01\0\0\0\
-        \x01\x10\x02\x60\x06\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f\x60\x01\x7f\x01\x7f\
-        \x02\x0c\x01\x03gts\x04read\0\0\x03\x02\x01\x01\x05\x04\x01\x01\x01\x01\
-        \x07\x10\x02\x06memory\x02\0\x03run\0\x01";
     for (address, capacity, trapped) in [(0_u8, 2_u8, true), (0x7f, 3, true), (0, 3, false)] {
-        let body = [
-            10, 18, 1, 16, 0, 0x20, 0, 0x41, 2, 0x41, 7, 0x41, 1, 0x41, address, 0x41, capacity,
-            0x10, 0, 0x0b,
-        ];
-        let (result, charges) = run_program("wasm-core-1", &[READ, &body].concat(), |_| {});
+        let (result, charges) = run_program("wasm-core-1", &wasm_read(address, capacity), |_| {});
         assert_eq!(charges.unwrap().execution[2], 1);
         // A successful read returns its byte count, a nonzero entry status.
         if trapped {
@@ -821,4 +806,32 @@ fn invoking_a_stale_descriptor_requires_available_code_before_pin_comparison() {
         ));
         assert!(work.guest_charges().is_none());
     }
+}
+
+mod publication;
+pub(in crate::v2) use publication::observe as observe_publication;
+const INVALID_PROGRAMS: [(&str, &[u8]); 2] = [
+    ("lua-5.4", b"return {run=function(h) return @ end}"),
+    (
+        "wasm-core-1",
+        b"\0asm\x01\0\0\0\x01\x05\xff\xff\xff\xff\x0f",
+    ),
+];
+fn wasm_read(address: u8, capacity: u8) -> Vec<u8> {
+    wasm_transfer(b"\x02\x0c\x01\x03gts\x04read\0\0", address, capacity)
+}
+
+// One memory and an entry returning the imported transfer for field 2, index 7.
+fn wasm_transfer(import: &[u8], address: u8, capacity: u8) -> Vec<u8> {
+    const TYPES: &[u8] = b"\0asm\x01\0\0\0\
+        \x01\x10\x02\x60\x06\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f\x60\x01\x7f\x01\x7f";
+    const ENTRY: &[u8] = b"\x03\x02\x01\x01\x05\x04\x01\x01\x01\x01\
+        \x07\x10\x02\x06memory\x02\0\x03run\0\x01";
+
+    let body = [
+        10, 18, 1, 16, 0, 0x20, 0, 0x41, 2, 0x41, 7, 0x41, 1, 0x41, address, 0x41, capacity, 0x10,
+        0, 0x0b,
+    ];
+
+    [TYPES, import, ENTRY, &body].concat()
 }

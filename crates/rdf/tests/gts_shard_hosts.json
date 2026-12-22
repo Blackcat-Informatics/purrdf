@@ -1,0 +1,20 @@
+[
+  {
+    "file": "set-complete",
+    "source": "source",
+    "state": "9d48e70edd10babe11cd8a421fa810f636236aeb6a2a1f67bbf51b5dc8716d65",
+    "publication": "bc8f4dc0cf331c226c131ef67b8df9c6f7996f7ca7dcc550ae6fe14483d79297"
+  },
+  {
+    "file": "right",
+    "source": "right-source",
+    "state": "fa5165950af4f1e14a18483765b6f40658e6be308135619164d0b9b83e1c072e",
+    "publication": "dc96d5d7c6f389ea0de0012700b2184ad0ed26c7c7895447b550b2afe959407b"
+  },
+  {
+    "file": "left",
+    "source": "left-source",
+    "state": "d70ee6755269e5085541181c6ef91db4bac677f16156598818cdff6694a6c0af",
+    "publication": "d33d0ee9f6c88c864a449f521adc1dde8f030d3f46b34ded316d25084871988e"
+  }
+]

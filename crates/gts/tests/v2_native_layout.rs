@@ -40,6 +40,118 @@ fn source() -> SnapshotProjection {
     )
 }
 
+#[test]
+fn http_discovery_checks_the_immutable_extent_and_tag_before_reading_each_body() {
+    use purrdf_gts::v2::snapshot::{HttpRangeResponse, HttpSnapshot};
+
+    struct Reply<'a> {
+        status: u16,
+        fields: Vec<(&'static str, String)>,
+        body: Option<&'a [u8]>,
+    }
+    impl io::Read for Reply<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.body.as_mut().expect("unadmitted HTTP body").read(out)
+        }
+    }
+    impl HttpRangeResponse for Reply<'_> {
+        fn status(&self) -> u16 {
+            self.status
+        }
+        fn headers(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+            self.fields
+                .iter()
+                .map(|(k, v)| (k.as_bytes(), v.as_bytes()))
+        }
+    }
+
+    let (bytes, pin) = SnapshotWriter::new(Vec::new(), 0, 4096)
+        .unwrap()
+        .publish(&[])
+        .unwrap();
+    let base = (1_u64 << 53) + 1;
+    let extent = base + bytes.len() as u64;
+    let tag = r#""fixed""#;
+    for case in [
+        "ok",
+        "ignored",
+        "moved",
+        "extent",
+        "short",
+        "duplicate",
+        "encoded",
+        "multipart",
+        "withheld",
+        "limit",
+        "weak",
+    ] {
+        let limits = SnapshotBounds {
+            requests: if case == "limit" { 1 } else { 2 },
+            ..BOUNDS
+        };
+        let requested = if case == "weak" { r#"W/"fixed""# } else { tag };
+        let reader = HttpSnapshot::reader(extent, requested.as_bytes(), limits, |request| {
+            assert_eq!(request.if_match, tag.as_bytes());
+            let (first, last) = (request.first, request.last);
+            let slice = &bytes
+                [usize::try_from(first - base).unwrap()..=usize::try_from(last - base).unwrap()];
+            let mut response = Reply {
+                status: 206,
+                fields: vec![
+                    ("ETag", tag.into()),
+                    ("content-range", format!("Bytes {first}-{last}/{extent}")),
+                    ("Content-Length", slice.len().to_string()),
+                    ("Content-Type", "application/octet-stream".into()),
+                ],
+                body: None,
+            };
+            if last == extent - 1 {
+                assert_eq!(first, extent - 11);
+                response.body = Some(slice);
+            } else {
+                match case {
+                    "ignored" => response.status = 200,
+                    "moved" => response.fields[0].1 = r#""changed""#.into(),
+                    "extent" => {
+                        response.fields[1].1 = format!("bytes {first}-{last}/{}", extent - 1);
+                    }
+                    "short" => response.body = Some(&slice[..2]),
+                    "duplicate" => response
+                        .fields
+                        .push(("Content-Range", response.fields[1].1.clone())),
+                    "encoded" => response.fields.push(("Content-Encoding", "gzip".into())),
+                    "multipart" => {
+                        response.fields[3].1 = "Multipart/ByteRanges ; boundary=x".into();
+                    }
+                    "withheld" => response.status = 503,
+                    "ok" => response.body = Some(slice),
+                    _ => panic!("unadmitted HTTP request"),
+                }
+            }
+            Ok(response)
+        });
+        if case == "weak" {
+            assert!(matches!(reader, Err(SnapshotError::Identity)));
+            continue;
+        }
+        let mut reader = reader.unwrap();
+        let result = reader.open(BootstrapRead::Exact, Some(pin));
+        assert_eq!(reader.traffic().requests, limits.requests);
+        match case {
+            "ok" => assert_eq!(result.unwrap().publication(), pin),
+            "ignored" => assert!(matches!(result, Err(SnapshotError::HttpStatus(200)))),
+            "moved" => assert!(matches!(result, Err(SnapshotError::Identity))),
+            "short" => assert!(matches!(
+                result,
+                Err(SnapshotError::ResponseLength { received: 2, .. })
+            )),
+            "withheld" => assert!(matches!(result, Err(SnapshotError::Withheld))),
+            "limit" => assert!(matches!(result, Err(SnapshotError::Capacity))),
+            _ => assert!(matches!(result, Err(SnapshotError::HttpHeaders))),
+        }
+    }
+}
+
 fn range(data: &[u8], deny: Option<u64>) -> SnapshotReader<impl SnapshotRangeInput + '_> {
     bounded_range(data, BOUNDS, deny, |_| {})
 }

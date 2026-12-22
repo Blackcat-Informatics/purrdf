@@ -36,6 +36,7 @@ use purrdf::{
 use purrdf_core::xsd_regex::xpath::Profile;
 use purrdf_core::{DiagnosticPresentation, RdfDiagnostic, SparqlResult};
 use purrdf_lex::allocation::{Memory, Resident};
+use purrdf_lex::json;
 use purrdf_sparql_eval::protocol::{FailureCode, negotiate};
 use purrdf_sparql_eval::{
     GovernedOutcome, GovernedUpdateOutcome, GraphResolver, NativeSparqlEngine, QueryGovernors,
@@ -54,6 +55,22 @@ use crate::shacl::{
     ShaclChangeValidation, ShaclEntailment, ShaclNodeExprOutcome, ShaclRefusal, ShaclRulesInference,
 };
 
+fn compact(value: &json::Value) -> Result<String, purrdf_lex::allocation::StorageError> {
+    json::write_with_memory(
+        value,
+        json::Format::COMPACT,
+        &mut Memory::new(&mut Resident),
+    )
+}
+
+/// Keep both record construction and compact serialization fallible.
+pub(crate) fn native_json(
+    record: &dyn purrdf_hash::error::StructuredError,
+) -> Result<String, purrdf_validate::native_error::InspectionError> {
+    let value = purrdf_validate::native_error::to_json(record)?;
+    Ok(compact(&value)?)
+}
+
 /// Original diagnostic-backed native cause under its retained admission.
 /// The existing shipped JavaScript name remains unchanged.
 #[wasm_bindgen]
@@ -70,9 +87,7 @@ impl YamlSourceCause {
             .diagnostic
             .native_cause()
             .ok_or_else(|| JsError::new("YAML source diagnostic has no native cause"))?;
-        purrdf_validate::native_error::to_json(cause)
-            .map(|value| value.to_string())
-            .map_err(|error| JsError::new(&error.to_string()))
+        native_json(cause).map_err(|error| JsError::new(&error.to_string()))
     }
 }
 
@@ -347,17 +362,13 @@ impl JobError {
             .native_diagnostic()
             .and_then(RdfDiagnostic::native_cause)
         {
-            return purrdf_validate::native_error::to_json(cause)
-                .map(|value| Some(value.to_string()))
+            return native_json(cause)
+                .map(Some)
                 .map_err(|error| JsError::new(&error.to_string()));
         }
         self.native_canonical_cause
             .as_deref()
-            .map(|cause| {
-                purrdf_validate::native_error::to_json(cause)
-                    .map(|value| value.to_string())
-                    .map_err(|error| JsError::new(&error.to_string()))
-            })
+            .map(|cause| native_json(cause).map_err(|error| JsError::new(&error.to_string())))
             .transpose()
     }
 
@@ -430,72 +441,66 @@ impl JobError {
     /// The failure's typed presentation as its JSON record (`messageId`, typed
     /// `parameters` with exact integers as decimal strings, nested `detail`), or `None`
     /// when it carries none.
-    pub(crate) fn presentation_json(&self) -> Option<String> {
+    pub(crate) fn presentation_json(&self) -> Option<Result<String, JsError>> {
         self.presentation
             .as_ref()
-            .map(|presentation| presentation.to_json().to_string())
+            .map(|presentation| compact(&presentation.to_json()).map_err(JsError::from))
     }
 
     /// The original diagnostic record. Capacity counts remain decimal
     /// strings, including values wider than either a JavaScript number or a native ID.
-    pub(crate) fn diagnostic_json(&self) -> Option<String> {
-        Some(self.diagnostic.to_json().to_string())
+    pub(crate) fn diagnostic_json(&self) -> Result<String, JsError> {
+        compact(&self.diagnostic.to_json()).map_err(JsError::from)
     }
 
-    /// The JavaScript error this failure is thrown as: its message, its `code`, and,
-    /// when it carries one, its typed `presentation`.
+    /// Keep the operation's code and receipts even if an optional record fails.
     pub(crate) fn to_js(&self) -> JsValue {
         let error = CodedError::new(&self.rendered());
+        error.set_code(self.code());
         if let Some(receipt) = &self.execution_receipt {
             error.set_execution_receipt_json(receipt);
         }
-        error.set_code(self.code());
-        if let Some(record) = self.diagnostic_json() {
-            match json_parse(&record) {
-                Ok(diagnostic) => error.set_diagnostic(&diagnostic),
-                // Match the asynchronous adapter: failure to construct the required
-                // record is thrown, never a successful but incomplete storage error.
-                Err(refusal) => return refusal,
-            }
+        if let Some(receipts) = &self.canonicalization_json {
+            error.set_canonicalization_json(receipts);
         }
-        // The record is this crate's own deterministic JSON, so `JSON.parse` accepts it;
-        // were it ever refused, the error is still thrown with its message and code.
-        if let Some(record) = self.presentation_json()
-            && let Ok(presentation) = json_parse(&record)
+        let parse = |record: Result<String, JsError>| json_parse(&record?);
+        error.attach(
+            "diagnostic",
+            "diagnosticError",
+            parse(self.diagnostic_json()),
+        );
+        if let Some(record) = self.presentation_json() {
+            error.attach("presentation", "presentationError", parse(record));
+        }
+        if let Some(fields) = self.native_cause_json().transpose() {
+            error.attach(
+                "nativeCauseJson",
+                "nativeCauseJsonError",
+                fields.map(JsValue::from).map_err(JsValue::from),
+            );
+        }
+        if let Some(cause) = self.native_cause().transpose() {
+            error.attach(
+                "nativeCause",
+                "nativeCauseError",
+                cause.map_err(JsValue::from),
+            );
+        }
+        error.into()
+    }
+}
+
+impl CodedError {
+    // Preserve the secondary exception itself. Rendering it could fail for the same reason.
+    pub(crate) fn attach(&self, field: &str, failure: &str, value: Result<JsValue, JsValue>) {
+        let refusal = match value
+            .and_then(|v| crate::host::reflect_set(self.as_ref(), &JsValue::from_str(field), &v))
         {
-            error.set_presentation(&presentation);
-        }
-        let error = error.into();
-        let error = match self.canonicalization_json.as_deref() {
-            Some(receipts) => crate::canonical::attach_evidence(
-                error,
-                receipts,
-                self.native_canonical_cause.as_deref(),
-            ),
-            None => error,
+            Ok(true) => return,
+            Ok(false) => JsError::new("cannot attach operation evidence").into(),
+            Err(error) => error,
         };
-        let attach = || -> Result<JsValue, JsValue> {
-            if self.native_diagnostic().is_some() {
-                let fields = self
-                    .native_cause_json()?
-                    .expect("original native cause is present");
-                if !crate::host::reflect_set(
-                    &error,
-                    &JsValue::from_str("nativeCauseJson"),
-                    &JsValue::from_str(&fields),
-                )? {
-                    return Err(JsError::new("cannot attach native cause fields").into());
-                }
-                let cause = self
-                    .native_cause()?
-                    .expect("original native cause is present");
-                if !crate::host::reflect_set(&error, &JsValue::from_str("nativeCause"), &cause)? {
-                    return Err(JsError::new("cannot retain original native cause").into());
-                }
-            }
-            Ok(error)
-        };
-        attach().unwrap_or_else(core::convert::identity)
+        self.set_failure(failure, &refusal);
     }
 }
 
@@ -503,7 +508,7 @@ impl JobError {
 extern "C" {
     /// The host's `Error` constructor: a failure is a real `Error` carrying its code.
     #[wasm_bindgen(js_name = Error)]
-    type CodedError;
+    pub(crate) type CodedError;
 
     #[wasm_bindgen(constructor, js_class = "Error")]
     fn new(message: &str) -> CodedError;
@@ -517,11 +522,11 @@ extern "C" {
     #[wasm_bindgen(method, setter = nativeCauseJson)]
     fn set_native_cause_json(this: &CodedError, cause: &str);
 
-    #[wasm_bindgen(method, setter = diagnostic)]
-    fn set_diagnostic(this: &CodedError, diagnostic: &JsValue);
+    #[wasm_bindgen(method, setter = canonicalizationJson)]
+    fn set_canonicalization_json(this: &CodedError, receipts: &str);
 
-    #[wasm_bindgen(method, setter = presentation)]
-    fn set_presentation(this: &CodedError, presentation: &JsValue);
+    #[wasm_bindgen(method, indexing_setter)]
+    pub(crate) fn set_failure(this: &CodedError, field: &str, refusal: &JsValue);
 
     /// The host's `JSON.parse`, which builds a presentation record as a plain object.
     #[wasm_bindgen(catch, js_namespace = JSON, js_name = parse)]
@@ -1381,7 +1386,7 @@ mod tests {
         ] {
             assert_eq!(error.diagnostic.storage_error(), Some(cause));
             assert_eq!(error.code(), original.code);
-            assert_eq!(error.diagnostic_json().as_deref(), Some(expected.as_str()));
+            assert_eq!(error.diagnostic_json().unwrap(), expected);
             assert!(error.presentation_json().is_none());
         }
         assert_eq!(
@@ -1411,13 +1416,17 @@ mod tests {
             assert!(expected.contains(identity), "{expected}");
             let direct = JobError::diagnostic(original.clone());
             assert_eq!(
-                direct.presentation_json().as_deref(),
+                direct.presentation_json().transpose().unwrap().as_deref(),
                 Some(expected.as_str())
             );
             assert_eq!(direct.rendered(), original.to_string());
             let reasoning = JobError::reasoning(ReasoningError::Query(original.clone()));
             assert_eq!(
-                reasoning.presentation_json().as_deref(),
+                reasoning
+                    .presentation_json()
+                    .transpose()
+                    .unwrap()
+                    .as_deref(),
                 Some(expected.as_str())
             );
             let expected: ReasoningError = ReasoningError::Query(original);

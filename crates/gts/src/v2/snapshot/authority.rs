@@ -42,7 +42,7 @@ pub enum AuthorityRejection {
     Framing(StructuralError),
     /// A deterministic wire field is malformed.
     Wire(WireError),
-    /// The range is not exactly a plain native snapshot frame in registry 3 or later.
+    /// The range is not exactly a plain registry 3 native snapshot frame.
     Envelope,
     /// The recorded frame identity did not verify at this predecessor.
     Link,
@@ -115,7 +115,7 @@ impl<'a> AuthorityFrame<'a> {
             }
             Err(cause) => return Ok(Err(AuthorityRejection::Framing(cause))),
         };
-        if self.registry.get() < 3
+        if self.registry != super::transport::REGISTRY
             || frame.field(FrameField::FrameType) != [19]
             || frame.field(FrameField::Critical) != [0xf4]
             || frame.field(FrameField::Transparent) != [0xf4]

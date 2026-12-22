@@ -4,9 +4,11 @@
 //! A strict RDF query session over a certified P10 public shard set.
 
 mod account;
+mod archive;
 mod pages;
 mod ranges;
 mod terms;
+pub use archive::{ShardArchive, ShardFile};
 pub use terms::ShardTermGuard;
 
 use core::{fmt, num::NonZeroU64};
@@ -67,6 +69,30 @@ pub struct ShardQueryEvidence {
     /// Highest simultaneous charged workspace. This excludes native decode buffers and
     /// per-scan block, translation and evidence scratch.
     pub peak_bytes: u64,
+}
+
+impl purrdf_hash::error::StructuredError for ShardQueryEvidence {
+    purrdf_hash::error_visit! {
+        @record self { selection, traffic, pages, live_bytes, peak_bytes } => "gts-shard-query-evidence" {
+            "history" => Bytes(&self.selection.history),
+            "publication" => Bytes(&self.selection.publication),
+            "state" => Bytes(&self.selection.state),
+            "projection" => Code(match self.selection.variant {
+                purrdf_gts::v2::snapshot::ProjectionVariant::Visible => "visible",
+                purrdf_gts::v2::snapshot::ProjectionVariant::Whole => "whole",
+            }),
+            "dataset" => Bytes(&self.selection.dataset),
+            "manifest" => Bytes(&self.selection.manifest),
+            "requests" => Unsigned(u128::from(self.traffic.requests)),
+            "physical" => ByteCount(u128::from(self.traffic.physical)),
+            "decoded" => ByteCount(u128::from(self.traffic.decoded)),
+            "blocks" => Unsigned(u128::from(self.traffic.blocks)),
+            "verified_frames" => Unsigned(u128::from(self.traffic.verified_frames)),
+            "pages" => Record(&self.pages),
+            "live_bytes" => ByteCount(u128::from(self.live_bytes)),
+            "peak_bytes" => ByteCount(u128::from(self.peak_bytes)),
+        }
+    }
 }
 
 /// A typed refusal to admit or publish an RDF result.

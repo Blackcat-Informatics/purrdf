@@ -99,6 +99,7 @@ mod dataset;
 pub mod entail;
 mod factory;
 mod fixed_state;
+mod gts_shards;
 mod gts_sources;
 mod gts_state;
 mod gts_substrings;
@@ -113,7 +114,7 @@ pub use gts_substrings::{
     GtsJoinedSubstringResult, GtsSubstringDecision, GtsSubstringPlan,
     admit_gts_joined_substring_requests, admit_gts_substring_plan_requests,
     admit_gts_substring_requests, probe_gts_substring_plans, probe_gts_substrings,
-    search_gts_joined_substrings,
+    query_gts_attachments, search_gts_joined_substrings,
 };
 pub use gts_summary::{GtsSummaryPlan, select_gts_summaries};
 pub mod geo;

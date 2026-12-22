@@ -26,6 +26,9 @@ use crate::v2::{
 
 type Digest = [u8; DIGEST_LENGTH];
 
+mod attachments;
+pub use attachments::{AttachmentRead, AttachmentStatus};
+
 #[cfg(test)]
 mod tests;
 

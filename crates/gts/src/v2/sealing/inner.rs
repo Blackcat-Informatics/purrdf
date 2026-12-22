@@ -355,7 +355,7 @@ purrdf_hash::debug_non_exhaustive!(InnerFrame<'_> {});
 purrdf_hash::debug_non_exhaustive!(OpenedInner<'_> {});
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::v2::ReadCapacity;
 
@@ -517,7 +517,12 @@ mod tests {
     }
 
     /// The plaintext of a sealed inner record, padded as the cipher would.
-    fn plain(code: u8, content: &[u8], payload: &[u8], storage: &[u8]) -> Vec<u8> {
+    pub(in crate::v2) fn plain(
+        code: u8,
+        content: &[u8],
+        payload: &[u8],
+        storage: &[u8],
+    ) -> Vec<u8> {
         let mut plain = vec![0x86, code];
         plain.extend_from_slice(content);
         head::write_head(&mut plain, head::UNSIGNED, payload.len() as u64).unwrap();

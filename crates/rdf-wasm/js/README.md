@@ -375,6 +375,22 @@ ownership, and all limits. Complete examples are in
   decimals are exact at any length, where a JavaScript `number` keeps 53 bits; each
   returns `undefined` for an unmapped datatype, a lexical form outside its datatype's
   lexical space, or (comparison only) incomparable values.
+- `queryGtsAttachments` returns the SPARQL result and visible binding
+  inventory as native record JSON. Supply the image, audience, query,
+  binding predicate, index flag, read limits, search tuple and the five
+  key columns used by `probeGtsSubstrings`. The tuple holds the hit
+  predicate, literal bytes and a bigint probe limit per blob. Pass
+  `null` to query bindings alone. See the
+  [visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
+- `new GtsShardInputs(limits)` collects public files under `GtsReadLimits`.
+  Call `add(publicationPin, statePin, bytes, source)` with four
+  `Uint8Array` values for the set and then each member. The pins and
+  history are independently authorized 32-byte values. Call
+  `certify(history, "visible", new BigUint64Array())` to consume the inputs
+  and obtain a `GtsShardSet`. See the [projection and page contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-public-gts-snapshot-shards).
+  `queryJson("ASK { ?s ?p ?o }", "core", 16000000n)` takes the workspace
+  limit in bytes and returns a native result and evidence record as JSON.
+  Integers use decimal strings. Release the set with `free()`.
 - `selectGtsSummaries(bytes, test, text, annotation, form, low, high, octets, segment,
   heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds)` — for
   one range, term or blank-node test, the covered frames of every admitted GTS segment
@@ -664,6 +680,16 @@ an engine diagnostic's own (`native-sparql-query-parse`, `native-sparql-load-den
 message. A running job's cancellation carries `signal.reason` as `error.cause`,
 beside its receipt and evidence. A signal already aborted before the job starts
 retains its original rejection reason.
+
+If the host cannot prepare a diagnostic, presentation or native cause, the
+operation error keeps its code, receipt and other available fields. Read the
+secondary exception from `diagnosticError`, `presentationError`,
+`nativeCauseJsonError` or `nativeCauseError`. A failed asynchronous receipt
+parse leaves the original `executionReceiptJson` and the exception in
+`executionReceiptError`. A synchronous canonicalization refusal carries
+`canonicalizationJson` even if the native cause cannot be rendered. If
+the host refuses to attach that receipt, `canonicalizationJsonError`
+holds the exception. Free any returned `nativeCause` after use.
 
 A SPARQL parse failure also carries its typed condition as `error.presentation`: a
 stable `messageId` (`sparql-parse-lex`, `sparql-parse-syntax`,

@@ -1246,9 +1246,12 @@ export class CanonicalCause {
   free(): void;
 }
 
-/** A canonicalizing request's refusal, with evidence even when no run started. */
+/** A canonicalizing request's refusal. An empty receipt list means no run started. */
 export interface CanonicalizationFailure extends Error {
-  readonly canonicalizationJson: string;
+  readonly canonicalizationJson?: string;
+  readonly canonicalizationJsonError?: unknown;
+  readonly nativeCauseJsonError?: unknown;
+  readonly nativeCauseError?: unknown;
   readonly nativeCauseJson?: string;
   /** Free this owned native cause when the refusal is no longer needed. */
   readonly nativeCause?: CanonicalCause | YamlSourceCause;
@@ -1778,6 +1781,17 @@ export class ServiceCatalog {
  * (`purrdf-wasm-options`, `purrdf-wasm-usage`, …). Switch on `code`, never on `message`.
  */
 export interface PurrdfError extends Error {
+  /** Original exceptions from preparing individual fields of an operation error. */
+  readonly diagnosticError?: unknown;
+  readonly presentationError?: unknown;
+  readonly nativeCauseJsonError?: unknown;
+  readonly nativeCauseError?: unknown;
+  readonly executionReceiptError?: unknown;
+  readonly canonicalizationJsonError?: unknown;
+  readonly canonicalizationJson?: string;
+  readonly nativeCauseJson?: string;
+  /** Free this owned cause when the operation error is no longer needed. */
+  readonly nativeCause?: CanonicalCause | YamlSourceCause;
   readonly executionReceipt?: ExecutionReceipt;
   readonly executionReceiptJson?: string;
   readonly code: string;
@@ -3883,6 +3897,22 @@ export function xsdValueCompare(
   rightDatatype: string,
 ): -1 | 0 | 1 | undefined;
 
+/** Add the public set first, followed by each member and its original source. */
+export class GtsShardInputs {
+  constructor(limits: GtsReadLimits);
+  free(): void;
+  add(publication: Uint8Array, state: Uint8Array, bytes: Uint8Array, source: Uint8Array): void;
+  /** Consumes these files. The page array holds kind, graph, predicate and parameter groups. */
+  certify(history: Uint8Array, projection: "visible" | "whole", pages: BigUint64Array): GtsShardSet;
+}
+
+/** A certified public set with independent transport accounting per query. */
+export class GtsShardSet {
+  private constructor();
+  free(): void;
+  queryJson(query: string, mode: "core" | "accelerator" | "required", workspace: bigint): string;
+}
+
 /**
  * The plan of one admitted GTS segment summary for one test: the covered
  * ordinary frames, and whether a scan may skip their row bodies.
@@ -4239,6 +4269,24 @@ export function probeGtsSubstrings(
   heldPublicKeyLengths: Uint32Array,
   trustedKeyIds: Uint8Array,
 ): GtsSubstringPlan[];
+
+/** SPARQL result and visible binding coverage as native record JSON.
+ * The search tuple holds the hit predicate, literal octets and probe limit per blob.
+ * Pass null to inspect bindings without requiring attachment bytes. */
+export function queryGtsAttachments(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  query: string,
+  bindingIri: string,
+  indexed: boolean,
+  readLimits: GtsReadLimits,
+  search: readonly [string, Uint8Array, bigint] | null,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): string;
 
 /** An owned search result for one ordered stream of exact GTS occurrences. */
 export class GtsJoinedSubstringResult {

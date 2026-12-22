@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use purrdf_core::{DatasetView, GraphMatch, SparqlRequest, SparqlResult, TermValue, ViewTermId};
 use purrdf_gts::v2::snapshot::native::{NativeShardSet, ShardBound};
 use purrdf_gts::v2::snapshot::{
-    BootstrapRead, SnapshotBounds, SnapshotError, SnapshotProjection, SnapshotRangeInput,
-    SnapshotReader,
+    BootstrapRead, SnapshotBinding, SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotOffer,
+    SnapshotProjection, SnapshotRangeInput, SnapshotReader, SnapshotSelector, SnapshotWriter,
 };
 use purrdf_hash::hex;
 use purrdf_rdf::gts::{
@@ -103,6 +103,70 @@ fn request(query: &str) -> SparqlRequest<'_> {
     }
 }
 
+fn offer(source: &SnapshotProjection, manifest: SnapshotLocation) -> SnapshotOffer {
+    SnapshotOffer {
+        binding: SnapshotBinding {
+            manifest,
+            state: *source.state(),
+            variant: source.variant(),
+            authority: None,
+        },
+        dataset: *source.dataset_digest(),
+        position: (0, 1),
+    }
+}
+
+// A resolver opens one immutable object even when two ranges use
+// different source states from that publication.
+fn shared_members(
+    global: &SnapshotProjection,
+    left: &SnapshotProjection,
+    right: &SnapshotProjection,
+) -> (Vec<u8>, Vec<u8>) {
+    use purrdf_gts::v2::snapshot::native::{NativePacking, QuadOrder, ShardInput};
+
+    let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let offers = [left, right].map(|local| {
+        let manifest = writer
+            .write_native_layout(local, NativePacking::default(), &[])
+            .unwrap();
+        offer(local, manifest)
+    });
+    let (members, pin) = writer.publish(&offers).unwrap();
+    let log = Requests::default();
+    let (size, input) = object(&members, 0, &log);
+    let mut reader = SnapshotReader::new(size, LIMITS.transport, input);
+    let catalog = reader.open(BootstrapRead::Exact, Some(pin)).unwrap();
+    let [a, b] = [left, right].map(|local| {
+        let selector = SnapshotSelector::State(local.variant(), *local.state());
+        reader.select(&catalog, Some(selector)).unwrap().unwrap()
+    });
+    drop(reader);
+    let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let layout = writer
+        .write_shard_set(
+            global,
+            QuadOrder::Spog,
+            &[
+                ShardInput {
+                    source: left,
+                    selected: &a,
+                    upper: ShardBound::Key([1, 7, 12, 5]),
+                    blank_map: &[(0, 0)],
+                },
+                ShardInput {
+                    source: right,
+                    selected: &b,
+                    upper: ShardBound::End,
+                    blank_map: &[(0, 1), (1, 0)],
+                },
+            ],
+            NativePacking::default(),
+        )
+        .unwrap();
+    (writer.publish(&[offer(global, layout)]).unwrap().0, members)
+}
+
 #[test]
 fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_members() {
     let source = visible_snapshot_projection(
@@ -149,6 +213,81 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
         };
         (variables, rows)
     };
+    // A byte-buffer host receives its pins independently of the files.
+    // Reconstruct the two local sources even when supplied in reverse order.
+    let file = |bytes: &[u8], source: &[u8], state: &[u8; 32]| {
+        let (extent, input) = object(bytes, 0, &certification);
+        let mut io = SnapshotReader::new(extent, LIMITS.transport, input);
+        let publication = io.open(BootstrapRead::Exact, None).unwrap().publication();
+        purrdf_rdf::gts::ShardFile {
+            publication,
+            state: *state,
+            bytes: bytes.to_vec(),
+            source: source.to_vec(),
+        }
+    };
+    let (combined, shared) = shared_members(&source, &left, &right);
+    let archive = |mutate: &dyn Fn(&mut Vec<purrdf_rdf::gts::ShardFile>)| {
+        let mut members = vec![
+            file(&shared, fixture!("right-source"), right.state()),
+            file(&shared, fixture!("left-source"), left.state()),
+        ];
+        mutate(&mut members);
+        purrdf_rdf::gts::ShardArchive::certify(
+            [77; 32],
+            source.variant(),
+            file(&combined, fixture!("source"), source.state()),
+            members,
+            &[],
+            purrdf_gts::v2::ReadLimits::default(),
+            LIMITS.transport,
+        )
+    };
+    let checked = archive(&|_| {}).unwrap();
+    assert_eq!(checked.identity().state, set.identity().state);
+    let view = checked.view(LIMITS, None).unwrap();
+    let repeated = "PREFIX e: <https://example.org/> SELECT ?v WHERE {
+        VALUES ?v { e:tail UNDEF e:tail } ?s e:p ?x . ?x e:q ?v
+        FILTER NOT EXISTS { ?x e:p ?v }
+    }";
+    let answer = engine
+        .query_fallible_view(&view, request(repeated), &QueryOptions::EMPTY)
+        .unwrap();
+    let (variables, rows) = expected(repeated);
+    assert_eq!(rows.len(), 6);
+    assert_eq!(
+        answer.result.solutions(),
+        Some((variables.as_slice(), rows.as_slice()))
+    );
+    assert_eq!(answer.evidence.selection, checked.identity());
+    assert!(answer.evidence.traffic.requests > 0);
+    assert!(checked.certification_traffic().requests > 0);
+    assert!(matches!(
+        archive(&|files| files[0].publication[0] ^= 1),
+        Err(ShardQueryError::Native(e)) if matches!(&*e, SnapshotError::Withheld)
+    ));
+    assert!(matches!(
+        archive(&|files| files[0].source = fixture!("left-source").to_vec()),
+        Err(ShardQueryError::Rdf(_))
+    ));
+    assert!(matches!(
+        archive(&|files| files[0].state[0] ^= 1),
+        Err(ShardQueryError::Rdf(_))
+    ));
+    assert!(matches!(
+        archive(&|files| files[1].bytes = [fixture!("source"), &shared].concat()),
+        Err(ShardQueryError::Selection)
+    ));
+    for duplicate in [true, false] {
+        assert!(matches!(
+            archive(&|files| files.push(if duplicate {
+                file(&shared, fixture!("left-source"), left.state())
+            } else {
+                file(wire, fixture!("source"), source.state())
+            })),
+            Err(ShardQueryError::Selection)
+        ));
+    }
     let query_log = Requests::default();
     let mut join_blocks = 0;
     for query in [JOIN, EMPTY] {
@@ -388,7 +527,7 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
     ));
 }
 
-fn path_source() -> SnapshotProjection {
+fn path_source() -> (SnapshotProjection, Vec<u8>) {
     use purrdf_gts::v2::{Line, RdfFold, SegmentWriter, Term};
     let mut fold = RdfFold::default();
     let [a, b, c, graph, p, q] = ["urn:a", "urn:b", "urn:c", "urn:g", "urn:p", "urn:q"]
@@ -417,32 +556,24 @@ fn path_source() -> SnapshotProjection {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_rdf(&fold).unwrap();
     let state = writer.add_commit().unwrap();
-    visible_snapshot_projection(&writer.into_inner(), &hex::encode(&state))
+    let bytes = writer.into_inner();
+    (
+        visible_snapshot_projection(&bytes, &hex::encode(&state)),
+        bytes,
+    )
 }
 
 // A certified miss can avoid the member. A hit still needs its source edge.
 #[test]
 fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses() {
     use purrdf_gts::v2::snapshot::native::{NativePacking, QuadOrder, ShardInput};
-    use purrdf_gts::v2::snapshot::{
-        DescriptorFinding, DescriptorLimits, PageFamily, PageRequest, SnapshotBinding,
-        SnapshotOffer, SnapshotWriter,
-    };
+    use purrdf_gts::v2::snapshot::{DescriptorFinding, DescriptorLimits, PageFamily, PageRequest};
     use purrdf_rdf::gts::ShardPageMode;
     use purrdf_sparql_eval::QueryGovernors;
 
-    let source = path_source();
+    let (source, original) = path_source();
     let resident = dataset_from_gts_v2_fold(source.import()).unwrap();
-    let offer = |manifest| SnapshotOffer {
-        binding: SnapshotBinding {
-            manifest,
-            state: *source.state(),
-            variant: source.variant(),
-            authority: None,
-        },
-        dataset: *source.dataset_digest(),
-        position: (0, 1),
-    };
+    let offer = |manifest| offer(&source, manifest);
     let log = Requests::default();
     let select = |wire: &[u8]| {
         let (size, input) = object(wire, 0, &log);
@@ -485,6 +616,22 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
             .unwrap();
         let wire = writer.publish(&[offer(layout)]).unwrap().0;
         let selection = select(&wire);
+        let pinned = |publication, bytes: &[u8]| purrdf_rdf::gts::ShardFile {
+            publication,
+            state: *source.state(),
+            bytes: bytes.to_vec(),
+            source: original.clone(),
+        };
+        let archive = purrdf_rdf::gts::ShardArchive::certify(
+            [6; 32],
+            source.variant(),
+            pinned(selection.publication(), &wire),
+            vec![pinned(selected.publication(), &member)],
+            &families,
+            purrdf_gts::v2::ReadLimits::default(),
+            LIMITS.transport,
+        )
+        .unwrap();
         let set = NativeShardSet::open(&selection, [6; 32]).unwrap();
         let (size, input) = object(&wire, 0, &log);
         let mut reader = SnapshotReader::new(size, LIMITS.transport, input);
@@ -582,6 +729,14 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
             (promoted, false),
             (negative, true),
             (positive, false),
+            (
+                "SELECT ?x WHERE { <urn:a> <urn:p>/<urn:p> ?x } ORDER BY ?x",
+                false,
+            ),
+            (
+                "SELECT ?x WHERE { <urn:a> (<urn:p>|<urn:p>) ?x } ORDER BY ?x",
+                false,
+            ),
             ("SELECT * WHERE { <urn:a> ^<urn:p>+ <urn:c> }", true),
             ("SELECT * WHERE { <urn:c> ^<urn:p>+ <urn:a> }", false),
             ("SELECT * WHERE { <urn:c> <urn:p>* <urn:c> }", false),
@@ -603,7 +758,7 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                 .unwrap();
             let core = engine
                 .query_prepared_fallible_view(
-                    &view(&[][..], true),
+                    &archive.view(LIMITS, None).unwrap(),
                     &plan,
                     &[],
                     &QueryOptions::EMPTY,
@@ -630,6 +785,15 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
             } else if query == range {
                 assert_eq!(answer.evidence.view.pages.value_candidates, 2);
                 assert_eq!(answer.result.solutions().unwrap().1.len(), 2);
+                let indexed = engine
+                    .query_fallible_view(
+                        &archive.view(LIMITS, Some(mode)).unwrap(),
+                        request(range),
+                        &QueryOptions::EMPTY,
+                    )
+                    .unwrap();
+                assert_eq!(indexed.result.solutions(), expected.solutions());
+                assert_eq!(indexed.evidence.pages.value_candidates, 2);
             } else if query == promoted {
                 assert_eq!(answer.evidence.view.pages.value_candidates, 0);
             }

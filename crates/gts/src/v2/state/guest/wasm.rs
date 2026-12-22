@@ -840,7 +840,7 @@ fn compare(op: u8, left: u64, right: u64) -> Result<u64, Error> {
     clippy::cast_sign_loss,
     reason = "Wasm numeric instructions reinterpret fixed-width integer bit patterns"
 )]
-fn arithmetic(op: u8, a: u64, b: u64) -> Result<u64, Error> {
+pub(in crate::v2::state) fn arithmetic(op: u8, a: u64, b: u64) -> Result<u64, Error> {
     macro_rules! apply {
         ($base:literal, $u:ty, $s:ty) => {{
             let (a, b) = (a as $u, b as $u);
@@ -910,6 +910,10 @@ fn call(
         "read" | "input" | "observe" => {
             let data = handle.read(name, operands, buffer.len())?;
             buffer[..data.0.len()].copy_from_slice(&data.0);
+            #[cfg(test)]
+            if name == "read" {
+                super::READ_BYTES.set(super::READ_BYTES.get() + data.0.len());
+            }
             Ok(data.0.len() as u64)
         }
         _ => {
@@ -1061,6 +1065,8 @@ pub(super) fn run(bytes: &[u8], handle: &mut Handle<'_, '_>) -> Result<i64, Erro
     handle.fuel.reserve(Cost::Memory, stack, 1)?;
     stack.push(1);
     enter(program.entry, &program, stack, &mut calls, &mut handle.fuel)?;
+    #[cfg(test)]
+    super::ENTRY_CALLS.set(super::ENTRY_CALLS.get() + 1);
     while let Some(frame) = calls.last_mut() {
         let function = &program.functions[frame.function];
         let Some(&instruction) = function.code.get(frame.pc) else {

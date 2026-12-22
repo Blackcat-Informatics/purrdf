@@ -318,7 +318,83 @@ the original blob digest and native codec cause; no partial rows are returned.
 These public errors are non-exhaustive. Python keeps its existing `ValueError`
 messages and attaches the native fields as `native_cause` and `native_cause_json`.
 
+## Querying visible GTS attachments
+
+Use `gts::query_gts_attachments` with the complete generation 2 file,
+audience, read limits, signature inputs, declared relations and SPARQL.
+The caller supplies both predicate IRIs. For example, declare
+`urn:bind` for bindings and `urn:hit` for a search for the bytes
+`aba`. This query finds the offsets for each selected attachment.
+
+```sparql
+SELECT ?file ?digest ?offset WHERE {
+  ?document <urn:has> ?file .
+  ?file <urn:bind> ?digest .
+  ?digest <urn:hit> ?offset
+} ORDER BY ?file ?offset
+```
+
+The binding relation pairs each visible named term with its lowercase
+hexadecimal blob digest as a simple literal. The search relation pairs
+each distinct digest with its overlapping zero-based byte offsets as
+integers. The same relations support starting with hits and joining
+back to metadata. They add no quads. Their scope is the complete file,
+including a readable uncommitted suffix. A graph clause scopes the RDF
+patterns. It does not select a different file or a historical commit.
+
+Omit the search to inspect unresolved bindings. The inventory reports
+each target as verified, unavailable or undeclared. Suppression can
+hide a declaration independently of a binding. Ground leaves with no
+RDF term have a separate count. Declaring a search requires a verified
+visible body for every named target before query execution. A missing
+body stops the operation, including for negation and exact counts.
+The byte-buffer API checks the read limit for rows independently on
+visible RDF lines, named bindings and offsets before any join.
+The record includes complete negative searches, the applicable index
+and signer, scanned bytes, hit counts and the number of unauthenticated
+suppression frames. The caller authenticates the audience. An index
+signature alone does not authenticate the file.
+
+For repeated execution, prepare `gts::AttachmentView` from
+`gts::v2::AttachmentRead` in the umbrella crate. Pair its `dataset()`
+and `options()` for both preparation and governed execution. Inspect
+`losses()` for language tag normalization. Use `indexed: false` to
+compare against full body and relation scans under identical visibility.
+
 ## Querying public GTS snapshot shards
+
+For complete byte buffers, call `gts::ShardArchive::certify`. Supply
+the authorized history identifier, the visible or whole projection,
+the set file and every member. Each `ShardFile` pairs a publication
+with its original source. Supply identical publication bytes for
+states that share a publication. Authorize the 32-byte publication
+commit and source state independently of the supplied bytes. Only registry 3
+files qualify. Certification checks each whole file, reconstructs the
+selected state and verifies the partition and requested descriptors.
+It establishes derivation. The application controls freshness.
+Call `view` for each new request and pass it to the fallible evaluator.
+The archive reports certification traffic separately from query reads.
+Both counters exclude whole-file admission.
+
+Python and JavaScript accept the same four integers per page family.
+Use global ranks for the graph and predicate. Graph zero selects the
+default graph. Supply at most one group per kind. An empty list
+requests no page certificates.
+
+| Kind | Family | Fourth integer |
+| --- | --- | --- |
+| 3 | Statistics | Frequent object limit from 1 through 64 |
+| 5 | Domains | 0 |
+| 6 | Ordered values | Value kind from 1 through 4 |
+| 7 | Directed paths | 0 |
+
+The field order is kind, graph, predicate, parameter. A requested
+certificate must verify before the handle becomes available. Choose
+`core`, `accelerator` or `required` for each query. The result record
+contains the complete SPARQL answer and the evidence described below.
+An operational failure publishes no rows.
+
+### Range-backed views
 
 Call `gts::StrictShardProjection::certify` with the reconstructed native shard
 set, its certificate, the selected P3 projection and a dictionary reader.

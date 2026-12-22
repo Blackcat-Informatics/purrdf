@@ -883,6 +883,27 @@ def verify_gts_receipt(
     trusted_keys: Sequence[bytes],
 ) -> dict[str, Any]: ...
 
+_ShardFile = tuple[bytes, bytes, bytes, bytes]
+
+class GtsShardSet:
+    """A public set with independently authorized source and publication pins."""
+
+    def __init__(
+        self,
+        history: bytes,
+        projection: TypingLiteral["visible", "whole"],
+        set: _ShardFile,
+        members: Sequence[_ShardFile],
+        pages: Sequence[int],
+        read_limits: GtsReadLimits,
+    ) -> None: ...
+    def query(
+        self,
+        query: str,
+        mode: TypingLiteral["core", "accelerator", "required"],
+        workspace: int,
+    ) -> dict[str, Any]: ...
+
 class GtsSourceTerms:
     """Arena of exact GTS source terms. Text arguments are UTF-8 bytes."""
 
@@ -1043,6 +1064,19 @@ def search_gts_joined_substrings(
     leaves coverage incomplete. The read limits bound total occurrence entries
     and scanned bytes. An exceeded limit raises an error without a partial batch.
     """
+
+def query_gts_attachments(
+    data: bytes,
+    audience: bytes,
+    query: str,
+    binding_iri: str,
+    *,
+    indexed: bool,
+    read_limits: GtsReadLimits,
+    search: tuple[str, bytes, int] | None = ...,
+    held_keys: Sequence[tuple[bytes, int, bytes]] | None = ...,
+    trusted_keys: Sequence[bytes] | None = ...,
+) -> dict[str, Any]: ...
 
 def probe_gts_substrings(
     data: bytes,
@@ -1952,12 +1986,14 @@ _access_gts_state = access_gts_state
 _verify_gts_receipt = verify_gts_receipt
 _select_gts_statements = select_gts_statements
 _probe_gts_substrings = probe_gts_substrings
+_query_gts_attachments = query_gts_attachments
 _probe_gts_substring_plans = probe_gts_substring_plans
 _search_gts_joined_substrings = search_gts_joined_substrings
 _RdfDataset = RdfDataset
 _GtsFoldViewNative = GtsFoldViewNative
 _GtsReadLimits = GtsReadLimits
 _GtsSourceTerms = GtsSourceTerms
+_GtsShardSet = GtsShardSet
 _gts_GtsBlobLimits = GtsBlobLimits
 _gts_GtsBlobUsage = GtsBlobUsage
 _gts_GtsBlobOmission = GtsBlobOmission
@@ -1995,12 +2031,14 @@ class gts:
     verify_gts_receipt = _verify_gts_receipt
     select_gts_statements = _select_gts_statements
     probe_gts_substrings = _probe_gts_substrings
+    query_gts_attachments = _query_gts_attachments
     probe_gts_substring_plans = _probe_gts_substring_plans
     search_gts_joined_substrings = _search_gts_joined_substrings
     # Declare these types with `TypeAlias` for use in annotations.
     RdfDataset: TypeAlias = _RdfDataset
     GtsFoldViewNative: TypeAlias = _GtsFoldViewNative
     GtsSourceTerms: TypeAlias = _GtsSourceTerms
+    GtsShardSet: TypeAlias = _GtsShardSet
 
 class _ArtifactRecord:
 
