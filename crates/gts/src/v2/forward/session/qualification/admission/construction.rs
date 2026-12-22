@@ -186,6 +186,150 @@ pub(super) fn parity() -> Fields {
     vec![("final_span_covered", Json::Bool(covered))]
 }
 
+// P8 7.2 step 8 starts with authenticated plaintext. The storage tag
+// must fail before the budget debit or any attempt to obtain the body.
+pub(super) fn forbidden_storage(case: &Json) -> Fields {
+    use super::{text, uint};
+    use crate::v2::forward::{FrameFindings, FrameFold, OpaqueReason, PayloadVerdict};
+    use crate::v2::{REGISTRY_VERSION, payload};
+    let registry = uint(&case["header_registry_version"]);
+    assert_eq!(registry, REGISTRY_VERSION);
+    assert_eq!(uint(&case["reader_registry_version"]), registry);
+    let registry = std::num::NonZeroU64::new(registry).unwrap();
+    let kind = u8::try_from(uint(&case["inner_type"])).unwrap();
+    assert_eq!(kind, sealing::InnerKind::Snapshot as u8);
+    assert_eq!(super::super::array(&case["inner_content"]), &[] as &[Json]);
+    let pair = &[0x82, 1, 0x40];
+    let plain = |storage: &[u8]| sealing::plain(kind, &[0x80], pair, storage);
+    let mut budget = PayloadBudget::new(ReadLimits::default().second_generation.payload);
+    let control = plain(&[0x81, 1]);
+    let opened = sealing::OpenedInner::decode(&control, registry, &mut budget, |_| {}).unwrap();
+    assert_eq!(opened.payload.as_ref(), pair);
+    assert_eq!(budget.charged(), pair.len() as u64);
+
+    let (storage, field, counter) = match text(&case["label"]) {
+        "snapshot-compressed" => {
+            let [tag, codec] = super::super::array(&case["inner_storage"]) else {
+                panic!("compressed storage")
+            };
+            assert_eq!((uint(tag), uint(codec)), (2, 1));
+            (
+                plain(&[0x82, 2, 1]),
+                "decompressions",
+                &payload::DECOMPRESSIONS,
+            )
+        }
+        "sealed-reference" => {
+            assert_eq!(uint(&case["inner_storage_tag"]), 3);
+            (
+                plain(&[0x82, 3, 0]),
+                "reference_lookups",
+                &payload::REFERENCE_LOOKUPS,
+            )
+        }
+        _ => unreachable!(),
+    };
+    let before = counter.get();
+    let failure = sealing::OpenedInner::decode(&storage, registry, &mut budget, |_| {
+        panic!("refused before resolution")
+    })
+    .unwrap_err();
+    let work = counter.get() - before;
+    assert_eq!(budget.charged(), pair.len() as u64);
+    let mut findings = FrameFindings::default();
+    let mut verdict = PayloadVerdict::Verified;
+    let fold = crate::v2::forward::sealing::refusal(failure, &mut findings, &mut verdict).unwrap();
+    let cause = findings.wire.unwrap();
+    assert_eq!(cause.reason, MalformedReason::ForbiddenCombination);
+    assert_eq!(fold, FrameFold::Opaque(OpaqueReason::Malformed));
+    assert_eq!(verdict, PayloadVerdict::Verified);
+    vec![
+        ("reason", Json::from("forbidden_combination")),
+        ("finding", Json::from("malformed_value")),
+        ("opaque_reason", Json::from("malformed")),
+        (field, Json::from(work)),
+    ]
+}
+
+// P1 section 2.1a. Every dedicated producer supplies its own complete
+// segment. The checked append must preserve it, even after a known head.
+pub(super) fn fresh_run(frozen: &super::super::Frozen, case: &Json) -> Fields {
+    use crate::v2::{DedicatedAppend, Item, LineageFinding, append_dedicated_checked};
+    let (archive, _) = snapshot::SnapshotWriter::new(Vec::new(), 0, 65_536)
+        .unwrap()
+        .publish(&[])
+        .unwrap();
+    let boundary = whole(&archive, None)
+        .segment_extents()
+        .last()
+        .unwrap()
+        .1
+        .start;
+    assert!(boundary > 0);
+    let (prefix, closing) = archive.split_at(boundary);
+    let materials = frozen.description("P10/snapshot-authority/materials.json");
+    let signed = snapshot::authority_tests::envelope(&materials, "base");
+    let (release, working) = crate::v2::state::working_pair();
+    let (certified, carrier) = crate::v2::certification::certification_pair();
+    let pairs = [
+        ("P10 QD-3", prefix, closing),
+        ("P10 QSA-1 complete segment", prefix, signed.as_slice()),
+        ("P11 carrier", certified.as_slice(), carrier.as_slice()),
+        ("P12 working", release.as_slice(), working.as_slice()),
+    ];
+    assert_eq!(super::text(&case["predecessor"]), "readable");
+    assert!(
+        super::super::array(&case["dedicated"])
+            .iter()
+            .map(super::text)
+            .eq(pairs.map(|p| p.0))
+    );
+    let mut common = None;
+    for (name, source, segment) in pairs {
+        let DedicatedAppend::Appended { sink, end, outcome } = append_dedicated_checked(
+            source.to_vec(),
+            source.to_vec(),
+            None,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+            segment,
+            append,
+        )
+        .unwrap() else {
+            panic!("dedicated append refused for {name}")
+        };
+        assert_eq!(outcome, AppendOutcome::Appended);
+        assert_eq!(end, sink.len() as u64);
+        assert_eq!(&sink[source.len()..], segment);
+        let graph = whole(&sink, None);
+        let offset = source.len();
+        assert_eq!(
+            graph.lineage_findings,
+            [(offset, LineageFinding::Begins)],
+            "{name}"
+        );
+        let mut run = graph
+            .segment_extents()
+            .filter(|(_, extent)| extent.start >= offset);
+        let extent = run.next().unwrap().1;
+        assert_eq!(extent, offset..sink.len());
+        let count = 1 + run.count();
+        let header = Item::first(&sink[extent]).unwrap().unwrap();
+        let fields = vec![
+            ("header_hex", Json::from(encode(header.bytes()))),
+            ("lineage_finding", Json::from("lineage_begins")),
+            ("run_segments", Json::from(count)),
+        ];
+        if let Some(expected) = &common {
+            assert_eq!(expected, &fields, "{name}");
+        } else {
+            common = Some(fields);
+        }
+    }
+    common.unwrap()
+}
+
 pub(super) fn lineage(embedded: bool) -> Fields {
     use snapshot::{PublicCheckpoint, SnapshotAssertion};
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();

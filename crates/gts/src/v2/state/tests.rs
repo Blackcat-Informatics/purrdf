@@ -37,6 +37,19 @@ fn fixture(private: bool) -> (Vec<u8>, Admission) {
     (writer.into_inner(), admission)
 }
 
+pub(in crate::v2) fn working_pair() -> (Vec<u8>, Vec<u8>) {
+    let (prefix, admission) = fixture(false);
+    let release = Release::admit(&prefix, admission, ReadLimits::default(), &mut meter()).unwrap();
+    let candidate = release.initialize(Protection::Clear, &mut meter()).unwrap();
+    let working = candidate
+        .bytes()
+        .strip_prefix(prefix.as_slice())
+        .unwrap()
+        .to_vec();
+    drop(release);
+    (prefix, working)
+}
+
 fn release_writer(private: bool) -> (SegmentWriter<Vec<u8>>, Admission) {
     operation_writer(private, None)
 }

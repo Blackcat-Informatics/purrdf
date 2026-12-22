@@ -486,19 +486,10 @@ jobs:
           ref: 3f44290290fd08c05aea1b310cb5be2d3accf8f2
           path: .stage/gts-supplier
           persist-credentials: false
+          # Job descriptions can reference inputs from any document.
           sparse-checkout: |
             scripts
-            vectors/v2/P1
-            vectors/v2/P4
-            vectors/v2/P5
-            vectors/v2/P6
-            vectors/v2/P7
-            vectors/v2/P8
-            vectors/v2/P9
-            vectors/v2/P10
-            vectors/v2/P12
-            vectors/v2/PF-files
-            vectors/v2/PF-stream
+            vectors/v2
             docs/v2
 
       - name: Compare GTS reads and index operations with the supplier corpus

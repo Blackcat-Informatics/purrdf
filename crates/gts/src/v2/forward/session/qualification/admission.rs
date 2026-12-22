@@ -15,7 +15,7 @@ use crate::v2::{
     read_core_with_dispatch, read_core_with_file_outcome,
 };
 
-pub(super) const JOBS: [&str; 29] = [
+pub(super) const JOBS: [&str; 32] = [
     "P1/nesting-precedence-shallow-v3-graph-tag-typed-failure.json#0",
     "P1/append-empty-file.json#0",
     "P1/append-foreign-incomplete.json#0",
@@ -36,10 +36,13 @@ pub(super) const JOBS: [&str; 29] = [
     "P7/admission.json#7",
     "P7/admission.json#8",
     "P7/admission.json#9",
+    "P7/admission.json#10",
     "P7/admission.json#11",
     "P7/admission.json#12",
     "P7/admission.json#14",
     "P7/admission.json#15",
+    "P7/admission.json#17",
+    "P7/admission.json#19",
     "P7/conformance__claim.json#0",
     "P7/conformance__claim.json#1",
     "P7/secure-acceptance.json#9",
@@ -320,8 +323,10 @@ pub(super) fn observe(
         ("P7/admission.json", _) if text(&job["input_file"]) == entry => match text(&case["label"])
         {
             "sealed-member" => construction::sealed(),
+            "snapshot-compressed" | "sealed-reference" => construction::forbidden_storage(case),
             "profile-parity" => construction::parity(),
             "ordinary-append" => construction::lineage(false),
+            "fresh-run" => construction::fresh_run(frozen, case),
             "embedded-authority" => construction::lineage(true),
             label => crate::v2::writer::index_admission(label),
         },

@@ -19,6 +19,7 @@ use crate::v2::{
 
 pub(super) const CHUNKER: &str = "P4/chunker-restart.json";
 mod conversions;
+pub(super) mod payloads;
 pub(super) use conversions::{CONVERSIONS, conversions, is_conversion};
 pub(super) const CHOICE: &str = "P7/canonical__constants__storage-choice.json";
 pub(super) const READS: &[&str] = &[

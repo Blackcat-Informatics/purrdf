@@ -39,9 +39,9 @@ archive in a separate directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 469 selected jobs from 44 descriptions. The
+supplier checker on 528 selected jobs from 98 descriptions. The
 native harness compares 46 detached authority operations from two
-descriptions and 29 admission jobs from 13 descriptions. These
+descriptions and 32 admission jobs from 13 descriptions. These
 selections have their own authenticated schedules. The P7 stream
 entries cover three work-credit jobs and ten prefix jobs. Treat these
 13 results as diagnostics. File acceptance requires registry 3 in every
@@ -53,14 +53,16 @@ The comparison rejects duplicate identities and missing fields.
 | --- | ---: | --- |
 | P1 payload references | 14 | Target resolution, capacity, parity and repair |
 | P1 admission | 9 | Shallow typed failure, checked append and the recovery marker |
+| P1 field positions and hash contexts | 50 | Field grammar, shortest representations, context labels and extended output |
 | P1 and P9 generation dispatch | 9 | Unsupported versions, malformed maps, both generation claims and independent first-generation results |
+| P4 chunking and digests | 7 | Cut boundaries, end of input, gear table, unit and payload digests |
 | P5 segment summaries | 18 | Claims, written term IDs and range selection |
 | P5 string indexes | 26 | Twenty reads across both access modes and six key sets |
 | P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
 | P5 range roots and proofs | 55 | Every prefix root, inclusion and consistency proof bytes, detached verification and findings |
 | P5 parity | 3 | Field tables, matrix coefficients and two erased data shards |
-| P6 signatures | 2 | Composite key identity, deterministic signature and verification |
-| P7 admission and records | 16 | Closing indexes, seals, custody, append lineage, empty input and two example declarations |
+| P6 signatures | 4 | Composite key identity, subject, message representative, deterministic signature and verification |
+| P7 admission and records | 19 | Closing indexes, sealed storage, custody, append lineage, dedicated segments, empty input and two example declarations |
 | P8 sealing | 31 | Standalone cipher, HMAC, key schedule, recipient key length and X-Wing known answers |
 | P8 recipient snapshots | 34 | Source visibility, disclosure, delegated inline queries and reuse under fresh grants |
 | P10 snapshot locators | 18 | Whole and forward reads of the specified prefixes and suffixes |
@@ -85,7 +87,10 @@ the emitted recovery marker against the supplied pattern. Check index
 claims on both bytewise and whole-prefix feeds. Construct the signed
 tail, sealed index and append examples locally with registry 3 and
 collect their actual positions, deliveries and findings. Compare
-visibility with and without the supplied snapshot key. Neither a
+visibility with and without the supplied snapshot key. Check that
+forbidden inner storage stops before decompression or reference lookup.
+Each dedicated segment starts a new run after a readable predecessor.
+Neither a
 profile finding encoded in isolation nor a documented reader declaration
 qualifies a file or grants a capability.
 
@@ -254,13 +259,13 @@ of writer acceptance even when the reader reproduces the recorded findings.
 
 ### Registry 3 storage comparisons
 
-Run the 129 P4, P7 and P9 observations on x86-64. Export
+Run the 157 P4, P7 and P9 observations on x86-64. Export
 `GTS_ZSTD_REFERENCE` with the absolute path of the executable built by the supplier's
 [`scripts/zstd-reference.sh`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/scripts/zstd-reference.sh).
 The observer requires version 10507. Use the pinned corpus checkout
 for `GTS`. The target creates a new `storage` directory under `OUT` and
-authenticates the schedule for 117 descriptions. It selects four
-P4 canonical outputs, seven P7 and P9 reads, eight operations on raw
+authenticates the schedule for 132 descriptions. It selects four
+P4 canonical outputs, seven P7 and P9 reads, 36 operations on raw
 payloads and 110 P9 conversion jobs. It never opens the four P4 source
 files as generation 2 inputs.
 
@@ -271,9 +276,9 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/storage/storage.observed.jsonl"
 ```
 
-The Rust test checks the 129 observations against the authenticated
+The Rust test checks the 157 observations against the authenticated
 records. The final command is a diagnostic over the entire schedule.
-With this file alone it reports 4,268 missing records and exits 1.
+With this file alone it reports 4,240 missing records and exits 1.
 Inspect field mismatches separately.
 
 The selection includes the P4 declaration projections, P7 construction
@@ -282,6 +287,14 @@ encoder access in P9. Compare converter proof fields independently of
 the reader's storage verdict. The raw operations check P4 chunk
 boundaries and the P7 thresholds of 64 input bytes and a saving
 greater than 16 bytes.
+
+For each of 13 P7 frame positions, authenticate the decoded and stored
+inputs, reproduce the storage choice and compare the exact stored bytes.
+Decode compressed frames independently. Parity uses plain storage.
+Reconstruct both 64 MiB terms payloads from their recipes. The repeated
+letter case retains the stored frame. The generated alphabetic case
+retains only its length and digest. These comparisons cover individual
+payloads and make no claim about the enclosing file.
 
 For P9 the input file supplies the first source. A group can also embed
 additional first-generation sources in its conversion records. The
@@ -380,6 +393,7 @@ To compare all observed jobs together, run
 cat "$OUT/whole.jsonl" "$OUT/forward.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
   "$OUT/prefix.observed.jsonl" "$OUT/indexed.observed.jsonl" \
   "$OUT/recipient.observed.jsonl" "$OUT/authority.observed.jsonl" "$OUT/admission.observed.jsonl" \
+  "$OUT/primitives.observed.jsonl" \
   "$OUT/storage/storage.observed.jsonl" "$OUT/collection.jsonl" \
   "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
   "$OUT/heads.jsonl" "$OUT/admission.jsonl" > "$OUT/observed.jsonl"

@@ -9,7 +9,7 @@ use crate::v2::{
     StreamCheck, WHOLE_PROFILE_CAPABILITIES,
     read::report_header::{ReportAccess, write_capacity},
     read_core_with_file_outcome, secure,
-    signature::{COMPOSITE, key_identifier, signature_message},
+    signature::{COMPOSITE, key_identifier},
 };
 
 type Fields = Vec<(&'static str, Json)>;
@@ -171,17 +171,7 @@ pub(super) fn signature(frozen: &Frozen, job: &Json, case: &Json) -> Fields {
     let input = &case["subject_fields"];
     let header = key_id(&input["header_identifier"]);
     let frame = key_id(&input["frame_identifier"]);
-    let subject = cbor::encode(&cbor::Value::Array(vec![
-        cbor::Value::from(COMPOSITE),
-        cbor::Value::Bytes(key.to_vec()),
-        cbor::Value::Bytes(header.to_vec()),
-        cbor::Value::Bytes(frame.to_vec()),
-    ]));
-    let message = signature_message(COMPOSITE, &key, &header, &frame);
-    assert_eq!(
-        message,
-        purrdf_hash::blake3::derive_key("gts2 signature subject", &subject)
-    );
+    let (subject, message) = super::super::primitives::signature_subject(&key, &header, &frame);
     let representative = composite::representative(&message);
     let value = signing.sign_deterministic(&message).unwrap();
     public.verify(&message, &value).unwrap();

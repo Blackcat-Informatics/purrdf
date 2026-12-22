@@ -25,6 +25,53 @@ use super::fields::Fields;
 use super::snapshot::transport::HEADER;
 use super::{FrameField, Header, Item, ItemKind, MalformedReason, WireError};
 
+// The aligned registry 3 example also supplies the P7 lineage check.
+// Only the three-item layout is at issue here. The explicit certification
+// test checks the detached signature, certificate and revocation status.
+#[cfg(test)]
+pub(super) fn certification_pair() -> (Vec<u8>, Vec<u8>) {
+    use purrdf_lex::{cbor, json};
+    let policy = json::read(include_str!("../../tests/fixtures/v2/P11/manifest.json")).unwrap();
+    let mut writer = super::SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"certified bytes", None).unwrap();
+    writer.add_commit().unwrap();
+    let source = writer.into_inner();
+    let mut digests = Digests::new();
+    digests.update(&source);
+    let prefix = Prefix {
+        policy_archive: purrdf_hash::hex::decode_32(policy["archive"].as_str().unwrap()).unwrap(),
+        verification_time: 1_797_742_434,
+        consumed: Usage::default(),
+        purpose: policy["purpose"].as_str().unwrap().to_owned(),
+        mode: Mode::Aligned,
+        length: source.len() as u64,
+        digests,
+        previous: None,
+        previous_evidence: None,
+        largest_item: source.len(),
+    };
+    let statement = prefix
+        .statement(Roles {
+            ml: Sha512::digest(include_bytes!(
+                "../../tests/golden/registry-three-signer.der"
+            )),
+            slh: None,
+        })
+        .unwrap();
+    let payload = cbor::encode(&cbor::Value::Array(vec![
+        cbor::Value::Bytes(statement),
+        cbor::Value::Array(vec![cbor::Value::Bytes(
+            include_bytes!("../../tests/golden/registry-three-signature.der").to_vec(),
+        )]),
+        cbor::Value::Array(vec![cbor::Value::from(1_u8)]),
+        cbor::Value::Array(Vec::new()),
+    ]));
+    (
+        source,
+        super::writer::certification_segment(&payload).unwrap(),
+    )
+}
+
 /// The two policy identifiers in the certification statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

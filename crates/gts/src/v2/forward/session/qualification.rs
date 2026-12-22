@@ -606,6 +606,7 @@ fn observe_result(root: &Path, entry: &str, job: &Json, case: &Json, bytes: &[u8
 }
 
 fn observe_job(
+    selection: Selection<'_>,
     frozen: &Frozen,
     job: &Json,
     suite: &str,
@@ -771,6 +772,24 @@ fn observe_job(
         return sparse::observe(job, suite, case, &input, &measured);
     }
     if access == "whole" {
+        if matches!(selection, Selection::Primitives)
+            || entry.starts_with(storage::payloads::PREFIX)
+        {
+            assert!(matches!(array(&job["fields"]), [field] if text(field) == "result"));
+            let result = match selection {
+                Selection::Primitives => primitives::observe(entry, &input),
+                Selection::Storage => {
+                    storage::payloads::observe(frozen, entry, document, case, &input)
+                }
+                _ => panic!("unexpected standalone payload {id}"),
+            };
+            return Json::object([
+                ("id", Json::from(id)),
+                ("suite_sha256", Json::from(suite)),
+                ("input_sha256", Json::String(measured)),
+                ("result", result),
+            ]);
+        }
         return whole::observe(
             frozen,
             job,
@@ -916,6 +935,7 @@ enum Selection<'a> {
     Authority,
     Sparse,
     Indexed,
+    Primitives,
     Admission,
     Collection,
 }
@@ -937,7 +957,7 @@ impl Frozen {
             .filter_map(|line| line.split_once("  "))
             .find_map(|(pin, name)| (name == relative).then_some(pin))
             .expect("companion input has a suite digest");
-        let bytes = fs::read(self.root.join(relative)).expect("frozen companion input");
+        let bytes = whole::input(&self.root, relative);
         assert_eq!(digest(&bytes), pin, "{relative}");
         bytes
     }
@@ -999,6 +1019,13 @@ fn registry_three_admission_observations() {
 }
 
 const INDEXED_JOBS: usize = 422;
+const PRIMITIVE_JOBS: usize = 59;
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and primitive jobs"]
+fn registry_three_primitive_observations() {
+    run_selection(Selection::Primitives);
+}
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
@@ -1012,7 +1039,7 @@ fn run_selection(selection: Selection<'_>) {
                 Some("74334afd1fc2318f3545055157b8b036a092d9a7c417dd2deb22aae61220526f")
             }
             Selection::Storage => {
-                Some("5d91985e5e3c894ca66dd73037bb6685c4b64fba1abf5db022fbbc3ac9614f38")
+                Some("11d5c092e4c8633a6290566237ef7b3c1aa427a3b122f14d002e51fd51ecc9c7")
             }
             Selection::Recipient => {
                 Some("8d45e79ee805537a87baaf2e6a12a0302e4ac1bf2196a83f2b2ba45ed895d380")
@@ -1022,6 +1049,9 @@ fn run_selection(selection: Selection<'_>) {
             }
             Selection::Admission => {
                 Some("63242fe03d80efb2e2e1f6b38e9aafcc938e610890de7c82b82de901da91c979")
+            }
+            Selection::Primitives => {
+                Some("570953d0b7513b13bdad44cc8f2c13072412c20ede3ab786de4b24e61e99fd31")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -1036,7 +1066,8 @@ fn run_selection(selection: Selection<'_>) {
             jobs.len(),
             match selection {
                 Selection::Indexed => INDEXED_JOBS,
-                Selection::Storage => 23 + storage::CONVERSIONS,
+                Selection::Primitives => PRIMITIVE_JOBS,
+                Selection::Storage => 23 + storage::CONVERSIONS + storage::payloads::ROWS,
                 Selection::Recipient => 34,
                 Selection::Authority => 67,
                 Selection::Admission => 48,
@@ -1063,6 +1094,7 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Storage
                 if text(&job["access"]) != "operation"
                     && !storage::READS.contains(&id)
+                    && !entry.starts_with(storage::payloads::PREFIX)
                     && !storage::is_conversion(entry) =>
             {
                 continue;
@@ -1143,7 +1175,15 @@ fn run_selection(selection: Selection<'_>) {
             }
             _ => None,
         };
-        let observed = observe_job(&frozen, job, &suite, case, inputs.as_ref(), document);
+        let observed = observe_job(
+            selection,
+            &frozen,
+            job,
+            &suite,
+            case,
+            inputs.as_ref(),
+            document,
+        );
         if matches!(selection, Selection::Storage | Selection::Admission) {
             for field in array(&job["fields"]).iter().map(text) {
                 let companion;
@@ -1168,13 +1208,15 @@ fn run_selection(selection: Selection<'_>) {
         match selection {
             Selection::Forward(expected) => expected.len(),
             Selection::Whole => 2_443,
-            Selection::Storage => storage::READS.len() + 8 + storage::CONVERSIONS,
+            Selection::Storage =>
+                storage::READS.len() + 8 + storage::CONVERSIONS + storage::payloads::ROWS,
             Selection::Recipient => 34,
             Selection::Authority => 46,
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
             Selection::Admission => admission::JOBS.len(),
             Selection::Collection => 9,
+            Selection::Primitives => PRIMITIVE_JOBS,
             Selection::Indexed => INDEXED_JOBS,
         },
         "selected observation count"
@@ -1208,6 +1250,7 @@ mod locator;
 mod paged;
 mod payload;
 mod prefix;
+mod primitives;
 mod proofs;
 mod publication;
 mod recipient;

@@ -103,6 +103,18 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
+        file: "crates/gts/src/v2/payload.rs",
+        name: "DECOMPRESSIONS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/gts/src/v2/payload.rs",
+        name: "REFERENCE_LOOKUPS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
         file: "crates/shex/src/validate/matcher.rs",
         name: "SEARCH_WORK",
         safety: Safety::NotCompiledIn,
