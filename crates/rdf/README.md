@@ -342,6 +342,35 @@ back to metadata. They add no quads. Their scope is the complete file,
 including a readable uncommitted suffix. A graph clause scopes the RDF
 patterns. It does not select a different file or a historical commit.
 
+Set `AttachmentRelations::binding` to a `v2::BindingQuery` to select
+one blob digest before building the binding and hit relations. Omit
+the selection to include every visible binding. A selection leaves
+the RDF dataset and statement relations unchanged. The inventory
+counts only the selected bindings. Inspect `evidence.selection` for
+the digest, examined binding count and authenticated restrictions.
+The optional `suppression_offset` identifies the first frame carrying
+an exact blob suppression even when there is no declaration to hide.
+This selector leaves the bindings intact. The fields
+`suppressions_examined` and `suppression_restrictions` describe that
+lookup separately. Each restriction covers one source interval.
+A low probe limit keeps that interval in the scan.
+
+Set `AttachmentRelations::dictionary` to a predicate IRI, an operand
+fold and a term handle for an exact source term. Set
+`AttachmentRelations::values` to a predicate IRI and two inclusive
+endpoints of the same stored kind. Use equal endpoints for octets.
+Each predicate relates a visible term to the zero-based position of
+its definition in `evidence.dictionary.rows` or `evidence.values.rows`.
+Each row gives the original segment, frame position, ordinal and
+sealing flag. Multiple definitions of one term keep separate rows.
+
+A visible line or selected named binding supplies a use, including
+inside a triple term. A datatype by itself supplies no separate use.
+The value relation matches only typed storage forms. A lexical
+definition can compare equal in a SPARQL filter without contributing
+a stored value. Invalid endpoints fail the query. Insufficient probe
+credit leaves the full interval in the scan.
+
 Set `AttachmentRelations::statements` to a `StatementRelations` value
 to join visible source occurrences from the same file. Choose the exact
 binding components and annotation tests in one source term arena. The
@@ -365,15 +394,22 @@ sealing flag and optional annotation count. Occurrences remain separate
 when the same RDF triple appears in several frames. The table precedes
 SPARQL filtering and pagination. `evidence.statements.examined` counts
 physical candidates inspected after any signed exclusions.
+Inspect `evidence.statements.restrictions` for the index identifier,
+signer, family, source interval, test and candidate count of each
+exclusion. An empty posting covers only its own test and interval.
+Other segments and sealed rows still participate in the join.
 
 Omit the search to inspect unresolved bindings. The inventory reports
 each target as verified, unavailable or undeclared. Suppression can
 hide a declaration independently of a binding. Ground leaves with no
 RDF term have a separate count. Declaring a search requires a verified
-visible body for every named target before query execution. A missing
+visible body for every selected named target before query execution. A missing
 body stops the operation, including for negation and exact counts.
-The byte-buffer API checks the read limit for rows independently on
-visible RDF lines, named bindings, statement occurrences and offsets.
+The byte-buffer API checks the row limit independently on visible
+RDF lines, named bindings, each definition table, matched statement
+occurrences and offsets.
+The limit applies before SPARQL evaluation. The reader can examine
+more physical rows than the query retains.
 The record includes complete negative searches, the applicable index
 and signer, scanned bytes, hit counts and the number of unauthenticated
 suppression frames. The caller authenticates the audience. An index
@@ -381,7 +417,7 @@ signature alone does not authenticate the file.
 
 For repeated execution, prepare `gts::AttachmentView` from
 `gts::v2::AttachmentRead` in the umbrella crate. Use `read_indexed` when
-declaring statement predicates. Pair the view's `dataset()`
+declaring statement, dictionary or value predicates. Pair the view's `dataset()`
 and `options()` for both preparation and governed execution. Inspect
 `losses()` for language tag normalization. Use `indexed: false` to
 compare against full body, statement and relation scans under identical visibility.
@@ -452,6 +488,26 @@ accelerator mode loads the frequent objects and characteristic sets
 for join ordering. A characteristic set lists all predicates of a
 subject in one graph. Withheld statistics leave the ordinary estimates
 in place. Every candidate still requires the same source evidence.
+
+Accelerator mode shares complete quad probes within one query. Each
+input mapping retains its own results, including duplicate rows in
+`VALUES`. An unbound position and a bound position use distinct probes.
+Patterns with one shared subject can use the evaluator's ordered join
+over two or more predicates. Dependent arms use the exact subject
+from a cached probe or the selected members. A lookup in a wider
+result shares a live batch or copies one subject from an idle batch. If the
+cache cannot fit, the cursor keeps its own rows. Required workspace
+can reclaim idle results. A query with a small row limit keeps ordinary
+probes if the manifest cannot bound the entire arm within that limit.
+The planner also keeps ordinary probes when the available workspace
+cannot cover the estimated row buffers, cursors and bindings. A real
+allocation failure during execution still stops the query.
+
+Inspect `evidence.scans` alongside the transport counters. `started`
+counts core quad scans and `rows` counts the rows they supplied before
+SPARQL evaluation. `ordered` counts subject cursors including replays.
+`reused` counts complete results served again without a new scan.
+Value ranges and required descriptor checks always run independently.
 
 The evaluator uses one graph at a time for a bound predicate path.
 A path hit requires ordinary traversal. Domain checks cover bound

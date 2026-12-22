@@ -11,6 +11,8 @@ use super::{
     SubstringVisit, WholeSubstringRead, read_with_observations, visit_matches,
 };
 use crate::FastMap;
+use crate::v2::read::binding_query::{BindingQuery, BindingSelection};
+use crate::v2::read::definition_query::{DefinitionEvidence, DefinitionQuery, DefinitionSelection};
 use crate::v2::read::statement_query::StatementEvidence;
 use crate::v2::{
     RdfFold, ReferenceFold, Referent, ResolvedLeaf, SourceIndexRead, StatementMatches,
@@ -44,6 +46,7 @@ pub struct AttachmentRead<'a> {
     declarations: FastMap<Digest, Declaration>,
     search: WholeSubstringRead<'a>,
     statements: Option<StatementEvidence<'a>>,
+    definitions: Option<DefinitionEvidence>,
     unauthenticated_suppress: u64,
 }
 
@@ -74,8 +77,8 @@ impl<'a> AttachmentRead<'a> {
         )
     }
 
-    /// Read visible attachments, physical statement rows and the six source
-    /// index families together. All use the same immutable image, recipient
+    /// Read visible attachments, physical statement rows, dictionary definitions
+    /// and all six source index families from the same immutable image, recipient
     /// inputs and caller-authenticated audience. Generation one returns `None`.
     ///
     /// # Errors
@@ -130,6 +133,10 @@ impl<'a> AttachmentRead<'a> {
         let statements = matches!(selection, SelectionCapture::FoldQuery)
             .then(|| StatementEvidence::take(&mut graph, limits, audience))
             .transpose()?;
+        let definitions = graph
+            .definition_frames
+            .take()
+            .map(|capture| capture.evidence);
         graph.retain_visible_rdf();
         let visible = &graph.references.visible;
         let mut declarations = FastMap::default();
@@ -169,6 +176,7 @@ impl<'a> AttachmentRead<'a> {
             references: graph.references,
             declarations,
             statements,
+            definitions,
             search: WholeSubstringRead {
                 audience,
                 item_limit: limits.second_generation.items,
@@ -219,6 +227,31 @@ impl<'a> AttachmentRead<'a> {
         )
     }
 
+    /// Select physical dictionary definitions or stored values across the file.
+    /// A matching definition does not establish a visible line or binding.
+    /// Each signed restriction applies only to its family and clear interval.
+    /// Zero payload credit forces an exhaustive scan.
+    ///
+    /// # Errors
+    /// Returns missing content without [`Self::read_indexed`], an invalid
+    /// value range for malformed endpoints, or a probe or allocation failure.
+    /// Unreadable slots supply no term.
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub fn select_definitions(
+        &self,
+        query: DefinitionQuery<'_>,
+        payload_limit: u64,
+        location_limit: u64,
+    ) -> Result<DefinitionSelection, ReadError> {
+        let (Some(definitions), Some(sources)) = (&self.definitions, self.source_indexes()) else {
+            return Err(ReadError {
+                offset: 0,
+                failure: ReadFailure::MissingContent,
+            });
+        };
+        definitions.select(&self.rdf, sources, query, payload_limit, location_limit)
+    }
+
     /// File terms with the visible RDF lines. Binding handles use this same arena.
     #[must_use]
     pub const fn rdf(&self) -> &RdfFold {
@@ -251,6 +284,18 @@ impl<'a> AttachmentRead<'a> {
                 };
                 Some((term, digest))
             })
+    }
+
+    /// Select visible bindings for one exact blob referent in file order.
+    /// A missing index, absent trust or exceeded probe limit keeps the full
+    /// interval. Report an exact blob suppression even if no declaration
+    /// matches it. Declaration visibility does not remove a binding.
+    ///
+    /// # Errors
+    /// Returns a native allocation failure or inconsistent origin evidence.
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub fn select_bindings(&self, query: BindingQuery) -> Result<BindingSelection, ReadError> {
+        BindingSelection::select(&self.rdf, &self.references, self.source_indexes(), query)
     }
 
     /// Resolve the name against visible declarations alone.

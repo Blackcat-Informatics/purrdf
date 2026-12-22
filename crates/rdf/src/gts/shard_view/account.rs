@@ -5,7 +5,7 @@ use purrdf_core::WorkspaceReservation;
 use purrdf_lex::allocation::{Admission, Memory, Shared, StorageError};
 use std::sync::{Mutex, MutexGuard};
 
-use super::ShardQueryError;
+use super::{ShardQueryError, probes::Cache};
 
 #[derive(Debug)]
 pub(super) struct Usage {
@@ -13,6 +13,7 @@ pub(super) struct Usage {
     pub(super) live: u64,
     pub(super) peak: u64,
     pub(super) failure: Option<ShardQueryError>,
+    pub(super) cache: Cache,
 }
 
 #[derive(Clone, Debug)]
@@ -30,6 +31,7 @@ impl Account {
                 live: base,
                 peak: base,
                 failure: None,
+                cache: Cache::default(),
             }))
             .map_err(|_| ShardQueryError::Allocation)?,
         ))
@@ -38,9 +40,13 @@ impl Account {
         purrdf_core::dataset_view::lock_read_state(&self.0)
     }
     pub(super) fn grant(&self) -> Grant {
+        self.reclaim(0)
+    }
+    /// Resume the existing charge of a buffer taken from this account.
+    pub(super) fn reclaim(&self, held: usize) -> Grant {
         Grant {
             account: self.clone(),
-            held: 0,
+            held,
         }
     }
     pub(super) fn owned(
@@ -111,6 +117,12 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    /// Transfer a live row buffer to the account's cache without nesting an
+    /// account reference inside its own mutex.
+    pub(super) fn transfer(&mut self) -> usize {
+        core::mem::take(&mut self.held)
+    }
+
     pub(super) fn memory(&mut self) -> Memory<'_, Self> {
         let live = self.held;
         Memory::resume(self, live)
@@ -123,16 +135,20 @@ impl WorkspaceReservation for Grant {
         let requested =
             usize::try_from(bytes).map_err(|_| self.account.fail(ShardQueryError::Capacity))?;
         let mut book = self.account.usage();
-        let rest = book.live - self.held as u64;
         if requested > self.held {
             if let Some(error) = &book.failure {
                 return Err(error.clone());
             }
-            if bytes > book.limit - rest {
+            let growth = bytes - self.held as u64;
+            if growth > book.limit - book.live {
+                let refund = book.cache.evict();
+                book.live -= refund;
+            }
+            if growth > book.limit - book.live {
                 return Err(book.failure.insert(ShardQueryError::Capacity).clone());
             }
         }
-        book.live = rest + bytes;
+        book.live = book.live - self.held as u64 + bytes;
         book.peak = book.peak.max(book.live);
         drop(book);
         self.held = requested;

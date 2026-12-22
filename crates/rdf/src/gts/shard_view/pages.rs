@@ -375,6 +375,10 @@ impl PageProbe<'_> {
 }
 
 impl PageAccess<'_> {
+    pub(super) fn accelerator(&self) -> bool {
+        matches!(self.mode, ShardPageMode::Accelerator)
+    }
+
     pub(super) fn plan<R: SnapshotRangeInput, F, T>(
         &self,
         op: &mut Operation<R, F, T>,

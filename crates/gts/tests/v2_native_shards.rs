@@ -582,6 +582,25 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
     let joined = evaluate(p, &steps, limits, &mut read).unwrap();
     assert_eq!(joined.count(), Count::Exact(2));
     assert_eq!(joined.deciding(), Some(&[0, 1][..]));
+    // Both subjects point to the same blank. Joining by subject first
+    // checks two pairs and joining the result by blank checks two more.
+    let ordered = [Step::Join(p), steps[0], steps[1]];
+    let budget = Limits {
+        pairs: 4,
+        scans: 3,
+        ..limits
+    };
+    let merged = evaluate(p, &ordered, budget, &mut read).unwrap();
+    assert_eq!(merged.count(), joined.count());
+    assert_eq!(merged.candidate_pairs(), 4);
+    for (actual, expected) in merged.rows().iter().zip(joined.rows()) {
+        assert_eq!(actual.values(), expected.values());
+        assert_eq!(actual.proof(), &[0, 1, 2]);
+    }
+    assert!(matches!(
+        evaluate(p, &ordered, Limits { pairs: 3, ..budget }, &mut read),
+        Err(Refusal::Evaluation(SnapshotError::Capacity))
+    ));
     for row in joined.rows() {
         assert_eq!(row.values(), &[("blank", NonZeroU64::new(10).unwrap())]);
         assert_eq!(row.proof(), &[0, 1]);
@@ -613,6 +632,13 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
                 .map(Scan::Shards)
         }
     };
+    // An incomplete right run supplies one witness. Skipping a rank
+    // cannot prove absence of the missing member's other subject.
+    let observed = evaluate(p, &[Step::Join(p)], limits, &mut incomplete).unwrap();
+    assert_eq!(observed.count(), Count::LowerBound(1));
+    assert_eq!(observed.ask(), Some((true, &[0, 1][..])));
+    assert_eq!(observed.candidate_pairs(), 1);
+    assert!(observed.deciding().is_none());
     let uncertain = [Step::NotExists(q), Step::Bind(q)];
     let pending = evaluate(p, &uncertain, limits, &mut incomplete).unwrap();
     assert_eq!(pending.count(), Count::LowerBound(0));

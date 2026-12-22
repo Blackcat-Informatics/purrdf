@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Frozen, Json, array, digest, key_id, text, uint};
+use super::{Frozen, Json, array, digest, discovery, key_id, text, uint};
 use crate::v2::{
     FileEnd, Header, Item, ReadCapacity, ReadGraph, SignatureInputs, read_with_signature_inputs,
     snapshot::{
@@ -20,7 +20,7 @@ pub(super) const ENTRY: &str = "P10/snapshot-authority/cases.json";
 pub(super) const INVOCATIONS: &str = "P10/snapshot-query-evidence/invocations.json";
 
 #[test]
-#[ignore = "requires authenticated P10 authority and invocation jobs"]
+#[ignore = "requires authenticated P10 authority, invocation and discovery jobs"]
 fn registry_three_authority_observations() {
     super::run_selection(super::Selection::Authority);
 }
@@ -266,6 +266,9 @@ pub(super) fn observe(
     document: &Json,
 ) -> Option<Fields> {
     let (entry, index) = text(&job["id"]).split_once('#').unwrap();
+    if entry == discovery::ENTRY {
+        return discovery::observe(frozen, index, document).map(|field| vec![field]);
+    }
     let linked;
     let (group, row, cases) = if entry == ENTRY {
         let (group, position) = index.split_once('/').unwrap();
@@ -279,7 +282,8 @@ pub(super) fn observe(
         assert_eq!(entry, INVOCATIONS);
         let case = &document["cases"][index.parse::<usize>().unwrap()];
         if text(&case["source"]) == "snapshot-publication/discovery.json" {
-            return None;
+            return discovery::invocation(frozen, job, case)
+                .map(|result| vec![("expected", result)]);
         }
         assert_eq!(text(&case["source"]), "snapshot-authority/cases.json");
         assert_eq!(text(&job["references"]["source"]), ENTRY);

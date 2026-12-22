@@ -27,7 +27,9 @@ pub use arrival::ReferenceFindings;
 pub use fold::{
     MissingReferent, ReferenceFold, ReferenceLocation, ResolvedReferent, StateLocation,
 };
-pub(super) use fold::{NamedState, ReferenceClaims, StateCatalog, StateResolution};
+pub(super) use fold::{
+    NamedState, ReferenceClaims, ReferenceOrigins, StateCatalog, StateResolution,
+};
 pub(super) use resolution::FrameOwners;
 pub use resolution::{FrameLocation, GroundLeaf, GroundNode, GroundTerm, ResolvedLeaf};
 pub use visibility::{SuppressionClaim, SuppressionKind, SuppressionUnmatched, VisibleFold};

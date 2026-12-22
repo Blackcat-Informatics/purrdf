@@ -184,7 +184,7 @@ impl<'a> GraphReader<'a, '_> {
                             )
                             .map_err(ReadFailure::Segment)?;
                         if kind == InnerKind::Terms {
-                            self.observe_terms_frame(&mut checked, offset, segment)?;
+                            self.observe_terms_frame(&mut checked, offset, segment, ordinal, true)?;
                         } else {
                             self.observe_rows(checked, None, (offset, ordinal), segment)?;
                         }

@@ -15,7 +15,8 @@ use purrdf_core::ir::validate::validate_iri_with_memory;
 use purrdf_core::{DatasetView, FastMap, LossLedger, SparqlRequest, SparqlResult, TermValue};
 use purrdf_gts::reader::{GtsReadLimitError, GtsReadLimits};
 use purrdf_gts::v2::{
-    AttachmentRead, AttachmentStatus, SignatureInputs, SubstringCoverage, SubstringPlan,
+    AttachmentRead, AttachmentStatus, BindingCoverage, BindingQuery, DefinitionQuery,
+    DefinitionSelection, RdfFold, SignatureInputs, SubstringCoverage, SubstringPlan, TypedValue,
 };
 use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 use purrdf_lex::allocation::{Memory, Resident};
@@ -50,10 +51,19 @@ pub struct AttachmentSearch<'a> {
 pub struct AttachmentRelations<'a> {
     /// Predicate for (RDF term, lowercase hexadecimal digest as a simple literal).
     pub binding_iri: &'a str,
+    /// Limit the binding and hit relations to one exact blob referent.
+    /// An absent selection retains all visible bindings.
+    pub binding: Option<BindingQuery>,
     /// Omit the search to inspect bindings even when a body is unavailable.
     pub search: Option<AttachmentSearch<'a>>,
     /// Join visible physical reifier and annotation occurrences to the same terms.
     pub statements: Option<StatementRelations<'a>>,
+    /// Predicate from a visibly used term to each of its exact dictionary
+    /// occurrences. Supply the operand fold and the term to match before conversion.
+    pub dictionary: Option<(&'a str, &'a RdfFold, WireId)>,
+    /// Predicate from a visibly used literal to its typed occurrences in
+    /// the inclusive range. Both endpoints use the same stored kind.
+    pub values: Option<(&'a str, [TypedValue<'a>; 2])>,
     /// Build ordered lookups and permit authenticated substring exclusions.
     /// Disable both to compare with exhaustive execution.
     pub indexed: bool,
@@ -125,17 +135,26 @@ pub struct AttachmentEvidence {
     pub bindings: usize,
     /// Visible ground bindings without an RDF term. These cannot join the RDF relation.
     pub unanchored: usize,
+    /// Examined bindings and signed restrictions for a requested blob.
+    pub selection: Option<BindingCoverage>,
     /// Applied suppression frames without verified authentication.
     pub unauthenticated_suppress: u64,
     /// One entry for each digest in the named relation, in first binding order.
     pub targets: Vec<AttachmentCoverage>,
     /// Physical identities retained when statement predicates are declared.
     pub statements: Option<StatementCoverage>,
+    /// Physical definitions with a visible use in the prepared view.
+    pub dictionary: Option<DefinitionSelection>,
+    /// Stored value occurrences with a visible use in the prepared view.
+    pub values: Option<DefinitionSelection>,
 }
 
 impl StructuredError for AttachmentEvidence {
     fn visit<'a>(&'a self, visitor: &mut dyn ErrorVisitor<'a>) {
         visitor.variant("gts-attachment-evidence");
+        if let Some(selection) = &self.selection {
+            visitor.value(Some("selection"), ErrorValue::Record(selection));
+        }
         visitor.value(
             Some("bindings"),
             ErrorValue::Unsigned(self.bindings as u128),
@@ -153,6 +172,12 @@ impl StructuredError for AttachmentEvidence {
             Some("targets"),
             self.targets.iter().map(|entry| ErrorValue::Record(entry)),
         );
+        if let Some(dictionary) = &self.dictionary {
+            visitor.value(Some("dictionary"), ErrorValue::Record(dictionary));
+        }
+        if let Some(values) = &self.values {
+            visitor.value(Some("values"), ErrorValue::Record(values));
+        }
         if let Some(statements) = &self.statements {
             visitor.value(Some("statements"), ErrorValue::Record(statements));
         }
@@ -192,7 +217,7 @@ impl StructuredError for AttachmentAnswer {
 /// Read one public file and evaluate a query over explicitly declared relations.
 /// The host authenticates the audience and supplies trust for index exclusions.
 /// The read's decoded ceiling also caps the total search bytes. Its row
-/// ceiling bounds each visible RDF, binding, statement and offset table.
+/// ceiling bounds each visible RDF, binding, definition, statement and offset table.
 /// A smaller search budget takes precedence.
 ///
 /// # Errors
@@ -217,7 +242,17 @@ pub fn query_gts_attachments(
         search.max_bytes = search.max_bytes.min(limits.total_decoded_bytes);
         search.max_matches = search.max_matches.min(limits.rows);
     }
-    let prepare = if relations.statements.is_some() {
+    if let Some(selection) = &mut relations.binding {
+        selection.payload_limit = selection
+            .payload_limit
+            .min(limits.total_decoded_bytes as u64);
+        selection.location_limit = selection.location_limit.min(limits.rows as u64);
+    }
+    let prepare = if relations.statements.is_some()
+        || relations.dictionary.is_some()
+        || relations.values.is_some()
+        || (relations.indexed && relations.binding.is_some())
+    {
         AttachmentRead::read_indexed
     } else {
         AttachmentRead::read
@@ -243,7 +278,7 @@ pub fn query_gts_attachments(
             GtsReadLimitError::rows(rows.max(bindings), limits),
         ));
     }
-    let view = AttachmentView::prepare_bounded(&read, relations, Some(limits))?;
+    let view = AttachmentView::prepare_bounded(&read, &relations, Some(limits))?;
     drop(read);
     let result = view.query(query)?;
     Ok(AttachmentAnswer {
@@ -254,23 +289,23 @@ pub fn query_gts_attachments(
 
 impl AttachmentView {
     /// Project visible lines and named bindings with one native term translation.
-    /// Declaring statement relations requires [`AttachmentRead::read_indexed`].
-    /// A requested search visits each distinct digest once before evaluating
+    /// Statement, dictionary and value relations require [`AttachmentRead::read_indexed`].
+    /// A requested search visits each distinct selected digest once before evaluating
     /// SPARQL, even if a later join, filter or limit removes all its matches.
     ///
     /// # Errors
-    /// Refuses invalid or duplicate relation IRIs, failed RDF admission, missing
+    /// Refuses invalid value ranges, invalid or duplicate relation IRIs, failed RDF admission, missing
     /// bodies for a requested search, exhausted budgets or allocation failures.
     pub fn prepare(
         read: &AttachmentRead<'_>,
         relations: AttachmentRelations<'_>,
     ) -> Result<Self, RdfDiagnostic> {
-        Self::prepare_bounded(read, relations, None)
+        Self::prepare_bounded(read, &relations, None)
     }
 
     fn prepare_bounded(
         read: &AttachmentRead<'_>,
-        relations: AttachmentRelations<'_>,
+        relations: &AttachmentRelations<'_>,
         limits: Option<GtsReadLimits>,
     ) -> Result<Self, RdfDiagnostic> {
         let mut resident = Resident;
@@ -280,6 +315,8 @@ impl AttachmentView {
             relations.search.map(|search| search.iri),
             relations.statements.map(|pair| pair.occurrence_iri),
             relations.statements.map(|pair| pair.count_iri),
+            relations.dictionary.map(|(iri, ..)| iri),
+            relations.values.map(|(iri, _)| iri),
         ];
         for (at, predicate) in predicates.iter().enumerate() {
             let Some(iri) = predicate else { continue };
@@ -319,24 +356,51 @@ impl AttachmentView {
             .iter()
             .flat_map(|(_, matches)| matches.rows())
             .filter_map(statements::reifier);
+        let selection = relations
+            .binding
+            .map(|mut query| {
+                if !relations.indexed {
+                    query.payload_limit = 0;
+                }
+                read.select_bindings(query).map_err(read_diagnostic)
+            })
+            .transpose()?;
+        let selected_bindings = || {
+            let scoped = selection.iter().flat_map(|selected| {
+                selected
+                    .terms
+                    .iter()
+                    .map(|&term| (term, selected.coverage.digest))
+            });
+            scoped.chain(
+                read.bindings()
+                    .take(if selection.is_some() { 0 } else { usize::MAX }),
+            )
+        };
         let mut losses = LossLedger::new();
         let projection = project_terms(
             read.rdf(),
             Some(&mut losses),
             None,
             0,
-            read.bindings().filter_map(|(term, _)| term).chain(reifiers),
+            selected_bindings()
+                .filter_map(|(term, _)| term)
+                .chain(reifiers),
+            relations.dictionary.is_some() || relations.values.is_some(),
         )?;
         let mut evidence = AttachmentEvidence {
             bindings: 0,
             unanchored: 0,
+            selection: None,
             unauthenticated_suppress: read.unauthenticated_suppress(),
             targets: Vec::new(),
             statements: None,
+            dictionary: None,
+            values: None,
         };
         let mut bindings = Vec::new();
         let mut seen = FastMap::default();
-        for (term, digest) in read.bindings() {
+        for (term, digest) in selected_bindings() {
             let Some(term) = term else {
                 evidence.unanchored += 1;
                 continue;
@@ -361,8 +425,60 @@ impl AttachmentView {
             }
         }
         drop(seen);
+        evidence.selection = selection.map(|selection| selection.coverage);
         evidence.bindings = bindings.len();
         let mut registry = PropertyFunctionRegistry::new();
+        for (target, relation) in [
+            (
+                &mut evidence.dictionary,
+                relations
+                    .dictionary
+                    .map(|(iri, operands, term)| (iri, DefinitionQuery::Term(operands, term))),
+            ),
+            (
+                &mut evidence.values,
+                relations
+                    .values
+                    .map(|(iri, range)| (iri, DefinitionQuery::Values(range))),
+            ),
+        ] {
+            let Some((iri, query)) = relation else {
+                continue;
+            };
+            let payload = if relations.indexed {
+                limits.map_or(u64::MAX, |cap| cap.total_decoded_bytes as u64)
+            } else {
+                0
+            };
+            let locations = limits.map_or(u64::MAX, |cap| cap.rows as u64);
+            let mut selection = read
+                .select_definitions(query, payload, locations)
+                .map_err(read_diagnostic)?;
+            selection.rows.retain(|row| {
+                matches!(
+                    projection.terms.get(row.term.index()),
+                    Some(super::TermSlot::Native(_))
+                )
+            });
+            if let Some(cap) = limits
+                && selection.rows.len() > cap.rows
+            {
+                return Err(crate::gts_core::read_limit_failure(
+                    GtsReadLimitError::rows(selection.rows.len(), cap),
+                ));
+            }
+            let mut pairs = Vec::new();
+            memory.reserve(&mut pairs, selection.rows.len())?;
+            for (index, row) in selection.rows.iter().enumerate() {
+                let term = projection.relation_term(row.term, memory)?;
+                pairs.push([term, TermValue::integer(index as u64)]);
+            }
+            registry.register(
+                memory.string(iri)?,
+                Arc::new(Relation::build(pairs, relations.indexed, memory)?),
+            );
+            *target = Some(selection);
+        }
         if let Some((pair, matches)) = selected {
             evidence.statements = Some(pair.register(
                 matches,

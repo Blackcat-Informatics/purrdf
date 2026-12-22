@@ -77,6 +77,7 @@ impl StructuredError for ReadFailure {
         Commit => "gts-v2-read-invalid-commit" {},
         Content(cause) => "gts-v2-read-content" { "cause" => Cause(cause) },
         MissingContent => "gts-v2-read-missing-content" {},
+        InvalidValueRange => "gts-v2-read-invalid-value-range" {},
         SegmentOwnFold(segment) => "gts-v2-read-segment-own-fold" {
             "segment" => Unsigned(u128::from(*segment)),
         },

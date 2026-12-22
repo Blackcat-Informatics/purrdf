@@ -140,6 +140,7 @@ pub struct BindingSourceRead<'a>(SourceIndexRead<'a>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::v2) enum SourceFamilies {
     One(SourceIndexFamily),
+    Statements,
     All,
 }
 
@@ -160,9 +161,16 @@ impl SourceFamilies {
     pub(in crate::v2) fn requested(self, code: u64) -> Option<SourceIndexFamily> {
         match self {
             Self::One(family) => (family as u64 == code).then_some(family),
-            Self::All => SourceIndexFamily::ALL
+            Self::Statements | Self::All => SourceIndexFamily::ALL
                 .into_iter()
-                .find(|family| *family as u64 == code),
+                .find(|family| *family as u64 == code)
+                .filter(|family| {
+                    self == Self::All
+                        || matches!(
+                            family,
+                            SourceIndexFamily::Statement | SourceIndexFamily::Adjacency
+                        )
+                }),
         }
     }
 }

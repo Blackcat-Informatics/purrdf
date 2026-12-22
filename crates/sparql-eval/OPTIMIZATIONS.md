@@ -18,6 +18,25 @@ contract; this file covers cost.
   subjects have every requested predicate. A zero estimate has no
   exclusion force and cannot reduce a workspace bound.
 
+- **Ordered subject joins.** Each dependent arm can offer a cursor
+  over the driver's subject interval. If the view declines that range,
+  the evaluator opens the arm for one driver subject at a time. This
+  trades extra seeks for bounded reads on stores with selective access.
+  Repeated driver keys replay the matching run in either case.
+  A buffered view that reports available workspace uses the ordinary
+  cost order before opening a driver. Reuse a prepared order when
+  available. Each arm binds its original columns. This keeps a broad
+  dependent read from replacing a selective driver. If the join cannot
+  start, ordinary evaluation reuses the same plan.
+  If the view reports available workspace, the planner estimates the
+  concrete three-stream boxes, multiway probe array, active bindings
+  and allocation controls before opening the driver. Streaming retains
+  its projection before this estimate. After the driver opens, the
+  planner checks again with cold transport data and the driver buffer
+  already charged. A tight estimate selects ordinary evaluation before
+  the first cursor box. Later result growth and concurrent reads still
+  require admission. A failed source read stops the operation.
+
 - **Interned evaluation.** Constants resolve to a dataset id once; solutions are compared as
   integers; a computed `FILTER`/`BIND` value that already exists in the dataset is promoted
   to its interned id.

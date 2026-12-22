@@ -70,7 +70,7 @@ fn source<'a>(bytes: &'a [u8], trust: &SignatureInputs<'_>) -> AttachmentRead<'a
 fn relations(indexed: bool) -> AttachmentRelations<'static> {
     AttachmentRelations {
         binding_iri: "urn:bind",
-        statements: None,
+        binding: None,
         search: Some(AttachmentSearch {
             iri: "urn:hit",
             literal: b"aba",
@@ -78,6 +78,9 @@ fn relations(indexed: bool) -> AttachmentRelations<'static> {
             max_bytes: 5,
             max_matches: 2,
         }),
+        statements: None,
+        dictionary: None,
+        values: None,
         indexed,
     }
 }
@@ -228,6 +231,106 @@ fn occurrence_pages_keep_physical_counts_across_rdf_set_union() {
             ..statements
         });
         assert_eq!(run(config, 4).unwrap_err().code, "gts-attachment-relation");
+    }
+}
+
+/// A visible nested use permits both kinds of definition. A hidden use,
+/// a datatype alone and a lexical alias cannot manufacture a stored value.
+#[test]
+fn definitions_join_only_visible_uses_without_changing_numeric_filters() {
+    let mut rdf = RdfFold::default();
+    let [subject, predicate, datatype] = ["urn:doc", "urn:has", purrdf_xsd::datatype::XSD_INTEGER]
+        .map(|iri| rdf.intern_term(Term::Iri(iri.into())).unwrap());
+    let stored = rdf.intern_literal_value(TypedValue::Integer(7)).unwrap();
+    let hidden = rdf.intern_literal_value(TypedValue::Integer(8)).unwrap();
+    let lexical = rdf
+        .intern_term(Term::Typed {
+            lexical: "07".into(),
+            datatype,
+        })
+        .unwrap();
+    let nested = rdf
+        .intern_term(Term::Triple([subject, predicate, stored]))
+        .unwrap();
+    for term in [nested, lexical, hidden] {
+        rdf.add_line(Line::Quad([subject, predicate, term], None))
+            .unwrap();
+    }
+    let mut refs = ReferenceFold::default();
+    refs.add_suppression(Suppression::Term(ResolvedLeaf::Named(hidden)))
+        .unwrap();
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf_with_references(&rdf, &refs).unwrap();
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    for indexed in [false, true] {
+        let mut config = AttachmentRelations {
+            dictionary: Some(("urn:def", &rdf, stored)),
+            ..relations(indexed)
+        };
+        config.search = None;
+        config.values = Some((
+            "urn:value",
+            [TypedValue::Integer(7), TypedValue::Integer(8)],
+        ));
+        let query = |config, text| {
+            query_gts_attachments(
+                &bytes,
+                b"public",
+                GtsReadLimits::DEFAULT,
+                &SignatureInputs::default(),
+                config,
+                text,
+            )
+            .unwrap()
+        };
+        let reply = query(config, "SELECT ?n { ?n <urn:def> ?d . ?n <urn:value> ?v }");
+        assert_eq!(rows(reply.result).len(), 1);
+        assert_eq!(reply.evidence.values.unwrap().rows.len(), 1);
+        config.dictionary = Some(("urn:def", &rdf, datatype));
+        let reply = query(
+            config,
+            "SELECT ?n { <urn:doc> <urn:has> ?n FILTER(?n = 7) }",
+        );
+        assert_eq!(rows(reply.result).len(), 1);
+        assert_eq!(reply.evidence.dictionary.unwrap().rows.len(), 0);
+    }
+}
+
+/// A declared digest limits the attachment inventory before search and
+/// preserves the independent visibility of its bindings and declaration.
+#[test]
+fn exact_referent_keeps_other_hidden_bodies_out_of_the_selected_search() {
+    let bytes = file(file(Vec::new(), b"hidden", true), b"ababa", false);
+    let trust = SignatureInputs::default();
+    for indexed in [false, true] {
+        let config = relations(indexed);
+        let select = |binding| {
+            query_gts_attachments(
+                &bytes,
+                b"public",
+                GtsReadLimits::DEFAULT,
+                &trust,
+                AttachmentRelations { binding, ..config },
+                REVERSE,
+            )
+        };
+        let mut query = BindingQuery {
+            digest: ValueName::of(b"hidden").digest,
+            payload_limit: u64::MAX,
+            location_limit: u64::MAX,
+        };
+        assert_eq!(select(None).unwrap_err().code, "gts-attachment-incomplete");
+        assert_eq!(
+            select(Some(query)).unwrap_err().code,
+            "gts-attachment-incomplete"
+        );
+        query.digest = ValueName::of(b"ababa").digest;
+        let selected = select(Some(query)).unwrap();
+        assert_eq!(selected.evidence.targets.len(), 1);
+        assert_eq!(selected.evidence.targets[0].digest, query.digest);
+        assert_eq!(selected.evidence.bindings, 2);
+        assert_eq!(rows(selected.result).len(), 6);
     }
 }
 

@@ -51,14 +51,15 @@ pub(crate) fn select_page<D: DatasetView + Sync>(
     let Some(mut top) = TopK::new(&program.working, expressions, selection, ctx)? else {
         return Ok(None);
     };
-    if let Some(mut cursor) = subject_merge::start(&program, ctx)? {
+    let mut order = None;
+    if let Some(mut cursor) = subject_merge::start(&program, ctx, &mut order)? {
         while let Some(row) =
             cursor.next_matching(&program, ctx, |prefix| top.dominated(prefix, ctx))?
         {
             top.offer(&row, ctx)?;
         }
     } else {
-        let stage = match prepare_compiled_bgp(&program, None, None, None, true, ctx)? {
+        let stage = match prepare_compiled_bgp(&program, None, order, None, true, ctx)? {
             BgpPreparation::Complete(empty) => return Ok(Some(empty)),
             BgpPreparation::Final(stage) => stage,
         };

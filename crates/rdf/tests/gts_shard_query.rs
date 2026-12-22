@@ -583,7 +583,14 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
     };
     let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
     let layout = writer
-        .write_native_layout(&source, NativePacking::default(), &[])
+        .write_native_layout(
+            &source,
+            NativePacking {
+                page_records: 1,
+                ..NativePacking::default()
+            },
+            &[],
+        )
         .unwrap();
     let member = writer.publish(&[offer(layout)]).unwrap().0;
     let selected = select(&member);
@@ -707,6 +714,63 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                     .workspace_candidate_bound(None, Some(q), None, GraphMatch::Default)
                     .unwrap()
             );
+            // A retained arm cannot yield its remaining rows after a
+            // different consumer exhausts the operation's live workspace.
+            let mut arm = indexed
+                .ordered_subject_quads(
+                    purrdf_core::StatisticsStream::Asserted,
+                    None,
+                    None,
+                    Some(p),
+                    None,
+                    GraphMatch::Default,
+                )
+                .unwrap();
+            assert!(arm.next().is_some());
+            assert!(matches!(
+                indexed.reserve_workspace(u64::MAX),
+                Err(ShardQueryError::Capacity)
+            ));
+            assert!(arm.next().is_none());
+            assert!(matches!(
+                indexed.read_error(),
+                Some(ShardQueryError::Capacity)
+            ));
+            // A range callback can unwind while a prior cursor is live.
+            // Resume that cursor before any status call can notice poison.
+            let read = |pos: u64, target: &mut [u8]| {
+                assert_ne!(
+                    pos,
+                    pages[1].entry().descriptor.payload.start,
+                    "domain transport interrupted"
+                );
+                let at = usize::try_from(pos).unwrap();
+                target.copy_from_slice(&wire[at..at + target.len()]);
+                Ok(Some(target.len()))
+            };
+            let interrupted = ShardDatasetView::new(
+                &set,
+                &proof,
+                (wire.len() as u64, read),
+                |_| Ok(Some(object(&member, 1, &log))),
+                LIMITS,
+            )
+            .unwrap()
+            .with_query_pages(&selection, &pages, mode)
+            .unwrap();
+            let mut live = interrupted.quads_for_pattern(None, Some(p), None, GraphMatch::Default);
+            let subject = live.next().unwrap().s;
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                interrupted
+                    .quads_for_pattern(Some(subject), Some(p), None, GraphMatch::Default)
+                    .next()
+            }));
+            assert!(failure.is_err());
+            assert!(live.next().is_none());
+            assert!(matches!(
+                interrupted.read_error(),
+                Some(ShardQueryError::Interrupted)
+            ));
             let held = engine
                 .query_fallible_view(
                     &accelerated(&withheld_statistics, true),
@@ -715,10 +779,222 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                 )
                 .unwrap();
             assert_eq!(held.result.solutions().unwrap().1.len(), 5);
+            // Both arms have two rows for b, so the second arm replays once.
+            assert_eq!(held.evidence.scans.ordered, 5);
+            assert_eq!(held.evidence.scans.started, 3);
+            assert_eq!(held.evidence.scans.reused, 1);
             assert_eq!(held.evidence.pages.characteristic_sets, 0);
             assert!(matches!(
                 held.evidence.pages.first_finding,
                 Some(DescriptorFinding::Withheld(_))
+            ));
+
+            // A point probe fits one row. Opening the unbound q arm
+            // instead would exhaust the limit before the join.
+            let narrow = "SELECT ?s ?x WHERE { ?s <urn:p> <urn:b> . ?s <urn:q> ?x }";
+            let limited = ShardDatasetView::new(
+                &set,
+                &proof,
+                object(&wire, 0, &log),
+                |_| Ok(Some(object(&member, 1, &log))),
+                ShardQueryLimits { rows: 1, ..LIMITS },
+            )
+            .unwrap()
+            .with_query_pages(&selection, &[], mode)
+            .unwrap();
+            let one = engine
+                .query_fallible_view(&limited, request(narrow), &QueryOptions::EMPTY)
+                .unwrap();
+            assert_eq!(one.result.solutions().unwrap().1.len(), 1);
+            assert_eq!(one.evidence.scans.ordered, 0);
+
+            // A wide star has a single solution. At the ordinary peak,
+            // decline the cursor array before it can poison the view.
+            let wide = "SELECT ?s WHERE {
+                ?s <urn:p> <urn:b> .
+                ?s <urn:q> ?a, ?b, ?c, ?d, ?e, ?f, ?g, ?h, ?i, ?j, ?k, ?l
+            }";
+            let run = |workspace, ordered| {
+                let data = ShardDatasetView::new(
+                    &set,
+                    &proof,
+                    object(&wire, 0, &log),
+                    |_| Ok(Some(object(&member, 1, &log))),
+                    ShardQueryLimits {
+                        workspace,
+                        ..LIMITS
+                    },
+                )
+                .unwrap();
+                let data = if ordered {
+                    data.with_query_pages(&selection, &[], mode).unwrap()
+                } else {
+                    data
+                };
+                engine
+                    .query_fallible_view(&data, request(wide), &QueryOptions::EMPTY)
+                    .unwrap()
+            };
+            let ordinary = run(LIMITS.workspace, false);
+            assert_eq!(ordinary.result.solutions().unwrap().1.len(), 1);
+            let tight = run(ordinary.evidence.peak_bytes, true);
+            assert_eq!(tight.result.solutions(), ordinary.result.solutions());
+            assert_eq!(tight.evidence.scans.ordered, 0);
+            let roomy = run(LIMITS.workspace, true);
+            assert_eq!(roomy.result.solutions(), ordinary.result.solutions());
+            assert!(roomy.evidence.scans.ordered > 0);
+
+            // Certify the frequencies only when testing a change of driver.
+            let selective = |deny: Option<u64>, stats: bool| {
+                let requests = &log;
+                let bytes = &member;
+                ShardDatasetView::new(
+                    &set,
+                    &proof,
+                    object(&wire, 0, requests),
+                    move |_| {
+                        Ok(Some(object_withheld(
+                            bytes,
+                            1,
+                            requests,
+                            deny.as_slice().to_vec(),
+                        )))
+                    },
+                    LIMITS,
+                )
+                .unwrap()
+                .with_query_pages(&selection, if stats { &pages[3..] } else { &[] }, mode)
+                .unwrap()
+            };
+            // With certified frequencies the second arm of the reversed
+            // query is cheaper. In either order, withholding an unrelated
+            // member page must affect only the unbound dependent scan.
+            let reversed = "SELECT ?s ?x WHERE { ?s <urn:p> ?x . ?s <urn:q> 7 } ORDER BY ?x";
+            for (text, stats, dependent, count, matches) in
+                [(narrow, false, q, 4, 1), (reversed, true, p, 3, 2)]
+            {
+                let query = |deny| {
+                    engine
+                        .query_fallible_view(
+                            &selective(deny, stats),
+                            request(text),
+                            &QueryOptions::EMPTY,
+                        )
+                        .unwrap()
+                };
+                let expected = engine
+                    .query_prepared(
+                        &resident,
+                        &engine.prepare_query(text, None).unwrap(),
+                        &[],
+                        &QueryOptions::EMPTY,
+                    )
+                    .unwrap();
+                log.lock().unwrap().clear();
+                let full = query(None);
+                assert_eq!(full.result.solutions(), expected.solutions());
+                assert_eq!(full.result.solutions().unwrap().1.len(), matches);
+                assert_eq!(full.evidence.scans.ordered, 2);
+                let needed = core::mem::take(&mut *log.lock().unwrap());
+                let broad = |deny| {
+                    let data = selective(deny, false);
+                    let count = data
+                        .quads_for_pattern(None, Some(dependent), None, GraphMatch::Default)
+                        .count();
+                    data.read_error().map_or(Ok(count), Err)
+                };
+                assert_eq!(broad(None).unwrap(), count);
+                let unrelated = log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|request| request.0 == 1 && !needed.contains(request))
+                    .expect("the whole arm reads additional member pages")
+                    .1;
+                assert_eq!(
+                    query(Some(unrelated)).result.solutions(),
+                    expected.solutions()
+                );
+                assert!(matches!(
+                    broad(Some(unrelated)),
+                    Err(ShardQueryError::Incomplete(_))
+                ));
+            }
+
+            // Each of the three arms has two rows for b. The third arm
+            // must replay its equal-subject run for every preceding pair.
+            let multiway = "SELECT ?s ?x ?o ?y WHERE {
+                ?s <urn:q> ?x . ?s <urn:p> ?o . ?s <urn:q> ?y
+            } ORDER BY ?s ?x ?o ?y LIMIT 5 OFFSET 2";
+            // The named graph has independent absence evidence. UNDEF
+            // needs a full scan and both occurrences of a must survive.
+            let repeated = "SELECT ?s ?o WHERE {
+                VALUES ?s { <urn:a> <urn:b> <urn:a> UNDEF }
+                ?s <urn:p> ?o
+                FILTER NOT EXISTS { GRAPH <urn:g> { ?s <urn:p> ?other } }
+            } ORDER BY ?s ?o";
+            // Both q arms need the same two-row run before either closes.
+            let concurrent = "SELECT ?x ?y WHERE {
+                ?s <urn:p> <urn:a> . ?s <urn:q> ?x, ?y
+            } ORDER BY ?x ?y";
+            for (query, count) in [(multiway, 5), (repeated, 7), (concurrent, 4)] {
+                let plan = engine.prepare_query(query, None).unwrap();
+                let expected = engine
+                    .query_prepared(&resident, &plan, &[], &QueryOptions::EMPTY)
+                    .unwrap();
+                let run = |pages| {
+                    engine
+                        .query_prepared_fallible_view(
+                            &archive.view(LIMITS, pages).unwrap(),
+                            &plan,
+                            &[],
+                            &QueryOptions::EMPTY,
+                        )
+                        .unwrap()
+                };
+                let core = run(None);
+                // Omit q statistics for the concurrent probes. The bound p
+                // arm must drive both overlapping reads of q(b).
+                let merged = if query == concurrent {
+                    engine
+                        .query_prepared_fallible_view(
+                            &selective(None, false),
+                            &plan,
+                            &[],
+                            &QueryOptions::EMPTY,
+                        )
+                        .unwrap()
+                } else {
+                    run(Some(mode))
+                };
+                assert_eq!(expected.solutions(), core.result.solutions());
+                assert_eq!(merged.result.solutions(), core.result.solutions());
+                assert_eq!(merged.result.solutions().unwrap().1.len(), count);
+                let scans = merged.evidence.scans;
+                assert_eq!(core.evidence.scans.ordered, 0);
+                assert!(scans.reused > 0, "{query}: {scans:?}");
+                if query == multiway {
+                    assert!(scans.ordered >= 3);
+                    assert_eq!(scans.started, 3);
+                    assert_eq!(scans.rows, 7);
+                } else if query == concurrent {
+                    assert!(scans.ordered >= 3);
+                    assert_eq!(scans.started, 2);
+                    assert_eq!(scans.rows, 3);
+                } else {
+                    assert!(scans.started < core.evidence.scans.started);
+                }
+            }
+            assert!(matches!(
+                engine.query_fallible_view(
+                    &accelerated(&[], false),
+                    request(multiway),
+                    &QueryOptions::EMPTY,
+                ),
+                Err(FallibleSparqlError::Operational {
+                    error: ShardQueryError::Incomplete(_),
+                    ..
+                })
             ));
         }
         let range = "SELECT ?s ?x WHERE { ?s <urn:q> ?x FILTER(?x >= 7 && ?x <= 7) } ORDER BY ?s";

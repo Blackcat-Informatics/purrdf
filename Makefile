@@ -587,7 +587,7 @@ gts-v2-forward: ## Compare the pinned forward, index, reference, locator, catalo
 			work) entries="P7/stream-budget-fragmentation P7/stream-pending-signature-budget"; observer=qualification::registry_three_forward_work_observations ;; \
 			prefix) entries="P7/stream-before-first-item P7/stream-chunking P7/stream-end-declared P7/stream-every-prefix P7/stream-prefix-guarantee"; observer=tests::registry_three_forward_prefix_observations ;; \
 			recipient) entries="P8/snapshot-recipient/cases"; observer=qualification::recipient::registry_three_recipient_observations ;; \
-			authority) entries="P10/snapshot-authority/cases P10/snapshot-query-evidence/invocations"; observer=qualification::authority::registry_three_authority_observations ;; \
+			authority) entries="P10/snapshot-authority/cases P10/snapshot-query-evidence/invocations P10/snapshot-publication/discovery"; observer=qualification::authority::registry_three_authority_observations ;; \
 			admission) entries="P1/nesting-precedence-shallow-v3-graph-tag-typed-failure P1/append-empty-file P1/append-foreign-incomplete P1/append-foreign-undelimitable P1/append-generation P1/append-torn-first-header P1/resync-marker P6/key-id-composite P6/sign-composite-reproduce P7/admission P7/conformance__claim P7/secure-acceptance PF-stream/pf-example-bytes P1/nesting-wire P2/finding__empty_input P2/finding__not_this_format P2/finding__torn_tail__no_item P2/finding__undelimitable_input__one_byte P2/finding__unsupported_generation P5/proof-file-empty-source-empty-target"; observer=qualification::registry_three_admission_observations ;; \
 			publication) entries="P12/publication"; observer=qualification::registry_three_publication_observations ;; \
 			primitives) entries="P1/hctx-distinct P1/hctx-empty-message P1/hctx-frame P1/hctx-gear_table P1/hctx-header P1/hctx-key_id P1/hctx-nested_term P1/hctx-parity_table P1/hctx-payload P1/hctx-range_leaf P1/hctx-range_node P1/hctx-range_root P1/hctx-shard P1/hctx-signature_subject P1/hctx-source_bytes P1/hctx-stored P1/hctx-unit P1/ser-digest-long P1/ser-digest-short P1/ser-enum-zero P1/ser-first-violation P1/ser-float P1/ser-indefinite-bytes P1/ser-indefinite-list P1/ser-indefinite-map P1/ser-indefinite-text P1/ser-int-heads P1/ser-length-heads P1/ser-length-long-form P1/ser-list-long-form P1/ser-map P1/ser-negative-in-uint P1/ser-null P1/ser-option-absent-with-value P1/ser-option-present-without-value P1/ser-option-tag-unregistered P1/ser-record-long P1/ser-record-short P1/ser-simple P1/ser-tag P1/ser-text-bad-utf8 P1/ser-uint-heads P1/ser-uint-long-form-wide P1/ser-uint-long-form P1/ser-undefined P4/chunker-cut-loose P4/chunker-cut-max P4/chunker-cut-min P4/chunker-cut-strict P4/chunker-end P4/chunker-table P4/unit-digest P6/composite-message-representative P6/subject-composite P5/parity-span-full"; observer=qualification::registry_three_primitive_observations ;; \
@@ -601,7 +601,7 @@ gts-v2-forward: ## Compare the pinned forward, index, reference, locator, catalo
 		cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
 			"v2::forward::session::$$observer"; \
 		if test "$$group" = authority; then \
-			test "$$(wc -l < "$$PURRDF_GTS_QUALIFICATION_OUTPUT")" -eq 46; \
+			test "$$(wc -l < "$$PURRDF_GTS_QUALIFICATION_OUTPUT")" -eq 52; \
 			continue; \
 		fi; \
 		if test "$$group" = publication; then \

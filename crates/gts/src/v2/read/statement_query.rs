@@ -8,13 +8,14 @@ use std::collections::TryReserveError;
 
 use super::binding_sources::SourceIndexRead;
 use super::{InitialReadEvidence, SelectionCapture, read_with_observations};
-use crate::FastSet;
 use crate::v2::fields::push;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::{
-    Line, RdfFold, ReadError, ReadFailure, ReadGraph, ReadLimits, SignatureInputs, SourceDecision,
-    SourceIndexEntry, SourceIndexFamily, StatementSourceProbe, Term, TermId, TripleComponent,
+    AdjacencySourceProbe, Line, RdfFold, ReadError, ReadFailure, ReadGraph, ReadLimits,
+    SignatureInputs, SourceDecision, SourceIndexEntry, SourceIndexFamily, SourcePlan,
+    StatementSourceProbe, Term, TermId, TripleComponent,
 };
+use crate::{FastMap, FastSet};
 
 /// A statement pattern over handles from a single operand fold.
 #[derive(Clone, Copy, Debug, Default)]
@@ -92,9 +93,67 @@ impl StatementRows {
     }
 }
 
+/// A signed restriction applied before the exact statement join.
+/// An empty posting excludes only this test in the covered interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StatementRestriction {
+    /// Admitted entry, including the segment, interval and index identifier.
+    pub index: SourceIndexEntry,
+    /// Authenticated key covering the prefix through this index.
+    pub signer: [u8; 32],
+    /// The constrained part of the original query.
+    pub test: StatementTest,
+    /// Candidate and residual locations before exact matching.
+    pub locations: usize,
+}
+
+/// One test used to narrow a statement scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatementTest {
+    /// The target triple's immediate component.
+    Component(TripleComponent),
+    /// The annotation predicate.
+    Predicate,
+    /// The annotation object.
+    Object,
+    /// The predicate and object of an incoming edge in one graph.
+    Incoming,
+}
+
+impl StatementTest {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Component(TripleComponent::Subject) => "target-subject",
+            Self::Component(TripleComponent::Predicate) => "target-predicate",
+            Self::Component(TripleComponent::Object) => "target-object",
+            Self::Predicate => "annotation-predicate",
+            Self::Object => "annotation-object",
+            Self::Incoming => "annotation-incoming",
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for StatementRestriction {
+    purrdf_hash::error_visit! {
+        @record self { index, signer, test, locations } => "gts-statement-restriction" {
+            "segment" => Unsigned(u128::from(self.index.segment)),
+            "position" => Unsigned(u128::from(self.index.position)),
+            "family" => Unsigned(self.index.family as u128),
+            "first_frame" => Unsigned(u128::from(self.index.first_frame)),
+            "frame_count" => Unsigned(u128::from(self.index.frame_count)),
+            "index" => Bytes(&self.index.identifier),
+            "signer" => Bytes(&self.signer),
+            "test" => Code(self.test.label()),
+            "locations" => Unsigned(self.locations as u128),
+        }
+    }
+}
+
 /// The joined statement occurrences and the file identities they reference.
 pub struct StatementMatches<'a> {
     rows: Vec<StatementOccurrence>,
+    restrictions: Vec<StatementRestriction>,
     fold: &'a RdfFold,
     examined: usize,
 }
@@ -106,6 +165,19 @@ impl StatementMatches<'_> {
     #[must_use]
     pub fn rows(&self) -> &[StatementOccurrence] {
         &self.rows
+    }
+
+    /// Applied exclusions in directory order, including negative probes.
+    #[must_use]
+    pub fn restrictions(&self) -> &[StatementRestriction] {
+        &self.restrictions
+    }
+
+    /// Transfer the rows and authenticated exclusions together.
+    /// Term handles still belong to the prepared source.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<StatementOccurrence>, Vec<StatementRestriction>) {
+        (self.rows, self.restrictions)
     }
 
     /// Transfer the selected row buffer. Its term handles remain tied to the
@@ -137,6 +209,8 @@ pub struct StatementQueryRead<'a> {
 pub(super) struct StatementEvidence<'a> {
     pub(super) sources: SourceIndexRead<'a>,
     rows: StatementRows,
+    // Directory ordinal and the common graph of its clear annotations.
+    adjacency: Vec<(usize, Option<TermId>)>,
 }
 
 purrdf_hash::debug_non_exhaustive!(['a] StatementQueryRead<'a> {});
@@ -178,6 +252,8 @@ impl<'a> StatementQueryRead<'a> {
     /// excludes suppressed rows before joining. Whole selection retains
     /// their suppression verdicts and original annotation counts.
     ///
+    /// A signed adjacency entry can also constrain a predicate or incoming
+    /// edge when every clear annotation in its interval uses one graph.
     /// Missing or insufficient index evidence leaves affected rows eligible
     /// for exact matching. This method uses only evidence and rows admitted
     /// by the prepared read.
@@ -225,7 +301,35 @@ impl<'a> StatementEvidence<'a> {
             .take()
             .map_or_else(Vec::new, |(_, entries)| entries);
         let sources = SourceIndexRead::from_evidence(audience, limits, entries);
-        Ok(Self { sources, rows })
+        // Adjacency keys include a graph, while the statement pattern
+        // spans all graphs. Only use an interval with one known graph.
+        // Intervals in a family are disjoint, so this visits each clear
+        // annotation at most once during preparation.
+        let mut adjacency = Vec::new();
+        for (ordinal, entry) in sources.entries().iter().enumerate() {
+            let index = entry.index();
+            if index.family != SourceIndexFamily::Adjacency || !entry.restricts() {
+                continue;
+            }
+            let covered = &rows.annotations[interval(&rows.annotations, index)];
+            let Some((first, rest)) = covered.split_first() else {
+                continue;
+            };
+            let Line::Annotation(_, _, graph) = first.line else {
+                continue;
+            };
+            if rest
+                .iter()
+                .all(|row| matches!(row.line, Line::Annotation(_, _, g) if g == graph))
+            {
+                push(&mut adjacency, (ordinal, graph)).map_err(ReadError::fold_allocation)?;
+            }
+        }
+        Ok(Self {
+            sources,
+            rows,
+            adjacency,
+        })
     }
 
     #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
@@ -235,18 +339,49 @@ impl<'a> StatementEvidence<'a> {
         query: StatementQuery<'_>,
     ) -> Result<StatementMatches<'f>, ReadError> {
         let probes = query.pattern.probes();
-        let mut bindings = RowRanges::all(&self.rows.bindings).map_err(query_allocation)?;
-        let mut annotations = RowRanges::all(&self.rows.annotations).map_err(query_allocation)?;
+        let resolved =
+            resolve_operands(query.operands, fold, probes).map_err(ReadError::fold_allocation)?;
+        let mut restrictions = Vec::new();
+        let mut edges = self.adjacency.iter().copied().peekable();
+        let mut bindings =
+            RowRanges::all(&self.rows.bindings).map_err(ReadError::fold_allocation)?;
+        let mut annotations =
+            RowRanges::all(&self.rows.annotations).map_err(ReadError::fold_allocation)?;
         let mut segment = None;
         let mut keys = [None; 5];
-        for evidence in self.sources.entries() {
-            if evidence.index().family != SourceIndexFamily::Statement || !evidence.restricts() {
-                continue;
-            }
+        let mut edge_keys = FastMap::default();
+        for (ordinal, evidence) in self.sources.entries().iter().enumerate() {
             let index = evidence.index();
             if segment != Some(index.segment) {
                 segment = Some(index.segment);
                 keys.fill(None);
+                edge_keys.clear();
+            }
+            if let Some((_, graph)) = edges.next_if(|&(entry, _)| entry == ordinal) {
+                if let Some(predicate) = resolved[3] {
+                    let (edge, test) = annotation_edge(graph, predicate, resolved[4]);
+                    let plan = self.sources.select_retained(
+                        evidence,
+                        query.payload_limit,
+                        query.location_limit,
+                        |segment, limits| {
+                            if let Some(&key) = edge_keys.get(&graph) {
+                                return Ok(key);
+                            }
+                            let key = edge.key(fold, segment, limits)?;
+                            edge_keys.try_reserve(1)?;
+                            edge_keys.insert(graph, key);
+                            Ok(key)
+                        },
+                    )?;
+                    annotations
+                        .restrict(index, &plan, test, &mut restrictions)
+                        .map_err(ReadError::fold_allocation)?;
+                }
+                continue;
+            }
+            if index.family != SourceIndexFamily::Statement || !evidence.restricts() {
+                continue;
             }
             for (probe, cached) in probes.into_iter().zip(&mut keys) {
                 let Some(probe) = probe else { continue };
@@ -263,19 +398,23 @@ impl<'a> StatementEvidence<'a> {
                         Ok(key)
                     },
                 )?;
-                if plan.decision == SourceDecision::Restrict {
-                    let candidates = if matches!(probe, StatementSourceProbe::Component { .. }) {
-                        &mut bindings
-                    } else {
-                        &mut annotations
-                    };
-                    candidates
-                        .intersect(index, &plan.locations)
-                        .map_err(query_allocation)?;
-                }
+                let (candidates, test) = match probe {
+                    StatementSourceProbe::Component { slot, .. } => {
+                        (&mut bindings, StatementTest::Component(slot))
+                    }
+                    StatementSourceProbe::AnnotationPredicate(_) => {
+                        (&mut annotations, StatementTest::Predicate)
+                    }
+                    StatementSourceProbe::AnnotationObject(_) => {
+                        (&mut annotations, StatementTest::Object)
+                    }
+                    _ => continue,
+                };
+                candidates
+                    .restrict(index, &plan, test, &mut restrictions)
+                    .map_err(ReadError::fold_allocation)?;
             }
         }
-        let resolved = resolve_operands(query.operands, fold, probes).map_err(query_allocation)?;
         let mut rows = Vec::new();
         let mut examined = 0;
         for &row in bindings
@@ -292,17 +431,49 @@ impl<'a> StatementEvidence<'a> {
                     })
                 })
             {
-                push(&mut rows, row).map_err(query_allocation)?;
+                push(&mut rows, row).map_err(ReadError::fold_allocation)?;
             }
         }
         join_annotations(&mut rows, query.pattern)?;
         rows.sort_unstable_by_key(StatementOccurrence::position);
         Ok(StatementMatches {
             rows,
+            restrictions,
             fold,
             examined,
         })
     }
+}
+
+fn annotation_edge(
+    graph: Option<TermId>,
+    predicate: TermId,
+    object: Option<TermId>,
+) -> (AdjacencySourceProbe, StatementTest) {
+    match object {
+        Some(object) => (
+            AdjacencySourceProbe::Incoming {
+                graph,
+                predicate,
+                object,
+            },
+            StatementTest::Incoming,
+        ),
+        None => (
+            AdjacencySourceProbe::Predicate { graph, predicate },
+            StatementTest::Predicate,
+        ),
+    }
+}
+
+fn interval(rows: &[StatementOccurrence], index: SourceIndexEntry) -> Range<usize> {
+    let first = rows
+        .partition_point(|row| (row.segment, row.location[0]) < (index.segment, index.first_frame));
+    let last = first
+        + rows[first..].partition_point(|row| {
+            row.segment == index.segment && row.location[0] - index.first_frame < index.frame_count
+        });
+    first..last
 }
 
 /// Sorted, disjoint candidate ranges in one physical row sequence.
@@ -326,19 +497,30 @@ impl<'a> RowRanges<'a> {
             .flat_map(|range| &self.rows[range.clone()])
     }
 
-    fn intersect(
+    fn restrict(
         &mut self,
         index: SourceIndexEntry,
-        locations: &[[u64; 2]],
+        plan: &SourcePlan,
+        test: StatementTest,
+        restrictions: &mut Vec<StatementRestriction>,
     ) -> Result<(), TryReserveError> {
-        let first = self.rows.partition_point(|row| {
-            (row.segment, row.location[0]) < (index.segment, index.first_frame)
-        });
-        let last = first
-            + self.rows[first..].partition_point(|row| {
-                row.segment == index.segment
-                    && row.location[0] - index.first_frame < index.frame_count
-            });
+        let (SourceDecision::Restrict, Some(signer)) = (plan.decision, plan.signer) else {
+            return Ok(());
+        };
+        let locations = &plan.locations;
+        push(
+            restrictions,
+            StatementRestriction {
+                index,
+                signer,
+                test,
+                locations: locations.len(),
+            },
+        )?;
+        let Range {
+            start: first,
+            end: last,
+        } = interval(self.rows, index);
         let from = self.ranges.partition_point(|range| range.end <= first);
         let to = self.ranges.partition_point(|range| range.start < last);
         if first == last || from == to {
@@ -385,7 +567,7 @@ fn join_annotations(
             Line::Annotation([reifier, ..], _, _) => (reifier, &mut annotations),
             _ => continue,
         };
-        matches.try_reserve(1).map_err(query_allocation)?;
+        matches.try_reserve(1).map_err(ReadError::fold_allocation)?;
         matches.insert(reifier);
     }
     let require_annotation =
@@ -461,8 +643,16 @@ fn resolve_operands(
         ) => Some(term.index()),
         _ => None,
     });
+    resolve_handles(operands, source, handles)
+}
+
+pub(super) fn resolve_handles<const N: usize>(
+    operands: &RdfFold,
+    source: &RdfFold,
+    handles: [Option<usize>; N],
+) -> Result<[Option<TermId>; N], TryReserveError> {
     let Some(last) = handles.into_iter().flatten().max() else {
-        return Ok([None; 5]);
+        return Ok([None; N]);
     };
     let count = operands.terms().len().min(last.saturating_add(1));
     let mut translated = Vec::new();
@@ -486,11 +676,4 @@ fn resolve_operands(
         translated.push(mapped.and_then(|term| source.find_term(&term)));
     }
     Ok(handles.map(|id| translated.get(id?).copied().flatten()))
-}
-
-fn query_allocation(error: TryReserveError) -> ReadError {
-    ReadError {
-        offset: 0,
-        failure: ReadFailure::from(error),
-    }
 }

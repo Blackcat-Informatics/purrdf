@@ -13,7 +13,9 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   absent or narrow a planned quad scan with an object value range.
   Views without that evidence keep the original traversal and scan order.
   A separate `star_estimate` can rank joins on a shared subject. It
-  supplies no bound for admission or exclusion.
+  supplies no bound for admission or exclusion. A view can also report
+  `subject_join_headroom` so the evaluator can decline an ordered join
+  before opening cursors. This estimate reserves no storage.
 
 - **Pattern searches.** The compatibility translator and `purrdf-regex`
   share a single parse for the matcher and the byte filter. XML name classes

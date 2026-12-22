@@ -928,11 +928,15 @@ answer = purrdf.gts.query_gts_attachments(
 )
 ```
 
-Omit `search` to inspect bindings with missing bodies. Pass
+Omit `search` to inspect bindings with missing bodies. Supply
+`binding_digest` as 32 bytes to select one blob before searching. Pass
 `statements=("urn:occurrence", "urn:count", terms, (s, p, o), ap, ao)`
 to join physical statement rows. Supply a `GtsSourceTerms` arena and
 handles for the three target components, annotation predicate and
-annotation object. Use `None` for each unconstrained position. See the
+annotation object. Use `None` for each unconstrained position.
+Pass `dictionary=("urn:def", terms, s)` to join definitions of one
+term and `values=("urn:stored", ("integer", 6), ("integer", 8))` to
+join stored integers from 6 through 8. See the
 [visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
 
 ## Query a public GTS shard set

@@ -71,13 +71,13 @@ impl PyGtsSourceTerms {
     }
 }
 
-enum Endpoint<'py> {
+pub(crate) enum Endpoint<'py> {
     Scalar(TypedValue<'static>),
     Octets(Bound<'py, PyBytes>),
 }
 
 impl<'py> Endpoint<'py> {
-    fn parse(value: &Bound<'py, PyAny>) -> PyResult<Self> {
+    pub(crate) fn parse(value: &Bound<'py, PyAny>) -> PyResult<Self> {
         let (kind, value): (Bound<'py, PyString>, Bound<'py, PyAny>) = value.extract()?;
         let scalar = match kind.to_str()? {
             "boolean" => TypedValue::Boolean(value.extract()?),
@@ -100,7 +100,7 @@ impl<'py> Endpoint<'py> {
         Ok(Self::Scalar(scalar))
     }
 
-    fn value(&self) -> TypedValue<'_> {
+    pub(crate) fn value(&self) -> TypedValue<'_> {
         match self {
             Self::Scalar(value) => *value,
             Self::Octets(bytes) => TypedValue::Octets(bytes.as_bytes()),

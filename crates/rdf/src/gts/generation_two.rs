@@ -290,7 +290,7 @@ fn project_v2_fold_scoped(
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     scope_base: u64,
 ) -> Result<(Arc<RdfDataset>, u64), RdfDiagnostic> {
-    let projected = project_terms(fold, losses, census, scope_base, [])?;
+    let projected = project_terms(fold, losses, census, scope_base, [], false)?;
     Ok((projected.dataset, projected.scope_count))
 }
 
@@ -306,18 +306,19 @@ fn project_terms(
     mut census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     scope_base: u64,
     roots: impl IntoIterator<Item = WireId>,
+    preserve_uses: bool,
 ) -> Result<Projection, RdfDiagnostic> {
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
     let mut roots = roots.into_iter().peekable();
-    let keep_terms = roots.peek().is_some();
+    let keep_terms = preserve_uses || roots.peek().is_some();
     let mut terms = used_terms(fold, roots, &mut memory)?;
 
     let mut builder = RdfDatasetBuilder::new();
     let mut scopes = FastMap::default();
     let mut label_text = String::new();
     for (index, term) in fold.terms().enumerate() {
-        if !matches!(terms[index], TermSlot::Needed) {
+        if !matches!(terms[index], TermSlot::Needed | TermSlot::Datatype) {
             continue;
         }
         let native = match term {
@@ -395,7 +396,10 @@ fn project_terms(
                 ));
             }
         };
-        terms[index] = TermSlot::Native(native);
+        // A datatype alone does not establish a visible occurrence of its IRI.
+        if matches!(terms[index], TermSlot::Needed) {
+            terms[index] = TermSlot::Native(native);
+        }
     }
     memory.release_string(label_text)?;
     let scope_count = scopes.len() as u64;
@@ -441,6 +445,7 @@ fn project_terms(
 #[derive(Clone, Copy)]
 enum TermSlot {
     Unused,
+    Datatype,
     Needed,
     Native(TermId),
 }
@@ -533,7 +538,15 @@ fn mark_used_terms(fold: &RdfFold, terms: &mut [TermSlot]) -> Result<(), RdfDiag
             continue;
         }
         let dependencies = match term {
-            Term::Typed { datatype, .. } => [Some(*datatype), None, None],
+            Term::Typed { datatype, .. } => {
+                let slot = terms
+                    .get_mut(datatype.index())
+                    .ok_or_else(term_reference_error)?;
+                if matches!(slot, TermSlot::Unused) {
+                    *slot = TermSlot::Datatype;
+                }
+                continue;
+            }
             Term::Triple(terms) => terms.map(Some),
             _ => [None; 3],
         };

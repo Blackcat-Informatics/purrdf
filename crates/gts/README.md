@@ -195,6 +195,13 @@ audience in the same immutable image. Scan uncovered intervals and
 check residuals. Dictionary hits identify definitions. Verify row use
 and visibility before returning a match or count.
 
+Use `StatementMatches::restrictions` to inspect the signed postings
+that narrowed a statement scan. Each entry identifies its interval,
+test, signer and number of candidate locations. Zero locations rule
+out the test only in that interval. In an indexed attachment read,
+an adjacency entry can narrow an annotation test when all covered
+clear annotations share one graph. Check sealed rows independently.
+
 Use `v2::SegmentWriter::new_live` for the live stream profile. The writer
 emits parity after each item that completes a full span and commits after
 200 ordinary frames unless the caller commits sooner. Use
@@ -464,7 +471,12 @@ same projection in semantic term order. Use global shard ranks only.
 The evaluator checks the binding before requesting the next scan and
 checks the returned manifest before using a row.
 
-An independent join reads its right side once. A bind join or existence
+An independent join reads its right side once. When both sides bind
+a shared variable in ascending rank order, the join pairs equal runs.
+It tests the remaining variables for each candidate and preserves the
+input order and proof of each pair. Otherwise it tests the full product.
+Use `candidate_pairs` to inspect the cumulative charge against `Limits::pairs`.
+A bind join or existence
 filter substitutes each outer solution into the inner pattern. Within
 that step, equal substitutions in the same graph share a consultation.
 Every outer mapping retains its own multiplicity and the index of the

@@ -2,13 +2,10 @@
 
 //! Account for cold, observed and cached range reads of one P10 publication.
 
-use super::{Frozen, Json, array, cbor, descriptors::BOUNDS, key_id, text, uint};
-use crate::v2::{
-    ReadCapacity, ReadGraph, read,
-    snapshot::{
-        BootstrapRead, SnapshotBounds, SnapshotError, SnapshotReader, SnapshotRole,
-        native::{NativeManifest, QuadOrder},
-    },
+use super::{Frozen, Json, array, descriptors::BOUNDS, discovery, key_id, text, uint};
+use crate::v2::snapshot::{
+    BootstrapRead, SnapshotBounds, SnapshotError, SnapshotReader,
+    native::{NativeManifest, QuadOrder},
 };
 
 pub(super) const ENTRY: &str = "P10/snapshot-budget/cases.json";
@@ -38,16 +35,9 @@ pub(super) fn observe(
         text(&document["source"]),
         "../snapshot-publication/standalone.bin"
     );
-    let file = frozen.bytes("P10/snapshot-publication/standalone.bin");
+    let file = frozen.bytes(discovery::STANDALONE);
     let size = file.len() as u64;
-    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
-        panic!("expected a generation 2 publication")
-    };
-    graph.require_current_registry().unwrap();
-    let [(end, observed)] = graph.snapshot_publications.as_slice() else {
-        panic!("one observed publication")
-    };
-    assert_eq!(*end, size);
+    let observed = &discovery::catalog(&file);
     let pin = key_id(&document["publication"]);
     assert_eq!(observed.publication(), pin);
     let initial = text(&case[1]);
@@ -90,18 +80,8 @@ pub(super) fn observe(
         step = "leaf";
         let leaf = manifest.located_root(QuadOrder::Spog).unwrap();
         assert_eq!(leaf.digest, key_id(&document["leaf"]));
-        let block = io.read_block(leaf, SnapshotRole::Block)?;
-        let body = cbor::decode(block.body(), cbor::Limits::DEFAULT).unwrap();
-        let [row] = body.as_array().unwrap()[2].as_array().unwrap().as_slice() else {
-            panic!("one quad")
-        };
-        assert!(
-            row.as_array()
-                .unwrap()
-                .iter()
-                .map(|field| u64::try_from(field.as_integer().unwrap()).unwrap())
-                .eq(array(&document["row"]).iter().map(uint))
-        );
+        let row = discovery::projected_row(&mut io, leaf)?;
+        assert!(row.into_iter().eq(array(&document["row"]).iter().map(uint)));
         verified.push("leaf");
         Ok::<_, SnapshotError>(())
     })();

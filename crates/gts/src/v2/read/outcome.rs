@@ -283,6 +283,16 @@ pub struct ItemRefusal {
     pub nesting: bool,
 }
 
+impl ReadError {
+    /// Storage for a fold or query spans frames and has no single byte offset.
+    pub(super) fn fold_allocation(error: std::collections::TryReserveError) -> Self {
+        Self {
+            offset: 0,
+            failure: error.into(),
+        }
+    }
+}
+
 impl From<RecoveryDepth> for ReadError {
     fn from(depth: RecoveryDepth) -> Self {
         let RecoveryDepth {
@@ -661,6 +671,9 @@ pub enum ReadFailure {
     Content(ContentError),
     /// The verification result has no content for this frame.
     MissingContent,
+    /// The declared value relation requires ordered endpoints of one valid
+    /// stored kind and identical endpoints for octets.
+    InvalidValueRange,
     /// Isolating this segment did not reproduce its original admission.
     SegmentOwnFold(u64),
     /// The requested whole-read canonical and labelling report could not run.
@@ -744,6 +757,9 @@ impl fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Framing(error) => error.fmt(f),
+            Self::InvalidValueRange => f.write_str(
+                "supply ordered, representable endpoints of the same stored kind and identical octets for a byte comparison",
+            ),
             Self::SourceRead(failure) => write!(
                 f,
                 "the source could not deliver {} bytes at offset {}",

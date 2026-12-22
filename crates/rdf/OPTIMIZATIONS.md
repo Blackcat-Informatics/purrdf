@@ -8,7 +8,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 ## Automatic
 
 - **Visible attachments.** `gts::AttachmentView` charges one search
-  per distinct bound digest. It retains one row per binding and one
+  per distinct selected digest. An exact blob selection retains one
+  handle per matching binding and one record per applied interval
+  for each binding or suppression probe.
+  The relation retains one row per selected binding and one
   per offset. With `indexed` enabled, two ordinal arrays per relation
   support bound lookups in either direction. Ties retain source order.
   Disable indexing to omit those arrays and scan the complete bodies
@@ -16,8 +19,11 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   candidate rows separately from the initial search budget. Statement
   predicates retain one witness per matched physical row and one count
   per matched annotation. Indexed selection uses authenticated statement
-  postings before joining the visible rows. An exhaustive query checks
-  every occurrence against the pattern.
+  and adjacency postings before joining the visible rows. It retains a
+  fixed record per applied restriction, including empty postings.
+  Dictionary and value predicates share the visible term projection.
+  Keep one witness per matching definition with a visible use, including
+  aliases. An exhaustive query checks every occurrence against the pattern.
 
 - **CSVW patterns.** Table annotation visits one column at a time. The
   first component that needs a regular format compiles it. All rows and
@@ -62,6 +68,33 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   statistics certificate in accelerator mode reads its pages at setup
   and retains the frequencies and predicate lists against the workspace
   grant. Omit that certificate to avoid the setup cost for one probe.
+
+- **Repeated shard probes.** Accelerator mode retains complete probes
+  by their three bound or free positions and exact graph scope. The
+  per-probe row limit also bounds total retained rows across probes.
+  Each empty result consumes one slot. Further probes that do not fit
+  own their rows until the cursor closes. The table reserves a slot
+  for each admitted probe. A cursor takes the stored buffer and its
+  grant. The view shares one broad scan and one exact subject scan
+  without a heap allocation. Sharing takes a lock on each read.
+  Other concurrent scans can keep a separate copy for reuse if it
+  fits. Closing the last reader returns its buffer to an empty slot.
+  Required growth can evict the table and every idle buffer. Core
+  mode avoids retention.
+  Ordered joins use the ordinary cost plan, including certified
+  characteristic sets when available. The first pattern in the query
+  can therefore remain a dependent probe. Each such probe reads only
+  the subjects reached by its driver. A self-join can
+  share the active driver. When a complete arm is idle in the cache,
+  the dependent cursor copies only the matching run in
+  global SPOG order. The copy costs one row buffer but leaves the whole
+  arm available for eviction. A cache miss requires a point read.
+  Before opening an ordered join, bound each arm by the smaller of
+  the manifest quad count and the per-probe row limit. Include spare
+  capacity and buffer replacement. A tight workspace limit can select
+  ordinary probes even for a selective query.
+  Use `evidence.scans` to compare
+  repeated work with the additional peak workspace.
 
 - **Parse from a reader.** `parse_dataset_from_reader(reader, media_type, base)`
   consumes N-Triples, N-Quads and HexTuples one line at a time without holding the

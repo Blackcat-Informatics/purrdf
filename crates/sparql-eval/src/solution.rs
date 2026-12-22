@@ -854,11 +854,7 @@ impl<I: ViewTermId> RetainedRow<I> {
         })
     }
 
-    pub(crate) fn try_build(
-        width: usize,
-        workspace: &crate::WorkspaceCapability,
-        fill: impl FnOnce(&mut Solution<I>) -> Result<(), crate::EvalError>,
-    ) -> Result<Self, crate::EvalError> {
+    pub(crate) fn allocation_bytes(width: usize) -> Result<u64, crate::EvalError> {
         let spill = if width > 4 {
             std::alloc::Layout::array::<Option<SolutionTerm<I>>>(width)
                 .map_err(|_| crate::EvalError::WorkspaceBoundOverflow)?
@@ -866,17 +862,20 @@ impl<I: ViewTermId> RetainedRow<I> {
         } else {
             0
         };
-        let allocation = if workspace.is_bounded() {
-            Some(
-                workspace.charge(
-                    crate::workspace::fallible_shared_layout::<RowPayload<I>>()?
-                        .checked_add(
-                            u64::try_from(spill)
-                                .map_err(|_| crate::EvalError::WorkspaceBoundOverflow)?,
-                        )
-                        .ok_or(crate::EvalError::WorkspaceBoundOverflow)?,
-                )?,
+        crate::workspace::fallible_shared_layout::<RowPayload<I>>()?
+            .checked_add(
+                u64::try_from(spill).map_err(|_| crate::EvalError::WorkspaceBoundOverflow)?,
             )
+            .ok_or(crate::EvalError::WorkspaceBoundOverflow)
+    }
+
+    pub(crate) fn try_build(
+        width: usize,
+        workspace: &crate::WorkspaceCapability,
+        fill: impl FnOnce(&mut Solution<I>) -> Result<(), crate::EvalError>,
+    ) -> Result<Self, crate::EvalError> {
+        let allocation = if workspace.is_bounded() {
+            Some(workspace.charge(Self::allocation_bytes(width)?)?)
         } else {
             None
         };

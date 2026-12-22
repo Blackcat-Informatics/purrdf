@@ -20,6 +20,12 @@ use crate::py_store::presentation::native_error;
 type TargetRow = (u64, u64, Option<u64>, [u8; 32], u64);
 type RequestRow<'py> = (TargetRow, Bound<'py, PyBytes>, u64);
 type SignatureRows = (Vec<HeldKeyRow>, Vec<Vec<u8>>);
+type DictionaryInput<'py> = (
+    String,
+    PyRef<'py, crate::py_gts_sources::PyGtsSourceTerms>,
+    u64,
+);
+type ValueInput<'py> = (String, Bound<'py, PyAny>, Bound<'py, PyAny>);
 type StatementInput<'py> = (
     String,
     String,
@@ -30,11 +36,14 @@ type StatementInput<'py> = (
 );
 
 /// Query the complete visible file with explicit binding and optional hit predicates.
+/// Supply a 32-byte binding digest to restrict bindings and searches to one blob.
 /// Supply search as (predicate IRI, literal bytes, probe credit per blob).
 /// Supply statements as (occurrence IRI, count IRI, terms, component handles,
 /// annotation predicate handle, annotation object handle).
+/// Supply dictionary as (predicate IRI, terms, term handle) and values as
+/// (predicate IRI, lower endpoint, upper endpoint) with typed source endpoints.
 #[pyfunction]
-#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, statements=None, held_keys=None, trusted_keys=None))]
+#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, statements=None, binding_digest=None, dictionary=None, values=None, held_keys=None, trusted_keys=None))]
 #[expect(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
@@ -50,6 +59,9 @@ pub(crate) fn query_gts_attachments<'py>(
     read_limits: &PyGtsReadLimits,
     search: Option<(String, Bound<'py, PyBytes>, u64)>,
     statements: Option<StatementInput<'py>>,
+    binding_digest: Option<&Bound<'py, PyBytes>>,
+    dictionary: Option<DictionaryInput<'py>>,
+    values: Option<ValueInput<'py>>,
     held_keys: Option<&Bound<'py, PySequence>>,
     trusted_keys: Option<&Bound<'py, PySequence>>,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -89,10 +101,39 @@ pub(crate) fn query_gts_attachments<'py>(
     } else {
         None
     };
+    let binding = if let Some(bytes) = binding_digest {
+        Some(purrdf_gts::v2::BindingQuery {
+            digest: crate::py_gts_summary::digest(bytes.as_bytes(), "binding_digest")?,
+            payload_limit: limits.total_decoded_bytes as u64,
+            location_limit: limits.rows as u64,
+        })
+    } else {
+        None
+    };
+    let dictionary = if let Some((iri, terms, term)) = &dictionary {
+        Some((
+            iri.as_str(),
+            terms.0.fold(),
+            terms.0.handle(*term).map_err(native_gts_error)?,
+        ))
+    } else {
+        None
+    };
+    let endpoints;
+    let values = if let Some((iri, low, high)) = &values {
+        use crate::py_gts_sources::Endpoint;
+        endpoints = [Endpoint::parse(low)?, Endpoint::parse(high)?];
+        Some((iri.as_str(), endpoints.each_ref().map(Endpoint::value)))
+    } else {
+        None
+    };
     let relations = purrdf::gts::AttachmentRelations {
         binding_iri,
+        binding,
         search,
         statements,
+        dictionary,
+        values,
         indexed,
     };
     let answer = py

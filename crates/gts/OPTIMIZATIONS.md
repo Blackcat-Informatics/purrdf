@@ -15,7 +15,18 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   so a match can cross a chunk boundary. `read_indexed` also retains
   physical statement occurrences and all six source families. This
   shares one file read and term arena across attachment and statement
-  probes. Use `read` to omit these extra tables.
+  probes. It retains the file offset of each clear binding and
+  suppression frame with its ordinary position and segment. Distinct
+  folded entries keep their first offset and encoded ordinal.
+  Exact blob selection searches the binding and suppression intervals
+  independently. Use the shared galloping search to skip runs omitted
+  by authenticated postings. Check every residual, uncovered row and
+  opened seal. An unmatched suppression keeps its own frame offset.
+  Keep one slot per decoded definition for dictionary and typed value
+  probes. Slots share the resolved terms and stored values of the fold.
+  A temporary map from term handles to value positions lasts for the
+  read. Authenticated postings skip nonmatching slots in clear frames.
+  Compare candidate octets in full. Use `read` to omit these extra tables.
 
 - A Files extraction plan borrows verified blob bytes and retains the
   mapped components and operation indices. Preflight holds seven name
@@ -177,8 +188,16 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   A prepared statement read retains admitted reifier and annotation
   occurrences and their suppression verdicts. Each selection walks the
   retained directory once, reads signed postings in physical row order and
-  intersects only the covered ranges. It computes each admitted probe key
-  once per segment, where blank-node operands are scoped.
+  intersects only the covered ranges. It computes each statement probe
+  key once per segment, where blank-node operands are scoped. A combined
+  read checks the graph of each clear annotation once at preparation.
+  It retains one graph handle per usable adjacency interval. A fixed
+  predicate can then use the graph key, including the incoming edge
+  key when the object resolves. Selection caches that key for each
+  distinct graph in the current segment. Each interval still has its
+  own payload and location limits. A mixed interval keeps the ordinary
+  statement plan. The result retains the signer and size of each
+  restriction and releases its posting list after intersection.
   The exact matcher visits the remaining occurrences, including gaps in
   coverage, and joins by resolved reifier. Visible selection discards
   suppressed rows before the join. Whole selection keeps their original
@@ -566,7 +585,12 @@ explicit trusted-input choice.
   sizes and quad orders; use it to pick a page size for your access pattern.
 - **Compound scans.** `snapshot::native::compound::evaluate` retains each
   consulted answer and one proof per observed mapping. An independent
-  join bounds pair comparisons separately from output rows. A correlated
+  join bounds pair comparisons separately from output rows. It checks
+  actual rank order on shared variables before merging. For ordered
+  inputs the join advances through the right side by rank and replays
+  each equal run for duplicate left bindings. This costs an order check
+  on the input mappings and needs no second table. Unordered inputs
+  retain the full pair charge. A correlated
   step keeps a table of the distinct substituted patterns and their
   witnesses until the step ends. A bind join retains all matching rows.
   Existence filters retain at most the first matching witness per pattern.
@@ -574,6 +598,7 @@ explicit trusted-input choice.
   limit for the entire plan and keep the physical reader budget cumulative.
   Use the `repeated` cases in `benches/v2_native_snapshot.rs` to compare
   an independent join with a bind join over the same named graph.
+  The `subject` case reports the pairs checked in an ordered self join.
   A distinct projection uses a set of borrowed mappings during reduction.
 
 ## Payload reuse

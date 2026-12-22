@@ -107,6 +107,7 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
     // Both source bindings name the blob. The unresolved second binding
     // remains a candidate even when the same digest is tested under a different tag.
     let digest = ValueName::of(b"kayak").digest;
+    check_binding_selection(&trust(vec![key_id]), digest);
     let referent_cases: &[(Referent, &[[u64; 2]])] = &[
         (Referent::Blob(digest), &[[5, 0], [5, 1]]),
         (Referent::Frame(digest), &[[5, 1]]),
@@ -490,6 +491,70 @@ fn binding_source_plans_keep_repeated_bindings_and_suppressed_declarations() {
         assert_eq!((scan.first_frame, scan.frame_count), (0, 0));
         assert_eq!(scan.locations, [] as [[u64; 2]; 0]);
         assert_eq!((scan.index_id, scan.signer), (None, None));
+    }
+}
+
+/// A residual in a signed binding interval stays eligible. A later
+/// segment outside the index can still supply the requested referent
+/// and its suppression even without a declaration.
+fn check_binding_selection(signatures: &purrdf_gts::v2::SignatureInputs<'_>, original: [u8; 32]) {
+    use purrdf_gts::v2::{
+        AttachmentRead, Binding, BindingQuery, RdfFold, ReferenceFold, Referent, ResolvedLeaf,
+        SourceRestriction, Term, ValueName,
+    };
+    let mut rdf = RdfFold::default();
+    let term = rdf.intern_term(Term::Iri("urn:later".into())).unwrap();
+    let mut references = ReferenceFold::default();
+    let digest = ValueName::of(b"later").digest;
+    references.bindings.push(Binding {
+        term: ResolvedLeaf::Named(term),
+        referent: Referent::Blob(digest),
+    });
+    references
+        .add_suppression(purrdf_gts::v2::Suppression::Blob(digest))
+        .unwrap();
+    let mut writer = SegmentWriter::new(SOURCE_ALL.to_vec()).unwrap();
+    writer.add_rdf_with_references(&rdf, &references).unwrap();
+    writer.add_commit().unwrap();
+    let image = writer.into_inner();
+    let read =
+        AttachmentRead::read_indexed(&image, ReadLimits::default(), signatures, None, b"example")
+            .unwrap()
+            .unwrap();
+    for (name, hits, examined) in [(digest, 1, 2), (original, 2, 3)] {
+        let probe = |payload_limit| {
+            read.select_bindings(BindingQuery {
+                digest: name,
+                payload_limit,
+                location_limit: 2,
+            })
+            .unwrap()
+        };
+        let selected = probe(u64::MAX);
+        let scan = probe(0);
+        assert_eq!(selected.terms, scan.terms);
+        assert_eq!(selected.terms.len(), hits);
+        assert_eq!(selected.coverage.examined, examined);
+        assert_eq!(selected.coverage.restrictions.len(), 1);
+        assert_eq!(selected.coverage.restrictions[0].index.segment, 0);
+        assert_eq!(scan.coverage.restrictions, [] as [SourceRestriction; 0]);
+        assert_eq!(scan.coverage.examined, 3);
+        assert_eq!(
+            selected.coverage.suppression_offset,
+            scan.coverage.suppression_offset
+        );
+        assert_eq!(
+            selected.coverage.suppression_offset.is_some(),
+            name == digest
+        );
+        assert_eq!(selected.coverage.suppressions_examined, 1);
+        assert_eq!(selected.coverage.suppression_restrictions.len(), 1);
+        assert_eq!(selected.coverage.suppression_restrictions[0].locations, 0);
+        assert_eq!(scan.coverage.suppressions_examined, 2);
+        assert_eq!(
+            scan.coverage.suppression_restrictions,
+            [] as [SourceRestriction; 0]
+        );
     }
 }
 
@@ -1208,6 +1273,12 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
     assert_eq!(pruned.rows(), exhaustive.rows());
     assert_eq!(pruned.rows(), []);
     assert_eq!((pruned.examined_rows(), exhaustive.examined_rows()), (1, 2));
+    assert_eq!(exhaustive.restrictions(), []);
+    assert!(pruned.restrictions().iter().any(|entry| {
+        entry.test == purrdf_gts::v2::StatementTest::Component(TripleComponent::Subject)
+            && entry.signer == key_id
+            && entry.locations == 0
+    }));
 
     let visible = StatementQuery {
         include_hidden: false,
@@ -1233,6 +1304,10 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
     let directory = combined.source_indexes().unwrap();
     assert_eq!(directory.indexes(b"example").count(), 6);
     assert_eq!(directory.indexes(b"foreign").count(), 0);
+    let edge = directory
+        .indexes(b"example")
+        .find(|entry| entry.family == SourceIndexFamily::Adjacency)
+        .unwrap();
     for test in [pattern, without_annotation, wrong_slot.pattern] {
         let actual = combined
             .select_statements(&graph.rdf, test, u64::MAX, 16)
@@ -1245,6 +1320,18 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
             .unwrap();
         assert_eq!(actual.rows(), single.rows());
         assert_eq!(actual.examined_rows(), single.examined_rows());
+        let adjacency = actual
+            .restrictions()
+            .iter()
+            .find(|probe| probe.index == edge);
+        if test.annotation_object.is_some() {
+            let probe = adjacency.unwrap();
+            assert_eq!(probe.signer, key_id);
+            assert_eq!(probe.test, purrdf_gts::v2::StatementTest::Incoming);
+            assert!(probe.locations > 0);
+        } else {
+            assert!(adjacency.is_none());
+        }
     }
     assert_eq!(
         source
@@ -1305,6 +1392,12 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
         panic!("the signed empty posting cannot exclude a row in the appended segment");
     };
     assert_eq!(appended_row.segment, 1);
+    assert!(
+        admitted
+            .restrictions()
+            .iter()
+            .all(|probe| probe.index.segment == 0)
+    );
     assert!(admitted.examined_rows() < fallback.examined_rows());
     let mut limited = ReadLimits::default();
     limited.second_generation.rebuilt_bytes = 4095;
@@ -2034,7 +2127,7 @@ fn suppression_probes_admit_shared_terms_at_each_depth() {
 fn typed_value_source_probes_select_the_frozen_range() {
     use TypedValue::{Integer, Time, Unsigned};
     use purrdf_gts::v2::{
-        HeldKey, SignatureInputs, SourceDecision, TypedValue, TypedValueSourceRead,
+        DefinitionQuery, HeldKey, SignatureInputs, SourceDecision, TypedValue, TypedValueSourceRead,
     };
     use purrdf_hash::hex::{decode, decode_32};
 
@@ -2059,6 +2152,47 @@ fn typed_value_source_probes_select_the_frozen_range() {
         )
     };
     let audience = b"example";
+    let attachments = purrdf_gts::v2::AttachmentRead::read_indexed(
+        SOURCE_ALL,
+        ReadLimits::default(),
+        &signatures(),
+        None,
+        audience,
+    )
+    .unwrap()
+    .unwrap();
+    let mut operands = purrdf_gts::v2::RdfFold::default();
+    let term = operands
+        .intern_term(purrdf_gts::v2::Term::Iri("urn:s".into()))
+        .unwrap();
+    for (test, locations) in [
+        (
+            DefinitionQuery::Term(&operands, term),
+            &[(0, 0), (0, 4)][..],
+        ),
+        (
+            DefinitionQuery::Values([Integer(6), Integer(8)]),
+            &[(0, 5)][..],
+        ),
+    ] {
+        let exact = attachments.select_definitions(test, u64::MAX, 2).unwrap();
+        let scan = attachments.select_definitions(test, 0, 2).unwrap();
+        assert_eq!(exact.rows, scan.rows);
+        assert!(
+            exact
+                .rows
+                .iter()
+                .map(|row| (row.position, row.ordinal))
+                .eq(locations.iter().copied())
+        );
+        assert!(exact.rows.iter().all(|row| row.term == exact.rows[0].term));
+        assert_eq!(
+            scan.restrictions,
+            [] as [purrdf_gts::v2::SourceRestriction; 0]
+        );
+        assert_eq!(exact.restrictions.len(), 1);
+        assert_eq!(exact.restrictions[0].signer, key_id);
+    }
     let sources = TypedValueSourceRead::read(
         SOURCE_ALL,
         ReadLimits::default(),
@@ -2129,11 +2263,19 @@ fn typed_value_source_probes_select_the_frozen_range() {
     };
     for valid in [[Integer(max_integer); 2], [last_time; 2]] {
         assert_eq!(plan(valid, 1).decision, SourceDecision::Restrict);
+        assert_eq!(
+            attachments
+                .select_definitions(DefinitionQuery::Values(valid), 0, 1)
+                .unwrap()
+                .rows,
+            [] as [purrdf_gts::v2::DefinitionOccurrence; 0]
+        );
     }
     for invalid in [
         [Integer(8), Integer(7)],
         [Integer(7), Unsigned(7)],
-        [Integer(max_integer + 1); 2],
+        [Integer(7), Integer(max_integer + 1)],
+        [TypedValue::Octets(b"a"), TypedValue::Octets(b"b")],
         [Time {
             seconds: 253_402_300_800,
             nanoseconds: 999_999_999,
@@ -2144,6 +2286,17 @@ fn typed_value_source_probes_select_the_frozen_range() {
         }; 2],
     ] {
         assert_eq!(plan(invalid, 1).decision, SourceDecision::Scan);
+        // P7 declines the probe. An invalid relation must never return
+        // a row from an unbounded residual comparison.
+        for payload in [0, u64::MAX] {
+            let error = attachments
+                .select_definitions(DefinitionQuery::Values(invalid), payload, 1)
+                .unwrap_err();
+            assert!(matches!(
+                error.failure,
+                purrdf_gts::v2::ReadFailure::InvalidValueRange
+            ));
+        }
     }
 }
 
@@ -2837,6 +2990,18 @@ fn dictionary_residuals_keep_referenced_values_on_both_reads() {
         broken_link: false,
         bad_signatures: false,
     };
+    // Without the chunk, both by-reference definitions keep their slots
+    // but neither supplies a term. Later readable definitions still match.
+    let mut damaged = chain(&[
+        fixture_frame(&value, FrameType::Value),
+        Raw {
+            code: terms.code,
+            content: terms.content.clone(),
+            payload: terms.payload.clone(),
+            broken_link: false,
+            bad_signatures: false,
+        },
+    ]);
     let residual = posting(&Sha256::digest(&[0x80]), 2, 0, &Data::List(vec![1]));
     let file = chain(&[
         fixture_frame(&value, FrameType::Chunk),
@@ -2853,6 +3018,25 @@ fn dictionary_residuals_keep_referenced_values_on_both_reads() {
         })
         .unwrap();
     let other = fold.intern_term(Term::Iri("urn:unrelated".into())).unwrap();
+    damaged.extend_from_slice(&file);
+    let probe =
+        purrdf_gts::v2::DefinitionQuery::Values([purrdf_gts::v2::TypedValue::Octets(b"cat"); 2]);
+    let read = purrdf_gts::v2::AttachmentRead::read_indexed(
+        &damaged,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        None,
+        b"example",
+    )
+    .unwrap()
+    .unwrap();
+    for payload in [0, u64::MAX] {
+        let matches = read.select_definitions(probe, payload, 2).unwrap();
+        let [row] = matches.rows.as_slice() else {
+            panic!("one readable stored value")
+        };
+        assert_eq!((row.segment, row.position, row.ordinal), (1, 2, 1));
+    }
     let limits = ReadLimits::default();
     let audience = b"example";
     let keys = SignatureInputs::default();
