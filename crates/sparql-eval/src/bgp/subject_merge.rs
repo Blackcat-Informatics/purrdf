@@ -268,6 +268,7 @@ enum ProbePass<'a, I: ViewTermId> {
 struct Probe<'a, I: ViewTermId> {
     arm: Arm<I>,
     primary: Option<Scan<'a, I>>,
+    point: Option<I>,
     run: ProbeRun<I>,
     pass: ProbePass<'a, I>,
     prefix: Option<RetainedRow<I>>,
@@ -278,6 +279,7 @@ impl<'a, I: ViewTermId> Probe<'a, I> {
         Self {
             arm,
             primary: None,
+            point: None,
             run: ProbeRun::Unread,
             pass: ProbePass::Primary,
             prefix: None,
@@ -344,6 +346,11 @@ impl<'a, I: ViewTermId> Probe<'a, I> {
                 }
             };
             let Some(row) = row else {
+                // A point has no later subject. The run keeps a singleton
+                // inline or reopens the key for another incoming binding.
+                if self.point.is_some() {
+                    self.primary = None;
+                }
                 self.prefix = None;
                 self.pass = ProbePass::Primary;
                 return Ok(None);
@@ -434,7 +441,9 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                 ));
             }
             for probe in self.probes.as_mut_slice() {
-                probe.primary = Some(probe.open(ctx, Some(first.s), upper)?);
+                // A provider can decline an interval while serving exact
+                // subjects. Defer these probes until the driver reaches a key.
+                probe.primary = probe.arm.open(ctx, Some(first.s), upper)?;
             }
             self.initialized = true;
         }
@@ -488,12 +497,24 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
         }
     }
 
-    fn align<D: DatasetView<Id = I> + Sync>(
+    fn align<'d: 'a, D: DatasetView<Id = I> + Sync>(
         &mut self,
-        ctx: &EvalCtx<'_, D>,
+        ctx: &EvalCtx<'d, D>,
     ) -> Result<Option<QuadIds<I>>, EvalError> {
         'driver: while let Some(driver) = self.driver.peek(ctx)? {
+            // A skipped arm may still pin the preceding subject's rows.
+            // Release every stale point before admitting any new one.
             for probe in self.probes.as_mut_slice() {
+                if probe.point.is_some_and(|key| key != driver.s) {
+                    probe.primary = None;
+                    probe.point = None;
+                }
+            }
+            for probe in self.probes.as_mut_slice() {
+                if probe.primary.is_none() {
+                    probe.primary = Some(probe.open(ctx, Some(driver.s), Some(driver.s))?);
+                    probe.point = Some(driver.s);
+                }
                 let scan = probe.primary.as_mut().ok_or_else(|| {
                     EvalError::internal("ordered alignment lost its primary scan")
                 })?;
@@ -501,6 +522,10 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                     scan.advance_to(driver.s, ctx)?;
                 }
                 let Some(candidate) = scan.peek(ctx)? else {
+                    if probe.point.is_some() {
+                        self.driver.pop();
+                        continue 'driver;
+                    }
                     return Ok(None);
                 };
                 if candidate.s > driver.s {

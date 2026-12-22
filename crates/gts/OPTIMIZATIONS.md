@@ -177,8 +177,14 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   A prepared statement read retains admitted reifier and annotation
   occurrences and their suppression verdicts. Each selection walks the
   retained directory once, reads signed postings in physical row order and
-  intersects only the covered ranges. It computes each admitted probe key
-  once per segment, where blank-node operands are scoped.
+  intersects only the covered ranges. It computes each statement probe
+  key once per segment, where blank-node operands are scoped. A combined
+  read checks the graph of each clear annotation once at preparation.
+  It retains one graph handle per usable adjacency interval. A fixed
+  predicate can then use the graph key, including the incoming edge
+  key when the object resolves. A mixed interval keeps the ordinary
+  statement plan. The result retains the signer and size of each
+  restriction and releases its posting list after intersection.
   The exact matcher visits the remaining occurrences, including gaps in
   coverage, and joins by resolved reifier. Visible selection discards
   suppressed rows before the join. Whole selection keeps their original

@@ -1208,6 +1208,12 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
     assert_eq!(pruned.rows(), exhaustive.rows());
     assert_eq!(pruned.rows(), []);
     assert_eq!((pruned.examined_rows(), exhaustive.examined_rows()), (1, 2));
+    assert_eq!(exhaustive.restrictions(), []);
+    assert!(pruned.restrictions().iter().any(|entry| {
+        entry.test == purrdf_gts::v2::StatementTest::Component(TripleComponent::Subject)
+            && entry.signer == key_id
+            && entry.locations == 0
+    }));
 
     let visible = StatementQuery {
         include_hidden: false,
@@ -1233,6 +1239,10 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
     let directory = combined.source_indexes().unwrap();
     assert_eq!(directory.indexes(b"example").count(), 6);
     assert_eq!(directory.indexes(b"foreign").count(), 0);
+    let edge = directory
+        .indexes(b"example")
+        .find(|entry| entry.family == SourceIndexFamily::Adjacency)
+        .unwrap();
     for test in [pattern, without_annotation, wrong_slot.pattern] {
         let actual = combined
             .select_statements(&graph.rdf, test, u64::MAX, 16)
@@ -1245,6 +1255,18 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
             .unwrap();
         assert_eq!(actual.rows(), single.rows());
         assert_eq!(actual.examined_rows(), single.examined_rows());
+        let adjacency = actual
+            .restrictions()
+            .iter()
+            .find(|probe| probe.index == edge);
+        if test.annotation_object.is_some() {
+            let probe = adjacency.unwrap();
+            assert_eq!(probe.signer, key_id);
+            assert_eq!(probe.test, purrdf_gts::v2::StatementTest::Incoming);
+            assert!(probe.locations > 0);
+        } else {
+            assert!(adjacency.is_none());
+        }
     }
     assert_eq!(
         source
@@ -1305,6 +1327,12 @@ fn statement_selection_retains_the_hidden_count_and_nested_target() {
         panic!("the signed empty posting cannot exclude a row in the appended segment");
     };
     assert_eq!(appended_row.segment, 1);
+    assert!(
+        admitted
+            .restrictions()
+            .iter()
+            .all(|probe| probe.index.segment == 0)
+    );
     assert!(admitted.examined_rows() < fallback.examined_rows());
     let mut limited = ReadLimits::default();
     limited.second_generation.rebuilt_bytes = 4095;

@@ -117,6 +117,7 @@ pub use read::{
 pub(crate) use read::{ConversionRead, ReportError, observe as observe_work};
 pub use read::{
     StatementMatches, StatementOccurrence, StatementPattern, StatementQuery, StatementQueryRead,
+    StatementRestriction, StatementTest,
 };
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
 pub use segment::{SegmentCheckError, SegmentFrame, SegmentVerifier};

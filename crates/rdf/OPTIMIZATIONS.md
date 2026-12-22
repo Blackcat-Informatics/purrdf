@@ -16,8 +16,9 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   candidate rows separately from the initial search budget. Statement
   predicates retain one witness per matched physical row and one count
   per matched annotation. Indexed selection uses authenticated statement
-  postings before joining the visible rows. An exhaustive query checks
-  every occurrence against the pattern.
+  and adjacency postings before joining the visible rows. It retains a
+  fixed record per applied restriction, including empty postings.
+  An exhaustive query checks every occurrence against the pattern.
 
 - **CSVW patterns.** Table annotation visits one column at a time. The
   first component that needs a regular format compiles it. All rows and
@@ -68,10 +69,13 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   per-probe row limit also bounds total retained rows across probes.
   Each empty result consumes one slot. Further probes that do not fit
   own their rows until the cursor closes. Both the lookup table and
-  retained batches count against live workspace. Core mode avoids this
-  retention. Ordered subject joins can hold several arms at once. They
-  seek within the global SPOG order and replay equal subjects from the
-  same batch while it is retained. Use `evidence.scans` to compare
+  retained batches count against live workspace. A required allocation
+  can evict the table and idle batches. Open cursors keep their batches
+  charged until the last cursor closes. Core mode avoids this retention.
+  Ordered joins seek within complete batches in global SPOG order.
+  An uncached dependent arm probes each distinct driver subject, which
+  can increase scan counts but keeps unrelated rows out of workspace.
+  Use `evidence.scans` to compare
   repeated work with the additional peak workspace.
 
 - **Parse from a reader.** `parse_dataset_from_reader(reader, media_type, base)`

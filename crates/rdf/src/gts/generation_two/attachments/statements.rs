@@ -3,7 +3,8 @@
 //! Visible physical occurrences retain their original coordinates and counts.
 
 use purrdf_gts::v2::{
-    Line, RdfFold, StatementMatches, StatementOccurrence, StatementPattern, TermId,
+    Line, RdfFold, StatementMatches, StatementOccurrence, StatementPattern, StatementRestriction,
+    TermId,
 };
 
 use super::super::{Projection, line_error};
@@ -63,6 +64,8 @@ impl StructuredError for StatementWitness {
 pub struct StatementCoverage {
     /// Rows examined after authenticated exclusions, including residual checks.
     pub examined: usize,
+    /// Authenticated posting probes, including intervals with no matching locations.
+    pub restrictions: Vec<StatementRestriction>,
     /// Visible matches in file order. The index is local to this prepared view.
     pub rows: Vec<StatementWitness>,
 }
@@ -73,6 +76,13 @@ impl StructuredError for StatementCoverage {
         visitor.value(
             Some("examined"),
             ErrorValue::Unsigned(self.examined as u128),
+        );
+        visit_list(
+            visitor,
+            Some("restrictions"),
+            self.restrictions
+                .iter()
+                .map(|entry| ErrorValue::Record(entry)),
         );
         visit_list(
             visitor,
@@ -104,7 +114,8 @@ impl StatementRelations<'_> {
         memory.reserve(&mut rows, selected.rows().len())?;
         memory.reserve(&mut occurrences, selected.rows().len())?;
         let examined = selected.examined_rows();
-        for (index, row) in selected.into_rows().into_iter().enumerate() {
+        let (selected, restrictions) = selected.into_parts();
+        for (index, row) in selected.into_iter().enumerate() {
             let term = reifier(&row).ok_or_else(line_error)?;
             let value = projection.relation_term(term, memory)?;
             let id = index as u64;
@@ -131,6 +142,10 @@ impl StatementRelations<'_> {
                 Arc::new(Relation::build(pairs, indexed, memory)?),
             );
         }
-        Ok(StatementCoverage { examined, rows })
+        Ok(StatementCoverage {
+            examined,
+            restrictions,
+            rows,
+        })
     }
 }

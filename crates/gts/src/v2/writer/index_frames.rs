@@ -429,6 +429,126 @@ mod tests {
         assert_eq!(judged(segment(), adjacency, stated(None)), CONTRADICTED);
     }
 
+    /// A graph-specific posting must never remove a matching annotation
+    /// in another graph. A single graph can prove a predicate absent.
+    #[test]
+    fn statement_predicates_restrict_only_the_covered_graph() {
+        use crate::cose::{SigningKeyRef, composite};
+        use crate::v2::{
+            CompositeSigning, HeldKey, ReadLimits, SignatureInputs, StatementPattern,
+            StatementQuery, StatementQueryRead,
+        };
+        use core::num::NonZeroU64;
+
+        let signer = composite::SigningKey::from_bytes(&[43; 64]).unwrap();
+        let public = signer.verifying_key().to_bytes();
+        let (s, p, o) = (digest(S), digest(P), digest(DATATYPE));
+        for mixed in [false, true] {
+            let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+            writer
+                .write_term_batch(
+                    &[
+                        Definition::Iri(S),
+                        Definition::Iri(P),
+                        Definition::Iri(DATATYPE),
+                        Definition::Triple([0, 1, 2]),
+                    ],
+                    0,
+                    TermOrder::Arrival,
+                    1,
+                )
+                .unwrap();
+            writer
+                .write_row_batch(
+                    FrameType::ReifierBindings,
+                    &[Row::ReifierBinding([0, 3], None)],
+                    RowOrder::Unordered,
+                )
+                .unwrap();
+            let mut rows = Vec::new();
+            let mut groups = Vec::new();
+            for (graph, key) in [(None, &[][..]), (Some(2), o.as_slice())]
+                .into_iter()
+                .take(1 + usize::from(mixed))
+            {
+                let ordinal = rows.len() as u64;
+                rows.push(Row::Annotation([0, 1, 2], NonZeroU64::MIN, graph));
+                for posting in [
+                    framed("out", &[key, &p, &s]),
+                    framed("in", &[key, &p, &o]),
+                    framed("pred", &[key, &p]),
+                ] {
+                    groups.push(group(posting, 2, &[ordinal]));
+                }
+            }
+            writer
+                .write_row_batch(FrameType::Annotations, &rows, RowOrder::Unordered)
+                .unwrap();
+            groups.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+            writer
+                .add_source_index(&SourceIndex {
+                    family: SourceIndexFamily::Adjacency,
+                    law: SummaryLaw::ExclusionAttested,
+                    first_frame: 2,
+                    frame_count: 1,
+                    groups,
+                })
+                .unwrap();
+            writer
+                .add_signed_commit_with_mode(
+                    &[SigningKeyRef::Composite(&signer)],
+                    CompositeSigning::Deterministic,
+                )
+                .unwrap();
+            let file = writer.into_inner();
+            assert_eq!(source_claim(&file), VERIFIED);
+            let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+                panic!("generation 2 expected")
+            };
+            let key_id = graph.signatures[0].checks[0].key_id;
+            let trust = SignatureInputs::new(
+                vec![key_id],
+                vec![HeldKey {
+                    key_id,
+                    algorithm: 2,
+                    public_key: &public,
+                }],
+            );
+            let source =
+                StatementQueryRead::read(&file, ReadLimits::default(), &trust, None, b"public")
+                    .unwrap()
+                    .unwrap();
+            for (iri, found) in [(P, true), (DATATYPE, false)] {
+                let query = StatementQuery {
+                    operands: &graph.rdf,
+                    pattern: StatementPattern {
+                        annotation_predicate: Some(
+                            graph.rdf.find_term(&Term::Iri(iri.into())).unwrap(),
+                        ),
+                        ..StatementPattern::default()
+                    },
+                    include_hidden: false,
+                    payload_limit: u64::MAX,
+                    location_limit: 2,
+                };
+                let indexed = source.select(query).unwrap();
+                let exhaustive = source
+                    .select(StatementQuery {
+                        payload_limit: 0,
+                        ..query
+                    })
+                    .unwrap();
+                assert_eq!(indexed.rows(), exhaustive.rows());
+                assert_eq!(indexed.rows().len(), if found { 1 + rows.len() } else { 0 });
+                assert_eq!(indexed.restrictions().len(), usize::from(!mixed));
+                assert_eq!(
+                    indexed.examined_rows() < exhaustive.examined_rows(),
+                    !mixed && !found
+                );
+            }
+        }
+    }
+
     /// Protects P5-23g for the dictionary family: a definition of tag 5 or 7
     /// takes the residual key alone and the other definitions keep their
     /// own. A residual that omits one of the two is a false claim.

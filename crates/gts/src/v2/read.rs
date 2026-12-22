@@ -72,6 +72,7 @@ pub(super) mod source_selection;
 pub(super) mod source_terms;
 pub use statement_query::{
     StatementMatches, StatementOccurrence, StatementPattern, StatementQuery, StatementQueryRead,
+    StatementRestriction, StatementTest,
 };
 mod state;
 pub(super) mod statement_query;
@@ -1819,7 +1820,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 let families = if matches!(capture, SelectionCapture::FoldQuery) {
                     binding_sources::SourceFamilies::All
                 } else {
-                    binding_sources::SourceFamilies::One(super::SourceIndexFamily::Statement)
+                    binding_sources::SourceFamilies::Statements
                 };
                 self.graph.source_indexes = Some((families, Vec::new()));
                 self.graph.statement_rows = Some(statement_query::StatementRows::default());

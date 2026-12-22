@@ -18,6 +18,12 @@ contract; this file covers cost.
   subjects have every requested predicate. A zero estimate has no
   exclusion force and cannot reduce a workspace bound.
 
+- **Ordered subject joins.** Each dependent arm can offer a cursor
+  over the driver's subject interval. If the view declines that range,
+  the evaluator opens the arm for one driver subject at a time. This
+  trades extra seeks for bounded reads on stores with selective access.
+  Repeated driver keys replay the matching run in either case.
+
 - **Interned evaluation.** Constants resolve to a dataset id once; solutions are compared as
   integers; a computed `FILTER`/`BIND` value that already exists in the dataset is promoted
   to its interned id.

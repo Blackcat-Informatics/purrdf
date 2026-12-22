@@ -195,6 +195,13 @@ audience in the same immutable image. Scan uncovered intervals and
 check residuals. Dictionary hits identify definitions. Verify row use
 and visibility before returning a match or count.
 
+Use `StatementMatches::restrictions` to inspect the signed postings
+that narrowed a statement scan. Each entry identifies its interval,
+test, signer and number of candidate locations. Zero locations rule
+out the test only in that interval. In an indexed attachment read,
+an adjacency entry can narrow an annotation test when all covered
+clear annotations share one graph. Check sealed rows independently.
+
 Use `v2::SegmentWriter::new_live` for the live stream profile. The writer
 emits parity after each item that completes a full span and commits after
 200 ordinary frames unless the caller commits sooner. Use

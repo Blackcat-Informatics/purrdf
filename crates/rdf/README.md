@@ -365,6 +365,10 @@ sealing flag and optional annotation count. Occurrences remain separate
 when the same RDF triple appears in several frames. The table precedes
 SPARQL filtering and pagination. `evidence.statements.examined` counts
 physical candidates inspected after any signed exclusions.
+Inspect `evidence.statements.restrictions` for the index identifier,
+signer, family, source interval, test and candidate count of each
+exclusion. An empty posting covers only its own test and interval.
+Other segments and sealed rows still participate in the join.
 
 Omit the search to inspect unresolved bindings. The inventory reports
 each target as verified, unavailable or undeclared. Suppression can
@@ -459,8 +463,10 @@ Accelerator mode shares complete quad probes within one query. Each
 input mapping retains its own results, including duplicate rows in
 `VALUES`. An unbound position and a bound position use distinct probes.
 Patterns with one shared subject can use the evaluator's ordered join
-over two or more predicates. Each arm reads global subject ranks across
-the selected members. A query with a small row limit keeps ordinary
+over two or more predicates. Dependent arms seek in a complete cached
+result or read the exact subject from the selected members. If the
+cache cannot fit, the cursor keeps its own rows. Required workspace
+can reclaim idle results. A query with a small row limit keeps ordinary
 probes if the manifest cannot bound the entire arm within that limit.
 
 Inspect `evidence.scans` alongside the transport counters. `started`

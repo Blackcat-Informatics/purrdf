@@ -583,7 +583,14 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
     };
     let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
     let layout = writer
-        .write_native_layout(&source, NativePacking::default(), &[])
+        .write_native_layout(
+            &source,
+            NativePacking {
+                page_records: 1,
+                ..NativePacking::default()
+            },
+            &[],
+        )
         .unwrap();
     let member = writer.publish(&[offer(layout)]).unwrap().0;
     let selected = select(&member);
@@ -773,8 +780,8 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                 .unwrap();
             assert_eq!(held.result.solutions().unwrap().1.len(), 5);
             // Both arms have two rows for b, so the second arm replays once.
-            assert_eq!(held.evidence.scans.ordered, 3);
-            assert_eq!(held.evidence.scans.started, 2);
+            assert_eq!(held.evidence.scans.ordered, 5);
+            assert_eq!(held.evidence.scans.started, 3);
             assert_eq!(held.evidence.scans.reused, 1);
             assert_eq!(held.evidence.pages.characteristic_sets, 0);
             assert!(matches!(
@@ -800,6 +807,63 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                 .unwrap();
             assert_eq!(one.result.solutions().unwrap().1.len(), 1);
             assert_eq!(one.evidence.scans.ordered, 0);
+
+            // Withhold a member page needed only by the unbound q arm.
+            // The driver binds a, so the dependent probe needs only q(a).
+            let selective = |deny: Option<u64>| {
+                let requests = &log;
+                let bytes = &member;
+                ShardDatasetView::new(
+                    &set,
+                    &proof,
+                    object(&wire, 0, requests),
+                    move |_| {
+                        Ok(Some(object_withheld(
+                            bytes,
+                            1,
+                            requests,
+                            deny.as_slice().to_vec(),
+                        )))
+                    },
+                    LIMITS,
+                )
+                .unwrap()
+                .with_query_pages(&selection, &[], mode)
+                .unwrap()
+            };
+            log.lock().unwrap().clear();
+            let query = |deny| {
+                engine
+                    .query_fallible_view(&selective(deny), request(narrow), &QueryOptions::EMPTY)
+                    .unwrap()
+            };
+            let full = query(None);
+            assert_eq!(full.result.solutions(), one.result.solutions());
+            assert_eq!(full.evidence.scans.ordered, 2);
+            let needed = core::mem::take(&mut *log.lock().unwrap());
+            let broad = |deny| {
+                let data = selective(deny);
+                let count = data
+                    .quads_for_pattern(None, Some(q), None, GraphMatch::Default)
+                    .count();
+                data.read_error().map_or(Ok(count), Err)
+            };
+            assert_eq!(broad(None).unwrap(), 4);
+            let unrelated = log
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|request| request.0 == 1 && !needed.contains(request))
+                .expect("the whole arm reads additional member pages")
+                .1;
+            assert_eq!(
+                query(Some(unrelated)).result.solutions(),
+                one.result.solutions()
+            );
+            assert!(matches!(
+                broad(Some(unrelated)),
+                Err(ShardQueryError::Incomplete(_))
+            ));
 
             // Each of the three arms has two rows for b. The third arm
             // must replay its equal-subject run for every preceding pair.
@@ -838,7 +902,7 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                 assert!(scans.reused > 0, "{query}: {scans:?}");
                 if query == multiway {
                     assert!(scans.ordered >= 3);
-                    assert_eq!(scans.started, 2);
+                    assert_eq!(scans.started, 3);
                     assert_eq!(scans.rows, 7);
                 } else {
                     assert!(scans.started < core.evidence.scans.started);
