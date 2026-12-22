@@ -182,7 +182,9 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   read checks the graph of each clear annotation once at preparation.
   It retains one graph handle per usable adjacency interval. A fixed
   predicate can then use the graph key, including the incoming edge
-  key when the object resolves. A mixed interval keeps the ordinary
+  key when the object resolves. Selection caches that key for each
+  distinct graph in the current segment. Each interval still has its
+  own payload and location limits. A mixed interval keeps the ordinary
   statement plan. The result retains the signer and size of each
   restriction and releases its posting list after intersection.
   The exact matcher visits the remaining occurrences, including gaps in

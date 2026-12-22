@@ -463,8 +463,9 @@ Accelerator mode shares complete quad probes within one query. Each
 input mapping retains its own results, including duplicate rows in
 `VALUES`. An unbound position and a bound position use distinct probes.
 Patterns with one shared subject can use the evaluator's ordered join
-over two or more predicates. Dependent arms seek in a complete cached
-result or read the exact subject from the selected members. If the
+over two or more predicates. Dependent arms use the exact subject
+from a cached probe or the selected members. A lookup in a wider
+result shares a live batch or copies one subject from an idle batch. If the
 cache cannot fit, the cursor keeps its own rows. Required workspace
 can reclaim idle results. A query with a small row limit keeps ordinary
 probes if the manifest cannot bound the entire arm within that limit.

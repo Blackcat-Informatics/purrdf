@@ -367,7 +367,7 @@ struct Operation<R, F, T> {
 #[derive(Clone, Copy)]
 enum ProbeKind<'a> {
     Pattern,
-    Ordered { cached_only: bool },
+    Ordered,
     Range(purrdf_core::AnnotationValueRange<'a>),
 }
 
@@ -487,7 +487,7 @@ where
         o: Option<ShardTermId>,
         g: GraphMatch<ShardTermId>,
         kind: ProbeKind<'_>,
-    ) -> Result<Option<Rows>, ShardQueryError> {
+    ) -> Result<Rows, ShardQueryError> {
         let mut grant = self.account.grant();
         let pattern = || {
             let mut slots = [None; 3];
@@ -506,25 +506,14 @@ where
             Some(NativePattern { slots, graph })
         };
         let Some(pattern) = pattern() else {
-            return Ok(Some(Rows::Owned(Vec::new(), grant)));
+            return Ok(Rows::Owned(Vec::new(), grant));
         };
         self.read(|op| {
             let range = match kind {
                 ProbeKind::Range(range) => Some(range),
                 ProbeKind::Pattern => None,
-                ProbeKind::Ordered { cached_only } => {
-                    // A completed whole arm also covers a bounded read. Never
-                    // open a new whole arm to satisfy a narrower request.
-                    let mut whole = pattern;
-                    whole.slots[0] = None;
-                    let cached = op.probes.get(whole);
-                    if cached_only && cached.is_none() {
-                        return Ok(None);
-                    }
+                ProbeKind::Ordered => {
                     op.probes.evidence.ordered = op.probes.evidence.ordered.saturating_add(1);
-                    if cached.is_some() {
-                        return Ok(cached);
-                    }
                     None
                 }
             };
@@ -532,7 +521,12 @@ where
             // Required discovery also runs independently for each invocation.
             let reuse = range.is_none() && self.pages.as_ref().is_some_and(PageAccess::accelerator);
             if reuse && let Some(rows) = op.probes.get(pattern) {
-                return Ok(Some(rows));
+                return Ok(rows);
+            }
+            if matches!(kind, ProbeKind::Ordered)
+                && let Some(rows) = op.probes.point(pattern)?
+            {
+                return Ok(rows);
             }
             let plan = match &self.pages {
                 Some(pages) => pages.plan(
@@ -561,9 +555,9 @@ where
                 }
             };
             if reuse {
-                op.probes.retain(pattern, rows, grant).map(Some)
+                op.probes.retain(pattern, rows, grant)
             } else {
-                Ok(Some(Rows::Owned(rows, grant)))
+                Ok(Rows::Owned(rows, grant))
             }
         })
     }
@@ -673,7 +667,7 @@ where
             ProbeKind::Pattern
         };
         // A failed scan records its error on the view before returning.
-        SubjectCursor::new(self.scan(s, p, o, g, kind).ok().flatten(), None, None)
+        SubjectCursor::new(self.scan(s, p, o, g, kind).ok())
     }
     fn may_scan_in_subject_order(
         &self,
@@ -703,22 +697,17 @@ where
         let rows = if stream == StatisticsStream::Asserted
             && first.zip(last).is_none_or(|(a, b)| a <= b)
         {
-            let point = first.filter(|&id| Some(id) == last);
-            let cached_only = point.is_none() && (first.is_some() || last.is_some());
-            match self.scan(
-                point,
-                predicate,
-                object,
-                graph,
-                ProbeKind::Ordered { cached_only },
-            ) {
-                Ok(result) => Some(result?),
-                Err(_) => None, // The checked read observes the sticky failure.
+            // Decline intervals even on a cache hit. The evaluator then
+            // requests only the exact subjects reached by its driver.
+            if first != last {
+                return None;
             }
+            self.scan(first, predicate, object, graph, ProbeKind::Ordered)
+                .ok()
         } else {
             None
         };
-        Some(SubjectCursor::new(rows, first, last))
+        Some(SubjectCursor::new(rows))
     }
     fn probe_plan(&self, _: bool, _: bool, _: bool, _: GraphMatch<Self::Id>) {}
     fn excludes_positive_path(

@@ -96,7 +96,55 @@ impl Probes {
     pub(super) fn get(&mut self, pattern: NativePattern) -> Option<Rows> {
         let batch = self.account.usage().cache.complete.get(&pattern)?.clone();
         self.evidence.reused = self.evidence.reused.saturating_add(1);
-        Some(Rows::Retained(Some(batch), self.account.grant()))
+        Some(Rows::Retained(
+            0..batch.0.len(),
+            Some(batch),
+            self.account.grant(),
+        ))
+    }
+
+    /// Share the driver's live batch on a self-join. Copy just the
+    /// matching run from an idle batch so it stays evictable.
+    pub(super) fn point(
+        &mut self,
+        mut pattern: NativePattern,
+    ) -> Result<Option<Rows>, ShardQueryError> {
+        let Some(subject) = pattern.slots[0].take() else {
+            return Ok(None);
+        };
+        let range = {
+            let book = self.account.usage();
+            let Some(batch) = book.cache.complete.get(&pattern) else {
+                return Ok(None);
+            };
+            let first = batch.0.partition_point(|q| q[0] < subject.get());
+            let count = batch.0[first..].partition_point(|q| q[0] == subject.get());
+            let run = first..first + count;
+            if batch.strong_count() > 1 {
+                self.evidence.reused = self.evidence.reused.saturating_add(1);
+                return Ok(Some(Rows::Retained(
+                    run,
+                    Some(batch.clone()),
+                    self.account.grant(),
+                )));
+            }
+            if size_of_val(&batch.0[run.clone()]) as u64 > book.limit - book.live {
+                return Ok(None);
+            }
+            run
+        };
+        let mut rows = Vec::new();
+        let mut grant = self.account.grant();
+        grant.memory().reserve(&mut rows, range.len())?;
+        // The operation lock excludes insertions. A reservation can evict
+        // the source, in which case the ordinary point lookup takes over.
+        let book = self.account.usage();
+        let Some(batch) = book.cache.complete.get(&pattern) else {
+            return Ok(None);
+        };
+        rows.extend_from_slice(&batch.0[range]);
+        self.evidence.reused = self.evidence.reused.saturating_add(1);
+        Ok(Some(Rows::Owned(rows, grant)))
     }
 
     pub(super) fn retain(
@@ -138,28 +186,28 @@ impl Probes {
         book.cache.complete.insert(pattern, batch.clone());
         book.cache.slots += cost;
         drop(book);
-        Ok(Rows::Retained(Some(batch), grant))
+        Ok(Rows::Retained(0..batch.0.len(), Some(batch), grant))
     }
 }
 
 pub(super) enum Rows {
     Owned(Vec<[u64; 4]>, Grant),
-    Retained(Option<Batch>, Grant),
+    Retained(Range<usize>, Option<Batch>, Grant),
 }
 
 impl Rows {
     fn parts(&self) -> (&[[u64; 4]], &Grant) {
         match self {
             Self::Owned(rows, grant) => (rows, grant),
-            Self::Retained(Some(batch), grant) => (&batch.0, grant),
-            Self::Retained(None, _) => unreachable!("only drop takes a retained batch"),
+            Self::Retained(range, Some(batch), grant) => (&batch.0[range.clone()], grant),
+            Self::Retained(_, None, _) => unreachable!("only drop takes a retained batch"),
         }
     }
 }
 
 impl Drop for Rows {
     fn drop(&mut self) {
-        if let Self::Retained(slot, grant) = self
+        if let Self::Retained(_, slot, grant) = self
             && let Some(batch) = slot.take()
         {
             // Serialize the count check and release with eviction and all
@@ -188,21 +236,19 @@ pub(super) struct SubjectCursor {
 }
 
 impl SubjectCursor {
-    pub(super) fn new(
-        rows: Option<Rows>,
-        first: Option<ShardTermId>,
-        last: Option<ShardTermId>,
-    ) -> Self {
-        let all = rows.as_ref().map_or(&[][..], |batch| batch.parts().0);
-        let end = last.map_or(all.len(), |id| all.partition_point(|q| term(q[0]) <= id));
-        let mut cursor = Self {
+    pub(super) fn new(rows: Option<Rows>) -> Self {
+        let rows = rows.filter(|batch| !batch.parts().0.is_empty());
+        let end = rows.as_ref().map_or(0, |batch| batch.parts().0.len());
+        Self {
             rows,
             unread: 0..end,
-        };
-        if let Some(minimum) = first {
-            cursor.advance_to(minimum);
         }
-        cursor
+    }
+
+    fn release_if_empty(&mut self) {
+        if self.unread.is_empty() {
+            self.rows = None;
+        }
     }
 }
 
@@ -214,9 +260,11 @@ impl Iterator for SubjectCursor {
         // Another cursor or a workspace reservation can fail after this
         // scan completes. Every live arm shares the same sticky failure.
         if grant.account.usage().failure.is_some() {
+            self.rows = None;
             return None;
         }
         let [s, p, o, g] = rows[self.unread.next()?];
+        self.release_if_empty();
         Some(QuadIds {
             s: term(s),
             p: term(p),
@@ -231,6 +279,7 @@ impl SubjectOrderedScan<ShardTermId> for SubjectCursor {
         if let Some(rows) = &self.rows {
             let rest = &rows.parts().0[self.unread.clone()];
             self.unread.start += rest.partition_point(|q| term(q[0]) < minimum);
+            self.release_if_empty();
         }
     }
 }
@@ -239,6 +288,40 @@ impl SubjectOrderedScan<ShardTermId> for SubjectCursor {
 mod tests {
     use super::{Account, Batch, NativePattern, Probes, Rows, ShardQueryError, SubjectCursor};
     use purrdf_core::WorkspaceReservation;
+
+    #[test]
+    fn a_cached_subject_keeps_only_its_own_run_live_under_pressure() {
+        let account = Account::new(8192).unwrap();
+        let available = 8192 - account.usage().live;
+        let mut probes = Probes::new(&account, 4);
+        let mut pattern = NativePattern::default();
+        let mut grant = account.grant();
+        let rows = grant
+            .memory()
+            .collect([[1, 2, 1, 0], [2, 2, 3, 0], [2, 2, 4, 0], [3, 2, 5, 0]])
+            .unwrap();
+        let driver = probes.retain(pattern, rows, grant).unwrap();
+        pattern.slots[0] = core::num::NonZeroU64::new(2);
+        let mut required = account.grant();
+        // A live driver leaves no room for a second copy of its own run.
+        let spare = 8192 - account.usage().live;
+        required.resize(spare).unwrap();
+        let mut shared = SubjectCursor::new(probes.point(pattern).unwrap());
+        assert_eq!(shared.next().unwrap().o, super::term(3));
+        assert_eq!(shared.next().unwrap().o, super::term(4));
+        assert!(shared.next().is_none());
+        drop(driver);
+        required.resize(0).unwrap();
+        // An idle batch must yield the other subjects to required storage.
+        let mut point = SubjectCursor::new(probes.point(pattern).unwrap());
+        required
+            .resize(available - 2 * size_of::<[u64; 4]>() as u64)
+            .unwrap();
+        assert_eq!(point.next().unwrap().o, super::term(3));
+        assert_eq!(point.next().unwrap().o, super::term(4));
+        required.resize(available).unwrap();
+        assert!(point.next().is_none());
+    }
 
     #[test]
     fn required_storage_reclaims_cached_rows_without_invalidating_live_cursors() {
@@ -255,7 +338,7 @@ mod tests {
         let mut required = account.grant();
         let rows = scan(&probes);
         let replay = probes.get(pattern).unwrap();
-        let Rows::Retained(Some(batch), _) = &rows else {
+        let Rows::Retained(_, Some(batch), _) = &rows else {
             panic!("one row fits the cache");
         };
         let pinned = batch.1;
@@ -263,8 +346,10 @@ mod tests {
         required.resize(available - pinned).unwrap();
         assert!(probes.get(pattern).is_none());
         drop(rows);
-        assert_eq!(SubjectCursor::new(Some(replay), None, None).count(), 1);
+        let mut replay = SubjectCursor::new(Some(replay));
+        assert!(replay.next().is_some());
         required.resize(available).unwrap();
+        assert!(replay.next().is_none());
         required.resize(0).unwrap();
         drop(scan(&probes));
         required.resize(available).unwrap();
@@ -272,10 +357,10 @@ mod tests {
         // cursors must still deliver the verified row.
         for room in [pinned, buffer] {
             required.resize(available - room).unwrap();
-            assert_eq!(
-                SubjectCursor::new(Some(scan(&probes)), None, None).count(),
-                1
-            );
+            let mut cursor = SubjectCursor::new(Some(scan(&probes)));
+            assert!(cursor.next().is_some());
+            required.resize(available).unwrap();
+            assert!(cursor.next().is_none());
             assert!(probes.get(pattern).is_none());
             assert!(account.usage().failure.is_none());
         }

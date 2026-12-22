@@ -70,11 +70,13 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   Each empty result consumes one slot. Further probes that do not fit
   own their rows until the cursor closes. Both the lookup table and
   retained batches count against live workspace. A required allocation
-  can evict the table and idle batches. Open cursors keep their batches
-  charged until the last cursor closes. Core mode avoids this retention.
-  Ordered joins seek within complete batches in global SPOG order.
-  An uncached dependent arm probes each distinct driver subject, which
-  can increase scan counts but keeps unrelated rows out of workspace.
+  can evict the table and idle batches. Each cursor releases its rows
+  on exhaustion or close. Core mode avoids retention.
+  Ordered joins probe each distinct driver subject. A self-join can
+  share a live cursor's batch. When a complete arm is idle in the
+  cache, the dependent cursor copies only the matching run in
+  global SPOG order. The copy costs one row buffer but leaves the whole
+  arm available for eviction. A cache miss requires a point read.
   Use `evidence.scans` to compare
   repeated work with the additional peak workspace.
 

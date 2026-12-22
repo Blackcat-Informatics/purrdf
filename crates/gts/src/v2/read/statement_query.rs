@@ -8,7 +8,6 @@ use std::collections::TryReserveError;
 
 use super::binding_sources::SourceIndexRead;
 use super::{InitialReadEvidence, SelectionCapture, read_with_observations};
-use crate::FastSet;
 use crate::v2::fields::push;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::{
@@ -16,6 +15,7 @@ use crate::v2::{
     SignatureInputs, SourceDecision, SourceIndexEntry, SourceIndexFamily, SourcePlan,
     StatementSourceProbe, Term, TermId, TripleComponent,
 };
+use crate::{FastMap, FastSet};
 
 /// A statement pattern over handles from a single operand fold.
 #[derive(Clone, Copy, Debug, Default)]
@@ -346,7 +346,14 @@ impl<'a> StatementEvidence<'a> {
         let mut annotations = RowRanges::all(&self.rows.annotations).map_err(query_allocation)?;
         let mut segment = None;
         let mut keys = [None; 5];
+        let mut edge_keys = FastMap::default();
         for (ordinal, evidence) in self.sources.entries().iter().enumerate() {
+            let index = evidence.index();
+            if segment != Some(index.segment) {
+                segment = Some(index.segment);
+                keys.fill(None);
+                edge_keys.clear();
+            }
             if let Some((_, graph)) = edges.next_if(|&(entry, _)| entry == ordinal) {
                 if let Some(predicate) = resolved[3] {
                     let (edge, test) = annotation_edge(graph, predicate, resolved[4]);
@@ -354,21 +361,24 @@ impl<'a> StatementEvidence<'a> {
                         evidence,
                         query.payload_limit,
                         query.location_limit,
-                        |segment, limits| edge.key(fold, segment, limits),
+                        |segment, limits| {
+                            if let Some(&key) = edge_keys.get(&graph) {
+                                return Ok(key);
+                            }
+                            let key = edge.key(fold, segment, limits)?;
+                            edge_keys.try_reserve(1)?;
+                            edge_keys.insert(graph, key);
+                            Ok(key)
+                        },
                     )?;
                     annotations
-                        .restrict(evidence.index(), &plan, test, &mut restrictions)
+                        .restrict(index, &plan, test, &mut restrictions)
                         .map_err(query_allocation)?;
                 }
                 continue;
             }
-            if evidence.index().family != SourceIndexFamily::Statement || !evidence.restricts() {
+            if index.family != SourceIndexFamily::Statement || !evidence.restricts() {
                 continue;
-            }
-            let index = evidence.index();
-            if segment != Some(index.segment) {
-                segment = Some(index.segment);
-                keys.fill(None);
             }
             for (probe, cached) in probes.into_iter().zip(&mut keys) {
                 let Some(probe) = probe else { continue };
