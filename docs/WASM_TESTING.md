@@ -13,6 +13,12 @@ the wrappers are freed. Run only this named case with
 `node --test --test-name-pattern` against fresh optimized package output.
 Native Rust owns positive-update semantics, limits and proof validation.
 
+The exact package case `query errors keep their code and receipt when optional records fail`
+in `query.test.mjs` checks both the synchronous wasm-bindgen exception
+and the JSPI rejection. A host refusal to parse either optional record
+preserves the other record, the original code and the execution receipt.
+The asynchronous rejection also retains the job evidence.
+
 The exact package case `reasoning errors retain native handles across direct and query exports`
 in `reasoning-host-error.test.mjs` checks actual JavaScript exception prototypes,
 native-cause JSON properties and retained wasm-bindgen cause handles across direct,

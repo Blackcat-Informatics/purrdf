@@ -1778,6 +1778,16 @@ export class ServiceCatalog {
  * (`purrdf-wasm-options`, `purrdf-wasm-usage`, …). Switch on `code`, never on `message`.
  */
 export interface PurrdfError extends Error {
+  /** Original exceptions from preparing individual fields of an operation error. */
+  readonly diagnosticError?: unknown;
+  readonly presentationError?: unknown;
+  readonly nativeCauseJsonError?: unknown;
+  readonly nativeCauseError?: unknown;
+  readonly executionReceiptError?: unknown;
+  readonly canonicalizationJson?: string;
+  readonly nativeCauseJson?: string;
+  /** Free this owned cause when the operation error is no longer needed. */
+  readonly nativeCause?: CanonicalCause | YamlSourceCause;
   readonly executionReceipt?: ExecutionReceipt;
   readonly executionReceiptJson?: string;
   readonly code: string;

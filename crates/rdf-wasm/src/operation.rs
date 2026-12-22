@@ -453,57 +453,54 @@ impl JobError {
         compact(&self.diagnostic.to_json()).map_err(JsError::from)
     }
 
-    /// The JavaScript error this failure is thrown as: its message, its `code`, and,
-    /// when it carries one, its typed `presentation`.
+    /// Keep the operation's code and receipts even if an optional record fails.
     pub(crate) fn to_js(&self) -> JsValue {
         let error = CodedError::new(&self.rendered());
+        error.set_code(self.code());
         if let Some(receipt) = &self.execution_receipt {
             error.set_execution_receipt_json(receipt);
         }
-        error.set_code(self.code());
-        // Return a rendering failure directly. Building another diagnostic
-        // for it would require the same storage that just failed.
-        let records = || -> Result<(), JsValue> {
-            error.set_diagnostic(&json_parse(&self.diagnostic_json()?)?);
-            if let Some(record) = self.presentation_json() {
-                error.set_presentation(&json_parse(&record?)?);
-            }
-            Ok(())
-        };
-        if let Err(refusal) = records() {
-            return refusal;
+        if let Some(receipts) = &self.canonicalization_json {
+            error.set_canonicalization_json(receipts);
         }
-        let error = error.into();
-        let error = match self.canonicalization_json.as_deref() {
-            Some(receipts) => crate::canonical::attach_evidence(
-                error,
-                receipts,
-                self.native_canonical_cause.as_deref(),
-            ),
-            None => error,
+        let parse = |record: Result<String, JsError>| json_parse(&record?);
+        error.attach(
+            "diagnostic",
+            "diagnosticError",
+            parse(self.diagnostic_json()),
+        );
+        if let Some(record) = self.presentation_json() {
+            error.attach("presentation", "presentationError", parse(record));
+        }
+        if let Some(fields) = self.native_cause_json().transpose() {
+            error.attach(
+                "nativeCauseJson",
+                "nativeCauseJsonError",
+                fields.map(JsValue::from).map_err(JsValue::from),
+            );
+        }
+        if let Some(cause) = self.native_cause().transpose() {
+            error.attach(
+                "nativeCause",
+                "nativeCauseError",
+                cause.map_err(JsValue::from),
+            );
+        }
+        error.into()
+    }
+}
+
+impl CodedError {
+    // Preserve the secondary exception itself. Rendering it could fail for the same reason.
+    fn attach(&self, field: &str, failure: &str, value: Result<JsValue, JsValue>) {
+        let refusal = match value
+            .and_then(|v| crate::host::reflect_set(self.as_ref(), &JsValue::from_str(field), &v))
+        {
+            Ok(true) => return,
+            Ok(false) => JsError::new("cannot attach operation evidence").into(),
+            Err(error) => error,
         };
-        let attach = || -> Result<JsValue, JsValue> {
-            if self.native_diagnostic().is_some() {
-                let fields = self
-                    .native_cause_json()?
-                    .expect("original native cause is present");
-                if !crate::host::reflect_set(
-                    &error,
-                    &JsValue::from_str("nativeCauseJson"),
-                    &JsValue::from_str(&fields),
-                )? {
-                    return Err(JsError::new("cannot attach native cause fields").into());
-                }
-                let cause = self
-                    .native_cause()?
-                    .expect("original native cause is present");
-                if !crate::host::reflect_set(&error, &JsValue::from_str("nativeCause"), &cause)? {
-                    return Err(JsError::new("cannot retain original native cause").into());
-                }
-            }
-            Ok(error)
-        };
-        attach().unwrap_or_else(core::convert::identity)
+        self.set_failure(failure, &refusal);
     }
 }
 
@@ -525,11 +522,11 @@ extern "C" {
     #[wasm_bindgen(method, setter = nativeCauseJson)]
     fn set_native_cause_json(this: &CodedError, cause: &str);
 
-    #[wasm_bindgen(method, setter = diagnostic)]
-    fn set_diagnostic(this: &CodedError, diagnostic: &JsValue);
+    #[wasm_bindgen(method, setter = canonicalizationJson)]
+    fn set_canonicalization_json(this: &CodedError, receipts: &str);
 
-    #[wasm_bindgen(method, setter = presentation)]
-    fn set_presentation(this: &CodedError, presentation: &JsValue);
+    #[wasm_bindgen(method, indexing_setter)]
+    fn set_failure(this: &CodedError, field: &str, refusal: &JsValue);
 
     /// The host's `JSON.parse`, which builds a presentation record as a plain object.
     #[wasm_bindgen(catch, js_namespace = JSON, js_name = parse)]

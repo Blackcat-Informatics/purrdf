@@ -1020,22 +1020,10 @@ function abortRejection(signal, message) {
  * for a deadline, a `NotAcceptableError` for a result no acceptable format carries.
  * Every error this builds carries the job's evidence as `error.evidence.async`.
  */
-/** Copy request evidence and its native owner before the existing runner frees the job. */
-function attachCanonicalization(error, job) {
-  const receipts = job.errorCanonicalizationJson;
-  if (receipts !== undefined) error.canonicalizationJson = receipts;
-  const fields = job.errorNativeCauseJson;
-  if (fields !== undefined) error.nativeCauseJson = fields;
-  const cause = job.errorNativeCause;
-  if (cause !== undefined) error.nativeCause = cause;
-  return error;
-}
-
 function jobFailure(job, signal) {
   const kind = job.errorKind;
   const code = job.errorCode;
   const message = job.errorMessage ?? `the asynchronous operation failed (${kind})`;
-  const evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
   let error;
   switch (kind) {
     case "cancelled":
@@ -1053,14 +1041,35 @@ function jobFailure(job, signal) {
       break;
   }
   error.code = code;
-  const diagnosticJson = job.errorDiagnosticJson;
-  if (diagnosticJson !== undefined) error.diagnostic = JSON.parse(diagnosticJson);
-  const presentation = job.errorPresentation;
-  if (presentation !== undefined) error.presentation = JSON.parse(presentation);
+  attachJobEvidence(error, job);
+  attachField(error, "diagnostic", () => job.errorDiagnosticJson, JSON.parse);
+  attachField(error, "presentation", () => job.errorPresentation, JSON.parse);
+  return error;
+}
+
+// A secondary failure belongs beside the operation error. A poisoned instance
+// cannot serve any more requests, including the remaining evidence getters.
+function attachField(error, name, read, decode) {
+  try {
+    const value = read();
+    if (value !== undefined) error[name] = decode ? decode(value) : value;
+  } catch (failure) {
+    if (isPoisoned()) throw failure;
+    error[name + "Error"] = failure;
+  }
+}
+
+function attachJobEvidence(error, job) {
+  error.evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
   const receipt = job.errorExecutionReceiptJson;
-  if (receipt !== undefined) error.executionReceipt = JSON.parse(receipt);
-  error.evidence = evidence;
-  return attachCanonicalization(error, job);
+  if (receipt !== undefined) {
+    attachField(error, "executionReceipt", () => receipt, JSON.parse);
+    if (error.executionReceipt === undefined) error.executionReceiptJson = receipt;
+  }
+  const receipts = job.errorCanonicalizationJson;
+  if (receipts !== undefined) error.canonicalizationJson = receipts;
+  attachField(error, "nativeCauseJson", () => job.errorNativeCauseJson);
+  attachField(error, "nativeCause", () => job.errorNativeCause);
 }
 
 /**
@@ -1137,10 +1146,8 @@ function shaclRefusalFailure(job, signal) {
   if (job.errorKind === "error") {
     const refusal = job.takeShaclRefusal() ?? job.takeShaclImportError();
     if (refusal !== undefined) {
-      const receipt = job.errorExecutionReceiptJson;
-      if (receipt !== undefined) refusal.executionReceipt = JSON.parse(receipt);
-      refusal.evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
-      return attachCanonicalization(refusal, job);
+      attachJobEvidence(refusal, job);
+      return refusal;
     }
   }
   return jobFailure(job, signal);

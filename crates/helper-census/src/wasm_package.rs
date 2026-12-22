@@ -9,6 +9,10 @@ use purrdf_lex::xml::Document;
 
 const CASES: &[(&str, &[&str])] = &[
     (
+        "query.test.mjs",
+        &["query errors keep their code and receipt when optional records fail"],
+    ),
+    (
         "gts-dataset.test.mjs",
         &["GTS dataset methods authenticate before publishing owned datasets"],
     ),

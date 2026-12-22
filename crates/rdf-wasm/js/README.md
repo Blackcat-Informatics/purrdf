@@ -674,6 +674,13 @@ message. A running job's cancellation carries `signal.reason` as `error.cause`,
 beside its receipt and evidence. A signal already aborted before the job starts
 retains its original rejection reason.
 
+If the host cannot prepare a diagnostic, presentation or native cause, the
+operation error keeps its code, receipt and other available fields. Read the
+secondary exception from `diagnosticError`, `presentationError`,
+`nativeCauseJsonError` or `nativeCauseError`. A failed asynchronous receipt
+parse leaves the original `executionReceiptJson` and the exception in
+`executionReceiptError`. Free any returned `nativeCause` after use.
+
 A SPARQL parse failure also carries its typed condition as `error.presentation`: a
 stable `messageId` (`sparql-parse-lex`, `sparql-parse-syntax`,
 `sparql-parse-unsupported`, `sparql-parse-iri` or `sparql-parse-cdt-arity`) and named
