@@ -259,7 +259,7 @@ pub fn query_gts_attachments(
             GtsReadLimitError::rows(rows.max(bindings), limits),
         ));
     }
-    let view = AttachmentView::prepare_bounded(&read, relations, Some(limits))?;
+    let view = AttachmentView::prepare_bounded(&read, &relations, Some(limits))?;
     drop(read);
     let result = view.query(query)?;
     Ok(AttachmentAnswer {
@@ -281,12 +281,12 @@ impl AttachmentView {
         read: &AttachmentRead<'_>,
         relations: AttachmentRelations<'_>,
     ) -> Result<Self, RdfDiagnostic> {
-        Self::prepare_bounded(read, relations, None)
+        Self::prepare_bounded(read, &relations, None)
     }
 
     fn prepare_bounded(
         read: &AttachmentRead<'_>,
-        relations: AttachmentRelations<'_>,
+        relations: &AttachmentRelations<'_>,
         limits: Option<GtsReadLimits>,
     ) -> Result<Self, RdfDiagnostic> {
         let mut resident = Resident;
