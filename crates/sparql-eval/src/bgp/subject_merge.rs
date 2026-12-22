@@ -123,13 +123,15 @@ pub(super) fn start<'a, D: DatasetView + Sync>(
     Ok(start_with(program, ctx, || Ok(()))?.map(|(cursor, ())| cursor))
 }
 
+type PreparedCursor<'a, I, T> = (Cursor<'a, I>, T);
+
 /// Retain the caller's fixed state only for structurally eligible joins.
 /// The workspace estimate then includes the streaming projection.
 pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
     program: &CompiledBgp<D::Id>,
     ctx: &EvalCtx<'a, D>,
     prepare: impl FnOnce() -> Result<T, EvalError>,
-) -> Result<Option<(Cursor<'a, D::Id>, T)>, EvalError> {
+) -> Result<Option<PreparedCursor<'a, D::Id, T>>, EvalError> {
     // Finite execution and evidence retain their existing charge sequence.
     if ctx.stop_signal().is_some()
         || ctx.governor_state().is_some()
