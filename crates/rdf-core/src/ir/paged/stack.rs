@@ -1482,3 +1482,41 @@ fn checkpoint<D: FallibleDatasetView>(view: &D) -> Result<(), CanonicalPagedErro
         ViewOperationStatus::Failed { error, .. } => Err(CanonicalPagedError::Read(error)),
     }
 }
+
+impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for CanonicalPagedError<E>
+{
+    purrdf_hash::error_visit! {
+        Storage(cause) => "canonical-paged-storage" { "cause" => Cause(cause) },
+        Read(cause) => "canonical-paged-read" { "cause" => Cause(cause) },
+        Term(cause) => "canonical-paged-term" { "cause" => Cause(cause) },
+        Invalid(cause) => "canonical-paged-invalid" { "cause" => Cause(cause) },
+        Freeze(cause) => "canonical-paged-freeze" { "cause" => Cause(cause) },
+        Pack(cause) => "canonical-paged-pack" { "cause" => Cause(cause) },
+        Capacity => "canonical-paged-capacity" {},
+        Construction(cause) => "canonical-paged-construction" { "cause" => Cause(cause.as_ref()) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for PagedStackError {
+    purrdf_hash::error_visit! {
+        Storage(cause) => "paged-stack-storage" { "cause" => Cause(cause) },
+        Invalid(cause) => "paged-stack-invalid" { "cause" => Cause(cause) },
+        Freeze(cause) => "paged-stack-freeze" { "cause" => Cause(cause) },
+        Read(cause) => "paged-stack-read" { "cause" => Cause(cause) },
+        Seal(cause) => "paged-stack-seal" { "cause" => Cause(cause) },
+        Capacity => "paged-stack-capacity" {},
+        MissingBase => "paged-stack-missing-base" {},
+        PendingHead => "paged-stack-pending-head" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for PagedStackSnapshotError {
+    purrdf_hash::error_visit! {
+        Position { requested, available } => "paged-stack-snapshot-position" {
+            "requested" => Unsigned(*requested as u128),
+            "available" => Unsigned(*available as u128),
+        },
+        Stack(cause) => "paged-stack-snapshot-stack" { "cause" => Cause(cause) },
+    }
+}

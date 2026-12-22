@@ -22,7 +22,7 @@ pub(super) struct IndexObservations {
     pub(super) runs: TypeRuns,
     pub(super) content: IndexContent,
     lengths: Vec<u64>,
-    written: u64,
+    pub(super) written: u64,
     pub(super) retained: Option<Retained>,
     /// Close with a `structural_index`, which claims no fold.
     pub(super) structural: bool,
@@ -69,7 +69,11 @@ impl IndexObservations {
         push(&mut self.lengths, length).map_err(io::Error::other)
     }
 
-    fn write_accelerators(&self, sink: &mut impl Write, index_offset: u64) -> io::Result<()> {
+    pub(super) fn write_accelerators(
+        &self,
+        sink: &mut impl Write,
+        index_offset: u64,
+    ) -> io::Result<()> {
         let mut bytes = 0;
         let mut offsets = RecordingWriter {
             sink,
@@ -286,7 +290,7 @@ impl<W: Write> SegmentWriter<W> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::v2::forward::{Event, PointChange, ResultCursor, SegmentOpener, Stream};
     use crate::v2::writer::rdf::RdfFrameSink;
@@ -295,6 +299,7 @@ mod tests {
         IndexStorageItem, IndexStorageProblem, Item, MalformedReason, ReadCapacity, ReadGraph, Row,
         RowOrder, Term, TermOrder, read,
     };
+    use purrdf_lex::json::Value as Json;
 
     #[test]
     fn stream_profile_index_names_the_row_frame_before_the_automatic_commit() {
@@ -363,9 +368,8 @@ mod tests {
                 CanonicalForm, FrameType, ReadFailure, SignatureInputs,
                 forward::{FrameFold, SealNotice},
             };
-            let mut writer = SegmentWriter::open_registry(
+            let mut writer = SegmentWriter::open(
                 Vec::new(),
-                3,
                 None,
                 Some(Box::default()),
                 None,
@@ -450,9 +454,8 @@ mod tests {
         use crate::v2::CanonicalForm;
         use crate::v2::forward::{FrameFold, SealNotice};
 
-        let mut writer = SegmentWriter::open_registry(
+        let mut writer = SegmentWriter::open(
             Vec::new(),
-            2,
             None,
             Some(Box::default()),
             None,
@@ -508,23 +511,15 @@ mod tests {
         assert_eq!(healed_folds, folds);
     }
 
-    /// A structural index is held by a registry three segment and refused by
-    /// an earlier registry; a payload that states a fold claim or is cut short
-    /// does not check. The valid neighbour of each refusal is read clean.
+    /// A structural index with a fold claim or a truncated payload fails its
+    /// own grammar beside a valid registry 3 closing index.
     #[test]
     fn a_structural_index_needs_registry_three_and_its_own_grammar() {
         use crate::v2::secure::{Code, Policy, SecureStream, observe_whole};
         use crate::v2::{ContentError, FrameField, ReadFailure, ReadLimits};
-        let build = |registry: u64, payload: Option<&[u8]>| {
-            let mut writer = SegmentWriter::open_registry(
-                Vec::new(),
-                registry,
-                None,
-                Some(Box::default()),
-                None,
-                None,
-            )
-            .unwrap();
+        let build = |payload: Option<&[u8]>| {
+            let mut writer =
+                SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None).unwrap();
             writer.add_commit().unwrap();
             writer.index.as_mut().unwrap().structural = true;
             if let Some(payload) = payload {
@@ -548,84 +543,47 @@ mod tests {
             };
             (graph.index_checks, graph.frame_wire)
         };
-        let (checks, _) = read_checks(&build(3, None));
+        let (checks, _) = read_checks(&build(None));
         assert!(checks.iter().all(|check| check.prefix.is_ok()));
         assert_eq!(checks.len(), 1);
-        for registry in [1, 2] {
-            let (checks, wire) = read_checks(&build(registry, None));
-            assert!(
-                checks.is_empty(),
-                "an earlier registry holds no structural index"
-            );
-            assert_eq!(wire.last().unwrap().frame_type, Some(21));
-        }
-        // Below registry three, code 21 is a forbidden combination (P2-57) and its frame stays an
-        // ordinary counted frame after the commit: the whole, forward and
-        // secure readers all report it as the uncommitted tail. At registry
-        // three the same frame is a closing index and leaves no tail.
-        for (registry, tail) in [(1, Some((2, 1))), (2, Some((2, 1))), (3, None)] {
-            let bytes = build(registry, None);
-            let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
-                panic!("generation two");
-            };
-            let forbidden = graph.frame_failures.iter().any(|failure| {
-                matches!(failure.failure, ReadFailure::Wire(error)
-                    if error.reason == MalformedReason::ForbiddenCombination)
-            });
-            assert_eq!(forbidden, tail.is_some(), "registry {registry}");
-            let whole = graph.segment_durability[0]
-                .uncommitted_tail
-                .map(|tail| (tail.position as u64, tail.count));
-            assert_eq!(whole, tail, "whole reader, registry {registry}");
-            let mut stream = Stream::new(ReadCapacity::default());
-            stream.feed(&bytes, |_| {}).unwrap();
-            let changes = stream
-                .result_delta(true, &mut ResultCursor::default(), |_| {})
-                .unwrap();
-            let forward = changes
+        let current = build(None);
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream.feed(&current, |_| {}).unwrap();
+        let changes = stream
+            .result_delta(true, &mut ResultCursor::default(), |_| {})
+            .unwrap();
+        assert!(
+            !changes
                 .iter()
-                .filter_map(|change| match change {
-                    PointChange::UncommittedTail { segment: 0, tail } => Some(tail),
-                    _ => None,
-                })
-                .last()
-                .flatten()
-                .map(|tail| (tail.position, tail.count));
-            assert_eq!(forward, tail, "forward reader, registry {registry}");
-            // An unsigned segment misses the required signer in every case;
-            // only the tail finding depends on the registry.
-            let policy = Policy::strict(&[[7; 32]], &[2]);
-            let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
-            let inputs = crate::v2::SignatureInputs::default;
-            let mut secure = SecureStream::new(ReadCapacity::default(), inputs(), None, policy);
-            secure.feed(&bytes).unwrap();
-            let whole = observe_whole(&bytes, ReadLimits::default(), &inputs(), None, policy)
-                .unwrap()
-                .judge(None, &checkpoint)
-                .unwrap();
-            let forward = secure
-                .observe(true)
-                .unwrap()
-                .judge(None, &checkpoint)
-                .unwrap();
-            assert_eq!(whole.findings, forward.findings, "registry {registry}");
-            let uncommitted = whole
+                .any(|change| matches!(change, PointChange::UncommittedTail { tail: Some(_), .. }))
+        );
+        let policy = Policy::strict(&[[7; 32]], &[2]);
+        let checkpoint = policy.issue_checkpoint(&current).unwrap();
+        let inputs = crate::v2::SignatureInputs::default;
+        let mut secure = SecureStream::new(ReadCapacity::default(), inputs(), None, policy);
+        secure.feed(&current).unwrap();
+        let whole = observe_whole(&current, ReadLimits::default(), &inputs(), None, policy)
+            .unwrap()
+            .judge(None, &checkpoint)
+            .unwrap();
+        let forward = secure
+            .observe(true)
+            .unwrap()
+            .judge(None, &checkpoint)
+            .unwrap();
+        assert_eq!(whole.findings, forward.findings);
+        assert!(
+            !whole
                 .findings
                 .iter()
-                .any(|finding| finding.code == Code::UncommittedTail);
-            assert_eq!(
-                uncommitted,
-                tail.is_some(),
-                "secure counts, registry {registry}"
-            );
-        }
+                .any(|finding| finding.code == Code::UncommittedTail)
+        );
         // A complete full index payload, with its statistics and content
         // digest, states a fold claim; a payload cut short does not parse.
         // Each is one closing index whose check fails its grammar.
         let full = {
             let mut writer =
-                SegmentWriter::open_registry(Vec::new(), 3, None, Some(Box::default()), None, None)
-                    .unwrap();
+                SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None).unwrap();
             writer.add_commit().unwrap();
             writer.append_index([0; 3], None).unwrap();
             let bytes = writer.into_inner();
@@ -652,8 +610,7 @@ mod tests {
         // count-and-digest record.
         let one_element = {
             let mut writer =
-                SegmentWriter::open_registry(Vec::new(), 3, None, Some(Box::default()), None, None)
-                    .unwrap();
+                SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None).unwrap();
             writer.add_commit().unwrap();
             writer
                 .append(FrameType::StructuralIndex, &[0x80], |output| {
@@ -663,7 +620,7 @@ mod tests {
                 .unwrap();
             writer.into_inner()
         };
-        for (bytes, malformed) in [(one_element, true), (build(3, None), false)] {
+        for (bytes, malformed) in [(one_element, true), (build(None), false)] {
             let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
                 panic!("generation two");
             };
@@ -676,7 +633,7 @@ mod tests {
             assert_eq!(envelope, malformed);
         }
         for payload in [full.as_slice(), &[0x86, 0x80][..], &[0x84, 0x80][..]] {
-            let (checks, _) = read_checks(&build(3, Some(payload)));
+            let (checks, _) = read_checks(&build(Some(payload)));
             let [check] = checks.as_slice() else {
                 panic!("one closing index");
             };
@@ -694,7 +651,7 @@ mod tests {
     /// A sparse read through the locator of a segment holding keys answers
     /// unknown with the sealed reason, for either index, and never answers
     /// from the clear index; the frozen `sparse` case adds a seal after the
-    /// keys at registry three. Earlier registries refuse as before.
+    /// keys at registry three.
     #[test]
     fn sparse_read_reports_sealing_after_index_grammar_and_intrinsic_claims() {
         use crate::v2::{RangeQuery, RangeReason, RangeTarget, read_range};
@@ -720,23 +677,10 @@ mod tests {
                 vec![FrameType::Sealed as u64, 1]
             ]
         );
-        for (registry, structural, sealed, expected) in [
-            (1, false, false, RangeReason::Payload),
-            (2, false, false, RangeReason::Sealed),
-            (2, true, false, RangeReason::IndexItem),
-            (3, true, false, RangeReason::Sealed),
-            (3, false, true, RangeReason::Sealed),
-            (3, true, true, RangeReason::Sealed),
-        ] {
-            let mut writer = SegmentWriter::open_registry(
-                Vec::new(),
-                registry,
-                None,
-                Some(Box::default()),
-                None,
-                None,
-            )
-            .unwrap();
+        for (structural, sealed) in [(false, false), (true, false), (false, true), (true, true)] {
+            let expected = RangeReason::Sealed;
+            let mut writer =
+                SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None).unwrap();
             seal_envelope(&mut writer, FrameType::Keys);
             if sealed {
                 seal_envelope(&mut writer, FrameType::Sealed);
@@ -788,13 +732,28 @@ mod tests {
             .clone()
     }
 
-    fn positions(case: &purrdf_lex::json::Value, field: &str) -> Vec<u64> {
-        case[field]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_u64().unwrap())
-            .collect()
+    type Fields = Vec<(&'static str, Json)>;
+
+    fn numbers(values: impl IntoIterator<Item = u64>) -> Json {
+        Json::array(values.into_iter().map(Json::from))
+    }
+
+    fn compare(case: &Json, fields: Fields) {
+        for (key, value) in fields {
+            assert_eq!(value, case[key], "{key}");
+        }
+    }
+
+    /// Run the same index probes for local fixtures and the pinned P7 schedule.
+    pub(in crate::v2) fn index_admission(label: &str) -> Fields {
+        match label {
+            "profile-tail" => evidence_tail(true, None),
+            "secure-positions" => secure_positions(),
+            "both-prohibited" => both_prohibited(),
+            "keyless" => keyless(),
+            "late" => late(),
+            _ => panic!("unknown index layout {label}"),
+        }
     }
 
     /// The frozen `profile-tail` case under both closing indexes: an
@@ -806,6 +765,14 @@ mod tests {
     /// second segment without disturbing the first one's index.
     #[test]
     fn a_signed_evidence_segment_closes_with_either_index_and_appends_after_its_locator() {
+        let case = admission("profile-tail");
+        assert_eq!(case["profile"].as_str(), Some("evidence"));
+        for structural in [false, true] {
+            compare(&case, evidence_tail(structural, Some(b"custody record")));
+        }
+    }
+
+    fn evidence_tail(structural: bool, blob: Option<&[u8]>) -> Fields {
         use crate::cose::SigningKeyRef;
         use crate::v2::secure::{Decision, Policy, SecureStream, observe_whole};
         use crate::v2::writer::{AppendOutcome, CheckedAppend, append_checked};
@@ -813,156 +780,149 @@ mod tests {
             EvidenceCheck, HeldKey, Profile, ProfileCheck, ReadLimits, SignatureInputs,
             read_with_signature_inputs,
         };
-        let case = admission("profile-tail");
-        assert_eq!(case["profile"].as_str(), Some("evidence"));
         let key = crate::cose::composite::SigningKey::from_bytes(&[17; 64]).unwrap();
         let public = key.verifying_key().to_bytes();
-        for structural in [false, true] {
-            let observations = if structural {
-                SegmentWriter::<Vec<u8>>::structural_observations()
-            } else {
-                SegmentWriter::<Vec<u8>>::observations()
-            }
-            .unwrap();
-            let mut writer = SegmentWriter::open_registry(
-                Vec::new(),
-                3,
-                None,
-                Some(observations),
-                Some(Profile::Evidence),
-                None,
-            )
-            .unwrap();
-            writer.add_blob(b"custody record", None).unwrap();
-            writer
-                .add_signed_commit_with_mode(
-                    &[SigningKeyRef::Composite(&key)],
-                    crate::v2::CompositeSigning::Deterministic,
-                )
-                .unwrap();
-            writer
-                .close_indexed(
-                    Limit::new(0),
-                    &mut LabellingCapacity::new(u64::MAX, u64::MAX),
-                )
-                .unwrap();
-            let bytes = writer.into_inner();
-            let ReadGraph::Second(unsigned) = read(&bytes, ReadCapacity::default()).unwrap() else {
-                panic!("generation two");
-            };
-            let key_id = unsigned.signatures[0].checks[0].key_id;
-            let inputs = || {
-                SignatureInputs::new(
-                    vec![key_id],
-                    vec![HeldKey {
-                        key_id,
-                        algorithm: 2,
-                        public_key: &public,
-                    }],
-                )
-            };
-            let ReadGraph::Second(graph) =
-                read_with_signature_inputs(&bytes, ReadCapacity::default(), &inputs()).unwrap()
-            else {
-                panic!("generation two");
-            };
-            let context = format!("structural {structural}");
-            let tail_checks = graph
-                .profile_violations
-                .iter()
-                .filter(|violation| {
-                    violation.check == ProfileCheck::Evidence(EvidenceCheck::UncommittedTail)
-                })
-                .count() as u64;
-            assert_eq!(
-                tail_checks,
-                case["check_3_count"].as_u64().unwrap(),
-                "{context}"
-            );
-            assert_eq!(graph.profile_violations, [], "{context}");
-            let tail = graph.segment_durability[0]
-                .uncommitted_tail
-                .map_or(0, |tail| tail.count);
-            assert_eq!(
-                tail,
-                case["uncommitted_tail"].as_u64().unwrap(),
-                "{context}"
-            );
-            let [index] = graph.index_checks.as_slice() else {
-                panic!("{context}: one closing index");
-            };
-            assert!(
-                index
-                    .prefix
-                    .as_ref()
-                    .is_ok_and(|prefix| prefix.root_matches)
-            );
-            let required = [key_id];
-            let algorithms = [2];
-            let policy = Policy::strict(&required, &algorithms);
-            let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
-            let whole = observe_whole(&bytes, ReadLimits::default(), &inputs(), None, policy)
-                .unwrap()
-                .judge(None, &checkpoint)
-                .unwrap();
-            let mut secure = SecureStream::new(ReadCapacity::default(), inputs(), None, policy);
-            for fragment in bytes.chunks(19) {
-                secure.feed(fragment).unwrap();
-            }
-            let forward = secure
-                .observe(true)
-                .unwrap()
-                .judge(None, &checkpoint)
-                .unwrap();
-            for result in [whole, forward] {
-                assert_eq!(result.decision, Decision::Accepted, "{context}");
-                assert_eq!(result.findings, [], "{context}");
-            }
-            let mut stream = Stream::new(ReadCapacity::default());
-            stream.feed(&bytes, |_| {}).unwrap();
-            assert_eq!(stream.sealed_end(), Some(bytes.len() as u64), "{context}");
-
-            let CheckedAppend::Opened {
-                outcome,
-                mut writer,
-            } = append_checked(
-                bytes.clone(),
-                bytes.clone(),
-                None,
-                ReadLimits::default(),
-                &inputs(),
-                None,
-                core::num::NonZeroUsize::MIN,
-                |file, written| {
-                    file.write_all(written)?;
-                    Ok(file.len() as u64)
-                },
-            )
-            .unwrap()
-            else {
-                panic!("{context}: a closed segment can be appended to");
-            };
-            assert_eq!(outcome, AppendOutcome::Appended, "{context}");
-            writer.add_blob(b"appended record", None).unwrap();
-            writer.add_commit().unwrap();
-            let appended = writer.into_inner();
-            let ReadGraph::Second(both) =
-                read_with_signature_inputs(&appended, ReadCapacity::default(), &inputs()).unwrap()
-            else {
-                panic!("generation two");
-            };
-            assert_eq!(both.segment_durability.len(), 2, "{context}");
-            assert!(both.frame_failures.is_empty(), "{context}");
-            let [index] = both.index_checks.as_slice() else {
-                panic!("{context}: the first segment keeps its index");
-            };
-            assert!(
-                index
-                    .prefix
-                    .as_ref()
-                    .is_ok_and(|prefix| prefix.root_matches)
-            );
+        let observations = if structural {
+            SegmentWriter::<Vec<u8>>::structural_observations()
+        } else {
+            SegmentWriter::<Vec<u8>>::observations()
         }
+        .unwrap();
+        let mut writer = SegmentWriter::open(
+            Vec::new(),
+            None,
+            Some(observations),
+            Some(Profile::Evidence),
+            None,
+        )
+        .unwrap();
+        if let Some(blob) = blob {
+            writer.add_blob(blob, None).unwrap();
+        }
+        writer
+            .add_signed_commit_with_mode(
+                &[SigningKeyRef::Composite(&key)],
+                crate::v2::CompositeSigning::Deterministic,
+            )
+            .unwrap();
+        writer
+            .close_indexed(
+                Limit::new(0),
+                &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+            )
+            .unwrap();
+        let bytes = writer.into_inner();
+        let ReadGraph::Second(unsigned) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("generation two");
+        };
+        let key_id = unsigned.signatures[0].checks[0].key_id;
+        let inputs = || {
+            SignatureInputs::new(
+                vec![key_id],
+                vec![HeldKey {
+                    key_id,
+                    algorithm: 2,
+                    public_key: &public,
+                }],
+            )
+        };
+        let ReadGraph::Second(graph) =
+            read_with_signature_inputs(&bytes, ReadCapacity::default(), &inputs()).unwrap()
+        else {
+            panic!("generation two");
+        };
+        let context = format!("structural {structural}");
+        let tail_checks = graph
+            .profile_violations
+            .iter()
+            .filter(|violation| {
+                violation.check == ProfileCheck::Evidence(EvidenceCheck::UncommittedTail)
+            })
+            .count() as u64;
+        graph.require_current_registry().unwrap();
+        assert_eq!(graph.profile_violations, [], "{context}");
+        let tail = graph.segment_durability[0]
+            .uncommitted_tail
+            .map_or(0, |tail| tail.count);
+
+        let [index] = graph.index_checks.as_slice() else {
+            panic!("{context}: one closing index");
+        };
+        assert!(
+            index
+                .prefix
+                .as_ref()
+                .is_ok_and(|prefix| prefix.root_matches)
+        );
+        let required = [key_id];
+        let algorithms = [2];
+        let policy = Policy::strict(&required, &algorithms);
+        let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
+        let whole = observe_whole(&bytes, ReadLimits::default(), &inputs(), None, policy)
+            .unwrap()
+            .judge(None, &checkpoint)
+            .unwrap();
+        let mut secure = SecureStream::new(ReadCapacity::default(), inputs(), None, policy);
+        for fragment in bytes.chunks(19) {
+            secure.feed(fragment).unwrap();
+        }
+        let forward = secure
+            .observe(true)
+            .unwrap()
+            .judge(None, &checkpoint)
+            .unwrap();
+        for result in [whole, forward] {
+            assert_eq!(result.decision, Decision::Accepted, "{context}");
+            assert_eq!(result.findings, [], "{context}");
+        }
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream.feed(&bytes, |_| {}).unwrap();
+        assert_eq!(stream.sealed_end(), Some(bytes.len() as u64), "{context}");
+
+        let CheckedAppend::Opened {
+            outcome,
+            mut writer,
+        } = append_checked(
+            bytes.clone(),
+            bytes.clone(),
+            None,
+            ReadLimits::default(),
+            &inputs(),
+            None,
+            core::num::NonZeroUsize::MIN,
+            |file, written| {
+                file.write_all(written)?;
+                Ok(file.len() as u64)
+            },
+        )
+        .unwrap()
+        else {
+            panic!("{context}: a closed segment can be appended to");
+        };
+        assert_eq!(outcome, AppendOutcome::Appended, "{context}");
+        writer.add_blob(b"appended record", None).unwrap();
+        writer.add_commit().unwrap();
+        let appended = writer.into_inner();
+        let ReadGraph::Second(both) =
+            read_with_signature_inputs(&appended, ReadCapacity::default(), &inputs()).unwrap()
+        else {
+            panic!("generation two");
+        };
+        assert_eq!(both.segment_durability.len(), 2, "{context}");
+        assert!(both.frame_failures.is_empty(), "{context}");
+        let [index] = both.index_checks.as_slice() else {
+            panic!("{context}: the first segment keeps its index");
+        };
+        assert!(
+            index
+                .prefix
+                .as_ref()
+                .is_ok_and(|prefix| prefix.root_matches)
+        );
+        vec![
+            ("uncommitted_tail", Json::from(tail)),
+            ("check_3_count", Json::from(tail_checks)),
+        ]
     }
 
     /// The frozen `secure-positions` case: in the ordinary sequence blob,
@@ -972,8 +932,6 @@ mod tests {
     /// tail.
     #[test]
     fn closing_indexes_are_committed_frames_but_not_counted_positions() {
-        use crate::v2::forward::FrameFoldResult;
-        use crate::v2::link::FrameClass;
         let case = admission("secure-positions");
         let ordinary: Vec<_> = case["ordinary"]
             .as_array()
@@ -982,9 +940,14 @@ mod tests {
             .map(|item| item.as_str().unwrap().to_owned())
             .collect();
         assert_eq!(ordinary, ["blob", "structural_index", "commit", "index"]);
+        compare(&case, secure_positions());
+    }
+
+    fn secure_positions() -> Fields {
+        use crate::v2::forward::FrameFoldResult;
+        use crate::v2::link::FrameClass;
         let mut writer =
-            SegmentWriter::open_registry(Vec::new(), 3, None, Some(Box::default()), None, None)
-                .unwrap();
+            SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None).unwrap();
         writer.add_blob(b"counted payload", None).unwrap();
         writer.index.as_mut().unwrap().structural = true;
         writer.append_index([0; 3], None).unwrap();
@@ -996,10 +959,7 @@ mod tests {
             panic!("generation two");
         };
         let durability = graph.segment_durability[0];
-        assert_eq!(
-            durability.committed_frames,
-            case["committed_frames"].as_u64().unwrap()
-        );
+        graph.require_current_registry().unwrap();
         assert_eq!(durability.uncommitted_tail, None);
         let committed = usize::try_from(durability.committed_frames).unwrap();
         let counted = |classes: &[FrameClass]| -> Vec<u64> {
@@ -1011,8 +971,6 @@ mod tests {
                 .collect()
         };
         let whole: Vec<_> = graph.frame_wire.iter().map(|frame| frame.class).collect();
-        let expected = positions(&case, "committed_counted_positions");
-        assert_eq!(counted(&whole), expected);
         let mut stream = Stream::new(ReadCapacity::default());
         let mut forward = Vec::new();
         stream
@@ -1023,6 +981,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(forward, whole);
+        vec![
+            ("committed_frames", Json::from(durability.committed_frames)),
+            ("committed_counted_positions", numbers(counted(&whole))),
+        ]
     }
 
     /// Write a raw keys or sealed envelope whose kind alone makes the
@@ -1048,26 +1010,26 @@ mod tests {
 
     type ForwardView = (
         Vec<(u64, bool, crate::v2::forward::FrameFold)>,
-        Vec<(u64, u8, crate::v2::forward::ArrivalStatus)>,
+        Vec<(u64, u8, crate::v2::forward::ArrivalStatus, usize)>,
         Vec<crate::v2::forward::SealNotice>,
     );
 
     /// The forward fold of each frame at a position, whether its sealing wire
     /// finding is a forbidden combination, and the index claims delivered
-    /// with their arrival status.
+    /// with their arrival status and the number of bytes fed at delivery.
     fn forward_view(bytes: &[u8]) -> ForwardView {
         let mut stream = Stream::new(ReadCapacity::default());
         let mut folds = Vec::new();
         let mut claims = Vec::new();
         let mut notices = Vec::new();
-        for byte in bytes.chunks(1) {
+        for (at, byte) in bytes.chunks(1).enumerate() {
             stream
                 .feed(byte, |event| match event {
                     Event::Fold(frame) => {
                         folds.push((frame.position, forbidden_combination(&frame), frame.state));
                     }
                     Event::IndexClaim(arrival, claim, _) => {
-                        claims.push((arrival.position, claim as u8, arrival.status));
+                        claims.push((arrival.position, claim as u8, arrival.status, at + 1));
                     }
                     Event::Sealing(notice) => notices.push(notice),
                     _ => {}
@@ -1097,31 +1059,46 @@ mod tests {
     /// neither reader.
     #[test]
     fn sealed_segments_forbid_both_closing_indexes_in_either_order() {
-        use crate::v2::forward::{ArrivalStatus, FrameFold, OpaqueReason, SealNotice};
-        use crate::v2::{CanonicalForm, ReadFailure};
-        let forbidden_offsets = |graph: &crate::v2::RdfGraph<'_>| -> Vec<usize> {
-            graph
-                .frame_failures
-                .iter()
-                .filter(|failure| {
-                    matches!(failure.failure, ReadFailure::Wire(error)
-                        if error.reason == MalformedReason::ForbiddenCombination)
-                })
-                .map(|failure| failure.offset)
-                .collect()
-        };
-        fn read_whole(bytes: &[u8]) -> crate::v2::RdfGraph<'_> {
-            let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).unwrap() else {
-                panic!("generation two");
-            };
-            graph
+        for label in ["both-prohibited", "keyless", "late"] {
+            compare(&admission(label), index_admission(label));
         }
+    }
 
-        let case = admission("both-prohibited");
-        assert_eq!(case["reason"].as_str(), Some("forbidden_combination"));
-        let mut writer = SegmentWriter::open_registry(
+    fn forbidden_positions(graph: &crate::v2::RdfGraph<'_>) -> Vec<u64> {
+        use crate::v2::ReadFailure;
+        graph
+            .frame_failures
+            .iter()
+            .filter(|failure| {
+                matches!(failure.failure, ReadFailure::Wire(error)
+                        if error.reason == MalformedReason::ForbiddenCombination)
+            })
+            .map(|failure| position(graph, failure.offset))
+            .collect()
+    }
+
+    fn position(graph: &crate::v2::RdfGraph<'_>, offset: usize) -> u64 {
+        graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.offset == offset)
+            .unwrap()
+            .position as u64
+    }
+
+    fn read_whole(bytes: &[u8]) -> crate::v2::RdfGraph<'_> {
+        let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).unwrap() else {
+            panic!("generation two");
+        };
+        graph.require_current_registry().unwrap();
+        graph
+    }
+
+    fn both_prohibited() -> Fields {
+        use crate::v2::CanonicalForm;
+        use crate::v2::forward::{FrameFold, OpaqueReason};
+        let mut writer = SegmentWriter::open(
             Vec::new(),
-            3,
             None,
             Some(Box::default()),
             None,
@@ -1140,17 +1117,7 @@ mod tests {
             .sealed_canonical_headers
             .iter()
             .map(|&(_, offset)| offset as u64);
-        let found: Vec<u64> = header
-            .chain(forbidden_offsets(&graph).into_iter().map(|offset| {
-                graph
-                    .frame_wire
-                    .iter()
-                    .find(|frame| frame.offset == offset)
-                    .unwrap()
-                    .position as u64
-            }))
-            .collect();
-        assert_eq!(found, positions(&case, "positions"));
+        let positions = header.chain(forbidden_positions(&graph));
         let opaque: Vec<u64> = graph
             .frame_wire
             .iter()
@@ -1159,18 +1126,24 @@ mod tests {
             })
             .map(|frame| frame.position as u64)
             .collect();
-        assert_eq!(opaque, positions(&case, "opaque_indexes"));
-        assert_eq!(positions(&case, "r19_indexes"), Vec::<u64>::new());
-        assert!(
-            graph.index_checks.is_empty(),
-            "no R19 check on a forbidden index"
-        );
+        let checked = graph
+            .index_checks
+            .iter()
+            .map(|check| position(&graph, check.offset));
+        vec![
+            (
+                "reason",
+                Json::from(MalformedReason::ForbiddenCombination.code()),
+            ),
+            ("positions", numbers(positions)),
+            ("opaque_indexes", numbers(opaque)),
+            ("r19_indexes", numbers(checked)),
+        ]
+    }
 
-        let case = admission("keyless");
-        assert_eq!(case["keys_held"].as_bool(), Some(false));
+    fn keyless() -> Fields {
         let mut writer =
-            SegmentWriter::open_registry(Vec::new(), 3, None, Some(Box::default()), None, None)
-                .unwrap();
+            SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None).unwrap();
         seal_envelope(&mut writer, FrameType::Keys);
         seal_envelope(&mut writer, FrameType::Sealed);
         writer.index.as_mut().unwrap().structural = true;
@@ -1182,33 +1155,43 @@ mod tests {
             .filter(|(_, forbidden, _)| *forbidden)
             .map(|(position, _, _)| *position)
             .collect();
-        assert_eq!(forbidden, positions(&case, "positions"));
-        assert_eq!(positions(&case, "claims"), Vec::<u64>::new());
-        assert_eq!(claims, []);
         assert!(read_whole(&bytes).index_checks.is_empty());
+        vec![
+            (
+                "claims",
+                numbers(claims.into_iter().map(|(_, claim, _, _)| u64::from(claim))),
+            ),
+            (
+                "reason",
+                Json::from(MalformedReason::ForbiddenCombination.code()),
+            ),
+            ("positions", numbers(forbidden)),
+        ]
+    }
 
-        let case = admission("late");
-        assert_eq!(case["usable_for_exclusion"].as_bool(), Some(false));
+    fn late() -> Fields {
+        use crate::v2::forward::{ArrivalStatus, SealNotice};
         let mut writer =
-            SegmentWriter::open_registry(Vec::new(), 3, None, Some(Box::default()), None, None)
-                .unwrap();
+            SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None).unwrap();
         writer.index.as_mut().unwrap().structural = true;
         let index_offset = writer.sink.len();
         writer.append_index([0; 3], None).unwrap();
+        let keys_offset = writer.sink.len();
         seal_envelope(&mut writer, FrameType::Keys);
         seal_envelope(&mut writer, FrameType::Sealed);
         let bytes = writer.into_inner();
         let (_, claims, notices) = forward_view(&bytes);
         let delivered: Vec<u64> = claims
             .iter()
-            .map(|&(_, claim, _)| u64::from(claim))
+            .take_while(|&&(_, _, _, fed)| fed <= keys_offset)
+            .map(|&(_, claim, _, _)| u64::from(claim))
             .collect();
-        assert_eq!(delivered, positions(&case, "claims_before_keys"));
-        assert_eq!(positions(&case, "claims_retracted"), Vec::<u64>::new());
+        assert_eq!(delivered.len(), claims.len(), "every claim precedes keys");
         assert!(
             claims
                 .iter()
-                .all(|&(position, _, status)| position == 1 && status == ArrivalStatus::Unverified)
+                .all(|&(position, _, status, _)| position == 1
+                    && status == ArrivalStatus::Unverified)
         );
         assert_eq!(
             notices,
@@ -1219,18 +1202,23 @@ mod tests {
             }]
         );
         let graph = read_whole(&bytes);
-        assert_eq!(forbidden_offsets(&graph), [index_offset]);
-        let position = graph
-            .frame_wire
-            .iter()
-            .find(|frame| frame.offset == index_offset)
-            .unwrap()
-            .position as u64;
-        assert_eq!([position], positions(&case, "positions")[..]);
-        assert!(
-            graph.index_checks.is_empty(),
-            "the index grants no exclusion"
-        );
+        let positions = forbidden_positions(&graph);
+        assert_eq!(positions, [position(&graph, index_offset)]);
+        // The layout notice invalidates the index for exclusion. Arrivals
+        // stay in the stream and there is no withdrawal event.
+        vec![
+            (
+                "reason",
+                Json::from(MalformedReason::ForbiddenCombination.code()),
+            ),
+            ("positions", numbers(positions)),
+            ("claims_before_keys", numbers(delivered)),
+            ("claims_retracted", numbers([])),
+            (
+                "usable_for_exclusion",
+                Json::Bool(!graph.index_checks.is_empty()),
+            ),
+        ]
     }
 
     fn indexed_blobs(frame_count: usize) -> (Vec<u8>, usize) {

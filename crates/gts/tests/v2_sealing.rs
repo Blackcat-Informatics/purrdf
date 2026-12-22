@@ -649,50 +649,62 @@ fn keyless_signed_history_hides_the_private_row_count() {
 }
 
 #[test]
-fn a_sealed_blob_commit_names_its_state_only_to_a_holder_with_one_candidate() {
+fn only_a_unique_key_opens_the_committed_private_pack_run() {
     use purrdf_gts::v2::{
-        ReadGraph, ReadLimits, SignatureInputs, read_with_inputs,
-        sealing::{KeyFinding, KeyFindingReason, RecipientInput, SealingInputs, SegmentInput},
+        Audience, PrivatePack, ReadGraph, ReadLimits, RecipientWriter, SignatureInputs, ValueName,
+        WrapRecipient, read_with_inputs,
+        sealing::{
+            KeyFinding, KeyFindingReason, RecipientInput, SealingInputs, SegmentInput, SegmentKey,
+        },
     };
-    use purrdf_lex::cbor;
-    let wire = include_bytes!("fixtures/v2/P8/p8-state-sealed-blob.bin");
-    let manifest = json::read(include_str!("fixtures/v2/P8/p8-state-sealed-blob.json")).unwrap();
-    let report = hex::decode(manifest["cases"][0]["read_result"].as_str().unwrap()).unwrap();
-    let result = cbor::decode(&report, cbor::Limits::default()).unwrap();
-    let file = result.as_array().unwrap()[6].as_array().unwrap();
-    let segment = file[1].as_array().unwrap()[0].as_array().unwrap();
-    let last = segment[16]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()
-        .as_array()
-        .unwrap();
-    let offset = usize::try_from(last[1].as_integer().unwrap()).unwrap();
-    let frame = purrdf_gts::v2::Item::first(&wire[offset..])
-        .unwrap()
-        .unwrap()
-        .frame()
-        .unwrap()
-        .unwrap();
-    let commit = cbor::head::read_bytes(&mut frame.field(purrdf_gts::v2::FrameField::Identifier))
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let wrap = json::read(include_str!("fixtures/v2/P8/p8-wrap-kat.json")).unwrap();
-    let custody = &wrap["cases"][0];
-    let r = &custody["read"]["sealing_input"]["recipient_keys"][0];
-    let seed = bytes(&r["seed"]);
+    let seed = [0x58; 32];
+    let holder = RecipientSecretKey::from_seed(&seed);
+    let recipients = [WrapRecipient {
+        public: holder.public_key(),
+        randomness: &[0x43; 64],
+    }];
+    let key_bytes = std::array::from_fn(|i| i as u8);
+    let key = SegmentKey::from_bytes(key_bytes);
     let id = [0x11; 32];
+    // One blob member with no media type, followed by its three bytes.
+    let mut bytes = vec![0x82, 0x81, 0x83, 2, 0x82, 0x58, 32];
+    bytes.extend_from_slice(&ValueName::of(b"abc").digest);
+    bytes.extend_from_slice(&[0x81, 1, 3, 0x43, b'a', b'b', b'c']);
+    let original = bytes;
+    let mut use_count = 0;
+    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+    writer
+        .add_audience(Audience {
+            id,
+            key: &key,
+            recipients: &recipients,
+            context: b"file-2",
+        })
+        .unwrap();
+    let valid = PrivatePack::from_payload(&original).unwrap();
+    writer
+        .add_private_packs(
+            &id,
+            &[PrivatePack::from_payload(&original).unwrap(), valid],
+            || {
+                let used = use_count;
+                use_count += 1;
+                Ok(used)
+            },
+        )
+        .unwrap();
+    assert_eq!(use_count, 3);
+    let commit = writer.add_signed_commit(&[]).unwrap();
+    let wire = writer.into_inner();
     let recipient = RecipientInput {
-        id: bytes(&r["recipient_key_id"]),
+        id: holder.public_key().identifier(),
         suite: 1,
         seed: &seed,
     };
     let held = SealingInputs::new(
         &[SegmentInput {
             id,
-            key: &bytes(&custody["result"]["unwrapped_sk"]),
+            key: &key_bytes,
         }],
         &[],
     )
@@ -706,12 +718,12 @@ fn a_sealed_blob_commit_names_its_state_only_to_a_holder_with_one_candidate() {
     )
     .unwrap();
     for (keys, expected) in [
-        (None, Some(KeyFindingReason::SegmentKeyNotHeld { count: 2 })),
+        (None, Some(KeyFindingReason::SegmentKeyNotHeld { count: 3 })),
         (Some(&held), None),
         (Some(&conflict), Some(KeyFindingReason::KeyConflict)),
     ] {
         let ReadGraph::Second(g) = read_with_inputs(
-            wire,
+            &wire,
             ReadLimits::default(),
             &SignatureInputs::default(),
             keys,
@@ -719,6 +731,7 @@ fn a_sealed_blob_commit_names_its_state_only_to_a_holder_with_one_candidate() {
         .unwrap() else {
             panic!("v2")
         };
+        g.require_current_registry().unwrap();
         let findings = expected.map(|reason| {
             (
                 0,
@@ -729,11 +742,14 @@ fn a_sealed_blob_commit_names_its_state_only_to_a_holder_with_one_candidate() {
             )
         });
         assert_eq!(g.key_findings, findings.as_slice());
-        let resolved = g.read_state(commit).unwrap();
+        let resolved = g.read_state(&commit).unwrap();
         if expected.is_none() {
+            assert_eq!(g.frame_wire.len(), 5);
+            assert!(g.frame_failures.is_empty());
+            assert_eq!(g.sealed_member_findings, []);
             let state = resolved.unwrap();
             assert_eq!(state.blob_set.len(), 1);
-            assert_eq!(state.blob_set[0].name.length, 17);
+            assert_eq!(state.blob_set[0].name, ValueName::of(b"abc"));
         } else {
             assert!(resolved.is_none());
             assert!(g.blob_set.is_empty());
@@ -1252,13 +1268,23 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
             }
             assert_eq!(g.seal_scope_violations, expected_scope, "{label:?}");
             if d["name"].as_str() == Some("p8-seal-scope") {
+                let scoped = |rebuild: &purrdf_gts::v2::RebuildResult| {
+                    expected_scope.contains(&rebuild.offset)
+                };
                 assert!(
                     g.rebuilds.iter().any(|rebuild| {
-                        expected_scope.contains(&rebuild.offset)
-                            && rebuild.state == RebuildState::MissingUnit
-                    }),
-                    "clear seal-scope recipe rebuilt sealed-only bytes"
+                        scoped(rebuild) && rebuild.state == RebuildState::Verified
+                    })
                 );
+                let ReadGraph::Second(keyless) =
+                    read_with_inputs(wire, limits, &signatures, None).unwrap()
+                else {
+                    panic!("generation 2 without keys");
+                };
+                assert!(keyless.rebuilds.iter().any(|rebuild| {
+                    scoped(rebuild) && rebuild.state == RebuildState::MissingUnit
+                }));
+                assert_eq!(keyless.seal_scope_violations, []);
             }
             if d["name"].as_str() == Some("p8-wrap-precedence") {
                 assert_eq!(
@@ -1637,61 +1663,6 @@ fn keys_wait_for_the_next_seal_or_the_item_limit_before_arriving() {
     unreadable.feed(&[0xff], no_arrival).unwrap();
     pending(&unreadable, false);
     pending(&unreadable, true);
-}
-
-#[test]
-fn private_packs_read_back_from_a_registry_three_writer() {
-    use purrdf_gts::v2::{Audience, PrivatePack, RecipientWriter, ValueName};
-    let key = purrdf_gts::v2::sealing::SegmentKey::from_bytes(std::array::from_fn(|i| i as u8));
-    let id = [0x11; 32];
-    let mut bytes = vec![0x82, 0x81, 0x83, 1, 0x81, 0x58, 32];
-    bytes.extend_from_slice(&ValueName::of(b"abc").digest);
-    bytes.extend_from_slice(&[3, 0x43, b'a', b'b', b'c']);
-    let original = bytes;
-    let mut use_count = 0;
-    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
-    writer
-        .add_audience(Audience {
-            id,
-            key: &key,
-            recipients: &[],
-            context: b"file-2",
-        })
-        .unwrap();
-    let valid = PrivatePack::from_payload(&original).unwrap();
-    writer
-        .add_private_packs(
-            &id,
-            &[PrivatePack::from_payload(&original).unwrap(), valid],
-            || {
-                let used = use_count;
-                use_count += 1;
-                Ok(used)
-            },
-        )
-        .unwrap();
-    assert_eq!(use_count, 3);
-    let wire = writer.into_inner();
-    let direct = purrdf_gts::v2::sealing::SealingInputs::new(
-        &[purrdf_gts::v2::sealing::SegmentInput {
-            id,
-            key: &std::array::from_fn(|i| i as u8),
-        }],
-        &[],
-    )
-    .unwrap();
-    let purrdf_gts::v2::ReadGraph::Second(g) = purrdf_gts::v2::read_with_inputs(
-        &wire,
-        purrdf_gts::v2::ReadLimits::default(),
-        &purrdf_gts::v2::SignatureInputs::default(),
-        Some(&direct),
-    )
-    .unwrap() else {
-        panic!("v2")
-    };
-    assert_eq!(g.frame_wire.len(), 4);
-    assert!(g.frame_failures.is_empty());
-    assert_eq!(g.sealed_member_findings, []);
 }
 
 #[test]

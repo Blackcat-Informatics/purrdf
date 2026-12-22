@@ -3,6 +3,7 @@
 
 //! Checked append at the public segment writer boundary.
 
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
     AppendOutcome, CheckedAppend, DisplacedAppend, FrameField, FramingDamage, Item, Line,
     LinkState, OrphanClose, PayloadBudget, RdfFold, ReadGraph, ReadLimits, ResyncScan,
@@ -13,21 +14,39 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::num::NonZeroUsize;
 
-const ORPHAN: &[u8] = include_bytes!("fixtures/v2/P1/orphan-closed-by-later-writer.orphan.bin");
-const CLOSED: &[u8] = include_bytes!("fixtures/v2/P1/orphan-closed-by-later-writer.closed.bin");
+fn indexed_orphan() -> (Vec<u8>, Vec<u8>) {
+    let mut fold = RdfFold::default();
+    let graph = fold
+        .intern_term(Term::Iri(Cow::Borrowed("https://example.org/g")))
+        .unwrap();
+    fold.add_line(Line::EmptyGraph(graph)).unwrap();
+    let mut writer = SegmentWriter::new_indexed(Vec::new()).unwrap();
+    writer.add_rdf(&fold).unwrap();
+    writer.add_commit().unwrap();
+    let end = usize::try_from(writer.position()).unwrap();
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+    let closed = writer.into_inner();
+    (closed[..end].to_vec(), closed)
+}
 
 #[test]
-fn restart_closes_the_frozen_orphan_at_its_observed_end() {
-    let mut file = ORPHAN.to_vec();
+fn restart_closes_the_current_orphan_at_its_observed_end() {
+    let (orphan, closed) = indexed_orphan();
+    let mut file = orphan.clone();
     let mut appends = 0;
     let limits = ReadLimits::default();
     let mut close_limits = limits;
-    // The segment has an opener followed by four ordinary frames.
-    close_limits.second_generation.items = 5;
+    // The opener, graph term, row and commit each cost one item.
+    close_limits.second_generation.items = 4;
     let signatures = SignatureInputs::default();
     let result = close_orphan(
         &mut file,
-        ORPHAN,
+        &orphan,
         close_limits,
         &signatures,
         None,
@@ -41,7 +60,7 @@ fn restart_closes_the_frozen_orphan_at_its_observed_end() {
     .unwrap();
     assert_eq!(result, OrphanClose::Closed);
     assert_eq!(appends, 1);
-    assert_eq!(file, CLOSED);
+    assert_eq!(file, closed);
     let WholeFileRead::Opened(read) =
         read_second_only_with_file_outcome(&file, limits, &signatures, None).unwrap()
     else {
@@ -77,16 +96,17 @@ fn restart_closes_the_frozen_orphan_at_its_observed_end() {
 fn orphan_closure_debits_the_whole_read_labelling_credit() {
     use purrdf_gts::v2::{BudgetResource, OrphanCloseError, ReadFailure, ReadStopped};
 
+    let (orphan, closed_bytes) = indexed_orphan();
     let signatures = SignatureInputs::default();
     let close = |labelling_units| {
         let mut limits = ReadLimits::default();
-        limits.second_generation.items = 5;
+        limits.second_generation.items = 4;
         limits.work.labelling_units = labelling_units;
-        let mut file = ORPHAN.to_vec();
+        let mut file = orphan.clone();
         let mut appends = 0;
         let result = close_orphan(
             &mut file,
-            ORPHAN,
+            &orphan,
             limits,
             &signatures,
             None,
@@ -112,7 +132,7 @@ fn orphan_closure_debits_the_whole_read_labelling_credit() {
     assert!(exact > 0, "the closing index labels the segment's fold");
     let (closed, file, appends) = close(exact);
     assert_eq!(closed.unwrap(), OrphanClose::Closed);
-    assert_eq!((file.as_slice(), appends), (CLOSED, 1));
+    assert_eq!((file.as_slice(), appends), (closed_bytes.as_slice(), 1));
     for short in [0, exact - 1] {
         let (refused, file, appends) = close(short);
         let Err(OrphanCloseError::Read(error)) = refused else {
@@ -128,16 +148,17 @@ fn orphan_closure_debits_the_whole_read_labelling_credit() {
                 }
             )
         ));
-        assert_eq!((file.as_slice(), appends), (ORPHAN, 0));
+        assert_eq!((file.as_slice(), appends), (orphan.as_slice(), 0));
     }
 }
 
 #[test]
 fn orphan_closure_does_not_write_after_length_changes() {
-    let mut file = CLOSED.to_vec();
+    let (orphan, closed) = indexed_orphan();
+    let mut file = closed.clone();
     let result = close_orphan(
         &mut file,
-        ORPHAN,
+        &orphan,
         ReadLimits::default(),
         &SignatureInputs::default(),
         None,
@@ -151,18 +172,23 @@ fn orphan_closure_does_not_write_after_length_changes() {
     )
     .unwrap();
     assert_eq!(result, OrphanClose::LengthChanged);
-    assert_eq!(file, CLOSED);
+    assert_eq!(file, closed);
 }
 
 #[test]
 fn orphan_closure_refuses_torn_closed_or_capacity_limited_reads() {
     let limits = ReadLimits::default();
     let mut limited = limits;
-    limited.second_generation.items = 4;
+    limited.second_generation.items = 3;
+    let (orphan, closed) = indexed_orphan();
+    let mut unreadable = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    unreadable.extend([0x82, 1, 2]);
+    unreadable.extend_from_slice(&orphan);
     for (bytes, limits) in [
-        (&ORPHAN[..ORPHAN.len() - 1], limits),
-        (CLOSED, limits),
-        (ORPHAN, limited),
+        (unreadable.as_slice(), limits),
+        (&orphan[..orphan.len() - 1], limits),
+        (closed.as_slice(), limits),
+        (orphan.as_slice(), limited),
     ] {
         let mut file = bytes.to_vec();
         let result = close_orphan(
@@ -312,21 +338,92 @@ fn checked_append_defines_row_terms_inside_the_new_scope() {
     );
 }
 
+/// Build a damaged registry 3 prefix that resumes at a placed opener.
+fn recovered_writer() -> SegmentWriter<Vec<u8>> {
+    let mut file = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    file.push(0xff);
+    let offset = file.len() as u64;
+    SegmentWriter::append_resync(file, offset, NonZeroUsize::MIN, |sink, item| {
+        sink.write_all(item)?;
+        Ok(sink.len() as u64)
+    })
+    .unwrap()
+}
+
+/// Truncate in the payload. The two remaining frame fields need one
+/// filler byte each. The complete identifier and empty signature list
+/// would have occupied 35 bytes.
+fn tear_blob(mut writer: SegmentWriter<Vec<u8>>, missing: usize) -> (Vec<u8>, [u8; 32]) {
+    writer.add_blob(&[0; 5000], None).unwrap();
+    // The tear leaves the identity fields intact. P1 assigns the completed
+    // frame its computed identifier even though its stored identifier is ill typed.
+    let head = *writer.head().unwrap();
+    let mut bytes = writer.into_inner();
+    bytes.truncate(bytes.len() - 35 - missing);
+    (bytes, head)
+}
+
+/// Check the resync placement, past digest, filler mark and header identifier.
+fn check_resync(actual: &[u8], before: &[u8], filler: usize) {
+    use purrdf_lex::cbor::{self, Value};
+    let mut fields = cbor::decode_deterministic(actual, cbor::Limits::default())
+        .unwrap()
+        .into_array()
+        .unwrap();
+    assert_eq!(fields.len(), 11);
+    assert_eq!(fields[3], Value::from(3));
+    assert_eq!(fields[7], Value::from(before.len() as u64));
+    if filler == 0 {
+        for index in [6, 8] {
+            assert_eq!(
+                fields[index].as_array().unwrap().as_slice(),
+                [Value::from(1_u64)]
+            );
+        }
+        assert_eq!(fields[9].as_array().unwrap().len(), 0);
+    } else {
+        let past = purrdf_gts::v2::ValueName::of(before).digest;
+        assert_eq!(
+            fields[8].as_array().unwrap().as_slice(),
+            [Value::from(2_u64), Value::Bytes(past.to_vec())]
+        );
+        let marks = fields[9].as_array().unwrap();
+        assert_eq!(marks.len(), 2);
+        let extent = |offset, len| {
+            Value::Array(vec![
+                Value::from(2_u64),
+                Value::from(offset as u64),
+                Value::from(len as u64),
+            ])
+        };
+        let start = before.len() - filler;
+        assert_eq!(
+            marks[0].as_array().unwrap().as_slice(),
+            [Value::from(3_u64), extent(start, filler)]
+        );
+        let torn = marks[1].as_array().unwrap();
+        assert_eq!(torn[0], Value::from(2_u64));
+        assert_eq!(torn[1], extent(MINIMAL.len(), start - MINIMAL.len()));
+        assert_eq!(torn[2], Value::from(9_u64));
+    }
+    let identifier = fields.pop().unwrap();
+    let digest =
+        purrdf_hash::blake3::derive_key("gts2 header", &cbor::encode(&Value::Array(fields)));
+    assert_eq!(identifier.as_bytes(), Some(digest.as_slice()));
+}
+
 #[test]
-fn length_only_resync_matches_the_frozen_bytes_and_opens_a_writable_segment() {
-    let expected = include_bytes!("fixtures/v2/P1/append-resync-length-only.bin");
-    let offset = 12;
-    let mut writer = SegmentWriter::append_resync(
-        expected[..offset].to_vec(),
-        offset as u64,
-        NonZeroUsize::MIN,
-        |file, bytes| {
-            assert_eq!(bytes, &expected[offset..]);
+fn length_only_resync_opens_a_writable_registry_three_segment() {
+    let mut prefix = MINIMAL.to_vec();
+    prefix.push(0x1c);
+    let offset = prefix.len();
+    let mut writer =
+        SegmentWriter::append_resync(prefix, offset as u64, NonZeroUsize::MIN, |file, bytes| {
+            check_resync(bytes, file, 0);
             file.write_all(bytes)?;
             Ok(file.len() as u64)
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     writer.add_blob(b"content after restart", None).unwrap();
     let bytes = writer.into_inner();
     let limits = ReadLimits::default();
@@ -339,6 +436,7 @@ fn length_only_resync_matches_the_frozen_bytes_and_opens_a_writable_segment() {
     let ReadGraph::Second(graph) = result.graph else {
         panic!("expected the generation 2 graph");
     };
+    graph.require_current_registry().unwrap();
     assert_eq!(
         graph.blobs.last().unwrap().bytes.as_ref(),
         b"content after restart"
@@ -347,29 +445,23 @@ fn length_only_resync_matches_the_frozen_bytes_and_opens_a_writable_segment() {
 
 #[test]
 fn length_only_resync_retains_the_displaced_opener_and_chains_from_the_fresh_one() {
-    let expected = include_bytes!("fixtures/v2/P1/append-resync-fresh-after-pad.framing.bin");
-    let original_end = 209;
-    let displaced_at = 214;
-    let fresh_at = 279;
-    let fresh_len = Item::first(&expected[fresh_at..])
-        .unwrap()
-        .unwrap()
-        .bytes()
-        .len();
-    let expected = &expected[..fresh_at + fresh_len];
+    let mut source = SegmentWriter::new(Vec::new()).unwrap();
+    source.add_blob(&[1; 92], None).unwrap();
+    let prefix = source.into_inner();
+    let original_end = prefix.len();
+    let displaced_at = original_end + 5;
+    let mut fresh_at = None;
     let mut writes = 0;
     let writer = SegmentWriter::append_resync(
-        expected[..original_end].to_vec(),
+        prefix.clone(),
         original_end as u64,
         NonZeroUsize::MIN,
         |file, item| {
-            let (start, end) = if writes == 0 {
-                file.write_all(&expected[original_end..displaced_at])?;
-                (displaced_at, fresh_at)
-            } else {
-                (fresh_at, expected.len())
-            };
-            assert_eq!(item, &expected[start..end]);
+            check_resync(item, file, 0);
+            if writes == 0 {
+                file.write_all(&[0; 5])?;
+                fresh_at = Some(file.len() + item.len());
+            }
             file.write_all(item)?;
             writes += 1;
             Ok(file.len() as u64)
@@ -379,7 +471,9 @@ fn length_only_resync_retains_the_displaced_opener_and_chains_from_the_fresh_one
     let head = *writer.head().unwrap();
     let file = writer.into_inner();
     assert_eq!(writes, 2);
-    assert_eq!(file.as_slice(), expected);
+    let fresh_at = fresh_at.unwrap();
+    assert_eq!(file[..original_end], prefix);
+    assert_eq!(file[original_end..displaced_at], [0; 5]);
     let mut budget = PayloadBudget::new(ReadLimits::default().second_generation.payload);
     let recovered = ResyncScan::new(&file)
         .scan(displaced_at..file.len(), &mut budget)
@@ -480,12 +574,9 @@ fn resync_and_initial_frames_share_the_append_and_rebind_after_displacement() {
 
 #[test]
 fn checked_append_matches_the_filled_opener_and_uses_it_for_new_frames() {
-    let expected = include_bytes!("fixtures/v2/P1/append-check-filler.bin");
-    let prefix_end = 398;
-    let opener_start = 500;
-    let opener = Item::first(&expected[opener_start..]).unwrap().unwrap();
-    let opener_end = opener_start + opener.bytes().len();
-    let prefix = expected[..prefix_end].to_vec();
+    let (prefix, head) = tear_blob(SegmentWriter::new(Vec::new()).unwrap(), 100);
+    let prefix_end = prefix.len();
+    let filler = 102;
     let keys = SignatureInputs::default();
     let mut calls = 0;
     let CheckedAppend::Opened {
@@ -501,8 +592,15 @@ fn checked_append_matches_the_filled_opener_and_uses_it_for_new_frames() {
         NonZeroUsize::MIN,
         |file, bytes| {
             calls += 1;
-            assert_eq!(bytes, &expected[prefix_end..opener_end]);
+            assert_eq!(bytes[..filler], [0; 102]);
             file.write_all(bytes)?;
+            check_resync(&bytes[filler..], &file[..prefix_end + filler], filler);
+            assert_eq!(
+                placed_head_lineage(file, prefix_end + filler)
+                    .unwrap()
+                    .previous_head,
+                head
+            );
             Ok(file.len() as u64)
         },
     )
@@ -534,12 +632,9 @@ fn checked_append_matches_the_filled_opener_and_uses_it_for_new_frames() {
 
 #[test]
 fn checked_append_stages_filler_and_read_derived_opener_with_initial_frames() {
-    let expected = include_bytes!("fixtures/v2/P1/append-check-filler.bin");
-    let prefix_end = 398;
-    let opener_start = 500;
-    let opener = Item::first(&expected[opener_start..]).unwrap().unwrap();
-    let opener_end = opener_start + opener.bytes().len();
-    let prefix = expected[..prefix_end].to_vec();
+    let (prefix, head) = tear_blob(SegmentWriter::new(Vec::new()).unwrap(), 100);
+    let prefix_end = prefix.len();
+    let filler = 102;
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();
     let mut scratch = [0; 1024];
@@ -562,12 +657,20 @@ fn checked_append_stages_filler_and_read_derived_opener_with_initial_frames() {
         },
         |file, bytes| {
             writes += 1;
-            let opener_len = opener_end - prefix_end;
-            assert_eq!(&bytes[..opener_len], &expected[prefix_end..opener_end]);
+            let opener = Item::first(&bytes[filler..]).unwrap().unwrap();
+            let opener_len = filler + opener.bytes().len();
+            assert_eq!(bytes[..filler], [0; 102]);
             let frame = Item::first(&bytes[opener_len..]).unwrap().unwrap();
             assert!(frame.frame().unwrap().is_some());
             assert_eq!(bytes.len(), opener_len + frame.bytes().len());
             file.write_all(bytes)?;
+            check_resync(opener.bytes(), &file[..prefix_end + filler], filler);
+            assert_eq!(
+                placed_head_lineage(file, prefix_end + filler)
+                    .unwrap()
+                    .previous_head,
+                head
+            );
             Ok(file.len() as u64)
         },
     )
@@ -641,16 +744,16 @@ fn an_item_refusal_does_not_bind_a_head_from_the_observed_prefix() {
 
 #[test]
 fn recovery_total_refusal_cannot_author_filler_for_a_later_tear() {
-    let ample = include_bytes!("fixtures/v2/P1/resync-filler-capacity-spent.ample.bin");
-    // The frozen file adds 102 filler bytes before the opener at 1143.
-    let prefix = &ample[..1041];
+    let mut recovered = recovered_writer();
+    recovered.add_blob(&[3; 4096], None).unwrap();
+    let (prefix, _) = tear_blob(recovered, 100);
     let keys = SignatureInputs::default();
     for (decoded, filler) in [(4095, 0), (1 << 36, 102)] {
         let mut limits = ReadLimits::default();
         limits.second_generation.payload.decoded_bytes_per_read = decoded;
         let CheckedAppend::Opened { writer, .. } = append_checked(
-            prefix.to_vec(),
-            prefix.to_vec(),
+            prefix.clone(),
+            prefix.clone(),
             None,
             limits,
             &keys,
@@ -673,12 +776,12 @@ fn recovery_total_refusal_cannot_author_filler_for_a_later_tear() {
 
 #[test]
 fn checked_append_admits_the_exact_filler_cap_but_not_one_more_byte() {
-    let filled = include_bytes!("fixtures/v2/P1/resync-filler-cap.4094.bin");
+    let (filled, _) = tear_blob(SegmentWriter::new(Vec::new()).unwrap(), 4094);
     let limits = ReadLimits::default();
     let keys = SignatureInputs::default();
     // Removing one more byte from the same torn payload would make the
     // necessary completion one byte longer than the cap.
-    for (prefix_end, filler) in [(1104, 4096), (1103, 0)] {
+    for (prefix_end, filler) in [(filled.len(), 4096), (filled.len() - 1, 0)] {
         let prefix = &filled[..prefix_end];
         let CheckedAppend::Opened { outcome, writer } = append_checked(
             prefix.to_vec(),
@@ -707,12 +810,14 @@ fn checked_append_admits_the_exact_filler_cap_but_not_one_more_byte() {
 
 #[test]
 fn earlier_damage_does_not_decide_whether_the_terminal_item_needs_filler() {
-    let filled = include_bytes!("fixtures/v2/P1/append-check-filler-after-damage.bin");
-    let recovered = include_bytes!("fixtures/v2/P1/append-check-recovery-resumed.bin");
+    let mut writer = recovered_writer();
+    writer.add_blob(b"after damage", None).unwrap();
+    let (filled, head) = tear_blob(writer, 100);
+    let recovered = recovered_writer().into_inner();
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();
     for (prefix, filler, expected_lineage) in [
-        (&filled[..804], 102, placed_head_lineage(filled, 906)),
+        (filled.as_slice(), 102, Some(head)),
         (recovered.as_slice(), 0, None),
     ] {
         let CheckedAppend::Opened { outcome, writer } = append_checked(
@@ -738,7 +843,7 @@ fn earlier_damage_does_not_decide_whether_the_terminal_item_needs_filler() {
         let actual = placed_head_lineage(&file, prefix.len() + filler);
         assert!(actual.is_some());
         if let Some(expected) = expected_lineage {
-            assert_eq!(actual, Some(expected));
+            assert_eq!(actual.unwrap().previous_head, expected);
         }
     }
 }
@@ -808,19 +913,21 @@ fn boundary_outcome_still_requires_filler_when_the_whole_read_ends_torn() {
 }
 
 fn placed_head_lineage(bytes: &[u8], offset: usize) -> Option<purrdf_gts::v2::Lineage<&[u8]>> {
+    placed_header(bytes, offset).lineage()
+}
+
+fn placed_header(bytes: &[u8], offset: usize) -> purrdf_gts::v2::Header<'_> {
     let mut budget = PayloadBudget::new(ReadLimits::default().second_generation.payload);
     ResyncScan::new(bytes)
         .scan(offset..offset + 1, &mut budget)
         .unwrap()
         .unwrap()
         .header
-        .lineage()
 }
 
 #[test]
 fn the_completed_item_can_heal_its_predecessor_before_append_lineage_is_chosen() {
-    let mut source =
-        include_bytes!("fixtures/v2/P7/composite/canonical__check__signature-added.bin").as_slice();
+    let mut source = include_bytes!("fixtures/v2/P5/source-index.all.bin").as_slice();
     let signatures = loop {
         let item = Item::first(source)
             .unwrap()
@@ -900,23 +1007,22 @@ fn the_completed_item_can_heal_its_predecessor_before_append_lineage_is_chosen()
 
 #[test]
 fn unreadable_segment_still_gets_filler_but_cannot_supply_lineage() {
-    let fixture = include_bytes!("fixtures/v2/P1/resync-filler-unreadable-segment.whole.bin");
-    let prefix_end = 286;
-    let opener_at = 453;
-    let prefix = &fixture[..prefix_end];
+    let (mut prefix, _) = tear_blob(SegmentWriter::new(Vec::new()).unwrap(), 165);
+    prefix[4] = 7;
+    let filler = 167;
+    let opener_at = prefix.len() + filler;
     let limits = ReadLimits::default();
     let keys = SignatureInputs::default();
     let CheckedAppend::Opened { outcome, writer } = append_checked(
-        prefix.to_vec(),
-        prefix.to_vec(),
+        prefix.clone(),
+        prefix.clone(),
         None,
         limits,
         &keys,
         None,
         NonZeroUsize::MIN,
         |file, bytes| {
-            let filler = opener_at - prefix_end;
-            assert_eq!(&bytes[..filler], &fixture[prefix_end..opener_at]);
+            assert_eq!(bytes[..filler], [0; 167]);
             assert_eq!(bytes[filler], 0x8b);
             file.write_all(bytes)?;
             Ok(file.len() as u64)
@@ -945,22 +1051,22 @@ fn unreadable_segment_still_gets_filler_but_cannot_supply_lineage() {
 
 #[test]
 fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_ends() {
-    let source = include_bytes!("fixtures/v2/P1/append-read-failed.fail-after-header.bin");
-    let opener = Item::first(source).unwrap().unwrap();
+    let opener = Item::first(&MINIMAL).unwrap().unwrap();
     let readable = opener.bytes();
     let readable_head = purrdf_gts::v2::Header::decode(opener)
         .unwrap()
         .identifier()
         .unwrap();
-    let torn = include_bytes!("fixtures/v2/P1/append-torn-first-header.ten.bin");
-    let unreadable = include_bytes!("fixtures/v2/P1/append-segment-unreadable-head.file.bin");
+    let torn = &MINIMAL[..10];
+    let mut unreadable = MINIMAL;
+    unreadable[4] = 2;
     let later_unreadable = [readable, unreadable.as_slice()].concat();
     let keys = SignatureInputs::default();
     for (prefix, expected, expected_head) in [
         (&[][..], AppendOutcome::Appended, None),
         (readable, AppendOutcome::Appended, Some(readable_head)),
         (&[0x8b, 5, 0x1a], AppendOutcome::AppendedResync, None),
-        (torn.as_slice(), AppendOutcome::AppendedResync, None),
+        (torn, AppendOutcome::AppendedResync, None),
         (later_unreadable.as_slice(), AppendOutcome::Appended, None),
     ] {
         let CheckedAppend::Opened { outcome, writer } = append_checked(
@@ -1059,8 +1165,7 @@ fn checked_append_writes_nothing_after_a_source_or_generation_refusal() {
             AppendOutcome::RefusedRead,
         ),
         (
-            include_bytes!("fixtures/v2/P1/append-read-failed.fail-after-header.bin")[..11]
-                .to_vec(),
+            MINIMAL.to_vec(),
             Some(SourceReadFailure {
                 offset: 11,
                 length: 11,
@@ -1086,18 +1191,23 @@ fn checked_append_writes_nothing_after_a_source_or_generation_refusal() {
     }
 }
 
-/// Protects P1 2.1a: a dedicated segment keeps its exact minimal opener and
-/// begins a fresh run, and the next ordinary append continues from its head
-/// with ordinal one, then two.
-#[test]
-fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
-    use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+
+/// Split a registry 3 publication at the dedicated opener named by its locator.
+fn publication() -> (Vec<u8>, usize) {
+    let writer = purrdf_gts::v2::snapshot::SnapshotWriter::new(Vec::new(), 0, 65_536).unwrap();
+    let (file, _) = writer.publish(&[]).unwrap();
+    let distance = u64::from_be_bytes(file[file.len() - 8..].try_into().unwrap());
+    let offset = file.len() - 11 - usize::try_from(distance).unwrap();
+    assert!(file[offset..].starts_with(&MINIMAL));
+    (file, offset)
+}
+
+/// The dedicated opener is byte-exact. Subsequent ordinary segments resume
+/// the run at its committing frame, including when a locator follows it.
+fn check_dedicated_run(archive: &[u8], offset: usize) {
+    use purrdf_gts::v2::{DedicatedAppend, append_dedicated_checked};
+
     let (prefix, carrier) = archive.split_at(offset);
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();
@@ -1119,19 +1229,22 @@ fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
         panic!("a prefix at an item boundary admits a dedicated segment");
     };
     assert_eq!(outcome, AppendOutcome::Appended);
-    assert_eq!((end, sink.as_slice()), (archive.len() as u64, &archive[..]));
+    assert_eq!((end, sink.as_slice()), (archive.len() as u64, archive));
     let WholeFileRead::Opened(read) =
         read_second_only_with_file_outcome(&sink, limits, &keys, None).unwrap()
     else {
         panic!("the archive is readable");
     };
-    let ReadGraph::Second(graph) = read.graph else {
+    let ReadGraph::Second(graph) = &read.graph else {
         panic!("expected a generation 2 graph");
     };
+    graph.require_current_registry().unwrap();
+    assert_eq!(graph.frame_wire_findings, []);
     assert_eq!(
         graph.lineage_findings,
         [(offset, purrdf_gts::v2::LineageFinding::Begins)]
     );
+    drop(read);
 
     let commit = Item::first(&carrier[MINIMAL.len()..]).unwrap().unwrap();
     let commit = &carrier[MINIMAL.len() + commit.bytes().len()..];
@@ -1165,7 +1278,37 @@ fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
             assert_eq!(lineage.previous_head, head.as_slice());
         }
     }
+}
 
+/// P1 section 2.1a applies to the QD-3 publication and the complete,
+/// independently signed QSA-1 assertion segment.
+#[test]
+fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
+    use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
+
+    let (archive, offset) = publication();
+    check_dedicated_run(&archive, offset);
+    let (prefix, carrier) = archive.split_at(offset);
+    let material = purrdf_lex::json::read(include_str!(
+        "fixtures/v2/snapshot-authority/materials.json"
+    ))
+    .unwrap();
+    let assertion = purrdf_hash::hex::decode(
+        material["envelopes"]["base"]["signed_segment"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let mut asserted = prefix.to_vec();
+    asserted.extend_from_slice(&assertion);
+    check_dedicated_run(&asserted, offset);
+
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let write = |file: &mut Vec<u8>, bytes: &[u8]| {
+        file.write_all(bytes)?;
+        Ok(file.len() as u64)
+    };
     // A prefix that needs recovery, and a segment without the minimal opener.
     let torn = &archive[..offset + 5];
     let DedicatedAppend::Refused { outcome, sink } = append_dedicated_checked(
@@ -1204,12 +1347,7 @@ fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
 #[test]
 fn a_dedicated_segment_that_does_not_end_at_an_item_boundary_is_not_written() {
     use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let (prefix, carrier) = archive.split_at(offset);
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();
@@ -1259,12 +1397,7 @@ fn a_dedicated_segment_that_does_not_end_at_an_item_boundary_is_not_written() {
 #[test]
 fn a_dedicated_input_with_a_second_segment_is_not_written() {
     use purrdf_gts::v2::{CheckedAppendError, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let (prefix, carrier) = archive.split_at(offset);
     let mut doubled = carrier.to_vec();
     doubled.extend_from_slice(&MINIMAL);
@@ -1291,12 +1424,7 @@ fn a_dedicated_input_with_a_second_segment_is_not_written() {
 #[test]
 fn a_dedicated_segment_needs_the_whole_read_to_reach_the_prefix_end() {
     use purrdf_gts::v2::{DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let (prefix, carrier) = archive.split_at(offset);
     let keys = SignatureInputs::default();
     let attempt = |items: u64| {
@@ -1335,14 +1463,9 @@ fn a_dedicated_segment_needs_the_whole_read_to_reach_the_prefix_end() {
 #[test]
 fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() {
     use purrdf_gts::v2::{DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let carrier = &archive[offset..];
-    let recovered = include_bytes!("fixtures/v2/P1/append-check-recovery-resumed.bin");
+    let recovered = recovered_writer().into_inner();
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();
     let write = |file: &mut Vec<u8>, bytes: &[u8]| {
@@ -1350,8 +1473,8 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
         Ok(file.len() as u64)
     };
     let CheckedAppend::Opened { writer, .. } = append_checked(
-        recovered.to_vec(),
-        recovered.to_vec(),
+        recovered.clone(),
+        recovered.clone(),
         None,
         limits,
         &keys,
@@ -1363,7 +1486,7 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
         panic!("the recovery append is made");
     };
     let reopened = writer.into_inner();
-    for prefix in [recovered.to_vec(), reopened] {
+    for prefix in [recovered.clone(), reopened] {
         let DedicatedAppend::Appended { outcome, end, sink } = append_dedicated_checked(
             prefix.clone(),
             prefix.clone(),
@@ -1381,6 +1504,12 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
         assert_eq!(end, (prefix.len() + carrier.len()) as u64);
         assert_eq!(&sink[..prefix.len()], prefix.as_slice());
         assert_eq!(&sink[prefix.len()..], carrier);
+        let ReadGraph::Second(graph) =
+            purrdf_gts::v2::read(&sink, purrdf_gts::v2::ReadCapacity::default()).unwrap()
+        else {
+            panic!("generation 2")
+        };
+        graph.require_current_registry().unwrap();
     }
 
     // A failed source read refuses even when the bytes that arrived recover to
@@ -1390,8 +1519,8 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
         length: 11,
     };
     let DedicatedAppend::Refused { outcome, sink } = append_dedicated_checked(
-        recovered.to_vec(),
-        recovered.to_vec(),
+        recovered.clone(),
+        recovered.clone(),
         Some(failure),
         limits,
         &keys,
@@ -1405,7 +1534,7 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
         panic!("a failed source read refuses the dedicated append");
     };
     assert_eq!(outcome, AppendOutcome::RefusedRead);
-    assert_eq!(sink, recovered.to_vec());
+    assert_eq!(sink, recovered);
 
     let mut unresolved = archive[..offset].to_vec();
     unresolved.push(0xff);
@@ -1433,12 +1562,16 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
 /// lineage `present` with ordinal 1, and each later append names the
 /// previous ordinal plus one, so the append after ordinal 5 writes ordinal 6.
 /// Every lineage of the grown file is checked by the whole reader. The
-/// embedded role 3 frame of the `embedded-authority` row is not written: a
-/// checked-append opener declares registry version 1, which holds no
-/// `snapshot` frame, and no public writer appends a role 3 frame to an
-/// ordinary segment.
+/// embedded authority uses ordinary lineage. The independent assertion
+/// segment uses a dedicated opener.
 #[test]
 fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
+    use purrdf_gts::cose::{SigningKeyRef, composite};
+    use purrdf_gts::v2::snapshot::{
+        AuthorityFrame, AuthorityRejection, PublicCheckpoint, SnapshotAssertion,
+    };
+    use purrdf_gts::v2::{CompositeSigning, HeldKey};
+
     let cases = purrdf_lex::json::read(include_str!("fixtures/v2/P7/admission.json")).unwrap();
     let row = |label: &str| {
         cases["cases"]
@@ -1466,8 +1599,10 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
     let signatures = SignatureInputs::default();
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"first segment", None).unwrap();
-    writer.add_commit().unwrap();
+    let state = writer.add_commit().unwrap();
     let mut file = writer.into_inner();
+    let signer = composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+    let mut assertion = None;
     for ordinal in first..=last {
         let start = file.len();
         let CheckedAppend::Opened {
@@ -1491,7 +1626,23 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
             panic!("a readable prefix is appended to");
         };
         assert_eq!(outcome, AppendOutcome::Appended);
+        let opener = *writer.head().unwrap();
         writer.add_blob(b"appended segment", None).unwrap();
+        if ordinal == last {
+            let predecessor = *writer.head().unwrap();
+            let location = writer
+                .add_snapshot_assertion(
+                    SnapshotAssertion::Checkpoint(PublicCheckpoint {
+                        history: [17; 32],
+                        release: ordinal,
+                        state,
+                    }),
+                    SigningKeyRef::Composite(&signer),
+                    CompositeSigning::Deterministic,
+                )
+                .unwrap();
+            assertion = Some((start, opener, predecessor, location));
+        }
         writer.add_commit().unwrap();
         file = writer.into_inner();
         let lineage = placed_head_lineage(&file, start).unwrap();
@@ -1506,10 +1657,49 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
         panic!("generation two");
     };
     assert_eq!(graph.segment_durability.len(), 7);
+    graph.require_current_registry().unwrap();
+    assert_eq!(graph.invalid_commits, []);
     assert_eq!(
         graph.lineage_findings,
         [] as [(usize, purrdf_gts::v2::LineageFinding); 0]
     );
+    let (start, opener, predecessor, location) = assertion.unwrap();
+    let header = placed_header(&file, start);
+    assert_eq!(header.identifier().unwrap(), opener);
+    let at = usize::try_from(location.start).unwrap();
+    let frame = AuthorityFrame {
+        bytes: &file[at..at + usize::try_from(location.encoded).unwrap()],
+        registry: header.registry_version(),
+        opener,
+        predecessor,
+    };
+    let key_id = graph.signatures[0].checks[0].key_id;
+    let public = signer.verifying_key().to_bytes();
+    let keys = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            algorithm: 2,
+            key_id,
+            public_key: &public,
+        }],
+    );
+    assert_eq!(frame.verify(&keys).unwrap().unwrap().signer(), &key_id);
+    let moved = AuthorityFrame {
+        opener: state,
+        ..frame
+    };
+    assert!(matches!(
+        moved.verify(&keys).unwrap(),
+        Err(AuthorityRejection::Signature(_))
+    ));
+    let first_frame = AuthorityFrame {
+        predecessor: opener,
+        ..frame
+    };
+    assert!(matches!(
+        first_frame.verify(&keys).unwrap(),
+        Err(AuthorityRejection::Link)
+    ));
 }
 
 /// Protects P1 section 6.3a at the writer: a supplied dedicated segment with an
@@ -1518,12 +1708,7 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
 #[test]
 fn a_dedicated_segment_deeper_than_the_format_admits_is_refused_before_writing() {
     use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let (prefix, carrier) = archive.split_at(offset);
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();

@@ -30,11 +30,23 @@ pub(super) fn registry_allows(registry: NonZeroU64) -> bool {
     registry >= super::snapshot::transport::REGISTRY
 }
 
+/// Scratch shared by a blob archive's direct targets and recipe replay.
+pub(super) trait PayloadSpool: Sync + std::fmt::Debug {
+    fn append(&self, bytes: &[u8]) -> Result<u64, PayloadResourceError>;
+    fn read(&self, offset: u64, bytes: &mut [u8]) -> std::io::Result<()>;
+}
+
 /// What a reader holds at an ordinary position for a reference to use.
 #[derive(Clone, Copy)]
 pub(super) enum TargetLookup<'t> {
     /// The verified decoded bytes of an eligible direct target.
     Verified(&'t [u8]),
+    /// Decoded bytes retained on the blob archive's seekable spool.
+    Spooled {
+        spool: &'t dyn PayloadSpool,
+        offset: u64,
+        length: usize,
+    },
     /// An otherwise eligible target whose payload was left unchecked.
     Unchecked(PayloadRefusal),
     /// No eligible target: missing, current or later, another type, a
@@ -85,6 +97,11 @@ enum Entry<'a> {
         frame_type: u64,
         bytes: Cow<'a, [u8]>,
     },
+    Spooled {
+        frame_type: u64,
+        offset: u64,
+        length: usize,
+    },
     Unchecked {
         frame_type: u64,
         refusal: PayloadRefusal,
@@ -92,12 +109,27 @@ enum Entry<'a> {
 }
 
 impl Entry<'_> {
-    fn lookup(&self, frame_type: u64) -> TargetLookup<'_> {
+    fn lookup<'s>(
+        &'s self,
+        frame_type: u64,
+        spool: Option<&'s dyn PayloadSpool>,
+    ) -> TargetLookup<'s> {
         match self {
             Self::Direct {
                 frame_type: target,
                 bytes,
             } if *target == frame_type => TargetLookup::Verified(bytes),
+            Self::Spooled {
+                frame_type: target,
+                offset,
+                length,
+            } if *target == frame_type => {
+                spool.map_or(TargetLookup::Failed, |spool| TargetLookup::Spooled {
+                    spool,
+                    offset: *offset,
+                    length: *length,
+                })
+            }
             Self::Unchecked {
                 frame_type: target,
                 refusal,
@@ -221,6 +253,7 @@ impl<'a> DirectPayloads<'a> {
             base: None,
             settled: None,
             store: self,
+            spool: None,
             current,
         }
     }
@@ -278,8 +311,8 @@ impl<'a> DirectPayloads<'a> {
 }
 
 impl DirectPayloads<'static> {
-    /// Record a checked ordinary frame at `position`, copying its verified
-    /// bytes.
+    /// Keep checked direct payloads at their ordinary position. Blob extraction
+    /// shares its spool with direct chunks and blobs.
     ///
     /// # Errors
     /// Returns a host refusal when the store cannot grow or copy the bytes.
@@ -287,6 +320,7 @@ impl DirectPayloads<'static> {
         &mut self,
         position: u64,
         frame: &Observed<'_, '_>,
+        spool: Option<&dyn PayloadSpool>,
     ) -> Result<(), PayloadResourceError> {
         if !self.enabled {
             return Ok(());
@@ -298,9 +332,21 @@ impl DirectPayloads<'static> {
                 refusal,
             },
             Some((frame_type, ObservedPayload::Input(bytes) | ObservedPayload::Decoded(bytes))) => {
-                Entry::Direct {
-                    frame_type,
-                    bytes: Cow::Owned(copy(bytes)?),
+                if let Some(spool) = spool
+                    && (frame_type == super::FrameType::Chunk as u64
+                        || frame_type == super::FrameType::Blob as u64)
+                {
+                    let offset = spool.append(bytes)?;
+                    Entry::Spooled {
+                        frame_type,
+                        offset,
+                        length: bytes.len(),
+                    }
+                } else {
+                    Entry::Direct {
+                        frame_type,
+                        bytes: Cow::Owned(copy(bytes)?),
+                    }
                 }
             }
         };
@@ -327,6 +373,7 @@ impl<'a> DirectPayloads<'a> {
             base: Some(base),
             settled: None,
             store: self,
+            spool: None,
             current,
         }
     }
@@ -344,6 +391,7 @@ impl<'a> DirectPayloads<'a> {
             base: Some(base),
             settled: Some(settled),
             store: self,
+            spool: None,
             current,
         }
     }
@@ -390,7 +438,44 @@ pub(super) struct Before<'s, 'a> {
     /// The base positions that resolve; every one when absent.
     settled: Option<&'s SettledTargets>,
     store: &'s DirectPayloads<'a>,
+    spool: Option<&'s dyn PayloadSpool>,
     current: u64,
+}
+
+impl<'s> Before<'s, '_> {
+    pub(super) const fn with_spool(mut self, spool: Option<&'s dyn PayloadSpool>) -> Self {
+        self.spool = spool;
+        self
+    }
+}
+
+/// Include a preceding frame whose delivery waits for the result of a
+/// recovery scan. The payload checks of the next frame precede that scan.
+/// Borrow the target without committing it to the segment or spool.
+pub(super) struct WithHeld<'s, 'a> {
+    pub(super) earlier: Before<'s, 'a>,
+    pub(super) held: Option<Observed<'s, 's>>,
+}
+
+impl ReferenceTargets for WithHeld<'_, '_> {
+    fn lookup(&self, position: u64, frame_type: u64) -> TargetLookup<'_> {
+        if let Some(frame) = &self.held
+            && Some(position) == self.earlier.current.checked_sub(1)
+        {
+            return match frame.judge() {
+                Some((kind, ObservedPayload::Decoded(bytes) | ObservedPayload::Input(bytes)))
+                    if kind == frame_type =>
+                {
+                    TargetLookup::Verified(bytes)
+                }
+                Some((kind, ObservedPayload::Unchecked(reason))) if kind == frame_type => {
+                    TargetLookup::Unchecked(reason)
+                }
+                _ => TargetLookup::Failed,
+            };
+        }
+        self.earlier.lookup(position, frame_type)
+    }
 }
 
 impl ReferenceTargets for Before<'_, '_> {
@@ -405,7 +490,9 @@ impl ReferenceTargets for Before<'_, '_> {
         } else {
             None
         };
-        entry.map_or(TargetLookup::Failed, |entry| entry.lookup(frame_type))
+        entry.map_or(TargetLookup::Failed, |entry| {
+            entry.lookup(frame_type, self.spool)
+        })
     }
 }
 

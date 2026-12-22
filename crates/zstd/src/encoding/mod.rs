@@ -63,6 +63,31 @@ pub(crate) mod history {
     use alloc::collections::VecDeque;
     use alloc::vec::Vec;
 
+    /// A frame-local view of immutable input shared by the match finders.
+    #[repr(transparent)]
+    #[derive(Clone, Copy)]
+    pub(super) struct BorrowedWindow((*const u8, usize));
+
+    // SAFETY: a window refers to a shared byte slice, which is itself Send.
+    // Moving the descriptor grants no mutable access and preserves the
+    // obligation to keep the slice live and unmodified through every use.
+    unsafe impl Send for BorrowedWindow {}
+
+    impl BorrowedWindow {
+        /// # Safety
+        /// Keep the input live and unmodified through every use of the window
+        /// and its copies. Clear each retained descriptor before releasing it.
+        #[inline]
+        pub(super) unsafe fn new(input: &[u8]) -> Self {
+            Self((input.as_ptr(), input.len()))
+        }
+
+        #[inline]
+        pub(super) fn parts(self) -> (*const u8, usize) {
+            self.0
+        }
+    }
+
     /// Compact a dead prefix at the common quarter-window or half-buffer threshold.
     #[inline]
     pub(crate) fn compact_history(
@@ -80,28 +105,34 @@ pub(crate) mod history {
     }
 
     /// Register the borrowed window and reset the owned-history coordinate floor.
+    ///
+    /// # Safety
+    /// The input must satisfy the lifetime and immutability contract of
+    /// [`BorrowedWindow::new`].
     #[inline]
-    pub(crate) fn set_borrowed_window(
+    pub(super) unsafe fn set_borrowed_window(
         buffer: &[u8],
-        borrowed_input: &mut Option<(*const u8, usize)>,
+        borrowed_input: &mut Option<BorrowedWindow>,
         borrowed_block: &mut Option<(usize, usize)>,
         history_abs_start: &mut usize,
     ) {
-        *borrowed_input = Some((buffer.as_ptr(), buffer.len()));
+        // SAFETY: the caller retains the immutable buffer until clearing.
+        *borrowed_input = Some(unsafe { BorrowedWindow::new(buffer) });
         *borrowed_block = None;
         *history_abs_start = 0;
     }
 
     /// Validate an active block before any raw-pointer slice can observe its range.
     #[inline]
-    pub(crate) fn stage_borrowed_block(
-        borrowed_input: Option<(*const u8, usize)>,
+    pub(super) fn stage_borrowed_block(
+        borrowed_input: Option<BorrowedWindow>,
         borrowed_block: &mut Option<(usize, usize)>,
         block_start: usize,
         block_end: usize,
     ) {
-        let (_ptr, total) =
-            borrowed_input.expect("stage_borrowed_block requires a registered borrowed window");
+        let (_ptr, total) = borrowed_input
+            .expect("stage_borrowed_block requires a registered borrowed window")
+            .parts();
         assert!(
             block_start <= block_end && block_end <= total,
             "borrowed block bounds out of range: start={block_start} end={block_end} total={total}",
@@ -115,15 +146,16 @@ pub(crate) mod history {
     /// Any registered borrowed window must remain live and unmodified for the
     /// returned borrow. Its active block was validated by `stage_borrowed_block`.
     #[inline]
-    pub(crate) unsafe fn live_history(
+    pub(super) unsafe fn live_history(
         history: &[u8],
         history_start: usize,
-        borrowed_input: Option<(*const u8, usize)>,
+        borrowed_input: Option<BorrowedWindow>,
         borrowed_block: Option<(usize, usize)>,
     ) -> &[u8] {
         if let Some((_start, end)) = borrowed_block {
-            let (ptr, total) =
-                borrowed_input.expect("borrowed_block set without a registered borrowed window");
+            let (ptr, total) = borrowed_input
+                .expect("borrowed_block set without a registered borrowed window")
+                .parts();
             debug_assert!(
                 end <= total,
                 "borrowed block end {end} exceeds window {total}"
@@ -140,15 +172,14 @@ pub(crate) mod history {
     /// Any registered borrowed window must remain live and unmodified for the
     /// returned borrow. Its active block was validated by `stage_borrowed_block`.
     #[inline]
-    pub(crate) unsafe fn get_last_space<'a>(
+    pub(super) unsafe fn get_last_space<'a>(
         history: &'a [u8],
         chunk_lens: &VecDeque<usize>,
-        borrowed_input: Option<(*const u8, usize)>,
+        borrowed_input: Option<BorrowedWindow>,
         borrowed_block: Option<(usize, usize)>,
     ) -> &'a [u8] {
-        if let (Some((ptr, _total)), Some((block_start, block_end))) =
-            (borrowed_input, borrowed_block)
-        {
+        if let (Some(window), Some((block_start, block_end))) = (borrowed_input, borrowed_block) {
+            let (ptr, _) = window.parts();
             // SAFETY: the caller retains the window and staging validated this range.
             return unsafe {
                 core::slice::from_raw_parts(ptr.add(block_start), block_end - block_start)

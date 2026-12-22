@@ -14,7 +14,7 @@ use purrdf_gts::v2::{
     read,
 };
 
-const REGISTRY: NonZeroU64 = NonZeroU64::MIN;
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(2);
 
 fn members() -> [PackMember<'static>; 3] {
     [

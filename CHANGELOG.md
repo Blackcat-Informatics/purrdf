@@ -10,6 +10,47 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Added
 
+- Every GTS generation 2 writer emits registry 3, including ordinary,
+  live, sealed, container, compacted, converted and resync segments.
+  The opener digest changes the frame chain, commit roots, signatures,
+  sealed bytes and indexes. Existing payload digests still name the
+  same content. Complete RDF projection, strict acceptance, certification,
+  co-signing and orphan closure require registry 3 throughout the file.
+  Canonical construction and validation require a registry 3 header.
+  Any fresh writer can elect payload reuse before its first frame.
+- `read_committed_blob` shares the caller's spool between recipe units
+  and direct chunk and blob targets. The spool must implement `Send`.
+  Repeated references read the stored extent and verify its digest.
+- `purrdf-gts` judges a registry 3 segment summary against the frames it
+  covers: a range or membership summary that contradicts its frames is the
+  finding `summary_range` (reason 101) or `summary_membership` (reason 102),
+  in the whole read and in the forward stream. `string_index` and
+  `source_index` frames are admitted at their wire grammar and written by
+  `SegmentWriter::add_string_index` and `add_source_index`. A new
+  `v2::select_summaries` (Python `select_gts_summaries`, WebAssembly
+  `selectGtsSummaries`) returns the frames a scan may skip for one range,
+  term or blank-node test, and a full scan for any summary that is unverified,
+  untrusted or contradicted. A `string_index` is compared with the unit
+  occurrence it names in the whole read, the forward read and frames decided
+  at the end of the input: a false binding or a key the filter lacks is the
+  finding `string_index` (reason 104), and `FrameFindings::index_claim`
+  carries the forward outcome. A `source_index` is compared family by family
+  with the keys derived from the records it covers: a key the records do not
+  yield, or a derived key the index omits, is the finding `source_index`
+  (reason 105). An occurrence that depends on a tag 5 or tag 7 definition,
+  directly or through a triple component, is keyed by the residual key
+  alone, and a summary membership over a row that uses one is unverified.
+  A frame decided at the end of the input resolves its terms through the
+  settled prefix of the segment. The writer now writes a frame code of 24 or
+  more as the two bytes `0x18` and the code.
+- `write_indexed_blob_segment` writes a clear blob with optional Zstandard
+  compression, selected content indexes, commit signing and erasure parity.
+  `BlobIndexes::AllApplicable` emits a substring filter and a blob declaration
+  posting in separate plain frames. `SummaryRead::scan` skips covered row bodies
+  when the completed whole or forward read authenticates the exclusion.
+  `WholeSubstringRead` searches verified clear units and ordered joins after
+  a whole or fragmented read. Python `probe_gts_substrings` and JavaScript
+  `probeGtsSubstrings` expose batched occurrence probes and exact matches.
 - `purrdf_shapes::json_schema::SchemaCompileRequest::assemble_relation` builds the
   surface relation of an ontology-aware schema request once, as a
   `SchemaRelationSurface`. `SchemaRelationSurface::stream` writes the JSON Schema or
@@ -50,11 +91,9 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   `DetectionCapacity::nesting_depth` and
   `ReadLimits::second_generation_nesting_depth` default to 1024, are read as
   at most 1024, and count the deepest item depth, a scalar leaf included.
-  The reader declares registry version 3, and writers emit registry 3. For the
-  frame types 22 to 26 it checks the content record shape; types 23 and 24
-  also have local checks of their content. The reader-side checks of the
-  summary (22), string-index (25) and source-index (26) frames are not yet
-  enforced: those frames are checked for their content record shape only. A content
+  The reader declares registry version 3. For frame types 22 to 26 it
+  checks the content record shape. Types 23 and 24 also have local
+  checks of their content. A content
   value that the registry does not assign is a value violation that leaves
   the frame linked, and in a segment of a later registry makes the frame a
   frame of unknown type. It is a finding of the frame's content step, made
@@ -62,12 +101,9 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   A pin algorithm is such a value: zero and a value no version assigns are
   `unregistered_value`. Registry 3 assigns the sealed inner type 11 for a
   snapshot: empty content, stored plain, and the pair and role of a
-  `snapshot` frame; a registry 2 reader reports `forbidden_combination` for
-  the code, a compressed inner snapshot is refused before decompression, and
-  an admitted one is folded and contributes nothing. `InnerKind::Snapshot`
-  names it and `RecipientWriter::add_sealed` seals it in a registry 3
-  segment only (`SealedWriteError::Registry` otherwise); `RecipientWriter::new`
-  opens a registry 3 segment.
+  `snapshot` frame. The reader refuses a compressed inner snapshot before
+  decompression. An admitted snapshot contributes nothing to the fold.
+  Pass `InnerKind::Snapshot` to `RecipientWriter::add_sealed` to seal it.
   `RecipientWriter::add_sealed` refuses an item at depth 1025 in the content
   record or the payload with `SealedWriteError::Nesting`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a
@@ -86,6 +122,25 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   the stream reads.
 
 ### Changed
+
+- The first-generation GTS file verifier checks the S1 protected-header
+  grammar before resolving a key. It requires a UTF-8 byte-string identifier
+  in the unprotected header and recognizes registered countersignature
+  structures. A malformed header reports `invalid` without an identifier.
+  A supported header whose key is unavailable reports `unverified` with its
+  identifier. The first-generation writers require a UTF-8 signing identifier.
+  Handle the result from `Writer::sign_ed25519_with`,
+  `StreamWriter::sign_ed25519_with` and `Writer::sign_composite_with` when
+  supplying bytes. A UTF-8 error leaves the writer and its output intact.
+  Pass a string slice to `Writer::with_composite_signer`. Decode byte-form
+  identifiers with `str::from_utf8` before consuming a writer with that builder.
+  Keep original signed files with missing or non-UTF-8 identifiers and a
+  compatible verifier. `Keyring::insert_without_id` applies to generic COSE
+  verification. A first-generation file must carry an identifier, which may
+  be empty. Before distributing a compacted file, check that every recipient
+  and rollback deployment can verify its carried signatures.
+  Older verifiers may reject registered countersignatures even when the
+  packaging signature is valid.
 
 - The `purrdf-model` CBOR writer and reader count the same depth: item depth,
   scalar leaf included. The writer refuses a value whose deepest item stands
@@ -145,6 +200,21 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   labelling credit, and stops with `ReadFailure::Stopped` before any append
   when it runs out. The sparse answer states its credits in the new
   `RangeAnswer::work` field.
+- Breaking: `purrdf_datalog::chase::TerminationError` is no longer `Copy`. Its
+  `FrozenClosure` variant boxes the original evaluation error of the frozen
+  implication closure, so a caller that copied the value clones it or borrows it.
+  A rank-evidence failure that was `InvalidEvidence` is now `RankCountMismatch`,
+  `RankViolation` (with the two nodes and their two ranks) or
+  `OriginWithoutPosition`, and a failure of the frozen implication dictionary or
+  closure is `FrozenDictionary` or `FrozenClosure`; `InvalidEvidence` remains for a
+  violation that holds no operand. The enum is `#[non_exhaustive]`, so a matching
+  caller already has a wildcard arm; add arms for the new variants where a
+  `InvalidEvidence` arm handled rank evidence.
+- Breaking: `purrdf_gts::ConversionError::Physical` holds a
+  `Box<dyn purrdf_hash::error::NativeError>` where it held a
+  `Box<dyn std::error::Error + Send + Sync>`, so its typed fields are inspectable
+  without rendering. `source()` still returns the cause as a `dyn Error`; a caller
+  that downcast the box downcasts `&**cause as &dyn std::error::Error` instead.
 
 ### Security
 
@@ -184,6 +254,37 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   without formatting or allocating a diagnostic. Owned cell storage still
   uses its original allocation account. Existing accessors keep their error
   propagation and admission behavior.
+- **Breaking: a SPARQL grammar refusal retains a typed reason.**
+  `ParseError::Syntax::reason` is a `Box<SyntaxReason>` where it was a `String`.
+  `SyntaxReason` (`purrdf_sparql_algebra::syntax_reason`) names the violated rule and
+  keeps its operands, such as the offending token, the expected set or the
+  conflicting variable. `Display` text is unchanged, so a caller that printed or
+  compared `reason` uses `reason.to_string()`, and one that branches on the cause
+  matches the `SyntaxReason` variant. `ParseError::syntax` takes
+  `impl Into<SyntaxReason>`: a `&str` or `String` converts to
+  `SyntaxReason::Message`. `ParseError::Position` reports a byte offset that no
+  source position can express.
+- **Breaking: `ValidationError` keeps the validator's own causes.**
+  `ValidationError::Invalid` holds a `&'static str` where it held a `String`, and
+  `ValidationError::Iri` carries the original IRI refusal of a relative IRI in the
+  algebra. The enum is not `#[non_exhaustive]`: a caller that matches it
+  exhaustively adds an `Iri` arm and reads `Invalid` as `&str`.
+  `ValidationError::owned_bytes` reports the admitted storage a dropped refusal
+  releases.
+- **Breaking: the `sparql-parse-syntax` inspection record nests its reason.**
+  The `reason` field of the structured record is the `SyntaxReason` cause, with its
+  own variant code and fields, where it was text. A consumer of the structured
+  record reads the message from the nested cause's rendering or its fields; the
+  `Display` of `ParseError` is unchanged.
+- A `SERVICE` response that the SPARQL-results JSON decoder refuses is
+  `RemoteError::ResultsDecode`, which keeps the decoder's grammar, format or
+  language-tag refusal (`ResultsDecodeCause`), where it was `RemoteError::Decode`
+  holding rendered text. A forwarded in-process evaluation failure with no variant of
+  its own is `RemoteError::Forwarded`. Both classify as `SilencedKind::Decode` and
+  report the same failure code as `Decode`, and `EvalError::remote` builds
+  `EvalError::Remote` for them. A caller that matched `RemoteError::Decode` to find a
+  malformed results document also matches `ResultsDecode`; the enum is
+  `#[non_exhaustive]`.
 
 ### Text search
 

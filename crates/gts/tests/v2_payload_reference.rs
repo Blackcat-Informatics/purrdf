@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Same-segment payload references (P1 §3.1a): every frozen case of the
+//! Same-segment payload references (P1 §3.1a): the frozen registry 3
 //! reference vectors under the whole and forward readers, and the storage
 //! grammar's refusals beside the valid form they neighbour.
 
@@ -21,7 +21,7 @@ use purrdf_gts::v2::{
 use purrdf_hash::hex;
 use purrdf_lex::json;
 
-const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(2);
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v2/P1");
 
@@ -32,9 +32,15 @@ fn load(name: &str) -> Vec<u8> {
 struct Case {
     label: String,
     input: Vec<u8>,
-    decoded_bytes_per_read: u64,
+    capacity: json::Value,
     registry: u64,
     result: json::Value,
+}
+
+impl Case {
+    fn read_capacity(&self) -> ReadCapacity {
+        capacity(self.capacity["decoded_bytes_per_read"].as_u64().unwrap())
+    }
 }
 
 fn cases() -> Vec<Case> {
@@ -47,7 +53,7 @@ fn cases() -> Vec<Case> {
         .map(|case| Case {
             label: case["label"].as_str().unwrap().to_owned(),
             input: load(case["input_file"].as_str().unwrap()),
-            decoded_bytes_per_read: case["capacity"]["decoded_bytes_per_read"].as_u64().unwrap(),
+            capacity: case["capacity"].clone(),
             registry: case["read"]["registry_version"].as_u64().unwrap(),
             result: case["result"].clone(),
         })
@@ -176,7 +182,7 @@ fn assert_verified(case: &Case, graph: &RdfGraph<'_>) {
         case.label
     );
     assert_eq!(
-        forward_committed(&case.input, capacity(case.decoded_bytes_per_read)),
+        forward_committed(&case.input, case.read_capacity()),
         committed,
         "forward read: {}",
         case.label
@@ -230,38 +236,15 @@ fn forward(bytes: &[u8], capacity: ReadCapacity) -> Vec<((u64, u64), PayloadVerd
 }
 
 #[test]
-fn every_frozen_reference_case_reads_as_specified() {
-    let mut judged_cases = 0;
-    for case in cases() {
-        if case.registry != 3 {
-            // The frozen version-2 record states the verdict of a reader that
-            // implements registry version 2 and does not know storage tag 3:
-            // it leaves the payload unchecked as an unknown codec. This crate
-            // has one reader, which implements registry version 3, so that
-            // verdict cannot be executed here. The check below runs the same
-            // bytes through this reader and shows that it verifies them.
-            assert_eq!(case.label, "version-2");
-            assert_eq!(
-                (
-                    case.result["payload"][0].as_str(),
-                    case.result["payload"][1].as_str()
-                ),
-                (Some("unchecked"), Some("unknown_codec")),
-                "the frozen registry-2 verdict"
-            );
-            let graph = whole(&case.input, capacity(case.decoded_bytes_per_read));
-            assert_eq!(
-                outcome(&graph, judged(&case.result)),
-                PayloadOutcome::Verified,
-                "this reader verifies the tag-3 payload"
-            );
-            continue;
-        }
-        judged_cases += 1;
-        let graph = whole(&case.input, capacity(case.decoded_bytes_per_read));
+fn every_frozen_registry_three_reference_case_reads_as_specified() {
+    let all = cases();
+    let current: Vec<_> = all.iter().filter(|case| case.registry == 3).collect();
+    assert_eq!(current.len(), 13);
+    for case in current {
+        let graph = whole(&case.input, case.read_capacity());
         let at = judged(&case.result);
         match case.result["payload"].as_str() {
-            Some("verified") => assert_verified(&case, &graph),
+            Some("verified") => assert_verified(case, &graph),
             Some("damaged") => {
                 assert_eq!(
                     outcome(&graph, at),
@@ -277,8 +260,7 @@ fn every_frozen_reference_case_reads_as_specified() {
                 };
                 let forward_at = (at.0, at.1 as u64);
                 assert!(
-                    forward(&case.input, capacity(case.decoded_bytes_per_read))
-                        .contains(&(forward_at, verdict)),
+                    forward(&case.input, case.read_capacity()).contains(&(forward_at, verdict)),
                     "forward {}",
                     case.label
                 );
@@ -305,7 +287,7 @@ fn every_frozen_reference_case_reads_as_specified() {
         }
         match case.label.as_str() {
             "reference-whole-and-forward" => {
-                let verdicts = forward(&case.input, capacity(case.decoded_bytes_per_read));
+                let verdicts = forward(&case.input, case.read_capacity());
                 assert!(verdicts.contains(&((0, 2), PayloadVerdict::Verified)));
             }
             "parity" => {
@@ -335,13 +317,12 @@ fn every_frozen_reference_case_reads_as_specified() {
                     hex::encode(&purrdf_hash::sha2::Sha256::digest(repaired)),
                     case.result["repaired_sha256"].as_str().unwrap()
                 );
-                let fresh = whole(repaired, capacity(case.decoded_bytes_per_read));
+                let fresh = whole(repaired, case.read_capacity());
                 assert_eq!(outcome(&fresh, at), PayloadOutcome::Verified);
             }
             _ => {}
         }
     }
-    assert_eq!(judged_cases, 13);
 }
 
 /// A reference and its direct form read alike under both readers: the same
@@ -365,7 +346,7 @@ fn a_reference_reads_like_its_direct_form_and_is_smaller() {
     assert_eq!(forward(&direct, capacity), forward(&reference, capacity));
 }
 
-fn check(bytes: &[u8], registry: u64) -> (Option<MalformedReason>, PayloadState<'_>) {
+fn check(bytes: &[u8]) -> (Option<MalformedReason>, PayloadState<'_>) {
     let opener = Item::first(bytes).unwrap().unwrap();
     let header = Header::decode(opener).unwrap();
     let mut rest = &bytes[opener.bytes().len()..];
@@ -391,7 +372,7 @@ fn check(bytes: &[u8], registry: u64) -> (Option<MalformedReason>, PayloadState<
         .check(
             &predecessor,
             None,
-            NonZeroU64::new(registry).unwrap(),
+            REGISTRY,
             &mut PayloadBudget::new(PayloadCapacity {
                 stored_bytes_per_frame: 1 << 26,
                 decoded_bytes_per_frame: 1 << 26,
@@ -414,16 +395,14 @@ fn edit(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     [&bytes[..at], to, &bytes[at + from.len()..]].concat()
 }
 
-/// P1-40b: an ineligible type, a zero length, nonempty bytes or a segment
-/// declaring a registry before version 3 is a forbidden combination with a
-/// damaged payload; the well-formed reference beside each is accepted by
-/// the grammar and only then judged by its lookup.
+/// P1-40b forbids an ineligible type, a zero length or nonempty bytes.
+/// The well-formed reference reaches the target lookup.
 #[test]
 fn reference_grammar_refuses_each_forbidden_form_and_keeps_the_valid_one() {
     let bytes = load("payload-reference.reference.bin");
     // The referring frame's storage and empty payload.
     let storage = [0x82, 3, 0, 0x40];
-    let (malformed, state) = check(&bytes, 3);
+    let (malformed, state) = check(&bytes);
     assert_eq!(malformed, None);
     assert!(matches!(
         state,
@@ -436,27 +415,23 @@ fn reference_grammar_refuses_each_forbidden_form_and_keeps_the_valid_one() {
     let in_referring = |from: &[u8], to: &[u8]| {
         [&bytes[..referring], &edit(&bytes[referring..], from, to)].concat()
     };
-    for (label, edited, registry) in [
+    for (label, edited) in [
         (
             "nonempty bytes",
             edit(&bytes, &storage, &[0x82, 3, 0, 0x41, 0]),
-            3,
         ),
-        ("earlier registry", bytes.clone(), 2),
         // Frame type 14 (commit) at element 1.
         (
             "ineligible type",
             in_referring(&[0x8b, 2, 8], &[0x8b, 2, 14]),
-            3,
         ),
         // `decoded_length` 0 in place of 128.
         (
             "zero length",
             in_referring(&[0x18, 0x80, 0x58, 0x20], &[0, 0x58, 0x20]),
-            3,
         ),
     ] {
-        let (malformed, state) = check(&edited, registry);
+        let (malformed, state) = check(&edited);
         assert_eq!(
             malformed,
             Some(MalformedReason::ForbiddenCombination),
@@ -549,7 +524,8 @@ fn read_back(bytes: &[u8]) -> (Vec<(usize, LinkState, PayloadOutcome)>, String) 
 #[test]
 fn reuse_keeps_every_record_and_identifier_and_shrinks_the_segment() {
     let (direct, none) = reused_segment(PayloadReuse::new(0, 0));
-    let (reused, counters) = reused_segment(PayloadReuse::new(1 << 10, 1 << 22));
+    let election = PayloadReuse::new(1 << 10, 1 << 22);
+    let (reused, counters) = reused_segment(election.with_filter_reservation(1 << 12));
     assert_eq!(none.reused, 0);
     assert!(counters.reused >= 2, "{counters:?}");
     assert_eq!(counters.collisions, 0);
@@ -565,8 +541,34 @@ fn reuse_keeps_every_record_and_identifier_and_shrinks_the_segment() {
     );
     assert_eq!(forward(&direct, capacity), verdicts);
 
-    let (filtered, with_filter) =
-        reused_segment(PayloadReuse::new(1 << 10, 1 << 22).with_filter(1 << 12));
+    // A chunk referenced by the second recipe must resolve on the caller's
+    // spool. Repeating it directly must occupy the same amount of scratch.
+    let mut expected = noise(600 << 10, 0x0dd5);
+    expected.extend_from_slice(b"a different tail");
+    let name = purrdf_gts::v2::ValueName::of(&expected);
+    let mut scratch = vec![0; 256 << 10];
+    let mut extract = |bytes: &[u8], spool: &mut std::io::Cursor<Vec<u8>>, output: &mut Vec<u8>| {
+        purrdf_gts::v2::forward::read_committed_blob(
+            bytes,
+            spool,
+            output,
+            name,
+            capacity,
+            std::num::NonZeroUsize::new(1024).unwrap(),
+            &mut scratch,
+        )
+    };
+    let mut sizes = Vec::new();
+    for bytes in [&direct, &reused] {
+        let mut spool = std::io::Cursor::new(Vec::new());
+        let mut output = Vec::new();
+        assert_eq!(extract(bytes, &mut spool, &mut output).unwrap(), name);
+        assert_eq!(output, expected);
+        sizes.push(spool.into_inner().len());
+    }
+    assert_eq!(sizes[0], sizes[1]);
+
+    let (filtered, with_filter) = reused_segment(election.with_filter(1 << 12));
     assert_eq!(filtered, reused);
     assert_eq!(with_filter.offered, counters.offered);
     assert_eq!(with_filter.reused, counters.reused);
@@ -576,11 +578,10 @@ fn reuse_keeps_every_record_and_identifier_and_shrinks_the_segment() {
     );
 }
 
-/// A first occurrence the filter answers negatively still costs the probes
-/// that guard its indexing, and the public counter reports them: the filter
-/// avoids the lookup of a repeat, not the table probes of an indexing.
+/// A negative filter answer skips table lookup before the write. The public
+/// counter still records the insertion check after the write.
 #[test]
-fn a_negative_filter_answer_still_counts_the_index_probes_of_its_indexing() {
+fn a_negative_filter_answer_costs_only_the_post_write_insertion_probe() {
     let mut writer = SegmentWriter::new_reusing(
         Vec::new(),
         PayloadReuse::new(1 << 10, 1 << 22).with_filter(1 << 12),
@@ -592,9 +593,9 @@ fn a_negative_filter_answer_still_counts_the_index_probes_of_its_indexing() {
     let counters = writer.reuse_counters().unwrap();
     assert_eq!(counters.reused, 0, "every payload is a first occurrence");
     assert_eq!(counters.filter_false_positives, 0);
-    assert!(
-        counters.lookups >= counters.offered,
-        "each offered payload is probed when it is indexed: {counters:?}"
+    assert_eq!(
+        counters.lookups, counters.offered,
+        "each payload needs only the insertion check: {counters:?}"
     );
 }
 
@@ -671,9 +672,10 @@ fn a_forced_filter_false_positive_still_writes_the_payload_in_full() {
         let retained = writer.reuse_retained().unwrap();
         (writer.into_inner(), counters, retained)
     };
-    let (plain, unfiltered, without) = write(PayloadReuse::new(1 << 12, 1 << 30));
+    let election = PayloadReuse::new(1 << 12, 1 << 30);
+    let (plain, unfiltered, without) = write(election.with_filter_reservation(64));
     // One 64-byte block for thousands of entries: most bits are set.
-    let small = PayloadReuse::new(1 << 12, 1 << 30).with_filter(64);
+    let small = election.with_filter(64);
     assert_eq!(small.filter_layout().unwrap().bytes, 64);
     let (filtered, counters, retained) = write(small);
     assert!(counters.filter_false_positives > 0, "{counters:?}");
@@ -683,20 +685,43 @@ fn a_forced_filter_false_positive_still_writes_the_payload_in_full() {
     assert_eq!(read_back(&filtered), read_back(&plain));
     assert_eq!((retained.filter_bytes, without.filter_bytes), (64, 0));
     assert!(retained.index_bytes > 0);
+}
 
-    // A byte bound that the payload copy fills exactly: the filter's bytes
-    // are held beside it, so the repeat is a reference with or without it.
-    let tight = |reuse| {
+/// The same filter reservation gives the same wire output at the exact
+/// payload-copy ceiling and after it fills. A filter-free election without
+/// a reservation retains its full copy budget.
+#[test]
+fn filter_modes_keep_the_same_wire_at_and_past_the_copy_limit() {
+    let first = noise(128, 0x99);
+    let second = noise(64, 0x98);
+    let write = |reuse, payloads: &[&[u8]]| {
         let mut writer = SegmentWriter::new_reusing(Vec::new(), reuse).unwrap();
-        let payload = noise(128, 0x99);
-        writer.add_blob(&payload, None).unwrap();
-        writer.add_blob(&payload, None).unwrap();
-        let reused = writer.reuse_counters().unwrap().reused;
-        (writer.into_inner(), reused)
+        for payload in payloads {
+            writer.add_blob(payload, None).unwrap();
+            writer.add_blob(payload, None).unwrap();
+        }
+        let counters = writer.reuse_counters().unwrap();
+        let retained = writer.reuse_retained().unwrap();
+        (writer.into_inner(), counters, retained)
     };
-    let bound = PayloadReuse::new(1, 128);
-    assert_eq!(tight(bound.with_filter(64)), tight(bound));
-    assert_eq!(tight(bound).1, 1);
+    let index = PayloadReuse::new(2, 192);
+    let payloads: &[&[u8]] = &[&first, &second];
+    for (payloads, omitted) in [(&payloads[..1], 0), (payloads, 2)] {
+        let (reserved, without, without_retained) =
+            write(index.with_filter_reservation(64), payloads);
+        let (filtered, with, with_retained) = write(index.with_filter(64), payloads);
+        assert_eq!(filtered, reserved);
+        assert_eq!((with.reused, without.reused), (1, 1));
+        assert_eq!((with.not_indexed, without.not_indexed), (omitted, omitted));
+        assert_eq!(with_retained.index_bytes, without_retained.index_bytes);
+        assert_eq!(
+            (with_retained.filter_bytes, without_retained.filter_bytes),
+            (64, 0)
+        );
+    }
+    let (_, counters, retained) = write(index, payloads);
+    assert_eq!((counters.reused, counters.not_indexed), (2, 0));
+    assert_eq!(retained.filter_bytes, 0);
 }
 
 /// The public frame record encoder refuses a caller's inherited payload
@@ -806,19 +831,16 @@ fn a_bounded_index_degrades_to_direct_storage() {
     assert_eq!(read_back(&direct), read_back(&bounded));
 }
 
-/// Reuse is elected before the first frame of a registry three segment:
-/// a registry one writer and a writer that has written a frame refuse it,
-/// and a fresh structural writer accepts it. The live writers elect it
-/// before their opener (`OPENERS`).
+/// Ordinary and indexed writers can elect reuse before the first frame.
 #[test]
-fn reuse_election_needs_a_registry_three_opener_before_any_frame() {
+fn reuse_election_precedes_the_first_frame() {
     let reuse = PayloadReuse::new(16, 1 << 16);
-    assert!(matches!(
+    assert!(
         SegmentWriter::new(Vec::new())
             .unwrap()
-            .reusing_payloads(reuse),
-        Err(SegmentWriteError::ReuseElection)
-    ));
+            .reusing_payloads(reuse)
+            .is_ok()
+    );
     let mut written = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
     written.add_blob(b"first", None).unwrap();
     assert!(matches!(

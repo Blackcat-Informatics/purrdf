@@ -11,16 +11,17 @@ use purrdf_gts::v2::snapshot::native::{
 };
 use purrdf_gts::v2::snapshot::native::{NativePacking, ShardBound, ShardInput};
 use purrdf_gts::v2::snapshot::{
-    BootstrapRead, ProjectionVariant, SnapshotBounds, SnapshotError, SnapshotProjection,
-    SnapshotRangeInput, SnapshotReader,
+    BootstrapRead, ProjectionVariant, SnapshotBounds, SnapshotError, SnapshotLocation,
+    SnapshotProjection, SnapshotRangeInput, SnapshotReader, SnapshotRole,
 };
 use purrdf_gts::v2::snapshot::{SnapshotBinding, SnapshotOffer, SnapshotSelection, SnapshotWriter};
 use purrdf_gts::v2::{RdfFold, ReadCapacity, ReadGraph, SegmentWriter, read};
+use purrdf_lex::cbor::{self, Value};
 use std::io;
 
 macro_rules! bytes {
     ($name:literal) => {
-        include_bytes!(concat!("fixtures/v2/P10/snapshot-shards/", $name, ".bin")).as_slice()
+        include_bytes!(concat!("golden/snapshot/", $name, ".bin")).as_slice()
     };
 }
 const BOUNDS: SnapshotBounds = SnapshotBounds {
@@ -61,8 +62,6 @@ fn object(data: &'static [u8]) -> (u64, impl SnapshotRangeInput) {
 
 #[test]
 fn shard_set_open_admits_only_bounded_backward_descriptor_claims() {
-    use purrdf_lex::cbor::{self, Value};
-
     let base = bytes!("set-complete");
     let original = selection(base);
     for (back, encoded, decoded) in [(32_u64, 32_u64, 16_u64), (31, 32, 16), (32, 32, 4097)] {
@@ -72,9 +71,7 @@ fn shard_set_open_admits_only_bounded_backward_descriptor_claims() {
         let fields = body.as_array_mut().unwrap();
         // Preserve the three old roots when appending the new manifest.
         for root in &mut fields[6].as_array_mut().unwrap()[1..] {
-            let distance = &mut root.as_array_mut().unwrap()[1];
-            let old = u64::try_from(distance.as_integer().unwrap().get()).unwrap();
-            *distance = (old + (parent - original.binding().manifest.start)).into();
+            relocate(root, original.binding().manifest.start, parent);
         }
         fields.push(Value::Array(vec![
             u64::MAX.into(),
@@ -114,19 +111,92 @@ fn shard_set_open_admits_only_bounded_backward_descriptor_claims() {
     }
 }
 
+fn relocate(root: &mut Value, old_parent: u64, new_parent: u64) {
+    let back = &mut root.as_array_mut().unwrap()[1];
+    let distance = u64::try_from(back.as_integer().unwrap().get()).unwrap();
+    *back = (distance + (new_parent - old_parent)).into();
+}
+
+fn decode(bytes: &[u8]) -> Value {
+    cbor::decode(bytes, cbor::Limits::DEFAULT).unwrap()
+}
+
+fn location(child: SnapshotLocation, at: u64) -> Value {
+    let mut address = Vec::new();
+    child.write_relative(&mut address, at).unwrap();
+    decode(&address)
+}
+
+// Rebuild every ancestor of an independent inverse tree. Both candidate
+// maps are sorted bijections but only one agrees with the member.
+fn with_inverse(locals: [u8; 2]) -> Vec<u8> {
+    let base = bytes!("set-complete");
+    let original = selection(base);
+    let parent = original.binding().manifest.start;
+    let mut manifest = decode(original.manifest().body());
+    let roots = manifest.as_array_mut().unwrap()[6].as_array_mut().unwrap();
+    let address = roots[3].as_array().unwrap();
+    let uint = |i: usize| u64::try_from(address[i].as_integer().unwrap().get()).unwrap();
+    let old = SnapshotLocation::from_parent(
+        parent,
+        address[0].as_bytes().unwrap().try_into().unwrap(),
+        uint(1),
+        uint(2),
+        uint(3),
+    )
+    .unwrap();
+    let page = reader(base).read_block(old, SnapshotRole::Block).unwrap();
+    let mut directory = decode(page.body());
+    let mut writer = SnapshotWriter::new(base.to_vec(), base.len() as u64, 4096).unwrap();
+    let inverse = writer
+        .append_block(&[0x83, 3, 0, 0x82, 0x82, 0, locals[0], 0x82, 1, locals[1]])
+        .unwrap();
+    let members = directory.as_array_mut().unwrap()[2].as_array_mut().unwrap();
+    for (index, entry) in members.iter_mut().enumerate() {
+        let target = entry.as_array_mut().unwrap()[2].as_array_mut().unwrap();
+        let map = target[6].as_array_mut().unwrap();
+        relocate(&mut map[2], old.start, writer.position());
+        if index == 1 {
+            map[0] = 3_u64.into();
+            map.push(location(inverse, writer.position()));
+        }
+    }
+    let updated = writer.append_block(&cbor::encode(&directory)).unwrap();
+    for root in &mut roots[1..3] {
+        relocate(root, parent, writer.position());
+    }
+    roots[3] = location(updated, writer.position());
+    let manifest = writer.append_block(&cbor::encode(&manifest)).unwrap();
+    writer
+        .publish(&[SnapshotOffer {
+            binding: SnapshotBinding {
+                manifest,
+                ..original.binding()
+            },
+            dataset: original.dataset(),
+            position: (0, 1),
+        }])
+        .unwrap()
+        .0
+}
+
 #[test]
 fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
+    use purrdf_gts::v2::snapshot::{
+        DescriptorInspection, DescriptorInvocation, DescriptorOutcome, DescriptorQuery, PageFamily,
+        PageFilter, PageKey, PageRequest, QueryClass,
+    };
     let source = visible_snapshot_projection(
         bytes!("source"),
-        "6c52de74c3d521f609ed1fe22758605448ce8769f32d6356b57162c1cdb846ae",
+        "9d48e70edd10babe11cd8a421fa810f636236aeb6a2a1f67bbf51b5dc8716d65",
     );
     let left = visible_snapshot_projection(
         bytes!("left-source"),
-        "912ba0edebc151cf94294759201c86f16c4496a819e69f6c0cfd0794ffaacb4c",
+        "d70ee6755269e5085541181c6ef91db4bac677f16156598818cdff6694a6c0af",
     );
     let right = visible_snapshot_projection(
         bytes!("right-source"),
-        "4e6b2c6560c2d6103f4e58628d9100741068a04e04851a4234bc7f0255212bce",
+        "fa5165950af4f1e14a18483765b6f40658e6be308135619164d0b9b83e1c072e",
     );
     let a = selection(bytes!("left"));
     let b = selection(bytes!("right"));
@@ -163,6 +233,23 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
         }])
         .unwrap();
     assert_eq!(wire.as_slice(), bytes!("set-complete"));
+    let mut split = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let layout = split
+        .write_shard_set_with_pages(
+            &source,
+            QuadOrder::Spog,
+            &inputs,
+            NativePacking {
+                page_records: 1,
+                ..NativePacking::default()
+            },
+            &[PageRequest {
+                family: PageFamily::Domains(0, 7),
+                required: false,
+            }],
+        )
+        .unwrap();
+    let split = split.publish(&[offer(&source, layout)]).unwrap().0;
     inputs[1].blank_map = &[(0, 0), (1, 1)];
     let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
     let before_members = writer.position();
@@ -180,6 +267,14 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
         let (n, range) = object(data);
         Ok(Some((n, range, src)))
     };
+    for (locals, agrees) in [([1, 0], true), ([0, 1], false)] {
+        let wire = with_inverse(locals);
+        let mut io = reader(&wire);
+        let admission = set(&mut io)
+            .reconstruct(&mut io, &source, source_member)
+            .unwrap();
+        assert_eq!(admission.is_some(), agrees);
+    }
     let mut io = reader(bytes!("set-complete"));
     let valid = set(&mut io);
     let certified = valid
@@ -299,6 +394,116 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
         .scan(&mut io, &certified, blank, QuadOrder::Ospg, 10, both)
         .unwrap();
     assert_eq!(shared.rows, [[1, 7, 10, 0], [2, 7, 10, 0]]);
+    // The right member uses local blank 1 for global blank 0. The second
+    // [0, 1] leaf is the inverse. A nested triple needs that same leaf.
+    let log = Requests::default();
+    let cold = |deny| SnapshotReader::new(split.len() as u64, BOUNDS, traced(&split, &log, deny));
+    let mut all = cold(None);
+    let paged = set(&mut all);
+    let selected = selection(&split);
+    let domains = selected
+        .certify_pages(&mut all, &source, PageFamily::Domains(0, 7))
+        .unwrap()
+        .unwrap();
+    assert!(domains.scope().covers(
+        selected.binding(),
+        selected.dataset(),
+        1,
+        domains.entry().descriptor
+    ));
+    assert!(!domains.scope().covers(
+        selected.binding(),
+        selected.dataset(),
+        2,
+        domains.entry().descriptor
+    ));
+    let proof = paged
+        .reconstruct(&mut all, &source, source_member)
+        .unwrap()
+        .unwrap();
+    let leaves: Vec<_> = log
+        .borrow()
+        .iter()
+        .filter_map(|&(at, len)| {
+            let frame = &split[at as usize..at as usize + len];
+            frame
+                .windows(9)
+                .any(|w| w == [0x82, 2, 0x83, 3, 0, 0x81, 0x82, 0, 1])
+                .then_some(at)
+        })
+        .collect();
+    let [forward, inverse] = leaves[..] else {
+        panic!("expected both trees");
+    };
+    assert!(matches!(
+        paged.reconstruct(&mut cold(Some(inverse)), &source, source_member),
+        Err(SnapshotError::Withheld)
+    ));
+    let nested = NativePattern {
+        slots: [None, None, NonZeroU64::new(12)],
+        ..blank
+    };
+    for (probe, expected) in [
+        (blank, shared.rows.as_slice()),
+        (nested, &[[1, 7, 12, 5]][..]),
+    ] {
+        log.borrow_mut().clear();
+        let exact = paged
+            .scan(
+                &mut cold(Some(forward)),
+                &proof,
+                probe,
+                QuadOrder::Ospg,
+                10,
+                both,
+            )
+            .unwrap();
+        assert_eq!(exact.grade, NativeAnswerGrade::Exact);
+        assert_eq!(exact.rows, expected);
+        assert!(!log.borrow().iter().any(|&(at, _)| at == forward));
+        let partial = paged
+            .scan(
+                &mut cold(Some(inverse)),
+                &proof,
+                probe,
+                QuadOrder::Ospg,
+                10,
+                both,
+            )
+            .unwrap();
+        assert_eq!(partial.grade, NativeAnswerGrade::Incomplete);
+        assert_eq!(partial.rows, &expected[..expected.len() - 1]);
+        assert_eq!(partial.missing.len(), 1);
+        assert_eq!(partial.missing[0].block.unwrap().start, inverse);
+        assert_eq!(partial.missing[0].interval.lower, inputs[0].upper);
+        if probe == blank {
+            // A certified object candidate cannot fill a missing member.
+            let query = DescriptorQuery {
+                class: QueryClass::Pattern,
+                audience: 1,
+                invocation: DescriptorInvocation::Accelerator(&[domains.entry()]),
+            };
+            let decision = selected
+                .judge_descriptors(
+                    &mut cold(None),
+                    &partial,
+                    query,
+                    |io, _, root| {
+                        let candidates = domains.scan(io, root, PageFilter::Domain(2, 10), 1)?;
+                        assert_eq!(candidates[0].key, PageKey::Domain(2, 10));
+                        Ok(DescriptorInspection::Candidates(domains.scope()))
+                    },
+                    |_, effect| {
+                        assert_eq!(
+                            effect,
+                            purrdf_gts::v2::snapshot::DescriptorEffect::Candidates
+                        );
+                    },
+                )
+                .unwrap();
+            assert_eq!(decision.outcome, DescriptorOutcome::Incomplete);
+        }
+    }
     let bytes = bytes!("set-complete");
     let mut missing_map = SnapshotReader::new(
         bytes.len() as u64,
@@ -346,44 +551,182 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
         .unwrap();
     assert_eq!(no_members.grade, NativeAnswerGrade::Absent);
     assert!(!member_requested);
-    let p = NativePattern {
-        slots: [None, NonZeroU64::new(7), None],
-        graph: NativeGraphScope::Default,
+    use purrdf_gts::v2::snapshot::native::compound::{
+        Count, Limits, Pattern, Refusal, Scan, Slot, Step, evaluate,
     };
-    let q = NativePattern {
-        slots: [None, NonZeroU64::new(8), NonZeroU64::new(9)],
-        graph: NativeGraphScope::Default,
+    let term = |n| Slot::Term(NonZeroU64::new(n).unwrap());
+    let shared = Slot::Variable("blank");
+    let scan = |slots| Pattern {
+        source: certified.into(),
+        slots,
     };
-    let first = valid
-        .scan(&mut io, &certified, p, QuadOrder::Posg, 10, both)
-        .unwrap();
-    let second = valid
-        .scan(&mut io, &certified, q, QuadOrder::Posg, 10, both)
-        .unwrap();
-    assert_eq!(
-        (first.grade, second.grade),
-        (NativeAnswerGrade::Exact, NativeAnswerGrade::Exact)
-    );
-    let projected: Vec<_> = first
-        .rows
-        .iter()
-        .flat_map(|left| {
-            second
-                .rows
-                .iter()
-                .filter_map(move |right| (left[2] == right[0]).then_some(left[2]))
-        })
-        .collect();
-    assert_eq!(projected, [10, 10]);
+    let p = scan([Slot::Variable("s"), term(7), shared, Slot::DefaultGraph]);
+    let q = scan([shared, term(8), term(9), Slot::DefaultGraph]);
+    let steps = [
+        Step::Join(q),
+        Step::Project {
+            variables: &["blank"],
+            distinct: false,
+        },
+    ];
+    let limits = Limits {
+        rows: 2,
+        scans: 2,
+        pairs: 2,
+    };
+    let mut read = |_, request| {
+        valid
+            .scan(&mut io, &certified, request, QuadOrder::Posg, 10, both)
+            .map(Scan::Shards)
+    };
+    let joined = evaluate(p, &steps, limits, &mut read).unwrap();
+    assert_eq!(joined.count(), Count::Exact(2));
+    assert_eq!(joined.deciding(), Some(&[0, 1][..]));
+    // Both subjects point to the same blank. Joining by subject first
+    // checks two pairs and joining the result by blank checks two more.
+    let ordered = [Step::Join(p), steps[0], steps[1]];
+    let budget = Limits {
+        pairs: 4,
+        scans: 3,
+        ..limits
+    };
+    let merged = evaluate(p, &ordered, budget, &mut read).unwrap();
+    assert_eq!(merged.count(), joined.count());
+    assert_eq!(merged.candidate_pairs(), 4);
+    for (actual, expected) in merged.rows().iter().zip(joined.rows()) {
+        assert_eq!(actual.values(), expected.values());
+        assert_eq!(actual.proof(), &[0, 1, 2]);
+    }
+    assert!(matches!(
+        evaluate(p, &ordered, Limits { pairs: 3, ..budget }, &mut read),
+        Err(Refusal::Evaluation(SnapshotError::Capacity))
+    ));
+    for row in joined.rows() {
+        assert_eq!(row.values(), &[("blank", NonZeroU64::new(10).unwrap())]);
+        assert_eq!(row.proof(), &[0, 1]);
+    }
+    // Two different subjects share a global blank. Their identical inner
+    // pattern fits one consultation, even when the deciding member is missing.
+    for step in [Step::Bind(q), Step::Exists(q)] {
+        let rows = evaluate(p, &[step, steps[1]], limits, &mut read).unwrap();
+        assert_eq!(rows.count(), joined.count());
+        assert_eq!(rows.deciding(), joined.deciding());
+        for (actual, expected) in rows.rows().iter().zip(joined.rows()) {
+            assert_eq!(actual.values(), expected.values());
+            assert_eq!(actual.proof(), expected.proof());
+        }
+    }
+    let mut incomplete = |step, request| {
+        if !matches!(step, 1 | 3) {
+            read(step, request)
+        } else {
+            valid
+                .scan(
+                    &mut reader(bytes!("set-complete")),
+                    &certified,
+                    request,
+                    QuadOrder::Posg,
+                    10,
+                    withheld,
+                )
+                .map(Scan::Shards)
+        }
+    };
+    // An incomplete right run supplies one witness. Skipping a rank
+    // cannot prove absence of the missing member's other subject.
+    let observed = evaluate(p, &[Step::Join(p)], limits, &mut incomplete).unwrap();
+    assert_eq!(observed.count(), Count::LowerBound(1));
+    assert_eq!(observed.ask(), Some((true, &[0, 1][..])));
+    assert_eq!(observed.candidate_pairs(), 1);
+    assert!(observed.deciding().is_none());
+    let uncertain = [Step::NotExists(q), Step::Bind(q)];
+    let pending = evaluate(p, &uncertain, limits, &mut incomplete).unwrap();
+    assert_eq!(pending.count(), Count::LowerBound(0));
+    assert_eq!(pending.ask(), None);
+    assert_eq!(pending.undecided().len(), 2);
+    for outer in pending.undecided() {
+        assert_eq!(outer.proof(), &[0, 1]);
+    }
+    let absent = scan([shared, term(8), term(9), term(empty_id)]);
+    let decided = evaluate(
+        p,
+        &[Step::NotExists(q), Step::Join(absent)],
+        Limits { scans: 3, ..limits },
+        &mut incomplete,
+    )
+    .unwrap();
+    assert_eq!(decided.count(), Count::Exact(0));
+    assert_eq!(decided.deciding(), Some(&[2][..]));
+    assert!(decided.undecided().is_empty());
+    // One undecided subject survives the first filter. The other joins
+    // twice and both products need the missing member at the last filter.
+    let other = scan([Slot::Variable("other"), term(7), shared, Slot::DefaultGraph]);
+    let filters = [Step::Exists(p), Step::Join(other), Step::NotExists(q)];
+    let capacity = Limits { scans: 5, ..limits };
+    assert!(matches!(
+        evaluate(p, &filters, capacity, &mut incomplete),
+        Err(Refusal::Evaluation(SnapshotError::Capacity))
+    ));
+    let full = evaluate(
+        p,
+        &filters,
+        Limits {
+            rows: 3,
+            ..capacity
+        },
+        incomplete,
+    )
+    .unwrap();
+    assert_eq!(full.undecided().len(), 3);
+    assert_eq!(full.count(), Count::LowerBound(0));
+    for bound in [
+        Limits { rows: 1, ..limits },
+        Limits { scans: 1, ..limits },
+        Limits { pairs: 1, ..limits },
+    ] {
+        assert!(matches!(
+            evaluate(p, &steps, bound, &mut read),
+            Err(Refusal::Evaluation(SnapshotError::Capacity))
+        ));
+    }
+    let mut invalid = p;
+    invalid.slots[0] = Slot::DefaultGraph;
+    assert!(matches!(
+        evaluate(invalid, &steps, limits, &mut read),
+        Err(Refusal::Evaluation(SnapshotError::Structure))
+    ));
+    // The split layout certifies the same projection under a different manifest.
+    let split_q = Pattern {
+        source: proof.into(),
+        ..q
+    };
+    assert!(matches!(
+        evaluate(p, &[Step::Join(split_q)], limits, &mut read),
+        Err(Refusal::Failed(1, SnapshotError::Selector))
+    ));
+    let mixed = evaluate(p, &[Step::Join(split_q)], limits, |step, request| {
+        if step == 0 {
+            read(step, request)
+        } else {
+            paged
+                .scan(&mut cold(None), &proof, request, QuadOrder::Posg, 10, both)
+                .map(Scan::Shards)
+        }
+    })
+    .unwrap();
+    assert_eq!(mixed.count(), Count::Exact(2));
     let stale = valid.scan(&mut io, &certified, pattern, QuadOrder::Spog, 10, |m| {
         Ok(Some(object(if m.state == *left.state() {
             bytes!("left")
         } else {
-            bytes!("stale")
+            include_bytes!("fixtures/v2/P10/snapshot-shards/stale.bin").as_slice()
         })))
     });
     assert!(matches!(stale, Err(SnapshotError::Identity)));
-    for file in [bytes!("set-gap"), bytes!("set-overlap")] {
+    for file in [
+        include_bytes!("fixtures/v2/P10/snapshot-shards/set-gap.bin").as_slice(),
+        include_bytes!("fixtures/v2/P10/snapshot-shards/set-overlap.bin").as_slice(),
+    ] {
         let mut src = reader(file);
         let invalid = set(&mut src);
         assert!(matches!(
@@ -457,10 +800,7 @@ fn traced<'a>(
     }
 }
 
-fn offer(
-    projection: &SnapshotProjection,
-    manifest: purrdf_gts::v2::snapshot::SnapshotLocation,
-) -> SnapshotOffer {
+fn offer(projection: &SnapshotProjection, manifest: SnapshotLocation) -> SnapshotOffer {
     SnapshotOffer {
         binding: SnapshotBinding {
             state: *projection.state(),
@@ -680,4 +1020,359 @@ fn streamed_shard_inventory_preserves_all_partition_fences_across_directory_leve
         ShardBound::Key([1, 1, 500, 0])
     );
     assert_eq!(cold.traffic().requests, 5);
+}
+
+fn page_source() -> SnapshotProjection {
+    use purrdf_gts::v2::{Line, Term};
+    use purrdf_iri::vocab::rdfs;
+    use purrdf_xsd::datatype::{XSD_INTEGER, XSD_STRING};
+    let mut fold = RdfFold::default();
+    let [label, a, b, c, p, q, number, string] = [
+        rdfs::LABEL,
+        "urn:a",
+        "urn:b",
+        "urn:c",
+        "urn:p",
+        "urn:q",
+        XSD_INTEGER,
+        XSD_STRING,
+    ]
+    .map(|iri| fold.intern_term(Term::Iri(iri.into())).unwrap());
+    let [alias, seven, yak] =
+        [("07", number), ("7", number), ("Yak", string)].map(|(lexical, datatype)| {
+            fold.intern_term(Term::Typed {
+                lexical: lexical.into(),
+                datatype,
+            })
+            .unwrap()
+        });
+    for row in [
+        [a, label, yak],
+        [a, p, b],
+        [a, q, seven],
+        [b, label, yak],
+        [b, p, a],
+        [b, p, c],
+        [b, q, alias],
+    ] {
+        fold.add_line(Line::Quad(row, None)).unwrap();
+    }
+    project_fold(&fold)
+}
+
+fn page_publication(projection: &SnapshotProjection, required: bool) -> Vec<u8> {
+    use purrdf_gts::v2::snapshot::{PageFamily as F, PageRequest};
+    let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let requests = [
+        F::Labels,
+        F::Tokens,
+        F::Statistics(0, 5, 2),
+        F::Domains(0, 5),
+        F::Values(0, 6, 3),
+        F::Paths(0, 5),
+    ]
+    .map(|family| PageRequest { family, required });
+    let loc = writer
+        .write_native_with_pages(
+            projection,
+            NativePacking {
+                page_records: 1,
+                ..NativePacking::default()
+            },
+            &[],
+            &requests,
+        )
+        .unwrap();
+    writer.publish(&[offer(projection, loc)]).unwrap().0
+}
+
+#[test]
+fn paged_descriptors_match_the_complete_supplier_prefix_and_keep_value_residuals() {
+    use purrdf_gts::v2::snapshot::{PageFamily as F, PageFilter as Filter, PageKey};
+    let source = page_source();
+    let wire = page_publication(&source, false);
+    let frozen = include_bytes!("fixtures/v2/P10/paged-descriptors.bin");
+    let selection = selection(&wire);
+    let (mask, catalog) = selection.descriptor_catalog().unwrap();
+    assert_eq!(mask, 0);
+    // The standalone segment commits immediately after the catalog.
+    // The native publication follows it with the selected core layout.
+    let end = usize::try_from(catalog.start + catalog.encoded).unwrap();
+    let (blocks, suffix) = frozen.split_at(end);
+    let commit = purrdf_gts::v2::Item::first(suffix).unwrap().unwrap();
+    assert_eq!(commit.bytes(), suffix);
+    assert_eq!(
+        commit
+            .frame()
+            .unwrap()
+            .unwrap()
+            .field(purrdf_gts::v2::FrameField::FrameType),
+        &[14]
+    );
+    let ReadGraph::Second(graph) = read(frozen, ReadCapacity::default()).unwrap() else {
+        panic!("expected the registry 3 descriptor segment");
+    };
+    graph.require_current_registry().unwrap();
+    assert_eq!(graph.frame_failures.len(), 0);
+    assert_eq!(
+        wire[..end].iter().zip(blocks).position(|(a, b)| a != b),
+        None
+    );
+    let mut input = reader(&wire);
+    let mut check = |family, filter| {
+        let proof = selection
+            .certify_pages(&mut input, &source, family)
+            .unwrap()
+            .unwrap();
+        let root = proof.entry().descriptor.read_payload(&mut input).unwrap();
+        proof
+            .scan(&mut input, &root, filter, 8)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.key)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        check(F::Labels, Filter::Prefix("ya")),
+        [
+            PageKey::Text("yak".into(), 2),
+            PageKey::Text("yak".into(), 3)
+        ]
+    );
+    assert_eq!(
+        check(F::Statistics(0, 5, 2), Filter::All),
+        [
+            PageKey::Totals(3, 2, 3),
+            PageKey::Frequency(2, 1),
+            PageKey::Frequency(3, 1),
+            PageKey::Predicates(vec![1, 5, 6], 2)
+        ]
+    );
+    assert_eq!(
+        check(F::Domains(0, 5), Filter::Domain(2, 6)),
+        [] as [PageKey; 0]
+    );
+    let mut key = [0; 17];
+    key[0] = 3;
+    key[8] = 1;
+    key[16] = 7;
+    assert_eq!(
+        check(F::Values(0, 6, 3), Filter::Values(key, key)),
+        [PageKey::Value([0; 17], 3, 7), PageKey::Value(key, 2, 8)]
+    );
+    let proof = selection
+        .certify_pages(&mut input, &source, F::Paths(0, 5))
+        .unwrap()
+        .unwrap();
+    let root = proof.entry().descriptor.read_payload(&mut input).unwrap();
+    for (from, to, expected) in [
+        (2, 2, true),
+        (4, 4, false),
+        (2, 4, true),
+        (4, 2, false),
+        (2, 6, false),
+    ] {
+        assert_eq!(
+            proof
+                .positive_path_candidate(&mut input, &root, from, to, 5)
+                .unwrap(),
+            expected
+        );
+    }
+    assert!(matches!(
+        proof.positive_path_candidate(&mut input, &root, 4, 2, 4),
+        Err(SnapshotError::DescriptorCapacity(_))
+    ));
+}
+
+#[test]
+fn split_token_coverage_obeys_each_invocation_when_the_last_leaf_is_withheld() {
+    use purrdf_gts::v2::snapshot::{
+        DerivationScope, DescriptorEffect, DescriptorFinding, DescriptorInspection,
+        DescriptorInvocation, DescriptorLimits, DescriptorOutcome, DescriptorQuery, PageFamily,
+        PageFilter, PageKey, QueryClass, SelectedSnapshot, check_derivation,
+    };
+    use purrdf_gts::v2::{SignatureInputs, snapshot::native::NativeManifest};
+    let source = page_source();
+    for required in [false, true] {
+        let wire = page_publication(&source, required);
+        let selection = selection(&wire);
+        let manifest = NativeManifest::open(&selection).unwrap();
+        let selected = SelectedSnapshot {
+            scope: DerivationScope {
+                history: [77; 32],
+                projection: source.variant(),
+                layout_revision: 1,
+                families: &[0, 1, 2, 3, 4, 5],
+            },
+            state: *source.state(),
+            manifest: selection.binding().manifest.digest,
+            dataset: *source.dataset_digest(),
+            quad_count: source.quad_count() as u64,
+        };
+        let mut full = reader(&wire);
+        let rebuilt = manifest.reconstruct(&mut full, selected, &source).unwrap();
+        let authority = check_derivation(
+            selected,
+            Some(selection.manifest().payload()),
+            4096,
+            None,
+            &SignatureInputs::default(),
+            &[],
+            Some(&rebuilt),
+        )
+        .unwrap();
+        let core = manifest
+            .scan(
+                &mut full,
+                &authority.accepted().unwrap(),
+                QuadOrder::Ospg,
+                NativePattern {
+                    slots: [None, None, NonZeroU64::new(9)],
+                    ..NativePattern::default()
+                },
+                8,
+            )
+            .unwrap();
+        assert_eq!(core.rows, [[2, 1, 9, 0], [3, 1, 9, 0]]);
+        let proof = selection
+            .certify_pages(&mut full, &source, PageFamily::Tokens)
+            .unwrap()
+            .unwrap();
+        let entries = [proof.entry()];
+        let root = entries[0].descriptor.read_payload(&mut full).unwrap();
+        let log = Requests::default();
+        let cold = |deny| SnapshotReader::new(wire.len() as u64, BOUNDS, traced(&wire, &log, deny));
+        let results = proof
+            .scan(&mut cold(None), &root, PageFilter::Token("yak"), 2)
+            .unwrap();
+        assert_eq!(
+            results.into_iter().map(|r| r.key).collect::<Vec<_>>(),
+            [
+                PageKey::Text("yak".into(), 2),
+                PageKey::Text("yak".into(), 3)
+            ]
+        );
+        assert_eq!(log.borrow().len(), 3, "one index and both deciding leaves");
+        let deciding = log.borrow()[2].0;
+        let invocation = if required {
+            DescriptorInvocation::Required {
+                limits: DescriptorLimits {
+                    primaries: 6,
+                    matches: 1,
+                },
+                certificate: None,
+            }
+        } else {
+            DescriptorInvocation::Accelerator(&entries)
+        };
+        for mode in [DescriptorInvocation::CoreOnly, invocation] {
+            log.borrow_mut().clear();
+            let mut effects = Vec::new();
+            let decision = selection
+                .judge_descriptors(
+                    &mut cold(Some(deciding)),
+                    &core,
+                    DescriptorQuery {
+                        class: QueryClass::Text,
+                        audience: 1,
+                        invocation: mode,
+                    },
+                    |reader, _, block| {
+                        proof.scan(reader, block, PageFilter::Token("yak"), 2)?;
+                        Ok(DescriptorInspection::Candidates(proof.scope()))
+                    },
+                    |_, effect| effects.push(effect),
+                )
+                .unwrap();
+            if matches!(mode, DescriptorInvocation::CoreOnly) {
+                assert!(log.borrow().is_empty());
+                assert_eq!(effects, [] as [DescriptorEffect; 0]);
+                assert_eq!(decision.outcome, DescriptorOutcome::Exact);
+            } else {
+                assert!(
+                    matches!(effects.as_slice(),[DescriptorEffect::Finding(DescriptorFinding::Withheld(at))] if at.start==deciding)
+                );
+                assert_eq!(
+                    decision.outcome,
+                    if required {
+                        DescriptorOutcome::Incomplete
+                    } else {
+                        DescriptorOutcome::Exact
+                    }
+                );
+            }
+        }
+    }
+}
+
+// A valid digest on every block does not establish descriptor completeness.
+#[test]
+fn rebuilt_label_catalog_requires_exact_fences_classes_and_coverage() {
+    use purrdf_gts::v2::snapshot::PageFamily;
+    let source = page_source();
+    let wire = page_publication(&source, false);
+    let original = selection(&wire);
+    let (_, catalog) = original.descriptor_catalog().unwrap();
+    let mut input = reader(&wire);
+    let primary = original
+        .lookup_descriptor(&mut input, 1, 2)
+        .unwrap()
+        .unwrap();
+    let labels = primary.descriptor.read_payload(&mut input).unwrap();
+    let page = input.read_block(catalog, SnapshotRole::Block).unwrap();
+    for case in ["complete", "empty", "fence", "classes", "coverage"] {
+        let mut writer = SnapshotWriter::new(wire.clone(), wire.len() as u64, 4096).unwrap();
+        let mut root = decode(labels.body());
+        let spans = root.as_array_mut().unwrap()[4].as_array_mut().unwrap();
+        if case == "empty" {
+            spans.clear();
+        } else {
+            let child = spans[0].as_array_mut().unwrap();
+            if case == "fence" {
+                child[1].as_array_mut().unwrap()[1] = 4_u64.into();
+            }
+            relocate(
+                &mut child[2],
+                primary.descriptor.payload.start,
+                writer.position(),
+            );
+        }
+        let payload = writer.append_block(&cbor::encode(&root)).unwrap();
+        let mut directory = decode(page.body());
+        let primaries = directory.as_array_mut().unwrap()[2].as_array_mut().unwrap();
+        primaries.truncate(1);
+        let target = primaries[0].as_array_mut().unwrap()[1]
+            .as_array_mut()
+            .unwrap();
+        if case == "coverage" {
+            target[1] = 2_u64.into();
+        }
+        if case == "classes" {
+            target[2].as_array_mut().unwrap()[0] = 3_u64.into();
+        }
+        target[3] = location(payload, writer.position());
+        let updated = writer.append_block(&cbor::encode(&directory)).unwrap();
+        let mut manifest = decode(original.manifest().body());
+        let fields = manifest.as_array_mut().unwrap();
+        for entry in fields[6].as_array_mut().unwrap() {
+            let root = &mut entry.as_array_mut().unwrap()[1];
+            if root.as_array().unwrap().len() == 4 {
+                relocate(root, original.binding().manifest.start, writer.position());
+            }
+        }
+        fields[7].as_array_mut().unwrap()[1] = location(updated, writer.position());
+        let manifest = writer.append_block(&cbor::encode(&manifest)).unwrap();
+        let (file, _) = writer.publish(&[offer(&source, manifest)]).unwrap();
+        let result =
+            selection(&file).certify_pages(&mut reader(&file), &source, PageFamily::Labels);
+        match case {
+            "complete" => assert!(result.unwrap().is_some()),
+            "empty" => assert!(result.unwrap().is_none()),
+            _ => assert!(
+                matches!(result, Err(SnapshotError::Structure)),
+                "expected a structural refusal for {case}"
+            ),
+        }
+    }
 }

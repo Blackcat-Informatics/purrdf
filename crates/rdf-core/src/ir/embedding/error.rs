@@ -456,6 +456,13 @@ purrdf_lex::variant_from!(EmbeddingWriteError {
     Io(std::io::Error),
 });
 
+impl purrdf_hash::error::StructuredError for EmbeddingWriteError {
+    purrdf_hash::error_visit! {
+        Format(cause) => "embedding-write-format" { "cause" => Cause(cause) },
+        Io(cause) => "embedding-write-io" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DigestKind, EmbeddingError};

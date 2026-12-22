@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | `normalization` | `crates/lex/src/unicode_tables.rs` | `Canonical_Combining_Class`, NFC quick check, the full decompositions, the primary composites (UAX 15) |
 //! | `folding` | `crates/lex/src/unicode/fold_tables.rs` | full case folding (`C` + `F`) |
-//! | `case-context` | `crates/lex/src/unicode/case_tables.rs` | `Cased` and `Case_Ignorable`, for the context-sensitive full lowercase writer |
+//! | `case-context` | `crates/lex/src/unicode/case_tables.rs` | Alphanumeric membership, lowercase mappings and contextual properties |
 //! | `text` | `crates/text/src/unicode_tables.rs` | UAX 29 segmentation, analysis properties and scripts |
 //! | `idna` | `crates/iri/src/idna_tables.rs` | the RFC 5892 derived property, Joining_Type, Bidi_Class, the Appendix A scripts, the combining marks, NFKC_Casefold |
 //! | `ecma-properties` | `crates/jsonschema/src/ecma/property_tables.rs` | the property names and values an ECMA-262 `\p{…}` escape may spell |
@@ -730,22 +730,39 @@ fn case_context() -> String {
     let (major, minor, patch) = UNICODE_VERSION;
     let source =
         format!("Source: the Unicode Character Database {major}.{minor}.{patch} vendored under");
-    let files = format!(
-        "`crates/iri/unicode/{major}.{minor}.{patch}/` — `DerivedCoreProperties.txt`. The data is"
-    );
+    let files =
+        format!("`crates/iri/unicode/{major}.{minor}.{patch}/` — `DerivedCoreProperties.txt`,");
     emit_header(
         &mut out,
         "case-context",
         &[
-            "Context properties for the Unicode full lowercase writer (core specification §3.13).",
+            "Alphanumeric membership and full lowercase mappings (Unicode §3.13).",
             "",
             &source,
             &files,
-            "Unicode's, under the Unicode-3.0 licence.",
+            "`UnicodeData.txt` and `SpecialCasing.txt` under the Unicode-3.0 licence.",
         ],
     );
     emit_version_assertion_for(&mut out, "crate");
     emit_named_spans(&mut out, "CONTEXT_PROPERTIES", &properties);
+    let ranges = alphanumeric_ranges(&unicode_data());
+    out.push_str("pub(super) static ALPHANUMERIC: &[(u32, u32)] = &[");
+    emit_list(
+        &mut out,
+        ranges
+            .iter()
+            .map(|&(lo, hi)| format!("({}, {})", grouped_hex(lo), grouped_hex(hi))),
+    );
+    out.push_str("];\n");
+    let [lower, _] = full_case_mappings();
+    out.push_str("pub(super) static LOWERCASE: &[(char, &[char])] = &[");
+    emit_list(
+        &mut out,
+        lower
+            .iter()
+            .map(|(&point, chars)| format!("({}, {})", char_literal(point), char_slice(chars))),
+    );
+    out.push_str("];\n");
     out
 }
 
@@ -933,6 +950,17 @@ fn folding() -> String {
     out
 }
 
+fn alphanumeric_ranges(entries: &BTreeMap<u32, Entry>) -> Spans {
+    let data = read("DerivedCoreProperties.txt");
+    let letters = data_lines(&data)
+        .filter(|fields| fields[1] == "Alphabetic")
+        .map(|fields| range(fields[0]));
+    let numbers = entries.iter().filter_map(|(&point, entry)| {
+        matches!(entry.general_category.as_str(), "Nd" | "Nl" | "No").then_some((point, point))
+    });
+    merge(letters.chain(numbers))
+}
+
 fn text() -> String {
     let entries = unicode_data();
 
@@ -960,16 +988,8 @@ fn text() -> String {
             }
         }
     }
-    for fields in data_lines(&read("DerivedCoreProperties.txt")) {
-        if fields[1] == "Alphabetic" {
-            let (low, high) = range(fields[0]);
-            for point in low..=high {
-                segmentation[point as usize] |= ALPHANUMERIC;
-            }
-        }
-    }
-    for (&point, entry) in &entries {
-        if matches!(entry.general_category.as_str(), "Nd" | "Nl" | "No") {
+    for (low, high) in alphanumeric_ranges(&entries) {
+        for point in low..=high {
             segmentation[point as usize] |= ALPHANUMERIC;
         }
     }
@@ -2460,7 +2480,7 @@ fn set_case_mapping(table: &mut BTreeMap<u32, Vec<u32>>, point: u32, image: Vec<
 
 /// Lower and upper full mappings of a character in isolation. Conditional
 /// locale/context rules do not apply to F&O's single-character comparison.
-fn xpath_case_mappings() -> FullCaseMappings {
+fn full_case_mappings() -> FullCaseMappings {
     let mut mappings: FullCaseMappings = [BTreeMap::new(), BTreeMap::new()];
     for (point, entry) in unicode_data() {
         if let Some(lower) = entry.lower {
@@ -2523,7 +2543,7 @@ fn xpath() -> String {
             )
         })
         .collect();
-    let variants = xpath_case_variants(&xpath_case_mappings());
+    let variants = xpath_case_variants(&full_case_mappings());
     let source = source_line("`UnicodeData.txt`, `SpecialCasing.txt` and `Blocks.txt`");
     let mut doc = vec![
         "XPath general categories, block escapes and direct full-case variants.".to_owned(),
@@ -3243,11 +3263,11 @@ fn main() {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod xpath_tests {
-    use super::{category_spans, xpath_case_mappings, xpath_case_variants};
+    use super::{category_spans, full_case_mappings, xpath_case_variants};
 
     #[test]
     fn full_mapping_vectors_include_unconditional_expansions_and_ignore_locale_rules() {
-        let [lower, upper] = xpath_case_mappings();
+        let [lower, upper] = full_case_mappings();
         assert_eq!(upper[&0xDF], [0x53, 0x53]);
         assert_eq!(upper[&0xFB05], [0x53, 0x54]);
         assert_eq!(upper[&0xFB06], [0x53, 0x54]);
@@ -3259,7 +3279,7 @@ mod xpath_tests {
 
     #[test]
     fn frozen_case_relation_is_direct_and_never_transitively_closed() {
-        let variants = xpath_case_variants(&xpath_case_mappings());
+        let variants = xpath_case_variants(&full_case_mappings());
         for (left, right, expected) in [
             (0x69, 0x131, true),    // i and dotless i share uppercase I.
             (0x69, 0x130, false),   // Dotted I has a full two-character lower image.

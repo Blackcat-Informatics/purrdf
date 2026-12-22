@@ -63,6 +63,17 @@ impl Pack {
         if self.bodies.0.len().saturating_add(bytes.len()) > self.limit {
             self.flush(writer)?;
         }
+        self.describe(member, media, bytes.len())?;
+        self.bodies.write_all(bytes)?;
+        Ok(())
+    }
+
+    fn describe(
+        &mut self,
+        member: Member,
+        media: Option<&str>,
+        length: usize,
+    ) -> Result<(), SegmentWriteError> {
         let directory = &mut self.directory;
         head::write_head(directory, head::ARRAY, 3)?;
         let kind = match member {
@@ -80,7 +91,7 @@ impl Pack {
                 if blob {
                     write_option(directory, media, head::write_text)?;
                 }
-                self.unit_bytes += bytes.len() as u64;
+                self.unit_bytes += length as u64;
                 push(&mut self.units, (digest, self.count)).map_err(io::Error::other)?;
             }
             Member::Recipe(name, count) => {
@@ -90,21 +101,25 @@ impl Pack {
                 recipe_content(directory, name, RecipeKind::Value, count)?;
             }
         }
-        head::write_head(directory, head::UNSIGNED, bytes.len() as u64)?;
-        self.bodies.write_all(bytes)?;
+        head::write_head(directory, head::UNSIGNED, length as u64)?;
         self.count += 1;
         Ok(())
+    }
+
+    fn payload(&self, bodies: &[u8]) -> io::Result<Buffer> {
+        let mut payload = Buffer::default();
+        head::write_head(&mut payload, head::ARRAY, 2)?;
+        head::write_head(&mut payload, head::ARRAY, self.count as u64)?;
+        payload.write_all(&self.directory.0)?;
+        head::write_bytes(&mut payload, bodies)?;
+        Ok(payload)
     }
 
     fn flush<W: Write>(&mut self, writer: &mut SegmentWriter<W>) -> Result<(), SegmentWriteError> {
         if self.count == 0 {
             return Ok(());
         }
-        let mut payload = Buffer::default();
-        head::write_head(&mut payload, head::ARRAY, 2)?;
-        head::write_head(&mut payload, head::ARRAY, self.count as u64)?;
-        payload.write_all(&self.directory.0)?;
-        head::write_bytes(&mut payload, &self.bodies.0)?;
+        let payload = self.payload(&self.bodies.0)?;
         let position = writer.range.count().get() - 1;
         writer.append(FrameType::Pack, &payload.0, |output| {
             head::write_head(output, head::ARRAY, 2)?;
@@ -113,10 +128,12 @@ impl Pack {
         })?;
         if let Some(index) = &mut writer.index {
             for (digest, member) in self.units.drain(..) {
-                index
-                    .content
-                    .record_unit(digest, position, member)
-                    .map_err(io::Error::other)?;
+                if let Err(error) = index.content.record_unit(digest, position, member) {
+                    // The frame is already written, so closing could now
+                    // publish an incomplete member directory.
+                    writer.head = None;
+                    return Err(io::Error::other(error).into());
+                }
             }
         }
         self.directory.0.clear();
@@ -125,6 +142,13 @@ impl Pack {
         self.unit_bytes = 0;
         Ok(())
     }
+}
+
+pub(super) fn private_blob(bytes: &[u8]) -> Result<(Digest, Buffer), SegmentWriteError> {
+    let digest = unit_digest(bytes);
+    let mut pack = Pack::unbounded();
+    pack.describe(Member::Blob(digest), None, bytes.len())?;
+    Ok((digest, pack.payload(bytes)?))
 }
 
 fn emit_unit<W: Write>(
@@ -264,6 +288,8 @@ pub struct PackWritten {
     /// no map from digest to frame; a caller that reads members back by
     /// digest keeps this list with [`Self::offset`].
     pub members: Vec<Digest>,
+    /// Ordinary frame position within the segment, for indexes over this pack.
+    pub position: u64,
     /// Byte offset of the pack frame, with the origin of [`SegmentWriter::position`].
     pub offset: u64,
     /// Encoded length of the pack frame in bytes, excluding any parity frame
@@ -274,17 +300,18 @@ pub struct PackWritten {
 impl<W: Write> SegmentWriter<W> {
     /// Append one pack holding `members` in the order given.
     ///
-    /// The members' bytes may total at most `target_size`; the frame adds its
-    /// directory around them. The pack is assembled in memory, so `target_size`
-    /// also bounds that buffer. A canonical writer cuts packs at a fixed bound
-    /// instead, and a segment written this way is not canonical.
+    /// `target_size` bounds the sum of member body bytes. Member labels,
+    /// digests and the directory add to the in-memory and encoded sizes.
+    /// A segment written by this operation uses caller-directed pack boundaries.
     ///
     /// # Errors
     /// Returns [`SegmentWriteError::EmptyPack`] for no members,
+    /// [`SegmentWriteError::EmptyPackChunk`] for a chunk with no bytes,
     /// [`SegmentWriteError::PackTooLarge`] when the member bytes exceed
     /// `target_size`, and [`SegmentWriteError::IncompleteFrame`] after a failed
-    /// write. A refused call writes nothing. A range or sink error may leave a
-    /// partial frame.
+    /// write. Input refusals leave the sink unchanged. A sink failure can leave
+    /// a partial frame. Failure to record an already written pack leaves the
+    /// writer unusable for appending or closing.
     pub fn add_pack(
         &mut self,
         members: &[PackMember<'_>],
@@ -296,6 +323,12 @@ impl<W: Write> SegmentWriter<W> {
         if self.head.is_none() {
             return Err(SegmentWriteError::IncompleteFrame);
         }
+        if let Some(member) = members
+            .iter()
+            .position(|member| matches!(member, PackMember::Chunk(bytes) if bytes.is_empty()))
+        {
+            return Err(SegmentWriteError::EmptyPackChunk { member });
+        }
         // A saturated total still exceeds every target, so the refusal holds.
         let required = members.iter().fold(0_u64, |sum, member| {
             sum.saturating_add(member_bytes(member).len() as u64)
@@ -306,6 +339,7 @@ impl<W: Write> SegmentWriter<W> {
             return Err(SegmentWriteError::PackTooLarge { required, target });
         }
         let offset = self.position();
+        let position = self.range.count().get() - 1;
         let mut pack = Pack::unbounded();
         let mut digests = Vec::new();
         digests
@@ -326,6 +360,7 @@ impl<W: Write> SegmentWriter<W> {
         pack.flush(self)?;
         Ok(PackWritten {
             members: digests,
+            position,
             offset,
             length: self.positions.last_pack_length(),
         })

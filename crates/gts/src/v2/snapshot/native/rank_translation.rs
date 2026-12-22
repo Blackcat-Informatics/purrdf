@@ -50,7 +50,7 @@ struct Paths<'a, 'm, R> {
     member_cache: BlockCache,
     member: &'m ShardMember,
     terms: [FamilyTree<'m>; 2],
-    blanks: Option<FamilyTree<'static>>,
+    manifest: &'m NativeShardSet,
 }
 
 impl<R: SnapshotRangeInput> Paths<'_, '_, R> {
@@ -116,22 +116,25 @@ impl<R: SnapshotRangeInput> Paths<'_, '_, R> {
         source: Side,
         position: u64,
     ) -> Result<Lookup<u64>, SnapshotError> {
-        let Some(tree) = self.blanks else {
+        let Some(map) = self.member.mapping else {
             return Ok(Lookup::Absent);
         };
-        let target = match source {
-            Side::Member => Target::Keys(Key::Graph(position), Key::Graph(position)),
-            Side::Set => Target::All,
+        let key = Key::Graph(position);
+        let (root, target) = match (source, map.inverse) {
+            (Side::Member, _) => (map.forward, Target::Keys(key, key)),
+            (Side::Set, Some(inverse)) => (inverse, Target::Keys(key, key)),
+            (Side::Set, None) => (map.forward, Target::All),
         };
+        let tree = self.manifest.family(Family::BlankMap, root, map.count);
         let mut result = Lookup::Absent;
         let mut checked = self.walk(local, Side::Set, tree, target, |_, r| {
             let Record::BlankMapping(a, b) = r else {
                 return Err(SnapshotError::Structure);
             };
-            let (from, to) = if source == Side::Member {
-                (a, b)
-            } else {
+            let (from, to) = if matches!(target, Target::All) {
                 (b, a)
+            } else {
+                (a, b)
             };
             if from == position {
                 result = Lookup::Found(to);
@@ -164,7 +167,7 @@ impl<'a, 'm, R: SnapshotRangeInput> RankTranslator<'a, 'm, R> {
     pub(super) fn new(
         set: &'a mut SnapshotReader<R>,
         set_cache: &'a mut BlockCache,
-        manifest: &NativeShardSet,
+        manifest: &'m NativeShardSet,
         member: &'m ShardMember,
         layout: &'m NativeManifest<'_>,
     ) -> Result<Self, SnapshotError> {
@@ -181,9 +184,7 @@ impl<'a, 'm, R: SnapshotRangeInput> RankTranslator<'a, 'm, R> {
                         .family(Family::Terms)
                         .ok_or(SnapshotError::Structure)?,
                 ],
-                blanks: member
-                    .mapping
-                    .map(|m| manifest.family(Family::BlankMap, m.root, m.count)),
+                manifest,
             },
             known: Default::default(),
             scratch: BoundedBytes(Vec::new(), limit),

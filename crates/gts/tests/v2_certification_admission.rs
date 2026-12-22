@@ -11,219 +11,26 @@
 #[path = "support/p11.rs"]
 mod p11;
 use p11::load;
+#[path = "support/p11_carrier.rs"]
+mod carrier;
+use carrier::{Carrier, HEADER, array, judge, reason};
 use purrdf_gts::v2::{
-    FrameField, FrameRecordFinding, FrameType, Header, Item, MalformedReason, Range, RdfGraph,
-    ReadCapacity, ReadGraph, read,
+    self, FrameRecordFinding, Header, Item, MalformedReason, RdfGraph, ReadCapacity, ReadGraph,
+    read,
 };
-use purrdf_hash::hex;
 use purrdf_lex::{
-    cbor::{self, Value, head},
+    cbor::{Value, head},
     json,
 };
-
-const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(1);
-
-const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-
-/// The editable parts of a carrier; `assemble` repairs digests, identifiers
-/// and the commit root after each edit.
-#[derive(Clone)]
-struct Carrier {
-    prefix: Vec<u8>,
-    certification: Vec<Value>,
-    statement: Vec<Value>,
-    /// Appended to the encoded statement after re-encoding.
-    statement_suffix: Vec<u8>,
-    /// Payload length after zero padding, when larger than the record.
-    payload_length: usize,
-    frame_signatures: Vec<u8>,
-    /// The certification frame's storage record.
-    frame_storage: Vec<u8>,
-    commit_count: u8,
-    index_after_commit: bool,
-}
-
-fn array(value: &Value) -> Vec<Value> {
-    let Value::Array(items) = value else {
-        panic!("expected an array")
-    };
-    items.clone()
-}
-
-impl Carrier {
-    fn parse(file: &[u8], offset: usize) -> Self {
-        let header = Item::first(&file[offset..]).unwrap().unwrap();
-        assert_eq!(header.bytes(), HEADER);
-        let frame = Item::first(&file[offset + HEADER.len()..])
-            .unwrap()
-            .unwrap()
-            .frame()
-            .unwrap()
-            .unwrap();
-        let payload = head::read_bytes(&mut frame.field(FrameField::Payload)).unwrap();
-        let certification = array(&cbor::decode(payload, cbor::Limits::default()).unwrap());
-        let statement = certification[0].as_bytes().unwrap();
-        let statement = array(&cbor::decode(statement, cbor::Limits::default()).unwrap());
-        Self {
-            prefix: file[..offset].to_vec(),
-            certification,
-            statement,
-            statement_suffix: Vec::new(),
-            payload_length: 0,
-            frame_signatures: vec![0x80],
-            frame_storage: vec![0x81, 1],
-            commit_count: 1,
-            index_after_commit: false,
-        }
-    }
-
-    fn assemble(&self) -> Vec<u8> {
-        let mut statement = cbor::encode(&Value::Array(self.statement.clone()));
-        statement.extend_from_slice(&self.statement_suffix);
-        let mut certification = self.certification.clone();
-        certification[0] = Value::Bytes(statement);
-        let mut payload = cbor::encode(&Value::Array(certification));
-        if self.payload_length > payload.len() {
-            payload.resize(self.payload_length, 0);
-        }
-        let opener = Header::decode(Item::first(&HEADER).unwrap().unwrap())
-            .unwrap()
-            .identifier()
-            .unwrap();
-        let mut out = self.prefix.clone();
-        out.extend_from_slice(&HEADER);
-        let certification = linked_frame(
-            FrameType::Certification,
-            &[0x80],
-            &payload,
-            &self.frame_signatures,
-            &self.frame_storage,
-            &opener,
-        );
-        out.extend_from_slice(&certification.0);
-        let mut range = Range::new(&opener);
-        range.append(&certification.1).unwrap();
-        let mut content = vec![0x82, self.commit_count];
-        head::write_bytes(&mut content, &range.root()).unwrap();
-        let commit = linked_frame(
-            FrameType::Commit,
-            &content,
-            &[],
-            &[0x80],
-            &[0x81, 1],
-            &certification.1,
-        );
-        out.extend_from_slice(&commit.0);
-        if self.index_after_commit {
-            // The index's own claims are not judged here; its placement is.
-            out.extend(
-                linked_frame(
-                    FrameType::Index,
-                    &content,
-                    &[0x80],
-                    &[0x80],
-                    &[0x81, 1],
-                    &commit.1,
-                )
-                .0,
-            );
-        }
-        out
-    }
-}
-
-/// Encode a plainly stored frame and its identifier after `predecessor`.
-fn linked_frame(
-    kind: FrameType,
-    content: &[u8],
-    payload: &[u8],
-    signatures: &[u8],
-    storage: &[u8],
-    predecessor: &[u8; 32],
-) -> (Vec<u8>, [u8; 32]) {
-    let mut bytes = vec![0x8b, 2, kind as u8];
-    bytes.extend([
-        0xf4 + u8::from(kind.critical()),
-        0xf4 + u8::from(kind.transparent()),
-    ]);
-    bytes.extend_from_slice(content);
-    head::write_head(&mut bytes, head::UNSIGNED, payload.len() as u64).unwrap();
-    head::write_bytes(
-        &mut bytes,
-        &purrdf_hash::blake3::derive_key("gts2 payload", payload),
-    )
-    .unwrap();
-    bytes.extend_from_slice(storage);
-    head::write_bytes(&mut bytes, payload).unwrap();
-    head::write_bytes(&mut bytes, &[0; 32]).unwrap();
-    bytes.extend_from_slice(signatures);
-    let identifier = Item::first(&bytes)
-        .unwrap()
-        .unwrap()
-        .frame()
-        .unwrap()
-        .unwrap()
-        .check_link(predecessor, None, REGISTRY)
-        .computed_identifier
-        .unwrap();
-    let end = bytes.len() - signatures.len();
-    bytes[end - 32..end].copy_from_slice(&identifier);
-    (bytes, identifier)
-}
-
-/// The step and reason of the first generic finding at the certification,
-/// and the commit's R13 findings.
-fn judge(file: &[u8], offset: usize) -> (Option<(u64, MalformedReason)>, Vec<FrameRecordFinding>) {
-    let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
-        panic!("a v2 file")
-    };
-    let frame_at = |graph: &RdfGraph<'_>, at: usize| {
-        let wire = graph
-            .frame_wire
-            .iter()
-            .find(|wire| wire.offset == at)
-            .unwrap();
-        (wire.segment, wire.position, wire.length)
-    };
-    let (segment, position, length) = frame_at(&graph, offset + HEADER.len());
-    let malformed = |findings: Vec<FrameRecordFinding>| {
-        findings.into_iter().find_map(|finding| match finding {
-            FrameRecordFinding::Malformed(reason) => Some(reason),
-            _ => None,
-        })
-    };
-    let envelope = malformed(
-        graph
-            .frame_envelope_findings(segment, position)
-            .unwrap()
-            .collect(),
-    );
-    let content = malformed(
-        graph
-            .frame_content_findings(segment, position)
-            .unwrap()
-            .collect(),
-    );
-    assert!(envelope.is_none() || content.is_none(), "one step reports");
-    let first = envelope
-        .map(|reason| (4, reason))
-        .or_else(|| content.map(|reason| (11, reason)));
-    let commit = frame_at(&graph, offset + HEADER.len() + length);
-    let commit = graph
-        .frame_commit_findings(commit.0, commit.1)
-        .unwrap()
-        .collect();
-    (first, commit)
-}
 
 /// The content findings a forward read reports at the first frame after an
 /// opener, in arrival order, after feeding `file` whole.
 fn forward_findings(file: &[u8]) -> Vec<MalformedReason> {
-    let mut stream = purrdf_gts::v2::forward::Stream::new(ReadCapacity::default());
+    let mut stream = v2::forward::Stream::new(ReadCapacity::default());
     let mut findings = Vec::new();
     stream
         .feed(file, |event| {
-            if let purrdf_gts::v2::forward::Event::MalformedContent {
+            if let v2::forward::Event::MalformedContent {
                 position: 1, cause, ..
             } = event
             {
@@ -234,138 +41,34 @@ fn forward_findings(file: &[u8]) -> Vec<MalformedReason> {
     findings
 }
 
-fn reason(name: &str) -> MalformedReason {
-    match name {
-        "forbidden_combination" => MalformedReason::ForbiddenCombination,
-        "out_of_range" => MalformedReason::OutOfRange,
-        "wrong_length" => MalformedReason::WrongLength,
-        "inconsistent_counts" => MalformedReason::InconsistentCounts,
-        "unordered_or_repeated" => MalformedReason::UnorderedOrRepeated,
-        "unregistered_value" => MalformedReason::UnregisteredValue,
-        other => panic!("unexpected reason {other}"),
-    }
-}
-
-/// Apply one frozen edit to the archival carrier.
-fn edit(carrier: &mut Carrier, label: &str) {
-    let statement = &mut carrier.statement;
-    let certification = &mut carrier.certification;
-    match label {
-        "valid" => {}
-        "outer-signature" => {
-            // A shape-valid P6 signature record: algorithm, key identifier, value.
-            let mut list = vec![0x81, 0x83, 2];
-            head::write_bytes(&mut list, &[7; 32]).unwrap();
-            head::write_bytes(&mut list, &[9; 64]).unwrap();
-            carrier.frame_signatures = list;
-        }
-        "domain" => {
-            statement[0] = Value::Text("gts2 certified".to_owned());
-            statement[1] = Value::from(0_u64);
-        }
-        "revision" => statement[1] = Value::from(0_u64),
-        "width" => statement[3] = Value::Bytes(vec![0; 31]),
-        "count" => {
-            let mut signatures = array(&certification[1]);
-            signatures.pop();
-            certification[1] = Value::Array(signatures);
-        }
-        "role-order" => {
-            let mut signers = array(&statement[9]);
-            signers.reverse();
-            statement[9] = Value::Array(signers);
-        }
-        "policy" => statement[2] = Value::from(3_u64),
-        "timestamp" => certification[2] = Value::Array(vec![Value::from(1_u64)]),
-        "crls" => certification[3] = Value::Array(vec![Value::Bytes(vec![0x30]); 17]),
-        "payload" => carrier.payload_length = 1_048_577,
-        "trailing" => carrier.statement_suffix.push(0),
-        "placement" => carrier.index_after_commit = true,
-        "count-at-commit" => carrier.commit_count = 0,
-        other => panic!("unexpected edit {other}"),
-    }
-}
-
-/// Apply the edits of a named negative case to its source file.
-fn negative_file(case: &json::Value, offset: usize) -> Vec<u8> {
-    let mut raw = load(&format!("{}.gts", case["source"].as_str().unwrap()));
-    if let Some(replacement) = case.get("replace_carrier").and_then(json::Value::as_str) {
-        raw.truncate(offset);
-        raw.extend(load(replacement));
-    }
-    for patch in case
-        .get("patches")
-        .and_then(json::Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let patch = patch.as_array().unwrap();
-        let at = patch[0].as_u64().unwrap() as usize;
-        let value = hex::decode(patch[1].as_str().unwrap()).unwrap();
-        raw[at..at + value.len()].copy_from_slice(&value);
-    }
-    assert_eq!(
-        hex::encode(&purrdf_hash::sha2::Sha256::digest(&raw)),
-        case["sha256"].as_str().unwrap()
-    );
-    raw
-}
-
 /// Protects P11 §1.1: each admission case's first generic finding, step and
 /// independent commit finding, with no DER, signature or trust evaluation.
 #[test]
 fn every_certification_admission_case_has_its_first_generic_finding() {
-    let admission = json::read(include_str!("fixtures/v2/P11/admission.json")).unwrap();
-    let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
     let negative = json::read(include_str!("fixtures/v2/P11/negative.json")).unwrap();
-    let archival = manifest["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["wire"].as_str() == Some("archival-1.gts"))
-        .unwrap();
-    let offset = archival["head"][0].as_u64().unwrap() as usize;
-    let original = load("archival-1.gts");
-    let carrier = Carrier::parse(&original, offset);
-    assert_eq!(
-        carrier.assemble(),
-        original,
-        "the repair reproduces the frozen carrier"
-    );
-
-    let cases = admission["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 17);
-    for case in cases {
+    carrier::cases(|case, file, offset, explicit| {
         let label = case["label"].as_str().unwrap();
-        let file = if let Some(name) = case.get("negative_case").and_then(json::Value::as_str) {
-            // Malformed cryptographic material is opaque to the generic read.
-            let named = negative["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["name"].as_str() == Some(name))
-                .unwrap();
+        if let Some(index) = explicit {
             assert_eq!(
-                named["expect"]["status"].as_str(),
+                negative["cases"][index]["expect"]["status"].as_str(),
                 case["explicit_status"].as_str(),
                 "{label}: explicit verification runs in v2_certification"
             );
-            negative_file(named, offset)
-        } else {
-            let mut edited = carrier.clone();
-            edit(&mut edited, label);
-            edited.assemble()
-        };
-        let (first, commit) = judge(&file, offset);
+        }
+        let (first, commit) = judge(file, offset);
         let expected = case
             .get("reason")
             .and_then(json::Value::as_str)
-            .map(|name| (case["step"].as_u64().unwrap(), reason(name)));
-        assert_eq!(first, expected, "{label}");
+            .map(|name| (case["step"].as_u64().unwrap(), name));
+        assert_eq!(
+            first.map(|(step, why)| (step, reason(why))),
+            expected,
+            "{label}"
+        );
         // The forward read reports the same content finding; a placement
         // finding arrives with the contrary item.
-        let forward = expected.filter(|&(step, _)| step == 11).map(|(_, why)| why);
-        assert_eq!(forward_findings(&file), Vec::from_iter(forward), "{label}");
+        let forward = first.filter(|&(step, _)| step == 11).map(|(_, why)| why);
+        assert_eq!(forward_findings(file), Vec::from_iter(forward), "{label}");
         let independent = match case
             .get("independent_step_13")
             .and_then(json::Value::as_str)
@@ -375,7 +78,7 @@ fn every_certification_admission_case_has_its_first_generic_finding() {
             None => vec![],
         };
         assert_eq!(commit, independent, "{label}");
-    }
+    });
 }
 
 /// Protects the placement rule's neighbours: a carrier at the start of a
@@ -453,6 +156,37 @@ fn a_carrier_is_placed_after_a_nonzero_boundary_and_ends_at_its_commit() {
     assert_eq!(forward_findings(&at_start), forbidden);
 }
 
+/// The bytes of an opaque item cannot stand in for the carrier's opener,
+/// even if its last bytes match and the frame links to the real opener.
+#[test]
+fn the_minimal_header_must_be_the_adjacent_top_level_item() {
+    use v2::forward::{Event, Stream};
+    let (offset, original) = archival();
+    let mut carrier = Carrier::parse(&original, offset);
+    carrier.prefix = HEADER.to_vec();
+    for hidden in [false, true] {
+        if hidden {
+            // The assembled header becomes the body of this byte string.
+            carrier.prefix.extend(HEADER);
+            head::write_head(&mut carrier.prefix, head::BYTES, HEADER.len() as u64).unwrap();
+        }
+        let start = carrier.prefix.len();
+        carrier.statement[7] = Value::from(start as u64);
+        let file = carrier.assemble();
+        let expected = hidden.then_some(MalformedReason::ForbiddenCombination);
+        assert_eq!(judge(&file, start).0, expected.map(|why| (11, why)));
+        let mut findings = Vec::new();
+        Stream::new(ReadCapacity::default())
+            .feed(&file, |event| {
+                if let Event::MalformedContent { cause, .. } = event {
+                    findings.push(cause.reason);
+                }
+            })
+            .unwrap();
+        assert_eq!(findings, expected.as_slice());
+    }
+}
+
 /// The archival carrier's offset in its frozen file, and the file.
 fn archival() -> (usize, Vec<u8>) {
     let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
@@ -464,6 +198,58 @@ fn archival() -> (usize, Vec<u8>) {
         .unwrap();
     let offset = archival["head"][0].as_u64().unwrap() as usize;
     (offset, load("archival-1.gts"))
+}
+
+/// A structurally admitted carrier grants no authority over a source index.
+/// Exclusion needs both a complete comparison and an authenticated prefix.
+#[test]
+fn a_carrier_cannot_authorize_a_rewritten_or_incomplete_index() {
+    use purrdf_hash::hex::{decode, decode_32};
+    use v2::{
+        BindingSourceProbe, BindingSourceRead, HeldKey, ReadLimits, SignatureInputs, SourceDecision,
+    };
+
+    let descriptions = json::read(include_str!("fixtures/v2/P5/source-index.json")).unwrap();
+    let complete = descriptions["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let key = &complete["read"]["held_keys"][0];
+    let key_id = decode_32(key[0].as_str().unwrap()).unwrap();
+    let public = decode(key[2].as_str().unwrap()).unwrap();
+    let keys = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: key[1].as_u64().unwrap(),
+            public_key: &public,
+        }],
+    );
+    let (offset, wire) = archival();
+    let mut carrier = Carrier::parse(&wire, offset);
+    let complete = include_bytes!("fixtures/v2/P5/source-index.all.bin").as_slice();
+    let omitted = include_bytes!("fixtures/v2/P5/source-index.omitted.bin").as_slice();
+    let mut rewritten = complete.to_vec();
+    *rewritten.last_mut().unwrap() ^= 1;
+    let audience = b"example";
+    for (prefix, expected) in [
+        (complete, SourceDecision::Restrict),
+        (&rewritten, SourceDecision::Order),
+        (omitted, SourceDecision::Scan),
+    ] {
+        carrier.prefix = prefix.to_vec();
+        carrier.statement[7] = Value::from(prefix.len() as u64);
+        let file = carrier.assemble();
+        assert_eq!(judge(&file, prefix.len()), (None, vec![]));
+        let read =
+            BindingSourceRead::read(&file, ReadLimits::default(), &keys, None, audience).unwrap();
+        let index = read.indexes(audience).next().unwrap();
+        let probe = BindingSourceProbe::TermIri("urn:s");
+        let plan = read.select(index, audience, probe, u64::MAX, 2).unwrap();
+        assert_eq!(plan.decision, expected);
+    }
 }
 
 /// Every content finding the whole read reports at the certification.
@@ -583,7 +369,7 @@ fn a_storage_item_after_the_carrier_commit_is_contrary_to_its_placement() {
 /// rather than of unknown type, and the unedited carrier reads clean.
 #[test]
 fn a_registry_three_carrier_refuses_unassigned_revisions_and_tags() {
-    use purrdf_gts::v2::forward::{Event, Stream};
+    use v2::forward::{Event, Stream};
     let (offset, original) = archival();
     let carrier = Carrier::parse(&original, offset);
     let with = |field: usize, value: Value| {
@@ -624,12 +410,12 @@ fn a_registry_three_carrier_refuses_unassigned_revisions_and_tags() {
 
 /// The fold records a forward read delivers for the carrier at position one,
 /// in arrival order, after feeding `file` whole.
-fn carrier_folds(file: &[u8], offset: usize) -> Vec<purrdf_gts::v2::forward::FrameFoldResult> {
-    let mut stream = purrdf_gts::v2::forward::Stream::new(ReadCapacity::default());
+fn carrier_folds(file: &[u8], offset: usize) -> Vec<v2::forward::FrameFoldResult> {
+    let mut stream = v2::forward::Stream::new(ReadCapacity::default());
     let mut folds = Vec::new();
     stream
         .feed(file, |event| {
-            if let purrdf_gts::v2::forward::Event::Fold(record) = event
+            if let v2::forward::Event::Fold(record) = event
                 && record.position == 1
                 && record.offset == (offset + HEADER.len()) as u64
             {
@@ -641,15 +427,12 @@ fn carrier_folds(file: &[u8], offset: usize) -> Vec<purrdf_gts::v2::forward::Fra
 }
 
 /// The replacement records a forward read delivers for the carrier.
-fn carrier_replacements(
-    file: &[u8],
-    offset: usize,
-) -> Vec<purrdf_gts::v2::forward::FrameFoldResult> {
-    let mut stream = purrdf_gts::v2::forward::Stream::new(ReadCapacity::default());
+fn carrier_replacements(file: &[u8], offset: usize) -> Vec<v2::forward::FrameFoldResult> {
+    let mut stream = v2::forward::Stream::new(ReadCapacity::default());
     let mut replaced = Vec::new();
     stream
         .feed(file, |event| {
-            if let purrdf_gts::v2::forward::Event::FoldReplaced(record) = event
+            if let v2::forward::Event::FoldReplaced(record) = event
                 && record.offset == (offset + HEADER.len()) as u64
             {
                 replaced.push(record);
@@ -659,8 +442,8 @@ fn carrier_replacements(
     replaced
 }
 
-fn carries_placement_finding(record: &purrdf_gts::v2::forward::FrameFoldResult) -> bool {
-    use purrdf_gts::v2::forward::{ContentFinding, FrameFold};
+fn carries_placement_finding(record: &v2::forward::FrameFoldResult) -> bool {
+    use v2::forward::{ContentFinding, FrameFold};
     matches!(record.state, FrameFold::Opaque(_))
         && matches!(record.findings.content, Some(ContentFinding::Malformed(_)))
 }
@@ -699,7 +482,7 @@ fn a_late_contrary_frame_replaces_the_carrier_fold_record() {
 /// carrier's placement finding.
 #[test]
 fn a_consumer_folding_events_by_position_holds_each_position_once() {
-    use purrdf_gts::v2::forward::{Event, Stream};
+    use v2::forward::{Event, Stream};
     let (offset, original) = archival();
     let mut indexed = Carrier::parse(&original, offset);
     indexed.index_after_commit = true;
@@ -796,7 +579,7 @@ fn secure_forward_judges_a_misplaced_carrier_as_the_whole_read_does() {
 /// caller declares the end, and the complete file reports none.
 #[test]
 fn the_declared_end_projection_carries_the_misplaced_carrier() {
-    use purrdf_gts::v2::forward::{FrameFoldChange, ResultCursor};
+    use v2::forward::{FrameFoldChange, ResultCursor};
     let (offset, original) = archival();
     let frame_end = offset
         + HEADER.len()
@@ -806,7 +589,7 @@ fn the_declared_end_projection_carries_the_misplaced_carrier() {
             .bytes()
             .len();
     let misplaced = |file: &[u8], end: bool| {
-        let mut stream = purrdf_gts::v2::forward::Stream::new(ReadCapacity::default());
+        let mut stream = v2::forward::Stream::new(ReadCapacity::default());
         stream.feed(file, |_| {}).unwrap();
         let mut found = false;
         stream
@@ -1036,6 +819,20 @@ fn list_counts_are_checked_before_list_elements() {
             Some((11, MalformedReason::InconsistentCounts)),
             "statement list {slot}"
         );
+        // The malformed row precedes the outer signature count.
+        let mut edited = carrier.clone();
+        let mut rows = array(&edited.statement[slot]);
+        let mut row = array(&rows[0]);
+        row[1] = Value::Bytes(vec![0; 63]);
+        rows[0] = Value::Array(row);
+        edited.statement[slot] = Value::Array(rows);
+        edited.certification[1] = Value::Array(Vec::new());
+        let file = edited.assemble();
+        assert_eq!(
+            judge(&file, offset).0,
+            Some((11, MalformedReason::WrongLength))
+        );
+        assert_eq!(forward_findings(&file), [MalformedReason::WrongLength]);
     }
 }
 
@@ -1088,13 +885,21 @@ fn a_healed_carrier_is_placed_by_the_same_budget_as_a_linked_one() {
     }
 }
 
-/// The carrier record that the result of a forward read holds after feeding
-/// `file` whole and observing its end.
-fn carrier_at_end(file: &[u8], offset: usize) -> Option<purrdf_gts::v2::forward::FrameFoldResult> {
-    use purrdf_gts::v2::forward::{FrameFoldChange, ResultCursor, Stream};
+/// A replacement can settle during feed or at the declared end. The
+/// original delivery by itself is not a replacement.
+fn carrier_at_end(file: &[u8], offset: usize) -> Option<v2::forward::FrameFoldResult> {
+    use v2::forward::{FrameFoldChange, ResultCursor, Stream};
     let mut stream = Stream::new(ReadCapacity::default());
-    stream.feed(file, |_| {}).unwrap();
     let mut held = None;
+    stream
+        .feed(file, |event| {
+            if let v2::forward::Event::FoldReplaced(record) = event
+                && record.offset == (offset + HEADER.len()) as u64
+            {
+                held = Some(record);
+            }
+        })
+        .unwrap();
     stream
         .result_delta(true, &mut ResultCursor::default(), |change| {
             if let FrameFoldChange::Set(record) = change
@@ -1107,18 +912,15 @@ fn carrier_at_end(file: &[u8], offset: usize) -> Option<purrdf_gts::v2::forward:
     held
 }
 
-/// Protects the end projection of a pending recovery: an item after the
-/// commit that the live reader has not yet judged, an item that is no frame
-/// or a frame of an unknown type, replaces the carrier's record with its
-/// placement finding as the live reader does when it judges the item. The
-/// neighbours that are no complete item after the commit, an undelimitable
-/// byte and the unchanged input, project no replacement.
+/// A malformed item can wait for recovery. A later item kind can pass
+/// framing immediately. Both invalidate placement after the commit.
+/// An undelimitable byte and the unchanged input cause no replacement.
 #[test]
 fn an_end_projection_judges_the_carrier_placement_of_the_items_it_holds() {
     let (offset, original) = archival();
     for (name, item) in [
         ("an item that is no frame", &[0x00][..]),
-        ("a frame of an unknown type", &[0x82, 0x0c, 0x80][..]),
+        ("an unknown item kind", &[0x82, 0x0c, 0x80][..]),
     ] {
         let mut file = original.clone();
         file.extend_from_slice(item);

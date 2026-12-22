@@ -27,7 +27,9 @@ pub use arrival::ReferenceFindings;
 pub use fold::{
     MissingReferent, ReferenceFold, ReferenceLocation, ResolvedReferent, StateLocation,
 };
-pub(super) use fold::{ReferenceClaims, StateCatalog};
+pub(super) use fold::{
+    NamedState, ReferenceClaims, ReferenceOrigins, StateCatalog, StateResolution,
+};
 pub(super) use resolution::FrameOwners;
 pub use resolution::{FrameLocation, GroundLeaf, GroundNode, GroundTerm, ResolvedLeaf};
 pub use visibility::{SuppressionClaim, SuppressionKind, SuppressionUnmatched, VisibleFold};
@@ -419,7 +421,16 @@ mod tests {
         );
         assert_eq!(graph.references.suppressions.len(), 1);
         assert_eq!(graph.rdf.lines().count(), 2);
-        assert_eq!(graph.into_complete_rdf().unwrap().lines().count(), 1);
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer
+            .add_rdf_with_references(&graph.rdf, &graph.references)
+            .unwrap();
+        writer.add_commit().unwrap();
+        let bytes = writer.into_inner();
+        let ReadGraph::Second(current) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("expected a generation 2 segment");
+        };
+        assert_eq!(current.into_complete_rdf().unwrap().lines().count(), 1);
     }
 
     #[test]

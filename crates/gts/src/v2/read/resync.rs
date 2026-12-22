@@ -5,6 +5,7 @@ use std::collections::TryReserveError;
 
 use purrdf_hash::blake3::Hasher;
 
+use super::{DecodeErrorKind, GraphReader, HeldItems, RESYNC_MAX_BYTES, ReadError, ReadFailure};
 use crate::FastMap;
 use crate::v2::{
     fields::push,
@@ -149,5 +150,105 @@ pub(in crate::v2) fn past_outcome(expected: &[u8], actual: &[u8; 32]) -> ResyncP
         ResyncPast::Matches
     } else {
         ResyncPast::Differs
+    }
+}
+
+impl<'a> GraphReader<'a, '_> {
+    pub(super) fn count_held_items(
+        &mut self,
+        failed_end: usize,
+        items: &mut HeldItems<'a>,
+    ) -> Result<(), ReadError> {
+        if items.region_counted {
+            return Ok(());
+        }
+        let scan_end = self.scan_end();
+        let limit = failed_end.saturating_add(RESYNC_MAX_BYTES).min(scan_end);
+        let mut offset = if items.complete.is_empty() {
+            failed_end
+        } else {
+            items.complete_end
+        };
+        while offset < limit && self.items < self.item_limit {
+            // The immediate next item's extent can move the decision point
+            // past the byte lookahead. Later items count only within it.
+            let full_input = offset == failed_end || limit == scan_end;
+            let next = if full_input {
+                items.next.take().unwrap_or_else(|| self.next_item(offset))
+            } else {
+                self.delimit_item(limit, offset)
+            };
+            match next {
+                Ok(Some(item)) => {
+                    items.complete.try_reserve(1).map_err(|error| ReadError {
+                        offset,
+                        failure: error.into(),
+                    })?;
+                    self.count_item(offset)?;
+                    offset += item.bytes().len();
+                    items.complete.push_back(item);
+                    items.complete_end = offset;
+                }
+                Ok(None) => break,
+                // The first item at depth `limit + 1` ends the held run at its
+                // first byte; the read decides it as an item of the segment
+                // when it reaches it (P1 section 6.3a).
+                Err(
+                    error @ ReadError {
+                        failure: ReadFailure::ItemDepth { limit, .. },
+                        ..
+                    },
+                ) if limit >= crate::v2::NESTING_LIMIT => {
+                    if full_input {
+                        items.next = Some(Err(error));
+                    }
+                    break;
+                }
+                Err(error) => {
+                    let ReadFailure::Framing(cause) = &error.failure else {
+                        return Err(error);
+                    };
+                    match cause.kind() {
+                        // A held undelimitable region extends to the end of
+                        // the input for the purpose of the item count.
+                        DecodeErrorKind::Malformed(_) => {
+                            self.count_item(offset)?;
+                            items.region_counted = true;
+                            items.next = Some(Err(error));
+                            return Ok(());
+                        }
+                        DecodeErrorKind::Truncated => {
+                            if full_input {
+                                items.next = Some(Err(error));
+                            }
+                        }
+                        _ => return Err(error),
+                    }
+                    break;
+                }
+            }
+        }
+        self.check_item_limit(offset)
+    }
+
+    /// A complete loss waits for both the scan horizon and its first
+    /// witness (P1 §6.7). If the failed request decided that wait, report
+    /// it alongside the refusal found by the subsequent candidate test.
+    pub(super) fn record_scan_failure(&mut self, end: usize, items: &HeldItems<'_>) {
+        let Some(request) = self.source_failure else {
+            return;
+        };
+        let short = self.bytes.len() - end < RESYNC_MAX_BYTES;
+        let truncated = items.complete.is_empty()
+            && matches!(
+                &items.next,
+                Some(Err(ReadError { failure: ReadFailure::Framing(cause), .. }))
+                    if matches!(cause.kind(), DecodeErrorKind::Truncated)
+            );
+        if (short || truncated)
+            && let Some(refusal) = self.graph.item_refusal
+        {
+            self.graph.failed_source = Some((request, refusal.boundary));
+        }
     }
 }

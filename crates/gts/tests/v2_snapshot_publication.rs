@@ -12,7 +12,7 @@ use purrdf_gts::v2::snapshot::{
 use std::io;
 
 const FILE: &[u8] = include_bytes!("fixtures/v2/proposals/snapshot-publication/standalone.bin");
-const PACK: &[u8] = include_bytes!("fixtures/v2/proposals/snapshot-publication/object-pack.bin");
+const PACK: &[u8] = include_bytes!("golden/snapshot/object-pack.bin");
 const BOUNDS: SnapshotBounds = SnapshotBounds {
     blocks: 16,
     requests: 16,
@@ -101,6 +101,22 @@ fn cold_and_forward_open_preserve_the_publication_during_relocation() {
     }
 }
 
+/// Public discovery reads only the terminal locator of a sealed publication.
+#[test]
+fn cold_discovery_leaves_the_private_publication_unavailable() {
+    let file = include_bytes!("fixtures/v2/P8/snapshot-recipient/publication.bin");
+    let mut requests = Vec::new();
+    let mut reader = SnapshotReader::new(file.len() as u64, BOUNDS, |at: u64, out: &mut [u8]| {
+        requests.push((at, out.len()));
+        transport(file, at, out)
+    });
+    assert!(matches!(
+        reader.open(BootstrapRead::Exact, None),
+        Err(SnapshotError::NotPublished)
+    ));
+    assert_eq!(requests, [(file.len() as u64 - 11, 11)]);
+}
+
 #[test]
 fn native_writer_reproduces_the_reference_close_from_existing_layout_receipts() {
     let mut read = SnapshotReader::new(FILE.len() as u64, BOUNDS, |at: u64, out: &mut [u8]| {
@@ -117,6 +133,7 @@ fn native_writer_reproduces_the_reference_close_from_existing_layout_receipts() 
     };
     let writer = SnapshotWriter::new(Vec::new(), prefix as u64, 4096).unwrap();
     let (bytes, pin) = writer.publish(&[offer]).unwrap();
+    assert_eq!(&bytes[..4], &[0x87, 1, 2, 3]);
     assert_eq!(pin, digest(PIN));
     assert_eq!(&FILE[prefix..], bytes);
     // Read the explicit candidate as well as the direct default through the
@@ -158,8 +175,8 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
         decoded: 2018,
         segment: 0,
         position: 0,
-        predecessor: digest("e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc"),
-        identifier: digest("e49263fee5ea3e8187a4b41ee82c7ae27b19048921b43163aca382ae8614d998"),
+        predecessor: digest("5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d"),
+        identifier: digest("a848dc6d5526c03703c7795be5807718bb6b1d8529a16c820c6593fb5a9c1403"),
     };
     for (limit, encoded_limit, expected_requests) in [
         (2017, 1357, 0),
@@ -232,7 +249,16 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
 
 #[test]
 fn competing_offers_reopen_by_selector_within_the_publication_page_budget() {
-    let source = include_bytes!("fixtures/v2/proposals/snapshot-publication/competing.bin");
+    // The two complete publication segments relocate without their source prefix.
+    let source = &include_bytes!("fixtures/v2/proposals/snapshot-publication/competing.bin")[346..];
+    assert!(source.starts_with(FILE));
+    let purrdf_gts::v2::ReadGraph::Second(graph) =
+        purrdf_gts::v2::read(source, purrdf_gts::v2::ReadCapacity::default()).unwrap()
+    else {
+        panic!("generation two")
+    };
+    graph.require_current_registry().unwrap();
+    assert_eq!(graph.snapshot_publications.len(), 2);
     let mut reader = SnapshotReader::new(source.len() as u64, BOUNDS, |at, out: &mut [u8]| {
         transport(source, at, out)
     });
@@ -496,8 +522,8 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
                 1022,
                 905,
                 0,
-                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
-                "6a647beb3d29b768c315cbac4436b44b3c2651af7acf95df2341836acdeaf6e6",
+                "5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d",
+                "0dce7d4bee272a73fb49ae52579c918bc441bda2c334aacdd950d8f9e78c72fa",
             ),
         ),
         (
@@ -507,8 +533,8 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
                 1023,
                 906,
                 1,
-                "6a647beb3d29b768c315cbac4436b44b3c2651af7acf95df2341836acdeaf6e6",
-                "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
+                "0dce7d4bee272a73fb49ae52579c918bc441bda2c334aacdd950d8f9e78c72fa",
+                "e979de982a0e9e4d9e6a6cb18dd605ce645a8eb6e11d1bd4ad037683c1e53c3e",
             ),
         ),
     ];
@@ -520,15 +546,14 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
     };
     for (carrier, declaration, per_request, requests, physical, decoded) in [
         (
-            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-inline.bin")
-                .as_slice(),
+            include_bytes!("golden/snapshot/object-inline.bin").as_slice(),
             occurrence(
                 11,
                 1930,
                 1811,
                 0,
-                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
-                "c803b4ba27c786f964d66dc1faeaa0711fc4bb06440fa39897296259e86d7f51",
+                "5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d",
+                "705d903a7a63f2cbc3b92ab706b687966dac63cd0b8eedeec3cdf6481cecb5e6",
             ),
             1930,
             1,
@@ -536,15 +561,14 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
             2254,
         ),
         (
-            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-recipe.bin")
-                .as_slice(),
+            include_bytes!("golden/snapshot/object-recipe.bin").as_slice(),
             occurrence(
                 2056,
                 198,
                 77,
                 2,
-                "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
-                "bfabe433318251f71150b6e148751a44b3756ef34177dd780435ca5886519587",
+                "e979de982a0e9e4d9e6a6cb18dd605ce645a8eb6e11d1bd4ad037683c1e53c3e",
+                "2e7204510052367ab30e7b221f848737000b2bdfb536b24bcbab68915b0d2add",
             ),
             1023,
             5,
@@ -552,15 +576,14 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
             4142,
         ),
         (
-            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-external.bin")
-                .as_slice(),
+            include_bytes!("golden/snapshot/object-external.bin").as_slice(),
             occurrence(
                 11,
                 120,
                 0,
                 0,
-                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
-                "bb74a9fb595cb5117e5ac1c230c90c2cb92200c4a57df04fac5117ca68eda3e1",
+                "5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d",
+                "ed4c29c64c6a5bd6dada9c5d5f98574b281c56f9366989f5f0ea1aa788bd5889",
             ),
             420,
             5,
@@ -617,8 +640,8 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
 fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_close() {
     use purrdf_gts::v2::forward::{Event, Stream};
     use purrdf_gts::v2::{IndexStorageItem, IndexStorageProblem, ReadCapacity, ReadGraph, read};
-    let source = include_bytes!("fixtures/v2/proposals/snapshot-publication/source.bin");
-    let mut appended = [source.as_slice(), FILE].concat();
+    let mut appended = include_bytes!("golden/snapshot/publication.bin").to_vec();
+    let pin = digest("c4658f4342b3f9a5cce130cf5029243e05f4457e2fd581b62cf64ffdb02afcfe");
     let end = appended.len() as u64;
     // The distinct trailing segment contributes a blob and cannot recreate the original state.
     let mut trailing = purrdf_gts::v2::SegmentWriter::new(&mut appended).unwrap();
@@ -631,7 +654,8 @@ fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_clos
         let ReadGraph::Second(graph) = read(&appended, ReadCapacity::default()).unwrap() else {
             panic!("generation two");
         };
-        let state = digest("554eb5e79a31d24a6e915dd0a32568bce2d3b950dd8da4f014ffb36fba1a1d62");
+        graph.require_current_registry().unwrap();
+        let state = digest("e1ee70b3e4998803c4da4c160166ea2863247382c3044283822de594ccd494a5");
         assert_eq!(
             graph
                 .read_state(&state)
@@ -667,10 +691,10 @@ fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_clos
             assert_eq!(publications.len(), 1);
             assert_eq!(
                 (publications[0].0, publications[0].1.publication()),
-                (end, digest(PIN))
+                (end, pin)
             );
             assert_eq!(graph.index_storage_findings, []);
-            assert!(graph.read_state(&digest(PIN)).unwrap().is_some());
+            assert!(graph.read_state(&pin).unwrap().is_some());
         } else {
             assert_eq!(publications, []);
             assert!(
@@ -680,6 +704,221 @@ fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_clos
                     .any(|f| f.item == IndexStorageItem::SnapshotLocator
                         && f.problem == IndexStorageProblem::ClaimMismatch)
             );
+        }
+    }
+}
+
+fn catalog_with_large_payload() -> (
+    Vec<u8>,
+    [u8; 32],
+    SnapshotLocation,
+    SnapshotLocation,
+    Vec<u8>,
+) {
+    use purrdf_gts::v2::snapshot::SnapshotBinding;
+    use purrdf_lex::cbor::head;
+    let mut writer = SnapshotWriter::new(Vec::new(), 0, 8192).unwrap();
+    let mut body = Vec::new();
+    head::write_bytes(&mut body, &[0; 4096]).unwrap();
+    let payload = writer.append_block(&body).unwrap();
+    // One required primary and its projection for class 64.
+    let mut page = vec![
+        0x83, 4, 0, 0x82, 0x82, 0x43, 1, 9, 1, 0x84, 1, 2, 0x81, 0x18, 64,
+    ];
+    payload
+        .write_relative(&mut page, writer.position())
+        .unwrap();
+    page.extend([0x82, 0x44, 2, 64, 9, 1, 0x82, 2]);
+    payload
+        .write_relative(&mut page, writer.position())
+        .unwrap();
+    let leaf = writer.append_block(&page).unwrap();
+    let mut offers = Vec::new();
+    for level in [1, 2] {
+        let mut root = vec![0x83, 4, level, 0x81, 0x82, 0x43, 1, 9, 1];
+        leaf.write_relative(&mut root, writer.position()).unwrap();
+        let catalog = writer.append_block(&root).unwrap();
+        let mut manifest = vec![0x88, 0, 1, 0x58, 32];
+        manifest.extend([0; 32]);
+        manifest.extend([0, 0, 0, 0x86]);
+        for family in 0..6 {
+            manifest.extend([0x82, family, 0x82, 3, 0x80]);
+        }
+        manifest.push(0x82);
+        head::push_head(&mut manifest, head::UNSIGNED, 1 << 63);
+        catalog
+            .write_relative(&mut manifest, writer.position())
+            .unwrap();
+        offers.push(SnapshotOffer {
+            binding: SnapshotBinding {
+                state: [level; 32],
+                variant: ProjectionVariant::Visible,
+                manifest: writer.append_block(&manifest).unwrap(),
+                authority: None,
+            },
+            dataset: [0; 32],
+            position: (0, u64::from(level)),
+        });
+    }
+    let (bytes, pin) = writer.publish(&offers).unwrap();
+    (bytes, pin, leaf, payload, body)
+}
+
+/// Only catalog pages have the page ceiling. A future class and a larger
+/// opaque payload remain discoverable without implying support for either.
+#[test]
+fn catalog_capacity_reports_the_deciding_page_or_uncertified_root() {
+    use purrdf_gts::v2::snapshot::{CatalogProblem, DescriptorLimits, native::NativeManifest};
+    let (bytes, pin, leaf, payload, body) = catalog_with_large_payload();
+    let reader = |requests| {
+        SnapshotReader::new(
+            bytes.len() as u64,
+            SnapshotBounds { requests, ..BOUNDS },
+            |at, out: &mut [u8]| transport(&bytes, at, out),
+        )
+    };
+    let mut open = reader(16);
+    let published = open.open(BootstrapRead::Exact, Some(pin)).unwrap();
+    let select = |level| {
+        reader(16)
+            .select(
+                &published,
+                Some(SnapshotSelector::State(
+                    ProjectionVariant::Visible,
+                    [level; 32],
+                )),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let exact = DescriptorLimits {
+        primaries: 1,
+        matches: 1,
+    };
+    assert!(matches!(
+        select(2).required_descriptors(&mut reader(2), 64, exact, None),
+        Err(SnapshotError::Catalog(CatalogProblem::Fence))
+    ));
+    let selected = select(1);
+    NativeManifest::open(&selected).unwrap();
+    let (_, root) = selected.descriptor_catalog().unwrap();
+    let found = selected
+        .required_descriptors(&mut reader(2), 64, exact, None)
+        .unwrap();
+    assert_eq!(found.descriptors.len(), 1);
+    assert_eq!(found.descriptors[0].payload, payload);
+    let certificate = found.certificate.as_ref();
+    assert!(matches!(selected.lookup_descriptor(&mut reader(1), 9, 1),
+        Err(SnapshotError::DescriptorCapacity(loc)) if loc == leaf));
+    for (limits, pin, cert, requests) in [
+        (exact, root, None, 1),
+        (exact, leaf, certificate, 1),
+        (
+            DescriptorLimits {
+                primaries: 0,
+                ..exact
+            },
+            root,
+            None,
+            2,
+        ),
+        (
+            DescriptorLimits {
+                matches: 0,
+                ..exact
+            },
+            leaf,
+            certificate,
+            2,
+        ),
+    ] {
+        assert!(matches!(
+            selected.required_descriptors(&mut reader(requests), 64, limits, cert),
+            Err(SnapshotError::DescriptorCapacity(loc)) if loc == pin
+        ));
+    }
+    let primary = selected
+        .lookup_descriptor(&mut reader(2), 9, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(primary.descriptor, found.descriptors[0]);
+    let block = reader(1).read_block(payload, SnapshotRole::Block).unwrap();
+    assert_eq!(block.body(), body);
+}
+
+/// Two references may follow a descriptor payload. A third spends no request.
+#[test]
+fn descriptor_nesting_counts_only_the_references_below_the_payload() {
+    use purrdf_gts::v2::snapshot::DescriptorRef;
+    let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let mut location = writer.append_block(&[0x80]).unwrap();
+    for _ in 0..3 {
+        let mut body = Vec::new();
+        location
+            .write_relative(&mut body, writer.position())
+            .unwrap();
+        location = writer.append_block(&body).unwrap();
+    }
+    let bytes = writer.into_inner();
+    let mut reader = SnapshotReader::new(bytes.len() as u64, BOUNDS, |at, out: &mut [u8]| {
+        transport(&bytes, at, out)
+    });
+    let entry = DescriptorRef {
+        kind: 9,
+        revision: 1,
+        coverage: 2,
+        payload: location,
+    };
+    let mut block = entry.read_payload(&mut reader).unwrap();
+    let mut withheld = SnapshotReader::new(bytes.len() as u64, BOUNDS, |_, _: &mut [u8]| Ok(None));
+    assert!(matches!(
+        block.read_child(&mut withheld, 0..block.body().len()),
+        Err(SnapshotError::DescriptorWithheld(loc)) if loc.start + loc.encoded == location.start
+    ));
+    for _ in 0..2 {
+        block = block
+            .read_child(&mut reader, 0..block.body().len())
+            .unwrap();
+    }
+    assert_eq!(reader.traffic().requests, 3);
+    assert!(matches!(
+        block.read_child(&mut reader, 0..block.body().len()),
+        Err(SnapshotError::Structure)
+    ));
+    assert_eq!(reader.traffic().requests, 3);
+}
+
+/// A later opener can prevent publication without changing the earlier run.
+#[test]
+fn snapshot_source_checks_every_opener_before_labelling() {
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+    use purrdf_gts::v2::snapshot::ProjectionError;
+    use purrdf_gts::v2::{ReadCapacity, ReadError, ReadFailure, ReadGraph, SegmentWriter, read};
+
+    let mut first = SegmentWriter::new(Vec::new()).unwrap();
+    let state = first.add_commit().unwrap();
+    let prefix = first.into_inner();
+    let mut tail = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    for registry in [3, 4] {
+        tail[3] = registry;
+        let wire = [prefix.as_slice(), &tail].concat();
+        let ReadGraph::Second(graph) = read(&wire, ReadCapacity::default()).unwrap() else {
+            panic!("expected generation two");
+        };
+        let result = graph.snapshot_projection(
+            state,
+            ProjectionVariant::Visible,
+            Limit::new(0),
+            &mut LabellingCapacity::new(1, 0),
+        );
+        if registry == 3 {
+            assert_eq!(result.unwrap().state(), &state);
+        } else {
+            assert!(matches!(
+                result,
+                Err(ProjectionError::Read(ReadError { offset, failure: ReadFailure::Registry(4) }))
+                    if offset == prefix.len()
+            ));
         }
     }
 }
@@ -900,8 +1139,6 @@ fn registry_controls_the_native_type_and_critical_flag() {
             Some(FrameType::Snapshot),
             Some(MalformedReason::ForbiddenCombination),
         ),
-        (2, false, None, Some(MalformedReason::ForbiddenCombination)),
-        (2, true, None, Some(MalformedReason::ForbiddenCombination)),
     ] {
         let mut bytes = item.bytes().to_vec();
         bytes[3] = if critical { 0xf5 } else { 0xf4 };

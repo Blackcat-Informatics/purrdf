@@ -4,7 +4,6 @@
 use super::cipher::KeyMaterial;
 use super::{KeyTable, SealAddress, SealError, SealingInputs};
 use crate::FastMap;
-use crate::v2::fields::copy_bytes;
 use crate::v2::read::{Credit, Outcome, Plaintext, Refusal};
 use crate::v2::{
     FrameEnvelope, FrameField, FrameType, MalformedReason, ReadFailure, StageTag, WireError,
@@ -55,7 +54,7 @@ impl OpeningCounts {
         frame: &FrameEnvelope<'_>,
         body: &[u8],
         mut credit: Option<&mut Credit<'_>>,
-    ) -> Result<(u64, Vec<u8>), ReadFailure> {
+    ) -> Result<(u64, Plaintext), ReadFailure> {
         let mut content = frame.read_field(FrameField::Content);
         let at = content.offset();
         content.record(3)?;
@@ -69,7 +68,7 @@ impl OpeningCounts {
             Some(MalformedReason::OutOfRange)
         } else if declared != ordinal {
             Some(MalformedReason::SealedOrdinal)
-        } else if !(17..=(1 << 27) + 16).contains(&body.len()) {
+        } else if !super::CIPHERTEXT_LENGTH.contains(&(body.len() as u64)) {
             Some(MalformedReason::OutOfRange)
         } else {
             None
@@ -104,16 +103,29 @@ impl OpeningCounts {
             kept = Some(credit);
         }
         let opened = match cached {
-            Some(Outcome::Opened(plain)) => Ok(copy_bytes(plain.as_slice())?),
-            Some(Outcome::Refused(Refusal::Aead)) => Err(SealError::Aead),
-            Some(Outcome::Refused(Refusal::Commitment)) => Err(SealError::Commitment),
+            Some(Outcome::Opened(plain)) => Ok(Plaintext::copy_of(plain.as_slice())?),
+            Some(Outcome::Refused(Refusal::Aead)) => Err(ReadFailure::Seal(SealError::Aead)),
+            Some(Outcome::Refused(Refusal::Commitment)) => {
+                Err(ReadFailure::Seal(SealError::Commitment))
+            }
             _ => {
-                let result = key.open_padded(address, sv, body);
+                let result = key.open_padded(
+                    address,
+                    sv,
+                    body,
+                    kept.as_ref().and_then(|c| c.verification),
+                );
                 if let Some(credit) = kept {
                     let outcome = match &result {
-                        Ok(plain) => Some(Outcome::Opened(Arc::new(Plaintext::copy_of(plain)?))),
-                        Err(SealError::Aead) => Some(Outcome::Refused(Refusal::Aead)),
-                        Err(SealError::Commitment) => Some(Outcome::Refused(Refusal::Commitment)),
+                        Ok(plain) => Some(Outcome::Opened(Arc::new(Plaintext::copy_of(
+                            plain.as_slice(),
+                        )?))),
+                        Err(ReadFailure::Seal(SealError::Aead)) => {
+                            Some(Outcome::Refused(Refusal::Aead))
+                        }
+                        Err(ReadFailure::Seal(SealError::Commitment)) => {
+                            Some(Outcome::Refused(Refusal::Commitment))
+                        }
                         Err(_) => None,
                     };
                     if let Some(outcome) = outcome {
@@ -125,16 +137,16 @@ impl OpeningCounts {
         };
         match opened {
             Ok(opened) => Ok((index, opened)),
-            Err(err @ (SealError::Aead | SealError::Commitment)) => {
+            Err(err @ ReadFailure::Seal(SealError::Aead | SealError::Commitment)) => {
                 if let Some(count) = failed {
                     *count += 1;
                 } else {
                     self.0.try_reserve(1)?;
                     self.0.insert(key.raw.clone(), 1);
                 }
-                Err(ReadFailure::Seal(err))
+                Err(err)
             }
-            Err(e) => Err(ReadFailure::Seal(e)),
+            Err(e) => Err(e),
         }
     }
 }

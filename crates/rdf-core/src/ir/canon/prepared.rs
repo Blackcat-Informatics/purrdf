@@ -1088,6 +1088,19 @@ impl<D: DatasetView> CanonState<'_, D> {
     }
 }
 
+impl<E, Ev, I> purrdf_hash::error::StructuredError for PreparedCanonError<E, Ev, I>
+where
+    E: purrdf_hash::error::StructuredError,
+    Ev: purrdf_hash::error::StructuredError,
+    I: purrdf_hash::error::StructuredError,
+{
+    purrdf_hash::error_visit! {
+        Mismatch(cause) => "prepared-canon-mismatch" { "cause" => Cause(cause) },
+        Identity(cause) => "prepared-canon-identity" { "cause" => Cause(cause) },
+        View(cause) => "prepared-canon-view" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -330,3 +330,29 @@ fn emit(output: &RdfDataset, to: purrdf_rdf::NativeRdfFormat) -> Result<(), CliE
             }
         })
 }
+
+impl purrdf_hash::error::StructuredError for Failure {
+    purrdf_hash::error_visit! {
+        Parse(cause) => "glob-rdf-parse" { "cause" => Cause(&**cause) },
+        Serialize(cause) => "glob-rdf-serialize" { "cause" => Cause(cause) },
+        Io(cause) => "glob-rdf-io" { "cause" => Cause(cause) },
+        Plan(cause) => "glob-rdf-plan" { "cause" => Cause(cause) },
+        Export(cause) => "glob-rdf-export" { "cause" => Cause(cause) },
+        Filesystem(cause) => "glob-rdf-filesystem" { "cause" => Cause(cause) },
+        FilesystemRoot(cause) => "glob-rdf-filesystem-root" { "cause" => Cause(cause) },
+        Vocabulary { reason, value } => "glob-rdf-vocabulary" {
+            "reason" => Code(reason),
+            "value" => Text(value),
+        },
+        Selection { dataset, role, subject, predicate, count } => "glob-rdf-selection" {
+            "dataset" => Record(dataset),
+            "role" => Code(role),
+            "subject" => Text(subject),
+            "predicate" => Value(predicate.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                purrdf_hash::error::ErrorValue::Text,
+            )),
+            "count" => Unsigned(*count as u128),
+        },
+    }
+}

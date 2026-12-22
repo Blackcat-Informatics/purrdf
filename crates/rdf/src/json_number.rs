@@ -121,6 +121,12 @@ pub(crate) fn binary64(value: &Value) -> Result<Value, NonFiniteNumber> {
     Ok(copy)
 }
 
+impl purrdf_hash::error::StructuredError for NonFiniteNumber {
+    purrdf_hash::error_visit! {
+        @tuple self (lexical) => "json-number-non-finite" { "lexical" => Text(lexical) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{binary64, binary64_lexeme, parse_strict};

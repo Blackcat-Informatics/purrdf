@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::FastMap;
-use crate::v2::references::StateCatalog;
+use crate::v2::references::{NamedState, StateCatalog};
 use crate::v2::{
     BlobEntry, DIGEST_LENGTH, ExternalBlob, FormedBudget, Item, PayloadBudget, RdfFold,
     ReadCapacity, ReadError, ReadFailure, RebuildResult, ReferenceFindings, ReferenceFold,
@@ -30,6 +30,7 @@ pub struct StateFold<'a> {
     /// Folded blob declarations grouped by name.
     pub blob_set: Vec<BlobEntry<'a>>,
     pub(in crate::v2) rebuilds: Vec<RebuildResult>,
+    pub(in crate::v2) operations: Option<crate::v2::state::operations::Operations<'a>>,
 }
 
 #[derive(Default)]
@@ -123,6 +124,8 @@ impl<'a> StateSource<'a> {
         &self,
         location: StateLocation,
         identifier: &[u8; DIGEST_LENGTH],
+        inputs: &SignatureInputs<'_>,
+        operations: bool,
     ) -> Result<StateFold<'a>, ReadError> {
         let offset = location.start;
         let missing = || ReadError {
@@ -135,14 +138,18 @@ impl<'a> StateSource<'a> {
             .starts
             .get(&location.first_segment)
             .ok_or_else(missing)?;
-        let inputs = SignatureInputs::default();
         let mut reader = start
-            .reader(prefix, &inputs, location.first_segment)
+            .reader(prefix, inputs, location.first_segment)
             .map_err(|e| ReadError {
                 offset,
                 failure: e.into(),
             })?;
         reader.state_replay = true;
+        if operations {
+            reader.graph.operations = Some(crate::v2::state::operations::Operations::new(
+                location.commit.segment,
+            ));
+        }
         if location.healed_commit {
             let suffix = &input[location.end..];
             let witness = match start.nesting_depth {
@@ -173,11 +180,58 @@ impl<'a> StateSource<'a> {
             external_blobs: graph.external_blobs,
             blob_set: graph.blob_set,
             rebuilds: graph.rebuilds,
+            operations: graph.operations,
         })
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct RunStart {
+    pub(super) segment: u64,
+    offset: usize,
+    materialized: u128,
+}
+
 impl GraphReader<'_, '_> {
+    // These cumulative P7 accounts are monotone. Their sum and the
+    // run's wire extent fit in u128 even at the u64 limits.
+    fn materialized_bytes(&self, decoded: u64) -> u128 {
+        u128::from(decoded)
+            + u128::from(self.formed.charged())
+            + u128::from(self.rebuilt.admitted())
+    }
+
+    pub(super) fn run_start(&self, segment: u64, offset: usize) -> RunStart {
+        RunStart {
+            segment,
+            offset,
+            materialized: self.materialized_bytes(self.payload.charged()),
+        }
+    }
+
+    pub(super) fn named_run(
+        &self,
+        first: RunStart,
+        commit: super::FrameLocation,
+        length: usize,
+        decoded: u64,
+        witness: Option<usize>,
+    ) -> NamedState {
+        let end = commit.offset + length;
+        NamedState {
+            location: StateLocation {
+                first_segment: first.segment,
+                start: first.offset,
+                end,
+                commit,
+                healed_commit: witness.is_some(),
+            },
+            replay_work: (end - first.offset) as u128
+                + witness.unwrap_or_default() as u128
+                + (self.materialized_bytes(decoded) - first.materialized),
+        }
+    }
+
     pub(super) fn remember_state_start(
         &mut self,
         ordinal: u64,
@@ -204,10 +258,19 @@ impl GraphReader<'_, '_> {
 }
 
 impl<'a> RdfGraph<'a> {
+    pub(in crate::v2) fn state_resolution(
+        &self,
+        id: &[u8; DIGEST_LENGTH],
+    ) -> crate::v2::references::StateResolution {
+        self.state_source.commits.lookup(id)
+    }
+
     /// Read the verified run named by a commit's effective identifier.
     ///
     /// Replays the run through the commit using the capacities left at the
     /// run's opener. Its blank nodes retain their original segment ordinals.
+    /// This describes the selected run alone. Use [`Self::require_current_registry`]
+    /// to check the file and [`Self::snapshot_projection`] for a snapshot source.
     /// A missing identifier or an unavailable state yields `None`.
     /// Rejected reference entries in otherwise folded frames remain visible
     /// in the returned state's findings.
@@ -218,10 +281,33 @@ impl<'a> RdfGraph<'a> {
         &self,
         identifier: &[u8; DIGEST_LENGTH],
     ) -> Result<Option<StateFold<'a>>, ReadError> {
+        self.replay_state(identifier, &SignatureInputs::default())
+    }
+
+    pub(in crate::v2) fn replay_state(
+        &self,
+        identifier: &[u8; DIGEST_LENGTH],
+        inputs: &SignatureInputs<'_>,
+    ) -> Result<Option<StateFold<'a>>, ReadError> {
         self.state_source
             .commits
             .named(identifier)
-            .map(|location| self.state_source.replay(location, identifier))
+            .map(|location| {
+                self.state_source
+                    .replay(location, identifier, inputs, false)
+            })
+            .transpose()
+    }
+
+    pub(in crate::v2) fn replay_release(
+        &self,
+        identifier: &[u8; DIGEST_LENGTH],
+        inputs: &SignatureInputs<'_>,
+    ) -> Result<Option<StateFold<'a>>, ReadError> {
+        self.state_source
+            .commits
+            .named(identifier)
+            .map(|location| self.state_source.replay(location, identifier, inputs, true))
             .transpose()
     }
 }
@@ -231,6 +317,41 @@ mod tests {
     use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 
     use crate::v2::{ReadCapacity, ReadGraph, SegmentWriter, read};
+
+    #[test]
+    fn a_broken_successor_cannot_change_the_replay_charge_of_a_held_commit() {
+        use crate::cose::{SigningKeyRef, composite};
+        use crate::v2::{CompositeSigning, Item, references::StateResolution};
+
+        let key = composite::SigningKey::from_bytes(&[19; 64]).unwrap();
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(b"covered", None).unwrap();
+        let id = writer
+            .add_signed_commit_with_mode(
+                &[SigningKeyRef::Composite(&key)],
+                CompositeSigning::Deterministic,
+            )
+            .unwrap();
+        let mut bytes = writer.into_inner();
+        let replay = |input: &[u8]| {
+            let ReadGraph::Second(graph) = read(input, ReadCapacity::default()).unwrap() else {
+                panic!("generation 2")
+            };
+            let StateResolution::Named(state) = graph.state_resolution(&id) else {
+                panic!("missing commit")
+            };
+            assert_eq!(graph.read_state(&id).unwrap().unwrap().blobs.len(), 1);
+            state.replay_work
+        };
+        let original = replay(&bytes);
+        // This payload follows another opener, so its link cannot hold here.
+        let mut other = SegmentWriter::new(Vec::new()).unwrap();
+        other.add_blob(b"unrelated", None).unwrap();
+        let other = other.into_inner();
+        let start = Item::first(&other).unwrap().unwrap().bytes().len();
+        bytes.extend_from_slice(&other[start..]);
+        assert_eq!(replay(&bytes), original);
+    }
 
     #[test]
     fn state_replay_does_not_charge_items_already_held_by_the_previous_run() {

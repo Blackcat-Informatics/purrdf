@@ -7,7 +7,7 @@ use purrdf_core::{
     DatasetView, GraphMatch, QuadIds, StatisticsStream, SubjectOrderedScan, ViewTermId,
 };
 
-use super::{CompiledBgp, CompiledPattern, Pos, bind_row};
+use super::{BgpOrder, CompiledBgp, CompiledPattern, Pos, bind_row, plan_or_cached_order};
 use crate::dataset_spec::GraphScope;
 use crate::eval::EvalCtx;
 use crate::solution::{RetainedRow, SolutionSeq};
@@ -15,13 +15,18 @@ use crate::workspace::AdmittedVec;
 use crate::{EvalError, WorkspaceBox};
 
 struct Arm<I> {
+    index: usize,
     predicate: I,
     object: Option<I>,
     graph: GraphMatch<I>,
 }
 
 impl<I: ViewTermId> Arm<I> {
-    fn from_pattern(pattern: &CompiledPattern<I>, graph: GraphMatch<I>) -> Option<Self> {
+    fn from_pattern(
+        index: usize,
+        pattern: &CompiledPattern<I>,
+        graph: GraphMatch<I>,
+    ) -> Option<Self> {
         let Pos::Bound(predicate) = pattern.p else {
             return None;
         };
@@ -31,6 +36,7 @@ impl<I: ViewTermId> Arm<I> {
             Pos::Triple(_) => return None,
         };
         Some(Self {
+            index,
             predicate,
             object,
             graph,
@@ -119,7 +125,21 @@ impl<I: ViewTermId, S: SubjectOrderedScan<I>> SubjectOrderedScan<I> for MergeStr
 pub(super) fn start<'a, D: DatasetView + Sync>(
     program: &CompiledBgp<D::Id>,
     ctx: &EvalCtx<'a, D>,
+    order: &mut Option<BgpOrder>,
 ) -> Result<Option<Cursor<'a, D::Id>>, EvalError> {
+    Ok(start_with(program, ctx, order, || Ok(()))?.map(|(cursor, ())| cursor))
+}
+
+type PreparedCursor<'a, I, T> = (Cursor<'a, I>, T);
+
+/// Retain the caller's fixed state only for structurally eligible joins.
+/// The workspace estimate then includes the streaming projection.
+pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
+    program: &CompiledBgp<D::Id>,
+    ctx: &EvalCtx<'a, D>,
+    order: &mut Option<BgpOrder>,
+    prepare: impl FnOnce() -> Result<T, EvalError>,
+) -> Result<Option<PreparedCursor<'a, D::Id, T>>, EvalError> {
     // Finite execution and evidence retain their existing charge sequence.
     if ctx.stop_signal().is_some()
         || ctx.governor_state().is_some()
@@ -130,10 +150,10 @@ pub(super) fn start<'a, D: DatasetView + Sync>(
     {
         return Ok(None);
     }
-    let Some(patterns @ [driver, _, ..]) = program.compiled.as_deref() else {
+    let Some(patterns @ [first, _, ..]) = program.compiled.as_deref() else {
         return Ok(None);
     };
-    let Pos::Slot(subject) = driver.s else {
+    let Pos::Slot(subject) = first.s else {
         return Ok(None);
     };
     let GraphScope::One(graph) = ctx.active_dataset.scope_for(ctx.active_graph) else {
@@ -143,7 +163,7 @@ pub(super) fn start<'a, D: DatasetView + Sync>(
     // constructing a potentially much larger run product. Complete structural
     // selection before opening a source cursor or admitting its storage.
     for (index, pattern) in patterns.iter().enumerate() {
-        let Some(arm) = Arm::from_pattern(pattern, graph) else {
+        let Some(arm) = Arm::from_pattern(index, pattern, graph) else {
             return Ok(None);
         };
         if !matches!(pattern.s, Pos::Slot(key) if key == subject)
@@ -158,37 +178,104 @@ pub(super) fn start<'a, D: DatasetView + Sync>(
             return Ok(None);
         }
     }
-    let required_arm = |pattern: &CompiledPattern<D::Id>| {
-        Arm::from_pattern(pattern, graph)
+    // A buffered driver opens every participating member before its
+    // first yield. Preserve the ordinary order so a dependent point
+    // probe cannot become an unbound read of unrelated member pages.
+    // A planning decline hands this same order to ordinary evaluation.
+    let planned = if ctx.dataset.subject_join_headroom(patterns.len()).is_some() {
+        if order.is_none() {
+            *order = Some(plan_or_cached_order(
+                patterns,
+                ctx.dataset,
+                &GraphScope::One(graph),
+                &[],
+                ctx.bgp_order_cache,
+                &ctx.growth,
+            )?);
+        }
+        order.as_deref()
+    } else {
+        None
+    };
+    let required_arm = |position: usize| {
+        let index = planned.map_or(position, |indices| indices[position]);
+        Arm::from_pattern(index, &patterns[index], graph)
             .ok_or_else(|| EvalError::internal("ordered join lost an eligible pattern"))
     };
-    let driver_arm = required_arm(driver)?;
-    let Some(driver_scan) = driver_arm.open(ctx, None, None)? else {
+    let driver_arm = required_arm(0)?;
+    let retained = prepare()?;
+    let width = program.working.len();
+    let setup = if let Some(room) = ctx.dataset.subject_join_headroom(patterns.len()) {
+        // Infer the concrete three-stream box layout without opening a scan.
+        fn scan_bytes<S>(_: impl FnOnce() -> Option<S>) -> u64 {
+            size_of::<S>() as u64
+        }
+        let arms = patterns.len() as u64;
+        let owner = size_of::<crate::workspace::WorkspaceCharge<D::ReadError>>() as u64;
+        let scan = scan_bytes(|| driver_arm.rows(ctx.dataset, None, None));
+        let probes = if arms > 2 {
+            (arms - 1)
+                .saturating_mul(size_of::<Probe<'_, D::Id>>() as u64)
+                .saturating_add(owner)
+        } else {
+            0
+        };
+        // The unit and each active prefix can coexist with the next result.
+        let binding = RetainedRow::<D::Id>::allocation_bytes(width)?.saturating_add(owner);
+        let required = arms
+            .saturating_mul(scan.saturating_add(owner))
+            .saturating_add(probes)
+            .saturating_add(binding.saturating_mul(arms + 1));
+        if required > room {
+            return Ok(None);
+        }
+        Some(required)
+    } else {
+        None
+    };
+    let Some(rows) = ctx
+        .dataset
+        .checked_read(|_| driver_arm.rows(ctx.dataset, None, None))
+        .map_err(|error| ctx.workspace.source_error(error))?
+    else {
         return Ok(None);
     };
-    let probes = match &patterns[1..] {
-        [only] => Probes::One(Probe::new(required_arm(only)?)),
-        many => {
-            let mut probes = AdmittedVec::with_capacity(many.len(), &ctx.growth)?;
-            for pattern in many {
-                probes.push_reserved(Probe::new(required_arm(pattern)?));
-            }
-            Probes::Many(probes)
+    // Cold reads may retain member handles and authenticated transport
+    // ranges. The driver buffer now counts as live. Recheck the remaining
+    // arms before charging the first evaluator box or yielding a binding.
+    if let Some(required) = setup
+        && let Some(room) = ctx.dataset.subject_join_headroom(patterns.len() - 1)
+        && required > room
+    {
+        return Ok(None);
+    }
+    let driver_scan = Scan::new(rows, &ctx.growth)?;
+    let probes = if patterns.len() == 2 {
+        Probes::One(Probe::new(required_arm(1)?))
+    } else {
+        let mut probes = AdmittedVec::with_capacity(patterns.len() - 1, &ctx.growth)?;
+        for index in 1..patterns.len() {
+            probes.push_reserved(Probe::new(required_arm(index)?));
         }
+        Probes::Many(probes)
     };
+    // Each arm now carries its original binding columns.
+    *order = None;
 
-    let width = program.working.len();
     let unit = RetainedRow::from_cells(width, core::iter::repeat_n(None, width), &ctx.growth)?;
-    Ok(Some(Cursor {
-        driver: driver_scan,
-        driver_arm,
-        probes,
-        unit,
-        group: None,
-        depth: None,
-        initialized: false,
-        ended: false,
-    }))
+    Ok(Some((
+        Cursor {
+            driver: driver_scan,
+            driver_arm,
+            probes,
+            unit,
+            group: None,
+            depth: None,
+            initialized: false,
+            ended: false,
+        },
+        retained,
+    )))
 }
 
 impl<I: ViewTermId> Arm<I> {
@@ -198,16 +285,9 @@ impl<I: ViewTermId> Arm<I> {
         first: Option<I>,
         last: Option<I>,
     ) -> Result<Option<Scan<'a, I>>, EvalError> {
-        let Some(rows) = self.rows(ctx.dataset, first, last) else {
-            return Ok(None);
-        };
-        let rows = WorkspaceBox::new_admitted(rows, &ctx.growth)?
-            .coerce(|rows| -> Box<dyn SubjectOrderedScan<I> + 'a> { rows });
-        Ok(Some(Scan {
-            rows,
-            head: None,
-            ended: false,
-        }))
+        self.rows(ctx.dataset, first, last)
+            .map(|rows| Scan::new(rows, &ctx.growth))
+            .transpose()
     }
 }
 
@@ -217,7 +297,20 @@ struct Scan<'a, I: ViewTermId> {
     ended: bool,
 }
 
-impl<I: ViewTermId> Scan<'_, I> {
+impl<'a, I: ViewTermId> Scan<'a, I> {
+    fn new(
+        rows: impl SubjectOrderedScan<I> + 'a,
+        growth: &crate::WorkspaceCapability,
+    ) -> Result<Self, EvalError> {
+        let rows = WorkspaceBox::new_admitted(rows, growth)?
+            .coerce(|rows| -> Box<dyn SubjectOrderedScan<I> + 'a> { rows });
+        Ok(Self {
+            rows,
+            head: None,
+            ended: false,
+        })
+    }
+
     fn peek<D: DatasetView<Id = I> + Sync>(
         &mut self,
         ctx: &EvalCtx<'_, D>,
@@ -268,6 +361,7 @@ enum ProbePass<'a, I: ViewTermId> {
 struct Probe<'a, I: ViewTermId> {
     arm: Arm<I>,
     primary: Option<Scan<'a, I>>,
+    point: Option<I>,
     run: ProbeRun<I>,
     pass: ProbePass<'a, I>,
     prefix: Option<RetainedRow<I>>,
@@ -278,6 +372,7 @@ impl<'a, I: ViewTermId> Probe<'a, I> {
         Self {
             arm,
             primary: None,
+            point: None,
             run: ProbeRun::Unread,
             pass: ProbePass::Primary,
             prefix: None,
@@ -344,6 +439,11 @@ impl<'a, I: ViewTermId> Probe<'a, I> {
                 }
             };
             let Some(row) = row else {
+                // A point has no later subject. The run keeps a singleton
+                // inline or reopens the key for another incoming binding.
+                if self.point.is_some() {
+                    self.primary = None;
+                }
                 self.prefix = None;
                 self.pass = ProbePass::Primary;
                 return Ok(None);
@@ -434,7 +534,9 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                 ));
             }
             for probe in self.probes.as_mut_slice() {
-                probe.primary = Some(probe.open(ctx, Some(first.s), upper)?);
+                // A provider can decline an interval while serving exact
+                // subjects. Defer these probes until the driver reaches a key.
+                probe.primary = probe.arm.open(ctx, Some(first.s), upper)?;
             }
             self.initialized = true;
         }
@@ -445,7 +547,8 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                     .group
                     .ok_or_else(|| EvalError::internal("ordered product lost its subject key"))?;
                 let probes = self.probes.as_mut_slice();
-                if let Some(prefix) = probes[depth].next(&patterns[depth + 1], key, ctx)? {
+                let pattern = &patterns[probes[depth].arm.index];
+                if let Some(prefix) = probes[depth].next(pattern, key, ctx)? {
                     let next = depth + 1;
                     let Some(probe) = probes.get_mut(next) else {
                         return Ok(Some(prefix));
@@ -479,7 +582,8 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                 driver
             };
             self.driver.pop();
-            if let Some(prefix) = bind_row(&self.unit, &patterns[0], &driver, ctx)?
+            if let Some(prefix) =
+                bind_row(&self.unit, &patterns[self.driver_arm.index], &driver, ctx)?
                 && !dominated(&prefix)?
             {
                 self.probes.as_mut_slice()[0].begin(driver.s, prefix, ctx)?;
@@ -488,12 +592,24 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
         }
     }
 
-    fn align<D: DatasetView<Id = I> + Sync>(
+    fn align<'d: 'a, D: DatasetView<Id = I> + Sync>(
         &mut self,
-        ctx: &EvalCtx<'_, D>,
+        ctx: &EvalCtx<'d, D>,
     ) -> Result<Option<QuadIds<I>>, EvalError> {
         'driver: while let Some(driver) = self.driver.peek(ctx)? {
+            // A skipped arm may still pin the preceding subject's rows.
+            // Release every stale point before admitting any new one.
             for probe in self.probes.as_mut_slice() {
+                if probe.point.is_some_and(|key| key != driver.s) {
+                    probe.primary = None;
+                    probe.point = None;
+                }
+            }
+            for probe in self.probes.as_mut_slice() {
+                if probe.primary.is_none() {
+                    probe.primary = Some(probe.open(ctx, Some(driver.s), Some(driver.s))?);
+                    probe.point = Some(driver.s);
+                }
                 let scan = probe.primary.as_mut().ok_or_else(|| {
                     EvalError::internal("ordered alignment lost its primary scan")
                 })?;
@@ -501,6 +617,10 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                     scan.advance_to(driver.s, ctx)?;
                 }
                 let Some(candidate) = scan.peek(ctx)? else {
+                    if probe.point.is_some() {
+                        self.driver.pop();
+                        continue 'driver;
+                    }
                     return Ok(None);
                 };
                 if candidate.s > driver.s {
@@ -517,8 +637,9 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
 pub(super) fn evaluate<D: DatasetView + Sync>(
     program: &CompiledBgp<D::Id>,
     ctx: &EvalCtx<'_, D>,
+    order: &mut Option<BgpOrder>,
 ) -> Result<Option<SolutionSeq<D::Id>>, EvalError> {
-    let Some(mut cursor) = start(program, ctx)? else {
+    let Some(mut cursor) = start(program, ctx, order)? else {
         return Ok(None);
     };
     let mut output = AdmittedVec::new(&ctx.growth);

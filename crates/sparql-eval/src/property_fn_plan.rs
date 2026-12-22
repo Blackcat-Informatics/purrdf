@@ -118,6 +118,19 @@ impl PlanError {
     }
 }
 
+impl purrdf_hash::error::StructuredError for PlanError {
+    purrdf_hash::error_visit! {
+        PropertyFunction(error) => "sparql-eval-plan-property-function" { "cause" => Cause(error) },
+        Aggregate(error) => "sparql-eval-plan-aggregate" { "cause" => Cause(error) },
+    }
+}
+
+impl std::error::Error for PlanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error())
+    }
+}
+
 impl core::fmt::Display for PlanError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Display::fmt(self.error(), f)

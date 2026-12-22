@@ -18,7 +18,7 @@ const CAPACITY: PayloadCapacity = PayloadCapacity {
 };
 
 #[test]
-fn a_plain_blob_and_commit_match_the_upstream_segment_bytes() {
+fn a_plain_blob_and_commit_bind_the_registry_three_opener() {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     let digest = writer.add_blob(&[], None).unwrap();
     let expected = purrdf_hash::hex::decode_32(
@@ -28,10 +28,15 @@ fn a_plain_blob_and_commit_match_the_upstream_segment_bytes() {
     assert_eq!(digest, expected);
     let identifier = writer.add_commit().unwrap();
     assert_eq!(writer.head(), Some(&identifier));
-    assert_eq!(
-        writer.into_inner(),
-        include_bytes!("fixtures/v2/P4/blob-empty.bin")
-    );
+    let bytes = writer.into_inner();
+    assert_eq!(&bytes[..11], &[0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1]);
+    let frames = checked_frames(&bytes).collect::<Vec<_>>();
+    let [blob, commit] = frames.as_slice() else {
+        panic!("expected a blob and its commit");
+    };
+    assert_eq!(blob.frame.link.state, LinkState::Linked);
+    assert_eq!(commit.frame.link.effective_identifier, Some(identifier));
+    assert!(commit.commit.unwrap().valid);
 }
 
 #[test]

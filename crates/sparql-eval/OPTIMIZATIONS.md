@@ -8,6 +8,35 @@ contract; this file covers cost.
 
 ## Automatic
 
+- **Certified path and value probes.** Bound repetitions of one predicate
+  can use a graph-specific proof of absence. Zero-length alternatives
+  and positive witnesses use ordinary path semantics. Direct conjunctive
+  filters lend parsed bounds to the object scan. Eligible backends can
+  skip disjoint value ranges while the full filter still checks every
+  returned candidate. For one graph the join planner can rank patterns
+  sharing a subject variable by the estimated number of rows whose
+  subjects have every requested predicate. A zero estimate has no
+  exclusion force and cannot reduce a workspace bound.
+
+- **Ordered subject joins.** Each dependent arm can offer a cursor
+  over the driver's subject interval. If the view declines that range,
+  the evaluator opens the arm for one driver subject at a time. This
+  trades extra seeks for bounded reads on stores with selective access.
+  Repeated driver keys replay the matching run in either case.
+  A buffered view that reports available workspace uses the ordinary
+  cost order before opening a driver. Reuse a prepared order when
+  available. Each arm binds its original columns. This keeps a broad
+  dependent read from replacing a selective driver. If the join cannot
+  start, ordinary evaluation reuses the same plan.
+  If the view reports available workspace, the planner estimates the
+  concrete three-stream boxes, multiway probe array, active bindings
+  and allocation controls before opening the driver. Streaming retains
+  its projection before this estimate. After the driver opens, the
+  planner checks again with cold transport data and the driver buffer
+  already charged. A tight estimate selects ordinary evaluation before
+  the first cursor box. Later result growth and concurrent reads still
+  require admission. A failed source read stops the operation.
+
 - **Interned evaluation.** Constants resolve to a dataset id once; solutions are compared as
   integers; a computed `FILTER`/`BIND` value that already exists in the dataset is promoted
   to its interned id.
@@ -45,7 +74,11 @@ contract; this file covers cost.
   copying RDF terms into the group. A scratch observer or a fallible source
   retains the materialization and charge schedule.
 - **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
-  `UNION` and slices forward row units; joins retain their factors and stream the product.
+  `UNION` and slices forward row units. A governed UNION cursor can forward committed
+  rows before evaluating another arm. With a known merged width, it applies a
+  finite cell ceiling as rows arrive. For other layouts, it assembles
+  the merged schema before applying the ceiling. Joins retain their factors and stream the
+  product, checking a configured stop signal before admitting each Cartesian row.
   `buffering_report()` on a cursor lists the retaining operators selected so far.
 - **Streaming order windows.** A finite slice above plain projections and
   `ORDER BY` can select directly from `VALUES` or the last expansion of a

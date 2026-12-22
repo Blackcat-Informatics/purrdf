@@ -148,6 +148,8 @@ pub enum ReadLabellingError {
     CanonicalLabels(io::Error),
     /// Comparing the canonical structure could not complete.
     CanonicalStructure(io::Error),
+    /// The reference encoder or the storage comparison failed.
+    CanonicalStorage(io::Error),
     /// The report could not reserve storage for the segment results.
     Resource(TryReserveError),
     /// The input had no fold to label.
@@ -164,6 +166,7 @@ impl fmt::Display for ReadLabellingError {
             Self::Labeller(error) => error.fmt(f),
             Self::CanonicalLabels(error) => error.fmt(f),
             Self::CanonicalStructure(error) => error.fmt(f),
+            Self::CanonicalStorage(error) => error.fmt(f),
             Self::Resource(error) => {
                 write!(f, "could not reserve segment labelling results ({error})")
             }
@@ -180,6 +183,7 @@ impl std::error::Error for ReadLabellingError {
             Self::Labeller(error) => Some(error),
             Self::CanonicalLabels(error) => Some(error),
             Self::CanonicalStructure(error) => Some(error),
+            Self::CanonicalStorage(error) => Some(error),
             Self::Resource(error) => Some(error),
             Self::MissingFold | Self::Stopped(_) => None,
         }
@@ -192,6 +196,7 @@ impl purrdf_hash::error::StructuredError for ReadLabellingError {
         Labeller(cause) => "gts-v2-read-labelling-engine" { "cause" => Cause(cause) },
         CanonicalLabels(cause) => "gts-v2-canonical-labels-check" { "cause" => Cause(cause) },
         CanonicalStructure(cause) => "gts-v2-canonical-structure-check" { "cause" => Cause(cause) },
+        CanonicalStorage(cause) => "gts-v2-canonical-storage-check" { "cause" => Cause(cause) },
         Resource(cause) => "gts-v2-read-labelling-resource" { "cause" => Cause(cause) },
         MissingFold => "gts-v2-read-labelling-missing-fold" {},
         Stopped(stop) => "gts-v2-read-labelling-stopped" { "stop" => Cause(stop) },

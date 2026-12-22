@@ -34,7 +34,7 @@ pub enum Backend {
     Avx2,
     /// Sixteen chunks with AVX-512F, and single blocks with AVX-512F/VL.
     Avx512,
-    /// Four chunks on little-endian AArch64 NEON.
+    /// Four chunks on little-endian `AArch64` NEON.
     Neon,
     /// Four chunks on wasm SIMD128.
     Wasm128,
@@ -1164,29 +1164,45 @@ pub fn left_subtree_len(input_len: u64) -> u64 {
 #[must_use]
 pub fn subtree_chaining_value(data: &[u8], input_offset: u64) -> ChainingValue {
     assert!(!data.is_empty(), "a subtree holds at least one byte");
-    let chunks = (data.len() as u64).div_ceil(CHUNK as u64);
-    let span = chunks.next_power_of_two() * CHUNK as u64;
     assert!(
-        input_offset.is_multiple_of(span),
+        subtree_aligned(data, input_offset),
         "a subtree starts at a multiple of its own size"
     );
+    subtree_cv(data, input_offset, Mode::HASH)
+}
+
+const fn subtree_aligned(data: &[u8], input_offset: u64) -> bool {
+    let chunks = (data.len() as u64).div_ceil(CHUNK as u64);
+    let span = chunks.next_power_of_two() * CHUNK as u64;
+    input_offset.is_multiple_of(span)
+}
+
+fn subtree_cv(data: &[u8], input_offset: u64, mode: Mode) -> ChainingValue {
     let backend = Backend::selected();
-    cv_bytes(tree_output(data, input_offset / CHUNK as u64, backend, Mode::HASH).chaining(backend))
+    cv_bytes(tree_output(data, input_offset / CHUNK as u64, backend, mode).chaining(backend))
 }
 
 /// The chaining value of the parent of two adjacent subtrees, when that parent is not the
 /// root of the tree.
 #[must_use]
 pub fn merge_subtrees_non_root(left: &ChainingValue, right: &ChainingValue) -> ChainingValue {
+    merged_cv(left, right, Mode::HASH)
+}
+
+fn merged_cv(left: &ChainingValue, right: &ChainingValue, mode: Mode) -> ChainingValue {
     let backend = Backend::selected();
-    cv_bytes(parent(cv_words(left), cv_words(right), Mode::HASH).chaining(backend))
+    cv_bytes(parent(cv_words(left), cv_words(right), mode).chaining(backend))
 }
 
 /// The hash of an input whose two top-level subtrees have chaining values `left` and
 /// `right`: the tree's root.
 #[must_use]
 pub fn merge_subtrees_root(left: &ChainingValue, right: &ChainingValue) -> Hash {
-    parent(cv_words(left), cv_words(right), Mode::HASH).root(Backend::selected())
+    merged_root(left, right, Mode::HASH)
+}
+
+fn merged_root(left: &ChainingValue, right: &ChainingValue, mode: Mode) -> Hash {
+    parent(cv_words(left), cv_words(right), mode).root(Backend::selected())
 }
 
 fn cv_bytes(words: [u32; 8]) -> ChainingValue {
@@ -1236,6 +1252,9 @@ mod tests {
 
     #[test]
     fn subtree_chaining_values_rebuild_the_hash() {
+        let context = DeriveKeyContext::new("directory");
+        assert_eq!(context.subtree_chaining_value(&[], 0), None);
+        assert_eq!(context.subtree_chaining_value(&[0; 2048], 1024), None);
         // Every length class the tree code special-cases: just past one chunk, exact
         // powers of two, the four-chunk subtree, a 64 KiB narrow tree, and a ragged
         // final subtree.
@@ -1244,6 +1263,14 @@ mod tests {
         ] {
             let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
             assert_eq!(rebuilt(&data), hash(&data), "length {len}");
+            let split = left_subtree_len(data.len() as u64) as usize;
+            let (left, right) = data.split_at(split);
+            let a = context.subtree_chaining_value(left, 0).unwrap();
+            let b = context.subtree_chaining_value(right, split as u64).unwrap();
+            assert_eq!(
+                context.merge_subtrees_root(&a, &b).as_bytes(),
+                &context.derive(&data)
+            );
         }
     }
 

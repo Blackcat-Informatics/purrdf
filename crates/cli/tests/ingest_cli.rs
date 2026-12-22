@@ -49,10 +49,8 @@ const SEED_THIRD_TRIG: &str = concat!(
     "<http://example.org/g> { <http://example.org/gs> <http://example.org/gp> \"g\" . }\n",
 );
 
-const AUTHENTICATED_GTS: &[u8] =
-    include_bytes!("../../gts/tests/fixtures/v2/P6/composite-honest.bin");
-const AUTHENTICATED_GTS_PINS: &str =
-    include_str!("../../gts/tests/fixtures/v2/P6/composite-honest.host.txt");
+const AUTHENTICATED_GTS: &[u8] = include_bytes!("../../gts/tests/golden/registry-three.bin");
+const AUTHENTICATED_GTS_PINS: &str = include_str!("../../gts/tests/golden/registry-three.host.txt");
 
 fn authenticated_gts_pins() -> (&'static str, &'static str) {
     AUTHENTICATED_GTS_PINS.trim_end().split_once('\n').unwrap()
@@ -93,6 +91,7 @@ fn authenticated_v2_rows_fixture() -> (Vec<u8>, String, String) {
         panic!("the fixture uses GTS generation 2");
     };
     let key_id = graph.signatures[0].checks[0].key_id;
+    drop(graph);
     let key = format!(
         "{}:composite:{}",
         Lower(&key_id),
@@ -1135,7 +1134,16 @@ fn gts_v2_conversion_applies_suppression_and_reports_the_record_loss() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
     let dir = dir.path();
     let fixture = include_bytes!("../../gts/tests/fixtures/v2/P3/suppress-order-free.after.bin");
-    let input = write_bytes(dir, "suppressed.gts", fixture);
+    use purrdf_gts::v2::{ReadCapacity, ReadGraph, SegmentWriter, read};
+    let ReadGraph::Second(graph) = read(fixture, ReadCapacity::default()).unwrap() else {
+        panic!("expected the suppression example");
+    };
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer
+        .add_rdf_with_references(&graph.rdf, &graph.references)
+        .unwrap();
+    writer.add_commit().unwrap();
+    let input = write_bytes(dir, "suppressed.gts", &writer.into_inner());
     let restored = path(dir, "visible.nt");
     let ledger_path = path(dir, "losses.json");
     let ledger_flag = format!("--loss-ledger={ledger_path}");

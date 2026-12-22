@@ -384,6 +384,20 @@ pub trait RdfSerializer {
     ) -> Result<(), RdfDiagnostic>;
 }
 
+impl purrdf_hash::error::StructuredError for DatasetHandle {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        use purrdf_hash::error::ErrorValue;
+        visitor.variant("dataset-handle");
+        visitor.value(
+            Some("ownership"),
+            ErrorValue::Code(match &self.0 {
+                DatasetHandleStorage::Caller(_) => "caller",
+                DatasetHandleStorage::Native(_) => "native",
+            }),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

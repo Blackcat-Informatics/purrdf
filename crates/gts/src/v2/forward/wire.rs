@@ -74,18 +74,20 @@ pub(super) struct ItemFramer {
     walk: Walk,
     first_map: Option<MapGeneration>,
     origin: u64,
+    nesting_depth: usize,
     identifier: Digest,
     identifier_length: usize,
     indefinite_identifier: Option<bool>,
 }
 
 impl ItemFramer {
-    pub(super) const fn new(offset: u64, origin: u64) -> Self {
+    const fn new(offset: u64, origin: u64, nesting_depth: usize) -> Self {
         Self {
-            framer: BoundedStructuralFramer::new(offset, crate::v2::NESTING_LIMIT),
+            framer: BoundedStructuralFramer::new(offset, nesting_depth),
             walk: Walk::Prefix { array: false },
             first_map: None,
             origin,
+            nesting_depth,
             identifier: [0; DIGEST_LENGTH],
             identifier_length: 0,
             indefinite_identifier: None,
@@ -93,8 +95,7 @@ impl ItemFramer {
     }
 
     pub(super) fn reset(&mut self, offset: u64) {
-        self.framer
-            .reset_with_limit(offset, crate::v2::NESTING_LIMIT);
+        self.framer.reset_with_limit(offset, self.nesting_depth);
         self.walk = Walk::Prefix { array: false };
         self.first_map = None;
         self.identifier_length = 0;
@@ -158,7 +159,7 @@ impl ItemFramer {
                             self.walk = Walk::Frame { index: 0 };
                             // The envelope array is depth one.
                             self.framer
-                                .reset_with_limit(self.offset(), crate::v2::NESTING_LIMIT - 1);
+                                .reset_with_limit(self.offset(), self.nesting_depth - 1);
                         } else {
                             self.walk = Walk::Other;
                         }
@@ -176,7 +177,7 @@ impl ItemFramer {
                 item_end = *index == FIELDS.len();
                 if !item_end {
                     self.framer
-                        .reset_with_limit(self.offset(), crate::v2::NESTING_LIMIT - 1);
+                        .reset_with_limit(self.offset(), self.nesting_depth - 1);
                 }
             }
             _ => {}
@@ -205,7 +206,7 @@ pub(super) struct FrameCapture {
     identities: Option<IdentityHashes>,
     storage_shape: Option<Result<ContentShape, WireError>>,
     content_shape: Option<Result<ContentShape, WireError>>,
-    /// The grammar of a registry three type over a code 21 to 26 content, beside the
+    /// The grammar of a registry three type over a code 19 to 26 content, beside the
     /// registry-free shape, until the segment's registry picks one.
     registered_shape: Option<Result<ContentShape, WireError>>,
     /// The grammar of the content as a reader of registry version one judges
@@ -393,8 +394,6 @@ impl FrameCapture {
                 shape,
                 registered,
                 framing,
-                empty_record: self.elision.lengths[content] == 1
-                    && item_prefix.get(start) == Some(&0x80),
                 parity,
                 identities: identities.map(|candidate| {
                     candidate.map(|(before, hash)| (before, *hash.finalize().as_bytes()))
@@ -439,6 +438,7 @@ impl FrameCapture {
 #[derive(Debug)]
 pub(super) struct InputItem {
     framer: ItemFramer,
+    initial_nesting: InitialNesting,
     frame: Option<Box<FrameCapture>>,
     uncertain_span: Option<Box<SpanHistory<'static>>>,
     pub(super) prefix: KeptPrefix,
@@ -446,6 +446,22 @@ pub(super) struct InputItem {
     offsets: Option<Result<OffsetClaim, WireError>>,
     header: Option<Result<ElidedHeader, WireError>>,
     resync: Option<OversizedResync>,
+}
+
+/// A caller depth check for a possible initial v2 opener. Dispatch and
+/// recovery continue under the format bound until the opener is recognized.
+#[derive(Debug)]
+enum InitialNesting {
+    Disabled,
+    Pending(usize),
+    Checking(Box<OpenerDepth>),
+}
+
+#[derive(Debug)]
+struct OpenerDepth {
+    framer: BoundedStructuralFramer,
+    limit: usize,
+    cause: Option<StructuralError>,
 }
 
 #[derive(Debug)]
@@ -463,13 +479,28 @@ pub(super) enum SpanInclusion {
 
 impl InputItem {
     pub(super) const fn new(start: u64, stored_limit: u64) -> Self {
-        Self::starting_at(start, stored_limit, 0)
+        Self::starting_at(start, stored_limit, 0, crate::v2::NESTING_LIMIT)
     }
 
     /// An item at `start` in a stream whose first byte is at `origin`.
-    pub(super) const fn starting_at(start: u64, stored_limit: u64, origin: u64) -> Self {
+    pub(super) const fn starting_at(
+        start: u64,
+        stored_limit: u64,
+        origin: u64,
+        nesting_depth: usize,
+    ) -> Self {
+        let (framing_depth, initial_nesting) =
+            if start == origin && nesting_depth < crate::v2::NESTING_LIMIT {
+                (
+                    crate::v2::NESTING_LIMIT,
+                    InitialNesting::Pending(nesting_depth),
+                )
+            } else {
+                (nesting_depth, InitialNesting::Disabled)
+            };
         Self {
-            framer: ItemFramer::new(start, origin),
+            framer: ItemFramer::new(start, origin, framing_depth),
+            initial_nesting,
             frame: None,
             uncertain_span: None,
             prefix: KeptPrefix::new(start, stored_limit.saturating_add(RESYNC_MAX_BYTES as u64)),
@@ -478,6 +509,29 @@ impl InputItem {
             header: None,
             resync: None,
         }
+    }
+
+    pub(super) const fn nesting_depth(&self) -> usize {
+        self.framer.nesting_depth
+    }
+
+    pub(super) fn admit_initial_opener(&self) -> Result<(), crate::v2::ReadFailure> {
+        use crate::v2::ReadFailure;
+        use purrdf_lex::cbor::DecodeErrorKind;
+
+        if let InitialNesting::Checking(depth) = &self.initial_nesting
+            && let Some(cause) = &depth.cause
+        {
+            return Err(match cause.kind() {
+                DecodeErrorKind::Depth { .. } => ReadFailure::ItemDepth {
+                    limit: depth.limit,
+                    required: depth.limit + 1,
+                    cause: cause.clone(),
+                },
+                _ => ReadFailure::Framing(cause.clone()),
+            });
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -495,6 +549,19 @@ impl InputItem {
         predecessors: impl Fn() -> Predecessors,
         lengths: Option<Lengths<'_>>,
     ) -> Result<InputStep, crate::v2::ReadFailure> {
+        if let InitialNesting::Pending(limit) = self.initial_nesting
+            && let Some(&first) = bytes.first()
+        {
+            self.initial_nesting = if first >> 5 == purrdf_lex::cbor::head::ARRAY {
+                InitialNesting::Checking(try_boxed(OpenerDepth {
+                    framer: BoundedStructuralFramer::new(self.prefix.start(), limit),
+                    limit,
+                    cause: None,
+                })?)
+            } else {
+                InitialNesting::Disabled
+            };
+        }
         let mut consumed = 0;
         while consumed < bytes.len() {
             let at = self.framer.offset();
@@ -507,6 +574,11 @@ impl InputItem {
                 }
             };
             let part = &bytes[consumed..consumed + step.taken];
+            if let InitialNesting::Checking(depth) = &mut self.initial_nesting
+                && depth.cause.is_none()
+            {
+                depth.cause = depth.framer.advance(part).err();
+            }
             self.prefix.append(part)?;
             if let Part::Field(field) = step.part {
                 if self.frame.is_none() {
@@ -749,7 +821,7 @@ mod tests {
     use super::{FIELDS, InputItem, InputStep, ItemFramer, Part};
     use core::num::NonZeroU64;
 
-    const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+    const REGISTRY: NonZeroU64 = NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap();
 
     #[test]
     fn forward_frame_fields_agree_with_complete_envelopes() {
@@ -767,7 +839,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let mut walk = ItemFramer::new(0, 0);
+        let mut walk = ItemFramer::new(0, 0, crate::v2::NESTING_LIMIT);
         let mut at = 0;
         loop {
             let step = walk.advance(&bytes[at..]).unwrap();
@@ -908,11 +980,7 @@ mod tests {
             capture.receive(chunk, (predecessor, None)).unwrap();
         }
         let envelope = capture.frame().unwrap().envelope().unwrap();
-        for registry in [
-            NonZeroU64::MIN,
-            NonZeroU64::new(2).unwrap(),
-            NonZeroU64::new(4).unwrap(),
-        ] {
+        for registry in [REGISTRY, NonZeroU64::new(4).unwrap()] {
             let checked = envelope
                 .check(
                     &predecessor,
@@ -1235,12 +1303,12 @@ mod tests {
         );
     }
 
-    /// A registry-three `structural_index` frame with the given content
+    /// A registry three frame with the given content
     /// record, an empty payload and an identifier of the wrong length.
-    fn structural_frame(content: &[u8]) -> Vec<u8> {
+    fn registered_frame(kind: FrameType, content: &[u8]) -> Vec<u8> {
         use purrdf_lex::cbor::head;
 
-        let mut bytes = vec![0x8b, 2, FrameType::StructuralIndex as u8, 0xf4, 0xf4];
+        let mut bytes = vec![0x8b, 2, kind as u8, 0xf4, 0xf4];
         bytes.extend_from_slice(content);
         head::write_head(&mut bytes, head::UNSIGNED, 0).unwrap();
         head::write_bytes(&mut bytes, &crate::v2::payload::payload_digest(&[])).unwrap();
@@ -1251,48 +1319,50 @@ mod tests {
         bytes
     }
 
-    /// Protects P1 section 3.1 and 5: a registry-three structural index whose
-    /// content is not its record has the typed wire error and, with no usable
-    /// stored identifier, no computed identifier, whether the reader keeps the
-    /// content or elides it under a one-byte retention limit. The same bytes
-    /// under registry two read code 21 as a closed value and keep their
-    /// identifier, and a well-formed index keeps its identifier under both.
+    /// A malformed content record has no computed identifier under P1.
+    /// The R4 finding and identity must agree with and without retention.
     #[test]
-    fn a_structural_index_is_judged_by_its_own_grammar_when_content_is_elided() {
-        let registry_three = NonZeroU64::MIN.saturating_add(2);
+    fn registered_content_shape_precedes_identity_even_when_elided() {
+        use FrameType::{Certification, Snapshot, StructuralIndex};
+        use MalformedReason::{WrongLength, WrongType};
+
         let mut well_formed = vec![0x82, 2];
         purrdf_lex::cbor::head::write_bytes(&mut well_formed, &[0; 32]).unwrap();
-        for (content, registry, typed, identified) in [
-            (
-                &[0x81, 0][..],
-                registry_three,
-                Some(MalformedReason::WrongLength),
-                false,
-            ),
-            (&[0x81, 0][..], REGISTRY, None, true),
-            (&well_formed[..], registry_three, None, true),
+        for (kind, content, typed) in [
+            (StructuralIndex, &[0x81, 0][..], Some(WrongLength)),
+            (StructuralIndex, &well_formed[..], None),
+            (Snapshot, &[0x80], None),
+            (Snapshot, &[0x81, 0], Some(WrongLength)),
+            (Snapshot, &[0], Some(WrongType)),
+            (Certification, &[0x80], None),
+            (Certification, &[0x81, 0], Some(WrongLength)),
+            (Certification, &[0], Some(WrongType)),
         ] {
-            let bytes = structural_frame(content);
+            let bytes = registered_frame(kind, content);
             let whole = Item::first(&bytes)
                 .unwrap()
                 .unwrap()
                 .frame()
                 .unwrap()
                 .unwrap();
-            let mut input = InputItem::new(0, 1);
+            let mut input = InputItem::new(0, 0);
             input.receive(&bytes, ([0; 32], None)).unwrap();
             let elided = input.frame().unwrap().envelope().unwrap();
             assert!(elided.content_elision().is_some());
             assert!(whole.content_elision().is_none());
             for envelope in [&whole, &elided] {
-                let link = envelope.check_link(&[0; 32], None, registry);
+                let wire = envelope.check_wire(&[0; 32], None, REGISTRY);
+                let link = wire.link;
+                if let Some(reason) = typed {
+                    assert_eq!(wire.malformed.map(|error| error.reason), Some(reason));
+                }
                 assert_eq!(
                     link.identity_error.map(|error| error.reason),
                     typed,
-                    "{content:?} under registry {registry}"
+                    "{content:?}"
                 );
-                assert_eq!(link.computed_identifier.is_some(), identified);
-                assert_eq!(link.effective_identifier.is_some(), identified);
+                assert_eq!(link.computed_identifier.is_some(), typed.is_none());
+                assert_eq!(link.effective_identifier.is_some(), typed.is_none());
             }
         }
     }

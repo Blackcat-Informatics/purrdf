@@ -27,6 +27,412 @@ the portable and AES trials together. Both targets require every named case
 to execute. Hosted CI runs portable qualification on x86-64 and Arm, and
 both functions on AES-enabled Arm.
 
+## GTS v2 native observations
+
+Use the [pinned supplier suite](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md).
+Use absolute paths for `GTS`, `OUT` and `INPUTS`. Cargo runs the
+observer from the crate directory. Set `GTS` to the supplier checkout
+and `OUT` to a new directory under `.stage/`. Keep the expanded input
+archive in a separate directory `INPUTS` that contains `vectors/v2`.
+
+### Forward work, prefixes and indexed reads
+
+Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
+`zstd` and `jq`. This is the native CI comparison. It runs the pinned
+supplier checker on 530 selected jobs from 100 descriptions. The
+native harness compares 52 authority and discovery operations from three
+descriptions, 39 admission jobs from 20 descriptions and 19 publication
+operations from one description. These
+selections have their own authenticated schedules. The P7 stream
+entries cover three work-credit jobs and eleven prefix jobs. Treat these
+14 results as diagnostics. File acceptance requires registry 3 in every
+generation 2 segment, including recovered segments. The indexed
+selection authenticates its own job list and measures every input digest.
+The comparison rejects duplicate identities and missing fields.
+
+| Entry | Jobs | Evidence |
+| --- | ---: | --- |
+| P1 payload references | 14 | Target resolution, capacity, parity and repair |
+| P1 admission | 10 | First-item depth refusal, shallow typed failure, checked append and the recovery marker |
+| P1 field positions and hash contexts | 50 | Field grammar, shortest representations, context labels and extended output |
+| P1 and P9 generation dispatch | 9 | Unsupported versions, malformed maps, both generation claims and independent first-generation results |
+| P2 file findings | 5 | Empty, foreign, torn, undelimitable and unsupported-generation inputs with exact finding bytes |
+| P4 chunking and digests | 7 | Cut boundaries, end of input, gear table, unit and payload digests |
+| P5 segment summaries | 18 | Claims, written term IDs and range selection |
+| P5 string indexes | 26 | Twenty reads across both access modes and six key sets |
+| P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
+| P5 range roots and proofs | 56 | Prefix roots, inclusion and consistency proofs, an empty file extension, detached verification and findings |
+| P5 parity | 4 | Field tables, matrix coefficients, two erased data shards and encoded span sizes |
+| P6 signatures | 4 | Composite key identity, subject, message representative, deterministic signature and verification |
+| P7 admission and records | 19 | Closing indexes, sealed storage, custody, append lineage, dedicated segments, empty input and two example declarations |
+| P8 sealing | 31 | Standalone cipher, HMAC, key schedule, recipient key length and X-Wing known answers |
+| P8 recipient snapshots | 34 | Source visibility, disclosure, delegated inline queries and reuse under fresh grants |
+| P10 snapshot locators | 18 | Whole and forward reads of the specified prefixes and suffixes |
+| P10 descriptor catalogs | 33 | Physical lookups, class discovery, scope checks, withheld blocks and request counts |
+| P10 descriptor shapes | 43 | Page grammar, manifest fields, reference depth and admission |
+| P10 descriptor decisions | 36 | Core results, advisory and required claims, binding, withheld evidence and count limits |
+| P10 paged descriptors | 22 | Split keys, certified coverage, ordered residuals, paths, shard mappings, repeated bindings and visibility |
+| P10 snapshot budgets | 20 | Physical requests, verified pins, missing extents, block and decoded byte limits for cold, observed and cached reads |
+| P10 compound queries | 29 | Supplied primitive scans, proof sets, graph scopes, multiplicities, partial counts and correlated decisions |
+| P10 standalone discovery | 6 | Reproduced publication, explicit and default selections, repacked leaf ranges and a linked invocation |
+| P10 public authority | 46 | Manifest integrity, exact derivation grants, independent release selection and linked invocations |
+| P10 descriptor witnesses | 10 | Display labels, lexical keys, tokens, scope, duplicate entries and posting lists |
+| P12 directory boundaries | 5 | Directory digest, proof bytes, chunk length and sibling count for 31 to 4096 pages |
+| P12 executable releases | 4 | Inert inspection, Wasm and Lua publication, absent code and unsupported runtime |
+| P12 publication operations | 19 | Private release visibility, interrupted decisions, arithmetic, guest calls and resource limits |
+| PF-files safe extraction | 22 | Component mapping, collisions, link order, metadata, resolution and publication decisions |
+| PF-files publication | 8 | Simulated exchange failures, guarded reversal and authorized recovery of both orientations |
+| PF-stream examples | 2 | Encoded stream and container profile findings |
+
+The admission selection checks every requested field against the pinned
+case or its authenticated companion. The first-item diagnostics and the
+empty extension proof use files with no open segment. No diagnostic
+qualifies an input as a registry 3 file. An empty file accepts an append.
+Foreign and first-generation inputs leave the sink untouched. Verify
+the emitted recovery marker against the supplied pattern. Check index
+claims on both bytewise and whole-prefix feeds. Construct the signed
+tail, sealed index and append examples locally with registry 3 and
+collect their actual positions, deliveries and findings. Compare
+visibility with and without the supplied snapshot key. Check that
+forbidden inner storage stops before decompression or reference lookup.
+Each dedicated segment starts a new run after a readable predecessor.
+Neither a
+profile finding encoded in isolation nor a documented reader declaration
+qualifies a file or grants a capability.
+
+The P8 recipient cases use the original source and private publication.
+Each successful cold query makes four range requests. A warm query under
+the same grant makes three. A change of principal or policy blocks reuse
+before any further request. The comparison covers the inline manifest
+and its nested registry 3 derivation. A successful range query alone
+cannot establish the outer commitment.
+
+For P10 authority, authenticate the manifest range and each signed
+registry 3 segment. Check the direct signature and covering commit
+before applying an independent grant. Treat state identifiers as
+caller inputs. Compare 19 delegation cases, 13 checkpoint cases,
+one combined case and 13 linked invocations. Check each invocation
+against its source digest and arguments. Leave out the 19 local
+reconstructions and the invocation for an appended publication.
+Their required source prefixes cannot qualify under registry 3.
+
+For standalone discovery, verify every segment and the closing
+commit of the supplied layout before measuring cold access.
+Reproduce the publication suffix from the single offer. Compare
+the state selector with the default selection under both exact and
+prefetched reads. Check the linked invocation against the measured
+transport. Read the SPOG leaf in each packing and compare its ranks,
+dataset digest and physical ranges. These checks establish publication
+integrity and transport only. They do not certify the source fold.
+
+For the detached P12 proofs, derive every identifier from its ordinal.
+Verify the supplied proof against the computed directory digest and
+compare its bytes with a fresh proof. These jobs have no GTS file,
+generation or authority to validate.
+
+For the paged cases, build the native projection from the supplied
+dictionary and quads. Compare the physical blocks through the catalog
+against the standalone segment. The publication supplies its own manifest
+and authority comes from local reconstruction. Test withheld leaves,
+altered fences and missing records separately. The symbolic fold and
+join cases check the selected inputs and multiplicities. They make no
+claim about host execution or general SPARQL coverage.
+
+For P5, build every inclusion proof and every nonempty prefix consistency
+proof from the supplied identifiers. Derive the old roots independently
+of the expected proof array. Verify every constructed proof against the
+given commitment. Authenticate detached inputs against the same suite
+manifest and compare both the finding bytes and the named result.
+The parity example uses the leading bytes of each zero-padded native
+shard. Encode the parity, erase both specified columns and verify the
+reconstructed data against the original shard digests.
+
+The physical catalog cases supply layout segments. Authenticate their
+digests in the suite manifest and append a local publication suffix to
+a private copy. Count requests from the selected manifest onward.
+Measure prefix-only results on a separate reader for the two omission
+controls. A prefix scan alone cannot establish required discovery.
+
+The abstract descriptor cases supply symbolic bindings, core rows
+and verification or attestation results. Their P10 section 8.6 reader
+implements descriptor revision 1 of kinds 1 through 4. Report other
+revisions as unsupported in that invocation. Exercise the paged
+capabilities separately under section 8.7. Both use the same native
+decision rules. Required mode selects required claims only.
+Accelerator mode skips those claims. The abstract input can include
+a finding for a class outside the query. Only a serving class can
+block the decision. The native tests check catalog discovery separately.
+The abstract cases supply no evidence for a physical payload or signature.
+
+Validate the opener of every generation 2 segment before using selection
+evidence. A registry 3 reader declaration alone does not qualify a file.
+Keep diagnostic comparisons of earlier inputs separate from acceptance.
+For substring and source probes, take only the requested coordinates,
+keys, literals and budgets from the case. Derive decisions, signers,
+locations and charges from the native reader. Check exact offsets by
+scanning independently of the filter.
+
+The core entry points `Stream::core_with_work` and
+`read_core_with_file_outcome` read generation 2 with registry 3 and no
+application profiles. A generation 1 opener yields an unsupported-generation
+finding. A readable segment with a profile yields a profile-not-checked
+finding. Use `Stream::core_with_dispatch` for declarations that accept
+either generation without application profiles. The ordinary readers
+retain their generation and profile checks.
+The observations use the core entry points to match the P7 input
+declarations. The native encoder emits the complete report at each point.
+
+The forward observer compares one-byte feeds with the widest feeds that
+preserve observation points. The chunking case also uses seven-byte and
+4,096-byte feeds. At each every-prefix boundary, a fresh reader declares
+end and must reproduce both the live report and its ordered arrivals.
+Prefix observations include the requested file, segment and frame
+records. Observe the undelimitable first byte at both end declarations.
+Work observations include the debits and terminal stops.
+
+| Forward case | Cryptographic units spent | Outcome |
+| --- | ---: | --- |
+| Fragmentation with 633 credits | 566 | Stops at signature verification, stage 5 |
+| Fragmentation with 634 credits | 634 | Completes |
+| Pending signature with 708 credits | 708 | Completes after checking both subjects |
+
+Two other pending signature rows and all three recovered sealed forward rows
+carry historical registry declarations.
+
+The separate forward observation file covers eight sealed credit settings
+and two cancellation settings. The sealed stops match the frozen whole-read
+stop records. A one-byte feed and a single-chunk feed give identical forward
+observations.
+
+| Sealed credits | Cryptographic units spent | First refused stage |
+| ---: | ---: | --- |
+| 0 | 0 | 9, key input |
+| 643 | 576 | 9, key input |
+| 644 or 681 | 644 | 1, key resolution |
+| 682 or 703 | 682 | 2, sealed opening |
+| 839 | 772 | 5, signature verification |
+| 840 | 840 | Completes |
+
+The cancellation signal stops the forward read at stage 9 before any
+debit or arrival. The control with no signal completes.
+
+All 11 current PF-bundle work-credit operations match the strict comparison.
+The observations cover stops before and inside child reads, the credits
+reported at child entry, and cancellation at the named child boundary.
+
+### Supplemental and nested operations
+
+Run these probes after the forward comparison. Keep their output separate
+from the scheduled forward records.
+
+```sh
+export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
+export PURRDF_GTS_QUALIFICATION_SUPPLEMENTAL="$OUT/observed-supplemental.json"
+export PURRDF_GTS_QUALIFICATION_NESTED="$OUT/observed-nested.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::supplemental::supplemental_registry_three_forward_work_observations
+cargo test --locked -p purrdf-gts --test v2_work_budget \
+  registry_three_nested_work_observations -- --exact --ignored
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry PF-bundle/work.json --compare "$OUT/observed-nested.jsonl"
+```
+
+### Whole-file comparison
+
+The whole-file observer consumes the complete current JSONL schedule
+as emitted by the pinned checker. It selects 2,443 whole reads with either generation claim,
+no profiles, no simulated source failure and no requirement to hold
+the reference encoder. The corpus specifies implicit declarations in
+the record header. Selection reads only the declaration. The observer
+executes the native reader on the measured bytes with the case's
+capacities, work credits, signature inputs and sealing inputs.
+
+Two P9 jobs also require `first_generation_result`. Run the native
+first-generation reader separately on the entire input. Supply its
+ordered diagnostic JSON as the companion result. The checker compares
+these bytes with the diagnostic report inside the dispatched P7 envelope.
+This includes any findings for trailing items in the mixed input.
+
+```sh
+python3 -B "$GTS/scripts/check_v2_conformance.py" --verify --inputs "$INPUTS"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --list > "$OUT/current.jsonl"
+export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
+export PURRDF_GTS_QUALIFICATION_INPUTS="$INPUTS"
+export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/current.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/whole.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::whole::registry_three_whole_observations
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --inputs "$INPUTS" --compare "$OUT/whole.jsonl"
+```
+
+The final command compares against all 4,397 current jobs. The whole
+selection alone leaves 1,954 missing records and returns a failure.
+Inspect each reported mismatch separately. A successful observation
+run proves execution only. The pinned comparison includes diagnostic
+reads of earlier openers. Only generation 2 files with registry 3 in
+every segment qualify as current output. Keep earlier declarations out
+of writer acceptance even when the reader reproduces the recorded findings.
+
+### Registry 3 storage comparisons
+
+Run the 160 P4, P7 and P9 observations on x86-64. Export
+`GTS_ZSTD_REFERENCE` with the absolute path of the executable built by the supplier's
+[`scripts/zstd-reference.sh`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/scripts/zstd-reference.sh).
+The observer requires version 10507. Use the pinned corpus checkout
+for `GTS`. The target creates a new `storage` directory under `OUT` and
+authenticates the schedule for 133 descriptions. It selects four
+P4 canonical outputs, ten P7 and P9 reads, 36 operations on raw
+payloads and 110 P9 conversion jobs. It never opens the four P4 source
+files as generation 2 inputs.
+
+```sh
+mkdir -p "$OUT"
+make gts-v2-storage GTS="$GTS" OUT="$OUT/storage"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --inputs "$INPUTS" --compare "$OUT/storage/storage.observed.jsonl"
+```
+
+The Rust test checks the 160 observations against the authenticated
+records. The final command is a diagnostic over the entire schedule.
+With this file alone it reports 4,237 missing records and exits 1.
+Inspect field mismatches separately.
+
+The selection includes the P4 declaration projections, P7 construction,
+foreign and sealed reads, and the four combinations of converter and reader
+encoder access in P9. Compare converter proof fields independently of
+the reader's storage verdict. The raw operations check P4 chunk
+boundaries and the P7 thresholds of 64 input bytes and a saving
+greater than 16 bytes.
+
+For each of 13 P7 frame positions, authenticate the decoded and stored
+inputs, reproduce the storage choice and compare the exact stored bytes.
+Decode compressed frames independently. Parity uses plain storage.
+Reconstruct both 64 MiB terms payloads from their recipes. The repeated
+letter case retains the stored frame. The generated alphabetic case
+retains only its length and digest. These comparisons cover individual
+payloads and make no claim about the enclosing file.
+
+For P9 the input file supplies the first source. A group can also embed
+additional first-generation sources in its conversion records. The
+observer converts each input, verifies the proof against the reconstructed
+registry 3 file and reports the measured bytes or stop. One grouped
+case has an earlier registry in the first source. Seven other jobs
+require the digest of a separate result file whose opener declares
+registry 1. The selection excludes all eight jobs. Agreement with an
+inline registry 3 result cannot qualify the separate file.
+
+### Generic certification admission and explicit verification
+
+The native P11 verifier applies the 40 negative input recipes, including
+edits, grant changes, limits and checkpoints. The host trust provider
+requires OpenSSL with the signature algorithms in the P11 fixtures. Use
+`PURRDF_TEST_OPENSSL` to select its absolute path. The default is
+`/usr/bin/openssl`. The observer checks local fixtures against the supplier
+and hashes the edited input. It reports the verification status, the last
+verified head and the relation to a supplied checkpoint. The four manifest
+records include the verified signer certificates, prefix digests, timestamp
+and head. Verify the prefix before the final carrier to obtain the parent.
+
+All four manifest files start with a registry 1 segment. Their carrier
+signatures cover the original bytes. The verifier retains that evidence
+and reports each complete file as invalid. The same applies to two
+checkpoint cases in the negative manifest. The two comparisons report
+these disagreements with the pinned corpus. Run the admission check
+independently of those results.
+
+The generic reader runs all 17 admission recipes in both access modes.
+The observer reports the first generic finding and any independent commit
+finding from the whole read. It measures the explicit verifier's evidence
+charge during both reads. For each of the three cases with malformed
+cryptographic material, it joins the explicit status by negative job number
+and checks the edited input digest and suite digest before reporting it.
+
+```sh
+export PURRDF_GTS_QUALIFICATION_CERTIFICATION="$OUT/certification.jsonl"
+export PURRDF_GTS_QUALIFICATION_HEADS="$OUT/heads.jsonl"
+export PURRDF_GTS_QUALIFICATION_ADMISSION="$OUT/admission.jsonl"
+cargo test --locked -p purrdf-gts --test v2_certification -- --exact --ignored \
+  registry_three_certification_observations
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P11/negative.json --compare "$OUT/certification.jsonl"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P11/manifest.json --compare "$OUT/heads.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::certification::qualification::registry_three_admission_observations
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P11/admission.json --compare "$OUT/admission.jsonl"
+```
+
+### Forward results and sparse queries
+
+Use the same current schedule and verified inputs. The forward observer
+runs 48 jobs that request only a final forward `read_result` and 42
+additional core jobs that also request `stream_points`. The eleven prefix
+jobs in the CI selection have separate output. Feed the full input up
+to each requested boundary and then repeat with one-byte chunks. Compare
+the arrival listing, report digest and requested finding and fold fields
+at each point. At declared end include every segment, recovered opener,
+earlier damage and charge refusal. The sparse observer executes the 99 range queries and the index admission case. For each
+query, the host records every requested range including a failed request.
+`RangeAnswer::charged` also includes charges for decompressed bytes.
+The two index payloads in the admission case use the given type runs
+with empty directories. This exercises the sparse claim check without
+inventing file offsets for that case.
+
+The full comparison reports a difference for `P7/stream-read-failed.json`.
+The source fails at byte 17 for eight bytes. P7-52 requires the
+undelimitable input finding from the point it occurs. Keep that finding
+for the first 17 bytes and record the terminal read failure separately.
+The frozen `failed_read_result` contains only the latter finding, so the
+stream point digest differs too. The independent uninterrupted read
+agrees. Keep all three fields in the comparison.
+
+```sh
+zstd -d --long=27 --output-dir-flat="$INPUTS/vectors/v2/P7" \
+  "$GTS"/vectors/v2/P7/idx-*.bin.zst \
+  "$GTS"/vectors/v2/P7/read__three-accesses-after-region.bin.zst
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/forward.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::registry_three_forward_results
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/sparse.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::sparse::registry_three_sparse_observations
+```
+
+The nine P5 collection operations use the requested probe and output limits.
+Compare each successful batch with individual probes, then scan the
+stream in logical order. An unavailable unit leaves coverage incomplete.
+Report the collection input's probe limit even when the named source
+case uses a different limit.
+
+```sh
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/collection.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::qualification::registry_three_collection_observations
+```
+
+To compare all observed jobs together, run
+
+```sh
+cat "$OUT/whole.jsonl" "$OUT/forward.jsonl" "$OUT/sparse.jsonl" "$OUT/work.observed.jsonl" \
+  "$OUT/prefix.observed.jsonl" "$OUT/indexed.observed.jsonl" \
+  "$OUT/recipient.observed.jsonl" "$OUT/authority.observed.jsonl" "$OUT/admission.observed.jsonl" \
+  "$OUT/primitives.observed.jsonl" "$OUT/publication.observed.jsonl" \
+  "$OUT/storage/storage.observed.jsonl" "$OUT/collection.jsonl" \
+  "$OUT/observed-nested.jsonl" "$OUT/certification.jsonl" \
+  "$OUT/heads.jsonl" "$OUT/admission.jsonl" > "$OUT/observed.jsonl"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --inputs "$INPUTS" --compare "$OUT/observed.jsonl"
+```
+
+Compare all 4,397 current jobs. Count a job only when every requested
+field agrees. Report missing jobs and every field that differs
+for each mismatch. A missing job or differing field fails the comparison.
+Keep file eligibility separate from the comparison count. The pinned
+P6, P7 and P11 cases include earlier openers that prevent canonical
+verification or certification.
+
 ## Single conformance matrix
 
 The native Rust W3C harnesses **and** the Python rdflib drop-in gate are
@@ -86,13 +492,15 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | JSON Schema draft-07 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 1841 | 0 | 0 | 0 | GREEN |
 | GTS transport (frozen vectors) | gmeow-gts frozen corpus, vectors/ | 38 | 1 | 1 | 0 | GREEN |
 | rdflib LSP drop-in gate | rdflib 7.6 own tests | 79 | 7 | 7 | 0 | GREEN |
-| Python binding suite | first-party (incl. compat differential vs rdflib) | 1582 | 4 | 4 | 0 | GREEN |
+| Python binding suite | first-party (incl. compat differential vs rdflib) | 1597 | 4 | 4 | 0 | GREEN |
 <!-- END GENERATED: conformance-matrix -->
 
 The RDFLib row states the required scoreboard under native XSD string-subtype
-value equality, including seven explicit semantic differences checked by strict
-xfail. The Python binding row counts the first-party suite, including its
-rdflib differential. Contextual SPARQL
+value equality. The Python binding row counts the first-party suite, including
+its RDFLib differential. The
+[RDFLib migration table](book/src/interop/rdflib.md#case-by-case-behaviour)
+links each ledgered case to its public behaviour and migration options.
+Contextual SPARQL
 semantics are checked by the Rust `rdflib_contextual` target. Focused Python
 checks cover receiver dispatch, keyword extraction, term and result carriers,
 exceptions and shadow imports; their totals do not refresh the broad-suite rows.
@@ -238,7 +646,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `matrix/sparql-embedding-knn-first-party` | SPARQL embedding kNN (first-party) | test function | case | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | `owl2/dl-consistency` | Entailment (OWL 2 DL consistency) | W3C OWL 2 census entry | case | 489 | 482 | 262 | 262 | 0 | 0 | 0 | 0 | 220 | 7 | 0 | 3 |
 | `owl2/rl-entailment` | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 census entry | case | 489 | 50 | 50 | 50 | 0 | 0 | 0 | 0 | 0 | 439 | 0 | 6 |
-| `python/binding-suite` | Python binding suite | pytest test node | case | 1587 | 1587 | 1586 | 1582 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 90 |
+| `python/binding-suite` | Python binding suite | pytest test node | case | 1602 | 1602 | 1601 | 1597 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 97 |
 | `python/rdflib-gate` | rdflib LSP drop-in gate | pytest test node | case | 86 | 86 | 86 | 79 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 21 |
 | `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 66 | 66 | 66 | 66 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 6 |
 | `rdfc12/profile-corpus` | RDF 1.2 canonicalization profile | manifest entry | apart | 26 | 26 | 26 | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 2 |
@@ -351,7 +759,7 @@ Cases not passed or failed, by reason.
 | `python/binding-suite` | unattempted | skipped by pytest: SPARQLWrapper's live-query transport needs a running SPARQL endpoint; the offline acceptance environment has none, so only the rdflib-backed result-conversion path is exercised (see test_sparqlwrapper_result_conversion). Not a shim gap. | 1 |
 | `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:normalizedString in their shared native character-sequence value space after whitespace replacement; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
 | `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:token in their shared native character-sequence value space after whitespace collapse; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
-| `python/rdflib-gate` | xfail | upstream test typo 'SELECT ?p' 'WHERE ...' concatenates to 'SELECT ?pWHERE ...', projecting the non-group-key variable ?pWHERE under GROUP BY; PurRDF correctly rejects per SPARQL 1.1 §11.3 while rdflib leniently returns it unbound | 1 |
+| `python/rdflib-gate` | xfail | The misspelled projection returns two unbound rows in RDFLib 7.6 and zero rows in the PurRDF shadow. Inserting the missing space returns both bound group keys in each engine. | 1 |
 | `python/rdflib-gate` | xfail | upstream uses relative URIRef('a')/('b%d')/('c%d') as throwaway names; PurRDF refuses a relative IRI as an RDF term (iri-relative-no-base) because the IR carries no base to resolve it against, while rdflib's URIRef is an unvalidated str subclass | 2 |
 | `python/rdflib-gate` | xfail | upstream uses relative URIRef('a')/('b')/('c') as throwaway names; PurRDF refuses a relative IRI as an RDF term (iri-relative-no-base) because the IR carries no base to resolve it against, while rdflib's URIRef is an unvalidated str subclass | 2 |
 | `shacl/product-equivalence` | inapplicable | the corpus declares the shapes graph a validation failure, so no product lane can compare it | 8 |
@@ -421,15 +829,28 @@ the inventory holds no peer result.
 | GeoSPARQL 1.1 determinism corpus | first-party, `purrdf_geo::determinism::CORPUS` | **20 / 20** geometries · 0 ledgered. Counts corpus geometries, not test functions. Their WKT/GeoJSON bytes, DE-9IM matrices, exact planar measures and IEEE encodings fold into the single `GOLDEN_DIGEST` in `crates/geo/tests/determinism.rs`; the conformance matrix compares the printed digest with that frozen source value. The polygon/mixed-collection length correction includes polygon boundaries and selects the greatest dimension-total; its deliberate byte change is documented beside the golden. This row grades deterministic planar output, not independent OGC semantic conformance or the geographic numerical corpus. No OGC GeoSPARQL conformance suite is vendored or claimed. The twelve first-party SHACL cases mirror the published validator using caller-selected `example.org` vocabulary; nine query-rewrite, nine scalar-function and four layout cases run separately in `make check`. The explicit carrier-only scalar adapter registers twelve construction/serialization refusals and checks representative named errors rather than plausible default answers. The standard geographic adapter additionally implements `transform`, `buffer` and `metricBuffer` through its selected operation/profile law; nine construction/serialization functions remain named hard errors. The neutral geographic kernel's numerical, geometry, cover, ownership and host cases are separate acceptance, not additional entries in this twenty-geometry row. Native digest execution, release WASM compilation and actual portable/SIMD geographic transcript execution are distinct checks (`make check`, `make wasm`, `make geo-determinism`). |
 | RDFC-1.0 canonicalization | W3C fixtures, `crates/rdf/tests/fixtures/rdfc/` | **65** vectors (64 eval + 1 negative), green |
 | rdflib drop-in (LSP) gate | rdflib 7.6 own vendored tests | Required current-gate scoreboard: **79** pass · 7 strict-xfail (ledgered) |
-| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1582** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
+| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1597** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
 | GTS transport | frozen cross-language vectors, `vectors/` | **38 / 39** folds match their committed `<id>.expected.json` byte-for-byte. The sole ledgered vector, `15b-anon-bnode-union`, differs only in anonymous blank-node spelling. Its N-Quads must be RDF-isomorphic and all other oracle fields must match exactly. The harness rejects any unlisted difference or stale ledger entry. This count excludes the signed corpus, whose differences the `signed_corpus` harness lists separately. |
 
 The carried GTS fold count does not include the upstream
 `13c-self-describing-triple-term` case. That oracle keeps two quads whose terms
 resolve to the same triple. The engine collapses identical value rows as
-specified by GTS version 1 sections 7.1 and 7.8. The `sigalg-*` fixtures in
-`vectors/signed/` pin a protected-header grammar outside version 1 and are
-not graded as conformance.
+specified by GTS version 1 sections 7.1 and 7.8.
+
+The `signed_corpus` harness reads first-generation signed files and checks
+status and reported key identifiers with and without the verification key.
+The immutable local snapshot carries five expectations for header values
+placed under registered labels. The harness asserts their exact invalid
+outcomes and flags stale discrepancies. The
+[migration corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/signed)
+uses private labels for those grammar cases. To qualify it, set
+`PURRDF_GTS_SIGNED_VECTORS` to the archive's `vectors/signed` directory and
+`PURRDF_GTS_SIGNED_REVISION` to its revision, then run
+`cargo test --locked -p purrdf-gts --test signed_corpus -- --nocapture`.
+The harness requires every case at the migration revision to agree. The
+[supplemental supplier revision](https://github.com/Blackcat-Informatics/gmeow-gts/tree/4358f86ef368d446a6c5ac221276bf7d903f3e75/vectors/signed)
+qualifies the eleven registered label cases for IV, Partial IV and
+countersignature.
 
 ## Native YAML-LD Basic
 
@@ -871,27 +1292,12 @@ A harness never skips silently. The four mechanisms:
 The ledgers themselves (each entry = one node id + a concrete, self-describing
 reason):
 
-- `bindings/python/tests/xfail_ledger.toml` — the first-party
-  `purrdf.compat` parity ledger (**4** strict xfails).
-- `bindings/python/tests/rdflib_suite/xfail_ledger.toml` — the rdflib
-  drop-in (LSP) gate ledger governing rdflib's own vendored tests (**7** strict
-  xfails). Both are applied as **strict** xfails, so an XPASS or a stale key
-  fails the run.
-
-  Five entries are PurRDF being **stricter** than rdflib. One is an upstream
-  test typo that projects a non-group-key variable under `GROUP BY`. Four are
-  `BatchAddGraph` tests that name terms with bare
-  relative `URIRef`s: rdflib's `URIRef` is an unvalidated `str` subclass, while
-  the PurRDF IR carries no base, so a relative reference has no knowable identity
-  there and is refused with `iri-relative-no-base`. Closing them would mean either
-  inventing a base — which would differ per machine and leak local paths into
-  published RDF — or admitting unrepresentable terms into the store, so unlike
-  implementation gaps these four are **not** expected to shrink. Two further
-  entries concern value equality across `xsd:string`, `xsd:normalizedString`
-  and `xsd:token`: the native engine compares their shared character-sequence
-  values after whitespace mapping, while RDFLib expects different datatype IRIs
-  to make `Literal.eq` false. `Literal.__eq__` retains distinct RDF term identity.
-  All seven cases still execute; unexpected passes and stale keys fail the gate.
+- `bindings/python/tests/xfail_ledger.toml` governs the first-party
+  `purrdf.compat` differential against genuine RDFLib.
+- `bindings/python/tests/rdflib_suite/xfail_ledger.toml` governs the drop-in
+  gate that runs RDFLib's own vendored tests against the shadow package.
+  Both suites treat an XPASS as a failure. The vendored runner also refuses
+  ledger keys that match no collected test.
 - The Rust harnesses embed their ledgers in-code (e.g. the SHACL `w3c_conformance`
   xfail table, the SPARQL `purrdf-sparql-conformance` `xfail` module, the codec
   allowlist) and assert each entry still fails.
@@ -1502,15 +1908,11 @@ The node-expression kinds split into two tiers:
   (`NodeExpr::sequence_contract`), and `crates/shapes/tests/node_expr_reference.rs`
   holds the evaluator to a clause-by-clause reference interpreter over generated
   expressions.
-- **rdflib drop-in residuals** — 5 rdflib-suite + 4 compat-parity strict
-  xfails. All 5 rdflib-suite entries are PurRDF being **stricter** than rdflib
-  rather than PurRDF gaps: 1 upstream test typo that projects a non-group-key
-  variable under `GROUP BY`, and 4 `BatchAddGraph` tests naming terms with bare
-  relative `URIRef`s, which the PurRDF IR refuses as `iri-relative-no-base`
-  (those four are permanent, not expected to shrink). The 4 compat-parity
-  entries cover the RDF 1.2 triple term rdflib has no counterpart for,
-  registered custom SPARQL functions, `SERVICE` federation, and parse-time
-  string-datatype collapse. See the two ledgers above for the per-test reasons.
+- **rdflib drop-in residuals** — 7 rdflib-suite + 4 compat-parity strict
+  xfails. The vendored tests cover an invalid grouped projection, batch writes
+  with relative IRIs, and value equality across `xsd:string`,
+  `xsd:normalizedString` and `xsd:token`. The first-party differential covers
+  triple terms, Python SPARQL callbacks, `SERVICE` and parsed string identity.
 
 ### GTS blob payloads: structure at fold, content on first request
 

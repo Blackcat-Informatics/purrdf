@@ -622,6 +622,36 @@ impl CursorDelivery {
     }
 }
 
+/// Obtain the merged width when all arm layouts are fixed by the algebra.
+fn fixed_union_width(
+    arms: &purrdf_sparql_algebra::Chain<GraphPattern>,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<Option<usize>, EvalError> {
+    fn arm_columns(mut arm: &GraphPattern) -> Option<&[Variable]> {
+        loop {
+            match arm {
+                GraphPattern::Project { variables, .. }
+                | GraphPattern::Values { variables, .. } => {
+                    return Some(variables);
+                }
+                GraphPattern::Slice { inner, .. } => arm = inner,
+                _ => return None,
+            }
+        }
+    }
+
+    if !arms.iter().all(|arm| arm_columns(arm).is_some()) {
+        return Ok(None);
+    }
+    let mut columns = VarSchema::default();
+    for fixed in arms.iter().filter_map(arm_columns) {
+        for column in fixed {
+            columns.push_admitted(column.clone(), workspace)?;
+        }
+    }
+    Ok(Some(columns.len()))
+}
+
 /// The mutable evaluation context threaded through [`eval`].
 ///
 /// Generic over the read view `D` (the storage-backend seam): the evaluator drives
@@ -3809,6 +3839,7 @@ enum StreamKind<'a, I: ViewTermId> {
     },
     Union {
         ordinal: usize,
+        cell_limit: Option<(usize, usize)>,
     },
     BinaryRight {
         minus: bool,
@@ -4446,6 +4477,18 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
             DeliveryTarget::None | DeliveryTarget::Discard => Ok(false),
         }
     }
+
+    fn reaches_consumed_union(&mut self, mut target: DeliveryTarget) -> Result<bool, EvalError> {
+        while let DeliveryTarget::Parent(parent) | DeliveryTarget::ApplicationRight(parent) = target
+        {
+            let stream = self.stream_mut(parent)?;
+            if stream.consumed && matches!(stream.kind, StreamKind::Union { .. }) {
+                return Ok(true);
+            }
+            target = stream.target;
+        }
+        Ok(false)
+    }
     fn frame_mut(&mut self, token: usize) -> Result<&mut OrdinaryFrame<'a, I, P>, EvalError> {
         if token == 0 {
             self.first.as_mut()
@@ -4684,6 +4727,16 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     evaluated,
                     stopped,
                 } => {
+                    let target = self
+                        .active
+                        .as_ref()
+                        .expect("materialized producer boundary")
+                        .delivery;
+                    let upper_at_union = matches!(
+                        &evaluated,
+                        Evaluated::Truncated(truncation)
+                            if truncation.bound() == crate::governor::soundness::SpineClass::Possible
+                    ) && self.reaches_consumed_union(target)?;
                     let boundary = self
                         .active
                         .as_mut()
@@ -4691,6 +4744,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     let ordinal = boundary.delivery_ordinal;
                     let seq = evaluated.rows();
                     if stopped
+                        || upper_at_union
                         || matches!(boundary.delivery, DeliveryTarget::None)
                         || (ordinal != 0 && (boundary.delivery_whole || ordinal >= seq.rows.len()))
                     {
@@ -4771,17 +4825,19 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         DeliveryTarget::Parent(target)
                         | DeliveryTarget::ApplicationRight(target) => {
                             let consumer = self.stream_mut(target)?;
-                            let committed_projection = ctx.cursor_delivery.requires_commit_units()
+                            let committed_delivery = ctx.cursor_delivery.requires_commit_units()
                                 && consumer.consumed
                                 && !application_right
                                 && matches!(
                                     consumer.kind,
-                                    StreamKind::Project { .. } | StreamKind::Slice { .. }
+                                    StreamKind::Project { .. }
+                                        | StreamKind::Slice { .. }
+                                        | StreamKind::Union { .. }
                                 );
                             // A pure wrapper maps its source's already licensed
                             // unit, including a certified partial. Polling here
                             // would add a stop coordinate absent from its native body.
-                            if !committed_projection
+                            if !committed_delivery
                                 && (ctx.expression_barrier.observed().is_some()
                                     || ctx.stop_check().is_some())
                             {
@@ -5075,7 +5131,23 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                         ));
                                         continue;
                                     }
-                                    StreamKind::Union { .. } => {
+                                    StreamKind::Union { cell_limit, .. } => {
+                                        let mut block = block;
+                                        if let Some((ceiling, width)) = *cell_limit {
+                                            let consumer = self.stream_mut(target)?;
+                                            let remaining =
+                                                ceiling.saturating_sub(consumer.output_count);
+                                            if block.rows.len() > remaining {
+                                                let restore = ctx.enter_node(node);
+                                                let _ = ctx.observe_cells(
+                                                    ceiling.saturating_add(1),
+                                                    width,
+                                                );
+                                                ctx.leave_node(restore);
+                                                block.rows.truncate(remaining);
+                                                consumer.stopped = true;
+                                            }
+                                        }
                                         event = DeliveryEvent::Transformed(finish_ordinary_active(
                                             &mut self.active,
                                             ctx,
@@ -5333,6 +5405,9 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                             continue;
                         }
                         let count = output.rows.len();
+                        let stopped = stopped
+                            || (matches!(consumer.kind, StreamKind::Union { .. })
+                                && consumer.stopped);
                         if !consumed
                             && !matches!(
                                 consumer.kind,
@@ -5591,8 +5666,30 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
             return Ok(None);
         }
         let consumed = self.delivery_is_consumed(target, ctx)?;
+        let mut union_cell_limit = None;
+        let streaming_union = if let GraphPattern::Union { arms } = node {
+            let bounded = consumed
+                && ctx.governor_state().is_some_and(|state| {
+                    state
+                        .caller_ceiling(purrdf_core::ResourceDimension::IntermediateCells)
+                        .is_some()
+                });
+            if bounded {
+                if let Some(width) = fixed_union_width(arms, &ctx.growth)? {
+                    union_cell_limit = ctx.cell_row_ceiling(width).map(|limit| (limit, width));
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            }
+        } else {
+            false
+        };
         if consumed
             && ctx.cursor_delivery.requires_commit_units()
+            && !streaming_union
             && !matches!(
                 node,
                 GraphPattern::Project { .. }
@@ -5602,6 +5699,8 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         {
             // Charged/stateful children finish in original operator-major order.
             // A final join still streams its product after its factors settle.
+            // A UNION with variable arm layouts needs the concatenated schema
+            // before applying a cell ceiling.
             if !matches!(
                 node,
                 GraphPattern::Bgp { .. }
@@ -5770,12 +5869,17 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                 inner.as_ref(),
                 true,
             ),
-            GraphPattern::Union { arms } if !arms.is_empty() => {
-                (StreamKind::Union { ordinal: 0 }, &arms[0], true)
-            }
+            GraphPattern::Union { arms } if !arms.is_empty() => (
+                StreamKind::Union {
+                    ordinal: 0,
+                    cell_limit: union_cell_limit,
+                },
+                &arms[0],
+                true,
+            ),
             GraphPattern::Union { .. } => {
                 let lift = crate::governor::lift::Lift::at_admitted(node, &ctx.growth)?;
-                let rows = crate::binop::concat_union(std::iter::empty(), ctx)?;
+                let rows = SolutionSeq::empty(VarSchema::empty_shared());
                 self.active
                     .as_mut()
                     .expect("empty delivered UNION")
@@ -7806,8 +7910,6 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     };
                     if let Some(plan) = plan {
                         if runner.ctx.bgp_cursor_sources.is_some()
-                            && !(runner.ctx.cursor_delivery.requires_commit_units()
-                                && matches!(current_pattern, GraphPattern::Union { .. }))
                             && runner.state.active.as_ref().is_some_and(|boundary| {
                                 boundary.awaiting_delivery() && boundary.physical.is_none()
                             })
@@ -8698,7 +8800,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     let state = pending.child.as_mut().expect("armed streamed parent");
                     // Failed delivery aborts without acknowledging a block. Keep
                     // its original refusal before checking successful completion.
-                    let child = completed?;
+                    let mut child = completed?;
                     if state.busy {
                         return Err(EvalError::internal(
                             "stream producer ended before acknowledgement",
@@ -8706,11 +8808,44 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     }
                     let mut lift = state.lift.take().expect("stream lift").attach(node);
                     let ordinal = match state.kind {
-                        StreamKind::Union { ordinal } => ordinal,
+                        StreamKind::Union { ordinal, .. } => ordinal,
                         StreamKind::BinaryRight { .. } => 1,
                         _ => 0,
                     };
+                    if state.consumed
+                        && matches!(state.kind, StreamKind::Union { .. })
+                        && let Evaluated::Truncated(truncation) = &child
+                        && truncation.bound() == crate::governor::soundness::SpineClass::Possible
+                    {
+                        // Upper-only rows cannot be offered to a consumer as committed
+                        // answers. They also cannot certify an upper bound after delivery
+                        // has withheld them.
+                        child = Evaluated::Truncated(Truncation::barred_at(
+                            node,
+                            truncation.tripped(),
+                            truncation.rows().schema.clone(),
+                        ));
+                    }
                     let Some(rows) = lift.absorb(ordinal, child) else {
+                        if matches!(state.kind, StreamKind::Union { .. }) {
+                            if state.consumed && state.output_count != 0 {
+                                let schema = syntactic_schema_admitted(node, &pending.ctx.growth)?;
+                                return Ok(Some(lift.committed_prefix(SolutionSeq::empty(schema))));
+                            }
+                            if state.blocks.iter().any(|arm| !arm.rows.is_empty()) {
+                                let blocks = std::mem::replace(
+                                    &mut state.blocks,
+                                    crate::AdmittedVec::new(&pending.ctx.growth),
+                                );
+                                return crate::binop::concat_union(
+                                    blocks,
+                                    pending.ctx,
+                                    lift,
+                                    crate::binop::UnionTail::Withheld,
+                                )
+                                .map(Some);
+                            }
+                        }
                         return Ok(Some(lift.withheld()));
                     };
                     if state.consumed {
@@ -8777,9 +8912,20 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 syntactic_schema_admitted(node, &pending.ctx.growth)?,
                             ))));
                         }
-                        StreamKind::Union { ordinal } => {
-                            if !state.consumed {
-                                state.blocks.push(rows)?;
+                        StreamKind::Union { ordinal, .. } => {
+                            if !state.consumed
+                                && let Err(error) = state.blocks.push(rows)
+                            {
+                                let blocks = std::mem::replace(
+                                    &mut state.blocks,
+                                    crate::AdmittedVec::new(&pending.ctx.growth),
+                                );
+                                return crate::binop::recover_completed_union(
+                                    blocks,
+                                    pending.ctx,
+                                    error,
+                                )
+                                .map(Some);
                             }
                             *ordinal += 1;
                             let GraphPattern::Union { arms } = node else {
@@ -8789,7 +8935,40 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                             };
                             if !state.stopped && !lift.is_truncated() && *ordinal < arms.len() {
                                 let next =
-                                    runner.state.reserve_child(&position, &arms[*ordinal])?;
+                                    match runner.state.reserve_child(&position, &arms[*ordinal]) {
+                                        Ok(next) => next,
+                                        Err(error) => {
+                                            if state.consumed
+                                                && state.output_count != 0
+                                                && matches!(error, EvalError::WorkspaceStopped)
+                                                && let Some(tripped) = pending
+                                                    .ctx
+                                                    .governor_state()
+                                                    .and_then(|state| state.record_live_denial())
+                                            {
+                                                let schema = syntactic_schema_admitted(
+                                                    node,
+                                                    &pending.ctx.growth,
+                                                )?;
+                                                return Ok(Some(Evaluated::Truncated(
+                                                    Truncation::origin(
+                                                        SolutionSeq::empty(schema),
+                                                        tripped,
+                                                    ),
+                                                )));
+                                            }
+                                            let blocks = std::mem::replace(
+                                                &mut state.blocks,
+                                                crate::AdmittedVec::new(&pending.ctx.growth),
+                                            );
+                                            return crate::binop::recover_completed_union(
+                                                blocks,
+                                                pending.ctx,
+                                                error,
+                                            )
+                                            .map(Some);
+                                        }
+                                    };
                                 state.lift = Some(lift.detach());
                                 let token = if runner.state.first.is_some() {
                                     runner.state.pending.len() + 1
@@ -8829,12 +9008,19 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         &mut state.blocks,
                         crate::AdmittedVec::new(&pending.ctx.growth),
                     );
-                    let rows = if state.consumed {
-                        SolutionSeq::empty(syntactic_schema_admitted(node, &pending.ctx.growth)?)
+                    if state.consumed {
+                        Ok(Some(lift.finish(SolutionSeq::empty(
+                            syntactic_schema_admitted(node, &pending.ctx.growth)?,
+                        ))))
                     } else {
-                        crate::binop::concat_union(blocks, pending.ctx)?
-                    };
-                    Ok(Some(lift.finish(rows)))
+                        crate::binop::concat_union(
+                            blocks,
+                            pending.ctx,
+                            lift,
+                            crate::binop::UnionTail::Absorbed,
+                        )
+                        .map(Some)
+                    }
                 })();
                 drop(pending);
                 // Continued states retain their scopes in their published frame.
@@ -9342,18 +9528,43 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                 ) => (|| {
                     let mut lift = lift.attach(pattern);
                     let Some(rows) = lift.absorb(ordinal, child) else {
+                        if blocks.iter().any(|arm| !arm.rows.is_empty()) {
+                            return crate::binop::concat_union(
+                                blocks,
+                                runner.ctx,
+                                lift,
+                                crate::binop::UnionTail::Withheld,
+                            )
+                            .map(Some);
+                        }
                         return Ok(Some(lift.withheld()));
                     };
-                    blocks.push(rows)?;
+                    if let Err(error) = blocks.push(rows) {
+                        return crate::binop::recover_completed_union(blocks, runner.ctx, error)
+                            .map(Some);
+                    }
                     let GraphPattern::Union { arms } = pattern else {
                         return Err(EvalError::internal("UNION continuation lost its node"));
                     };
                     let ordinal = ordinal + 1;
                     if lift.is_truncated() || ordinal == arms.len() {
-                        let joined = crate::binop::concat_union(blocks, runner.ctx)?;
-                        return Ok(Some(lift.finish(joined)));
+                        return crate::binop::concat_union(
+                            blocks,
+                            runner.ctx,
+                            lift,
+                            crate::binop::UnionTail::Absorbed,
+                        )
+                        .map(Some);
                     }
-                    let next = runner.state.reserve_child(&position, &arms[ordinal])?;
+                    let next = match runner.state.reserve_child(&position, &arms[ordinal]) {
+                        Ok(next) => next,
+                        Err(error) => {
+                            return crate::binop::recover_completed_union(
+                                blocks, runner.ctx, error,
+                            )
+                            .map(Some);
+                        }
+                    };
                     runner.state.push_parent(
                         position.clone(),
                         OrdinaryAfter::Union {
@@ -10893,10 +11104,9 @@ fn dispatch_node<D: DatasetView + Sync>(
         } => Ok(Evaluated::Complete(crate::modifier::eval_values(
             variables, bindings, ctx,
         )?)),
-        GraphPattern::Union { arms } if arms.is_empty() => {
-            let lift = crate::governor::lift::Lift::at_admitted(pattern, &ctx.growth)?;
-            Ok(lift.finish(crate::binop::concat_union(std::iter::empty(), ctx)?))
-        }
+        GraphPattern::Union { arms } if arms.is_empty() => Ok(Evaluated::Complete(
+            SolutionSeq::empty(VarSchema::empty_shared()),
+        )),
         GraphPattern::Service {
             name,
             inner,

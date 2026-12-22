@@ -22,7 +22,9 @@ use super::index::IndexObservations;
 use super::packs::{write_blobs, write_values};
 use super::rdf::BlankLabel;
 use super::references::ReferenceRecords;
-use super::{CANONICAL_LEVEL, Digest, FrameCompression, SegmentWriteError, SegmentWriter};
+use super::{
+    CANONICAL_LEVEL, Digest, FrameCompression, SegmentDeclaration, SegmentWriteError, SegmentWriter,
+};
 
 /// The outcome and coverage of the source read used for compaction.
 #[derive(Debug)]
@@ -77,7 +79,8 @@ pub enum CompactionStop {
 /// The optional profile code is declared in the output header. A distribution
 /// refuses an oversized frame instead of writing it.
 /// # Errors
-/// Returns a labelling, allocation, range, distribution size or sink
+/// Rejects a source outside registry 3 before writing. Returns a
+/// labelling, allocation, range, distribution size or sink
 /// failure. A sink can contain a partial segment when writing fails.
 pub fn compact<W: Write>(
     graph: &RdfGraph<'_>,
@@ -174,14 +177,10 @@ pub fn write_canonical_segment<W: Write>(
     sink: W,
 ) -> Result<W, SegmentWriteError> {
     let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(blobs.len())
-        .map_err(io::Error::other)?;
+    entries.try_reserve_exact(blobs.len())?;
     for blob in blobs {
         let mut media_types = Vec::new();
-        media_types
-            .try_reserve_exact(blob.media_types.len())
-            .map_err(io::Error::other)?;
+        media_types.try_reserve_exact(blob.media_types.len())?;
         media_types.extend(
             blob.media_types
                 .iter()
@@ -206,9 +205,7 @@ pub fn write_canonical_segment<W: Write>(
         return Err(SegmentWriteError::DuplicateBlob(pair[0].0.name));
     }
     let mut declarations: Vec<(&BlobEntry<'_>, Option<&[u8]>)> = Vec::new();
-    declarations
-        .try_reserve_exact(entries.len())
-        .map_err(io::Error::other)?;
+    declarations.try_reserve_exact(entries.len())?;
     declarations.extend(entries.iter().map(|(entry, bytes)| (entry, *bytes)));
     let constructed = ConstructedCanonical {
         rdf: fold,
@@ -236,7 +233,8 @@ pub fn write_canonical_segment<W: Write>(
 /// Returns `None` when that read has no own fold for the requested ordinal.
 ///
 /// # Errors
-/// Returns a replay, labelling, allocation, range, distribution size or
+/// Rejects a source outside registry 3 even when the selected segment
+/// uses registry 3. Returns a replay, labelling, allocation, range, distribution size or
 /// sink failure. A sink can contain a partial segment when writing fails.
 pub fn compact_segment<W: Write>(
     graph: &RdfGraph<'_>,
@@ -265,9 +263,15 @@ pub fn compact_segment<W: Write>(
 }
 
 fn compaction_error(error: ReadLabellingError) -> SegmentWriteError {
-    match try_boxed(error) {
-        Ok(cause) => SegmentWriteError::SourceLabelling(cause),
-        Err(cause) => SegmentWriteError::Io(io::Error::other(cause)),
+    try_boxed(error).map_or_else(
+        SegmentWriteError::Allocation,
+        SegmentWriteError::SourceLabelling,
+    )
+}
+
+impl SegmentWriteError {
+    pub(in crate::v2) fn source_read(error: crate::v2::ReadError) -> Self {
+        try_boxed(error).map_or_else(Self::Allocation, Self::SourceRead)
     }
 }
 
@@ -282,6 +286,9 @@ fn compact_fold<W: Write>(
 ) -> Result<Compaction<W>, SegmentWriteError> {
     use CompactionOutcome::{Stopped, Written};
 
+    source
+        .require_current_registry()
+        .map_err(SegmentWriteError::source_read)?;
     let report = |outcome| Compaction {
         outcome,
         left_out: source.left_out,
@@ -352,15 +359,17 @@ fn write_canonical_parts<W: Write>(
     let counts = labelled.index_counts();
     let digest = labelled.content_digest;
     drop(labelled);
-    let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
-    let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
+    let index = try_boxed(IndexObservations::default())?;
+    let parity = try_boxed(Recorder::new_closing()?)?;
     let mut writer = SegmentWriter::open_with(
         sink,
-        1,
         Some(parity),
         Some(index),
-        profile,
-        Some(CanonicalForm::V1),
+        SegmentDeclaration {
+            profile,
+            canonical: Some(CanonicalForm::V1),
+            lineage: None,
+        },
         Some(compression),
     )?;
     write_prefix(rdf, references, dictionary, blobs, &mut writer, |_, _| {})?;
@@ -453,7 +462,7 @@ pub(in crate::v2) fn write_structure<W: Write>(
         |_, label| Ok(BlankLabel::Stored(label)),
         false,
     )?;
-    let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
+    let index = try_boxed(IndexObservations::default())?;
     let mut writer = SegmentWriter::from_opener(sink, opener, index);
     write_prefix(
         &graph.rdf,

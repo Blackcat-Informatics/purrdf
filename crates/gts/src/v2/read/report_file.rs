@@ -703,6 +703,13 @@ fn finding_key((step, finding): (u8, WireFinding)) -> (u8, Option<u64>, WireFind
     (step, finding.position, finding)
 }
 
+#[cfg(test)]
+pub(in crate::v2) fn encode_violation(violation: &ProfileViolation) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    profile_finding(violation).write(&mut bytes).unwrap();
+    bytes
+}
+
 const fn profile_finding(violation: &ProfileViolation) -> WireFinding {
     WireFinding {
         subject: Some(WireSubject::Profile(

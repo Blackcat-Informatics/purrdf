@@ -15,7 +15,7 @@ use crate::v2::snapshot::{
 };
 
 /// A graph slot over the local dictionary of the selected manifest.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NativeGraphScope {
     /// Any graph, including the default graph.
     #[default]
@@ -29,7 +29,7 @@ pub enum NativeGraphScope {
 }
 
 /// A rank pattern. The three slots have subject, predicate and object order.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NativePattern {
     /// A missing slot admits every term in that position.
     pub slots: [Option<NonZeroU64>; 3],

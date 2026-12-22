@@ -25,8 +25,6 @@
 //! `bits`, `signed`, `exponent`, `unit`, `dictionary`, `length`, `table` or
 //! `of`. Table values are UTF-8 text.
 
-use std::sync::Arc;
-
 use purrdf::model::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf::model::layout::{
     AccessError, DictionarySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout, LayoutSpec,
@@ -253,11 +251,11 @@ impl Refusal {
     /// error whose fields cannot be rendered is refused under its own code
     /// and says why, rather than losing them silently.
     fn native(error: &(impl StructuredError + std::fmt::Display)) -> Self {
-        match purrdf_validate::native_error::to_json(error) {
+        match crate::operation::native_json(error) {
             Ok(fields) => Self {
                 message: error.to_string(),
                 code: variant_code(error),
-                native_cause_json: Some(fields.to_string()),
+                native_cause_json: Some(fields),
             },
             Err(inspection) => Self::host(
                 format!("{error}; its fields cannot be inspected: {inspection}"),
@@ -400,7 +398,7 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
             reserved: wire.reserved,
         },
     };
-    let layout = Arc::new(Layout::compile(spec).map_err(|error| Refusal::native(&error))?);
+    let layout = Layout::compile_shared(spec).map_err(|error| Refusal::native(&error))?;
     StateImage::new(layout, InstanceId([0; 16])).map_err(|error| Refusal::native(&error))
 }
 

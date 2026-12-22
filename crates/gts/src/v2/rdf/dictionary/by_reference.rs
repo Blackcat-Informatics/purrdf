@@ -41,6 +41,16 @@ pub(in crate::v2) struct ByReferenceTerms {
 }
 
 impl ByReferenceTerms {
+    /// Ask whether the earlier dictionary admitted this definition by reference.
+    pub(in crate::v2) fn contains_after(
+        &self,
+        id: u64,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> bool {
+        self.terms.contains_key(&id)
+            || prefix.is_some_and(|base| base.references.terms.contains_key(&id))
+    }
+
     pub(in crate::v2) fn get(&self, id: u64, scope: RowScope) -> Option<&ByReferenceTerm> {
         if !scope.defines(id) || !scope.admits(id) {
             return None;
@@ -91,10 +101,7 @@ impl ByReferenceTerms {
                 ByReferenceTerm::Value((*reference).into())
             }
             TermDefinition::Triple([subject, predicate, object])
-                if *object < id
-                    && (self.terms.contains_key(object)
-                        || prefix
-                            .is_some_and(|base| base.references.terms.contains_key(object))) =>
+                if *object < id && self.contains_after(*object, prefix) =>
             {
                 if dictionary
                     .dependencies(

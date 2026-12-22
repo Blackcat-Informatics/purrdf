@@ -17,7 +17,7 @@ pub(in crate::v2) const LOCATOR_POSITION: usize = 3;
 pub(super) const FANOUT: usize = 16;
 pub(super) const MAX_LEVEL: u64 = 64;
 
-pub(super) fn opener() -> [u8; 32] {
+pub(in crate::v2) fn opener() -> [u8; 32] {
     purrdf_hash::blake3::derive_key(crate::v2::header::HEADER_CONTEXT, &HEADER)
 }
 
@@ -195,7 +195,7 @@ impl SnapshotSelection {
     }
 }
 
-fn check_family_roots(f: &mut Fields<'_>, parent: u64) -> Result<(), SnapshotError> {
+fn check_family_roots(f: &mut Fields<'_>, parent: u64, private: bool) -> Result<(), SnapshotError> {
     let mut prev = None;
     for _ in 0..f.array()? {
         f.record(2)?;
@@ -212,6 +212,8 @@ fn check_family_roots(f: &mut Fields<'_>, parent: u64) -> Result<(), SnapshotErr
             for _ in 0..f.array()? {
                 f.closed_value()?;
             }
+        } else if private && f.remaining().first() == Some(&0x86) {
+            return Err(SnapshotError::UnsupportedPrivateLayout);
         } else {
             SnapshotLocation::parse(f, parent)?;
         }
@@ -234,12 +236,32 @@ fn parse_root(
     Ok((default, directory))
 }
 
-fn parse_page_location(f: &mut Fields<'_>, parent: u64) -> Result<SnapshotLocation, SnapshotError> {
+pub(super) fn parse_page_location(
+    f: &mut Fields<'_>,
+    parent: u64,
+) -> Result<SnapshotLocation, SnapshotError> {
     let page = SnapshotLocation::parse(f, parent)?;
-    if page.encoded > PAGE || page.decoded > PAGE {
+    check_page_size(page.encoded, page.decoded)?;
+    Ok(page)
+}
+
+pub(super) fn check_page_size(encoded: u64, decoded: u64) -> Result<(), SnapshotError> {
+    if encoded > PAGE || decoded > PAGE {
         return Err(SnapshotError::Structure);
     }
-    Ok(page)
+    Ok(())
+}
+
+pub(super) fn manifest_form(revision: u64, width: u64) -> Result<bool, SnapshotError> {
+    let sharded = match revision {
+        1 => false,
+        2 => true,
+        _ => return Err(SnapshotError::UnsupportedLayout(revision)),
+    };
+    match width {
+        7 | 8 => Ok(sharded),
+        _ => Err(SnapshotError::Structure),
+    }
 }
 
 /// Publication evidence acquired from successive top-level items. A later item in
@@ -510,19 +532,41 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             return Ok(None);
         };
         let manifest = self.read_block(binding.manifest, SnapshotRole::Block)?;
+        let selected = self.parse_manifest(binding, catalog.publication(), manifest)?;
+        if let Some(selector) = selector {
+            let candidate = match selector {
+                SnapshotSelector::State(..) => {
+                    SnapshotSelector::State(binding.variant, binding.state)
+                }
+                SnapshotSelector::Dataset(..) => {
+                    SnapshotSelector::Dataset(binding.variant, selected.dataset)
+                }
+                SnapshotSelector::Manifest(..) => {
+                    SnapshotSelector::Manifest(binding.variant, binding.manifest.digest)
+                }
+            };
+            if candidate != selector {
+                return Err(SnapshotError::Selector);
+            }
+        }
+        Ok(Some(selected))
+    }
+
+    pub(super) fn parse_manifest(
+        &self,
+        binding: SnapshotBinding,
+        publication: [u8; 32],
+        manifest: SnapshotBlock,
+    ) -> Result<SnapshotSelection, SnapshotError> {
         let mut f = Fields::new(manifest.body());
         let width = f.array()?;
         if width < 2 || f.uint()? != 0 {
             return Err(SnapshotError::Structure);
         }
         let revision = f.uint()?;
-        let sharded = match revision {
-            1 => false,
-            2 => true,
-            _ => return Err(SnapshotError::UnsupportedLayout(revision)),
-        };
-        if !matches!(width, 7 | 8) {
-            return Err(SnapshotError::Structure);
+        let sharded = manifest_form(revision, width)?;
+        if manifest.is_private() && (width == 8 || sharded) {
+            return Err(SnapshotError::UnsupportedPrivateLayout);
         }
         let dataset = *f.fixed_bytes()?;
         let counts = [f.uint()?, f.uint()?, f.uint()?];
@@ -530,7 +574,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         if sharded {
             super::native::ShardRoots::read(&mut f, binding.manifest.start)?;
         } else {
-            check_family_roots(&mut f, binding.manifest.start)?;
+            check_family_roots(&mut f, binding.manifest.start, manifest.is_private())?;
         }
         let roots = start..f.offset();
         let descriptor_catalog = if width == 8 {
@@ -543,25 +587,9 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             None
         };
         f.finish()?;
-        if let Some(selector) = selector {
-            let candidate = match selector {
-                SnapshotSelector::State(..) => {
-                    SnapshotSelector::State(binding.variant, binding.state)
-                }
-                SnapshotSelector::Dataset(..) => {
-                    SnapshotSelector::Dataset(binding.variant, dataset)
-                }
-                SnapshotSelector::Manifest(..) => {
-                    SnapshotSelector::Manifest(binding.variant, binding.manifest.digest)
-                }
-            };
-            if candidate != selector {
-                return Err(SnapshotError::Selector);
-            }
-        }
-        Ok(Some(SnapshotSelection {
+        Ok(SnapshotSelection {
             extent: self.size,
-            publication: catalog.publication(),
+            publication,
             revision,
             binding,
             dataset,
@@ -569,7 +597,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             manifest,
             roots,
             descriptor_catalog,
-        }))
+        })
     }
 
     fn lookup(
@@ -636,7 +664,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
     }
 }
 
-fn check_commit(bytes: &[u8], root: &[u8; 32]) -> Result<[u8; 32], SnapshotError> {
+pub(super) fn check_commit(bytes: &[u8], root: &[u8; 32]) -> Result<[u8; 32], SnapshotError> {
     let frame = exact_frame(bytes)?;
     if frame.field(FrameField::Storage) != [0x81, 1]
         || frame.field(FrameField::Signatures) != [0x80]

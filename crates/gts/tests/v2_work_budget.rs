@@ -21,6 +21,9 @@ use purrdf_gts::v2::{
 use purrdf_hash::hex;
 use purrdf_lex::{cbor, json};
 
+#[path = "support/bundle.rs"]
+mod bundle;
+
 const READ_ORDER: &[u8] = include_bytes!("fixtures/v2/PF-bundle/bundle-read-order.bin");
 const SIGNED: &[u8] = include_bytes!("fixtures/v2/PF-bundle/bundle-signed-file-whole.bin");
 const SIGNED_CASE: &str = include_str!("fixtures/v2/PF-bundle/bundle-signed-file-whole.json");
@@ -157,12 +160,64 @@ fn numbers(value: &json::Value) -> Vec<u64> {
 /// cancellation of that stage in that file.
 #[test]
 fn every_work_case_shares_the_credits_across_the_nested_reads() {
+    inspect_bundle_work(None);
+}
+
+type BundleWorkFields = Vec<(&'static str, json::Value)>;
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite"]
+fn registry_three_nested_work_observations() {
+    use purrdf_hash::sha2::Sha256;
+    use std::io::Write as _;
+
+    let setting = |key| {
+        std::path::PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")))
+    };
+    let root = setting("PURRDF_GTS_QUALIFICATION_VECTORS");
+    let suite = hex::encode(&Sha256::digest(
+        &std::fs::read(root.join("SHA256SUMS")).unwrap(),
+    ));
+    for (name, embedded) in [
+        ("work.json", WORK.as_bytes()),
+        ("bundle-read-order.bin", READ_ORDER),
+        ("bundle-signed-file-whole.bin", SIGNED),
+        ("bundle-signed-file-whole.json", SIGNED_CASE.as_bytes()),
+    ] {
+        assert_eq!(
+            std::fs::read(root.join("PF-bundle").join(name)).unwrap(),
+            embedded
+        );
+    }
+    let measured = hex::encode(&Sha256::digest(WORK.as_bytes()));
+    let mut rows = Vec::new();
+    inspect_bundle_work(Some(&mut |index, mut fields| {
+        fields.extend([
+            (
+                "id",
+                json::Value::from(format!("PF-bundle/work.json#{index}").as_str()),
+            ),
+            ("suite_sha256", json::Value::from(suite.as_str())),
+            ("input_sha256", json::Value::from(measured.as_str())),
+        ]);
+        rows.push(json::write_compact(&json::Value::object(fields)));
+    }));
+    assert_eq!(rows.len(), 11);
+    let output = setting("PURRDF_GTS_QUALIFICATION_NESTED");
+    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(output).unwrap());
+    for row in rows {
+        writeln!(writer, "{row}").unwrap();
+    }
+    writer.flush().unwrap();
+}
+
+fn inspect_bundle_work(mut observe: Option<&mut dyn FnMut(usize, BundleWorkFields)>) {
     let manifest = json::read(SIGNED_CASE).unwrap();
     let held_bytes = held_key_bytes(&manifest);
     let work = json::read(WORK).unwrap();
     let cases = work["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 11);
-    for case in cases {
+    for (index, case) in cases.iter().enumerate() {
         let label = case["label"].as_str().unwrap();
         let (bytes, signed) = match case["base"].as_str().unwrap() {
             "bundle-read-order" => (READ_ORDER, false),
@@ -203,13 +258,12 @@ fn every_work_case_shares_the_credits_across_the_nested_reads() {
             if let Some(distinct) = case["distinct_reads"].as_u64() {
                 assert_eq!(read.len() as u64, distinct, "{label}");
             }
-            let (field, index) = match resource {
+            let (field, column) = match resource {
                 BudgetResource::Labelling => ("child_labelling_credits", 0),
                 BudgetResource::Cryptographic => ("child_cryptographic_credits", 1),
             };
-            let stated: Vec<u64> = credits.iter().map(|credit| credit[index]).collect();
+            let stated: Vec<u64> = credits.iter().map(|credit| credit[column]).collect();
             assert_eq!(stated, numbers(&case[field]), "{label}");
-            assert_eq!(case["remaining"].as_u64(), Some(0), "{label}");
             match resource {
                 BudgetResource::Labelling => limits.work.labelling_units = credit - 1,
                 BudgetResource::Cryptographic => limits.work.cryptographic_units = credit - 1,
@@ -228,6 +282,23 @@ fn every_work_case_shares_the_credits_across_the_nested_reads() {
                 "{label}"
             );
             assert_eq!(short.stage, Some(stage), "{label}");
+            // The same deterministic read completes at this credit and
+            // refuses its last debit one unit below it.
+            let remaining = 0_u64;
+            assert_eq!(case["remaining"].as_u64(), Some(remaining), "{label}");
+            if let Some(observe) = observe.as_deref_mut() {
+                let mut fields = vec![
+                    (
+                        field,
+                        json::Value::array(stated.into_iter().map(json::Value::from)),
+                    ),
+                    ("remaining", json::Value::from(remaining)),
+                ];
+                if resource == BudgetResource::Labelling {
+                    fields.push(("distinct_reads", json::Value::from(read.len() as u64)));
+                }
+                observe(index, fields);
+            }
             continue;
         }
         let expected_child = case["child"].as_u64().map(|child| StoppedChild {
@@ -274,6 +345,39 @@ fn every_work_case_shares_the_credits_across_the_nested_reads() {
             stage,
             "{label}"
         );
+        if let Some(observe) = observe.as_deref_mut() {
+            let child = stop.child.map_or(json::Value::Null, |child| {
+                let ordinal = names
+                    .iter()
+                    .position(|name| *name == child.name)
+                    .expect("stopped child was present in the native unrestricted run");
+                json::Value::from(ordinal as u64 + 1)
+            });
+            let mut fields = vec![
+                (
+                    "stop",
+                    json::Value::array(
+                        stopped_value(stop.stopped)
+                            .into_iter()
+                            .map(json::Value::from),
+                    ),
+                ),
+                ("child", child),
+            ];
+            if stop.stopped == ReadStopped::Cancelled {
+                let stage = stop
+                    .stage
+                    .expect("the named cancellation boundary has a stage");
+                fields.push((
+                    "diagnostic_stage",
+                    json::Value::array([
+                        json::Value::from(2_u64),
+                        json::Value::from(u64::from(stage.code())),
+                    ]),
+                ));
+            }
+            observe(index, fields);
+        }
     }
 }
 
@@ -441,6 +545,59 @@ struct SealedAndSigned {
     recipient: [u8; 32],
 }
 
+#[test]
+fn bundle_cosigning_requires_an_authorized_complete_read_before_append() {
+    use purrdf_gts::cose::{SigningKeyRef, composite};
+    use purrdf_gts::v2::{
+        CompositeSigning, Profile, append_cosigned_commit_with_inputs,
+        append_cosigned_commit_with_mode, write_header,
+    };
+
+    let source = SealedAndSigned::new();
+    let mut original = source.wire.clone();
+    write_header(&mut original, Some(Profile::Bundle), None, None).unwrap();
+    let signer = composite::SigningKey::from_bytes(&[17; 64]).unwrap();
+    let signers = &[SigningKeyRef::Composite(&signer)];
+    let mut file = original.clone();
+    assert!(
+        append_cosigned_commit_with_mode(&mut file, signers, CompositeSigning::Deterministic)
+            .is_err()
+    );
+    assert_eq!(file, original);
+
+    let keys = source.sealing();
+    let signatures = source.signatures();
+    let append = |file: &mut Vec<u8>, limits| {
+        append_cosigned_commit_with_inputs(
+            file,
+            signers,
+            CompositeSigning::Deterministic,
+            limits,
+            &signatures,
+            Some(&keys),
+        )
+    };
+    let mut limited = ReadLimits::default();
+    limited.work.cryptographic_units = 0;
+    assert!(append(&mut file, limited).is_err());
+    assert_eq!(file, original);
+    append(&mut file, ReadLimits::default()).unwrap();
+    assert!(file.starts_with(&original) && file.len() > original.len());
+
+    // An ordinary sealed member has no Bundle profile check of its own.
+    let original = bundle::declared(&source.wire);
+    let mut file = original.clone();
+    assert!(matches!(
+        append_cosigned_commit_with_mode(&mut file, signers, CompositeSigning::Deterministic),
+        Err(purrdf_gts::v2::CoSignError::Write(
+            purrdf_gts::v2::SegmentWriteError::IncompleteFold
+        ))
+    ));
+    assert_eq!(file, original);
+    append(&mut file, ReadLimits::default()).unwrap();
+    assert!(file.starts_with(&original) && file.len() > original.len());
+}
+
 impl SealedAndSigned {
     fn new() -> Self {
         Self::build(false, false)
@@ -533,8 +690,10 @@ impl SealedAndSigned {
         .unwrap() else {
             panic!("the file is generation 2");
         };
+        let key_id = discovered.signatures[0].checks[0].key_id;
+        drop(discovered);
         Self {
-            key_id: discovered.signatures[0].checks[0].key_id,
+            key_id,
             wire,
             verifying: signing.verifying_key().to_bytes().to_vec(),
             seed,

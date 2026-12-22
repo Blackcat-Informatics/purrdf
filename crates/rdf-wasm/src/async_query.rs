@@ -2943,24 +2943,32 @@ impl AsyncJob {
     /// The job's failure's typed presentation as its JSON record — a SPARQL parse
     /// failure's `sparql-parse-*` identity and typed parameters — or `undefined` when the
     /// failure carries none (or the job did not fail, or has not finished).
+    ///
+    /// # Errors
+    /// Throws if the compact presentation cannot be written.
     #[wasm_bindgen(getter, js_name = errorPresentation)]
-    pub fn error_presentation(&self) -> Option<String> {
+    pub fn error_presentation(&self) -> Result<Option<String>, JsError> {
         self.inner
             .error
             .borrow()
             .as_ref()
             .and_then(JobError::presentation_json)
+            .transpose()
     }
 
     /// A failure's original diagnostic JSON, or `undefined` for unfinished or
     /// successful jobs. Capacity counts and line positions are decimal strings.
+    ///
+    /// # Errors
+    /// Throws if the compact diagnostic cannot be written.
     #[wasm_bindgen(getter, js_name = errorDiagnosticJson)]
-    pub fn error_diagnostic_json(&self) -> Option<String> {
+    pub fn error_diagnostic_json(&self) -> Result<Option<String>, JsError> {
         self.inner
             .error
             .borrow()
             .as_ref()
-            .and_then(JobError::diagnostic_json)
+            .map(JobError::diagnostic_json)
+            .transpose()
     }
 
     /// Execution receipt retained by a failed operation.
@@ -5025,6 +5033,15 @@ impl QueryEngine {
 
 #[cfg(all(test, target_arch = "wasm32"))]
 pub use tests::{__purrdf_test_exchange_terminal, __purrdf_test_open_exchange};
+
+impl purrdf_hash::error::StructuredError for OptionsError {
+    purrdf_hash::error_visit! {
+        @record self { message, type_error } => "options" {
+            "message" => Message(&self.message),
+            "type_error" => Boolean(self.type_error),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -9420,5 +9437,32 @@ _:e shnex:filterShape [ sh:pattern "^(a)\\1$" ] ; shnex:nodes [ shnex:var "focus
         );
         assert_eq!(status, RunStatus::Outcome);
         job.finish();
+    }
+}
+
+#[cfg(test)]
+mod structured_inspection {
+    use super::HostNetworkProfile;
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+
+    /// A refused network profile keeps its caller-facing message tagged as a message
+    /// and its error class as a Boolean, not as prose; a valid profile succeeds.
+    #[test]
+    fn a_refused_network_profile_reports_its_message_and_error_class() {
+        assert!(HostNetworkProfile::parse("secure-v1").is_ok());
+        let refusal = HostNetworkProfile::parse("open").expect_err("an unknown profile");
+        let capture = Capture::read(&refusal);
+        assert_eq!(capture.code, "options");
+        assert!(matches!(
+            capture.field("message"),
+            ErrorValue::Message(
+                "query option networkProfile must be \"secure-v1\" or \"v4-unrestricted\", got \"open\""
+            )
+        ));
+        assert!(matches!(
+            capture.field("type_error"),
+            ErrorValue::Boolean(false)
+        ));
     }
 }

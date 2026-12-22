@@ -22,6 +22,13 @@ use purrdf_lex::allocation::{CapacitySpace, Memory, Resident, StorageError, reta
 use crate::gts_language_fold::{FoldSite, record_language_fold_loss};
 use crate::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfTextDirection, TermId};
 
+mod attachments;
+pub use attachments::{
+    AttachmentAnswer, AttachmentCoverage, AttachmentEvidence, AttachmentRelations,
+    AttachmentSearch, AttachmentView, StatementCoverage, StatementRelations, StatementWitness,
+    query_gts_attachments,
+};
+
 /// A native RDF dataset and the transport graph that supplied its lines.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -149,13 +156,16 @@ pub(super) fn read_diagnostic(cause: impl NativeError + 'static) -> RdfDiagnosti
     result.unwrap_or_else(RdfDiagnostic::from)
 }
 
-/// Read generation 2 and admit all its resolved lines into a native RDF dataset.
+/// Admit the resolved lines of a registry 3 read into a native RDF dataset.
 ///
 /// The dataset uses native RDF validation and RDF set semantics. The graph
 /// carries the original GTS terms, annotation counts, values, declarations,
 /// bindings, suppression records, and findings from partial reads.
+/// Use [`purrdf_gts::v2::read`] for diagnostics without RDF admission.
+///
 /// # Errors
-/// Returns a typed generation, GTS read or native RDF admission failure.
+/// Returns a generation, GTS read or native RDF admission failure.
+/// Every observed opener must establish registry 3, including Bundle members.
 #[expect(
     clippy::result_large_err,
     reason = "preserve the typed read failure without allocating on the refusal path"
@@ -166,6 +176,7 @@ pub fn read_gts_v2_dataset<'a>(
     inputs: &SignatureInputs<'_>,
 ) -> Result<GtsV2Dataset<'a>, GtsV2DatasetError> {
     let graph = read_v2_graph(bytes, capacity, inputs)?;
+    graph.require_current_registry()?;
     let dataset = dataset_from_gts_v2_fold(&graph.rdf)?;
     Ok(GtsV2Dataset { dataset, graph })
 }
@@ -275,19 +286,39 @@ fn project_v2_fold(
 
 fn project_v2_fold_scoped(
     fold: &RdfFold,
+    losses: Option<&mut LossLedger>,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+    scope_base: u64,
+) -> Result<(Arc<RdfDataset>, u64), RdfDiagnostic> {
+    let projected = project_terms(fold, losses, census, scope_base, [], false)?;
+    Ok((projected.dataset, projected.scope_count))
+}
+
+struct Projection {
+    dataset: Arc<RdfDataset>,
+    scope_count: u64,
+    terms: Vec<TermSlot>,
+}
+
+fn project_terms(
+    fold: &RdfFold,
     mut losses: Option<&mut LossLedger>,
     mut census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     scope_base: u64,
-) -> Result<(Arc<RdfDataset>, u64), RdfDiagnostic> {
+    roots: impl IntoIterator<Item = WireId>,
+    preserve_uses: bool,
+) -> Result<Projection, RdfDiagnostic> {
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
-    let mut terms = used_terms(fold, &mut memory)?;
+    let mut roots = roots.into_iter().peekable();
+    let keep_terms = preserve_uses || roots.peek().is_some();
+    let mut terms = used_terms(fold, roots, &mut memory)?;
 
     let mut builder = RdfDatasetBuilder::new();
     let mut scopes = FastMap::default();
     let mut label_text = String::new();
     for (index, term) in fold.terms().enumerate() {
-        if !matches!(terms[index], TermSlot::Needed) {
+        if !matches!(terms[index], TermSlot::Needed | TermSlot::Datatype) {
             continue;
         }
         let native = match term {
@@ -365,7 +396,10 @@ fn project_v2_fold_scoped(
                 ));
             }
         };
-        terms[index] = TermSlot::Native(native);
+        // A datatype alone does not establish a visible occurrence of its IRI.
+        if matches!(terms[index], TermSlot::Needed) {
+            terms[index] = TermSlot::Native(native);
+        }
     }
     memory.release_string(label_text)?;
     let scope_count = scopes.len() as u64;
@@ -398,25 +432,36 @@ fn project_v2_fold_scoped(
             _ => return Err(line_error()),
         }
     }
-    memory.release_vec(terms)?;
-    Ok((builder.freeze()?, scope_count))
+    if !keep_terms {
+        memory.release_vec(std::mem::take(&mut terms))?;
+    }
+    Ok(Projection {
+        dataset: builder.freeze()?,
+        scope_count,
+        terms,
+    })
 }
 
 #[derive(Clone, Copy)]
 enum TermSlot {
     Unused,
+    Datatype,
     Needed,
     Native(TermId),
 }
 
 fn used_terms(
     fold: &RdfFold,
+    roots: impl IntoIterator<Item = WireId>,
     memory: &mut Memory<'_, Resident>,
 ) -> Result<Vec<TermSlot>, RdfDiagnostic> {
     let mut terms = Vec::new();
     let count = fold.terms().len();
     memory.reserve(&mut terms, count)?;
     terms.resize(count, TermSlot::Unused);
+    for id in roots {
+        *terms.get_mut(id.index()).ok_or_else(term_reference_error)? = TermSlot::Needed;
+    }
     mark_used_terms(fold, &mut terms)?;
     Ok(terms)
 }
@@ -430,7 +475,7 @@ pub(crate) fn validate_v2_composites(fold: &RdfFold) -> Result<(), RdfDiagnostic
     }
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
-    let used = used_terms(fold, &mut memory)?;
+    let used = used_terms(fold, [], &mut memory)?;
     for (slot, term) in used.iter().zip(fold.terms()) {
         if let (TermSlot::Needed, Term::Typed { lexical, datatype }) = (slot, term) {
             let Some(Term::Iri(datatype)) = fold.term(*datatype) else {
@@ -493,7 +538,15 @@ fn mark_used_terms(fold: &RdfFold, terms: &mut [TermSlot]) -> Result<(), RdfDiag
             continue;
         }
         let dependencies = match term {
-            Term::Typed { datatype, .. } => [Some(*datatype), None, None],
+            Term::Typed { datatype, .. } => {
+                let slot = terms
+                    .get_mut(datatype.index())
+                    .ok_or_else(term_reference_error)?;
+                if matches!(slot, TermSlot::Unused) {
+                    *slot = TermSlot::Datatype;
+                }
+                continue;
+            }
             Term::Triple(terms) => terms.map(Some),
             _ => [None; 3],
         };
@@ -662,5 +715,16 @@ mod tests {
                 .count(),
             2
         );
+
+        // A later registry 3 segment cannot qualify a foreign opener in the middle.
+        let mut foreign = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+        foreign[3] = 4;
+        let mixed = [segment.as_slice(), &foreign, &segment].concat();
+        assert!(matches!(
+            read_gts_v2_dataset(&mixed, ReadCapacity::default(), &SignatureInputs::default()),
+            Err(GtsV2DatasetError::Read(cause))
+                if cause.offset == segment.len()
+                    && matches!(cause.failure, purrdf_gts::v2::ReadFailure::Registry(4))
+        ));
     }
 }

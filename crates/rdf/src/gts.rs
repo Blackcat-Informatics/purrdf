@@ -25,10 +25,12 @@ pub use authenticated::{
 mod generation_two;
 pub(crate) use generation_two::validate_v2_composites;
 pub use generation_two::{
-    GTS_OPENER_PROBE_BYTES, GtsDatasetReadError, GtsV2Dataset, GtsV2DatasetError,
+    AttachmentAnswer, AttachmentCoverage, AttachmentEvidence, AttachmentRelations,
+    AttachmentSearch, AttachmentView, GTS_OPENER_PROBE_BYTES, GtsDatasetReadError, GtsV2Dataset,
+    GtsV2DatasetError, StatementCoverage, StatementRelations, StatementWitness,
     dataset_from_gts_v2_fold, dataset_from_gts_v2_fold_with_language_tag_forms,
-    dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener, read_gts_dataset, read_gts_v2_dataset,
-    read_gts_v2_rdf_dataset,
+    dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener, query_gts_attachments,
+    read_gts_dataset, read_gts_v2_dataset, read_gts_v2_rdf_dataset,
 };
 
 mod segment_set;
@@ -36,11 +38,19 @@ pub use segment_set::{PersistedSegmentSet, SegmentSetError, SegmentSetIndex, Seg
 
 mod shard_view;
 mod snapshot;
+mod substrings;
 pub use shard_view::{
-    ShardDatasetView, ShardQueryError, ShardQueryEvidence, ShardQueryLimits, ShardTermGuard,
-    ShardTermId, StrictShardProjection,
+    ShardArchive, ShardDatasetView, ShardFile, ShardPageEvidence, ShardPageMode, ShardQueryError,
+    ShardQueryEvidence, ShardQueryLimits, ShardScanEvidence, ShardTermGuard, ShardTermId,
+    StrictShardProjection,
 };
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
+pub use substrings::{
+    GtsJoinedSubstringRequest, GtsJoinedSubstringResult, GtsSubstringBatchLimits,
+    GtsSubstringRequest, GtsSubstringResult, admit_gts_joined_substring_occurrences,
+    admit_gts_substring_input, admit_gts_substring_probes, probe_gts_substring_plans,
+    probe_gts_substrings, search_gts_joined_substrings,
+};
 
 use crate::RdfDiagnostic;
 use crate::gts_resolve::ensure_terms_terminate;

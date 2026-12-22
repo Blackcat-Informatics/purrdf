@@ -170,6 +170,7 @@ deps = [
     "purrdf-iri",
     "purrdf-xsd",
     "purrdf-lex",
+    "purrdf-model",
     "purrdf-par",
     "purrdf-zstd",
 ]
@@ -470,7 +471,7 @@ deps = [
 
 [[crate]]
 name = "purrdf-args"
-deps = []
+deps = ["purrdf-hash"]
 
 [[crate]]
 name = "purrdf-cli"
@@ -530,6 +531,7 @@ deps = [
     "purrdf",
     "purrdf-core",
     "purrdf-events",
+    "purrdf-hash",
     "purrdf-lex",
     "purrdf-shapes",
     "purrdf-sparql-algebra",

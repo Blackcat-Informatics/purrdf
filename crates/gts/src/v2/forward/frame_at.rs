@@ -15,7 +15,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use purrdf_lex::cbor::{DecodeErrorKind, Limits, StructuralError, StructuralRange, head};
 
 use super::arrival::Arrival;
-use super::content::{Content, ContentChecks, Input, Value};
+use super::content::{Content, ContentChecks, ContentOptions, Input, Value};
 use super::dictionary::Values;
 use crate::v2::RESYNC_MAX_BYTES;
 use crate::v2::{
@@ -364,6 +364,7 @@ fn read<R: Read + Seek>(
                 content: envelope.read_field(FrameField::Content),
                 bytes: &decoded,
             },
+            ContentOptions::default(),
             values,
             formed,
             emit,

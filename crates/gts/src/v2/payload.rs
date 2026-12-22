@@ -32,6 +32,12 @@ pub struct PayloadCapacity {
     pub decoded_bytes_per_read: u64,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static REFERENCE_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static DECOMPRESSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl PayloadCapacity {
     /// Whether every payload dimension has a finite ceiling.
     #[must_use]
@@ -223,6 +229,10 @@ pub struct PayloadCheck<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PayloadResourceError {
+    /// Caller-owned storage failed while retaining or retrieving a direct payload.
+    Spool(std::io::Error),
+    /// The next direct payload would exceed the spool address space.
+    SpoolLength,
     /// The declared length exceeds the host address space.
     AddressSpace(u64),
     /// The host allocator refused the bounded output buffer.
@@ -232,6 +242,10 @@ pub enum PayloadResourceError {
 impl fmt::Display for PayloadResourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SpoolLength => {
+                f.write_str("GTS direct payload offsets exceed the spool address space")
+            }
+            Self::Spool(cause) => write!(f, "GTS direct payload spool failed ({cause})"),
             Self::AddressSpace(length) => write!(
                 f,
                 "GTS v2 decoded length {length} exceeds the host address space"
@@ -244,7 +258,8 @@ impl fmt::Display for PayloadResourceError {
 impl std::error::Error for PayloadResourceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::AddressSpace(_) => None,
+            Self::Spool(cause) => Some(cause),
+            Self::AddressSpace(_) | Self::SpoolLength => None,
             Self::Reserve(cause) => Some(cause),
         }
     }
@@ -252,6 +267,8 @@ impl std::error::Error for PayloadResourceError {
 
 impl purrdf_hash::error::StructuredError for PayloadResourceError {
     purrdf_hash::error_visit! {
+        SpoolLength => "gts-v2-payload-spool-length" {},
+        Spool(cause) => "gts-v2-payload-spool" { "cause" => Cause(cause) },
         AddressSpace(length) => "gts-v2-payload-address-space" { "length" => ByteCount(u128::from(*length)) },
         Reserve(cause) => "gts-v2-payload-reservation" { "cause" => Cause(cause) },
     }
@@ -533,6 +550,8 @@ impl<'a> FrameEnvelope<'a> {
                     Storage::Plain => check_plain(decoded, digest, payload),
                     Storage::Reference(position) => {
                         let kind = self.read_field(FrameField::FrameType).uint().unwrap_or(0);
+                        #[cfg(test)]
+                        REFERENCE_LOOKUPS.set(REFERENCE_LOOKUPS.get() + 1);
                         follow_stored_reference(
                             targets.lookup(position, kind),
                             position,
@@ -614,6 +633,9 @@ pub(super) fn nesting_refusal<'a>(
                 return if typed_failure_before(kind, content, (bytes, point), registry) {
                     state
                 } else {
+                    if let PayloadState::Verified(mut bytes) = state {
+                        super::read::Plaintext::wipe_owned(&mut bytes);
+                    }
                     PayloadState::Unchecked(PayloadRefusal::NestingDepth)
                 };
             }
@@ -763,6 +785,24 @@ fn follow_stored_reference<'a>(
                 unknown_codec: refusal.is_unknown_codec(),
             }));
         }
+        TargetLookup::Spooled {
+            spool,
+            offset,
+            length: size,
+        } => {
+            if size as u64 != length {
+                return Ok(PayloadState::Damaged(PayloadDamage::DecodedLength));
+            }
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(size)
+                .map_err(PayloadResourceError::Reserve)?;
+            bytes.resize(size, 0);
+            spool
+                .read(offset, &mut bytes)
+                .map_err(PayloadResourceError::Spool)?;
+            return Ok(check_digest(Cow::Owned(bytes), digest));
+        }
         TargetLookup::Verified(bytes) => bytes,
     };
     Ok(match check_plain(length, digest, bytes) {
@@ -828,10 +868,14 @@ pub(super) fn check_plain<'a>(
     }
 }
 
-fn check_digest<'a>(decoded: Cow<'a, [u8]>, expected: &[u8; DIGEST_LENGTH]) -> PayloadState<'a> {
+fn check_digest<'a>(
+    mut decoded: Cow<'a, [u8]>,
+    expected: &[u8; DIGEST_LENGTH],
+) -> PayloadState<'a> {
     if payload_digest(&decoded) == *expected {
         PayloadState::Verified(decoded)
     } else {
+        super::read::Plaintext::wipe_owned(&mut decoded);
         PayloadState::Damaged(PayloadDamage::PayloadDigest)
     }
 }
@@ -869,27 +913,40 @@ pub(super) fn matches_zstd_header(length: u64, payload: &[u8]) -> bool {
 }
 
 pub(super) fn decode_zstd<'a>(
-    mut input: &[u8],
+    input: &[u8],
     length: u64,
     expected: &[u8; DIGEST_LENGTH],
 ) -> Result<PayloadState<'a>, PayloadResourceError> {
+    Ok(match zstd_bytes(input, length)? {
+        Ok(output) => check_digest(Cow::Owned(output), expected),
+        Err(damage) => PayloadState::Damaged(damage),
+    })
+}
+
+/// Decode a direct zstd payload of the admitted length. A caller probing
+/// previously verified immutable bytes can reuse the original digest result.
+pub(super) fn zstd_bytes(
+    mut input: &[u8],
+    length: u64,
+) -> Result<Result<Vec<u8>, PayloadDamage>, PayloadResourceError> {
+    #[cfg(test)]
+    DECOMPRESSIONS.set(DECOMPRESSIONS.get() + 1);
     let length = usize::try_from(length).map_err(|_| PayloadResourceError::AddressSpace(length))?;
-    let mut output = Vec::new();
+    let mut decoded = super::read::Plaintext(Vec::new());
+    let output = &mut decoded.0;
     output
         .try_reserve_exact(length)
         .map_err(PayloadResourceError::Reserve)?;
     output.resize(length, 0);
-    match FrameDecoder::new().decode_frame(&mut input, &mut output) {
-        Ok(_) if !input.is_empty() => Ok(PayloadState::Damaged(
-            PayloadDamage::TrailingCompressedBytes,
-        )),
-        Ok(produced) if produced == length => Ok(check_digest(Cow::Owned(output), expected)),
-        Ok(produced) => Ok(PayloadState::Damaged(PayloadDamage::DecodeFailed(
+    Ok(match FrameDecoder::new().decode_frame(&mut input, output) {
+        Ok(_) if !input.is_empty() => Err(PayloadDamage::TrailingCompressedBytes),
+        Ok(produced) if produced == length => Ok(std::mem::take(output)),
+        Ok(produced) => Err(PayloadDamage::DecodeFailed(
             FrameDecoderError::FrameContentSizeMismatch {
                 declared: length as u64,
                 produced: produced as u64,
             },
-        ))),
-        Err(cause) => Ok(PayloadState::Damaged(PayloadDamage::DecodeFailed(cause))),
-    }
+        )),
+        Err(cause) => Err(PayloadDamage::DecodeFailed(cause)),
+    })
 }

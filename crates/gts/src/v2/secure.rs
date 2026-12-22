@@ -6,6 +6,10 @@
 //! A whole read or a forward session binds the evidence to its original bytes.
 //! The caller supplies the required signers, acceptable algorithms and expected
 //! checkpoint. Each security dimension has its own verdict and findings.
+//! The decision covers nested files as blobs. Before admitting a Bundle,
+//! check [the whole graph](super::RdfGraph::require_current_registry)
+//! and evaluate its members independently. A forward observation alone
+//! cannot establish their registries.
 
 use std::collections::TryReserveError;
 use std::io::{self, Write};
@@ -20,6 +24,7 @@ use super::{FileEnd, LinkState, SignatureCheck, SignatureStatus, Visibility};
 
 mod whole;
 pub use super::forward::SecureStream;
+pub(super) use whole::{Traversal, observe_input};
 pub use whole::{WholeObservation, WholeReadResult, observe_whole};
 
 type Digest = [u8; 32];
@@ -44,7 +49,8 @@ pub struct Policy<'a> {
 }
 
 impl<'a> Policy<'a> {
-    /// Require every named signer, opened content and an exact-byte checkpoint.
+    /// Require registry 3 in every segment, every named signer, opened content
+    /// and an exact-byte checkpoint.
     #[must_use]
     pub const fn strict(keys: &'a [Digest], algorithms: &'a [u64]) -> Self {
         Self {
@@ -167,7 +173,7 @@ pub enum Checkpoint {
 pub enum Code {
     /// The file has no segment.
     SegmentRequired = 1,
-    /// Segment integrity is damaged or unchecked.
+    /// Segment integrity is damaged, unchecked or outside registry 3.
     SegmentNotIntact,
     /// The anchored prefix ends before the last valid commit.
     CommittedHistoryDetached,
@@ -387,6 +393,28 @@ impl<'a, R> Observed<'a, R> {
     #[must_use]
     pub const fn read_result(&self) -> &R {
         &self.read_result
+    }
+
+    pub(in crate::v2) fn into_read_result(self) -> R {
+        self.read_result
+    }
+
+    // The exact P7 checkpoint message for a complete observation with a
+    // fixed-length expected checkpoint and no separate candidate.
+    pub(in crate::v2) fn checkpoint_length(&self) -> Option<u64> {
+        self.observation.findings.as_ref().ok()?;
+        let policy = self.observation.policy;
+        let keys = policy.required_key_ids.len() as u64;
+        let algorithms = policy.acceptable_algorithms;
+        let head = |n| head::head_len(n) as u64;
+        Some(
+            4 + head(keys)
+                + 34 * keys
+                + head(algorithms.len() as u64)
+                + algorithms.iter().map(|&code| head(code)).sum::<u64>()
+                + 4
+                + 34,
+        )
     }
 
     /// The exact-byte acceptance evidence bound to the native read result.

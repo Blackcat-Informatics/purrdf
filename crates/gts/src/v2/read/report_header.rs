@@ -6,13 +6,50 @@ use std::io::{self, Write};
 use purrdf_lex::cbor::head;
 
 use super::{ReadCapacity, ReadLabellingLimits, ReadWork, SignatureInputs};
-use crate::v2::{ProfileCapability, REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES, forward};
+use crate::v2::{
+    Profile, ProfileCapability, REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES, forward,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::v2) enum ReaderClaim {
-    SecondOnly = 1,
+    /// Generation 2 with no application profiles.
+    Core,
+    /// Both generations with no generation 2 application profiles.
+    CoreWithDispatch,
+    /// Both generations and the complete check set for one generation 2 profile.
+    Single(Profile),
+    SecondOnly,
     #[default]
-    FirstAndSecond = 2,
+    FirstAndSecond,
+}
+
+impl ReaderClaim {
+    pub(in crate::v2) const fn reads_first(self) -> bool {
+        matches!(
+            self,
+            Self::CoreWithDispatch | Self::FirstAndSecond | Self::Single(_)
+        )
+    }
+
+    pub(in crate::v2) const fn checks_profiles(self) -> bool {
+        matches!(self, Self::SecondOnly | Self::FirstAndSecond)
+    }
+
+    pub(super) fn whole_profiles(self) -> &'static [ProfileCapability] {
+        if let Self::Single(profile) = self {
+            // Each typed profile has exactly one advertised whole-read capability.
+            std::slice::from_ref(
+                WHOLE_PROFILE_CAPABILITIES
+                    .iter()
+                    .find(|entry| entry.profile == profile)
+                    .expect("each profile has a whole-read capability"),
+            )
+        } else if self.checks_profiles() {
+            WHOLE_PROFILE_CAPABILITIES
+        } else {
+            &[]
+        }
+    }
 }
 
 /// The first six fields of a P7 read result.
@@ -29,11 +66,16 @@ pub(in crate::v2) struct ReportHeader<'keys> {
 
 impl ReportHeader<'_> {
     pub(super) fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
-        self.write_for(sink, ReportAccess::Whole, WHOLE_PROFILE_CAPABILITIES)
+        self.write_for(sink, ReportAccess::Whole, self.readers.whole_profiles())
     }
 
     pub(in crate::v2) fn write_forward<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
-        self.write_for(sink, ReportAccess::Forward, forward::PROFILE_CAPABILITIES)
+        let profiles = if self.readers.checks_profiles() {
+            forward::PROFILE_CAPABILITIES
+        } else {
+            &[]
+        };
+        self.write_for(sink, ReportAccess::Forward, profiles)
     }
 
     fn write_for<W: Write + ?Sized>(
@@ -45,7 +87,7 @@ impl ReportHeader<'_> {
         let uint = |sink: &mut W, value| head::write_head(sink, 0, value);
         let array = |sink: &mut W, length| head::write_head(sink, 4, length);
         array(sink, 7)?;
-        uint(sink, self.readers as u64)?;
+        uint(sink, if self.readers.reads_first() { 2 } else { 1 })?;
         uint(sink, REGISTRY_VERSION)?;
         array(sink, profiles.len() as u64)?;
         for capability in profiles {

@@ -88,8 +88,6 @@ pub enum SealedWriteError {
     Segment(SegmentWriteError),
     /// The content record or payload holds an item at depth 1025.
     Nesting,
-    /// The inner type needs a segment that declares a later registry version.
-    Registry,
 }
 purrdf_lex::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Content(ContentError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
 
@@ -111,9 +109,6 @@ impl std::fmt::Display for SealedWriteError {
             Self::Allocation(cause) => cause.fmt(f),
             Self::Segment(cause) => cause.fmt(f),
             Self::Nesting => f.write_str("a sealed frame holds an item deeper than 1024 levels"),
-            Self::Registry => {
-                f.write_str("a sealed snapshot needs a segment of registry version 3")
-            }
         }
     }
 }
@@ -130,8 +125,7 @@ impl std::error::Error for SealedWriteError {
             | Self::DuplicateRecipient
             | Self::PackLayout
             | Self::RawTerms
-            | Self::Nesting
-            | Self::Registry => None,
+            | Self::Nesting => None,
         }
     }
 }
@@ -142,7 +136,6 @@ impl purrdf_hash::error::StructuredError for SealedWriteError {
         PackLayout => "gts-v2-author-pack-layout" {},
         RawTerms => "gts-v2-author-raw-terms" {},
         Nesting => "gts-v2-author-nesting" {},
-        Registry => "gts-v2-author-registry" {},
         Wrap(cause) => "gts-v2-author-wrap" { "cause" => Cause(cause) },
         Seal(cause) => "gts-v2-author-seal" { "cause" => Cause(cause) },
         Content(cause) => "gts-v2-author-content" { "cause" => Cause(cause) },
@@ -175,14 +168,8 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
     /// # Errors
     /// Returns the sink's header failure.
     pub fn new(sink: W) -> Result<Self, io::Error> {
-        Self::open(sink, crate::v2::REGISTRY_VERSION)
-    }
-    /// Open a segment of `registry`. The public constructor passes the declared
-    /// registry. The registry 2 opening is reached only from unit tests, where
-    /// it reproduces the frozen registry 2 vector.
-    fn open(sink: W, registry: u64) -> Result<Self, io::Error> {
         Ok(Self {
-            writer: SegmentWriter::open_registry(sink, registry, None, None, None, None)?,
+            writer: SegmentWriter::new(sink)?,
             keys: FastMap::default(),
             next: 0,
         })
@@ -340,10 +327,6 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         if inner.kind == crate::v2::sealing::InnerKind::Terms {
             return Err(SealedWriteError::RawTerms);
         }
-        // P8-65: a sealed snapshot needs registry version 3.
-        if inner.kind == crate::v2::sealing::InnerKind::Snapshot && !self.writer.references {
-            return Err(SealedWriteError::Registry);
-        }
         // P1 section 6.3a: the authenticated inner record is a root, so its
         // content stands one level below it and the decoded payload is a root
         // of its own. No writer encodes an item at depth 1025 of either.
@@ -354,12 +337,40 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
             && let Some(header) = RowHeader::read_verified(
                 kind,
                 Fields::new(inner.content),
-                std::num::NonZeroU64::new(2).expect("registry 2 is nonzero"),
+                crate::v2::snapshot::transport::REGISTRY,
             )
         {
             header?.decode(inner.payload)?;
         }
         self.seal_record(id, inner, reserve)
+    }
+
+    /// Seal an entire immutable carrier as a single blob with no public
+    /// binding or media hint. Include its protected member index. Use
+    /// a fresh audience with a unique context and durably reserve each
+    /// seal across holders as for [`Self::add_private_packs`].
+    ///
+    /// # Errors
+    /// Return an encoding, size, reservation, encryption or write failure.
+    /// Discard the output after an interrupted batch.
+    pub fn add_private_blob(
+        &mut self,
+        id: &[u8; 32],
+        bytes: &[u8],
+        reserve: impl FnMut() -> io::Result<u64>,
+    ) -> Result<(), SealedWriteError> {
+        let mut units = Vec::new();
+        units.try_reserve_exact(1)?;
+        let (digest, payload) = super::packs::private_blob(bytes)?;
+        let payload = crate::v2::read::Plaintext(payload.0);
+        units.push((digest, 0));
+        let pack = PrivatePack {
+            payload: payload.as_slice(),
+            count: 1,
+            unit_bytes: bytes.len() as u64,
+            units,
+        };
+        self.add_private_packs(id, &[pack], reserve)
     }
 
     /// Seal a batch of validated P4 packs under one key, adding each mandatory member index.
@@ -672,6 +683,24 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
 }
 
 #[cfg(test)]
+/// The content record and decoded payload of the one frame of a vector.
+fn record(file: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use crate::v2::{FrameField, Item};
+    let start = Item::first(file).unwrap().unwrap().bytes().len();
+    let frame = Item::first(&file[start..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let mut payload = frame.field(FrameField::Payload);
+    (
+        frame.field(FrameField::Content).to_vec(),
+        head::read_bytes(&mut payload).unwrap().to_vec(),
+    )
+}
+
+#[cfg(test)]
 mod frozen;
 
 #[cfg(test)]
@@ -683,6 +712,360 @@ mod partial_runs;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opening private RDF leaves public metadata claims scoped to clear sources.
+    #[test]
+    fn authorized_sealing_keys_preserve_public_query_eligibility() {
+        use crate::v2::forward::{Event, Stream};
+        use crate::v2::sealing::{SealingInputs, SegmentInput};
+        use crate::v2::{
+            BindingSourceProbe, BindingSourceRead, CompositeSigning, Line, Membership,
+            MembershipFilter, PostingGroup, ReadCapacity, ReadGraph, ReadLimits, SegmentSummary,
+            SignatureInputs, SourceDecision, SourceIndex, SourceIndexFamily, StringIndex,
+            SummaryClaim, SummaryLaw, Term, TermKey, UnitFilter, blob_declaration_key,
+            read_with_inputs,
+        };
+
+        let public_iri = "urn:example:public";
+        let private_iri = "urn:example:private";
+        let mut public = RdfFold::default();
+        let term = public.intern_term(Term::Iri(public_iri.into())).unwrap();
+        public.add_line(Line::Quad([term; 3], None)).unwrap();
+        let mut private = RdfFold::default();
+        let graph = private.intern_term(Term::Iri(private_iri.into())).unwrap();
+        private.add_line(Line::EmptyGraph(graph)).unwrap();
+
+        let id = [0x31; 32];
+        let key_bytes = [0x5a; 32];
+        let key = SegmentKey::from_bytes(key_bytes);
+        let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+        writer.add_public_rdf(&public).unwrap();
+        let clear = b"clear unit for the public query";
+        let blob = writer.writer.add_blob(clear, None).unwrap();
+        writer
+            .add_audience(Audience {
+                id,
+                key: &key,
+                recipients: &[],
+                context: b"public-query-evidence",
+            })
+            .unwrap();
+        let mut reserve = 0..;
+        writer
+            .add_private_rdf(&id, &private, || Ok(reserve.next().unwrap()))
+            .unwrap();
+
+        let mut filter = MembershipFilter::new(64, 1, [0; 8]).unwrap();
+        filter.insert(&TermKey::Iri(public_iri).digest());
+        let summary_id = writer
+            .writer
+            .add_summary(&SegmentSummary {
+                first_frame: 1,
+                frame_count: 1,
+                value_range: None,
+                membership: Some(Membership {
+                    law: SummaryLaw::Candidate,
+                    filter,
+                }),
+            })
+            .unwrap();
+        writer
+            .writer
+            .add_source_index(&SourceIndex {
+                family: SourceIndexFamily::Binding,
+                law: SummaryLaw::Candidate,
+                first_frame: 2,
+                frame_count: 1,
+                groups: vec![PostingGroup {
+                    key: blob_declaration_key(&blob).to_vec(),
+                    position: 2,
+                    ordinals: vec![0],
+                }],
+            })
+            .unwrap();
+        writer
+            .writer
+            .add_string_index(&StringIndex {
+                target_position: 2,
+                member: None,
+                target_name: blob,
+                target_length: clear.len() as u64,
+                law: SummaryLaw::Candidate,
+                filter: UnitFilter::for_unit(clear, 0).unwrap(),
+            })
+            .unwrap();
+        writer
+            .add_signed_commit_with_mode(&[], CompositeSigning::Deterministic)
+            .unwrap();
+        let bytes = writer.into_inner();
+        let held = SealingInputs::new(
+            &[SegmentInput {
+                id,
+                key: &key_bytes,
+            }],
+            &[],
+        )
+        .unwrap();
+        let signatures = SignatureInputs::default();
+        let limits = ReadLimits::default();
+        let audience = b"public";
+        for (sealing, private_visible) in [(None, false), (Some(&held), true)] {
+            let ReadGraph::Second(graph) =
+                read_with_inputs(&bytes, limits, &signatures, sealing).unwrap()
+            else {
+                panic!("a generation two file");
+            };
+            assert_eq!(
+                graph.rdf.lines().any(|line| {
+                    matches!(line, Line::EmptyGraph(term)
+                        if matches!(graph.rdf.term(term), Some(Term::Iri(iri)) if iri == private_iri))
+                }),
+                private_visible
+            );
+            let [summary] = graph.summaries() else {
+                panic!("one clear summary");
+            };
+            assert_eq!(summary.identifier(), Some(summary_id));
+            assert_eq!(summary.membership_claim(), Some(SummaryClaim::Unverified));
+
+            let sources =
+                BindingSourceRead::read(&bytes, limits, &signatures, sealing, audience).unwrap();
+            let index = sources.indexes(audience).next().unwrap();
+            let plan = sources
+                .select(
+                    index,
+                    audience,
+                    BindingSourceProbe::Declaration(&blob),
+                    u64::MAX,
+                    1,
+                )
+                .unwrap();
+            assert_eq!(plan.decision, SourceDecision::Scan);
+
+            let mut stream =
+                Stream::with_inputs(ReadCapacity::default(), SignatureInputs::default(), sealing);
+            let mut claims = Vec::new();
+            stream
+                .feed(&bytes, |event| {
+                    if let Event::Fold(frame) = event
+                        && let Some(claim) =
+                            frame.findings.summary_claims[1].or(frame.findings.index_claim)
+                    {
+                        claims.push((frame.frame_type, claim));
+                    }
+                })
+                .unwrap();
+            assert_eq!(
+                claims,
+                [
+                    (Some(FrameType::Summary as u64), SummaryClaim::Unverified),
+                    (
+                        Some(FrameType::SourceIndex as u64),
+                        SummaryClaim::Unverified
+                    ),
+                    (Some(FrameType::StringIndex as u64), SummaryClaim::Verified),
+                ]
+            );
+        }
+    }
+
+    /// Opening valid sealed records grants no authority to a clear closing index.
+    #[test]
+    fn opening_keys_do_not_authorize_clear_closing_indexes() {
+        use crate::v2::forward::{
+            ArrivalStatus, Event, FrameFold, FrameFoldChange, OpaqueReason, PointChange,
+            ResultCursor, SealNotice, Stream,
+        };
+        use crate::v2::sealing::{SealingInputs, SegmentInput};
+        use crate::v2::{
+            Line, MalformedReason, ReadCapacity, ReadFailure, ReadGraph, ReadLimits,
+            SignatureInputs, Term, Visibility, read_with_inputs,
+        };
+        use purrdf_lex::cbor::{Limits, decode};
+
+        let key_id = [0x36; 32];
+        let key_bytes = [0x4b; 32];
+        let key = SegmentKey::from_bytes(key_bytes);
+        let inputs = |key| SealingInputs::new(&[SegmentInput { id: key_id, key }], &[]).unwrap();
+        let held = inputs(&key_bytes);
+        let denied = inputs(&[0x4c; 32]);
+        let private_iri = "https://example.org/private";
+        let mut private = RdfFold::default();
+        let graph = private.intern_term(Term::Iri(private_iri.into())).unwrap();
+        private.add_line(Line::EmptyGraph(graph)).unwrap();
+        let malformed = FrameFold::Opaque(OpaqueReason::Malformed);
+        let reason = MalformedReason::ForbiddenCombination;
+        let mut next_use = 0;
+        for structural in [false, true] {
+            for index_first in [false, true] {
+                let mut writer = RecipientWriter {
+                    writer: SegmentWriter::open(Vec::new(), None, Some(Box::default()), None, None)
+                        .unwrap(),
+                    keys: FastMap::default(),
+                    next: 0,
+                };
+                writer.writer.index.as_mut().unwrap().structural = structural;
+                let context = [u8::from(structural), u8::from(index_first)];
+                writer
+                    .add_audience(Audience {
+                        id: key_id,
+                        key: &key,
+                        recipients: &[],
+                        context: &context,
+                    })
+                    .unwrap();
+                if index_first {
+                    writer.writer.append_index([0; 3], None).unwrap();
+                }
+                writer
+                    .add_private_rdf(&key_id, &private, || {
+                        let current = next_use;
+                        next_use += 1;
+                        Ok(current)
+                    })
+                    .unwrap();
+                if !index_first {
+                    writer.writer.append_index([0; 3], None).unwrap();
+                }
+                let bytes = writer.into_inner();
+                for (sealing, opens) in [(Some(&denied), false), (Some(&held), true)] {
+                    let signatures = SignatureInputs::default();
+                    let ReadGraph::Second(graph) =
+                        read_with_inputs(&bytes, ReadLimits::default(), &signatures, sealing)
+                            .unwrap()
+                    else {
+                        panic!("generation two");
+                    };
+                    assert_eq!(
+                        matches!(graph.visibility, Visibility::Complete { .. }),
+                        opens
+                    );
+                    let mut lines = graph.rdf.lines();
+                    if opens {
+                        let Some(Line::EmptyGraph(name)) = lines.next() else {
+                            panic!("the held key opens the private graph");
+                        };
+                        assert!(
+                            matches!(graph.rdf.term(name), Some(Term::Iri(iri)) if iri == private_iri)
+                        );
+                    }
+                    assert_eq!(lines.next(), None);
+                    let mut indexes = graph.frame_wire.iter().filter(|frame| frame.closing_index);
+                    let index = indexes.next().unwrap();
+                    assert!(indexes.next().is_none());
+                    let kind = if structural {
+                        FrameType::StructuralIndex
+                    } else {
+                        FrameType::Index
+                    };
+                    assert_eq!(index.frame_type, Some(kind as u64));
+                    let keys = graph
+                        .frame_wire
+                        .iter()
+                        .find(|frame| frame.frame_type == Some(FrameType::Keys as u64))
+                        .unwrap();
+                    assert_eq!(index.position < keys.position, index_first);
+                    assert_eq!(index.fold, malformed);
+                    assert!(graph.index_checks.is_empty());
+                    let forbidden: Vec<_> = graph
+                        .frame_failures
+                        .iter()
+                        .filter(|finding| {
+                            matches!(finding.failure, ReadFailure::Wire(error) if error.reason == reason)
+                        })
+                        .map(|finding| finding.offset)
+                        .collect();
+                    assert_eq!(forbidden, [index.offset]);
+
+                    let mut stream =
+                        Stream::with_inputs(ReadCapacity::default(), signatures, sealing);
+                    let position = index.position as u64;
+                    let mut arrivals = Vec::new();
+                    let mut index_record = None;
+                    let mut layout = Vec::new();
+                    for chunk in bytes.chunks(1) {
+                        stream
+                            .feed(chunk, |event| match event {
+                                Event::IndexClaim(arrival, claim, _) => {
+                                    assert_eq!(arrival.position, position);
+                                    assert_eq!(arrival.status, ArrivalStatus::Unverified);
+                                    arrivals.push(claim as u8);
+                                }
+                                Event::Fold(frame) | Event::FoldReplaced(frame)
+                                    if frame.position == position =>
+                                {
+                                    index_record = Some(frame);
+                                }
+                                Event::Sealing(notice @ SealNotice::ClearIndexLayout { .. }) => {
+                                    layout.push(notice);
+                                }
+                                _ => {}
+                            })
+                            .unwrap();
+                    }
+                    let claims: &[u8] = match (index_first, structural) {
+                        (false, _) => &[],
+                        (true, false) => &[2, 3, 4, 6, 7],
+                        (true, true) => &[2, 3, 7],
+                    };
+                    assert_eq!(arrivals, claims);
+                    let settled = stream
+                        .result_delta(true, &mut ResultCursor::default(), |change| {
+                            if let FrameFoldChange::Set(frame) = change
+                                && frame.position == position
+                            {
+                                index_record = Some(frame.try_clone().unwrap());
+                            }
+                        })
+                        .unwrap();
+                    for change in settled.iter() {
+                        if let PointChange::Sealing {
+                            notice: notice @ SealNotice::ClearIndexLayout { .. },
+                            present: true,
+                        } = change
+                        {
+                            layout.push(notice);
+                        }
+                    }
+                    assert!(
+                        settled
+                            .iter()
+                            .any(|point| point == PointChange::Visibility(graph.visibility))
+                    );
+                    if index_first {
+                        assert_eq!(
+                            layout,
+                            [SealNotice::ClearIndexLayout {
+                                segment: 0,
+                                canonical_header: None,
+                                earlier_indexes: true,
+                            }]
+                        );
+                    } else {
+                        assert_eq!(layout, []);
+                    }
+
+                    let mut encoded = Vec::new();
+                    index_record
+                        .unwrap()
+                        .write_read_result_with_sealing(None, &[], &layout, &mut encoded)
+                        .unwrap();
+                    let record = decode(&encoded, Limits::default()).unwrap();
+                    let fields = record.as_array().unwrap();
+                    assert_eq!(fields[8], decode(&[0x82, 3, 2], Limits::default()).unwrap());
+                    let [layout_finding] = fields[10].as_array().unwrap().as_slice() else {
+                        panic!("one prohibited-index finding");
+                    };
+                    let finding = layout_finding.as_array().unwrap();
+                    assert_eq!(finding[0], decode(&[7], Limits::default()).unwrap());
+                    assert_eq!(
+                        finding[1],
+                        decode(&[0x82, 2, 10], Limits::default()).unwrap()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn mandatory_member_index_size_is_refused_without_materializing_its_table() {
@@ -758,11 +1141,19 @@ mod tests {
                 }],
             )
         };
-        let mut writer = RecipientWriter {
-            writer: SegmentWriter::open_registry(Vec::new(), 4, None, None, None, None).unwrap(),
-            keys: FastMap::default(),
-            next: 0,
-        };
+        // Simulate a future opener for the unknown-type reader cases.
+        // Bind the deliberately altered input to its own chain.
+        let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+        let stream = &mut writer.writer;
+        stream.sink[3] = 4;
+        let header = crate::v2::Item::first(&stream.sink).unwrap().unwrap();
+        let opener = crate::v2::Header::decode(header)
+            .unwrap()
+            .identifier()
+            .unwrap();
+        stream.head = Some(opener);
+        stream.opener = opener;
+        stream.range = crate::v2::Range::new(&opener);
         writer
             .add_audience(Audience {
                 id: audience,

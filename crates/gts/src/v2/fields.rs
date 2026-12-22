@@ -319,9 +319,13 @@ impl<'a> Fields<'a> {
         &mut self,
         field: impl FnOnce(&mut Self) -> Result<T, WireError>,
     ) -> Result<Option<T>, WireError> {
+        self.present()?.then(|| field(self)).transpose()
+    }
+
+    pub(super) fn present(&mut self) -> Result<bool, WireError> {
         match self.option_shape()? {
-            OptionShape::Absent => Ok(None),
-            OptionShape::Present => field(self).map(Some),
+            OptionShape::Absent => Ok(false),
+            OptionShape::Present => Ok(true),
             OptionShape::Unknown { tag_offset, .. } => Err(WireError::new(
                 MalformedReason::UnregisteredValue,
                 tag_offset,

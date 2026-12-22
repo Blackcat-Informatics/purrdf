@@ -811,13 +811,24 @@ impl SegmentDictionary {
     }
 
     pub(in crate::v2) fn resolve_scoped_row(&self, row: Row, scope: RowScope) -> RowDisposition {
-        if let Err(disposition) = self.admit_row(row_references(row), scope, None, |id| {
-            self.readable_term(id).is_some()
+        self.resolve_scoped_row_after(row, scope, None)
+    }
+
+    /// Resolve a retained row of a suffix, whose definitions may lie in the
+    /// settled prefix.
+    pub(in crate::v2) fn resolve_scoped_row_after(
+        &self,
+        row: Row,
+        scope: RowScope,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> RowDisposition {
+        if let Err(disposition) = self.admit_row(row_references(row), scope, prefix, |id| {
+            self.readable_after(id, prefix).is_some()
         }) {
             return disposition;
         }
         let resolve = |id| {
-            self.readable_term(id)
+            self.readable_after(id, prefix)
                 .expect("row definitions were admitted")
         };
         RowDisposition::Accepted(match row {
@@ -911,7 +922,7 @@ impl SegmentDictionary {
                 .transpose()?;
             self.check_annotation_keys(&decoded.rows, scope, aliases.as_ref(), None)?;
         }
-        self.fold_scoped_rows(fold, &decoded.rows, scope, |_| Ok(()))
+        self.fold_scoped_rows(fold, &decoded.rows, scope, |_, _, _| Ok(()))
     }
 
     pub(in crate::v2) fn fold_scoped_rows(
@@ -919,11 +930,11 @@ impl SegmentDictionary {
         fold: &mut RdfFold,
         rows: &[Row],
         scope: RowScope,
-        mut accept_predicate: impl FnMut(u64) -> Result<(), FoldError>,
+        mut accept_row: impl FnMut(usize, Row, Line) -> Result<(), FoldError>,
     ) -> Result<RowFindings, FoldError> {
         let mut findings = RowFindings::default();
         let mut lines = Vec::new();
-        for &row in rows {
+        for (ordinal, &row) in rows.iter().enumerate() {
             // Earlier reservations and readable IDs are immutable. The scope
             // excludes every definition that arrived after this frame.
             match self.resolve_scoped_row(row, scope) {
@@ -938,9 +949,7 @@ impl SegmentDictionary {
                     }
                     lines.try_reserve(1)?;
                     lines.push(line);
-                    if let Row::Quad([_, predicate, _], _) = row {
-                        accept_predicate(predicate)?;
-                    }
+                    accept_row(ordinal, row, line)?;
                 }
                 RowDisposition::Held => findings.opaque_term = true,
                 RowDisposition::ForwardReference => findings.forward_reference = true,

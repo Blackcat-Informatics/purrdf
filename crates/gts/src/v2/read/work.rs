@@ -262,9 +262,15 @@ pub(crate) enum Outcome {
 /// The authenticated plaintext of a sealed frame, held while a pending loss
 /// can still replay the frame. Its storage is admitted before it is kept, it
 /// is wiped when it is dropped, and it does not print.
-pub(crate) struct Plaintext(Vec<u8>);
+pub(crate) struct Plaintext(pub(in crate::v2) Vec<u8>);
 
 impl Plaintext {
+    pub(in crate::v2) fn wipe_owned(bytes: &mut std::borrow::Cow<'_, [u8]>) {
+        if let std::borrow::Cow::Owned(bytes) = bytes {
+            purrdf_hash::wipe_secret(bytes);
+        }
+    }
+
     /// Copy `bytes`.
     ///
     /// # Errors
@@ -347,26 +353,49 @@ pub(crate) struct Spent {
     remaining: u64,
     evaluations: u64,
     operations: Vec<(Operation, Outcome)>,
+    #[cfg(test)]
+    debits: Vec<ObservedDebit>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::v2) struct ObservedDebit {
+    pub(in crate::v2) stage: StageTag,
+    pub(in crate::v2) kind: &'static str,
+    pub(in crate::v2) units: u64,
 }
 
 /// The remaining value of one credit during a read, and the caller's signal.
 #[derive(Clone, Debug)]
 pub(crate) struct Credit<'a> {
+    pub(in crate::v2) verification: Option<&'a dyn crate::v2::signature::VerificationBudget>,
     remaining: u64,
     stop: Option<&'a dyn StopSignal>,
     ledger: Option<Ledger>,
     at: u64,
     evaluations: u64,
+    #[cfg(test)]
+    debits: Vec<ObservedDebit>,
 }
 
 impl<'a> Credit<'a> {
+    pub(super) fn whole(remaining: u64, keys: &'a SignatureInputs<'a>) -> Self {
+        Self {
+            verification: keys.verification,
+            ..Self::new(remaining, keys.stop())
+        }
+    }
+
     pub(crate) const fn new(remaining: u64, stop: Option<&'a dyn StopSignal>) -> Self {
         Self {
+            verification: None,
             remaining,
             stop,
             ledger: None,
             at: 0,
             evaluations: 0,
+            #[cfg(test)]
+            debits: Vec::new(),
         }
     }
 
@@ -599,6 +628,8 @@ impl<'a> Credit<'a> {
             remaining: self.remaining,
             evaluations: self.evaluations,
             operations,
+            #[cfg(test)]
+            debits: self.debits.clone(),
         })
     }
 
@@ -610,6 +641,10 @@ impl<'a> Credit<'a> {
     pub(crate) fn absorb(&mut self, spent: Spent) -> Result<(), TryReserveError> {
         self.remaining = spent.remaining;
         self.evaluations = spent.evaluations;
+        #[cfg(test)]
+        {
+            self.debits = spent.debits;
+        }
         if let Some(ledger) = &mut self.ledger {
             for (operation, outcome) in spent.operations {
                 ledger.put(operation, outcome)?;
@@ -630,6 +665,19 @@ impl<'a> Credit<'a> {
         self.remaining
     }
 
+    #[cfg(test)]
+    pub(in crate::v2) fn observed_debits(&self) -> &[ObservedDebit] {
+        &self.debits
+    }
+
+    #[cfg(test)]
+    pub(in crate::v2) fn name_last_debit(&mut self, kind: &'static str) {
+        self.debits
+            .last_mut()
+            .expect("a nonzero charge succeeded")
+            .kind = kind;
+    }
+
     /// Debit `units` for `stage`: the signal is observed first, then the
     /// credit is checked, and a failed debit spends nothing.
     ///
@@ -641,6 +689,16 @@ impl<'a> Credit<'a> {
         match u64::try_from(units) {
             Ok(units) if units <= self.remaining => {
                 self.remaining -= units;
+                #[cfg(test)]
+                if units != 0 {
+                    let kind = match stage {
+                        StageTag::SignatureVerification => "signature",
+                        StageTag::SealedKeyResolution => "unwrap",
+                        StageTag::SealedOpening => "opening",
+                        _ => "debit",
+                    };
+                    self.debits.push(ObservedDebit { stage, kind, units });
+                }
                 Ok(())
             }
             _ => Err(ReadStop::budget(stage)),
@@ -658,13 +716,20 @@ impl<'a> Credit<'a> {
         for &size in sizes {
             let units = 1 + u128::from(size).div_ceil(8);
             self.debit(units, stage)?;
+            #[cfg(test)]
+            self.name_last_debit("key_scan");
             sum += units;
         }
         let rounds = match sizes.len() {
             0 | 1 => 0,
             count => u128::from((count as u64 - 1).ilog2() + 1),
         };
-        self.debit(rounds * sum, stage)
+        self.debit(rounds * sum, stage)?;
+        #[cfg(test)]
+        if rounds != 0 {
+            self.name_last_debit("key_order");
+        }
+        Ok(())
     }
 
     /// Debit the caller key-input schedule: the stage boundary of tag 9, then

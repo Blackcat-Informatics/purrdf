@@ -140,7 +140,7 @@ pub enum CliError {
         /// File path or - for standard input.
         path: String,
         /// Original reader or RDF admission failure.
-        cause: Box<dyn std::error::Error + Send + Sync>,
+        cause: Box<dyn purrdf_hash::error::NativeError>,
     },
     /// A GTS refusal whose input, location and counters must stay out of a shape report.
     ShapeGtsRead {
@@ -221,7 +221,7 @@ pub enum CliError {
     /// `--content-identity` asked for the dataset's content identity and the view
     /// refused to produce it (exit code 1): the receipt is still printed, without
     /// one.
-    ContentIdentityFailed(Box<dyn std::error::Error + Send + Sync>),
+    ContentIdentityFailed(Box<dyn purrdf_hash::error::NativeError>),
 }
 
 impl CliError {
@@ -376,7 +376,7 @@ impl std::error::Error for CliError {
 impl CliError {
     pub(crate) fn gts_input(
         path: &str,
-        cause: impl std::error::Error + Send + Sync + 'static,
+        cause: impl purrdf_hash::error::NativeError + 'static,
     ) -> Self {
         Self::GtsInput {
             path: path.to_owned(),
@@ -461,6 +461,75 @@ purrdf_lex::variant_from!(impl [E] CliError where [E: fmt::Display] {
     Runtime(EntailError<E>, purrdf_core::DatasetMaterializationError<E>) as ToString::to_string
 });
 
+impl purrdf_hash::error::StructuredError for CliError {
+    purrdf_hash::error_visit! {
+        ShaclProfileRequest { id, cause } => "cli-shacl-profile-request" {
+            "id" => Text(id),
+            "cause" => Cause(cause),
+        },
+        ShaclRecursionRequest(cause) => "cli-shacl-recursion-request" { "cause" => Cause(cause) },
+        ShaclRecursion { message, cause } => "cli-shacl-recursion" {
+            "message" => Message(message),
+            "cause" => Cause(cause),
+        },
+        DocumentInput { path, cause } => "cli-document-input" {
+            "path" => Text(path),
+            "cause" => Cause(cause),
+        },
+        GtsInput { path, cause } => "cli-gts-input" {
+            "path" => Text(path),
+            "cause" => Cause(&**cause),
+        },
+        ShapeGtsRead { resource, original } => "cli-shape-gts-read" {
+            "resource" => Value(resource.map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                purrdf_hash::error::ErrorValue::Code,
+            )),
+            "original" => Cause(&**original),
+        },
+        ShapeStorage(cause) => "cli-shape-storage" { "cause" => Cause(cause) },
+        YamlSource(cause) => "cli-yaml-source" { "cause" => Cause(&**cause) },
+        Diagnostic(cause) => "cli-diagnostic" { "cause" => Cause(cause) },
+        OutputIo(cause) => "cli-output-io" { "cause" => Cause(cause) },
+        PartialOutputRemoved { original, path } => "cli-partial-output-removed" {
+            "original" => Cause(&**original),
+            "path" => Bytes(path.as_os_str().as_encoded_bytes()),
+        },
+        FileIdentity(cause) => "cli-file-identity" { "cause" => Cause(cause) },
+        WordId(cause) => "cli-word-id" { "cause" => Cause(&**cause) },
+        Fingerprint(cause) => "cli-fingerprint" { "cause" => Cause(cause) },
+        Usage(message) => "cli-usage" { "message" => Message(message) },
+        AuthenticatedGtsPolicy(cause) => "cli-authenticated-gts-policy" { "cause" => Cause(cause) },
+        Runtime(message) => "cli-runtime" { "message" => Message(message) },
+        Canonical { message, cause } => "cli-canonical" {
+            "message" => Message(message),
+            "cause" => Cause(&**cause),
+        },
+        ReceiptPublication { destination, cause, original } => "cli-receipt-publication" {
+            "destination" => Bytes(destination.as_os_str().as_encoded_bytes()),
+            "cause" => Cause(cause),
+            "original" => Value(original.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |original| purrdf_hash::error::ErrorValue::Cause(original),
+            )),
+        },
+        OutputPublication { original, failure } => "cli-output-publication" {
+            "original" => Cause(&**original),
+            "failure" => Cause(&**failure),
+        },
+        GlobCompile(cause) => "cli-glob-compile" { "cause" => Cause(cause) },
+        GlobMatch(cause) => "cli-glob-match" { "cause" => Cause(cause) },
+        GlobSetCompile(cause) => "cli-glob-set-compile" { "cause" => Cause(cause) },
+        GlobSetMatch(cause) => "cli-glob-set-match" { "cause" => Cause(cause) },
+        GlobIri(cause) => "cli-glob-iri" { "cause" => Cause(cause) },
+        DownstreamClosed => "cli-downstream-closed" {},
+        GlobRdf(cause) => "cli-glob-rdf" { "cause" => Cause(&**cause) },
+        GlobRdfStorage(cause) => "cli-glob-rdf-storage" { "cause" => Cause(cause) },
+        ContentIdentityRefused(cause) => "cli-content-identity-refused" { "cause" => Cause(cause) },
+        ContentIdentityFailed(cause) => "cli-content-identity-failed" { "cause" => Cause(&**cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use purrdf_iri::IriError;
@@ -513,5 +582,37 @@ mod tests {
             other.to_string(),
             format!("--flag ``: iri-empty: detail: {}", IriError::Empty)
         );
+    }
+}
+
+#[cfg(test)]
+mod structured_inspection {
+    use super::CliError;
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+
+    /// A nested original failure and an exact path survive inspection, and a
+    /// caller-supplied message is tagged as a message, not as a native cause.
+    #[test]
+    fn a_removed_partial_output_keeps_its_original_failure_and_exact_path() {
+        let error = CliError::PartialOutputRemoved {
+            original: Box::new(CliError::Usage("bad flag".to_owned())),
+            path: std::path::PathBuf::from("out/partial.nt"),
+        };
+        let capture = Capture::read(&error);
+        assert_eq!(capture.code, "cli-partial-output-removed");
+        assert!(matches!(
+            capture.field("path"),
+            ErrorValue::Bytes(b"out/partial.nt")
+        ));
+        let original = capture.child("original");
+        assert_eq!(original.code, "cli-usage");
+        assert!(matches!(
+            original.field("message"),
+            ErrorValue::Message("bad flag")
+        ));
+
+        let plain = Capture::read(&CliError::DownstreamClosed);
+        assert_eq!(plain.code, "cli-downstream-closed");
     }
 }

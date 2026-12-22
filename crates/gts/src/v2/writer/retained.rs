@@ -17,8 +17,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use crate::v2::{
-    BlobEntry, FrameType, Line, LiteralDirection, LiteralValue, RdfFold, Row, Term, TermId,
-    TypedValue, ValueName,
+    BlobEntry, FrameType, Line, LiteralDirection, RdfFold, Row, Term, TermId, ValueName,
 };
 
 use super::SegmentWriteError;
@@ -62,6 +61,9 @@ impl Retained {
             | FrameType::Commit
             | FrameType::Index
             | FrameType::StructuralIndex
+            | FrameType::Summary
+            | FrameType::StringIndex
+            | FrameType::SourceIndex
             | FrameType::Parity => Ok(()),
             _ => Err(SegmentWriteError::UncoveredContent { frame_type }),
         }
@@ -156,7 +158,7 @@ impl Retained {
                     ];
                     self.fold.intern_term(Term::Triple(triple))
                 }
-                Definition::Value(value) => self.fold.intern_literal_value(typed(value)),
+                Definition::Value(value) => self.fold.intern_literal_value(value.as_typed()),
                 Definition::LiteralRef(..) | Definition::ValueRef(_) => {
                     return Err(io::Error::other(
                         "a GTS value reference lies outside the closing index",
@@ -261,18 +263,5 @@ fn language_term<'a>(
         lexical,
         language: Cow::Borrowed(language),
         direction,
-    }
-}
-
-fn typed(value: &LiteralValue) -> TypedValue<'_> {
-    match value {
-        LiteralValue::Boolean(value) => TypedValue::Boolean(*value),
-        LiteralValue::Unsigned(value) => TypedValue::Unsigned(*value),
-        LiteralValue::Integer(value) => TypedValue::Integer(*value),
-        LiteralValue::Time(seconds, nanoseconds) => TypedValue::Time {
-            seconds: *seconds,
-            nanoseconds: *nanoseconds,
-        },
-        LiteralValue::Octets(bytes) => TypedValue::Octets(bytes),
     }
 }

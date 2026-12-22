@@ -27,7 +27,7 @@ use log_records::log_records;
 mod counting_source;
 use counting_source::Counting;
 
-const REGISTRY: NonZeroU64 = NonZeroU64::MIN;
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(2);
 
 fn second(bytes: &[u8]) -> RdfGraph<'_> {
     let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).unwrap() else {

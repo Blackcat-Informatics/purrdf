@@ -601,8 +601,8 @@ impl<P: RandomnessProvider> FrameMode for Hedged<P> {
 
 #[derive(Debug)]
 enum FrameSigner {
-    Ed25519(Box<purrdf_ed25519::SigningKey>, Vec<u8>),
-    Composite(Box<crate::cose::composite::SigningKey>, Vec<u8>),
+    Ed25519(Box<purrdf_ed25519::SigningKey>, String),
+    Composite(Box<crate::cose::composite::SigningKey>, String),
 }
 
 struct Randomizer([u8; 32]);
@@ -928,9 +928,17 @@ fn push_envelope(
 }
 
 impl<M: FrameMode> FrameEncoder<M> {
-    /// Install the Ed25519 key that signs frames under an opaque byte-string id.
-    fn sign_ed25519_with(&mut self, key: purrdf_ed25519::SigningKey, kid: &[u8]) {
-        self.signer = Some(FrameSigner::Ed25519(Box::new(key), kid.to_vec()));
+    fn sign_ed25519_with(&mut self, key: purrdf_ed25519::SigningKey, kid: &str) {
+        self.signer = Some(FrameSigner::Ed25519(Box::new(key), kid.to_owned()));
+    }
+
+    fn sign_ed25519_with_bytes(
+        &mut self,
+        key: purrdf_ed25519::SigningKey,
+        kid: &[u8],
+    ) -> Result<(), core::str::Utf8Error> {
+        self.sign_ed25519_with(key, core::str::from_utf8(kid)?);
+        Ok(())
     }
 
     /// Resolve a transform chain to catalog ids, binding every zstd-family
@@ -1046,7 +1054,7 @@ impl<M: FrameMode> FrameEncoder<M> {
                 crate::cose::sign_id_hedged(
                     id,
                     crate::cose::SigningKeyRef::Ed25519(key),
-                    kid,
+                    kid.as_bytes(),
                     &[0; 32],
                 )
                 .map_err(WriterError::Signing)?,
@@ -1058,7 +1066,7 @@ impl<M: FrameMode> FrameEncoder<M> {
                     crate::cose::sign_id_hedged(
                         id,
                         crate::cose::SigningKeyRef::Composite(key),
-                        kid,
+                        kid.as_bytes(),
                         &randomizer.0,
                     )
                     .map_err(WriterError::Signing)?,
@@ -1453,24 +1461,24 @@ impl Writer {
 impl<M: FrameMode> Writer<M> {
     /// Consume this writer into fallible hedged authorship, preserving its exact
     /// output, chain and index state. Each composite signature requests a fresh
-    /// randomizer from `provider`. No provider can be omitted.
+    /// randomizer from `provider`. The key identifier is UTF-8 text.
     ///
     /// ```compile_fail
     /// use purrdf_gts::{writer::Writer, cose::composite::SigningKey};
     /// let writer = Writer::new("purrdf.gts");
     /// let key = SigningKey::from_bytes(&[0; 64]).unwrap();
-    /// let writer = writer.with_composite_signer(key, b"key");
+    /// let writer = writer.with_composite_signer(key, "key");
     /// ```
     pub fn with_composite_signer<P: RandomnessProvider>(
         self,
         key: crate::cose::composite::SigningKey,
-        kid: impl AsRef<[u8]>,
+        kid: &str,
         provider: P,
     ) -> Writer<Hedged<P>> {
         Writer {
             enc: FrameEncoder {
                 catalog_ids: self.enc.catalog_ids,
-                signer: Some(FrameSigner::Composite(Box::new(key), kid.as_ref().to_vec())),
+                signer: Some(FrameSigner::Composite(Box::new(key), kid.to_owned())),
                 mode: Hedged { provider },
                 dicts: self.enc.dicts,
                 declared_zstd_level: self.enc.declared_zstd_level,
@@ -1498,12 +1506,18 @@ impl<M: FrameMode> Writer<M> {
 
     /// Sign every subsequently appended frame's id with this Ed25519 key (§9.2).
     pub fn sign_with(&mut self, key: purrdf_ed25519::SigningKey, kid: &str) {
-        self.sign_ed25519_with(key, kid.as_bytes());
+        self.enc.sign_ed25519_with(key, kid);
     }
 
-    /// Sign subsequent frames with Ed25519 and an explicit opaque byte-string id.
-    pub fn sign_ed25519_with(&mut self, key: purrdf_ed25519::SigningKey, kid: &[u8]) {
-        self.enc.sign_ed25519_with(key, kid);
+    /// Sign subsequent frames with Ed25519 and a UTF-8 key identifier as bytes.
+    /// # Errors
+    /// Returns a UTF-8 error before changing the signer or writing any bytes.
+    pub fn sign_ed25519_with(
+        &mut self,
+        key: purrdf_ed25519::SigningKey,
+        kid: &[u8],
+    ) -> Result<(), core::str::Utf8Error> {
+        self.enc.sign_ed25519_with_bytes(key, kid)
     }
 
     /// Sign every subsequently appended frame with an unencrypted OpenPGP Ed25519 secret key.
@@ -1813,8 +1827,16 @@ impl<M: FrameMode> Writer<M> {
 impl<P: RandomnessProvider> Writer<Hedged<P>> {
     /// Rotate to a dedicated composite key while retaining the provider and
     /// fallible append contract. Provider freshness is required per signature.
-    pub fn sign_composite_with(&mut self, key: crate::cose::composite::SigningKey, kid: &[u8]) {
-        self.enc.signer = Some(FrameSigner::Composite(Box::new(key), kid.to_vec()));
+    /// # Errors
+    /// Returns a UTF-8 error before changing the signer or writing any bytes.
+    pub fn sign_composite_with(
+        &mut self,
+        key: crate::cose::composite::SigningKey,
+        kid: &[u8],
+    ) -> Result<(), core::str::Utf8Error> {
+        let kid = core::str::from_utf8(kid)?;
+        self.enc.signer = Some(FrameSigner::Composite(Box::new(key), kid.to_owned()));
+        Ok(())
     }
 
     /// Access the caller's provider, for explicit recovery or reconfiguration

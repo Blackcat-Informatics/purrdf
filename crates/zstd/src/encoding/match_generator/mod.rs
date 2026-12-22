@@ -575,15 +575,14 @@ impl MatchGeneratorDriver {
         }
     }
 
-    /// Register a caller-owned input buffer as the Simple backend's
-    /// borrowed one-shot match window. Only valid on the Simple (Fast)
-    /// backend; the one-shot frame path gates on that before calling.
+    /// Register a caller-owned input buffer as the active backend's
+    /// borrowed one-shot match window.
     ///
     /// # Safety
     /// Same contract as [`FastKernelMatcher::set_borrowed_window`]: the
-    /// buffer must stay live and unmodified until the window is cleared,
-    /// and must be cleared before the buffer is dropped or the matcher is
-    /// reused for another frame.
+    /// buffer must stay live and unmodified until the window is cleared.
+    /// Clear the window before releasing the buffer, switching the backend
+    /// or reusing the matcher for another frame.
     pub(crate) unsafe fn set_borrowed_window(&mut self, buffer: &[u8]) {
         // SAFETY: forwarded contract — caller upholds liveness/clear.
         match self.active_backend() {

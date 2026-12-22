@@ -14,10 +14,10 @@ use super::{
 };
 
 mod payload;
-pub(super) use payload::first_payload_fault;
 pub use payload::{
     DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermText, TypedValue, ValueReference,
 };
+pub(super) use payload::{check_time, first_payload_fault, time_parts};
 
 const TERM_ID_END: u128 = u64::MAX as u128 + 1;
 pub(super) const TRIPLE_KIND: u64 = 4;

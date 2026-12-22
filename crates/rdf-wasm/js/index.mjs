@@ -150,6 +150,29 @@ import init, {
   version,
   xsdCanonicalLexical,
   xsdValueCompare,
+  selectGtsSummaries,
+  GtsSummaryPlan,
+  GtsShardInputs as WasmGtsShardInputs,
+  GtsShardSet,
+  selectGtsSourceIndex as wasmSelectGtsSourceIndex,
+  accessGtsState as wasmAccessGtsState,
+  verifyGtsReceipt as wasmVerifyGtsReceipt,
+  selectGtsStatements as wasmSelectGtsStatements,
+  GtsSourceIndexPlan,
+  GtsSourceProbe,
+  admitGtsJoinedSubstringRequests,
+  admitGtsSubstringPlanRequests,
+  GtsSourceTerms,
+  GtsStatementPattern,
+  GtsStatementSelection,
+  admitGtsSubstringRequests,
+  probeGtsSubstringPlans as probeGtsSubstringPlansNative,
+  probeGtsSubstrings as probeGtsSubstringsNative,
+  queryGtsAttachments as queryGtsAttachmentsNative,
+  searchGtsJoinedSubstrings as searchGtsJoinedSubstringsNative,
+  GtsJoinedSubstringResult,
+  GtsSubstringDecision,
+  GtsSubstringPlan,
   yamlSourceExport,
   yamlSourceReconstruct,
   YamlSourceCause,
@@ -159,6 +182,7 @@ import init, {
   flattenDocument,
   frameDocument,
 } from "./pkg/purrdf_wasm.js";
+import { captureBytes, captureGtsColumn } from "./pkg/purrdf_bytes.mjs";
 import {
   assertAsyncQueries,
   assertNotPoisoned,
@@ -170,6 +194,79 @@ import {
 } from "./pkg/purrdf_jspi.mjs";
 
 let _ready = false;
+
+function verifyGtsReceipt(...args) {
+  assertNotPoisoned();
+  return wasmVerifyGtsReceipt(...args);
+}
+
+function accessGtsState(...args) {
+  assertNotPoisoned();
+  return wasmAccessGtsState(...args);
+}
+
+function selectGtsSourceIndex(...args) {
+  assertNotPoisoned();
+  return wasmSelectGtsSourceIndex(...args);
+}
+
+function selectGtsStatements(...args) {
+  assertNotPoisoned();
+  return wasmSelectGtsStatements(...args);
+}
+
+// The generated argument conversions can run before the native poison gate.
+function shardPin(value) {
+  const pin = captureBytes(value);
+  if (pin.length !== 32) throw new RangeError("GTS shard pins require 32 bytes");
+  return pin;
+}
+
+class GtsShardInputs extends WasmGtsShardInputs {
+  constructor(limits) {
+    assertNotPoisoned();
+    super(limits);
+  }
+
+  add(publication, state, bytes, source) {
+    assertNotPoisoned();
+    return super.add(shardPin(publication), shardPin(state), bytes, source);
+  }
+
+  certify(history, projection, pages) {
+    assertNotPoisoned();
+    const [view, count] = captureGtsColumn(pages, "BigUint64Array");
+    if (count > 16) throw new RangeError("GTS shard sets accept at most four page families");
+    return super.certify(shardPin(history), projection, view);
+  }
+}
+
+const queryShards = GtsShardSet.prototype.queryJson;
+GtsShardSet.prototype.queryJson = function (...args) {
+  assertNotPoisoned();
+  return queryShards.apply(this, args);
+};
+
+for (const name of [
+  "bindingIri", "bindingTerm", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange",
+  "statementReifier", "statementTarget", "statementComponent", "annotationPredicate", "annotationObject",
+  "hideTerm", "hideLine", "hideReifierBinding", "hideBlob", "hideBinding",
+  "adjacency", "predicate", "emptyGraph", "definition", "dictionaryComponent",
+]) {
+  const buildProbe = GtsSourceProbe[name];
+  GtsSourceProbe[name] = (...args) => {
+    assertNotPoisoned();
+    return buildProbe(...args);
+  };
+}
+
+for (const name of ["addIri", "addBlank", "addTyped", "addLanguage", "addTriple"]) {
+  const add = GtsSourceTerms.prototype[name];
+  GtsSourceTerms.prototype[name] = function (...args) {
+    assertNotPoisoned();
+    return add.apply(this, args);
+  };
+}
 
 function isNamedNodeTerm(value) {
   return (
@@ -924,22 +1021,10 @@ function abortRejection(signal, message) {
  * for a deadline, a `NotAcceptableError` for a result no acceptable format carries.
  * Every error this builds carries the job's evidence as `error.evidence.async`.
  */
-/** Copy request evidence and its native owner before the existing runner frees the job. */
-function attachCanonicalization(error, job) {
-  const receipts = job.errorCanonicalizationJson;
-  if (receipts !== undefined) error.canonicalizationJson = receipts;
-  const fields = job.errorNativeCauseJson;
-  if (fields !== undefined) error.nativeCauseJson = fields;
-  const cause = job.errorNativeCause;
-  if (cause !== undefined) error.nativeCause = cause;
-  return error;
-}
-
 function jobFailure(job, signal) {
   const kind = job.errorKind;
   const code = job.errorCode;
   const message = job.errorMessage ?? `the asynchronous operation failed (${kind})`;
-  const evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
   let error;
   switch (kind) {
     case "cancelled":
@@ -957,14 +1042,35 @@ function jobFailure(job, signal) {
       break;
   }
   error.code = code;
-  const diagnosticJson = job.errorDiagnosticJson;
-  if (diagnosticJson !== undefined) error.diagnostic = JSON.parse(diagnosticJson);
-  const presentation = job.errorPresentation;
-  if (presentation !== undefined) error.presentation = JSON.parse(presentation);
+  attachJobEvidence(error, job);
+  attachField(error, "diagnostic", () => job.errorDiagnosticJson, JSON.parse);
+  attachField(error, "presentation", () => job.errorPresentation, JSON.parse);
+  return error;
+}
+
+// A secondary failure belongs beside the operation error. A poisoned instance
+// cannot serve any more requests, including the remaining evidence getters.
+function attachField(error, name, read, decode) {
+  try {
+    const value = read();
+    if (value !== undefined) error[name] = decode ? decode(value) : value;
+  } catch (failure) {
+    if (isPoisoned()) throw failure;
+    error[name + "Error"] = failure;
+  }
+}
+
+function attachJobEvidence(error, job) {
+  error.evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
   const receipt = job.errorExecutionReceiptJson;
-  if (receipt !== undefined) error.executionReceipt = JSON.parse(receipt);
-  error.evidence = evidence;
-  return attachCanonicalization(error, job);
+  if (receipt !== undefined) {
+    attachField(error, "executionReceipt", () => receipt, JSON.parse);
+    if (error.executionReceipt === undefined) error.executionReceiptJson = receipt;
+  }
+  const receipts = job.errorCanonicalizationJson;
+  if (receipts !== undefined) error.canonicalizationJson = receipts;
+  attachField(error, "nativeCauseJson", () => job.errorNativeCauseJson);
+  attachField(error, "nativeCause", () => job.errorNativeCause);
 }
 
 /**
@@ -1041,10 +1147,8 @@ function shaclRefusalFailure(job, signal) {
   if (job.errorKind === "error") {
     const refusal = job.takeShaclRefusal() ?? job.takeShaclImportError();
     if (refusal !== undefined) {
-      const receipt = job.errorExecutionReceiptJson;
-      if (receipt !== undefined) refusal.executionReceipt = JSON.parse(receipt);
-      refusal.evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
-      return attachCanonicalization(refusal, job);
+      attachJobEvidence(refusal, job);
+      return refusal;
     }
   }
   return jobFailure(job, signal);
@@ -1723,6 +1827,191 @@ export async function streamToDataset(quadStream) {
   return sink.finish();
 }
 
+export function queryGtsAttachments(
+  bytes, audience, query, bindingIri, indexed, readLimits, search,
+  heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  statements = null,
+  bindingDigest = null,
+  dictionary = null,
+  values = null,
+) {
+  assertNotPoisoned();
+  if (typeof indexed !== "boolean") throw new TypeError("indexed must be a boolean");
+  const digest = bindingDigest === null ? undefined : captureGtsColumn(bindingDigest, "Uint8Array")[0];
+  if (digest !== undefined && digest.length !== 32) throw new RangeError("bindingDigest requires 32 bytes");
+  const [image] = captureGtsColumn(bytes, "Uint8Array");
+  const [scope, ...keys] = captureGtsAudienceAndKeys(
+    audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+  const [iri, literal, limit] = search === null ? [undefined, new Uint8Array(), 0n] : search;
+  if (search !== null && typeof iri !== "string") throw new TypeError("expected a hit predicate IRI");
+  const [needle] = captureGtsColumn(literal, "Uint8Array");
+  let dictionaryIri, definition, valuesIri, range;
+  if (dictionary !== null) {
+    if (!Array.isArray(dictionary) || dictionary.length !== 3 || typeof dictionary[0] !== "string") {
+      throw new TypeError("expected a dictionary predicate, terms and a handle");
+    }
+    dictionaryIri = dictionary[0];
+    definition = GtsSourceProbe.definition(dictionary[1], dictionary[2]);
+  }
+  if (values !== null) {
+    if (!Array.isArray(values) || values.length !== 4 || typeof values[0] !== "string") {
+      throw new TypeError("expected a value predicate, kind and two endpoints");
+    }
+    const [predicate, kind, lower, upper] = values;
+    valuesIri = predicate;
+    if (kind === "time") {
+      if (!Array.isArray(lower) || lower.length !== 2 || !Array.isArray(upper) || upper.length !== 2) {
+        throw new TypeError("expected seconds and nanoseconds for each timestamp");
+      }
+      range = GtsSourceProbe.timeRange(lower[0], lower[1], upper[0], upper[1]);
+    } else if (kind === "octets") {
+      range = GtsSourceProbe.octetRange(captureGtsColumn(lower, "Uint8Array")[0], captureGtsColumn(upper, "Uint8Array")[0]);
+    } else {
+      range = GtsSourceProbe.scalarRange(kind, lower, upper);
+    }
+  }
+  let occurrence, count, pattern;
+  if (statements !== null) {
+    if (!Array.isArray(statements) || statements.length < 4 || statements.length > 6) {
+      throw new TypeError("expected statement predicates, terms and a pattern");
+    }
+    occurrence = statements[0];
+    count = statements[1];
+    if (typeof occurrence !== "string" || typeof count !== "string") {
+      throw new TypeError("expected two statement predicate IRIs");
+    }
+    const components = statements[3];
+    if (!Array.isArray(components) || components.length !== 3) {
+      throw new TypeError("expected three statement components");
+    }
+    pattern = new GtsStatementPattern(
+      statements[2], components[0], components[1], components[2], statements[4], statements[5],
+    );
+  }
+  return queryGtsAttachmentsNative(
+    image, scope, query, bindingIri, indexed, readLimits, iri, needle, limit, ...keys,
+    occurrence, count, pattern, digest, dictionaryIri, definition, valuesIri, range,
+  );
+}
+
+function probeGtsSubstrings(
+  bytes, audience, coordinates, memberPresent, targetDigests, literalLengths,
+  literals, readLimits, maxRequests, maxMatches, maxLiteralBytes, heldKeyIds, heldAlgorithms,
+  heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  assertNotPoisoned();
+  const [imageView, imageBytes] = captureGtsColumn(bytes, "Uint8Array");
+  const [coordinateView, coordinateCount] = captureGtsColumn(coordinates, "BigUint64Array");
+  const [memberView, memberCount] = captureGtsColumn(memberPresent, "Uint8Array");
+  const [digestView, digestCount] = captureGtsColumn(targetDigests, "Uint8Array");
+  const [lengthView, lengthCount] = captureGtsColumn(literalLengths, "Uint32Array");
+  const [literalView, literalBytes] = captureGtsColumn(literals, "Uint8Array");
+  admitGtsSubstringRequests(
+    BigInt(coordinateCount), BigInt(memberCount), BigInt(digestCount), BigInt(lengthCount),
+    maxRequests, maxMatches, BigInt(imageBytes), BigInt(literalBytes), readLimits, maxLiteralBytes,
+  );
+  checkGtsPartitions(lengthView, lengthCount, literalBytes,
+    "the substring literal lengths exceed the literal bytes",
+    "the substring literal lengths leave unused bytes");
+  return probeGtsSubstringsNative(
+    imageView, audience, coordinateView, memberView, digestView, lengthView,
+    literalView, readLimits, maxRequests, maxMatches, heldKeyIds, heldAlgorithms,
+    heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+}
+
+function searchGtsJoinedSubstrings(
+  bytes, audience, coordinates, memberPresent, targetDigests, occurrenceCounts, literalLengths,
+  literals, readLimits, maxRequests, maxMatches, maxLiteralBytes, heldKeyIds, heldAlgorithms,
+  heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  assertNotPoisoned();
+  const [imageView, imageBytes] = captureGtsColumn(bytes, "Uint8Array");
+  const [coordinateView, coordinateCount] = captureGtsColumn(coordinates, "BigUint64Array");
+  const [memberView, memberCount] = captureGtsColumn(memberPresent, "Uint8Array");
+  const [digestView, digestCount] = captureGtsColumn(targetDigests, "Uint8Array");
+  const [occurrenceView, requestCount] = captureGtsColumn(occurrenceCounts, "Uint32Array");
+  const [lengthView, lengthCount] = captureGtsColumn(literalLengths, "Uint32Array");
+  const [literalView, literalBytes] = captureGtsColumn(literals, "Uint8Array");
+  admitGtsJoinedSubstringRequests(
+    BigInt(coordinateCount), BigInt(memberCount), BigInt(digestCount), BigInt(requestCount),
+    BigInt(lengthCount), maxRequests, maxMatches, BigInt(imageBytes), BigInt(literalBytes),
+    readLimits, maxLiteralBytes,
+  );
+  checkGtsPartitions(occurrenceView, requestCount, memberCount,
+    "the joined substring occurrence counts exceed the target rows",
+    "the joined substring occurrence counts leave unused target rows");
+  checkGtsPartitions(lengthView, lengthCount, literalBytes,
+    "the substring literal lengths exceed the literal bytes",
+    "the substring literal lengths leave unused bytes");
+  const [audienceView, ...keyViews] = captureGtsAudienceAndKeys(
+    audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+  return searchGtsJoinedSubstringsNative(
+    imageView, audienceView, coordinateView, memberView, digestView, occurrenceView, lengthView,
+    literalView, readLimits, maxRequests, maxMatches, ...keyViews,
+  );
+}
+
+function probeGtsSubstringPlans(
+  bytes, audience, coordinates, memberPresent, targetDigests, literal, readLimits,
+  outputLimit, maxLiteralBytes, heldKeyIds, heldAlgorithms, heldPublicKeys,
+  heldPublicKeyLengths, trustedKeyIds,
+) {
+  assertNotPoisoned();
+  const [imageView, imageBytes] = captureGtsColumn(bytes, "Uint8Array");
+  const [coordinateView, coordinateCount] = captureGtsColumn(coordinates, "BigUint64Array");
+  const [memberView, memberCount] = captureGtsColumn(memberPresent, "Uint8Array");
+  const [digestView, digestCount] = captureGtsColumn(targetDigests, "Uint8Array");
+  const [literalView, literalBytes] = captureGtsColumn(literal, "Uint8Array");
+  admitGtsSubstringPlanRequests(
+    BigInt(coordinateCount), BigInt(memberCount), BigInt(digestCount), outputLimit,
+    BigInt(imageBytes), BigInt(literalBytes), readLimits, maxLiteralBytes,
+  );
+  const [audienceView, ...keyViews] = captureGtsAudienceAndKeys(
+    audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+  return probeGtsSubstringPlansNative(
+    imageView, audienceView, coordinateView, memberView, digestView, literalView,
+    readLimits, outputLimit, ...keyViews,
+  );
+}
+
+function captureGtsAudienceAndKeys(
+  audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  const [audienceView] = captureGtsColumn(audience, "Uint8Array");
+  const [heldIdView, heldIdBytes] = captureGtsColumn(heldKeyIds, "Uint8Array");
+  const [algorithmView, algorithmCount] = captureGtsColumn(heldAlgorithms, "Uint8Array");
+  const [publicKeyView, publicKeyBytes] = captureGtsColumn(heldPublicKeys, "Uint8Array");
+  const [keyLengthView, keyLengthCount] = captureGtsColumn(heldPublicKeyLengths, "Uint32Array");
+  const [trustedIdView, trustedIdBytes] = captureGtsColumn(trustedKeyIds, "Uint8Array");
+  const heldCount = heldIdBytes / 32;
+  if (heldIdBytes % 32 !== 0 || algorithmCount !== heldCount || keyLengthCount !== heldCount) {
+    throw new Error("the held key columns disagree in length");
+  }
+  checkGtsPartitions(keyLengthView, keyLengthCount, publicKeyBytes,
+    "the public key lengths exceed the key bytes",
+    "the public key lengths leave key bytes unused");
+  if (trustedIdBytes % 32 !== 0) {
+    throw new Error("a trusted key id must be 32 bytes");
+  }
+  return [audienceView, heldIdView, algorithmView, publicKeyView, keyLengthView, trustedIdView];
+}
+
+function checkGtsPartitions(lengths, count, remaining, excess, unused) {
+  for (let index = 0; index < count; index += 1) {
+    remaining -= lengths[index];
+    if (remaining < 0) {
+      throw new Error(excess);
+    }
+  }
+  if (remaining !== 0) {
+    throw new Error(unused);
+  }
+}
+
 export {
   AuthenticatedGtsImportV1,
   GtsReadLimits,
@@ -1809,6 +2098,28 @@ export {
   version,
   xsdCanonicalLexical,
   xsdValueCompare,
+  selectGtsSummaries,
+  GtsSummaryPlan,
+  GtsShardInputs,
+  GtsShardSet,
+  selectGtsSourceIndex,
+  accessGtsState,
+  verifyGtsReceipt,
+  selectGtsStatements,
+  GtsSourceIndexPlan,
+  GtsSourceProbe,
+  admitGtsJoinedSubstringRequests,
+  admitGtsSubstringPlanRequests,
+  GtsSourceTerms,
+  GtsStatementPattern,
+  GtsStatementSelection,
+  admitGtsSubstringRequests,
+  probeGtsSubstringPlans,
+  probeGtsSubstrings,
+  searchGtsJoinedSubstrings,
+  GtsJoinedSubstringResult,
+  GtsSubstringDecision,
+  GtsSubstringPlan,
   yamlSourceExport,
   yamlSourceReconstruct,
   YamlSourceCause,

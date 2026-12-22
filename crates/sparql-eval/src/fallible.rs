@@ -3,28 +3,12 @@
 
 //! Public result boundary for operationally fallible SPARQL execution.
 //!
-//! Ordinary resident and validated-pack queries keep returning
-//! `Result<SparqlResult, RdfDiagnostic>`. A lazy view whose reads can fail instead
-//! uses [`FallibleSparqlResult`]: only a final ready checkpoint yields
-//! [`CompleteSparqlResult`], while an ordinary query diagnostic, a typed operational root
-//! cause, or an exhausted execution budget carries the evidence accumulated by that
-//! execution.
-//!
-//! Internal partial rows never cross this boundary. A governed execution's partial answers
-//! do — but only after being materialized into the ordinary egress model and labelled with
-//! what they bound ([`PartialAnswers`]), which is a different thing entirely: the
-//! interned, arena-backed rows the evaluator holds still stop here.
-//!
-//! The two halves of that sentence are refusals for two unrelated reasons, and neither
-//! weakens the other. Rows stop here as a matter of **representation**: an evaluator row
-//! carries [`SolutionTerm`](crate::SolutionTerm)s interned in a per-query scratch table
-//! that dies with the evaluation context, so handing one out would be handing out a
-//! dangling reference in all but name. [`FallibleSparqlError::Operational`] discards its
-//! rows for a second, independent reason — **soundness**: a page that could not be read
-//! bounds nothing, so the rows computed without it are neither a subset nor a superset of
-//! the answer and there is no certificate to attach. A governed truncation is the case
-//! where both objections lift at once: the rows are materialized out of the arena first,
-//! and the engine chose to stop work it could have done, so what they bound is derivable.
+//! A final ready checkpoint yields a completeness certificate for a
+//! complete answer. A governed resource trip yields retained partial answers
+//! with their bound, the typed trip and both operation receipts. A failed
+//! operational read invalidates any rows computed from the unavailable data.
+//! Rows materialized at this boundary own their storage independently of the
+//! query's scratch term arena.
 
 use crate::{RetainedEvidence, RetainedSparqlResult};
 use purrdf_core::{RdfDiagnostic, TrippedGovernor};
@@ -34,6 +18,81 @@ use crate::governed::PartialAnswers;
 /// The public return type for a query over an operationally fallible view.
 pub type FallibleSparqlResult<OperationalError, Evidence> =
     Result<CompleteSparqlResult<Evidence>, FallibleSparqlError<OperationalError, Evidence>>;
+
+/// A governed query result over an operationally fallible view.
+pub type GovernedFallibleSparqlResult<OperationalError, Evidence> =
+    Result<GovernedFallibleOutcome<Evidence>, FallibleSparqlError<OperationalError, Evidence>>;
+
+/// The answer from a governed query whose backing view remained ready.
+#[derive(Debug, Clone)]
+pub enum GovernedFallibleOutcome<Evidence> {
+    /// Every answer produced by an execution that finished.
+    Complete(CompleteSparqlResult<Evidence>),
+    /// The bounds on an answer when a resource governor stopped the query.
+    Incomplete {
+        /// The resource governor that stopped the execution.
+        tripped: TrippedGovernor,
+        /// The partial answer and what its rows bound.
+        partial: PartialAnswers<crate::RetainedPartialSparqlResult>,
+        /// The view and governor receipts at the final ready checkpoint.
+        evidence: Evidence,
+    },
+}
+
+impl<Evidence: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for GovernedFallibleOutcome<Evidence>
+{
+    purrdf_hash::error_visit! {
+        Complete(complete) => "sparql-fallible-complete" {
+            "result" => Record(&complete.result), "evidence" => Record(&*complete.evidence),
+        },
+        Incomplete { tripped, partial, evidence } => "sparql-fallible-incomplete" {
+            "tripped" => Record(tripped), "partial" => Record(partial),
+            "evidence" => Record(evidence),
+        },
+    }
+}
+
+impl<Evidence> GovernedFallibleOutcome<Evidence> {
+    /// Borrow the paired receipts for this answer.
+    #[must_use]
+    pub fn evidence(&self) -> &Evidence {
+        match self {
+            Self::Complete(complete) => &complete.evidence,
+            Self::Incomplete { evidence, .. } => evidence,
+        }
+    }
+
+    /// Require a complete answer and return the entire outcome on truncation.
+    ///
+    /// # Errors
+    /// Returns the incomplete answer, including its typed trip and evidence.
+    pub fn into_complete(self) -> Result<CompleteSparqlResult<Evidence>, Self> {
+        match self {
+            Self::Complete(complete) => Ok(complete),
+            incomplete @ Self::Incomplete { .. } => Err(incomplete),
+        }
+    }
+
+    pub(crate) fn from_trip<OperationalError>(
+        tripped: TrippedGovernor,
+        partial: PartialAnswers<crate::RetainedPartialSparqlResult>,
+        evidence: Evidence,
+    ) -> GovernedFallibleSparqlResult<OperationalError, Evidence> {
+        if matches!(tripped, TrippedGovernor::Stopped { .. }) {
+            return Err(FallibleSparqlError::BudgetExhausted {
+                tripped,
+                partial,
+                evidence,
+            });
+        }
+        Ok(Self::Incomplete {
+            tripped,
+            partial,
+            evidence,
+        })
+    }
+}
 
 /// A caller-owned value and its exact final operational receipt, used by scoped
 /// visitors and measured EXPLAIN. The value may be published only after this
@@ -53,6 +112,17 @@ pub struct CompleteSparqlResult<Evidence> {
     pub result: RetainedSparqlResult,
     /// Deterministic operational evidence captured after result materialization.
     pub evidence: RetainedEvidence<Evidence>,
+}
+
+impl<Evidence: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for CompleteSparqlResult<Evidence>
+{
+    purrdf_hash::error_visit! {
+        @record self { result, evidence } => "sparql-complete" {
+            "result" => Record(&self.result),
+            "evidence" => Record(&*self.evidence),
+        }
+    }
 }
 
 impl<Evidence> CompleteSparqlResult<Evidence> {
@@ -185,16 +255,9 @@ pub enum FallibleSparqlError<OperationalError, Evidence> {
         /// Backend-owned or previously admitted evidence.
         evidence: Evidence,
     },
-    /// A caller-set execution governor stopped the query before it finished, over a view
-    /// that stayed operational throughout.
-    ///
-    /// **This is not a failure of the query and not a failure of the view.** It is the
-    /// third outcome: the answer is incomplete, the cause is typed, and the rows the
-    /// budget already paid for are carried rather than discarded. It reaches the error
-    /// channel only because [`CompleteSparqlResult`] is a *completeness* certificate and
-    /// must never be constructed from partial rows; a caller that wants the two
-    /// non-failure outcomes side by side uses
-    /// [`GovernedOutcome`](crate::GovernedOutcome) on the infallible lane.
+    /// A host stop in a governed query or a governor trip at a
+    /// complete-only entry point. Any certified partial answers travel with
+    /// the trip and final ready receipt.
     BudgetExhausted {
         /// The governor that stopped the execution.
         tripped: TrippedGovernor,

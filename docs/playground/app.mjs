@@ -29,12 +29,12 @@ let nextId = 1;
 const pending = new Map();
 
 worker.addEventListener("message", (event) => {
-  const { id, ok, result, error, canonicalizationJson, nativeCauseJson, code } = event.data ?? {};
+  const { id, ok, result, error, ...evidence } = event.data ?? {};
   const entry = pending.get(id);
   if (!entry) return;
   pending.delete(id);
   if (ok) entry.resolve(result);
-  else entry.reject(Object.assign(new Error(error), { canonicalizationJson, nativeCauseJson, code }));
+  else entry.reject(Object.assign(new Error(error), evidence));
 });
 
 worker.addEventListener("error", (event) => {

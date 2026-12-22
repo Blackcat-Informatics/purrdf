@@ -30,10 +30,10 @@ fn cases() -> json::Value {
 fn digest(value: &json::Value) -> [u8; 32] {
     hex::decode_32(value.as_str().unwrap()).unwrap()
 }
-fn envelope(v: &json::Value, label: &str) -> Vec<u8> {
+pub(in crate::v2) fn envelope(v: &json::Value, label: &str) -> Vec<u8> {
     hex::decode(v["envelopes"][label]["signed_segment"].as_str().unwrap()).unwrap()
 }
-fn frame(bytes: &[u8]) -> AuthorityFrame<'_> {
+pub(in crate::v2) fn frame(bytes: &[u8]) -> AuthorityFrame<'_> {
     let item = Item::first(bytes).unwrap().unwrap();
     let opener = Header::decode(item).unwrap();
     let id = opener.identifier().unwrap();
@@ -102,7 +102,10 @@ fn check_issued_frame(
     assert_eq!(relocated.start, prefix + start);
     assert_eq!(&embedded.into_inner()[(prefix - 19) as usize..], reference);
 }
-fn with_keys(v: &json::Value, test: impl FnOnce(&SignatureInputs<'_>)) {
+pub(in crate::v2) fn with_keys<T>(
+    v: &json::Value,
+    test: impl FnOnce(&SignatureInputs<'_>) -> T,
+) -> T {
     let roles = ["certifier", "publisher", "release"];
     let bytes = roles.map(|role| hex::decode(v["public_keys"][role].as_str().unwrap()).unwrap());
     let held = roles
@@ -118,142 +121,198 @@ fn with_keys(v: &json::Value, test: impl FnOnce(&SignatureInputs<'_>)) {
         .iter()
         .map(|&role| digest(&v["key_ids"][role]))
         .collect();
-    test(&SignatureInputs::new(trusted, held));
+    test(&SignatureInputs::new(trusted, held))
+}
+
+pub(in crate::v2) fn checked_manifest(bytes: &[u8], limit: u64) -> Vec<u8> {
+    let frame = super::transport::exact_frame(bytes).unwrap();
+    super::transport::checked_native(
+        &frame,
+        super::SnapshotRole::Block,
+        bytes.len() as u64,
+        limit,
+    )
+    .unwrap()
+    .into_owned()
+}
+
+pub(in crate::v2) fn with_selection<T>(
+    v: &json::Value,
+    snapshot: &json::Value,
+    raw: Option<&[u8]>,
+    test: impl FnOnce(SelectedSnapshot<'_>, &[DerivationGrant<'_>]) -> T,
+) -> T {
+    // A withheld manifest still has an independent requested selection.
+    let requested;
+    let payload = if let Some(raw) = raw {
+        raw
+    } else {
+        assert_eq!(snapshot["pin"], v["snapshots"]["base"]["pin"]);
+        requested =
+            hex::decode(v["snapshots"]["base"]["manifest_payload"].as_str().unwrap()).unwrap();
+        &requested
+    };
+    let parsed = cbor::decode(payload, cbor::Limits::default()).unwrap();
+    let m = parsed.as_array().unwrap()[1].as_array().unwrap();
+    let families: Vec<_> = m[6]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| u8::try_from(f.as_array().unwrap()[0].as_integer().unwrap()).unwrap())
+        .collect();
+    let scope = DerivationScope {
+        history: digest(&v["history"]),
+        projection: ProjectionVariant::Visible,
+        layout_revision: 1,
+        families: &families,
+    };
+    let selected = SelectedSnapshot {
+        scope,
+        state: digest(&v["source_state"]),
+        manifest: digest(&snapshot["pin"]),
+        dataset: m[2].as_bytes().unwrap().try_into().unwrap(),
+        quad_count: u64::try_from(m[4].as_integer().unwrap()).unwrap(),
+    };
+    let [role] = v["derivation_grants"].as_array().unwrap().as_slice() else {
+        panic!("one derivation signer")
+    };
+    let signer = digest(&v["key_ids"][role.as_str().unwrap()]);
+    let family_grants: Vec<Vec<_>> = v["family_grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|capabilities| {
+            assert_eq!(capabilities[0].as_u64(), Some(scope.layout_revision));
+            assert_eq!(
+                capabilities[2].as_array().unwrap().as_slice(),
+                &[] as &[json::Value]
+            );
+            capabilities.as_array().unwrap()[1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| u8::try_from(id.as_u64().unwrap()).unwrap())
+                .collect()
+        })
+        .collect();
+    let grants: Vec<_> = family_grants
+        .iter()
+        .map(|families| DerivationGrant {
+            signer,
+            scope: DerivationScope { families, ..scope },
+        })
+        .collect();
+    test(selected, &grants)
 }
 
 #[test]
-fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity() {
+fn independently_signed_derivations_distinguish_grants_and_block_identity() {
     let v = material();
     let contract = cases();
     with_keys(&v, |keys| {
         for case in contract["cases"]["derivations"].as_array().unwrap() {
             let row = case.as_array().unwrap();
+            // Delegation never reads the named source. Test the precedence
+            // of completed reconstruction separately from these operations.
+            if row[3].as_bool().unwrap() {
+                continue;
+            }
             let name = row[0].as_str().unwrap();
             let label = row[1].as_str().unwrap();
             let snapshot = &v["snapshots"][label];
             let raw = snapshot["manifest_payload"]
                 .as_str()
                 .map(|x| hex::decode(x).unwrap());
-            let base =
-                hex::decode(v["snapshots"]["base"]["manifest_payload"].as_str().unwrap()).unwrap();
-            let parsed =
-                cbor::decode(raw.as_deref().unwrap_or(&base), cbor::Limits::default()).unwrap();
-            let m = parsed.as_array().unwrap()[1].as_array().unwrap();
-            let families: Vec<_> = m[6]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|f| u8::try_from(f.as_array().unwrap()[0].as_integer().unwrap()).unwrap())
-                .collect();
-            let scope = DerivationScope {
-                history: digest(&v["history"]),
-                projection: ProjectionVariant::Visible,
-                layout_revision: 1,
-                families: &families,
-            };
-            let selected = SelectedSnapshot {
-                scope,
-                state: digest(&v["source_state"]),
-                manifest: digest(&snapshot["pin"]),
-                dataset: m[2].as_bytes().unwrap().try_into().unwrap(),
-                quad_count: u64::try_from(m[4].as_integer().unwrap()).unwrap(),
-            };
-            let signer = digest(&v["key_ids"]["certifier"]);
-            let family_grants: Vec<Vec<_>> = v["family_grants"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|capabilities| {
-                    capabilities.as_array().unwrap()[1]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|id| u8::try_from(id.as_u64().unwrap()).unwrap())
-                        .collect()
-                })
-                .collect();
-            let grants: Vec<_> = family_grants
-                .iter()
-                .map(|families| DerivationGrant {
-                    signer,
-                    scope: DerivationScope { families, ..scope },
-                })
-                .collect();
-            let proof = row[2].as_str().map(|label| envelope(&v, label));
-            // Supply the sealed native check result verified by the upstream corpus.
-            // The frame-only case exhausts the available local pages.
-            let local = if row[3].as_bool().unwrap() {
-                match label {
-                    "base" | "layout" | "repaginated" | "all-orders" | "graph-scoped" => Some(true),
-                    "fence" | "count" | "omission" => Some(false),
-                    "manifest-only" => None,
-                    other => panic!("missing native oracle for {other}"),
-                }
-            } else {
-                None
-            }
-            .map(|agrees| NativeReconstruction {
-                selection: selected,
-                agrees,
-            });
-            let evidence = check_derivation(
-                selected,
-                raw.as_deref(),
-                8192,
-                proof.as_deref().map(frame),
-                keys,
-                &grants,
-                local.as_ref(),
-            )
-            .unwrap();
-            let accepted = evidence.accepted();
-            match row[5].as_str().unwrap() {
-                "rebuilt" | "attested" => {
-                    let token = accepted.unwrap();
-                    assert_eq!(token.selection(), &selected);
-                    assert_eq!(
-                        token.signer(),
-                        (row[5].as_str() == Some("attested")).then_some(&signer)
-                    );
-                }
-                _ => assert!(accepted.is_none()),
-            }
-            let integrity = match evidence.integrity {
-                ManifestIntegrity::Verified => "verified",
-                ManifestIntegrity::Mismatch => "mismatch",
-                ManifestIntegrity::Missing
-                | ManifestIntegrity::Capacity
-                | ManifestIntegrity::InvalidSize => "unavailable",
-            };
-            let derivation = match evidence.derivation {
-                Derivation::Attested(_) => "attested",
-                Derivation::Rebuilt(verified_public_layout) => {
-                    let mut issued = Vec::new();
-                    verified_public_layout
-                        .write_statement(&signer, &mut issued)
-                        .unwrap();
-                    assert_eq!(issued, statement(&envelope(&v, label)));
-                    assert_eq!(authority_statement_issuer(&issued).unwrap(), signer);
-                    if label == "base" {
-                        check_issued_frame(&v, label, |writer, key| {
-                            writer.append_derivation_with_mode(
-                                &verified_public_layout,
-                                key,
-                                crate::v2::CompositeSigning::Deterministic,
-                            )
-                        });
+            with_selection(&v, snapshot, raw.as_deref(), |selected, grants| {
+                let signer = grants[0].signer;
+                let proof = row[2].as_str().map(|label| envelope(&v, label));
+                let evidence = check_derivation(
+                    selected,
+                    raw.as_deref(),
+                    8192,
+                    proof.as_deref().map(frame),
+                    keys,
+                    grants,
+                    None,
+                )
+                .unwrap();
+                let accepted = evidence.accepted();
+                match row[5].as_str().unwrap() {
+                    "attested" => {
+                        let token = accepted.unwrap();
+                        assert_eq!(token.selection(), &selected);
+                        assert_eq!(token.signer(), Some(&signer));
                     }
-                    "rebuilt"
+                    _ => assert!(accepted.is_none()),
                 }
-                Derivation::Contradicted => "contradicted",
-                Derivation::Unestablished | Derivation::Rejected(_) => "unestablished",
-            };
-            assert_eq!(
-                (integrity, derivation),
-                (row[4].as_str().unwrap(), row[5].as_str().unwrap()),
-                "{name}"
-            );
+                let integrity = match evidence.integrity {
+                    ManifestIntegrity::Verified => "verified",
+                    ManifestIntegrity::Mismatch => "mismatch",
+                    ManifestIntegrity::Missing
+                    | ManifestIntegrity::Capacity
+                    | ManifestIntegrity::InvalidSize => "unavailable",
+                };
+                let derivation = match evidence.derivation {
+                    Derivation::Attested(_) => "attested",
+                    Derivation::Rebuilt(_) | Derivation::Contradicted => {
+                        panic!("no reconstruction supplied")
+                    }
+                    Derivation::Unestablished | Derivation::Rejected(_) => "unestablished",
+                };
+                assert_eq!(
+                    (integrity, derivation),
+                    (row[4].as_str().unwrap(), row[5].as_str().unwrap()),
+                    "{name}"
+                );
+            });
         }
+    });
+}
+
+#[test]
+fn a_completed_local_decision_takes_precedence_over_the_same_valid_attestation() {
+    let v = material();
+    let item = &v["snapshots"]["base"];
+    let raw = hex::decode(item["manifest_payload"].as_str().unwrap()).unwrap();
+    let proof = envelope(&v, "base");
+    with_keys(&v, |keys| {
+        with_selection(&v, item, Some(&raw), |selected, grants| {
+            let check = |agrees| {
+                check_derivation(
+                    selected,
+                    Some(&raw),
+                    4096,
+                    Some(frame(&proof)),
+                    keys,
+                    grants,
+                    Some(&NativeReconstruction {
+                        selection: selected,
+                        agrees,
+                    }),
+                )
+                .unwrap()
+            };
+            let conflict = check(false);
+            assert!(matches!(conflict.derivation, Derivation::Contradicted));
+            assert!(conflict.accepted().is_none());
+            let local = check(true);
+            assert_eq!(local.accepted().unwrap().signer(), None);
+            let Derivation::Rebuilt(layout) = local.derivation else {
+                panic!("local decision")
+            };
+            let signer = grants[0].signer;
+            let mut issued = Vec::new();
+            layout.write_statement(&signer, &mut issued).unwrap();
+            assert_eq!(issued, statement(&proof));
+            assert_eq!(authority_statement_issuer(&issued).unwrap(), signer);
+            check_issued_frame(&v, "base", |writer, key| {
+                writer.append_derivation_with_mode(
+                    &layout,
+                    key,
+                    crate::v2::CompositeSigning::Deterministic,
+                )
+            });
+        });
     });
 }
 
@@ -383,6 +442,17 @@ fn range_and_grant_boundaries_are_checked_before_authority_is_used() {
     let original = frame(&bytes);
     with_keys(&v, |keys| {
         assert!(original.verify(keys).unwrap().is_ok());
+        assert!(matches!(
+            AuthorityFrame {
+                registry: crate::v2::snapshot::transport::REGISTRY
+                    .checked_add(1)
+                    .unwrap(),
+                ..original
+            }
+            .verify(keys)
+            .unwrap(),
+            Err(AuthorityRejection::Envelope)
+        ));
         assert!(matches!(
             AuthorityFrame {
                 predecessor: [0; 32],

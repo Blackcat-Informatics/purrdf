@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 use purrdf_lex::cbor::StructuralError;
 
+use super::RecoveryDepth;
 use super::file_findings::SourceReadFailure;
 use super::work::ReadStop;
 use crate::v2::canonical::ReadLabellingError;
@@ -21,6 +22,198 @@ use crate::v2::{
     IndexPrefixCheck, ItemKind, MalformedReason, ParitySolveError, PayloadDamage, PayloadRefusal,
     RowFindings, SegmentCheckError, SignatureCheck, UnknownFrameType, ValueName, WireError,
 };
+
+impl super::RdfGraph<'_> {
+    // P4 §6.2 permits folded declarations without verified bodies. Strict
+    // consumers count those failures as omissions in require_outer_content.
+    pub(super) fn require_materialized(self) -> Result<Self, ReadError> {
+        if let Some((failure, _)) = self.failed_source {
+            return Err(ReadError {
+                offset: failure.offset as usize,
+                failure: ReadFailure::SourceRead(failure),
+            });
+        }
+        if let Some(refused) = self.item_refusal {
+            return Err(ReadError {
+                offset: refused.offset,
+                failure: if refused.nesting {
+                    ReadFailure::NestingBound {
+                        limit: refused.limit,
+                    }
+                } else {
+                    ReadFailure::ItemCapacity(refused.limit)
+                },
+            });
+        }
+        if let Some(offset) = self.annotation_width_offset {
+            return Err(ReadError {
+                offset,
+                failure: ReadFailure::AnnotationWidth,
+            });
+        }
+        if let Some(offset) = self.first_content_omission {
+            let cause = self
+                .frame_failures
+                .into_iter()
+                .chain(self.opaque_items)
+                .chain(
+                    self.skipped_segments
+                        .into_iter()
+                        .map(|segment| segment.opener),
+                )
+                .chain(
+                    self.reference_findings
+                        .into_iter()
+                        .map(|finding| ReadError {
+                            offset: finding.at.offset,
+                            failure: ReadFailure::References(finding),
+                        }),
+                )
+                .find(|error| error.offset == offset);
+            return Err(cause.unwrap_or(ReadError {
+                offset,
+                failure: ReadFailure::OmittedContent,
+            }));
+        }
+        if let Some(damage) = self.framing_tail {
+            return Err(ReadError {
+                offset: damage.offset(),
+                failure: ReadFailure::FramingTail {
+                    damage,
+                    cause: self.framing_tail_cause,
+                },
+            });
+        }
+        if let Some(recovery) = self.resynchronizations.first() {
+            return Err(ReadError {
+                offset: recovery.offset,
+                failure: ReadFailure::RecoveredResync(*recovery),
+            });
+        }
+        if let Some(recovery) = self.parity_recoveries.first() {
+            return Err(ReadError {
+                offset: recovery.damage.offset(),
+                failure: ReadFailure::RecoveredParity(*recovery),
+            });
+        }
+        if let Some(refusal) = self.recovery_refusal {
+            return Err(ReadError {
+                offset: refusal.offset,
+                failure: ReadFailure::RecoveryRefused(refusal),
+            });
+        }
+        if self.rdf.has_held_rows() || self.rdf.annotation_width_exceeded() {
+            return Err(ReadError {
+                offset: 0,
+                failure: ReadFailure::OmittedContent,
+            });
+        }
+        Ok(self)
+    }
+
+    /// Check every observed registry declaration before discarding file evidence.
+    ///
+    /// # Errors
+    /// Returns the first missing, unreadable or noncurrent opener and its offset.
+    /// Rejects an incomplete nested traversal. The offset in a named Bundle
+    /// member is relative to that member and zero if no opener can be located.
+    /// Outer framing, omitted content and signatures require their own checks.
+    pub fn require_current_registry(&self) -> Result<(), ReadError> {
+        if let Some(offset) = self.current_openers()?
+            && !self.bundle_checked
+        {
+            return Err(ReadError {
+                offset,
+                failure: ReadFailure::UncheckedBundle,
+            });
+        }
+        if let Some(error) = self
+            .nested_bundle_reads
+            .iter()
+            .find_map(super::NestedBundleRead::registry_failure)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    // A shallow read establishes the outer openers only. Nested reads
+    // share the traversal of their root and cannot start another one.
+    pub(in crate::v2) fn current_openers(&self) -> Result<Option<usize>, ReadError> {
+        let mut bundle_offset = None;
+        for segment in self.segments_with_extents() {
+            let failure = match segment.opener {
+                Some(OpenerState::Unreadable(cause)) => ReadFailure::Wire(cause),
+                Some(
+                    OpenerState::Readable {
+                        registry, profile, ..
+                    }
+                    | OpenerState::LinksUnavailable {
+                        registry, profile, ..
+                    },
+                ) => {
+                    if registry.get() == crate::v2::REGISTRY_VERSION {
+                        if profile.is_some_and(|p| p.get() == crate::v2::Profile::Bundle as u64) {
+                            bundle_offset.get_or_insert(segment.bytes.start);
+                        }
+                        continue;
+                    }
+                    ReadFailure::Registry(registry.get())
+                }
+                None => ReadFailure::MissingContent,
+            };
+            return Err(ReadError {
+                offset: segment.bytes.start,
+                failure,
+            });
+        }
+        Ok(bundle_offset)
+    }
+}
+
+pub(super) fn unopened_finding(
+    error: &ReadError,
+    input_length: usize,
+    first_item_bytes: Option<usize>,
+) -> Option<super::FileFinding> {
+    use super::{FileFinding, framing_damage};
+    match &error.failure {
+        ReadFailure::Empty => Some(FileFinding::EmptyInput),
+        ReadFailure::Generation(Generation::Unrecognized) => {
+            first_item_bytes.map(|length| FileFinding::NotThisFormat { length })
+        }
+        ReadFailure::Generation(Generation::Unsupported(_)) => {
+            first_item_bytes.map(|length| FileFinding::UnsupportedGeneration { length })
+        }
+        ReadFailure::Framing(_) if first_item_bytes.is_none() && error.offset == 0 => {
+            framing_damage(error, input_length).map(FileFinding::Damage)
+        }
+        ReadFailure::ItemCapacity(limit) => input_length
+            .checked_sub(error.offset)
+            .filter(|&length| length != 0)
+            .map(|length| {
+                FileFinding::ItemCount(ItemRefusal {
+                    offset: error.offset,
+                    boundary: error.offset,
+                    length,
+                    limit: *limit,
+                    nesting: false,
+                })
+            }),
+        ReadFailure::ItemDepth { limit, .. } | ReadFailure::DetectionDepth { limit, .. }
+            if *limit >= crate::v2::NESTING_LIMIT =>
+        {
+            Some(FileFinding::ItemCount(ItemRefusal {
+                offset: error.offset,
+                boundary: error.offset,
+                length: 1,
+                limit: *limit as u64,
+                nesting: true,
+            }))
+        }
+        _ => None,
+    }
+}
 
 /// A segment whose complete items were framed without link or content checks.
 #[derive(Debug)]
@@ -88,6 +281,61 @@ pub struct ItemRefusal {
     /// Whether the refusal is for depth (P1 §6.3a, form 1) and not for the
     /// item count.
     pub nesting: bool,
+}
+
+impl ReadError {
+    /// Storage for a fold or query spans frames and has no single byte offset.
+    pub(super) fn fold_allocation(error: std::collections::TryReserveError) -> Self {
+        Self {
+            offset: 0,
+            failure: error.into(),
+        }
+    }
+}
+
+impl From<RecoveryDepth> for ReadError {
+    fn from(depth: RecoveryDepth) -> Self {
+        let RecoveryDepth {
+            offset,
+            limit,
+            cause,
+            detection,
+        } = depth;
+        let required = limit.saturating_add(1);
+        let failure = if detection {
+            ReadFailure::DetectionDepth {
+                required,
+                limit,
+                cause,
+            }
+        } else {
+            ReadFailure::ItemDepth {
+                required,
+                limit,
+                cause,
+            }
+        };
+        Self { offset, failure }
+    }
+}
+
+impl super::GraphReader<'_, '_> {
+    pub(super) fn stop_at_wire_depth(&mut self, error: &ReadError, boundary: usize) -> bool {
+        let ReadFailure::ItemDepth { limit, .. } = error.failure else {
+            return false;
+        };
+        if limit < crate::v2::NESTING_LIMIT {
+            return false;
+        }
+        self.graph.item_refusal = Some(ItemRefusal {
+            offset: error.offset,
+            boundary,
+            length: 1,
+            limit: limit as u64,
+            nesting: true,
+        });
+        true
+    }
 }
 
 impl FileEnd {
@@ -258,15 +506,27 @@ impl FramingDamage {
 }
 
 /// The declared media type and verified bytes of an embedded blob.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct VerifiedBlob<'a> {
+    /// Offset of the frame carrying the unit, pack or recipe.
+    pub(in crate::v2) offset: usize,
     /// Blob identity and length.
     pub name: ValueName,
     /// Media type from the declaration.
     pub media_type: Option<Cow<'a, str>>,
     /// Verified payload, borrowed for plain storage.
     pub bytes: Cow<'a, [u8]>,
+    pub(super) protected: bool,
+}
+
+purrdf_hash::debug_non_exhaustive!(VerifiedBlob<'_> {});
+
+impl Drop for VerifiedBlob<'_> {
+    fn drop(&mut self) {
+        if self.protected {
+            super::Plaintext::wipe_owned(&mut self.bytes);
+        }
+    }
 }
 
 /// A graph read could not verify or interpret the item at this byte offset.
@@ -361,8 +621,30 @@ pub enum ReadFailure {
     Classification(MalformedReason),
     /// A header or envelope field failed validation.
     Wire(WireError),
-    /// The registry code is newer than this graph reader.
+    /// The segment declares a registry outside the current file contract.
     Registry(u64),
+    /// The reader could not establish the registries of all Bundle members.
+    UncheckedBundle,
+    /// The nested read ran out of capacity before establishing eligibility.
+    NestedCapacity([u8; 32]),
+    /// A Bundle at the depth limit has an unvisited descendant.
+    NestedDepth([u8; 32]),
+    /// The named Bundle member is not a framed generation 2 file.
+    NestedFile([u8; 32]),
+    /// A nested generation 2 opener violates its wire grammar.
+    NestedWire {
+        /// P4 digest of the nested file.
+        digest: [u8; 32],
+        /// Wire violation with its item-relative field offset.
+        cause: WireError,
+    },
+    /// A nested generation 2 opener is missing or declares another registry.
+    NestedRegistry {
+        /// P4 digest of the nested file.
+        digest: [u8; 32],
+        /// Declared registry when the opener is readable.
+        version: Option<u64>,
+    },
     /// The link hash of a newer registry is unavailable.
     UnavailableHash(NonZeroU64),
     /// Lineage does not match the previous segment.
@@ -389,6 +671,9 @@ pub enum ReadFailure {
     Content(ContentError),
     /// The verification result has no content for this frame.
     MissingContent,
+    /// The declared value relation requires ordered endpoints of one valid
+    /// stored kind and identical endpoints for octets.
+    InvalidValueRange,
     /// Isolating this segment did not reproduce its original admission.
     SegmentOwnFold(u64),
     /// The requested whole-read canonical and labelling report could not run.
@@ -454,6 +739,8 @@ pub enum ReadFailure {
     ForwardStopped,
     /// The total byte length of the forward source exceeds the wire position range.
     ForwardInputTooLong,
+    /// The allocator refused a shared dictionary selection entry.
+    DictionarySelectionAllocation(purrdf_lex::allocation::SharedAllocError),
 }
 
 impl fmt::Display for ReadError {
@@ -470,6 +757,9 @@ impl fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Framing(error) => error.fmt(f),
+            Self::InvalidValueRange => f.write_str(
+                "supply ordered, representable endpoints of the same stored kind and identical octets for a byte comparison",
+            ),
             Self::SourceRead(failure) => write!(
                 f,
                 "the source could not deliver {} bytes at offset {}",
@@ -504,6 +794,43 @@ impl fmt::Display for ReadFailure {
             Self::BundleBlobRange => f.write_str("nested blob does not lie in its source"),
             Self::Signature(error) => error.fmt(f),
             Self::Seal(error) => error.fmt(f),
+            Self::Registry(version) => {
+                write!(f, "GTS generation 2 requires registry 3, found {version}")
+            }
+            Self::UncheckedBundle => {
+                f.write_str("verify the Bundle with profile checks and all member bytes available")
+            }
+            Self::NestedCapacity(digest) => write!(
+                f,
+                "insufficient read capacity for Bundle member {}",
+                purrdf_hash::hex::Lower(digest)
+            ),
+            Self::NestedDepth(digest) => write!(
+                f,
+                "Bundle member {} has a descendant beyond the nesting limit",
+                purrdf_hash::hex::Lower(digest)
+            ),
+            Self::NestedFile(digest) => write!(
+                f,
+                "Bundle member {} is not a framed generation 2 file",
+                purrdf_hash::hex::Lower(digest)
+            ),
+            Self::NestedWire { digest, cause } => write!(
+                f,
+                "invalid opener in Bundle member {} ({cause})",
+                purrdf_hash::hex::Lower(digest)
+            ),
+            Self::NestedRegistry { digest, version } => {
+                write!(
+                    f,
+                    "nested GTS file {} requires registry 3",
+                    purrdf_hash::hex::Lower(digest)
+                )?;
+                if let Some(version) = version {
+                    write!(f, ", found {version}")?;
+                }
+                Ok(())
+            }
             Self::UnavailableHash(algorithm) => {
                 write!(
                     f,
@@ -537,6 +864,7 @@ impl fmt::Display for ReadFailure {
             Self::ForwardInputTooLong => {
                 f.write_str("the forward source exceeds the 64-bit GTS byte position range")
             }
+            Self::DictionarySelectionAllocation(cause) => cause.fmt(f),
             Self::SegmentOwnFold(segment) => {
                 write!(
                     f,
@@ -558,13 +886,14 @@ impl std::error::Error for ReadFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Framing(error) => Some(error),
-            Self::Wire(error) => Some(error),
+            Self::Wire(error) | Self::NestedWire { cause: error, .. } => Some(error),
             Self::Segment(error) => Some(error),
             Self::ParityRepair(error) => Some(error),
             Self::Content(error) => Some(error),
             Self::Fold(error) => Some(error),
             Self::Labelling(error) => Some(error.as_ref()),
             Self::BundleReport(error) => Some(error),
+            Self::DictionarySelectionAllocation(error) => Some(error),
             Self::Signature(error) => Some(error),
             Self::Seal(error) => Some(error),
             Self::DetectionDepth { cause, .. } | Self::ItemDepth { cause, .. } => Some(cause),

@@ -16,7 +16,7 @@ use purrdf_lex::cbor::{self, Value};
 use purrdf_rdf::gts_certify::{compact_and_certify, refold_digest, verify_compaction};
 
 const TIME: &str = "2026-01-01T00:00:00Z";
-const AUTHOR: &[u8] = &[0xff, 0, 0xa5];
+const AUTHOR: &str = "author-é";
 const UTC_TIMESTAMPS: &[&str] = &[
     TIME,
     "2026-01-01T00:00:00+00:00",
@@ -66,7 +66,7 @@ fn source() -> Vec<u8> {
             Term::literal("portable composite claim", None),
         ])
         .unwrap();
-    writer.sign_ed25519_with(fixed_key(72), b"ed-author");
+    writer.sign_with(fixed_key(72), "ed-author");
     writer.add_quads(&[(0, 1, 2, None)]).unwrap();
     writer.into_bytes()
 }
@@ -112,37 +112,61 @@ fn composite_pack(input: &[u8], control: &mut purrdf_core::CanonicalizationContr
     .0
 }
 
-fn mutate_signature(input: &[u8], index: usize, byte: usize) -> Vec<u8> {
+fn edit_signature(input: &[u8], index: usize, edit: impl FnOnce(&mut [Value])) -> Vec<u8> {
     let mut items = wire::iter_items(input).0;
     let frame = items[index].1.as_map_mut().unwrap();
-    let signature = frame
+    let signature = &mut frame
         .iter_mut()
         .find(|(key, _)| key == &Value::from("sig"))
         .unwrap()
-        .1
-        .as_bytes()
-        .unwrap()
-        .to_vec();
-    let mut sign1 = cbor::decode(&signature, cbor::Limits::DEFAULT).unwrap();
+        .1;
+    let mut sign1 = cbor::decode(signature.as_bytes().unwrap(), cbor::Limits::DEFAULT).unwrap();
     let Value::Tag(_, value) = &mut sign1 else {
         panic!("tagged Sign1");
     };
     let Value::Array(fields) = value.as_mut() else {
         panic!("Sign1 array");
     };
-    let Value::Bytes(bytes) = &mut fields[3] else {
-        panic!("signature bytes");
-    };
-    bytes[byte] ^= 1;
-    frame
-        .iter_mut()
-        .find(|(key, _)| key == &Value::from("sig"))
-        .unwrap()
-        .1 = Value::Bytes(cbor::encode(&sign1));
+    edit(fields);
+    *signature = Value::Bytes(cbor::encode(&sign1));
     items
         .into_iter()
         .flat_map(|(_, value)| cbor::encode(&value))
         .collect()
+}
+
+fn mutate_signature(input: &[u8], index: usize, byte: usize) -> Vec<u8> {
+    edit_signature(input, index, |fields| {
+        let Value::Bytes(bytes) = &mut fields[3] else {
+            panic!("signature bytes");
+        };
+        bytes[byte] ^= 1;
+    })
+}
+
+fn certification_accepts_registered_metadata_on_both_v1_signature_paths() {
+    let add_countersignature = |fields: &mut [Value]| {
+        fields[1].as_map_mut().unwrap().push((
+            7.into(),
+            Value::Array(vec![
+                Value::Bytes(vec![]),
+                Value::Map(vec![]),
+                Value::Bytes(vec![1]),
+            ]),
+        ));
+    };
+    let input = edit_signature(&source(), 1, add_countersignature);
+    let mut control =
+        purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
+    let pack = composite_pack(&input, &mut control);
+    let index = wire::iter_items(&pack).0.len() - 1;
+    let pack = edit_signature(&pack, index, add_countersignature);
+    let mut control =
+        purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
+    let report = verify_compaction(&input, &pack, &keys(), &mut control).unwrap();
+    assert!(report.signatures_verify);
+    assert!(report.packaging_sig_ok);
+    assert!(report.all_ok());
 }
 
 fn authentic_composite_and_ed_packaging_preserve_exact_mixed_authorship() {
@@ -1267,6 +1291,7 @@ fn root_commitments_require_current_subject_literal_identity_and_cardinality() {
 }
 
 purrdf_testkit::harness_main!(
+    certification_accepts_registered_metadata_on_both_v1_signature_paths,
     authentic_composite_and_ed_packaging_preserve_exact_mixed_authorship,
     both_components_and_resolved_typed_keys_are_required,
     a_pack_followed_by_new_authored_history_keeps_both_kinds_of_authorship,

@@ -463,7 +463,7 @@ pub(crate) fn resident_error(error: TextError<core::convert::Infallible>) -> Rdf
         ControlledError::Native(NativeParseError::Storage(error)) => error.into(),
         ControlledError::Native(NativeParseError::Composite(error)) => error.into(),
         ControlledError::Native(NativeParseError::SourceAssociation(error)) => {
-            RdfDiagnostic::error("native-source-association", error.to_string())
+            RdfDiagnostic::from_native_cause("native-source-association", error)
         }
         ControlledError::Native(NativeParseError::UnsupportedFormat(format)) => {
             RdfDiagnostic::error(
@@ -474,15 +474,17 @@ pub(crate) fn resident_error(error: TextError<core::convert::Infallible>) -> Rdf
                 ),
             )
         }
-        ControlledError::Native(NativeParseError::Base { cause }) => RdfDiagnostic::error(
-            cause.diagnostic_code(),
-            format!("invalid base IRI: {cause}"),
-        ),
+        ControlledError::Native(NativeParseError::Base { cause }) => {
+            let code = cause.diagnostic_code();
+            let message = format!("invalid base IRI: {cause}");
+            RdfDiagnostic::from_native_error(code, message, cause)
+                .unwrap_or_else(RdfDiagnostic::from)
+        }
         ControlledError::Native(NativeParseError::Utf8 { cause, offset }) => {
             super::stream::utf8_error(&cause, offset)
         }
         ControlledError::Native(NativeParseError::Position { cause, line }) => {
-            RdfDiagnostic::error("native-codec-limit", cause.to_string())
+            RdfDiagnostic::from_native_cause("native-codec-limit", cause)
                 .with_location(crate::RdfLocation::default().with_line(line))
         }
         ControlledError::Native(NativeParseError::Iri {

@@ -808,6 +808,38 @@ pub fn check_provenance(
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
+impl purrdf_hash::error::StructuredError for UnitId {
+    purrdf_hash::error_visit! {
+        @tuple self (index) => "provenance-unit" { "index" => Unsigned(u128::from(*index)) }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ArtifactId {
+    purrdf_hash::error_visit! {
+        @tuple self (index) => "provenance-artifact" { "index" => Unsigned(u128::from(*index)) }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ProvenanceError {
+    purrdf_hash::error_visit! {
+        UnknownUnit { occurrence_index, unit } => "provenance-unknown-unit" {
+            "occurrence_index" => Unsigned(*occurrence_index as u128),
+            "unit" => Record(unit),
+        },
+        UnknownArtifact { occurrence_index, artifact } => "provenance-unknown-artifact" {
+            "occurrence_index" => Unsigned(*occurrence_index as u128),
+            "artifact" => Record(artifact),
+        },
+        MissingOccurrence { quad_index } => "provenance-missing-occurrence" {
+            "quad_index" => Unsigned(*quad_index as u128),
+        },
+        DanglingQuad { occurrence_index, quad_index } => "provenance-dangling-quad" {
+            "occurrence_index" => Unsigned(*occurrence_index as u128),
+            "quad_index" => Unsigned(*quad_index as u128),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

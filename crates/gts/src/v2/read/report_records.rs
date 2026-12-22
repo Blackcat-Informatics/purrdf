@@ -44,13 +44,14 @@ impl SegmentCanonicalCheck {
                 &[0x82, 2, 5]
             }
         })?;
-        let storage = match self.storage {
-            CanonicalStorageCheck::NotClaimed => 5,
-            CanonicalStorageCheck::ExceedsCapacity => 2,
-            CanonicalStorageCheck::EncoderNotHeld => 4,
-            CanonicalStorageCheck::ReadFailed => 7,
-        };
-        sink.write_all(&[0x82, 2, storage])?;
+        sink.write_all(match self.storage {
+            CanonicalStorageCheck::Verified => &[0x81, 1],
+            CanonicalStorageCheck::Differs => &[0x81, 3],
+            CanonicalStorageCheck::NotClaimed => &[0x82, 2, 5],
+            CanonicalStorageCheck::ExceedsCapacity => &[0x82, 2, 2],
+            CanonicalStorageCheck::EncoderNotHeld => &[0x82, 2, 4],
+            CanonicalStorageCheck::ReadFailed => &[0x82, 2, 7],
+        })?;
         write_option(sink, self.first_difference, |sink, difference| {
             sink.write_all(&[0x82, canonical_check_code(difference.reason)])?;
             head::write_head(sink, 0, difference.position as u64)

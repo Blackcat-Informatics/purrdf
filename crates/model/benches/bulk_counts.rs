@@ -9,7 +9,6 @@ use purrdf_model::layout::{
     StateImage,
 };
 use purrdf_testkit::bench::counter::{CountRows, run_prepared_count_rows};
-use std::sync::Arc;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -25,36 +24,34 @@ fn main() {
         &spec,
         &|row, size, window| {
             let count = size as u64;
-            let layout = Arc::new(
-                Layout::compile(LayoutSpec {
-                    schema: SchemaSpec {
-                        fields: vec![FieldSpec::new(
-                            1,
-                            "reading".to_owned(),
-                            if row == "signed_store" {
-                                KindSpec::Signed { bits: 16 }
-                            } else {
-                                KindSpec::Unsigned { bits: 16 }
-                            },
-                            Some(count),
-                        )],
-                        records: vec![],
-                        dictionaries: vec![],
-                        tables: vec![],
-                    },
-                    physical: PhysicalSpec {
-                        size: count * 2,
-                        placements: vec![PlacementSpec {
-                            field: 1,
-                            bit_offset: 0,
-                            stride_bits: 0,
-                            big_endian: false,
-                        }],
-                        reserved: vec![],
-                    },
-                })
-                .unwrap(),
-            );
+            let layout = Layout::compile_shared(LayoutSpec {
+                schema: SchemaSpec {
+                    fields: vec![FieldSpec::new(
+                        1,
+                        "reading".to_owned(),
+                        if row == "signed_store" {
+                            KindSpec::Signed { bits: 16 }
+                        } else {
+                            KindSpec::Unsigned { bits: 16 }
+                        },
+                        Some(count),
+                    )],
+                    records: vec![],
+                    dictionaries: vec![],
+                    tables: vec![],
+                },
+                physical: PhysicalSpec {
+                    size: count * 2,
+                    placements: vec![PlacementSpec {
+                        field: 1,
+                        bit_offset: 0,
+                        stride_bits: 0,
+                        big_endian: false,
+                    }],
+                    reserved: vec![],
+                },
+            })
+            .unwrap();
             let field = layout.field(1).unwrap();
             let mut image = StateImage::new(layout, InstanceId([0; 16])).unwrap();
             if row == "signed_store" {

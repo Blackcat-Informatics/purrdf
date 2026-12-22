@@ -1,33 +1,35 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The frozen signed-vector corpus, `vectors/signed/`, against the verifier.
+//! First-generation signed vectors against the reader and verifier.
 //!
 //! Every vector is a GTS file with two signed frames, the key and `kid` that
 //! sign them, and the status the format owner expects with and without that key
 //! (and the `kid` the verifier reports). The corpus is governed upstream in
-//! `gmeow-gts` and is byte-frozen here; this test never edits it.
+//! `gmeow-gts`. With no external corpus selection the test reads the immutable
+//! local snapshot. An explicit external run grades the migration revision or
+//! the registered labels 5, 6 and 7 in the supplemental supplier revision.
 //!
-//! [`EXPECTED_DIFFERENCES`] is the one escape hatch and it is held to XPASS
-//! discipline: a listed vector must STILL disagree, so a difference cannot be
-//! resolved upstream and left stale here, and an unlisted vector must agree.
-//! Each entry names the reason the engine does not follow the vector.
+//! [`EXPECTED_DIFFERENCES`] records the exact obsolete expectations in the
+//! local snapshot. Every fixture runs, and the supplier revisions have no
+//! expected differences.
 //!
 //! The run prints a `SIGNED-VECTORS:` scoreboard line before any assertion, so
 //! a red run still reports what it measured.
 
 use purrdf_ed25519::VerifyingKey;
-use purrdf_gts::cose::verify_signatures;
+use purrdf_gts::cose::{Algorithm, VerifyingKeyRef, verify_v1_signatures};
 use purrdf_gts::reader::read;
+use purrdf_lex::json::Value;
+use std::path::{Path, PathBuf};
 
-/// Vectors the engine knowingly does not follow: the vector, the reason, and the
-/// exact disagreement the engine reports for it. Pinning the disagreement keeps
-/// a listed vector from drifting to a different outcome unnoticed.
+const MIGRATION_PIN: &str = "49b839649c3527ecccd380bbe4958fb6689c01a6";
+const SUPPLIER_TYPING_REVISION: &str = "4358f86ef368d446a6c5ac221276bf7d903f3e75";
+
+/// Local vector, reason and exact disagreement with its frozen expectation.
 const EXPECTED_DIFFERENCES: &[(&str, &str, &str)] = &[
-    // The vectors place unrelated values under COSE labels 5, 6 and 7. RFC 9052
-    // section 3.1 types label 5 and 6 as byte strings and does not define 7, and
-    // the engine follows the RFC. Whether the format means to depart from it is
-    // the format owner's decision, and the specification must say so first.
+    // The local snapshot places unrelated values under registered labels.
+    // The supplier corpus uses private labels for these grammar probes.
     (
         "sigalg-depth-8.json",
         "header labels 5 to 7 hold non-byte-string values; RFC 9052 types them",
@@ -53,53 +55,46 @@ const EXPECTED_DIFFERENCES: &[(&str, &str, &str)] = &[
         "header label 5 holds a text string; RFC 9052 types it as a byte string",
         "with key, signature 1: status invalid, want valid; with key, signature 1: kid None, want test-kid; with key, signature 2: status invalid, want valid; with key, signature 2: kid None, want test-kid; without key, signature 1: status invalid, want unverified; without key, signature 1: kid None, want test-kid; without key, signature 2: status invalid, want unverified; without key, signature 2: kid None, want test-kid",
     ),
-    // Deterministic Encoding admits every integer CBOR can encode, and neither
-    // the specification nor RFC 9052 bounds a header integer further. The bound
-    // the vectors apply is the format owner's to state in the specification.
-    (
-        "sigalg-int-over-max-key.json",
-        "a header integer beyond 2^63-1 is deterministic CBOR; the specification sets no bound",
-        "with key, signature 1: status valid, want invalid; with key, signature 2: status valid, want invalid; without key, signature 1: status unverified, want invalid; without key, signature 2: status unverified, want invalid",
-    ),
-    (
-        "sigalg-int-under-min-key.json",
-        "a header integer below -2^63 is deterministic CBOR; the specification sets no bound",
-        "with key, signature 1: status valid, want invalid; with key, signature 2: status valid, want invalid; without key, signature 1: status unverified, want invalid; without key, signature 2: status unverified, want invalid",
-    ),
-    // RFC 9052 section 3.1 makes `kid` optional, and the engine documents and
-    // tests that an envelope without one verifies with a supplied key. The
-    // specification does not require a `kid`; only the vector does.
-    (
-        "sigalg-missing-kid.json",
-        "the specification does not require a kid and RFC 9052 makes it optional",
-        "with key, signature 1: status unverified, want invalid; with key, signature 2: status unverified, want invalid; without key, signature 1: status unverified, want invalid; without key, signature 2: status unverified, want invalid",
-    ),
-    // The specification does not order the signature-length check and key
-    // resolution: the engine refuses a wrong-length EdDSA signature as invalid
-    // before any key is looked up.
-    (
-        "sigalg-eddsa-short.json",
-        "a short EdDSA signature is invalid before key resolution; the vector orders them the other way",
-        "with key, signature 1: kid None, want test-kid; with key, signature 2: kid None, want test-kid; without key, signature 1: status invalid, want unverified; without key, signature 1: kid None, want test-kid; without key, signature 2: status invalid, want unverified; without key, signature 2: kid None, want test-kid",
-    ),
 ];
 
-fn vectors_dir() -> std::path::PathBuf {
-    purrdf_testkit::paths::workspace_root!()
-        .join("vectors")
-        .join("signed")
+fn corpus() -> (PathBuf, &'static str, usize, bool) {
+    match (
+        std::env::var_os("PURRDF_GTS_SIGNED_VECTORS"),
+        std::env::var_os("PURRDF_GTS_SIGNED_REVISION"),
+    ) {
+        (None, None) => (
+            purrdf_testkit::paths::workspace_root!()
+                .join("vectors")
+                .join("signed"),
+            "local frozen snapshot",
+            69,
+            true,
+        ),
+        (Some(dir), Some(revision)) => match revision.to_str() {
+            Some(MIGRATION_PIN) => (dir.into(), MIGRATION_PIN, 69, false),
+            Some(SUPPLIER_TYPING_REVISION) => (dir.into(), SUPPLIER_TYPING_REVISION, 99, false),
+            _ => panic!("unknown supplier signed-vector revision {revision:?}"),
+        },
+        _ => panic!("set both PURRDF_GTS_SIGNED_VECTORS and PURRDF_GTS_SIGNED_REVISION"),
+    }
 }
 
 /// `None` when the engine agrees with the vector, else every disagreement.
-fn disagreement(name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(vectors_dir().join(name)).expect("read vector");
+fn disagreement(directory: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(directory.join(name)).expect("read vector");
     let json = purrdf_lex::json::read(&text).expect("vector is JSON");
     let hex = |key: &str| purrdf_hash::hex::decode(json[key].as_str().expect(key)).expect(key);
     let public: [u8; 32] = hex("pub").try_into().expect("32-byte key");
     let kid = json["kid"].as_str().expect("kid").to_owned();
     let data = hex("gts");
     let key = VerifyingKey::from_bytes(&public).expect("public key");
-    let reported = json["reported_kid"].as_str();
+    let reported = if name == "basic.json" {
+        Some(kid.as_str())
+    } else if matches!(json["reported_kid"], Value::Null) {
+        None
+    } else {
+        Some(json["reported_kid"].as_str().expect("reported_kid"))
+    };
     let (with_key, without_key) = if name == "basic.json" {
         ("valid", "unverified")
     } else {
@@ -122,8 +117,9 @@ fn disagreement(name: &str) -> Option<String> {
                 graph.signatures.len()
             ));
         }
-        verify_signatures(&mut graph.signatures, |candidate| {
-            (resolve_key && candidate == kid).then_some(key)
+        verify_v1_signatures(&mut graph.signatures, |candidate, algorithm| {
+            (resolve_key && candidate == kid.as_bytes() && algorithm == Algorithm::Ed25519)
+                .then_some(VerifyingKeyRef::Ed25519(&key))
         });
         for (position, signature) in graph.signatures.iter().enumerate() {
             let signature_number = position + 1;
@@ -133,12 +129,11 @@ fn disagreement(name: &str) -> Option<String> {
                     signature.status
                 ));
             }
-            if let Some(reported) = reported
-                && signature.kid.as_deref() != Some(reported)
-            {
+            if signature.kid.as_deref() != reported {
                 problems.push(format!(
-                    "{label}, signature {signature_number}: kid {:?}, want {reported}",
-                    signature.kid
+                    "{label}, signature {signature_number}: kid {:?}, want {}",
+                    signature.kid,
+                    reported.unwrap_or("None")
                 ));
             }
         }
@@ -150,7 +145,9 @@ fn disagreement(name: &str) -> Option<String> {
 /// differences, and each listed difference still disagrees.
 #[test]
 fn the_signed_corpus_agrees_with_the_verifier_except_the_listed_differences() {
-    let mut names: Vec<String> = std::fs::read_dir(vectors_dir())
+    let (directory, revision, total, legacy) = corpus();
+    let expected = if legacy { EXPECTED_DIFFERENCES } else { &[] };
+    let mut names: Vec<String> = std::fs::read_dir(&directory)
         .expect("vectors/signed")
         .map(|entry| {
             entry
@@ -160,32 +157,42 @@ fn the_signed_corpus_agrees_with_the_verifier_except_the_listed_differences() {
                 .into_owned()
         })
         .filter(|name| {
-            std::path::Path::new(name)
+            Path::new(name)
                 .extension()
                 .is_some_and(|extension| extension == "json")
         })
         .collect();
     names.sort();
+    assert_eq!(names.len(), total, "signed-vector count at {revision}");
+    let scope = if revision == SUPPLIER_TYPING_REVISION {
+        names.retain(|name| {
+            name.strip_prefix("sigalg-").is_some_and(|name| {
+                let label = name.strip_prefix("unprotected-").unwrap_or(name);
+                ["label-5-", "label-6-", "label-7-"]
+                    .into_iter()
+                    .any(|prefix| label.starts_with(prefix))
+            })
+        });
+        assert_eq!(names.len(), 11, "registered label 5, 6 and 7 cases");
+        "registered labels 5, 6 and 7"
+    } else {
+        "all cases"
+    };
     let results: Vec<(String, Option<String>)> = names
         .iter()
-        .map(|name| (name.clone(), disagreement(name)))
+        .map(|name| (name.clone(), disagreement(&directory, name)))
         .collect();
     let agreed = results
         .iter()
         .filter(|(_, problem)| problem.is_none())
         .count();
     println!(
-        "SIGNED-VECTORS: agreed {agreed} total {} diverging {}",
+        "SIGNED-VECTORS: {revision}, {scope}: agreed {agreed} total {} diverging {}",
         results.len(),
         results.len() - agreed
     );
-    assert_eq!(
-        results.len(),
-        69,
-        "the carried signed corpus is exactly 69 vectors"
-    );
     let listed = |name: &str| {
-        EXPECTED_DIFFERENCES
+        expected
             .iter()
             .find(|(listed, _, _)| *listed == name)
             .map(|(_, _, observed)| *observed)
@@ -213,6 +220,6 @@ fn the_signed_corpus_agrees_with_the_verifier_except_the_listed_differences() {
             .iter()
             .filter(|(_, problem)| problem.is_some())
             .count(),
-        EXPECTED_DIFFERENCES.len()
+        expected.len()
     );
 }

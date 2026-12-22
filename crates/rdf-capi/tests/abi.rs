@@ -881,6 +881,46 @@ fn yaml_source_pair_owns_outputs_and_retains_original_native_failures() {
     }
 }
 
+/// A codec refusal crosses the C ABI with the original IRI error's typed fields:
+/// an unusable base IRI names the IRI error in the native cause, and a usable one
+/// parses the same document.
+#[test]
+fn parse_abi_transports_the_native_iri_cause_of_an_unusable_base() {
+    use purrdf::error::purrdf_error_native_cause_json;
+    let media = CString::new("text/turtle").unwrap();
+    unsafe {
+        for (base, accepted) in [("not an iri", false), ("https://example.org/base", true)] {
+            let base = CString::new(base).unwrap();
+            let mut dataset = std::ptr::null_mut();
+            let mut error = std::ptr::null_mut();
+            let status = purrdf_parse(
+                b"".as_ptr(),
+                0,
+                media.as_ptr(),
+                base.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                &raw mut dataset,
+                &raw mut error,
+            );
+            if accepted {
+                assert_eq!(status, PurrdfStatus::Ok as i32);
+                assert!(error.is_null() && !dataset.is_null());
+                purrdf_dataset_free(dataset);
+            } else {
+                assert_ne!(status, PurrdfStatus::Ok as i32);
+                assert!(dataset.is_null() && !error.is_null());
+                let json = purrdf_error_native_cause_json(error);
+                assert!(!json.is_null(), "the refusal carries its native cause");
+                let cause = std::ffi::CStr::from_ptr(json).to_str().unwrap();
+                assert!(cause.contains("\"code\":\"iri"), "{cause}");
+                purrdf_error_free(error);
+            }
+        }
+    }
+}
+
 #[test]
 fn configured_yamlld_parse_abi_transports_options_and_native_diagnostics() {
     let yaml = b"'@id': first\nhttps://example.org/p: one\n---\n'@id': second\nhttps://example.org/p: two\n";
@@ -3440,8 +3480,8 @@ fn gts_v2_abi_admits_complete_rdf_and_reports_a_torn_tail() {
 #[test]
 fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
     unsafe {
-        let signed = include_bytes!("../../gts/tests/fixtures/v2/P6/composite-honest.bin");
-        let (head, key) = include_str!("../../gts/tests/fixtures/v2/P6/composite-honest.host.txt")
+        let signed = include_bytes!("../../gts/tests/golden/registry-three.bin");
+        let (head, key) = include_str!("../../gts/tests/golden/registry-three.host.txt")
             .trim_end()
             .split_once('\n')
             .unwrap();

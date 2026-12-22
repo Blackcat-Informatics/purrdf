@@ -23,6 +23,10 @@ const RECORDS: usize = 20_000;
 const THRESHOLD: usize = 64;
 /// The zstd level of the compressed configurations.
 const LEVEL: i32 = 3;
+/// Entry limit and combined reservation for payload copies and filter blocks.
+const ENTRIES: usize = 1 << 16;
+const BYTES: u64 = 1 << 26;
+const FILTER_BUDGET: u64 = 1 << 16;
 
 /// Log-shaped records, one blob each: three in four are status lines drawn
 /// from 231 distinct texts and repeat throughout the log; every fourth is a
@@ -121,7 +125,15 @@ fn reuse_writer(bench: &mut Bench) {
         "fixture=log records={RECORDS} payload_bytes={payload} filter_target={}",
         PayloadReuse::FILTER_FALSE_POSITIVE_TARGET
     );
-    let index = PayloadReuse::new(1 << 16, 1 << 26);
+    let index = PayloadReuse::new(ENTRIES, BYTES);
+    let reserved = index.with_filter_reservation(FILTER_BUDGET);
+    let filtered = index.with_filter(FILTER_BUDGET);
+    let filter_bytes = filtered.filter_layout().unwrap().bytes;
+    println!(
+        "entry_limit={ENTRIES} copy_limit_without_reservation={BYTES} copy_limit_with_reservation={} filter_reservation_bytes={filter_bytes}",
+        BYTES - filter_bytes
+    );
+    let mut reserved_lookups = 0;
     let mut group = bench.benchmark_group("gts_v2_payload_reuse");
     for config in [
         Config {
@@ -142,12 +154,12 @@ fn reuse_writer(bench: &mut Bench) {
         Config {
             label: "compressed_deduplicated",
             compressed: true,
-            reuse: Some(index),
+            reuse: Some(reserved),
         },
         Config {
             label: "compressed_deduplicated_filter",
             compressed: true,
-            reuse: Some(index.with_filter(1 << 16)),
+            reuse: Some(filtered),
         },
     ] {
         let window = CurrentThreadWindow::open();
@@ -164,8 +176,12 @@ fn reuse_writer(bench: &mut Bench) {
         let counters = written.counters.unwrap_or_default();
         let retained = written.retained.unwrap_or_default();
         let layout = config.reuse.and_then(PayloadReuse::filter_layout);
+        if config.reuse == Some(reserved) {
+            reserved_lookups = counters.lookups;
+        }
+        let avoided_lookups = layout.map_or(0, |_| reserved_lookups - counters.lookups);
         println!(
-            "variant={} stored_bytes={} compressor_input_bytes={} offered={} lookups={} reused={} reused_bytes={} collisions={} not_indexed={} filter_false_positives={} measured_false_positive_rate={:.4} expected_false_positive_rate={:.4} filter_hashes={} retained_index_bytes={} retained_filter_bytes={} write_{write_cost} read_{read_cost}",
+            "variant={} stored_bytes={} compressor_input_bytes={} offered={} lookups={} avoided_lookups={avoided_lookups} reused={} reused_bytes={} collisions={} not_indexed={} filter_false_positives={} measured_false_positive_rate={:.4} expected_false_positive_rate={:.4} filter_hashes={} retained_index_bytes={} retained_filter_bytes={} write_{write_cost} read_{read_cost}",
             config.label,
             written.bytes.len(),
             compressed_input(config, &records, written.counters),
