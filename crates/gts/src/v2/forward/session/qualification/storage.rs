@@ -28,6 +28,9 @@ pub(super) const READS: &[&str] = &[
     "P4/canon-value-region-literals.json#1",
     "P4/canon-value-region-typed-octets.json#1",
     "P7/canonical__construction.json#0",
+    "P7/read__not-this-format.json#0",
+    "P7/read__not-this-format.json#1",
+    "P7/read__not-this-format.json#2",
     "P7/read__sealed-snapshot.json#0",
     "P7/read__sealed-snapshot.json#1",
     "P9/convert__storage-two-converters.json#0",
@@ -213,6 +216,17 @@ pub(super) fn observe(
     limits: ReadLimits,
     holder: bool,
 ) -> Vec<(&'static str, Json)> {
+    if text(&job["id"]).starts_with("P7/read__not-this-format.json#") {
+        assert!(holder);
+        let WholeFileRead::Unopened(input) = file else {
+            panic!("foreign input opened as a segment")
+        };
+        assert!(matches!(
+            input.finding(),
+            crate::v2::FileFinding::NotThisFormat { .. }
+        ));
+        return Vec::new();
+    }
     let WholeFileRead::Opened(opened) = file else {
         panic!("storage input did not open");
     };

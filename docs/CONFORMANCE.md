@@ -41,7 +41,7 @@ Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
 supplier checker on 529 selected jobs from 99 descriptions. The
 native harness compares 46 detached authority operations from two
-descriptions, 32 admission jobs from 13 descriptions and 19 publication
+descriptions, 39 admission jobs from 20 descriptions and 19 publication
 operations from one description. These
 selections have their own authenticated schedules. The P7 stream
 entries cover three work-credit jobs and ten prefix jobs. Treat these
@@ -53,14 +53,15 @@ The comparison rejects duplicate identities and missing fields.
 | Entry | Jobs | Evidence |
 | --- | ---: | --- |
 | P1 payload references | 14 | Target resolution, capacity, parity and repair |
-| P1 admission | 9 | Shallow typed failure, checked append and the recovery marker |
+| P1 admission | 10 | First-item depth refusal, shallow typed failure, checked append and the recovery marker |
 | P1 field positions and hash contexts | 50 | Field grammar, shortest representations, context labels and extended output |
 | P1 and P9 generation dispatch | 9 | Unsupported versions, malformed maps, both generation claims and independent first-generation results |
+| P2 file findings | 5 | Empty, foreign, torn, undelimitable and unsupported-generation inputs with exact finding bytes |
 | P4 chunking and digests | 7 | Cut boundaries, end of input, gear table, unit and payload digests |
 | P5 segment summaries | 18 | Claims, written term IDs and range selection |
 | P5 string indexes | 26 | Twenty reads across both access modes and six key sets |
 | P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
-| P5 range roots and proofs | 55 | Every prefix root, inclusion and consistency proof bytes, detached verification and findings |
+| P5 range roots and proofs | 56 | Prefix roots, inclusion and consistency proofs, an empty file extension, detached verification and findings |
 | P5 parity | 4 | Field tables, matrix coefficients, two erased data shards and encoded span sizes |
 | P6 signatures | 4 | Composite key identity, subject, message representative, deterministic signature and verification |
 | P7 admission and records | 19 | Closing indexes, sealed storage, custody, append lineage, dedicated segments, empty input and two example declarations |
@@ -83,7 +84,9 @@ The comparison rejects duplicate identities and missing fields.
 | PF-stream examples | 2 | Encoded stream and container profile findings |
 
 The admission selection checks every requested field against the pinned
-case or its authenticated companion. An empty file accepts an append.
+case or its authenticated companion. The first-item diagnostics and the
+empty extension proof use files with no open segment. No diagnostic
+qualifies an input as a registry 3 file. An empty file accepts an append.
 Foreign and first-generation inputs leave the sink untouched. Verify
 the emitted recovery marker against the supplied pattern. Check index
 claims on both bytewise and whole-prefix feeds. Construct the signed
@@ -261,13 +264,13 @@ of writer acceptance even when the reader reproduces the recorded findings.
 
 ### Registry 3 storage comparisons
 
-Run the 157 P4, P7 and P9 observations on x86-64. Export
+Run the 160 P4, P7 and P9 observations on x86-64. Export
 `GTS_ZSTD_REFERENCE` with the absolute path of the executable built by the supplier's
 [`scripts/zstd-reference.sh`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/scripts/zstd-reference.sh).
 The observer requires version 10507. Use the pinned corpus checkout
 for `GTS`. The target creates a new `storage` directory under `OUT` and
-authenticates the schedule for 132 descriptions. It selects four
-P4 canonical outputs, seven P7 and P9 reads, 36 operations on raw
+authenticates the schedule for 133 descriptions. It selects four
+P4 canonical outputs, ten P7 and P9 reads, 36 operations on raw
 payloads and 110 P9 conversion jobs. It never opens the four P4 source
 files as generation 2 inputs.
 
@@ -278,13 +281,13 @@ python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
   --inputs "$INPUTS" --compare "$OUT/storage/storage.observed.jsonl"
 ```
 
-The Rust test checks the 157 observations against the authenticated
+The Rust test checks the 160 observations against the authenticated
 records. The final command is a diagnostic over the entire schedule.
-With this file alone it reports 4,240 missing records and exits 1.
+With this file alone it reports 4,237 missing records and exits 1.
 Inspect field mismatches separately.
 
-The selection includes the P4 declaration projections, P7 construction
-and sealed reads, and the four combinations of converter and reader
+The selection includes the P4 declaration projections, P7 construction,
+foreign and sealed reads, and the four combinations of converter and reader
 encoder access in P9. Compare converter proof fields independently of
 the reader's storage verdict. The raw operations check P4 chunk
 boundaries and the P7 thresholds of 64 input bytes and a saving

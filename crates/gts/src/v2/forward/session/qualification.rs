@@ -1046,7 +1046,7 @@ fn run_selection(selection: Selection<'_>) {
                 Some("74334afd1fc2318f3545055157b8b036a092d9a7c417dd2deb22aae61220526f")
             }
             Selection::Storage => {
-                Some("11d5c092e4c8633a6290566237ef7b3c1aa427a3b122f14d002e51fd51ecc9c7")
+                Some("cded3871913c9ac712a39d688827503fc992664b7c2885ebcfff01d1ccd429d4")
             }
             Selection::Recipient => {
                 Some("8d45e79ee805537a87baaf2e6a12a0302e4ac1bf2196a83f2b2ba45ed895d380")
@@ -1055,7 +1055,7 @@ fn run_selection(selection: Selection<'_>) {
                 Some("0e3f9d2d4f02cbba1926eef27f32209faca558082c62de5b3d763d113c3fa3a4")
             }
             Selection::Admission => {
-                Some("63242fe03d80efb2e2e1f6b38e9aafcc938e610890de7c82b82de901da91c979")
+                Some("28b5bbf76909f25d563d735bc968f549fddb5d8a8182fb233dd25021b906fb5e")
             }
             Selection::Primitives => {
                 Some("331a6cd68cc08d4e6bbf5f0384d97f857ec1f67c9a8390dda6aad62affeeb939")
@@ -1077,10 +1077,10 @@ fn run_selection(selection: Selection<'_>) {
             match selection {
                 Selection::Indexed => INDEXED_JOBS,
                 Selection::Primitives => PRIMITIVE_JOBS,
-                Selection::Storage => 23 + storage::CONVERSIONS + storage::payloads::ROWS,
+                Selection::Storage => 26 + storage::CONVERSIONS + storage::payloads::ROWS,
                 Selection::Recipient => 34,
                 Selection::Authority => 67,
-                Selection::Admission => 48,
+                Selection::Admission => 75,
                 Selection::Publication => 45,
                 _ => 4_397,
             },

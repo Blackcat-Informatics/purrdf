@@ -439,12 +439,17 @@ test("a failed SHACL cause getter still returns the import refusal and releases 
   const shapes = `@prefix owl: <http://www.w3.org/2002/07/owl#> .
     <https://example.org/shape> a owl:Ontology ; owl:imports <https://example.org/missing> .`;
   const release = t.mock.method(ShaclImportError.prototype, "free");
-  t.mock.getter(ShaclImportError.prototype, "nativeCauseJson", () => { throw new Error("no JSON"); });
+  let original;
+  t.mock.getter(ShaclImportError.prototype, "nativeCauseJson", function () {
+    original = this.message;
+    throw new Error("no JSON");
+  });
   const id = "import-failure";
   await workerMessageHandler({ origin: "", data: { id, op: "shaclValidate", args: { shapes } } });
   const reply = structuredClone(workerMessages.find((message) => message.id === id));
   assert.equal(reply.ok, false);
-  assert.match(reply.error, /example.org\/missing/);
+  assert.ok(original);
+  assert.equal(reply.error, original);
   assert.equal(reply.nativeCauseJsonUnavailable, true);
   assert.equal(release.mock.callCount(), 1);
 });

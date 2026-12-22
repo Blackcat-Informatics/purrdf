@@ -4,6 +4,7 @@
 //! Native admission, append, signature and profile observations for the pinned supplier suite.
 
 mod construction;
+mod first;
 mod records;
 
 use super::{Event, Json, Stream, arrival_value, cbor, key_id, prefix, text, uint};
@@ -15,8 +16,15 @@ use crate::v2::{
     read_core_with_dispatch, read_core_with_file_outcome,
 };
 
-pub(super) const JOBS: [&str; 32] = [
+pub(super) const JOBS: [&str; 39] = [
     "P1/nesting-precedence-shallow-v3-graph-tag-typed-failure.json#0",
+    "P1/nesting-wire.json#19",
+    "P2/finding__empty_input.json#0",
+    "P2/finding__not_this_format.json#0",
+    "P2/finding__torn_tail__no_item.json#0",
+    "P2/finding__undelimitable_input__one_byte.json#0",
+    "P2/finding__unsupported_generation.json#0",
+    "P5/proof-file-empty-source-empty-target.json#0",
     "P1/append-empty-file.json#0",
     "P1/append-foreign-incomplete.json#0",
     "P1/append-foreign-undelimitable.json#0",
@@ -340,6 +348,12 @@ pub(super) fn observe(
             wide
         }
         (_, "whole") if text(&job["id"]) == JOBS[0] => shallow(case, bytes),
+        ("P1/nesting-wire.json" | "P5/proof-file-empty-source-empty-target.json", "whole") => {
+            first::observe(frozen, job, case, bytes)
+        }
+        (name, "whole") if name.starts_with("P2/finding__") => {
+            first::observe(frozen, job, case, bytes)
+        }
         ("P7/admission.json", "whole") => snapshot(frozen, job, case, bytes),
         _ => unreachable!(),
     };
