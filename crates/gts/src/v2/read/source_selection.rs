@@ -3,13 +3,14 @@
 
 //! Selection of a source index at exact coordinates in a whole input.
 
+use super::binding_sources::SourceEvidence;
 use super::binding_sources::{BindingSourceProbe, SourceIndexRead, SourcePlan};
 use crate::v2::sealing::SealingInputs;
+use crate::v2::summary::{probe_suppression_key, typed_source_key};
 use crate::v2::{
-    AdjacencySourceProbe, AdjacencySourceRead, BindingSourceRead, DictionarySourceProbe,
-    DictionarySourceRead, RdfFold, ReadError, ReadLimits, SignatureInputs, SourceIndexEntry,
-    SourceIndexFamily, SourceQueryTerms, StatementSourceProbe, StatementSourceRead, SummaryClaim,
-    Suppression, SuppressionSourceRead, TermId, TripleComponent, TypedValue, TypedValueSourceRead,
+    AdjacencySourceProbe, DictionarySourceProbe, RdfFold, ReadError, ReadLimits, SignatureInputs,
+    SourceIndexFamily, SourceQueryTerms, StatementSourceProbe, SummaryClaim, Suppression, TermId,
+    TripleComponent, TypedValue,
 };
 
 /// A source test over exact caller operands.
@@ -182,17 +183,97 @@ impl SourceSelection {
     }
 }
 
-impl SourceIndexRequest<'_> {
+impl SourceSelectionProbe<'_> {
+    /// Source family whose verified postings can answer this test.
+    #[must_use]
+    pub const fn family(self) -> SourceIndexFamily {
+        match self {
+            Self::Binding(_) => SourceIndexFamily::Binding,
+            Self::Statement(..) => SourceIndexFamily::Statement,
+            Self::Suppression(..) => SourceIndexFamily::Suppression,
+            Self::Adjacency(..) => SourceIndexFamily::Adjacency,
+            Self::Dictionary(..) | Self::DictionaryAncestors(..) => SourceIndexFamily::Dictionary,
+            Self::TypedValue(_) => SourceIndexFamily::TypedValue,
+            Self::Unbound(family) => family,
+        }
+    }
+}
+
+impl SourceIndexRead<'_> {
+    /// Select a source occurrence plan without reopening the image.
+    /// The family, position, segment and authenticated audience must all
+    /// agree. A missing entry or unbound operand leaves the full scan available.
+    /// Check every surviving candidate and residual against the original records.
+    ///
+    /// # Errors
+    /// Returns a native allocation failure at the index position.
     #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
-    fn select(
+    pub fn select_index(
         &self,
-        mut indexes: impl Iterator<Item = SourceIndexEntry>,
-        select: impl FnOnce(SourceIndexEntry) -> Result<SourcePlan, ReadError>,
-    ) -> Result<(SourcePlan, Option<SummaryClaim>), ReadError> {
-        match indexes.find(|index| index.segment == self.segment && index.position == self.position)
-        {
-            Some(index) => Ok((select(index)?, Some(index.comparison))),
-            None => Ok((SourcePlan::FULL_SCAN, None)),
+        audience: &[u8],
+        request: SourceIndexRequest<'_>,
+    ) -> Result<SourceSelection, ReadError> {
+        let family = request.probe.family();
+        let entry = self
+            .entry_at(audience, request.segment, request.position)
+            .filter(|entry| entry.index().family == family);
+        let plan = match entry {
+            Some(entry) => self.probe(entry, request)?,
+            None => SourcePlan::FULL_SCAN,
+        };
+        Ok(SourceSelection {
+            segment: request.segment,
+            position: request.position,
+            family,
+            comparison: entry.map(|entry| entry.index().comparison),
+            plan,
+        })
+    }
+
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    fn probe(
+        &self,
+        entry: &SourceEvidence<'_>,
+        request: SourceIndexRequest<'_>,
+    ) -> Result<SourcePlan, ReadError> {
+        use SourceSelectionProbe as Probe;
+        let payload = request.payload_limit;
+        let locations = request.location_limit;
+        match request.probe {
+            Probe::DictionaryAncestors(fold, slot, term) => {
+                self.select_ancestors(entry, fold, (slot, term), payload, locations)
+            }
+            Probe::Unbound(_) => Ok(SourcePlan::FULL_SCAN),
+            Probe::TypedValue(range) => {
+                self.select_retained(entry, payload, locations, |_, limits| {
+                    Ok(typed_source_key(range, limits))
+                })
+            }
+            Probe::Binding(probe) => {
+                self.select_retained(entry, payload, locations, |segment, limits| {
+                    probe.key(segment, limits)
+                })
+            }
+            Probe::Statement(fold, probe) => {
+                self.select_retained(entry, payload, locations, |segment, limits| {
+                    probe.key(fold, segment, limits)
+                })
+            }
+            Probe::Suppression(fold, probe) => {
+                self.select_retained(entry, payload, locations, |segment, limits| {
+                    probe_suppression_key(fold, probe, segment, limits)
+                })
+            }
+            Probe::Adjacency(fold, probe) => {
+                self.select_retained(entry, payload, locations, |segment, limits| {
+                    probe.key(fold, segment, limits)
+                })
+            }
+            Probe::Dictionary(fold, probe) => {
+                self.select_retained(entry, payload, locations, |segment, limits| {
+                    probe.key(fold, segment, limits)
+                })
+            }
         }
     }
 }
@@ -215,72 +296,13 @@ pub fn select_source_index(
     audience: &[u8],
     request: SourceIndexRequest<'_>,
 ) -> Result<SourceSelection, ReadError> {
-    let payload = request.payload_limit;
-    let locations = request.location_limit;
-    let (family, (plan, comparison)) = match request.probe {
-        SourceSelectionProbe::Binding(probe) => {
-            let source = BindingSourceRead::read(bytes, limits, signatures, sealing, audience)?;
-            let plan = request.select(source.indexes(audience), |entry| {
-                source.select(entry, audience, probe, payload, locations)
-            })?;
-            (SourceIndexFamily::Binding, plan)
-        }
-        SourceSelectionProbe::Statement(fold, probe) => {
-            let source = StatementSourceRead::read(bytes, limits, signatures, sealing, audience)?;
-            let plan = request.select(source.indexes(audience), |entry| {
-                source.select(entry, audience, fold, probe, payload, locations)
-            })?;
-            (SourceIndexFamily::Statement, plan)
-        }
-        SourceSelectionProbe::Suppression(fold, probe) => {
-            let source = SuppressionSourceRead::read(bytes, limits, signatures, sealing, audience)?;
-            let plan = request.select(source.indexes(audience), |entry| {
-                source.select(entry, audience, fold, probe, payload, locations)
-            })?;
-            (SourceIndexFamily::Suppression, plan)
-        }
-        SourceSelectionProbe::Adjacency(fold, probe) => {
-            let source = AdjacencySourceRead::read(bytes, limits, signatures, sealing, audience)?;
-            let plan = request.select(source.indexes(audience), |entry| {
-                source.select(entry, audience, fold, probe, payload, locations)
-            })?;
-            (SourceIndexFamily::Adjacency, plan)
-        }
-        SourceSelectionProbe::Dictionary(fold, probe) => {
-            let source = DictionarySourceRead::read(bytes, limits, signatures, sealing, audience)?;
-            let plan = request.select(source.indexes(audience), |entry| {
-                source.select(entry, audience, fold, probe, payload, locations)
-            })?;
-            (SourceIndexFamily::Dictionary, plan)
-        }
-        SourceSelectionProbe::DictionaryAncestors(fold, slot, term) => {
-            let source = DictionarySourceRead::read(bytes, limits, signatures, sealing, audience)?;
-            let plan = request.select(source.indexes(audience), |entry| {
-                source.select_ancestors(entry, audience, fold, (slot, term), payload, locations)
-            })?;
-            (SourceIndexFamily::Dictionary, plan)
-        }
-        SourceSelectionProbe::TypedValue(range) => {
-            let source = TypedValueSourceRead::read(bytes, limits, signatures, sealing, audience)?;
-            let plan = request.select(source.indexes(audience), |entry| {
-                source.select(entry, audience, range, payload, locations)
-            })?;
-            (SourceIndexFamily::TypedValue, plan)
-        }
-        SourceSelectionProbe::Unbound(family) => {
-            // The test cannot narrow the scan, but the requested read still
-            // determines admission, comparison findings and capacity errors.
-            let source =
-                SourceIndexRead::read(bytes, limits, signatures, sealing, audience, family)?;
-            let plan = request.select(source.indexes(audience), |_| Ok(SourcePlan::FULL_SCAN))?;
-            (family, plan)
-        }
-    };
-    Ok(SourceSelection {
-        segment: request.segment,
-        position: request.position,
-        family,
-        comparison,
-        plan,
-    })
+    SourceIndexRead::read(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        audience,
+        request.probe.family(),
+    )?
+    .select_index(audience, request)
 }

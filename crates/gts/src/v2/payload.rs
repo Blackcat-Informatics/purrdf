@@ -32,6 +32,12 @@ pub struct PayloadCapacity {
     pub decoded_bytes_per_read: u64,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static REFERENCE_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static DECOMPRESSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl PayloadCapacity {
     /// Whether every payload dimension has a finite ceiling.
     #[must_use]
@@ -544,6 +550,8 @@ impl<'a> FrameEnvelope<'a> {
                     Storage::Plain => check_plain(decoded, digest, payload),
                     Storage::Reference(position) => {
                         let kind = self.read_field(FrameField::FrameType).uint().unwrap_or(0);
+                        #[cfg(test)]
+                        REFERENCE_LOOKUPS.set(REFERENCE_LOOKUPS.get() + 1);
                         follow_stored_reference(
                             targets.lookup(position, kind),
                             position,
@@ -921,6 +929,8 @@ pub(super) fn zstd_bytes(
     mut input: &[u8],
     length: u64,
 ) -> Result<Result<Vec<u8>, PayloadDamage>, PayloadResourceError> {
+    #[cfg(test)]
+    DECOMPRESSIONS.set(DECOMPRESSIONS.get() + 1);
     let length = usize::try_from(length).map_err(|_| PayloadResourceError::AddressSpace(length))?;
     let mut decoded = super::read::Plaintext(Vec::new());
     let output = &mut decoded.0;

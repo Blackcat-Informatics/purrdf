@@ -47,7 +47,8 @@ use encoded_frame::{BlobBytes, Payload, StreamItem};
 mod conversion;
 pub use conversion::{
     ConversionCapacity, ConversionError, ConversionOutcome, ConversionProof, ConversionProofCheck,
-    ConversionProofChecks, ConversionReason, ConversionStop, convert, verify_conversion_proof,
+    ConversionProofChecks, ConversionReason, ConversionStop, convert, convert_with_stop,
+    verify_conversion_proof,
 };
 
 use crate::codec::{Codec, CodecError};

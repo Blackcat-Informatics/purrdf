@@ -159,6 +159,10 @@ pub enum SnapshotError {
     Capacity,
     /// The holder withheld the range.
     Withheld,
+    /// The HTTP server declined an exact partial response.
+    HttpStatus(u16),
+    /// The response fields do not identify one exact, unencoded byte range.
+    HttpHeaders,
     /// The holder returned a different number of bytes than requested.
     ResponseLength {
         /// Number of bytes requested.
@@ -235,6 +239,13 @@ impl fmt::Display for SnapshotError {
             Self::Extent => f.write_str("snapshot frame extent is invalid"),
             Self::Capacity => f.write_str("snapshot operation exceeded the caller's capacity"),
             Self::Withheld => f.write_str("the requested snapshot range was withheld"),
+            Self::HttpStatus(status) => write!(
+                f,
+                "expected HTTP 206 for a snapshot range, received {status}"
+            ),
+            Self::HttpHeaders => f.write_str(
+                "expected an unencoded snapshot range with exact Content-Range and Content-Length",
+            ),
             Self::ResponseLength { expected, received } => {
                 write!(f, "expected {expected} snapshot bytes, received {received}")
             }
@@ -287,6 +298,8 @@ impl purrdf_hash::error::StructuredError for SnapshotError {
         Extent => "gts-snapshot-extent" {},
         Capacity => "gts-snapshot-capacity" {},
         Withheld => "gts-snapshot-withheld" {},
+        HttpStatus(status) => "gts-snapshot-http-status" { "status" => Unsigned(u128::from(*status)) },
+        HttpHeaders => "gts-snapshot-http-headers" {},
         ResponseLength { expected, received } => "gts-snapshot-response-length" {
             "expected" => ByteCount(*expected as u128), "received" => ByteCount(*received as u128),
         },
@@ -614,28 +627,39 @@ impl<R: FnMut(u64, &mut [u8]) -> io::Result<Option<usize>>> SnapshotRangeInput f
         limits: SnapshotBounds,
         usage: &mut SnapshotTraffic,
     ) -> Result<Vec<u8>, SnapshotError> {
-        let physical = usage
+        let mut bytes = usage.request_buffer(length, limits)?;
+        let got = self(start, &mut bytes)?.ok_or(SnapshotError::Withheld)?;
+        if got != bytes.len() {
+            return Err(SnapshotError::ResponseLength {
+                expected: bytes.len(),
+                received: got,
+            });
+        }
+        Ok(bytes)
+    }
+}
+
+impl SnapshotTraffic {
+    pub(super) fn request_buffer(
+        &mut self,
+        length: u64,
+        limits: SnapshotBounds,
+    ) -> Result<Vec<u8>, SnapshotError> {
+        let physical = self
             .physical
             .checked_add(length)
             .filter(|&n| {
                 n <= limits.physical
                     && length <= limits.per_request
-                    && usage.requests < limits.requests
+                    && self.requests < limits.requests
             })
             .ok_or(SnapshotError::Capacity)?;
         let count = usize::try_from(length).map_err(|_| SnapshotError::Capacity)?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(count)?;
         bytes.resize(count, 0);
-        usage.physical = physical;
-        usage.requests += 1;
-        let got = self(start, &mut bytes)?.ok_or(SnapshotError::Withheld)?;
-        if got != count {
-            return Err(SnapshotError::ResponseLength {
-                expected: count,
-                received: got,
-            });
-        }
+        self.physical = physical;
+        self.requests += 1;
         Ok(bytes)
     }
 }

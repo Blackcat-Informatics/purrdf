@@ -9,6 +9,10 @@ The contract is in the [README](README.md).
 
 ## Automatic
 
+- **Public GTS shards.** `ShardInputs` checks the combined encoded
+  size of the set, members and sources before allocating each pair.
+  `ShardQueries` reuses the certified archive with fresh range and
+  workspace accounts per operation.
 - **Byte-deterministic reports.** The same inputs always produce the same SARIF
   JSON; the crate samples no clock (invocation times are caller-supplied).
 - **One implementation for every host.** Python, WebAssembly, C and the command

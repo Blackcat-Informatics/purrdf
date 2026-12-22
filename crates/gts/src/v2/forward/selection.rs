@@ -17,8 +17,10 @@ use super::session::{EndEvent, EndOutput};
 use super::{ContentFinding, Event, FrameFoldResult, PayloadVerdict, SegmentOpener, Stream, Tail};
 use crate::v2::fields::{copy_bytes, push};
 use crate::v2::rdf::dictionary::DictionaryPrefix;
-use crate::v2::read::binding_sources::{SourceEvidence, SourceIndexRead, authorize};
-use crate::v2::read::dictionary_sources::ForwardParents;
+use crate::v2::read::binding_sources::{
+    SourceEvidence, SourceFamilies, SourceIndexRead, authorize,
+};
+use crate::v2::read::dictionary_sources::RetainedParents;
 use crate::v2::read::substrings::Substrings;
 use crate::v2::read::summary_read::{SummaryRow, SummarySegment};
 use crate::v2::sealing::SealingInputs;
@@ -39,7 +41,7 @@ pub(super) enum Capture {
     None,
     Summary,
     Substring,
-    SourceIndex(SourceIndexFamily, u64),
+    SourceIndex(SourceFamilies, u64),
 }
 
 impl Capture {
@@ -89,9 +91,9 @@ impl Capture {
         let Some((family, interval)) = source_claim(content) else {
             return Ok((None, None));
         };
-        let requested = if let (Self::SourceIndex(requested, bytes), Some(identifier)) =
+        let requested = if let (Self::SourceIndex(families, bytes), Some(identifier)) =
             (self, identifier)
-            && requested as u64 == family
+            && let Some(requested) = families.requested(family)
         {
             Some((requested, bytes, identifier))
         } else {
@@ -123,9 +125,13 @@ impl Capture {
                 .then(|| copy_bytes(payload))
                 .transpose()?;
             let parents = if verified.is_some()
-                && let Some((_, definitions)) = parents.and_then(ParentCapture::into_entries)
+                && let Some(definitions) = parents.and_then(ParentCapture::into_entries)
             {
-                ForwardParents::capture(definitions, (context.1, context.2.map(|p| p.fold)), bytes)?
+                RetainedParents::capture(
+                    definitions,
+                    (context.1, context.2.map(|p| p.fold)),
+                    bytes,
+                )?
             } else {
                 None
             };
@@ -297,12 +303,12 @@ pub(super) struct PendingStringIndex {
 pub(super) struct PendingSourceIndex {
     entry: SourceIndexEntry,
     verified: Option<Vec<u8>>,
-    parents: Option<ForwardParents>,
+    parents: Option<RetainedParents>,
 }
 
 impl PendingSourceIndex {
     fn parent_bytes(&self) -> u64 {
-        self.parents.as_ref().map_or(0, ForwardParents::bytes)
+        self.parents.as_ref().map_or(0, RetainedParents::bytes)
     }
 }
 
@@ -447,7 +453,7 @@ impl SettledSelection {
             signatures: frame.signatures,
             capacity_refused,
         };
-        if let Capture::SourceIndex(SourceIndexFamily::Dictionary, limit) = capture
+        if let Capture::SourceIndex(_, limit) = capture
             && let Some(FrameSelection::SourceIndex(source)) = &mut record.selection
         {
             if source.parent_bytes() <= limit - self.parent_bytes {
@@ -585,7 +591,7 @@ impl SettledSelection {
                     record.offset as usize,
                     index.verified.map(Cow::Owned),
                 );
-                evidence.forward_parents = index.parents;
+                evidence.parents = index.parents;
                 push(&mut entries, evidence)?;
             }
         }
@@ -666,7 +672,7 @@ pub(in crate::v2) fn read_source_indexes<'a>(
     signatures: SignatureInputs<'_>,
     sealing: Option<&SealingInputs>,
     audience: &'a [u8],
-    family: SourceIndexFamily,
+    families: impl Into<SourceFamilies>,
 ) -> Result<SourceIndexRead<'a>, ReadFailure> {
     SettledSelection::read(
         bytes,
@@ -675,11 +681,39 @@ pub(in crate::v2) fn read_source_indexes<'a>(
         signatures,
         sealing,
         Capture::SourceIndex(
-            family,
+            families.into(),
             limits.second_generation.payload.decoded_bytes_per_read,
         ),
     )?
     .into_sources(limits, audience)
+}
+
+impl<'a> SourceIndexRead<'a> {
+    /// Read consecutive fragments and retain all six source families.
+    /// The caller authenticates the audience. Only complete framing yields a
+    /// directory. Each probe uses the settled postings and signature checks
+    /// for this image. A directory does not establish visibility.
+    ///
+    /// # Errors
+    /// Returns the native forward-read or evidence allocation failure.
+    pub fn prepare_forward(
+        bytes: &'a [u8],
+        fragment_bytes: NonZeroUsize,
+        limits: ReadLimits,
+        signatures: SignatureInputs<'_>,
+        sealing: Option<&SealingInputs>,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadFailure> {
+        read_source_indexes(
+            bytes,
+            fragment_bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SourceFamilies::All,
+        )
+    }
 }
 
 impl<'a> SummaryRead<'a> {

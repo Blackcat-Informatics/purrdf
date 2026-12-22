@@ -370,8 +370,9 @@ jobs:
     outputs:
       sparql-artifact: ${{ steps.sparql-upload.outputs.artifact-id && format('sparql-conformance-{0}', github.run_attempt) || '' }}
       sparql-complete: ${{ job.status == 'success' && steps.sparql-conformance.outcome == 'success' && steps.sparql-upload.outputs.artifact-id || '' }}
-    # Allow cold compilation and the complete selected test suite to finish.
-    timeout-minutes: 60
+    # The library runner also qualifies GTS, exercises downstream consumers
+    # and saves the test cache on main after the workspace tests finish.
+    timeout-minutes: ${{ matrix.shard == 'lib' && 90 || 60 }}
     strategy:
       # One red shard must not cancel the others: each reports a disjoint slice of
       # the suite, and a cancelled slice is a slice nobody saw.
@@ -485,18 +486,10 @@ jobs:
           ref: 3f44290290fd08c05aea1b310cb5be2d3accf8f2
           path: .stage/gts-supplier
           persist-credentials: false
+          # Job descriptions can reference inputs from any document.
           sparse-checkout: |
             scripts
-            vectors/v2/P1
-            vectors/v2/P4
-            vectors/v2/P5
-            vectors/v2/P6
-            vectors/v2/P7
-            vectors/v2/P8
-            vectors/v2/P9
-            vectors/v2/P10
-            vectors/v2/P12
-            vectors/v2/PF-files
+            vectors/v2
             docs/v2
 
       - name: Compare GTS reads and index operations with the supplier corpus

@@ -37,12 +37,33 @@ fn fixture(private: bool) -> (Vec<u8>, Admission) {
     (writer.into_inner(), admission)
 }
 
+pub(in crate::v2) fn working_pair() -> (Vec<u8>, Vec<u8>) {
+    let (prefix, admission) = fixture(false);
+    let release = Release::admit(&prefix, admission, ReadLimits::default(), &mut meter()).unwrap();
+    let candidate = release.initialize(Protection::Clear, &mut meter()).unwrap();
+    let working = candidate
+        .bytes()
+        .strip_prefix(prefix.as_slice())
+        .unwrap()
+        .to_vec();
+    drop(release);
+    (prefix, working)
+}
+
 fn release_writer(private: bool) -> (SegmentWriter<Vec<u8>>, Admission) {
     operation_writer(private, None)
 }
 
 #[derive(Clone, Copy, Default)]
+enum Parameters {
+    #[default]
+    FullWidth,
+    Minutes,
+}
+
+#[derive(Clone, Copy, Default)]
 struct Program<'a> {
+    parameters: Parameters,
     runtime: &'a str,
     code: &'a [u8],
     indexed: bool,
@@ -94,7 +115,13 @@ fn operation_writer(
     ]));
     let mut initial = vec![0; 132];
     initial[30] = 44;
-    if program.is_some() {
+    if matches!(
+        program,
+        Some(Program {
+            parameters: Parameters::FullWidth,
+            ..
+        })
+    ) {
         // Adjacent presence bits bracket the guest's single writable bit.
         initial[128] = 0b101;
     }
@@ -136,6 +163,7 @@ fn operation_writer(
         });
     }
     if let Some(Program {
+        parameters,
         runtime,
         code,
         indexed,
@@ -146,7 +174,11 @@ fn operation_writer(
     {
         let iri = "https://example.org/execute";
         let program = "https://example.org/program";
+        let minutes = matches!(parameters, Parameters::Minutes);
         let range = || {
+            if minutes {
+                return Array(vec![Array(vec![n(2), n(7), n(1)])]);
+            }
             Array(vec![
                 Array(vec![n(1), n(0), n(3)]),
                 Array(vec![n(2), n(7), n(2)]),
@@ -156,8 +188,8 @@ fn operation_writer(
             Array(vec![Array(vec![
                 text("amount"),
                 text("uint"),
-                text("one"),
-                n(8),
+                text(if minutes { "minutes" } else { "one" }),
+                n(if minutes { 2 } else { 8 }),
             ])])
         };
         let descriptor = encode(&Array(vec![
@@ -178,16 +210,29 @@ fn operation_writer(
             pin(&layout),
             parameter(),
             parameter(),
-            Array(vec![
-                text("read"),
-                text("input"),
-                text("write"),
-                text("effect"),
-                text("output"),
-            ]),
+            if minutes {
+                Array(vec![
+                    text("read"),
+                    text("input"),
+                    text("write"),
+                    text("output"),
+                ])
+            } else {
+                Array(vec![
+                    text("read"),
+                    text("input"),
+                    text("write"),
+                    text("effect"),
+                    text("output"),
+                ])
+            },
             range(),
             range(),
-            Array(vec![text("notify")]),
+            if minutes {
+                Array(vec![])
+            } else {
+                Array(vec![text("notify")])
+            },
             Array(vec![n(1 << 20); 5]),
         ]));
         let blob = if missing {

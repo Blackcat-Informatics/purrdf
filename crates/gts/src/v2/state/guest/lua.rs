@@ -521,7 +521,7 @@ impl Data {
     }
 }
 
-fn calculate(op: &str, a: i64, b: i64) -> Result<i64, Error> {
+pub(in crate::v2::state) fn calculate(op: &str, a: i64, b: i64) -> Result<i64, Error> {
     let result = match op {
         "neg" => b.wrapping_neg(),
         "inv" => !b,
@@ -696,6 +696,8 @@ pub(super) fn run(bytes: &[u8], handle: &mut Handle<'_, '_>) -> Result<i64, Erro
                 if entry != handle.operation.entry {
                     return Err(Error::InvalidResult);
                 }
+                #[cfg(test)]
+                super::ENTRY_CALLS.set(super::ENTRY_CALLS.get() + 1);
                 locals.0[index] = Data::Handle;
             }
             Instruction::Literal(n) => stack.push(Data::Int(n)),

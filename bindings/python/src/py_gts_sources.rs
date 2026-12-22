@@ -20,7 +20,7 @@ use crate::py_gts_view::PyGtsReadLimits;
 
 /// Exact external terms for source queries. Text inputs are UTF-8 bytes.
 #[pyclass(name = "GtsSourceTerms")]
-pub(crate) struct PyGtsSourceTerms(SourceQueryTerms);
+pub(crate) struct PyGtsSourceTerms(pub(crate) SourceQueryTerms);
 
 #[pymethods]
 impl PyGtsSourceTerms {

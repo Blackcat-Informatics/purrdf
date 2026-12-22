@@ -83,11 +83,13 @@ pub(super) mod typed_value_sources;
 mod work;
 
 pub use substrings::{
-    SubstringCoverage, SubstringDecision, SubstringPlan, SubstringPlanBatchError, SubstringProbe,
-    SubstringSearch, SubstringTarget, SubstringVisit, WholeSubstringRead,
+    AttachmentRead, AttachmentStatus, SubstringCoverage, SubstringDecision, SubstringPlan,
+    SubstringPlanBatchError, SubstringProbe, SubstringSearch, SubstringTarget, SubstringVisit,
+    WholeSubstringRead,
 };
+pub(crate) use work::observe;
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
-pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};
+pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent};
 
 use blob::{BlobClaim, RebuildBudget, UnitUsage};
 pub use blob::{BlobEntry, ExternalBlob, RebuildResult, RebuildState, UnreferencedUnit};
@@ -419,7 +421,7 @@ pub struct RdfGraph<'a> {
     substrings: Option<Box<substrings::Substrings<'a>>>,
     summary_rows: Option<Vec<summary_read::SummaryRow>>,
     source_indexes: Option<(
-        super::SourceIndexFamily,
+        binding_sources::SourceFamilies,
         Vec<binding_sources::SourceEvidence<'a>>,
     )>,
     statement_rows: Option<statement_query::StatementRows>,
@@ -505,6 +507,10 @@ pub struct RdfGraph<'a> {
     /// Commit coverage and uncommitted tails of readable segments, in file order.
     pub segment_durability: Vec<SegmentDurability>,
     first_content_omission: Option<usize>,
+    // A folded blob declaration survives a missing unit or failed rebuild.
+    // Its body is unavailable, but the reference and suppression records
+    // remain usable by a metadata consumer.
+    first_incomplete_blob: Option<usize>,
     framing_tail_cause: Option<StructuralError>,
     annotation_width_offset: Option<usize>,
     /// Bindings, suppression entries and their file-wide resolutions.
@@ -659,12 +665,16 @@ impl RdfGraph<'_> {
     /// Returns the registry mismatch or the cause of the omission, width
     /// refusal, item refusal, recovery or trailing damage.
     pub fn into_complete_rdf(self) -> Result<RdfFold, ReadError> {
-        let complete = self.require_complete_content()?;
-        let mut rdf = complete.rdf;
-        if !complete.references.suppressions.is_empty() {
-            rdf.retain_visible_lines(|line| !complete.references.visible.hides_line(line));
+        let mut complete = self.require_complete_content()?;
+        complete.retain_visible_rdf();
+        Ok(complete.rdf)
+    }
+
+    fn retain_visible_rdf(&mut self) {
+        if !self.references.suppressions.is_empty() {
+            self.rdf
+                .retain_visible_lines(|line| !self.references.visible.hides_line(line));
         }
-        Ok(rdf)
     }
 
     pub(super) fn require_complete_content(self) -> Result<Self, ReadError> {
@@ -674,89 +684,11 @@ impl RdfGraph<'_> {
     }
 
     // Private delivery must authorize the member before following Bundle links.
-    pub(super) fn require_outer_content(self) -> Result<Self, ReadError> {
-        if let Some((failure, _)) = self.failed_source {
-            return Err(ReadError {
-                offset: failure.offset as usize,
-                failure: ReadFailure::SourceRead(failure),
-            });
+    pub(super) fn require_outer_content(mut self) -> Result<Self, ReadError> {
+        if let Some(offset) = self.first_incomplete_blob {
+            self.note_content_omission(offset);
         }
-        if let Some(refused) = self.item_refusal {
-            return Err(ReadError {
-                offset: refused.offset,
-                failure: if refused.nesting {
-                    ReadFailure::NestingBound {
-                        limit: refused.limit,
-                    }
-                } else {
-                    ReadFailure::ItemCapacity(refused.limit)
-                },
-            });
-        }
-        if let Some(offset) = self.annotation_width_offset {
-            return Err(ReadError {
-                offset,
-                failure: ReadFailure::AnnotationWidth,
-            });
-        }
-        if let Some(offset) = self.first_content_omission {
-            let cause = self
-                .frame_failures
-                .into_iter()
-                .chain(self.opaque_items)
-                .chain(
-                    self.skipped_segments
-                        .into_iter()
-                        .map(|segment| segment.opener),
-                )
-                .chain(
-                    self.reference_findings
-                        .into_iter()
-                        .map(|finding| ReadError {
-                            offset: finding.at.offset,
-                            failure: ReadFailure::References(finding),
-                        }),
-                )
-                .find(|error| error.offset == offset);
-            return Err(cause.unwrap_or(ReadError {
-                offset,
-                failure: ReadFailure::OmittedContent,
-            }));
-        }
-        if let Some(damage) = self.framing_tail {
-            return Err(ReadError {
-                offset: damage.offset(),
-                failure: ReadFailure::FramingTail {
-                    damage,
-                    cause: self.framing_tail_cause,
-                },
-            });
-        }
-        if let Some(recovery) = self.resynchronizations.first() {
-            return Err(ReadError {
-                offset: recovery.offset,
-                failure: ReadFailure::RecoveredResync(*recovery),
-            });
-        }
-        if let Some(recovery) = self.parity_recoveries.first() {
-            return Err(ReadError {
-                offset: recovery.damage.offset(),
-                failure: ReadFailure::RecoveredParity(*recovery),
-            });
-        }
-        if let Some(refusal) = self.recovery_refusal {
-            return Err(ReadError {
-                offset: refusal.offset,
-                failure: ReadFailure::RecoveryRefused(refusal),
-            });
-        }
-        if self.rdf.has_held_rows() || self.rdf.annotation_width_exceeded() {
-            return Err(ReadError {
-                offset: 0,
-                failure: ReadFailure::OmittedContent,
-            });
-        }
-        Ok(self)
+        self.require_materialized()
     }
 
     fn note_content_omission(&mut self, offset: usize) {
@@ -980,8 +912,9 @@ enum SelectionCapture {
     None,
     SummaryRows,
     Substrings,
-    SourceIndexes(super::SourceIndexFamily),
+    SourceIndexes(binding_sources::SourceFamilies),
     StatementRows,
+    FoldQuery,
 }
 
 #[derive(Default)]
@@ -1865,22 +1798,30 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         reason = "preserve the native allocation cause without another allocation"
     )]
     fn with_selection(mut self, capture: SelectionCapture) -> Result<Self, ReadError> {
+        if matches!(
+            capture,
+            SelectionCapture::Substrings | SelectionCapture::FoldQuery
+        ) {
+            self.graph.substrings = Some(try_boxed(substrings::Substrings::default()).map_err(
+                |error| ReadError {
+                    offset: 0,
+                    failure: error.into(),
+                },
+            )?);
+        }
         match capture {
-            SelectionCapture::None => {}
+            SelectionCapture::None | SelectionCapture::Substrings => {}
             SelectionCapture::SummaryRows => self.graph.summary_rows = Some(Vec::new()),
-            SelectionCapture::Substrings => {
-                self.graph.substrings = Some(
-                    try_boxed(substrings::Substrings::default()).map_err(|error| ReadError {
-                        offset: 0,
-                        failure: error.into(),
-                    })?,
-                );
-            }
             SelectionCapture::SourceIndexes(family) => {
                 self.graph.source_indexes = Some((family, Vec::new()));
             }
-            SelectionCapture::StatementRows => {
-                self.graph.source_indexes = Some((super::SourceIndexFamily::Statement, Vec::new()));
+            SelectionCapture::StatementRows | SelectionCapture::FoldQuery => {
+                let families = if matches!(capture, SelectionCapture::FoldQuery) {
+                    binding_sources::SourceFamilies::All
+                } else {
+                    binding_sources::SourceFamilies::One(super::SourceIndexFamily::Statement)
+                };
+                self.graph.source_indexes = Some((families, Vec::new()));
                 self.graph.statement_rows = Some(statement_query::StatementRows::default());
             }
         }
@@ -4529,13 +4470,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let Some((family, interval)) = super::summary::source_claim(content) else {
             return Ok(());
         };
-        let mut parents = (family == super::SourceIndexFamily::Dictionary as u64
-            && self
-                .graph
-                .source_indexes
-                .as_ref()
-                .is_some_and(|(requested, _)| *requested == super::SourceIndexFamily::Dictionary))
-        .then(|| super::summary::ParentCapture::new(self.dictionary_parent_remaining));
+        let requested = self
+            .graph
+            .source_indexes
+            .as_ref()
+            .and_then(|(families, _)| families.requested(family));
+        let mut parents = (requested == Some(super::SourceIndexFamily::Dictionary))
+            .then(|| super::summary::ParentCapture::new(self.dictionary_parent_remaining));
         let claim = super::summary::compare_source_index_with_parents(
             &segment.summary_store,
             family,
@@ -4549,14 +4490,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.graph
                 .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
         }
-        if let (Some((captured_family, sources)), Some(identifier)) =
-            (&mut self.graph.source_indexes, identifier)
-            && *captured_family as u64 == family
+        if let (Some((_, sources)), Some(captured_family), Some(identifier)) =
+            (&mut self.graph.source_indexes, requested, identifier)
         {
             let bytes = frame.read_field(FrameField::Payload).bytes()?;
             if let Some(entry) = binding_sources::SourceIndexEntry::admitted(
                 (segment.file_ordinal, position, identifier),
-                *captured_family,
+                captured_family,
                 content,
                 interval,
                 claim,
@@ -4565,11 +4505,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     .then_some(Cow::Borrowed(bytes));
                 let mut evidence = binding_sources::SourceEvidence::new(entry, offset, verified);
                 if claim == super::summary::SummaryClaim::Verified
-                    && let Some((remaining, entries)) =
+                    && let Some(entries) =
                         parents.and_then(super::summary::ParentCapture::into_entries)
+                    && let Some(retained) = dictionary_sources::RetainedParents::capture(
+                        entries,
+                        (&self.graph.rdf, None),
+                        self.dictionary_parent_remaining,
+                    )?
                 {
-                    self.dictionary_parent_remaining = remaining;
-                    evidence.parents = Some(entries);
+                    self.dictionary_parent_remaining -= retained.bytes();
+                    evidence.parents = Some(retained);
                 }
                 super::fields::push(sources, evidence)?;
             }

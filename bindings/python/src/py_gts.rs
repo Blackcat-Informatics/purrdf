@@ -1025,6 +1025,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_class::<crate::py_gts_sources::PyGtsSourceTerms>()?;
+    m.add_class::<crate::py_gts_shards::PyGtsShardSet>()?;
     m.add_function(wrap_pyfunction!(
         crate::py_gts_sources::select_gts_source_index,
         m
@@ -1035,6 +1036,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(
         crate::py_gts_sources::select_gts_statements,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_substrings::query_gts_attachments,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(

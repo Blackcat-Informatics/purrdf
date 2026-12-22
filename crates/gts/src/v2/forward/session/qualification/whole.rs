@@ -114,10 +114,24 @@ pub(super) fn implicit_keys(inputs: &Value) -> SignatureInputs<'_> {
 }
 
 pub(super) fn input(root: &Path, name: &str) -> Vec<u8> {
+    use std::io::{ErrorKind, Read as _};
     let path = root.join(name);
     match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Ok(bytes) => return bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => panic!("{name}: {error}"),
+    }
+    // PACKED.md names inputs stored as zstd frames in the checkout.
+    // Both job and companion digests cover the decoded bytes.
+    match fs::File::open(root.join(format!("{name}.zst"))) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            purrdf_zstd::decoding::FrameSequence::new(file, None)
+                .and_then(|mut frames| frames.read_to_end(&mut bytes))
+                .unwrap_or_else(|error| panic!("packed {name}: {error}"));
+            bytes
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
             let expanded = PathBuf::from(
                 std::env::var_os("PURRDF_GTS_QUALIFICATION_INPUTS")
                     .expect("set PURRDF_GTS_QUALIFICATION_INPUTS to the expanded input root"),
@@ -125,7 +139,7 @@ pub(super) fn input(root: &Path, name: &str) -> Vec<u8> {
             fs::read(expanded.join("vectors/v2").join(name))
                 .unwrap_or_else(|error| panic!("expanded {name}: {error}"))
         }
-        Err(error) => panic!("{name}: {error}"),
+        Err(error) => panic!("{name}.zst: {error}"),
     }
 }
 

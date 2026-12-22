@@ -158,8 +158,9 @@ independently before using their contents.
 Compacting a single segment checks the original file before writing.
 Bundle authoring also checks the members when the source declares no
 profile. The PF-bundle framing findings remain independent.
-`read_core_with_dispatch` reads either generation without checking
-generation 2 profiles. A declared Bundle needs a profile-enabled read
+`read_core_with_dispatch` and `forward::Stream::core_with_dispatch`
+read either generation without checking generation 2 profiles. A
+declared Bundle needs a profile-enabled read
 to establish the registry of its members. Use `read_with_file_outcome`
 for that check even when the core read reports no nested files.
 `read_state` describes the selected run alone.
@@ -175,8 +176,12 @@ and any signatures and checkpoint required by the acceptance policy.
 order with a closing index, parity, item offsets, and a locator. It labels
 the fold under a caller-supplied capacity before writing the opener.
 
-Use `v2::select_source_index` for a binding, statement, suppression,
-adjacency, dictionary or typed value lookup. Python exposes
+Use `v2::select_source_index` for a single binding, statement, suppression,
+adjacency, dictionary or typed value lookup. For repeated probes across
+families, open one `v2::SourceIndexRead` with `prepare` or
+`prepare_forward`. Choose entries from `indexes` and call `select_index`
+with the same audience. Only an entry of the requested family at the
+specified segment and position can narrow a scan. Python exposes
 `select_gts_source_index` and JavaScript exposes `selectGtsSourceIndex`.
 Build term operands in one `GtsSourceTerms` arena. Use `binding-term`
 in Python or `bindingTerm` in JavaScript for a literal or triple term.
@@ -300,6 +305,13 @@ An embedded assertion follows the segment's ordinary lineage and commit
 cadence. Commit the range before claiming inclusion. Moving an assertion
 to a different opener or predecessor requires a new signature.
 
+For `check_freshness`, obtain the current release from an independent
+channel that prevents rollback. Supply the actual opener for each
+checkpoint. Only valid registry 3 checkpoints with the appropriate
+grant can confirm or contradict that release. Resolve any unsupported
+carrier that could change the selection before relying on
+`Freshness::Current`. Inspect individual records with `AuthorityFrame::verify`.
+
 `SnapshotReader::open` checks the publication at an immutable extent's end.
 `BootstrapRead::Exact` fetches the locator and then its bounded segment.
 `BootstrapRead::Prefetch` can fetch both in one logical suffix of up to 429
@@ -378,6 +390,21 @@ located native frame, and each enclosing P4 frame. Each requested role-2 block c
 additional block allowance. Read the actual counters through
 `SnapshotReader::traffic`.
 
+Use `HttpSnapshot::reader` for a static resource with an independently
+known length and strong HTTP entity tag. Pass a host callback that sends
+one conditional GET per `HttpRangeRequest` and returns an `HttpRangeResponse`
+after bounded header parsing. Keep offsets as unsigned 64-bit integers.
+Disable redirects, retries, decompression and body prefetch. Record each
+range, validator, status and body transfer, including failed attempts.
+The reader admits the requested bytes before calling the host. It
+requires HTTP 206, the pinned tag, one exact Content-Range and the
+matching Content-Length before reading any body. Use a fixed-length
+single-range response without content or transfer coding. The host enforces HTTP
+message framing. A changed validator or HTTP 412 fails identity.
+HTTP 404 and 503 withhold the requested range. Withholding a required
+leaf leaves the scan incomplete. Authenticate the publication pin,
+manifest and derivation independently of the HTTP validator.
+
 Use `SnapshotWriter::write_native_layout` with a named P10 bytewise
 `SnapshotProjection` to write deterministic dictionary ranks, a named graph
 inventory and sorted quad indexes. Supply the returned manifest location to the
@@ -390,6 +417,14 @@ or an authorized certification to `check_derivation`. With the accepted binding,
 `dictionary` resolves terms in either direction and enumerates named graphs,
 including empty ones. For a quad pattern, `preferred_order` chooses an index
 and `scan` returns the matching ranks and their completeness evidence.
+
+Closing an indexed segment establishes neither a public projection nor a
+shard member. To publish a closed segment, select the authorized commit
+with `snapshot_projection`, then call `SnapshotWriter::write_native_layout`
+and `publish`. Retain the publication pin, manifest, source state and
+immutable extent. Reopen the member with `SnapshotReader::open` and
+`select`. A private source needs independent authorization before any
+public projection can be disclosed.
 
 Use `SnapshotWriter::write_shard_set` to publish independently pinned members
 in global rank intervals. The inventory writer retains one pending page per height
@@ -406,6 +441,21 @@ present. Its absence excludes only that member. A missing deciding page
 leaves the interval incomplete. Without an inverse, proving absence can
 require every forward page.
 
+Open the published set with `NativeShardSet::open` and call `inventory`
+for the pattern. Its `ShardInventory` carries the selected `ShardMember`
+records and any missing intervals. For SPARQL, pass the reconstructed
+set proof to the RDF adapter's `StrictShardProjection::certify`.
+
+A PF-rollset catalogue describes files and their ordering bounds.
+Use `v2::roll_set::CatalogueWriter::append_sealed` to derive each entry
+from a closed unit. The whole reader checks the catalogue's member
+records, ordinals, predecessors, declared digests and ordering datatype.
+Use `read_catalogue` to obtain the checked entries. Supply member files
+to `Catalogue::reconcile` to compare their actual identities with the
+chosen bindings and check adjacent order.
+Missing and inconclusive members remain distinct. A roll-set entry
+alone supplies no P10 routing or query coverage.
+
 Use `snapshot::native::compound::evaluate` to combine verified public
 scans. Bind each pattern to an accepted layout or a certified shard set.
 Answer each request with the matching native scan in the requested
@@ -414,10 +464,13 @@ same projection in semantic term order. Use global shard ranks only.
 The evaluator checks the binding before requesting the next scan and
 checks the returned manifest before using a row.
 
-An independent join reads its right side once. A bind join substitutes
-each outer solution into a new request. Existence filters keep the outer
-mapping and the deciding inner proof. Inspect `undecided` for mappings
-whose inner scan could neither supply a witness nor establish absence.
+An independent join reads its right side once. A bind join or existence
+filter substitutes each outer solution into the inner pattern. Within
+that step, equal substitutions in the same graph share a consultation.
+Every outer mapping retains its own multiplicity and the index of the
+shared evidence. Inspect `undecided` for mappings whose inner scan
+could neither supply a witness nor establish absence. These mappings
+survive later steps until a complete empty operand decides the join.
 A missing range can leave a positive witness intact. Use `ask` for that
 proof and `count` to distinguish a lower bound from an exact count.
 Proof indices refer to the primitive answers in `scans`. Keep the

@@ -15,8 +15,8 @@ use crate::v2::{
 };
 
 mod parents;
-pub(in crate::v2) use parents::ForwardParents;
-use parents::{ParentTerms, ParentWalk};
+use parents::ParentWalk;
+pub(in crate::v2) use parents::RetainedParents;
 
 /// One revision one dictionary test over handles from the supplied term fold.
 #[derive(Clone, Copy, Debug)]
@@ -36,7 +36,6 @@ pub enum DictionarySourceProbe<T = TermId> {
 /// Dictionary index evidence bound to one immutable image and audience.
 pub struct DictionarySourceRead<'a> {
     sources: SourceIndexRead<'a>,
-    parent_terms: Option<ParentTerms>,
 }
 
 purrdf_hash::debug_non_exhaustive!(['a] DictionarySourceRead<'a> {});
@@ -59,7 +58,7 @@ impl<'a> DictionarySourceRead<'a> {
         sealing: Option<&'a SealingInputs>,
         audience: &'a [u8],
     ) -> Result<Self, ReadError> {
-        let (sources, fold) = SourceIndexRead::capture(
+        let sources = SourceIndexRead::read(
             bytes,
             limits,
             signatures,
@@ -67,23 +66,7 @@ impl<'a> DictionarySourceRead<'a> {
             audience,
             SourceIndexFamily::Dictionary,
         )?;
-        let parent_terms = if let Some(fold) = fold {
-            parents::retain(
-                fold,
-                sources.entries(),
-                limits.second_generation.payload.decoded_bytes_per_read,
-            )
-            .map_err(|error| ReadError {
-                offset: sources.entries().first().map_or(0, |entry| entry.offset),
-                failure: error.into(),
-            })?
-        } else {
-            None
-        };
-        Ok(Self {
-            sources,
-            parent_terms,
-        })
+        Ok(Self { sources })
     }
 
     /// Read consecutive fragments of an immutable image and retain settled
@@ -115,10 +98,7 @@ impl<'a> DictionarySourceRead<'a> {
             audience,
             SourceIndexFamily::Dictionary,
         )?;
-        Ok(Self {
-            sources,
-            parent_terms: None,
-        })
+        Ok(Self { sources })
     }
 
     /// List admitted dictionary indexes in file order for the original audience.
@@ -185,11 +165,23 @@ impl<'a> DictionarySourceRead<'a> {
         let Some(entry) = self.sources.entry(index, audience) else {
             return Ok(SourcePlan::FULL_SCAN);
         };
-        let parents = entry
-            .forward_parents
-            .as_ref()
-            .map(ForwardParents::evidence)
-            .or_else(|| entry.parents.as_deref().zip(self.parent_terms.as_ref()));
+        self.sources
+            .select_ancestors(entry, fold, component, payload_limit, location_limit)
+    }
+}
+
+impl SourceIndexRead<'_> {
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub(super) fn select_ancestors(
+        &self,
+        entry: &super::binding_sources::SourceEvidence<'_>,
+        fold: &RdfFold,
+        component: (TripleComponent, TermId),
+        payload_limit: u64,
+        location_limit: u64,
+    ) -> Result<SourcePlan, ReadError> {
+        let index = entry.index();
+        let parents = entry.parents.as_ref().map(RetainedParents::evidence);
         let (Some((definitions, terms)), Some(payload)) = (
             parents,
             entry
@@ -205,7 +197,7 @@ impl<'a> DictionarySourceRead<'a> {
         };
         let (slot, term) = component;
         let Some(key) = (DictionarySourceProbe::ParentComponent { slot, term })
-            .key(fold, index.segment, self.sources.limits())
+            .key(fold, index.segment, self.limits())
             .map_err(allocation)?
         else {
             return Ok(SourcePlan::FULL_SCAN);
@@ -225,7 +217,7 @@ impl<'a> DictionarySourceRead<'a> {
 }
 
 impl DictionarySourceProbe {
-    fn key(
+    pub(super) fn key(
         self,
         fold: &RdfFold,
         segment: u64,

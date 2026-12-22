@@ -13,6 +13,12 @@ the wrappers are freed. Run only this named case with
 `node --test --test-name-pattern` against fresh optimized package output.
 Native Rust owns positive-update semantics, limits and proof validation.
 
+The exact package case `query errors keep their code and receipt when optional records fail`
+in `query.test.mjs` checks both the synchronous wasm-bindgen exception
+and the JSPI rejection. A host refusal to parse either optional record
+preserves the other record, the original code and the execution receipt.
+The asynchronous rejection also retains the job evidence.
+
 The exact package case `reasoning errors retain native handles across direct and query exports`
 in `reasoning-host-error.test.mjs` checks actual JavaScript exception prototypes,
 native-cause JSON properties and retained wasm-bindgen cause handles across direct,
@@ -108,6 +114,7 @@ and results so an empty JSON envelope cannot satisfy result transport.
 | --- | --- |
 | `gts-dataset.test.mjs` / `GTS dataset methods authenticate before publishing owned datasets` | The package returns owned GTS bytes, carries framing refusals across wasm-bindgen, and publishes a pinned signed dataset only with matching authentication evidence |
 | `gts-summary.test.mjs` / `selectGtsSummaries follows the frozen plans and refuses unreadable input` | The package marshals the flat key tables and test operands across wasm-bindgen, returns the frozen plans with their segment ordinals, and preserves read refusals and inconsistent key columns as JavaScript errors |
+| `gts-shards.test.mjs` / `GTS shard inputs admit byte views and return pinned evidence across WASM` | The package checks aggregate byte admission, copies immutable publications, bounds page transfers, checks BigInt workspace and returns exact publication and state pins in a query receipt |
 | `gts-sources.test.mjs` / `GTS source plans preserve full-width coordinates and native read refusals` | The package admits the original byte view before copying, keeps source positions and locations as BigInts, returns frozen signer and index evidence, and preserves the native encoded-input refusal |
 | `gts-state.test.mjs` / `GTS state ranges preserve host pins, charges and custody failures` | The package transports registry 3 pins, BigInt offsets and reservation tokens through synchronous callbacks. It returns owned bytes and preserves a thrown primitive and accumulated charges when a custody report fails. |
 | `gts-statement-sources.test.mjs` / `GTS statement probes keep nested operands after the Wasm arena wrapper is freed` | The package retains exact operands for signed posting lookup and composed statement selection, preserves unbound probes, and transports visible and whole results with full-width coordinates and counts |

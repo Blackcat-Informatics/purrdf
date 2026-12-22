@@ -24,6 +24,93 @@ use crate::v2::{
 };
 
 impl super::RdfGraph<'_> {
+    // P4 §6.2 permits folded declarations without verified bodies. Strict
+    // consumers count those failures as omissions in require_outer_content.
+    pub(super) fn require_materialized(self) -> Result<Self, ReadError> {
+        if let Some((failure, _)) = self.failed_source {
+            return Err(ReadError {
+                offset: failure.offset as usize,
+                failure: ReadFailure::SourceRead(failure),
+            });
+        }
+        if let Some(refused) = self.item_refusal {
+            return Err(ReadError {
+                offset: refused.offset,
+                failure: if refused.nesting {
+                    ReadFailure::NestingBound {
+                        limit: refused.limit,
+                    }
+                } else {
+                    ReadFailure::ItemCapacity(refused.limit)
+                },
+            });
+        }
+        if let Some(offset) = self.annotation_width_offset {
+            return Err(ReadError {
+                offset,
+                failure: ReadFailure::AnnotationWidth,
+            });
+        }
+        if let Some(offset) = self.first_content_omission {
+            let cause = self
+                .frame_failures
+                .into_iter()
+                .chain(self.opaque_items)
+                .chain(
+                    self.skipped_segments
+                        .into_iter()
+                        .map(|segment| segment.opener),
+                )
+                .chain(
+                    self.reference_findings
+                        .into_iter()
+                        .map(|finding| ReadError {
+                            offset: finding.at.offset,
+                            failure: ReadFailure::References(finding),
+                        }),
+                )
+                .find(|error| error.offset == offset);
+            return Err(cause.unwrap_or(ReadError {
+                offset,
+                failure: ReadFailure::OmittedContent,
+            }));
+        }
+        if let Some(damage) = self.framing_tail {
+            return Err(ReadError {
+                offset: damage.offset(),
+                failure: ReadFailure::FramingTail {
+                    damage,
+                    cause: self.framing_tail_cause,
+                },
+            });
+        }
+        if let Some(recovery) = self.resynchronizations.first() {
+            return Err(ReadError {
+                offset: recovery.offset,
+                failure: ReadFailure::RecoveredResync(*recovery),
+            });
+        }
+        if let Some(recovery) = self.parity_recoveries.first() {
+            return Err(ReadError {
+                offset: recovery.damage.offset(),
+                failure: ReadFailure::RecoveredParity(*recovery),
+            });
+        }
+        if let Some(refusal) = self.recovery_refusal {
+            return Err(ReadError {
+                offset: refusal.offset,
+                failure: ReadFailure::RecoveryRefused(refusal),
+            });
+        }
+        if self.rdf.has_held_rows() || self.rdf.annotation_width_exceeded() {
+            return Err(ReadError {
+                offset: 0,
+                failure: ReadFailure::OmittedContent,
+            });
+        }
+        Ok(self)
+    }
+
     /// Check every observed registry declaration before discarding file evidence.
     ///
     /// # Errors

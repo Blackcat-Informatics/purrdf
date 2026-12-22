@@ -405,6 +405,7 @@ struct Observation {
     work: Vec<Json>,
     listing: Vec<Json>,
     encoded: Result<Vec<u8>, ReadStopped>,
+    failed_read: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -445,22 +446,42 @@ fn replay(
     assert_eq!(text(&case["capacity"]["access"]), "forward");
     let (capacity, work, labelling) = limits(&case["capacity"]);
     let inputs = case.get("read");
-    let public_keys: Vec<_> = inputs.map_or_else(Vec::new, |inputs| {
+    let dispatch = inputs.is_some_and(|inputs| {
         assert_eq!(
             uint(&inputs["registry_version"]),
             crate::v2::REGISTRY_VERSION
         );
+        match text(&inputs["readers"]) {
+            "second_only" => false,
+            "first_and_second" => true,
+            other => panic!("unknown reader declaration {other}"),
+        }
+    });
+    let keyed = inputs.filter(|read| {
+        assert_eq!(
+            read.get("held_keys").is_some(),
+            read.get("trusted_keys").is_some()
+        );
+        read.get("held_keys").is_some()
+    });
+    let public_keys: Vec<_> = keyed.map_or_else(Vec::new, |inputs| {
         array(&inputs["held_keys"])
             .iter()
             .map(|key| hex::decode(text(held_fields(key)[2])).expect("held public key hex"))
             .collect()
     });
     let start = || {
-        let signatures = inputs.map_or_else(
-            || whole::implicit_keys(implicit.expect("implicit P7 key inputs")),
-            |inputs| signature_inputs(inputs, &public_keys),
-        );
-        Stream::core_with_work(capacity, work, signatures, None)
+        let signatures = match (keyed, implicit) {
+            (Some(read), None) => signature_inputs(read, &public_keys),
+            (None, Some(keys)) => whole::implicit_keys(keys),
+            (None, None) if inputs.is_some() => SignatureInputs::default(),
+            _ => panic!("missing or ambiguous P7 key inputs"),
+        };
+        if dispatch {
+            Stream::core_with_dispatch(capacity, work, signatures, None)
+        } else {
+            Stream::core_with_work(capacity, work, signatures, None)
+        }
     };
     let mut stream = start();
     let mut delivery = Delivered::default();
@@ -468,6 +489,7 @@ fn replay(
     let mut boundaries = Vec::new();
     let mut position = 0;
     let mut encoded = Ok(Vec::new());
+    let failure = inputs.and_then(|read| read.get("read_failure"));
     for point in array(&case["stream_points"]) {
         let at = uint(&point["at"]);
         let end = point["end"].as_bool().expect("declared end flag");
@@ -478,7 +500,16 @@ fn replay(
             &input[position..next],
             chunk_size,
         )
-        .and_then(|()| delivery.report(&stream, end, labelling));
+        .and_then(|()| {
+            if let Some(failure) = failure {
+                let offset = uint(&failure["offset"]);
+                assert!(at <= offset, "observation after a terminal read failure");
+                if at == offset {
+                    stream.read_failed(uint(&failure["length"]));
+                }
+            }
+            delivery.report(&stream, end, labelling)
+        });
         let report = match observed {
             Ok(report) => report,
             Err(stop) => {
@@ -518,11 +549,27 @@ fn replay(
         // The schedule names the output fields at each boundary.
         if !matches!(detail, PointDetail::Work) && point.get("segments").is_some() {
             fields.extend(prefix::details(&report));
+        } else if point.get("tag").is_some() {
+            let [tag, ..] = prefix::details(&report);
+            fields.push(tag);
         }
         points.push(Json::object(fields));
         encoded = Ok(report);
     }
-    if encoded.is_ok() && position < input.len() {
+    let mut failed_read = None;
+    if let Some(failure) = failure {
+        assert_eq!(
+            position as u64,
+            uint(&failure["offset"]),
+            "missing failure point"
+        );
+        failed_read = Some(encoded.expect("terminal read report"));
+        // P7-52 ends the stream here. Read the complete input independently.
+        let mut full = start();
+        let mut history = Delivered::default();
+        encoded = feed_to(&mut full, &mut history, input, chunk_size)
+            .and_then(|()| history.report(&full, true, labelling));
+    } else if encoded.is_ok() && position < input.len() {
         encoded = feed_to(&mut stream, &mut delivery, &input[position..], chunk_size)
             .and_then(|()| delivery.report(&stream, false, labelling));
         boundaries.push(work_record(&stream, input.len() as u64, None));
@@ -532,6 +579,7 @@ fn replay(
         work: boundaries,
         listing: delivery.listing,
         encoded,
+        failed_read,
     }
 }
 
@@ -606,6 +654,7 @@ fn observe_result(root: &Path, entry: &str, job: &Json, case: &Json, bytes: &[u8
 }
 
 fn observe_job(
+    selection: Selection<'_>,
     frozen: &Frozen,
     job: &Json,
     suite: &str,
@@ -630,6 +679,10 @@ fn observe_job(
     }
     let measured = digest(&input);
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
+    if storage::is_conversion(entry) {
+        assert_eq!(access, "whole");
+        return storage::conversions(entry, case, job, &input, suite, &measured);
+    }
     if matches!(entry, storage::CHUNKER | storage::CHOICE) {
         assert_eq!(access, "operation");
         assert_eq!(array(&job["fields"]), &[Json::from("result")]);
@@ -680,8 +733,8 @@ fn observe_job(
             ),
         ]);
     }
-    if admission::JOBS.contains(&id) {
-        return admission::observe(root, job, suite, case, &input, &measured);
+    if matches!(selection, Selection::Publication) || admission::JOBS.contains(&id) {
+        return admission::observe(frozen, job, suite, case, &input, &measured);
     }
     if entry == crate::v2::snapshot::witnesses::ENTRY
         || entry == recipient::ENTRY
@@ -767,6 +820,24 @@ fn observe_job(
         return sparse::observe(job, suite, case, &input, &measured);
     }
     if access == "whole" {
+        if matches!(selection, Selection::Primitives)
+            || entry.starts_with(storage::payloads::PREFIX)
+        {
+            assert!(matches!(array(&job["fields"]), [field] if text(field) == "result"));
+            let result = match selection {
+                Selection::Primitives => primitives::observe(entry, &input),
+                Selection::Storage => {
+                    storage::payloads::observe(frozen, entry, document, case, &input)
+                }
+                _ => panic!("unexpected standalone payload {id}"),
+            };
+            return Json::object([
+                ("id", Json::from(id)),
+                ("suite_sha256", Json::from(suite)),
+                ("input_sha256", Json::String(measured)),
+                ("result", result),
+            ]);
+        }
         return whole::observe(
             frozen,
             job,
@@ -820,6 +891,9 @@ fn observe_job(
         (result_field, Json::from(hex::encode(&result).as_str())),
         ("stream_points", Json::array(wide.points)),
     ];
+    if let Some(failed) = wide.failed_read {
+        fields.push(("failed_read_result", Json::String(hex::encode(&failed))));
+    }
     if supplemental_work {
         fields.push((
             "result",
@@ -875,6 +949,7 @@ fn registry_three_forward_results() {
 }
 
 pub(super) const PREFIX_JOBS: &[&str] = &[
+    "P7/stream-before-first-item.json#2",
     "P7/stream-chunking.json#0",
     "P7/stream-end-declared.json#0",
     "P7/stream-every-prefix.json#0",
@@ -894,6 +969,11 @@ fn forward_result(job: &Json) -> bool {
     match array(&job["fields"]) {
         [field] => text(field) == "read_result",
         [result, points] => text(result) == "read_result" && text(points) == "stream_points",
+        [result, points, failed] => {
+            text(result) == "read_result"
+                && text(points) == "stream_points"
+                && text(failed) == "failed_read_result"
+        }
         _ => false,
     }
 }
@@ -909,9 +989,13 @@ enum Selection<'a> {
     Whole,
     Storage,
     Recipient,
+    Authority,
     Sparse,
     Indexed,
-    AdmissionAndCollection,
+    Primitives,
+    Publication,
+    Admission,
+    Collection,
 }
 
 fn settings(key: &str) -> PathBuf {
@@ -931,7 +1015,7 @@ impl Frozen {
             .filter_map(|line| line.split_once("  "))
             .find_map(|(pin, name)| (name == relative).then_some(pin))
             .expect("companion input has a suite digest");
-        let bytes = fs::read(self.root.join(relative)).expect("frozen companion input");
+        let bytes = whole::input(&self.root, relative);
         assert_eq!(digest(&bytes), pin, "{relative}");
         bytes
     }
@@ -982,11 +1066,30 @@ fn registry_three_indexed_observations() {
 
 #[test]
 #[ignore = "requires the authenticated external GTS suite and current job list"]
-fn registry_three_admission_and_collection_observations() {
-    run_selection(Selection::AdmissionAndCollection);
+fn registry_three_collection_observations() {
+    run_selection(Selection::Collection);
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and selected admission jobs"]
+fn registry_three_admission_observations() {
+    run_selection(Selection::Admission);
 }
 
 const INDEXED_JOBS: usize = 422;
+const PRIMITIVE_JOBS: usize = 60;
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and primitive jobs"]
+fn registry_three_primitive_observations() {
+    run_selection(Selection::Primitives);
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and publication jobs"]
+fn registry_three_publication_observations() {
+    run_selection(Selection::Publication);
+}
 
 fn run_selection(selection: Selection<'_>) {
     let (frozen, suite) = vectors();
@@ -1000,10 +1103,22 @@ fn run_selection(selection: Selection<'_>) {
                 Some("74334afd1fc2318f3545055157b8b036a092d9a7c417dd2deb22aae61220526f")
             }
             Selection::Storage => {
-                Some("ff77f7eadf281405b76eb868cf4630f6b027126e96afbe229d79f995b4574af5")
+                Some("cded3871913c9ac712a39d688827503fc992664b7c2885ebcfff01d1ccd429d4")
             }
             Selection::Recipient => {
                 Some("8d45e79ee805537a87baaf2e6a12a0302e4ac1bf2196a83f2b2ba45ed895d380")
+            }
+            Selection::Authority => {
+                Some("0e3f9d2d4f02cbba1926eef27f32209faca558082c62de5b3d763d113c3fa3a4")
+            }
+            Selection::Admission => {
+                Some("28b5bbf76909f25d563d735bc968f549fddb5d8a8182fb233dd25021b906fb5e")
+            }
+            Selection::Primitives => {
+                Some("331a6cd68cc08d4e6bbf5f0384d97f857ec1f67c9a8390dda6aad62affeeb939")
+            }
+            Selection::Publication => {
+                Some("e878c4df26f9560960d6dd548006e3ee8d68e94669430f49828545b4c4d9b68b")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -1018,8 +1133,12 @@ fn run_selection(selection: Selection<'_>) {
             jobs.len(),
             match selection {
                 Selection::Indexed => INDEXED_JOBS,
-                Selection::Storage => 23,
+                Selection::Primitives => PRIMITIVE_JOBS,
+                Selection::Storage => 26 + storage::CONVERSIONS + storage::payloads::ROWS,
                 Selection::Recipient => 34,
+                Selection::Authority => 67,
+                Selection::Admission => 75,
+                Selection::Publication => 45,
                 _ => 4_397,
             },
             "current schedule"
@@ -1030,19 +1149,22 @@ fn run_selection(selection: Selection<'_>) {
     let mut count = 0;
     let mut differences = Vec::new();
     let mut description = None;
+    let authority =
+        matches!(selection, Selection::Authority).then(|| authority::Inputs::load(&frozen));
     for job in &jobs {
         let id = text(&job["id"]);
         let (entry, row) = id.rsplit_once('#').expect("case entry and row");
         match selection {
-            Selection::AdmissionAndCollection
-                if entry != collection::ENTRY && !admission::JOBS.contains(&id) =>
-            {
-                continue;
-            }
+            Selection::Publication if text(&job["input_file"]) != entry => continue,
+            Selection::Admission if !admission::JOBS.contains(&id) => continue,
+            Selection::Collection if entry != collection::ENTRY => continue,
             Selection::DirectForward if !forward_result(job) => continue,
             Selection::Whole if !whole::requested(job) => continue,
             Selection::Storage
-                if text(&job["access"]) != "operation" && !storage::READS.contains(&id) =>
+                if text(&job["access"]) != "operation"
+                    && !storage::READS.contains(&id)
+                    && !entry.starts_with(storage::payloads::PREFIX)
+                    && !storage::is_conversion(entry) =>
             {
                 continue;
             }
@@ -1053,6 +1175,32 @@ fn run_selection(selection: Selection<'_>) {
             description = Some((entry, frozen.description(entry)));
         }
         let (_, document) = description.as_ref().expect("loaded case description");
+        if let Some(authority) = &authority {
+            assert_eq!(text(&job["access"]), "operation");
+            assert_eq!(text(&job["scope"]), "current");
+            assert_eq!(text(&job["suite_sha256"]), suite);
+            assert_eq!(text(&job["input_file"]), entry);
+            let measured = digest(&frozen.bytes(entry));
+            assert_eq!(text(&job["input_sha256"]), measured);
+            let Some(mut fields) = authority::observe(authority, &frozen, job, document) else {
+                continue;
+            };
+            assert!(
+                fields
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .eq(array(&job["fields"]).iter().map(text))
+            );
+            fields.extend([
+                ("id", job["id"].clone()),
+                ("suite_sha256", Json::from(suite.as_str())),
+                ("input_sha256", Json::from(measured)),
+            ]);
+            writeln!(writer, "{}", json::write_compact(&Json::object(fields)))
+                .expect("write authority observation");
+            count += 1;
+            continue;
+        }
         let case = if matches!(
             entry,
             crate::v2::snapshot::witnesses::ENTRY | recipient::ENTRY
@@ -1078,6 +1226,15 @@ fn run_selection(selection: Selection<'_>) {
                 Some(inputs)
             }
             Selection::DirectForward | Selection::Forward(_)
+                if case.get("read").is_some_and(|read| {
+                    read.get("readers").is_some() && read.get("profiles").is_none()
+                }) && array(&job["fields"])
+                    .iter()
+                    .any(|field| text(field) == "stream_points") =>
+            {
+                None
+            }
+            Selection::DirectForward | Selection::Forward(_)
                 if !array(&job["fields"])
                     .iter()
                     .any(|field| text(field) == "result") =>
@@ -1096,10 +1253,30 @@ fn run_selection(selection: Selection<'_>) {
             }
             _ => None,
         };
-        let observed = observe_job(&frozen, job, &suite, case, inputs.as_ref(), document);
-        if matches!(selection, Selection::Storage) {
+        let observed = observe_job(
+            selection,
+            &frozen,
+            job,
+            &suite,
+            case,
+            inputs.as_ref(),
+            document,
+        );
+        if matches!(
+            selection,
+            Selection::Storage | Selection::Admission | Selection::Publication
+        ) {
             for field in array(&job["fields"]).iter().map(text) {
-                if observed[field] != case[field] {
+                let companion;
+                let expected =
+                    if entry == "P6/sign-composite-reproduce.json" && field == "value_sha256" {
+                        let name = text(&job["references"]["value_file"]);
+                        companion = Json::from(digest(&frozen.bytes(name)));
+                        &companion
+                    } else {
+                        &case[field]
+                    };
+                if &observed[field] != expected {
                     differences.push((id, field));
                 }
             }
@@ -1112,11 +1289,16 @@ fn run_selection(selection: Selection<'_>) {
         match selection {
             Selection::Forward(expected) => expected.len(),
             Selection::Whole => 2_443,
-            Selection::Storage => storage::READS.len() + 8,
+            Selection::Storage =>
+                storage::READS.len() + 8 + storage::CONVERSIONS + storage::payloads::ROWS,
             Selection::Recipient => 34,
-            Selection::DirectForward => 89,
+            Selection::Authority => 46,
+            Selection::DirectForward => 90,
             Selection::Sparse => 100,
-            Selection::AdmissionAndCollection => admission::JOBS.len() + 9,
+            Selection::Admission => admission::JOBS.len(),
+            Selection::Publication => 19,
+            Selection::Collection => 9,
+            Selection::Primitives => PRIMITIVE_JOBS,
             Selection::Indexed => INDEXED_JOBS,
         },
         "selected observation count"
@@ -1124,7 +1306,7 @@ fn run_selection(selection: Selection<'_>) {
     writer.flush().expect("flush observations");
     assert!(
         differences.is_empty(),
-        "storage differences {differences:?}"
+        "observation differences {differences:?}"
     );
 }
 
@@ -1139,6 +1321,7 @@ fn registry_three_forward_work_observations() {
 }
 
 mod admission;
+mod authority;
 mod budget;
 mod collection;
 mod compound;
@@ -1149,6 +1332,7 @@ mod locator;
 mod paged;
 mod payload;
 mod prefix;
+mod primitives;
 mod proofs;
 mod publication;
 mod recipient;
