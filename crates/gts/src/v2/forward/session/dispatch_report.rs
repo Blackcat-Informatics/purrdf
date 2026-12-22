@@ -32,6 +32,23 @@ impl<'keys> Stream<'keys> {
         stream
     }
 
+    /// Start a forward read of either generation without checking application profiles.
+    ///
+    /// A generation 1 input delegates to the first-generation reader. A
+    /// generation 2 input reports declared profiles as unchecked. This
+    /// declaration also applies to restarts and temporary end projections.
+    #[must_use]
+    pub fn core_with_dispatch(
+        limits: crate::v2::ReadCapacity,
+        work: crate::v2::ReadWork,
+        signatures: crate::v2::SignatureInputs<'keys>,
+        sealing: Option<&'keys crate::v2::sealing::SealingInputs>,
+    ) -> Self {
+        let mut stream = Self::with_work(limits, work, signatures, sealing);
+        stream.readers = ReaderClaim::CoreWithDispatch;
+        stream
+    }
+
     /// Write a populated forward read result from a caller's result point.
     ///
     /// Use the cursor after calling [`Self::result_delta`] on this stream,

@@ -8,6 +8,8 @@ pub(super) use cipher::hmac;
 #[cfg(test)]
 pub(super) use cipher::qualification;
 mod inner;
+#[cfg(test)]
+pub(super) use inner::tests::plain;
 mod keys;
 mod member_layout;
 mod members;

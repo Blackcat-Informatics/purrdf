@@ -16,6 +16,107 @@ use crate::dataset::GtsReadLimits;
 use crate::gts_summary::{copy_identifier, gts_error_to_js, signature_inputs};
 use crate::operation::native_diagnostic_to_js;
 
+/// Run SPARQL with declared binding, byte-offset and physical statement predicates.
+/// The key columns and audience follow the substring search contract.
+///
+/// # Errors
+/// Throws on a transfer, read, search, query or result encoding failure.
+#[wasm_bindgen(js_name = queryGtsAttachments)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::needless_pass_by_value,
+    reason = "the typed ABI takes an owned optional IRI alongside the query and trust columns"
+)]
+pub fn query_gts_attachments(
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] data: &JsValue,
+    audience: &[u8],
+    query: &str,
+    binding_iri: &str,
+    indexed: bool,
+    read_limits: &GtsReadLimits,
+    hit_iri: Option<String>,
+    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] literal: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] probe_limit: &JsValue,
+    held_key_ids: &[u8],
+    held_algorithms: &[u8],
+    held_public_keys: &[u8],
+    held_public_key_lengths: &[u32],
+    trusted_key_ids: &[u8],
+    occurrence_iri: Option<String>,
+    count_iri: Option<String>,
+    statement: Option<crate::gts_sources::GtsStatementPattern>,
+) -> Result<String, JsValue> {
+    use crate::gts_sources::{bigint, capture_error};
+    use crate::host::{ByteCaptureError, CapturedBytes};
+    let limits = read_limits.inner;
+    let probe_limit = bigint(probe_limit)?;
+    let signatures = signature_inputs(
+        held_key_ids,
+        held_algorithms,
+        held_public_keys,
+        held_public_key_lengths,
+        trusted_key_ids,
+    )?;
+    let literal =
+        CapturedBytes::capture(literal, limits.total_decoded_bytes).map_err(
+            |error| match error {
+                ByteCaptureError::Limit { .. } => {
+                    JsError::new("attachment literal exceeds the decoded byte limit").into()
+                }
+                other => capture_error(other, limits),
+            },
+        )?;
+    let search = hit_iri.as_deref().map(|iri| purrdf::gts::AttachmentSearch {
+        iri,
+        literal: &literal.bytes,
+        probe_limit,
+        max_bytes: limits.total_decoded_bytes,
+        max_matches: limits.rows,
+    });
+    let input = CapturedBytes::capture(data, limits.encoded_input_bytes)
+        .map_err(|cause| capture_error(cause, limits))?;
+    let terms;
+    let statements = match (
+        occurrence_iri.as_deref(),
+        count_iri.as_deref(),
+        statement.as_ref(),
+    ) {
+        (None, None, None) => None,
+        (Some(occurrence_iri), Some(count_iri), Some(statement)) => {
+            terms = statement.operands()?;
+            Some(purrdf::gts::StatementRelations {
+                occurrence_iri,
+                count_iri,
+                operands: terms.fold(),
+                pattern: statement.pattern(),
+                payload_limit: limits.total_decoded_bytes as u64,
+                location_limit: limits.rows as u64,
+            })
+        }
+        _ => {
+            return Err(
+                JsError::new("supply both statement predicates and a pattern together").into(),
+            );
+        }
+    };
+    let relations = purrdf::gts::AttachmentRelations {
+        binding_iri,
+        search,
+        statements,
+        indexed,
+    };
+    let answer = purrdf::gts::query_gts_attachments(
+        &input.bytes,
+        audience,
+        limits,
+        &signatures,
+        relations,
+        query,
+    )
+    .map_err(native_diagnostic_to_js)?;
+    crate::operation::native_json(&answer).map_err(gts_error_to_js)
+}
+
 /// The plan, exact coverage and match offsets for one GTS substring request.
 #[wasm_bindgen]
 #[derive(Debug)]

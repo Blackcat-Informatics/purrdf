@@ -152,6 +152,8 @@ import init, {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
+  GtsShardInputs as WasmGtsShardInputs,
+  GtsShardSet,
   selectGtsSourceIndex as wasmSelectGtsSourceIndex,
   accessGtsState as wasmAccessGtsState,
   verifyGtsReceipt as wasmVerifyGtsReceipt,
@@ -166,6 +168,7 @@ import init, {
   admitGtsSubstringRequests,
   probeGtsSubstringPlans as probeGtsSubstringPlansNative,
   probeGtsSubstrings as probeGtsSubstringsNative,
+  queryGtsAttachments as queryGtsAttachmentsNative,
   searchGtsJoinedSubstrings as searchGtsJoinedSubstringsNative,
   GtsJoinedSubstringResult,
   GtsSubstringDecision,
@@ -179,7 +182,7 @@ import init, {
   flattenDocument,
   frameDocument,
 } from "./pkg/purrdf_wasm.js";
-import { captureGtsColumn } from "./pkg/purrdf_bytes.mjs";
+import { captureBytes, captureGtsColumn } from "./pkg/purrdf_bytes.mjs";
 import {
   assertAsyncQueries,
   assertNotPoisoned,
@@ -213,6 +216,37 @@ function selectGtsStatements(...args) {
 }
 
 // The generated argument conversions can run before the native poison gate.
+function shardPin(value) {
+  const pin = captureBytes(value);
+  if (pin.length !== 32) throw new RangeError("GTS shard pins require 32 bytes");
+  return pin;
+}
+
+class GtsShardInputs extends WasmGtsShardInputs {
+  constructor(limits) {
+    assertNotPoisoned();
+    super(limits);
+  }
+
+  add(publication, state, bytes, source) {
+    assertNotPoisoned();
+    return super.add(shardPin(publication), shardPin(state), bytes, source);
+  }
+
+  certify(history, projection, pages) {
+    assertNotPoisoned();
+    const [view, count] = captureGtsColumn(pages, "BigUint64Array");
+    if (count > 16) throw new RangeError("GTS shard sets accept at most four page families");
+    return super.certify(shardPin(history), projection, view);
+  }
+}
+
+const queryShards = GtsShardSet.prototype.queryJson;
+GtsShardSet.prototype.queryJson = function (...args) {
+  assertNotPoisoned();
+  return queryShards.apply(this, args);
+};
+
 for (const name of [
   "bindingIri", "bindingTerm", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange",
   "statementReifier", "statementTarget", "statementComponent", "annotationPredicate", "annotationObject",
@@ -987,22 +1021,10 @@ function abortRejection(signal, message) {
  * for a deadline, a `NotAcceptableError` for a result no acceptable format carries.
  * Every error this builds carries the job's evidence as `error.evidence.async`.
  */
-/** Copy request evidence and its native owner before the existing runner frees the job. */
-function attachCanonicalization(error, job) {
-  const receipts = job.errorCanonicalizationJson;
-  if (receipts !== undefined) error.canonicalizationJson = receipts;
-  const fields = job.errorNativeCauseJson;
-  if (fields !== undefined) error.nativeCauseJson = fields;
-  const cause = job.errorNativeCause;
-  if (cause !== undefined) error.nativeCause = cause;
-  return error;
-}
-
 function jobFailure(job, signal) {
   const kind = job.errorKind;
   const code = job.errorCode;
   const message = job.errorMessage ?? `the asynchronous operation failed (${kind})`;
-  const evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
   let error;
   switch (kind) {
     case "cancelled":
@@ -1020,14 +1042,35 @@ function jobFailure(job, signal) {
       break;
   }
   error.code = code;
-  const diagnosticJson = job.errorDiagnosticJson;
-  if (diagnosticJson !== undefined) error.diagnostic = JSON.parse(diagnosticJson);
-  const presentation = job.errorPresentation;
-  if (presentation !== undefined) error.presentation = JSON.parse(presentation);
+  attachJobEvidence(error, job);
+  attachField(error, "diagnostic", () => job.errorDiagnosticJson, JSON.parse);
+  attachField(error, "presentation", () => job.errorPresentation, JSON.parse);
+  return error;
+}
+
+// A secondary failure belongs beside the operation error. A poisoned instance
+// cannot serve any more requests, including the remaining evidence getters.
+function attachField(error, name, read, decode) {
+  try {
+    const value = read();
+    if (value !== undefined) error[name] = decode ? decode(value) : value;
+  } catch (failure) {
+    if (isPoisoned()) throw failure;
+    error[name + "Error"] = failure;
+  }
+}
+
+function attachJobEvidence(error, job) {
+  error.evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
   const receipt = job.errorExecutionReceiptJson;
-  if (receipt !== undefined) error.executionReceipt = JSON.parse(receipt);
-  error.evidence = evidence;
-  return attachCanonicalization(error, job);
+  if (receipt !== undefined) {
+    attachField(error, "executionReceipt", () => receipt, JSON.parse);
+    if (error.executionReceipt === undefined) error.executionReceiptJson = receipt;
+  }
+  const receipts = job.errorCanonicalizationJson;
+  if (receipts !== undefined) error.canonicalizationJson = receipts;
+  attachField(error, "nativeCauseJson", () => job.errorNativeCauseJson);
+  attachField(error, "nativeCause", () => job.errorNativeCause);
 }
 
 /**
@@ -1104,10 +1147,8 @@ function shaclRefusalFailure(job, signal) {
   if (job.errorKind === "error") {
     const refusal = job.takeShaclRefusal() ?? job.takeShaclImportError();
     if (refusal !== undefined) {
-      const receipt = job.errorExecutionReceiptJson;
-      if (receipt !== undefined) refusal.executionReceipt = JSON.parse(receipt);
-      refusal.evidence = { async: asyncEvidenceToObject(job.takeEvidence()) };
-      return attachCanonicalization(refusal, job);
+      attachJobEvidence(refusal, job);
+      return refusal;
     }
   }
   return jobFailure(job, signal);
@@ -1786,6 +1827,44 @@ export async function streamToDataset(quadStream) {
   return sink.finish();
 }
 
+export function queryGtsAttachments(
+  bytes, audience, query, bindingIri, indexed, readLimits, search,
+  heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  statements = null,
+) {
+  assertNotPoisoned();
+  if (typeof indexed !== "boolean") throw new TypeError("indexed must be a boolean");
+  const [image] = captureGtsColumn(bytes, "Uint8Array");
+  const [scope, ...keys] = captureGtsAudienceAndKeys(
+    audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+  const [iri, literal, limit] = search === null ? [undefined, new Uint8Array(), 0n] : search;
+  if (search !== null && typeof iri !== "string") throw new TypeError("expected a hit predicate IRI");
+  const [needle] = captureGtsColumn(literal, "Uint8Array");
+  let occurrence, count, pattern;
+  if (statements !== null) {
+    if (!Array.isArray(statements) || statements.length < 4 || statements.length > 6) {
+      throw new TypeError("expected statement predicates, terms and a pattern");
+    }
+    occurrence = statements[0];
+    count = statements[1];
+    if (typeof occurrence !== "string" || typeof count !== "string") {
+      throw new TypeError("expected two statement predicate IRIs");
+    }
+    const components = statements[3];
+    if (!Array.isArray(components) || components.length !== 3) {
+      throw new TypeError("expected three statement components");
+    }
+    pattern = new GtsStatementPattern(
+      statements[2], components[0], components[1], components[2], statements[4], statements[5],
+    );
+  }
+  return queryGtsAttachmentsNative(
+    image, scope, query, bindingIri, indexed, readLimits, iri, needle, limit, ...keys,
+    occurrence, count, pattern,
+  );
+}
+
 function probeGtsSubstrings(
   bytes, audience, coordinates, memberPresent, targetDigests, literalLengths,
   literals, readLimits, maxRequests, maxMatches, maxLiteralBytes, heldKeyIds, heldAlgorithms,
@@ -1991,6 +2070,8 @@ export {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
+  GtsShardInputs,
+  GtsShardSet,
   selectGtsSourceIndex,
   accessGtsState,
   verifyGtsReceipt,

@@ -8,6 +8,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 
 ## Automatic
 
+- `v2::AttachmentRead` retains visible file lines, reference evidence,
+  verified blobs and clear unit indexes together. It maps a declaration
+  to its first verified body. Only an index for that exact occurrence
+  can exclude a scan. Search a recipe over the verified reconstruction
+  so a match can cross a chunk boundary. `read_indexed` also retains
+  physical statement occurrences and all six source families. This
+  shares one file read and term arena across attachment and statement
+  probes. Use `read` to omit these extra tables.
+
 - A Files extraction plan borrows verified blob bytes and retains the
   mapped components and operation indices. Preflight holds seven name
   comparisons per sibling and releases those sets before construction.
@@ -145,7 +154,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   input can resolve its terms through the settled prefix.
 - **Source selection from settled reads.** The binding, statement, suppression,
   adjacency, dictionary and typed value selectors retain at most one
-  directory entry per admitted index of the selected family. Whole reads
+  directory entry per admitted index of the selected family.
+  `SourceIndexRead` retains all six families in one directory for mixed
+  probes. This keeps more postings live than a single family lookup.
+  It shares the file read, signer checks and dictionary parent budget.
+  Whole reads
   borrow verified posting payloads from the immutable image. Forward reads
   own the payloads used in verified comparisons, including after link healing
   or replay. The item and decoded-byte limits bound this retained evidence.
@@ -181,9 +194,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   its earlier charge is released before admitting the candidate. If the
   candidate does not fit, ancestor lookup scans and direct lookup can still
   use the verified postings. An allocator refusal while preparing a
-  candidate returns an error. The forward read copies each index's reachable
-  terms from its comparison arena, including terms from an earlier
-  dictionary prefix. Term handles stay local to that index.
+  candidate returns an error. Both readers charge each index separately
+  for its parent mappings and reachable terms. They copy these terms
+  from the comparison arena, including terms from an earlier dictionary
+  prefix. Repeated terms in separate indexes consume separate space.
+  A later refusal leaves earlier evidence available.
   The walk visits each parent identity once, keeps its physical aliases, and
   charges each posting lookup against the shared payload limit.
   Typed value probes admit the encoded range before deriving ordered keys.
@@ -540,14 +555,25 @@ explicit trusted-input choice.
   no mirror.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
   without concatenating its chunks.
+- **HTTP range reads.** The direct and HTTP transports share one request
+  budget and reserve one exact output buffer per admitted range. A fixed
+  length and strong validator let the host reject a changed representation
+  before consuming a response body. The HTTP reader retains no response
+  cache. Use the existing exact or suffix bootstrap according to the byte
+  and request limits.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
   workspace, physical requests, decoded bytes and output allocations across page
   sizes and quad orders; use it to pick a page size for your access pattern.
 - **Compound scans.** `snapshot::native::compound::evaluate` retains each
   consulted answer and one proof per observed mapping. An independent
-  join bounds pair comparisons separately from output rows. A bind join
-  trades those comparisons for a scan per outer mapping. Set the scan
+  join bounds pair comparisons separately from output rows. A correlated
+  step keeps a table of the distinct substituted patterns and their
+  witnesses until the step ends. A bind join retains all matching rows.
+  Existence filters retain at most the first matching witness per pattern.
+  A repeated substitution reuses even an incomplete result. Set the scan
   limit for the entire plan and keep the physical reader budget cumulative.
+  Use the `repeated` cases in `benches/v2_native_snapshot.rs` to compare
+  an independent join with a bind join over the same named graph.
   A distinct projection uses a set of borrowed mappings during reduction.
 
 ## Payload reuse
@@ -721,6 +747,12 @@ repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
   offered, so a list with repeated entries pays for every repetition. The
   canonical check of a segment that claims the canonical form pays the labelling
   of its own fold a second time, as one debit and without a second run.
+- P9 conversion charges a single labelling credit across the mapped
+  source, compaction and all three runs of the result read. It keeps
+  the size and weight limits of each read separate. The caller can
+  cancel with `reader::convert_with_stop` at stage boundaries and
+  before debits. A proof holder reads the result independently with
+  the ordinary P7 stages.
 - A forward read (`forward::Stream::with_work`) holds the cryptographic credit
   only, because it runs no labelling. It debits the key-input schedule when the
   stream is created, and the key resolutions, openings and signature checks of

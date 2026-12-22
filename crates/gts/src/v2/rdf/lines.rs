@@ -88,10 +88,6 @@ impl RdfFold {
         (self.terms, self.lines)
     }
 
-    pub(in crate::v2) fn into_terms(self) -> impl Iterator<Item = Term<'static>> {
-        self.terms.into_terms()
-    }
-
     /// Terms in handle order, with each dependency before the term that uses it.
     pub fn terms(&self) -> impl DoubleEndedIterator<Item = &Term<'static>> + ExactSizeIterator {
         self.terms.terms()

@@ -254,6 +254,7 @@ impl RdfGraph<'_> {
             && self.skipped_segments.is_empty()
             && self.left_out == 0
             && self.first_content_omission.is_none()
+            && self.first_incomplete_blob.is_none()
             && self.annotation_width_offset.is_none()
             && self.item_refusal.is_none()
             && self.source_read_failure().is_none()

@@ -13,7 +13,7 @@ use crate::v2::fields::push;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::{
     Line, RdfFold, ReadError, ReadFailure, ReadGraph, ReadLimits, SignatureInputs, SourceDecision,
-    SourceIndexEntry, StatementSourceProbe, Term, TermId, TripleComponent,
+    SourceIndexEntry, SourceIndexFamily, StatementSourceProbe, Term, TermId, TripleComponent,
 };
 
 /// A statement pattern over handles from a single operand fold.
@@ -130,9 +130,13 @@ impl StatementMatches<'_> {
 
 /// Resolved statement rows and signed index evidence for one immutable image.
 pub struct StatementQueryRead<'a> {
-    sources: SourceIndexRead<'a>,
-    rows: StatementRows,
+    evidence: StatementEvidence<'a>,
     fold: RdfFold,
+}
+
+pub(super) struct StatementEvidence<'a> {
+    pub(super) sources: SourceIndexRead<'a>,
+    rows: StatementRows,
 }
 
 purrdf_hash::debug_non_exhaustive!(['a] StatementQueryRead<'a> {});
@@ -162,6 +166,37 @@ impl<'a> StatementQueryRead<'a> {
             return Ok(None);
         };
         let mut graph = graph.require_complete_content()?;
+        Ok(Some(Self {
+            evidence: StatementEvidence::take(&mut graph, limits, audience)?,
+            fold: graph.rdf,
+        }))
+    }
+
+    /// Match component tests on single binding rows and join annotations by
+    /// resolved reifier across the file. An annotation test requires a
+    /// matching annotation for each returned binding. Visible selection
+    /// excludes suppressed rows before joining. Whole selection retains
+    /// their suppression verdicts and original annotation counts.
+    ///
+    /// Missing or insufficient index evidence leaves affected rows eligible
+    /// for exact matching. This method uses only evidence and rows admitted
+    /// by the prepared read.
+    ///
+    /// # Errors
+    /// Returns a native probe or allocation failure.
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub fn select(&self, query: StatementQuery<'_>) -> Result<StatementMatches<'_>, ReadError> {
+        self.evidence.select(&self.fold, query)
+    }
+}
+
+impl<'a> StatementEvidence<'a> {
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub(super) fn take(
+        graph: &mut super::RdfGraph<'a>,
+        limits: ReadLimits,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadError> {
         let mut rows = graph.statement_rows.take().ok_or(ReadError {
             offset: 0,
             failure: ReadFailure::MissingContent,
@@ -183,42 +218,29 @@ impl<'a> StatementQueryRead<'a> {
         {
             row.hidden = graph.references.visible.hides_line(row.line);
         }
-        let sources = SourceIndexRead::from_evidence(
-            audience,
-            limits,
-            graph
-                .source_indexes
-                .take()
-                .map_or_else(Vec::new, |(_, entries)| entries),
-        );
-        Ok(Some(Self {
-            sources,
-            rows,
-            fold: graph.rdf,
-        }))
+        // A refused, unused value can withhold the directory while leaving
+        // every source row readable. In that case no interval can be pruned.
+        let entries = graph
+            .source_indexes
+            .take()
+            .map_or_else(Vec::new, |(_, entries)| entries);
+        let sources = SourceIndexRead::from_evidence(audience, limits, entries);
+        Ok(Self { sources, rows })
     }
 
-    /// Match component tests on single binding rows and join annotations by
-    /// resolved reifier across the file. An annotation test requires a
-    /// matching annotation for each returned binding. Visible selection
-    /// excludes suppressed rows before joining. Whole selection retains
-    /// their suppression verdicts and original annotation counts.
-    ///
-    /// Missing or insufficient index evidence leaves affected rows eligible
-    /// for exact matching. This method uses only evidence and rows admitted
-    /// by the prepared read.
-    ///
-    /// # Errors
-    /// Returns a native probe or allocation failure.
     #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
-    pub fn select(&self, query: StatementQuery<'_>) -> Result<StatementMatches<'_>, ReadError> {
+    pub(super) fn select<'f>(
+        &self,
+        fold: &'f RdfFold,
+        query: StatementQuery<'_>,
+    ) -> Result<StatementMatches<'f>, ReadError> {
         let probes = query.pattern.probes();
         let mut bindings = RowRanges::all(&self.rows.bindings).map_err(query_allocation)?;
         let mut annotations = RowRanges::all(&self.rows.annotations).map_err(query_allocation)?;
         let mut segment = None;
         let mut keys = [None; 5];
         for evidence in self.sources.entries() {
-            if !evidence.restricts() {
+            if evidence.index().family != SourceIndexFamily::Statement || !evidence.restricts() {
                 continue;
             }
             let index = evidence.index();
@@ -253,8 +275,7 @@ impl<'a> StatementQueryRead<'a> {
                 }
             }
         }
-        let resolved =
-            resolve_operands(query.operands, &self.fold, probes).map_err(query_allocation)?;
+        let resolved = resolve_operands(query.operands, fold, probes).map_err(query_allocation)?;
         let mut rows = Vec::new();
         let mut examined = 0;
         for &row in bindings
@@ -267,8 +288,7 @@ impl<'a> StatementQueryRead<'a> {
                 && probes.iter().zip(resolved).all(|(&probe, resolved)| {
                     probe.is_none_or(|probe| {
                         !applies(probe, row.line)
-                            || resolved
-                                .is_some_and(|id| matches_row(probe, id, row.line, &self.fold))
+                            || resolved.is_some_and(|id| matches_row(probe, id, row.line, fold))
                     })
                 })
             {
@@ -279,7 +299,7 @@ impl<'a> StatementQueryRead<'a> {
         rows.sort_unstable_by_key(StatementOccurrence::position);
         Ok(StatementMatches {
             rows,
-            fold: &self.fold,
+            fold,
             examined,
         })
     }

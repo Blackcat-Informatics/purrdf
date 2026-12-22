@@ -10,6 +10,17 @@ mod lua;
 mod meter;
 mod wasm;
 
+#[cfg(test)]
+pub(super) use lua::calculate;
+#[cfg(test)]
+pub(super) use wasm::arithmetic;
+
+#[cfg(test)]
+std::thread_local! {
+    pub(in crate::v2) static ENTRY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static READ_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 use super::{
     Access, Digest, Error, Head, Invocation, Meter, Operation, Release, Request, Resource, Storage,
     ValueName, observation::FieldRange, protection::Plain,

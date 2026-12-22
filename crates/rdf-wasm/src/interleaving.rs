@@ -91,6 +91,18 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
+        file: "crates/gts/src/v2/state/guest/mod.rs",
+        name: "ENTRY_CALLS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/gts/src/v2/state/guest/mod.rs",
+        name: "READ_BYTES",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
         file: "crates/gts/src/v2/frame.rs",
         name: "BODY_BYTES",
         safety: Safety::NotCompiledIn,
@@ -99,6 +111,18 @@ pub const LEDGER: &[ThreadLocal] = &[
     ThreadLocal {
         file: "crates/gts/src/v2/header/resync.rs",
         name: "MARKER_STEPS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/gts/src/v2/payload.rs",
+        name: "DECOMPRESSIONS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/gts/src/v2/payload.rs",
+        name: "REFERENCE_LOOKUPS",
         safety: Safety::NotCompiledIn,
         reason: TEST_ONLY,
     },

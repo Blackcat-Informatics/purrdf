@@ -147,7 +147,7 @@ impl<'a> AdjacencySourceRead<'a> {
 }
 
 impl AdjacencySourceProbe {
-    fn key(
+    pub(super) fn key(
         self,
         fold: &RdfFold,
         segment: u64,

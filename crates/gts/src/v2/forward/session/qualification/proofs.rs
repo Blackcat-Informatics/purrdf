@@ -25,7 +25,7 @@ pub(super) const ENTRIES: [&str; 6] = [
     RANGE_FILE,
 ];
 
-fn label(finding: Finding) -> &'static str {
+pub(super) fn label(finding: Finding) -> &'static str {
     match finding {
         Finding::Holds(Assertion::Inclusion) => "proof_holds/inclusion",
         Finding::Holds(Assertion::Consistency) => "proof_holds/consistency",
