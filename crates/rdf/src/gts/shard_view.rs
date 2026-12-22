@@ -685,7 +685,9 @@ where
     fn subject_join_headroom(&self, arms: usize) -> Option<u64> {
         // Model the native scan's push growth. All arms can retain a full
         // buffer and one can still be replacing its previous allocation.
-        let Ok(bound) = usize::try_from(self.set.counts()[1]) else {
+        // The scanner checks its row limit before appending a match.
+        let rows = self.set.counts()[1].min(self.limits.rows as u64);
+        let Ok(bound) = usize::try_from(rows) else {
             return Some(0);
         };
         let (mut previous, mut capacity) = (0, 0);

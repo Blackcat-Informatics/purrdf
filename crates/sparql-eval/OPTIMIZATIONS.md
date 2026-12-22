@@ -26,9 +26,11 @@ contract; this file covers cost.
   If the view reports available workspace, the planner estimates the
   concrete three-stream boxes, multiway probe array, active bindings
   and allocation controls before opening the driver. Streaming retains
-  its projection before this estimate. A tight estimate
-  selects ordinary evaluation. This check cannot predict later result
-  growth or concurrent reads. Each allocation still needs admission.
+  its projection before this estimate. After the driver opens, the
+  planner checks again with cold transport data and the driver buffer
+  already charged. A tight estimate selects ordinary evaluation before
+  the first cursor box. Later result growth and concurrent reads still
+  require admission. A failed source read stops the operation.
 
 - **Interned evaluation.** Constants resolve to a dataset id once; solutions are compared as
   integers; a computed `FILTER`/`BIND` value that already exists in the dataset is promoted

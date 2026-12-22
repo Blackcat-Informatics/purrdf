@@ -81,10 +81,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   the dependent cursor copies only the matching run in
   global SPOG order. The copy costs one row buffer but leaves the whole
   arm available for eviction. A cache miss requires a point read.
-  Before opening an ordered join, allow for the manifest's total
-  quad count per arm, including spare capacity and buffer replacement.
-  This can select ordinary probes for a selective
-  query on a large publication with a tight workspace limit.
+  Before opening an ordered join, bound each arm by the smaller of
+  the manifest quad count and the per-probe row limit. Include spare
+  capacity and buffer replacement. A tight workspace limit can select
+  ordinary probes even for a selective query.
   Use `evidence.scans` to compare
   repeated work with the additional peak workspace.
 

@@ -177,7 +177,7 @@ pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
     let driver_arm = required_arm(driver)?;
     let retained = prepare()?;
     let width = program.working.len();
-    if let Some(room) = ctx.dataset.subject_join_headroom(patterns.len()) {
+    let setup = if let Some(room) = ctx.dataset.subject_join_headroom(patterns.len()) {
         // Infer the concrete three-stream box layout without opening a scan.
         fn scan_bytes<S>(_: impl FnOnce() -> Option<S>) -> u64 {
             size_of::<S>() as u64
@@ -201,10 +201,27 @@ pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
         if required > room {
             return Ok(None);
         }
-    }
-    let Some(driver_scan) = driver_arm.open(ctx, None, None)? else {
+        Some(required)
+    } else {
+        None
+    };
+    let Some(rows) = ctx
+        .dataset
+        .checked_read(|_| driver_arm.rows(ctx.dataset, None, None))
+        .map_err(|error| ctx.workspace.source_error(error))?
+    else {
         return Ok(None);
     };
+    // Cold reads may retain member handles and authenticated transport
+    // ranges. The driver buffer now counts as live. Recheck the remaining
+    // arms before charging the first evaluator box or yielding a binding.
+    if let Some(required) = setup
+        && let Some(room) = ctx.dataset.subject_join_headroom(patterns.len() - 1)
+        && required > room
+    {
+        return Ok(None);
+    }
+    let driver_scan = Scan::new(rows, &ctx.growth)?;
     let probes = match &patterns[1..] {
         [only] => Probes::One(Probe::new(required_arm(only)?)),
         many => {
@@ -239,16 +256,9 @@ impl<I: ViewTermId> Arm<I> {
         first: Option<I>,
         last: Option<I>,
     ) -> Result<Option<Scan<'a, I>>, EvalError> {
-        let Some(rows) = self.rows(ctx.dataset, first, last) else {
-            return Ok(None);
-        };
-        let rows = WorkspaceBox::new_admitted(rows, &ctx.growth)?
-            .coerce(|rows| -> Box<dyn SubjectOrderedScan<I> + 'a> { rows });
-        Ok(Some(Scan {
-            rows,
-            head: None,
-            ended: false,
-        }))
+        self.rows(ctx.dataset, first, last)
+            .map(|rows| Scan::new(rows, &ctx.growth))
+            .transpose()
     }
 }
 
@@ -258,7 +268,20 @@ struct Scan<'a, I: ViewTermId> {
     ended: bool,
 }
 
-impl<I: ViewTermId> Scan<'_, I> {
+impl<'a, I: ViewTermId> Scan<'a, I> {
+    fn new(
+        rows: impl SubjectOrderedScan<I> + 'a,
+        growth: &crate::WorkspaceCapability,
+    ) -> Result<Self, EvalError> {
+        let rows = WorkspaceBox::new_admitted(rows, growth)?
+            .coerce(|rows| -> Box<dyn SubjectOrderedScan<I> + 'a> { rows });
+        Ok(Self {
+            rows,
+            head: None,
+            ended: false,
+        })
+    }
+
     fn peek<D: DatasetView<Id = I> + Sync>(
         &mut self,
         ctx: &EvalCtx<'_, D>,
