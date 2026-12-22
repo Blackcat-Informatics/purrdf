@@ -644,8 +644,8 @@ impl ParentCapture {
         Ok(())
     }
 
-    pub(in crate::v2) fn into_entries(self) -> Option<(u64, Vec<ParentDefinition>)> {
-        self.entries.map(|entries| (self.remaining, entries))
+    pub(in crate::v2) fn into_entries(self) -> Option<Vec<ParentDefinition>> {
+        self.entries
     }
 }
 

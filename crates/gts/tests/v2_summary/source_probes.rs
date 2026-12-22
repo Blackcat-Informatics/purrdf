@@ -2466,8 +2466,9 @@ fn adjacency_source_probes_admit_explicit_empty_graphs() {
 #[test]
 fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     use purrdf_gts::v2::{
-        DictionarySourceProbe, DictionarySourceRead, HeldKey, Line, RdfFold, SignatureInputs,
-        SourceDecision, Term, TripleComponent,
+        BindingSourceProbe, DictionarySourceProbe, DictionarySourceRead, HeldKey, Line, RdfFold,
+        SignatureInputs, SourceDecision, SourceIndexRead, SourceIndexRequest, SourceSelectionProbe,
+        Term, TripleComponent,
     };
     use purrdf_hash::hex::{decode, decode_32};
 
@@ -2660,6 +2661,55 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     assert_eq!(ancestors.locations, [[0, 6], [0, 7]]);
     assert_eq!(ancestors.signer, Some(key_id));
     assert_eq!(walk(&forward, exact, 2), ancestors);
+    // The same physical directory can serve mixed probes. Coordinates
+    // from another family must never authorize an empty answer.
+    let binding = &case["result"]["plans"][0];
+    for directory in [
+        SourceIndexRead::prepare(SOURCE_ALL, limits, &signatures(), None, audience).unwrap(),
+        SourceIndexRead::prepare_forward(
+            SOURCE_ALL,
+            NonZeroUsize::MIN,
+            limits,
+            signatures(),
+            None,
+            audience,
+        )
+        .unwrap(),
+    ] {
+        let request = SourceIndexRequest {
+            segment: index.segment,
+            position: index.position,
+            probe: SourceSelectionProbe::DictionaryAncestors(
+                &ancestor_terms,
+                TripleComponent::Object,
+                leaf,
+            ),
+            payload_limit: exact,
+            location_limit: 2,
+        };
+        assert_eq!(
+            directory.select_index(audience, request).unwrap().plan,
+            ancestors
+        );
+        let mixed = SourceIndexRequest {
+            probe: SourceSelectionProbe::Binding(BindingSourceProbe::TermIri("urn:s")),
+            payload_limit: u64::MAX,
+            location_limit: u64::MAX,
+            ..request
+        };
+        let wrong = directory.select_index(audience, mixed).unwrap();
+        assert_eq!(wrong.plan.decision, SourceDecision::Scan);
+        assert_eq!(wrong.comparison, None);
+        let bound = SourceIndexRequest {
+            position: binding["item"].as_u64().unwrap() - 1,
+            ..mixed
+        };
+        let foreign = directory.select_index(b"other", bound).unwrap();
+        assert_eq!(foreign.plan.decision, SourceDecision::Scan);
+        assert_eq!(foreign.comparison, None);
+        let selected = directory.select_index(audience, bound).unwrap();
+        assert_frozen_source_plan(&selected.plan, &binding["plan"]);
+    }
     let prefix = &SOURCE_ALL[..offset_of_nth_frame(SOURCE_ALL, 26, 5)];
     let final_index = DictionarySourceRead::read_forward(
         prefix,

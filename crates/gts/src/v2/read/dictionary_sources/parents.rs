@@ -5,16 +5,15 @@ use std::collections::TryReserveError;
 
 use purrdf_lex::{allocation::Shared, walk::WorkList};
 
-use crate::v2::read::binding_sources::SourceEvidence;
 use crate::v2::summary::{ParentDefinition, component_source_key, source_locations};
 use crate::v2::{DIGEST_LENGTH, RdfFold, ReadFailure, Term, TermId, TripleComponent};
 use crate::{FastMap, FastSet};
 
-pub(super) type ParentTerms = FastMap<TermId, Term<'static>>;
+type ParentTerms = FastMap<TermId, Term<'static>>;
 
 /// One index's resolved parent evidence in the arena used for comparison.
 #[derive(Clone, Debug)]
-pub(in crate::v2) struct ForwardParents(Shared<ParentIndex>);
+pub(in crate::v2) struct RetainedParents(Shared<ParentIndex>);
 
 #[derive(Debug, PartialEq, Eq)]
 struct ParentIndex {
@@ -23,15 +22,15 @@ struct ParentIndex {
     bytes: u64,
 }
 
-impl PartialEq for ForwardParents {
+impl PartialEq for RetainedParents {
     fn eq(&self, other: &Self) -> bool {
         self.0.as_ref() == other.0.as_ref()
     }
 }
 
-impl Eq for ForwardParents {}
+impl Eq for RetainedParents {}
 
-impl ForwardParents {
+impl RetainedParents {
     pub(in crate::v2) fn capture(
         definitions: Vec<ParentDefinition>,
         (fold, prefix): (&RdfFold, Option<&RdfFold>),
@@ -157,30 +156,6 @@ impl ParentWalk<'_> {
     }
 }
 
-/// Keep the parent terms and their dependencies under the read's byte ceiling.
-pub(super) fn retain(
-    fold: RdfFold,
-    entries: &[SourceEvidence<'_>],
-    budget: u64,
-) -> Result<Option<ParentTerms>, TryReserveError> {
-    let parents = entries
-        .iter()
-        .filter_map(|entry| entry.parents.as_deref())
-        .flatten();
-    let Some((needed, _)) = needed_terms(parents, |id| fold.term(id), budget)? else {
-        return Ok(None);
-    };
-    let mut retained = ParentTerms::default();
-    retained.try_reserve(needed.len())?;
-    for (index, term) in fold.into_terms().enumerate() {
-        let id = TermId::from_index(index);
-        if needed.contains(&id) {
-            retained.insert(id, term);
-        }
-    }
-    Ok(Some(retained))
-}
-
 fn needed_terms<'a, 'fold>(
     parents: impl Iterator<Item = &'a ParentDefinition>,
     term: impl Fn(TermId) -> Option<&'fold Term<'fold>>,
@@ -281,13 +256,14 @@ mod tests {
     use super::*;
     use crate::v2::summary::definition_source_key;
     use crate::v2::{
-        DictionarySourceProbe, DictionarySourceRead, Line, PayloadReuse, PostingGroup, ReadLimits,
-        SegmentWriter, SignatureInputs, SourceDecision, SourceIndex, SourceIndexFamily, SummaryLaw,
-        TermKey,
+        DictionarySourceProbe, Line, PayloadReuse, PostingGroup, ReadLimits, SegmentWriter,
+        SignatureInputs, SourceDecision, SourceIndex, SourceIndexFamily, SourceIndexRead,
+        SourceIndexRequest, SourceSelectionProbe, SummaryLaw, TermKey,
     };
 
+    /// The second index has identical positions and terms but its own parent charge.
     #[test]
-    fn forward_ancestor_retention_is_bounded_across_segments() {
+    fn ancestor_retention_is_bounded_across_segments() {
         let spellings = ["urn:a", "urn:b", "urn:c"];
         let mut fold = RdfFold::default();
         let terms = spellings.map(|iri| fold.intern_term(Term::Iri(iri.into())).unwrap());
@@ -328,10 +304,22 @@ mod tests {
         let segment = writer.into_inner();
         let file = [segment.as_slice(), segment.as_slice()].concat();
         let audience = b"example";
-        let read = |bytes| {
+        let count = 2 * (ParentDefinition::BYTES + 4 * TERM_RECORD_BYTES as u64 + 15);
+        for (budget, second) in [
+            (count, SourceDecision::Order),
+            (count - 1, SourceDecision::Scan),
+        ] {
             let mut limits = ReadLimits::default();
-            limits.second_generation.payload.decoded_bytes_per_read = bytes;
-            DictionarySourceRead::read_forward(
+            limits.second_generation.payload.decoded_bytes_per_read = budget;
+            let whole = SourceIndexRead::prepare(
+                &file,
+                limits,
+                &SignatureInputs::default(),
+                None,
+                audience,
+            )
+            .unwrap();
+            let forward = SourceIndexRead::prepare_forward(
                 &file,
                 NonZeroUsize::MIN,
                 limits,
@@ -339,45 +327,47 @@ mod tests {
                 None,
                 audience,
             )
-            .unwrap()
-        };
-        let count = 2 * (ParentDefinition::BYTES + 4 * TERM_RECORD_BYTES as u64 + 15);
-        for (budget, second) in [
-            (count, SourceDecision::Order),
-            (count - 1, SourceDecision::Scan),
-        ] {
-            let sources = read(budget);
-            let indexes: Vec<_> = sources.indexes(audience).collect();
+            .unwrap();
+            let indexes: Vec<_> = whole.indexes(audience).collect();
             assert_eq!(indexes.len(), 2);
-            for (index, expected) in indexes.into_iter().zip([SourceDecision::Order, second]) {
-                let direct = sources
-                    .select(
-                        index,
-                        audience,
+            assert!(forward.indexes(audience).eq(indexes.iter().copied()));
+            assert_eq!(indexes[0].position, indexes[1].position);
+            assert_ne!(indexes[0].segment, indexes[1].segment);
+            for directory in [&whole, &forward] {
+                for (index, expected) in indexes.iter().zip([SourceDecision::Order, second]) {
+                    let select = |probe| {
+                        directory
+                            .select_index(
+                                audience,
+                                SourceIndexRequest {
+                                    segment: index.segment,
+                                    position: index.position,
+                                    probe,
+                                    payload_limit: u64::MAX,
+                                    location_limit: 1,
+                                },
+                            )
+                            .unwrap()
+                            .plan
+                    };
+                    let direct = select(SourceSelectionProbe::Dictionary(
                         &fold,
                         DictionarySourceProbe::Definition(triple),
-                        u64::MAX,
-                        1,
-                    )
-                    .unwrap();
-                assert_eq!(direct.locations, [[0, 3]]);
-                let plan = sources
-                    .select_ancestors(
-                        index,
-                        audience,
+                    ));
+                    assert_eq!(direct.locations, [[0, 3]]);
+                    let plan = select(SourceSelectionProbe::DictionaryAncestors(
                         &fold,
-                        (TripleComponent::Object, terms[2]),
-                        u64::MAX,
-                        1,
-                    )
-                    .unwrap();
-                assert_eq!(plan.decision, expected);
-                let locations: &[[u64; 2]] = if expected == SourceDecision::Scan {
-                    &[]
-                } else {
-                    &[[0, 3]]
-                };
-                assert_eq!(plan.locations, locations);
+                        TripleComponent::Object,
+                        terms[2],
+                    ));
+                    assert_eq!(plan.decision, expected);
+                    let locations: &[[u64; 2]] = if expected == SourceDecision::Scan {
+                        &[]
+                    } else {
+                        &[[0, 3]]
+                    };
+                    assert_eq!(plan.locations, locations);
+                }
             }
         }
     }

@@ -405,6 +405,7 @@ struct Observation {
     work: Vec<Json>,
     listing: Vec<Json>,
     encoded: Result<Vec<u8>, ReadStopped>,
+    failed_read: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -445,22 +446,42 @@ fn replay(
     assert_eq!(text(&case["capacity"]["access"]), "forward");
     let (capacity, work, labelling) = limits(&case["capacity"]);
     let inputs = case.get("read");
-    let public_keys: Vec<_> = inputs.map_or_else(Vec::new, |inputs| {
+    let dispatch = inputs.is_some_and(|inputs| {
         assert_eq!(
             uint(&inputs["registry_version"]),
             crate::v2::REGISTRY_VERSION
         );
+        match text(&inputs["readers"]) {
+            "second_only" => false,
+            "first_and_second" => true,
+            other => panic!("unknown reader declaration {other}"),
+        }
+    });
+    let keyed = inputs.filter(|read| {
+        assert_eq!(
+            read.get("held_keys").is_some(),
+            read.get("trusted_keys").is_some()
+        );
+        read.get("held_keys").is_some()
+    });
+    let public_keys: Vec<_> = keyed.map_or_else(Vec::new, |inputs| {
         array(&inputs["held_keys"])
             .iter()
             .map(|key| hex::decode(text(held_fields(key)[2])).expect("held public key hex"))
             .collect()
     });
     let start = || {
-        let signatures = inputs.map_or_else(
-            || whole::implicit_keys(implicit.expect("implicit P7 key inputs")),
-            |inputs| signature_inputs(inputs, &public_keys),
-        );
-        Stream::core_with_work(capacity, work, signatures, None)
+        let signatures = match (keyed, implicit) {
+            (Some(read), None) => signature_inputs(read, &public_keys),
+            (None, Some(keys)) => whole::implicit_keys(keys),
+            (None, None) if inputs.is_some() => SignatureInputs::default(),
+            _ => panic!("missing or ambiguous P7 key inputs"),
+        };
+        if dispatch {
+            Stream::core_with_dispatch(capacity, work, signatures, None)
+        } else {
+            Stream::core_with_work(capacity, work, signatures, None)
+        }
     };
     let mut stream = start();
     let mut delivery = Delivered::default();
@@ -468,6 +489,7 @@ fn replay(
     let mut boundaries = Vec::new();
     let mut position = 0;
     let mut encoded = Ok(Vec::new());
+    let failure = inputs.and_then(|read| read.get("read_failure"));
     for point in array(&case["stream_points"]) {
         let at = uint(&point["at"]);
         let end = point["end"].as_bool().expect("declared end flag");
@@ -478,7 +500,16 @@ fn replay(
             &input[position..next],
             chunk_size,
         )
-        .and_then(|()| delivery.report(&stream, end, labelling));
+        .and_then(|()| {
+            if let Some(failure) = failure {
+                let offset = uint(&failure["offset"]);
+                assert!(at <= offset, "observation after a terminal read failure");
+                if at == offset {
+                    stream.read_failed(uint(&failure["length"]));
+                }
+            }
+            delivery.report(&stream, end, labelling)
+        });
         let report = match observed {
             Ok(report) => report,
             Err(stop) => {
@@ -518,11 +549,27 @@ fn replay(
         // The schedule names the output fields at each boundary.
         if !matches!(detail, PointDetail::Work) && point.get("segments").is_some() {
             fields.extend(prefix::details(&report));
+        } else if point.get("tag").is_some() {
+            let [tag, ..] = prefix::details(&report);
+            fields.push(tag);
         }
         points.push(Json::object(fields));
         encoded = Ok(report);
     }
-    if encoded.is_ok() && position < input.len() {
+    let mut failed_read = None;
+    if let Some(failure) = failure {
+        assert_eq!(
+            position as u64,
+            uint(&failure["offset"]),
+            "missing failure point"
+        );
+        failed_read = Some(encoded.expect("terminal read report"));
+        // P7-52 ends the stream here. Read the complete input independently.
+        let mut full = start();
+        let mut history = Delivered::default();
+        encoded = feed_to(&mut full, &mut history, input, chunk_size)
+            .and_then(|()| history.report(&full, true, labelling));
+    } else if encoded.is_ok() && position < input.len() {
         encoded = feed_to(&mut stream, &mut delivery, &input[position..], chunk_size)
             .and_then(|()| delivery.report(&stream, false, labelling));
         boundaries.push(work_record(&stream, input.len() as u64, None));
@@ -532,6 +579,7 @@ fn replay(
         work: boundaries,
         listing: delivery.listing,
         encoded,
+        failed_read,
     }
 }
 
@@ -843,6 +891,9 @@ fn observe_job(
         (result_field, Json::from(hex::encode(&result).as_str())),
         ("stream_points", Json::array(wide.points)),
     ];
+    if let Some(failed) = wide.failed_read {
+        fields.push(("failed_read_result", Json::String(hex::encode(&failed))));
+    }
     if supplemental_work {
         fields.push((
             "result",
@@ -898,6 +949,7 @@ fn registry_three_forward_results() {
 }
 
 pub(super) const PREFIX_JOBS: &[&str] = &[
+    "P7/stream-before-first-item.json#2",
     "P7/stream-chunking.json#0",
     "P7/stream-end-declared.json#0",
     "P7/stream-every-prefix.json#0",
@@ -917,6 +969,11 @@ fn forward_result(job: &Json) -> bool {
     match array(&job["fields"]) {
         [field] => text(field) == "read_result",
         [result, points] => text(result) == "read_result" && text(points) == "stream_points",
+        [result, points, failed] => {
+            text(result) == "read_result"
+                && text(points) == "stream_points"
+                && text(failed) == "failed_read_result"
+        }
         _ => false,
     }
 }
@@ -1169,6 +1226,15 @@ fn run_selection(selection: Selection<'_>) {
                 Some(inputs)
             }
             Selection::DirectForward | Selection::Forward(_)
+                if case.get("read").is_some_and(|read| {
+                    read.get("readers").is_some() && read.get("profiles").is_none()
+                }) && array(&job["fields"])
+                    .iter()
+                    .any(|field| text(field) == "stream_points") =>
+            {
+                None
+            }
+            Selection::DirectForward | Selection::Forward(_)
                 if !array(&job["fields"])
                     .iter()
                     .any(|field| text(field) == "result") =>
@@ -1227,7 +1293,7 @@ fn run_selection(selection: Selection<'_>) {
                 storage::READS.len() + 8 + storage::CONVERSIONS + storage::payloads::ROWS,
             Selection::Recipient => 34,
             Selection::Authority => 46,
-            Selection::DirectForward => 89,
+            Selection::DirectForward => 90,
             Selection::Sparse => 100,
             Selection::Admission => admission::JOBS.len(),
             Selection::Publication => 19,

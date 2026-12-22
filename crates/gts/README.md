@@ -158,8 +158,9 @@ independently before using their contents.
 Compacting a single segment checks the original file before writing.
 Bundle authoring also checks the members when the source declares no
 profile. The PF-bundle framing findings remain independent.
-`read_core_with_dispatch` reads either generation without checking
-generation 2 profiles. A declared Bundle needs a profile-enabled read
+`read_core_with_dispatch` and `forward::Stream::core_with_dispatch`
+read either generation without checking generation 2 profiles. A
+declared Bundle needs a profile-enabled read
 to establish the registry of its members. Use `read_with_file_outcome`
 for that check even when the core read reports no nested files.
 `read_state` describes the selected run alone.
@@ -175,8 +176,12 @@ and any signatures and checkpoint required by the acceptance policy.
 order with a closing index, parity, item offsets, and a locator. It labels
 the fold under a caller-supplied capacity before writing the opener.
 
-Use `v2::select_source_index` for a binding, statement, suppression,
-adjacency, dictionary or typed value lookup. Python exposes
+Use `v2::select_source_index` for a single binding, statement, suppression,
+adjacency, dictionary or typed value lookup. For repeated probes across
+families, open one `v2::SourceIndexRead` with `prepare` or
+`prepare_forward`. Choose entries from `indexes` and call `select_index`
+with the same audience. Only an entry of the requested family at the
+specified segment and position can narrow a scan. Python exposes
 `select_gts_source_index` and JavaScript exposes `selectGtsSourceIndex`.
 Build term operands in one `GtsSourceTerms` arena. Use `binding-term`
 in Python or `bindingTerm` in JavaScript for a literal or triple term.

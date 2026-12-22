@@ -585,7 +585,7 @@ gts-v2-forward: ## Compare the pinned forward, index, reference, locator, catalo
 	for group in work prefix indexed recipient authority admission primitives publication; do \
 		case "$$group" in \
 			work) entries="P7/stream-budget-fragmentation P7/stream-pending-signature-budget"; observer=qualification::registry_three_forward_work_observations ;; \
-			prefix) entries="P7/stream-chunking P7/stream-end-declared P7/stream-every-prefix P7/stream-prefix-guarantee"; observer=tests::registry_three_forward_prefix_observations ;; \
+			prefix) entries="P7/stream-before-first-item P7/stream-chunking P7/stream-end-declared P7/stream-every-prefix P7/stream-prefix-guarantee"; observer=tests::registry_three_forward_prefix_observations ;; \
 			recipient) entries="P8/snapshot-recipient/cases"; observer=qualification::recipient::registry_three_recipient_observations ;; \
 			authority) entries="P10/snapshot-authority/cases P10/snapshot-query-evidence/invocations"; observer=qualification::authority::registry_three_authority_observations ;; \
 			admission) entries="P1/nesting-precedence-shallow-v3-graph-tag-typed-failure P1/append-empty-file P1/append-foreign-incomplete P1/append-foreign-undelimitable P1/append-generation P1/append-torn-first-header P1/resync-marker P6/key-id-composite P6/sign-composite-reproduce P7/admission P7/conformance__claim P7/secure-acceptance PF-stream/pf-example-bytes P1/nesting-wire P2/finding__empty_input P2/finding__not_this_format P2/finding__torn_tail__no_item P2/finding__undelimitable_input__one_byte P2/finding__unsupported_generation P5/proof-file-empty-source-empty-target"; observer=qualification::registry_three_admission_observations ;; \

@@ -3,6 +3,8 @@
 
 //! P5 source selection on retained postings across the six source families.
 
+use core::num::NonZeroUsize;
+
 use super::{
     Event, Json, Stream, array, hex, indexes::Indexes, key_id, summary::identifier, text, uint,
 };
@@ -21,14 +23,6 @@ use crate::v2::{
 
 pub(super) const ENTRY: &str = "P5/source-index.json";
 const AUDIENCE: &[u8] = b"qualified";
-const FAMILIES: [Family; 6] = [
-    Family::Binding,
-    Family::Statement,
-    Family::Suppression,
-    Family::Adjacency,
-    Family::Dictionary,
-    Family::TypedValue,
-];
 
 fn suppression(value: &Json) -> Suppression<[u8; 32]> {
     match uint(&value[0]) {
@@ -258,11 +252,21 @@ pub(super) fn observe<'a>(
 ) -> Json {
     let label = text(&case["label"]);
     let frames = Indexes::read(bytes, limits, keys(), FrameType::SourceIndex, access);
-    let reads = FAMILIES
-        .map(|family| SourceIndexRead::observed(access, bytes, limits, keys(), AUDIENCE, family));
-    let mut verified: Vec<_> = reads
-        .iter()
-        .flat_map(SourceIndexRead::admitted_items)
+    let directory = match access {
+        "whole" => SourceIndexRead::prepare(bytes, limits, &keys(), None, AUDIENCE).unwrap(),
+        "forward" => SourceIndexRead::prepare_forward(
+            bytes,
+            NonZeroUsize::MIN,
+            limits,
+            keys(),
+            None,
+            AUDIENCE,
+        )
+        .unwrap(),
+        _ => panic!("unsupported source index access {access}"),
+    };
+    let mut verified: Vec<_> = directory
+        .admitted_items()
         .filter_map(|(item, checked)| checked.then_some(item))
         .collect();
     verified.sort_unstable();
@@ -278,10 +282,10 @@ pub(super) fn observe<'a>(
     let mut cost = 0;
     let mut select = |item, test: &Json| {
         let (family, key) = key(test, limits);
-        let directory = &reads[family as usize - 1];
         let start = BODY_BYTES.get();
         let answer = directory.probe_key(
             requested,
+            family,
             item,
             bound("byte_limit"),
             bound("location_limit"),
@@ -319,9 +323,8 @@ pub(super) fn observe<'a>(
         let item = case.get("item").map_or_else(|| frames.item(), uint);
         fields.push(("plan", select(item, test)));
         if label == "sealed-prefix" {
-            let evidence = reads
-                .iter()
-                .flat_map(SourceIndexRead::admitted_items)
+            let evidence = directory
+                .admitted_items()
                 .find(|(at, _)| *at == item)
                 .unwrap();
             assert!(!evidence.1);

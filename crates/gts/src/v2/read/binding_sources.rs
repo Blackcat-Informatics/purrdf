@@ -13,8 +13,8 @@ use super::{FrameSignatures, InitialReadEvidence, SelectionCapture, read_with_ob
 use crate::v2::fields::Fields;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::summary::{
-    ParentDefinition, SourceKey, authorize_prefixes, binding_referent_key, binding_term_key,
-    external_term_digests, source_locations,
+    SourceKey, authorize_prefixes, binding_referent_key, binding_term_key, external_term_digests,
+    source_locations,
 };
 use crate::v2::{
     DIGEST_LENGTH, RdfFold, ReadError, ReadFailure, ReadGraph, ReadLimits, Referent,
@@ -137,11 +137,45 @@ impl SourcePlan {
 /// Binding-source evidence bound to one immutable image and audience.
 pub struct BindingSourceRead<'a>(SourceIndexRead<'a>);
 
-pub(in crate::v2) struct SourceIndexRead<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) enum SourceFamilies {
+    One(SourceIndexFamily),
+    All,
+}
+
+impl SourceIndexFamily {
+    const ALL: [Self; 6] = [
+        Self::Binding,
+        Self::Statement,
+        Self::Suppression,
+        Self::Adjacency,
+        Self::Dictionary,
+        Self::TypedValue,
+    ];
+}
+
+purrdf_lex::variant_from!(SourceFamilies { One(SourceIndexFamily) });
+
+impl SourceFamilies {
+    pub(in crate::v2) fn requested(self, code: u64) -> Option<SourceIndexFamily> {
+        match self {
+            Self::One(family) => (family as u64 == code).then_some(family),
+            Self::All => SourceIndexFamily::ALL
+                .into_iter()
+                .find(|family| *family as u64 == code),
+        }
+    }
+}
+
+/// Settled source indexes for repeated probes of one immutable image.
+/// Each plan applies only to its family and covered segment interval.
+pub struct SourceIndexRead<'a> {
     audience: &'a [u8],
     limits: ReadLimits,
     entries: Vec<SourceEvidence<'a>>,
 }
+
+purrdf_hash::debug_non_exhaustive!(['a] SourceIndexRead<'a> {});
 
 purrdf_hash::debug_non_exhaustive!(['a] BindingSourceRead<'a> {});
 
@@ -250,6 +284,31 @@ impl<'a> SourceIndexRead<'a> {
         }
     }
 
+    /// Read all six source families once under the caller's authenticated audience.
+    /// The directory retains the verified postings and bounded dictionary parents.
+    /// An incomplete read yields no usable directory. Index evidence establishes
+    /// neither visibility nor completeness of an RDF projection.
+    ///
+    /// # Errors
+    /// Returns a native whole-read or evidence allocation failure.
+    #[expect(clippy::result_large_err, reason = "preserve the native read failure")]
+    pub fn prepare(
+        bytes: &'a [u8],
+        limits: ReadLimits,
+        signatures: &SignatureInputs<'_>,
+        sealing: Option<&'a SealingInputs>,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadError> {
+        Self::capture(
+            bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SourceFamilies::All,
+        )
+    }
+
     #[expect(
         clippy::result_large_err,
         reason = "preserve the native whole-read failure"
@@ -262,37 +321,41 @@ impl<'a> SourceIndexRead<'a> {
         audience: &'a [u8],
         family: SourceIndexFamily,
     ) -> Result<Self, ReadError> {
-        Self::capture(bytes, limits, signatures, sealing, audience, family)
-            .map(|(indexes, _)| indexes)
+        Self::capture(
+            bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SourceFamilies::One(family),
+        )
     }
 
     #[expect(
         clippy::result_large_err,
         reason = "preserve the native whole-read failure"
     )]
-    pub(super) fn capture(
+    fn capture(
         bytes: &'a [u8],
         limits: ReadLimits,
         signatures: &SignatureInputs<'_>,
         sealing: Option<&'a SealingInputs>,
         audience: &'a [u8],
-        family: SourceIndexFamily,
-    ) -> Result<(Self, Option<RdfFold>), ReadError> {
+        families: SourceFamilies,
+    ) -> Result<Self, ReadError> {
         let observations = InitialReadEvidence {
-            selection: SelectionCapture::SourceIndexes(family),
+            selection: SelectionCapture::SourceIndexes(families),
             ..InitialReadEvidence::default()
         };
-        let (entries, fold) =
-            match read_with_observations(bytes, limits, signatures, sealing, observations)? {
-                ReadGraph::Second(graph) => (
-                    graph
-                        .source_indexes
-                        .map_or_else(Vec::new, |(_, entries)| entries),
-                    (family == SourceIndexFamily::Dictionary).then_some(graph.rdf),
-                ),
-                ReadGraph::First(_) => (Vec::new(), None),
-            };
-        Ok((Self::from_evidence(audience, limits, entries), fold))
+        let ReadGraph::Second(graph) =
+            read_with_observations(bytes, limits, signatures, sealing, observations)?
+        else {
+            return Ok(Self::from_evidence(audience, limits, Vec::new()));
+        };
+        let entries = graph
+            .source_indexes
+            .map_or_else(Vec::new, |(_, entries)| entries);
+        Ok(Self::from_evidence(audience, limits, entries))
     }
 
     pub(super) fn entries(&self) -> &[SourceEvidence<'a>] {
@@ -303,7 +366,8 @@ impl<'a> SourceIndexRead<'a> {
         self.limits
     }
 
-    pub(super) fn indexes(&self, audience: &[u8]) -> impl Iterator<Item = SourceIndexEntry> + '_ {
+    /// List admitted indexes in file order for the original audience.
+    pub fn indexes(&self, audience: &[u8]) -> impl Iterator<Item = SourceIndexEntry> + '_ {
         let count = if audience == self.audience {
             self.entries.len()
         } else {
@@ -317,10 +381,27 @@ impl<'a> SourceIndexRead<'a> {
         index: SourceIndexEntry,
         audience: &[u8],
     ) -> Option<&SourceEvidence<'a>> {
+        self.entry_at(audience, index.segment, index.position)
+            .filter(|entry| entry.index == index)
+    }
+
+    pub(super) fn entry_at(
+        &self,
+        audience: &[u8],
+        segment: u64,
+        position: u64,
+    ) -> Option<&SourceEvidence<'a>> {
         if audience != self.audience {
             return None;
         }
-        self.entries.iter().find(|entry| entry.index == index)
+        // Both readers settle one entry per index in physical order.
+        let at = self
+            .entries
+            .binary_search_by_key(&(segment, position), |entry| {
+                (entry.index.segment, entry.index.position)
+            })
+            .ok()?;
+        self.entries.get(at)
     }
 
     #[expect(
@@ -427,8 +508,7 @@ pub(in crate::v2) struct SourceEvidence<'a> {
     pub(super) offset: usize,
     pub(super) verified: Option<Cow<'a, [u8]>>,
     signer: Option<Digest>,
-    pub(super) parents: Option<Vec<ParentDefinition>>,
-    pub(in crate::v2) forward_parents: Option<super::dictionary_sources::ForwardParents>,
+    pub(in crate::v2) parents: Option<super::dictionary_sources::RetainedParents>,
 }
 
 impl SourceIndexEntry {
@@ -481,7 +561,6 @@ impl<'a> SourceEvidence<'a> {
             verified,
             signer: None,
             parents: None,
-            forward_parents: None,
         }
     }
 
@@ -516,31 +595,7 @@ pub(in crate::v2) fn authorize(entries: &mut [SourceEvidence<'_>], signatures: &
 // The supplier's selection requests carry the term digests after substitution.
 // Keep this representation internal. Public probes start with admitted terms.
 #[cfg(test)]
-impl<'a> SourceIndexRead<'a> {
-    pub(in crate::v2) fn observed(
-        access: &str,
-        bytes: &'a [u8],
-        limits: ReadLimits,
-        signatures: SignatureInputs<'_>,
-        audience: &'a [u8],
-        family: SourceIndexFamily,
-    ) -> Self {
-        match access {
-            "whole" => Self::read(bytes, limits, &signatures, None, audience, family).unwrap(),
-            "forward" => crate::v2::forward::selection::read_source_indexes(
-                bytes,
-                NonZeroUsize::MIN,
-                limits,
-                signatures,
-                None,
-                audience,
-                family,
-            )
-            .unwrap(),
-            _ => panic!("unsupported source index access {access}"),
-        }
-    }
-
+impl SourceIndexRead<'_> {
     pub(in crate::v2) fn admitted_items(&self) -> impl Iterator<Item = (u64, bool)> + '_ {
         self.entries
             .iter()
@@ -550,6 +605,7 @@ impl<'a> SourceIndexRead<'a> {
     pub(in crate::v2) fn probe_key(
         &self,
         audience: &[u8],
+        family: SourceIndexFamily,
         item: u64,
         payload_limit: u64,
         location_limit: u64,
@@ -558,7 +614,7 @@ impl<'a> SourceIndexRead<'a> {
         let index = self
             .entries
             .iter()
-            .find(|e| e.index.position + 1 == item)
+            .find(|e| e.index.position + 1 == item && e.index.family == family)
             .expect("admitted index")
             .index;
         self.select(index, audience, payload_limit, location_limit, |_, _| {
