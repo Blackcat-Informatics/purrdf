@@ -68,7 +68,7 @@ impl OpeningCounts {
             Some(MalformedReason::OutOfRange)
         } else if declared != ordinal {
             Some(MalformedReason::SealedOrdinal)
-        } else if !(17..=(1 << 27) + 16).contains(&body.len()) {
+        } else if !super::CIPHERTEXT_LENGTH.contains(&(body.len() as u64)) {
             Some(MalformedReason::OutOfRange)
         } else {
             None

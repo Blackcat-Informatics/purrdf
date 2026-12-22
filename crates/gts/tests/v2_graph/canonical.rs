@@ -482,14 +482,20 @@ fn canonical_structure_locates_the_first_noncanonical_item() {
     assert_eq!(parity.frame_type, Some(FrameType::Parity as u64));
     let without_parity = &good[..parity.offset];
     let without_locator = &good[..good.len() - 11];
+    let mut with_lineage = Vec::new();
+    write_header(
+        &mut with_lineage,
+        None,
+        Some(fixture_v2::CanonicalForm::V1),
+        Some(fixture_v2::Lineage {
+            previous_head: &[0; 32],
+            ordinal: NonZeroU64::MIN,
+        }),
+    )
+    .unwrap();
     for (bytes, rule, at) in [
-        (fixture!("canonical__construction"), Header, 0),
+        (with_lineage.as_slice(), Header, 0),
         (fixture!("canonical__check__signature-added"), Commit, 5),
-        (
-            fixture!("canonical__check__first-difference__header.registry-version-two"),
-            Header,
-            0,
-        ),
         (without_locator, FrameSequence, parity.position + 2),
         (
             fixture!("canonical__check__first-difference__terms.terms-out-of-order"),
@@ -581,13 +587,23 @@ fn compaction_input(sample: &[u8]) -> Vec<u8> {
     writer.into_inner()
 }
 
+fn sample_input() -> Vec<u8> {
+    let mut fold = RdfFold::default();
+    // The terms payload must reach the reference encoder's size threshold.
+    let graph = fold
+        .intern_term(Term::Iri(
+            "https://example.org/graphs/canonical/terms/with-a-long-storage-payload".into(),
+        ))
+        .unwrap();
+    fold.add_line(Line::EmptyGraph(graph)).unwrap();
+    fixture_v2::rdf_segment_bytes(&fold).unwrap()
+}
+
 /// An ordinary canonical construction with terms, rows and a closing index.
 fn canonical_sample() -> Vec<u8> {
     use purrdf_gts::v2::{CompactionOutcome, compact};
 
-    let input = compaction_input(include_bytes!(
-        "../fixtures/v2/P7/canonical__construction.bin"
-    ));
+    let input = sample_input();
     let source = second(&input);
     let output = compact(
         &source,
@@ -1071,9 +1087,7 @@ fn canonical_labelling_skips_an_index_after_the_fold_stops() {
 
 #[test]
 fn compaction_binds_the_canonical_head_and_index_to_registry_three() {
-    assert_compaction_head(include_bytes!(
-        "../fixtures/v2/P7/canonical__construction.bin"
-    ));
+    assert_compaction_head(&canonical_sample());
 }
 
 #[test]
@@ -1083,9 +1097,7 @@ fn stream_profile_does_not_change_canonical_item_order() {
         compact,
     };
 
-    let input = compaction_input(include_bytes!(
-        "../fixtures/v2/P7/canonical__construction.bin"
-    ));
+    let input = sample_input();
     let source = second(&input);
     let summarize = |profile: Option<Profile>| {
         let mut capacity = LabellingCapacity::new(u64::MAX, u64::MAX);
@@ -1523,7 +1535,7 @@ fn the_item_limit_retains_canonical_claims_without_forming_a_fold() {
 
     let bytes = &canonical_sample();
     let preceding = SegmentWriter::new(Vec::new()).unwrap().into_inner();
-    let mut unreadable = include_bytes!("../fixtures/v2/P1/header-minimal.bin").to_vec();
+    let mut unreadable = preceding.clone();
     unreadable[0] = 0x88;
     unreadable.push(0xf6);
     let joined = [&unreadable, preceding.as_slice(), bytes.as_slice()].concat();
@@ -1567,14 +1579,53 @@ fn the_item_limit_retains_canonical_claims_without_forming_a_fold() {
         CanonicalStorageCheck::ExceedsCapacity
     );
 
-    let complete = second(&joined)
-        .label_read(Limit::new(0), &mut budget)
-        .unwrap();
-    assert!(complete.file.unwrap().is_some());
+    let mut whole = ReadLimits::default();
+    whole.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+    let ReadGraph::Second(mut graph) = read_with_limits(&joined, whole).unwrap() else {
+        panic!("expected the readable segments");
+    };
+    // A bad sibling prevents file admission but cannot suppress comparison
+    // on a readable claim. An encoder failure publishes no partial verdict.
+    assert!(graph.require_current_registry().is_err());
+    let error = graph
+        .check_reference_storage(|_| Err(std::io::ErrorKind::Interrupted.into()))
+        .unwrap_err();
+    assert!(
+        matches!(error, fixture_v2::ReadLabellingError::CanonicalStorage(cause)
+        if cause.kind() == std::io::ErrorKind::Interrupted)
+    );
+    let complete = graph.read_labelling().unwrap();
+    assert!(complete.file.as_ref().unwrap().is_some());
+    assert_eq!(
+        complete.segments[2].canonical.storage,
+        CanonicalStorageCheck::EncoderNotHeld
+    );
     assert_eq!(complete.segments[0].canonical, unreadable.canonical);
     assert_eq!(
         complete.segments[2].canonical.structure,
         CanonicalStructureCheck::Verified
+    );
+
+    // A future registry has no reference storage verdict in this reader.
+    let foreign = registry::linked_segment(bytes, 4);
+    let ReadGraph::Second(mut graph) = read_with_limits(&foreign, whole).unwrap() else {
+        panic!("expected the canonical claim");
+    };
+    let error = graph
+        .check_reference_storage(|_| panic!("registry admission precedes encoding"))
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        fixture_v2::ReadLabellingError::Segment(fixture_v2::ReadError {
+            offset: 0,
+            failure: ReadFailure::Registry(4)
+        })
+    ));
+    assert_eq!(
+        graph.read_labelling().unwrap().segments[0]
+            .canonical
+            .storage,
+        CanonicalStorageCheck::EncoderNotHeld
     );
 }
 
@@ -1608,10 +1659,17 @@ fn whole_read_returns_the_requested_canonical_report() {
     );
 
     limits.second_generation.items = 1;
-    let ReadGraph::Second(graph) = read_with_limits(bytes, limits).unwrap() else {
+    let ReadGraph::Second(mut graph) = read_with_limits(bytes, limits).unwrap() else {
         panic!("the claimed segment's opener fits the item limit");
     };
+    graph
+        .check_reference_storage(|_| panic!("item limit precedes storage"))
+        .unwrap();
     let report = graph.read_labelling().unwrap();
+    assert_eq!(
+        report.segments[0].canonical.storage,
+        fixture_v2::CanonicalStorageCheck::ExceedsCapacity
+    );
     assert!(matches!(report.file, Ok(None)));
     assert_eq!(
         report.segments[0].canonical.structure,

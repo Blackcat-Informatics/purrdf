@@ -149,13 +149,16 @@ pub(super) fn read_diagnostic(cause: impl NativeError + 'static) -> RdfDiagnosti
     result.unwrap_or_else(RdfDiagnostic::from)
 }
 
-/// Read generation 2 and admit all its resolved lines into a native RDF dataset.
+/// Admit the resolved lines of a registry 3 read into a native RDF dataset.
 ///
 /// The dataset uses native RDF validation and RDF set semantics. The graph
 /// carries the original GTS terms, annotation counts, values, declarations,
 /// bindings, suppression records, and findings from partial reads.
+/// Use [`purrdf_gts::v2::read`] for diagnostics without RDF admission.
+///
 /// # Errors
-/// Returns a typed generation, GTS read or native RDF admission failure.
+/// Returns a generation, GTS read or native RDF admission failure.
+/// Every observed opener must establish registry 3, including Bundle members.
 #[expect(
     clippy::result_large_err,
     reason = "preserve the typed read failure without allocating on the refusal path"
@@ -166,6 +169,7 @@ pub fn read_gts_v2_dataset<'a>(
     inputs: &SignatureInputs<'_>,
 ) -> Result<GtsV2Dataset<'a>, GtsV2DatasetError> {
     let graph = read_v2_graph(bytes, capacity, inputs)?;
+    graph.require_current_registry()?;
     let dataset = dataset_from_gts_v2_fold(&graph.rdf)?;
     Ok(GtsV2Dataset { dataset, graph })
 }
@@ -662,5 +666,16 @@ mod tests {
                 .count(),
             2
         );
+
+        // A later registry 3 segment cannot qualify a foreign opener in the middle.
+        let mut foreign = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+        foreign[3] = 4;
+        let mixed = [segment.as_slice(), &foreign, &segment].concat();
+        assert!(matches!(
+            read_gts_v2_dataset(&mixed, ReadCapacity::default(), &SignatureInputs::default()),
+            Err(GtsV2DatasetError::Read(cause))
+                if cause.offset == segment.len()
+                    && matches!(cause.failure, purrdf_gts::v2::ReadFailure::Registry(4))
+        ));
     }
 }

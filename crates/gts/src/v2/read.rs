@@ -46,8 +46,8 @@ pub(in crate::v2) mod bundle;
 pub use bundle::{BundleCheck, BundleWriteProblem, NestedBundleRead};
 mod entry;
 pub use entry::{
-    read_core_with_dispatch, read_core_with_file_outcome, read_second_only_with_file_outcome,
-    read_v2_with_failed_source, read_with_file_outcome,
+    read_core_with_dispatch, read_core_with_file_outcome, read_profile_with_dispatch,
+    read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
 };
 mod error_inspection;
 pub(in crate::v2) mod file_findings;
@@ -1969,7 +1969,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         Some(refusal)
     }
 
-    const fn with_profiles(mut self, readers: report_header::ReaderClaim) -> Self {
+    fn with_profiles(mut self, readers: report_header::ReaderClaim) -> Self {
         self.graph.profile_capabilities = readers.whole_profiles();
         self
     }
@@ -2531,7 +2531,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if !self.stop_after_segment
             && let Some(profile) = header.profile()
         {
-            let enabled = !self.graph.profile_capabilities.is_empty();
+            let enabled = self
+                .graph
+                .profile_capabilities
+                .iter()
+                .any(|capability| capability.profile as u64 == profile.get());
             if enabled && super::profile::is_stream(profile) {
                 segment.stream_cadence = Some(super::profile::Cadence::default());
                 segment.parity.stream_profile(file_ordinal);

@@ -582,11 +582,12 @@ gts-v2-forward: ## Compare the pinned forward, index, reference, locator, catalo
 	mkdir "$$OUT"; \
 	export PURRDF_GTS_QUALIFICATION_VECTORS="$$GTS/vectors/v2"; \
 	checker="$$GTS/scripts/check_v2_conformance.py"; \
-	for group in work prefix indexed; do \
+	for group in work prefix indexed recipient; do \
 		case "$$group" in \
 			work) entries="P7/stream-budget-fragmentation P7/stream-pending-signature-budget"; observer=qualification::registry_three_forward_work_observations ;; \
 			prefix) entries="P7/stream-chunking P7/stream-end-declared P7/stream-every-prefix P7/stream-prefix-guarantee"; observer=tests::registry_three_forward_prefix_observations ;; \
-			indexed) entries="P1/payload-reference P5/segment-summary P5/string-index P5/source-index P10/snapshot-publication/locator P10/snapshot-descriptors/physical/cases P10/snapshot-descriptors/shapes P5/range-roots-1-17 P5/proof-inclusion-all P5/proof-inclusion-negative P5/proof-consistency-all P5/proof-consistency-negative P5/proof-range P5/gf-tables P5/gf-toy P5/parity-matrix P10/snapshot-descriptors/cases P10/paged-descriptors P10/snapshot-budget/cases P10/snapshot-query-evidence/cases P10/snapshot-descriptors/witnesses PF-files/publication PF-files/safe-extraction P12/working-state-evidence/boundaries P1/gen-first-generation-other-version P1/gen-first-generation-two P1/gen-first-generation-v-twice P9/reader__version-two-map P9/reader__first-and-second P9/reader__mixed P9/reader__second-only P12/executables"; observer=qualification::registry_three_indexed_observations ;; \
+			recipient) entries="P8/snapshot-recipient/cases"; observer=qualification::recipient::registry_three_recipient_observations ;; \
+			indexed) entries="P1/payload-reference P5/segment-summary P5/string-index P5/source-index P10/snapshot-publication/locator P10/snapshot-descriptors/physical/cases P10/snapshot-descriptors/shapes P5/range-roots-1-17 P5/proof-inclusion-all P5/proof-inclusion-negative P5/proof-consistency-all P5/proof-consistency-negative P5/proof-range P5/gf-tables P5/gf-toy P5/parity-matrix P10/snapshot-descriptors/cases P10/paged-descriptors P10/snapshot-budget/cases P10/snapshot-query-evidence/cases P10/snapshot-descriptors/witnesses PF-files/publication PF-files/safe-extraction P12/working-state-evidence/boundaries P1/gen-first-generation-other-version P1/gen-first-generation-two P1/gen-first-generation-v-twice P9/reader__version-two-map P9/reader__first-and-second P9/reader__mixed P9/reader__second-only P12/executables P8/p8-aead-kat P8/p8-hmac-kat P8/p8-key-schedule P8/p8-wrap-pk-length P8/xwing-kat"; observer=qualification::registry_three_indexed_observations ;; \
 		esac; \
 		export PURRDF_GTS_QUALIFICATION_JOBS="$$OUT/$$group.jobs.jsonl"; \
 		export PURRDF_GTS_QUALIFICATION_OUTPUT="$$OUT/$$group.observed.jsonl"; \
@@ -602,6 +603,24 @@ gts-v2-forward: ## Compare the pinned forward, index, reference, locator, catalo
 			python3 -B "$$checker" --scope current --entry "$$entry" --compare "$$rows"; \
 		done; \
 	done
+
+.PHONY: gts-v2-storage
+gts-v2-storage: ## Compare the registry 3 storage cases with the P7 reference encoder on x86-64.
+	@set -eu; \
+	: "$${GTS:?set GTS to the pinned supplier checkout}" "$${OUT:?set OUT to a new output directory}"; \
+	: "$${GTS_ZSTD_REFERENCE:?set GTS_ZSTD_REFERENCE to the P7 reference filter}"; \
+	mkdir "$$OUT"; \
+	export PURRDF_GTS_QUALIFICATION_VECTORS="$$GTS/vectors/v2"; \
+	export PURRDF_GTS_QUALIFICATION_JOBS="$$OUT/storage.jobs.jsonl"; \
+	export PURRDF_GTS_QUALIFICATION_OUTPUT="$$OUT/storage.observed.jsonl"; \
+	for name in P4/canon-blob-set-preserved P4/canon-hidden P4/canon-value-region-literals \
+	    P4/canon-value-region-typed-octets P7/canonical__construction P7/read__sealed-snapshot \
+	    P9/convert__storage-two-converters P4/chunker-restart P7/canonical__constants__storage-choice; do \
+		python3 -B "$$GTS/scripts/check_v2_conformance.py" --scope current --entry "$$name.json" --list >> "$$PURRDF_GTS_QUALIFICATION_JOBS"; \
+	done; \
+	cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+		v2::forward::session::qualification::storage::registry_three_storage_observations; \
+	test "$$(wc -l < "$$PURRDF_GTS_QUALIFICATION_OUTPUT")" -eq 19
 
 # CI runs the matrix split across runners through CONFORMANCE_ARGS: one
 # `--shard NAME --emit-results FILE` per shard, then one `--from-results DIR` that

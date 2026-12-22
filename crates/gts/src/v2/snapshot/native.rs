@@ -144,6 +144,13 @@ impl<'a> NativeManifest<'a> {
         self.selection
     }
 
+    pub(super) fn all_inline(&self) -> bool {
+        self.roots
+            .iter()
+            .flatten()
+            .all(|root| matches!(root, FamilyRoot::Inline(_)))
+    }
+
     #[cfg(test)]
     pub(in crate::v2) fn located_root(&self, order: QuadOrder) -> Option<SnapshotLocation> {
         match self.roots[order.family()]? {

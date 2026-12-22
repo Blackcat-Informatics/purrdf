@@ -185,7 +185,7 @@ impl SegmentKey {
         ciphertext: &[u8],
         verification: Option<&dyn VerificationBudget>,
     ) -> Result<Plaintext, ReadFailure> {
-        if ciphertext.len() <= 16 || ciphertext.len() > (1 << 27) + 16 {
+        if !super::CIPHERTEXT_LENGTH.contains(&(ciphertext.len() as u64)) {
             return Err(ReadFailure::Seal(SealError::Length));
         }
         let mut storage = [0u8; 160];
@@ -348,48 +348,35 @@ pub(super) fn padded_size(n: usize) -> Result<usize, SealError> {
 }
 
 #[cfg(test)]
+pub(in crate::v2) mod qualification;
+
+#[cfg(test)]
 mod tests {
-    use super::*;
-    use purrdf_hash::hex;
+    use super::qualification::{AEAD, MAC, SCHEDULE, observe};
     use purrdf_lex::json;
 
     #[test]
     fn registered_hmac_schedule_and_aead_vectors() {
-        let h = json::read(include_str!(
-            "../../../tests/fixtures/v2/P8/p8-hmac-kat.json"
-        ))
-        .unwrap();
-        for case in h["cases"].as_array().unwrap() {
-            let key = hex::decode(case["key"].as_str().unwrap()).unwrap();
-            let message = hex::decode(case["message"].as_str().unwrap()).unwrap();
-            assert_eq!(
-                *hmac(&key, &[&message]),
-                hex::decode_32(case["hmac_sha256"].as_str().unwrap()).unwrap()
-            );
-        }
-        let schedule = json::read(include_str!(
-            "../../../tests/fixtures/v2/P8/p8-key-schedule.json"
-        ))
-        .unwrap();
-        let case = &schedule["cases"][0];
-        let get = |name: &str| hex::decode_32(case[name].as_str().unwrap()).unwrap();
-        let key = SegmentKey::from_bytes(get("segment_key"));
-        assert_eq!(*key.aead, get("k_aead"));
-        assert_eq!(*key.commitment, get("k_commit"));
-        let kat = json::read(include_str!(
-            "../../../tests/fixtures/v2/P8/p8-aead-kat.json"
-        ))
-        .unwrap();
-        for case in kat["cases"].as_array().unwrap() {
-            let bytes = |name: &str| hex::decode(case[name].as_str().unwrap()).unwrap();
-            let cipher = Aes256GcmSiv::new(&bytes("key").try_into().unwrap());
-            let nonce: [u8; 12] = bytes("nonce").try_into().unwrap();
-            let mut plaintext = bytes("plaintext");
-            let tag = cipher
-                .encrypt_in_place_detached(&nonce, &bytes("aad"), plaintext.as_mut_slice())
-                .unwrap();
-            plaintext.extend_from_slice(&tag);
-            assert_eq!(plaintext, bytes("result"));
+        for (entry, data) in [
+            (
+                MAC,
+                include_str!("../../../tests/fixtures/v2/P8/p8-hmac-kat.json"),
+            ),
+            (
+                SCHEDULE,
+                include_str!("../../../tests/fixtures/v2/P8/p8-key-schedule.json"),
+            ),
+            (
+                AEAD,
+                include_str!("../../../tests/fixtures/v2/P8/p8-aead-kat.json"),
+            ),
+        ] {
+            let document = json::read(data).unwrap();
+            for case in document["cases"].as_array().unwrap() {
+                for (field, result) in observe(entry, case) {
+                    assert_eq!(result, case[field], "{entry} {field}");
+                }
+            }
         }
     }
 }

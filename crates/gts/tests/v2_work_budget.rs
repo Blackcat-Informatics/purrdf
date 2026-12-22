@@ -21,6 +21,9 @@ use purrdf_gts::v2::{
 use purrdf_hash::hex;
 use purrdf_lex::{cbor, json};
 
+#[path = "support/bundle.rs"]
+mod bundle;
+
 const READ_ORDER: &[u8] = include_bytes!("fixtures/v2/PF-bundle/bundle-read-order.bin");
 const SIGNED: &[u8] = include_bytes!("fixtures/v2/PF-bundle/bundle-signed-file-whole.bin");
 const SIGNED_CASE: &str = include_str!("fixtures/v2/PF-bundle/bundle-signed-file-whole.json");
@@ -540,6 +543,59 @@ struct SealedAndSigned {
     key_id: [u8; 32],
     seed: [u8; 32],
     recipient: [u8; 32],
+}
+
+#[test]
+fn bundle_cosigning_requires_an_authorized_complete_read_before_append() {
+    use purrdf_gts::cose::{SigningKeyRef, composite};
+    use purrdf_gts::v2::{
+        CompositeSigning, Profile, append_cosigned_commit_with_inputs,
+        append_cosigned_commit_with_mode, write_header,
+    };
+
+    let source = SealedAndSigned::new();
+    let mut original = source.wire.clone();
+    write_header(&mut original, Some(Profile::Bundle), None, None).unwrap();
+    let signer = composite::SigningKey::from_bytes(&[17; 64]).unwrap();
+    let signers = &[SigningKeyRef::Composite(&signer)];
+    let mut file = original.clone();
+    assert!(
+        append_cosigned_commit_with_mode(&mut file, signers, CompositeSigning::Deterministic)
+            .is_err()
+    );
+    assert_eq!(file, original);
+
+    let keys = source.sealing();
+    let signatures = source.signatures();
+    let append = |file: &mut Vec<u8>, limits| {
+        append_cosigned_commit_with_inputs(
+            file,
+            signers,
+            CompositeSigning::Deterministic,
+            limits,
+            &signatures,
+            Some(&keys),
+        )
+    };
+    let mut limited = ReadLimits::default();
+    limited.work.cryptographic_units = 0;
+    assert!(append(&mut file, limited).is_err());
+    assert_eq!(file, original);
+    append(&mut file, ReadLimits::default()).unwrap();
+    assert!(file.starts_with(&original) && file.len() > original.len());
+
+    // An ordinary sealed member has no Bundle profile check of its own.
+    let original = bundle::declared(&source.wire);
+    let mut file = original.clone();
+    assert!(matches!(
+        append_cosigned_commit_with_mode(&mut file, signers, CompositeSigning::Deterministic),
+        Err(purrdf_gts::v2::CoSignError::Write(
+            purrdf_gts::v2::SegmentWriteError::IncompleteFold
+        ))
+    ));
+    assert_eq!(file, original);
+    append(&mut file, ReadLimits::default()).unwrap();
+    assert!(file.starts_with(&original) && file.len() > original.len());
 }
 
 impl SealedAndSigned {

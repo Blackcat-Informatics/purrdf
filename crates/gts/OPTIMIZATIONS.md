@@ -464,6 +464,20 @@ explicit trusted-input choice.
   work). `v2::ReadLimits` adds generation 2 capacity and nesting depth.
 - **Write to a sink.** `v2::SegmentWriter<W>` writes to a caller-owned `Write`
   rather than building a `Vec`.
+- **Reuse checked key identities.** Signature inputs retain one consistency
+  result per distinct held key. Each read still pays the P7 key schedule.
+  Repeated signatures reuse the result without hashing the public key again.
+- **Reuse private snapshot setup.** An authorized `RecipientSession` retains
+  its key table and checked first use for one immutable representation.
+  When the manifest is the first seal, the cold read uses four requests
+  and a warm read uses three. Both open the root, manifest and authority
+  under the session's remaining credit. A changed grant prevents reuse.
+- **Compare canonical storage on demand.** `RdfGraph::check_reference_storage`
+  decodes admitted frames again and runs the caller's P7 reference encoder
+  on payloads of at least 64 bytes. It streams reconstructed bytes into a
+  comparison with the original segment. The comparison retains a frame,
+  the parity recorder, item lengths and a verdict per checked segment.
+  Reads without the encoder incur none of this work.
 - **Write canonical output from the fold.** `v2::write_canonical_segment` labels
   and writes one fold with no intermediate segment or read. Direct writing and
   compaction hash the canonical order without retaining an expanded encoding

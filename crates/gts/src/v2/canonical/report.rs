@@ -24,10 +24,14 @@ pub struct SegmentCanonicalCheck {
     pub first_difference: Option<CanonicalDifference>,
 }
 
-/// The reason this reader could not compare storage with the reference encoder.
+/// The independent P7 storage comparison or the reason it was unavailable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CanonicalStorageCheck {
+    /// Every stored form, parity frame and accelerator matches.
+    Verified,
+    /// The bytes differ or a payload was unverified. This is not a finding.
+    Differs,
     /// The segment makes no known canonical claim.
     NotClaimed,
     /// The item, stored-payload or decoded-payload capacity prevented comparison.

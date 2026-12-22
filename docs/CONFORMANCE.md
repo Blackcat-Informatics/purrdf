@@ -30,15 +30,16 @@ both functions on AES-enabled Arm.
 ## GTS v2 native observations
 
 Use the [pinned supplier suite](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md).
-Set `GTS` to its absolute checkout path. Choose a new directory under
-`.stage/` for `OUT`. Keep the expanded input archive in a separate
-directory `INPUTS` that contains `vectors/v2`.
+Use absolute paths for `GTS`, `OUT` and `INPUTS`. Cargo runs the
+observer from the crate directory. Set `GTS` to the supplier checkout
+and `OUT` to a new directory under `.stage/`. Keep the expanded input
+archive in a separate directory `INPUTS` that contains `vectors/v2`.
 
 ### Forward work, prefixes and indexed reads
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 404 selected jobs from 38 descriptions. The P7
+supplier checker on 469 selected jobs from 44 descriptions. The P7
 entries cover three work-credit jobs and ten prefix jobs. Treat these
 13 results as diagnostics. File acceptance requires registry 3 in every
 generation 2 segment, including recovered segments. The indexed
@@ -54,6 +55,8 @@ The comparison rejects duplicate identities and missing fields.
 | P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
 | P5 range roots and proofs | 55 | Every prefix root, inclusion and consistency proof bytes, detached verification and findings |
 | P5 parity | 3 | Field tables, matrix coefficients and two erased data shards |
+| P8 sealing | 31 | Standalone cipher, HMAC, key schedule, recipient key length and X-Wing known answers |
+| P8 recipient snapshots | 34 | Source visibility, disclosure, delegated inline queries and reuse under fresh grants |
 | P10 snapshot locators | 18 | Whole and forward reads of the specified prefixes and suffixes |
 | P10 descriptor catalogs | 33 | Physical lookups, class discovery, scope checks, withheld blocks and request counts |
 | P10 descriptor shapes | 43 | Page grammar, manifest fields, reference depth and admission |
@@ -66,6 +69,13 @@ The comparison rejects duplicate identities and missing fields.
 | P12 executable releases | 4 | Inert inspection, Wasm and Lua publication, absent code and unsupported runtime |
 | PF-files safe extraction | 22 | Component mapping, collisions, link order, metadata, resolution and publication decisions |
 | PF-files publication | 8 | Simulated exchange failures, guarded reversal and authorized recovery of both orientations |
+
+The P8 recipient cases use the original source and private publication.
+Each successful cold query makes four range requests. A warm query under
+the same grant makes three. A change of principal or policy blocks reuse
+before any further request. The comparison covers the inline manifest
+and its nested registry 3 derivation. A successful range query alone
+cannot establish the outer commitment.
 
 For the detached P12 proofs, derive every identifier from its ordinal.
 Verify the supplied proof against the computed directory digest and
@@ -212,6 +222,37 @@ run proves execution only. The pinned comparison includes diagnostic
 reads of earlier openers. Only generation 2 files with registry 3 in
 every segment qualify as current output. Keep earlier declarations out
 of writer acceptance even when the reader reproduces the recorded findings.
+
+### Registry 3 storage comparisons
+
+Run the 19 P4, P7 and P9 observations on x86-64. Export
+`GTS_ZSTD_REFERENCE` with the absolute path of the executable built by the supplier's
+[`scripts/zstd-reference.sh`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/scripts/zstd-reference.sh).
+The observer requires version 10507. Use the pinned corpus checkout
+for `GTS`. The target creates a new `storage` directory under `OUT` and
+authenticates the schedule for nine descriptions. It selects the four
+P4 canonical outputs, seven P7 and P9 reads and eight operations on raw
+payloads.
+It never opens the four P4 source files as generation 2 inputs.
+
+```sh
+mkdir -p "$OUT"
+make gts-v2-storage GTS="$GTS" OUT="$OUT/storage"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --inputs "$INPUTS" --compare "$OUT/storage/storage.observed.jsonl"
+```
+
+The Rust test checks the 19 observations against the authenticated
+records. The final command is a diagnostic over the entire schedule.
+With this file alone it reports 4,378 missing records and exits 1.
+Inspect field mismatches separately.
+
+The selection includes the P4 declaration projections, P7 construction
+and sealed reads, and the four combinations of converter and reader
+encoder access in P9. Compare converter proof fields independently of
+the reader's storage verdict. The raw operations check P4 chunk
+boundaries and the P7 thresholds of 64 input bytes and a saving
+greater than 16 bytes.
 
 ### Generic certification admission and explicit verification
 

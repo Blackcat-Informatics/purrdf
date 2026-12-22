@@ -5,6 +5,7 @@
 
 use core::num::NonZeroU64;
 use purrdf_core::ownership::OwnedOrBorrowed;
+use std::sync::OnceLock;
 
 use purrdf_core::StopSignal;
 
@@ -52,6 +53,8 @@ pub(super) trait VerificationBudget: Send + Sync + std::fmt::Debug {
 struct KeyLists<'a> {
     trusted: Vec<Digest>,
     held: Vec<HeldKey<'a>>,
+    /// One consistency result per immutable canonical entry, shared across reads.
+    consistent: Vec<OnceLock<bool>>,
     /// Deterministic encoding lengths in original caller order.
     offered_trusted: Vec<u64>,
     offered_held: Vec<u64>,
@@ -85,6 +88,12 @@ fn head_length(value: u64) -> u64 {
     head::head_len(value) as u64
 }
 
+/// Length of the encoded pair hashed to identify one public key.
+fn identifier_length(key: &HeldKey<'_>) -> u64 {
+    let length = key.public_key.len() as u64;
+    1 + head_length(key.algorithm) + head_length(length) + length
+}
+
 /// The length of the deterministic encoding of `[key_id, algorithm, public_key]`.
 fn held_entry_length(key: &HeldKey<'_>) -> u64 {
     let bytes = |length: u64| head_length(length) + length;
@@ -113,13 +122,14 @@ impl<'a> SignatureInputs<'a> {
             .map(|_| bytes(DIGEST_LENGTH as u64))
             .collect();
         let offered_held = held.iter().map(held_entry_length).collect();
-        Self::from_offers(trusted, held, offered_trusted, offered_held)
+        let cache = Vec::with_capacity(held.len());
+        Self::from_offers(trusted, held, offered_trusted, offered_held, cache)
     }
 
     /// Record the offered key lengths, then sort and deduplicate the lookup tables.
     ///
     /// # Errors
-    /// Returns the allocator's refusal to retain the offered key lengths.
+    /// Returns the allocator's refusal to retain key lengths or consistency results.
     pub fn try_new(
         trusted: Vec<Digest>,
         held: Vec<HeldKey<'a>>,
@@ -133,11 +143,14 @@ impl<'a> SignatureInputs<'a> {
         let mut offered_held = Vec::new();
         offered_held.try_reserve_exact(held.len())?;
         offered_held.extend(held.iter().map(held_entry_length));
+        let mut cache = Vec::new();
+        cache.try_reserve_exact(held.len())?;
         Ok(Self::from_offers(
             trusted,
             held,
             offered_trusted,
             offered_held,
+            cache,
         ))
     }
 
@@ -146,6 +159,7 @@ impl<'a> SignatureInputs<'a> {
         mut held: Vec<HeldKey<'a>>,
         offered_trusted: Vec<u64>,
         offered_held: Vec<u64>,
+        mut consistent: Vec<OnceLock<bool>>,
     ) -> Self {
         trusted.sort_unstable();
         trusted.dedup();
@@ -160,10 +174,12 @@ impl<'a> SignatureInputs<'a> {
             )
         });
         held.dedup();
+        consistent.resize_with(held.len(), OnceLock::new);
         Self {
             lists: OwnedOrBorrowed::Owned(KeyLists {
                 trusted,
                 held,
+                consistent,
                 offered_trusted,
                 offered_held,
             }),
@@ -206,15 +222,20 @@ impl<'a> SignatureInputs<'a> {
         {
             credit.debit_list(offered, stage)?;
             if list == 1 {
-                for key in self
+                for (index, key) in self
                     .lists
                     .held
                     .iter()
-                    .filter(|key| key.algorithm == COMPOSITE)
+                    .enumerate()
+                    .filter(|(_, key)| key.algorithm == COMPOSITE)
                 {
                     credit.debit(64 + (key.public_key.len() as u128).div_ceil(8), stage)?;
                     #[cfg(test)]
                     credit.name_last_debit("held_key_identifier");
+                    if let Some(budget) = self.verification {
+                        budget.hash(identifier_length(key))?;
+                    }
+                    self.lists.consistent[index].get_or_init(|| key.identifier_matches_material());
                 }
             }
         }
@@ -250,51 +271,13 @@ impl<'a> SignatureInputs<'a> {
         let mut authenticates = false;
         for record in 0..count {
             let signature = SignatureRecord::read(&mut fields, scope.registry)?;
-            let mut charge = |length| {
-                self.verification.map_or(Ok(()), |budget| {
-                    budget.hash(length).map_err(ReadFailure::Stopped)
-                })
-            };
-            let status = match Self::select(&self.lists.held, &signature, &mut charge)? {
-                Selection::Settled(status) => status,
-                Selection::Verify(key) => {
-                    // A record already charged and checked at this source
-                    // record for this subject keeps its outcome and is not
-                    // charged or checked again.
-                    let kept = credit
-                        .as_deref()
-                        .and_then(|credit| credit.verified(scope.header, scope.identifier, record));
-                    if let Some(status) = kept {
-                        status
-                    } else {
-                        // The debit of one verification follows the
-                        // algorithm, key-held, key-consistent and length
-                        // steps and precedes the verification itself:
-                        // `64 + ceil(32 / 8)`.
-                        if let Some(credit) = credit.as_deref_mut() {
-                            credit
-                                .debit(
-                                    64 + (DIGEST_LENGTH as u128).div_ceil(8),
-                                    StageTag::SignatureVerification,
-                                )
-                                .map_err(ReadFailure::Stopped)?;
-                        }
-                        let status = Self::verify_key(
-                            key,
-                            &signature,
-                            scope.header,
-                            scope.identifier,
-                            charge,
-                            ReadFailure::Signature,
-                        )?;
-                        if let Some(credit) = credit.as_deref_mut() {
-                            credit
-                                .keep_verified((scope.header, scope.identifier, record), status)?;
-                        }
-                        status
-                    }
-                }
-            };
+            let status = self.verify(
+                &signature,
+                scope.header,
+                scope.identifier,
+                record,
+                credit.as_deref_mut(),
+            )?;
             let covered = status == SignatureStatus::Valid && scope.link_holds;
             let authenticated = covered
                 && scope.eligible
@@ -321,11 +304,65 @@ impl<'a> SignatureInputs<'a> {
 
     pub(super) fn verify(
         &self,
-        record: &SignatureRecord<'_>,
+        signature: &SignatureRecord<'_>,
         header: &Digest,
-        frame: &Digest,
-    ) -> Result<SignatureStatus, mldsa65::Error> {
-        Self::verify_held(&self.lists.held, record, header, frame)
+        identifier: &Digest,
+        record: u64,
+        mut credit: Option<&mut Credit<'_>>,
+    ) -> Result<SignatureStatus, ReadFailure> {
+        let charge = |length| {
+            self.verification.map_or(Ok(()), |budget| {
+                budget.hash(length).map_err(ReadFailure::Stopped)
+            })
+        };
+        Ok(
+            match Self::select(&self.lists.held, signature, |index, key| {
+                if credit.is_none() {
+                    charge(identifier_length(key))?;
+                }
+                Ok::<_, ReadFailure>(
+                    *self.lists.consistent[index].get_or_init(|| key.identifier_matches_material()),
+                )
+            })? {
+                Selection::Settled(status) => status,
+                Selection::Verify(key) => {
+                    // A record already charged and checked at this source
+                    // record for this subject keeps its outcome and is not
+                    // charged or checked again.
+                    let kept = credit
+                        .as_deref()
+                        .and_then(|credit| credit.verified(header, identifier, record));
+                    if let Some(status) = kept {
+                        status
+                    } else {
+                        // The debit of one verification follows the
+                        // algorithm, key-held, key-consistent and length
+                        // steps and precedes the verification itself:
+                        // `64 + ceil(32 / 8)`.
+                        if let Some(credit) = credit.as_deref_mut() {
+                            credit
+                                .debit(
+                                    64 + (DIGEST_LENGTH as u128).div_ceil(8),
+                                    StageTag::SignatureVerification,
+                                )
+                                .map_err(ReadFailure::Stopped)?;
+                        }
+                        let status = Self::verify_key(
+                            key,
+                            signature,
+                            header,
+                            identifier,
+                            charge,
+                            ReadFailure::Signature,
+                        )?;
+                        if let Some(credit) = credit {
+                            credit.keep_verified((header, identifier, record), status)?;
+                        }
+                        status
+                    }
+                }
+            },
+        )
     }
 
     pub(super) fn verify_held(
@@ -334,7 +371,9 @@ impl<'a> SignatureInputs<'a> {
         header: &Digest,
         frame: &Digest,
     ) -> Result<SignatureStatus, mldsa65::Error> {
-        match Self::select(held, record, &mut |_| Ok(()))? {
+        match Self::select(held, record, |_, key| {
+            Ok::<_, mldsa65::Error>(key.identifier_matches_material())
+        })? {
             Selection::Settled(status) => Ok(status),
             Selection::Verify(key) => Self::verify_key(
                 key,
@@ -352,7 +391,7 @@ impl<'a> SignatureInputs<'a> {
     fn select<'k, E>(
         held: &'k [HeldKey<'a>],
         record: &SignatureRecord<'_>,
-        charge: &mut impl FnMut(u64) -> Result<(), E>,
+        mut consistent: impl FnMut(usize, &HeldKey<'_>) -> Result<bool, E>,
     ) -> Result<Selection<'k, 'a>, E> {
         use SignatureStatus as Status;
 
@@ -371,10 +410,8 @@ impl<'a> SignatureInputs<'a> {
                 SignatureUnverified::KeyNotHeld,
             )));
         }
-        for key in named.filter(|key| key.algorithm == record.algorithm) {
-            let length = key.public_key.len() as u64;
-            charge(1 + head_length(key.algorithm) + head_length(length) + length)?;
-            if key.identifier_matches_material() {
+        for (offset, key) in named.enumerate() {
+            if key.algorithm == record.algorithm && consistent(first + offset, key)? {
                 if key.public_key.len() != composite::PUBLIC_KEY_LENGTH
                     || record.value.len() != composite::SIGNATURE_LENGTH
                 {

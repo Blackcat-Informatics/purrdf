@@ -172,6 +172,17 @@ pub enum SnapshotError {
     Structure,
     /// The recovered manifest disagrees with the selected binding.
     Selector,
+    /// A delegated authority block failed its independent verification.
+    Authority(super::AuthorityRejection),
+    /// Private pages or catalogs require a reader that supports sealed child references.
+    UnsupportedPrivateLayout,
+    /// The expected private block and the reason verification could not finish.
+    PrivateBlock {
+        /// Expected setup identifier or inner payload location.
+        location: SnapshotLocation,
+        /// Underlying read or validation failure.
+        cause: Box<Self>,
+    },
     /// Frame emission or signing failed.
     Write(crate::v2::SegmentWriteError),
     /// P4 declaration or pack member content could not be decoded.
@@ -230,6 +241,11 @@ impl fmt::Display for SnapshotError {
             Self::Identity => f.write_str("snapshot identity check failed"),
             Self::Structure => f.write_str("invalid snapshot structure"),
             Self::Selector => f.write_str("snapshot binding differs from its selector"),
+            Self::Authority(_) => f.write_str("the snapshot authority record was rejected"),
+            Self::UnsupportedPrivateLayout => {
+                f.write_str("private snapshot requires paged layout support")
+            }
+            Self::PrivateBlock { cause, .. } => cause.fmt(f),
             Self::Write(e) => e.fmt(f),
             Self::TransportContent(e) => e.fmt(f),
             Self::NoLocation => f.write_str("no authorized location for external snapshot object"),
@@ -248,6 +264,9 @@ purrdf_lex::error_source!(SnapshotError => {
     Self::Write(e) => e,
     Self::Storage(e) => e,
     Self::TransportContent(e) => e.as_ref(),
+    Self::Authority(super::AuthorityRejection::Framing(e)) => e,
+    Self::Authority(super::AuthorityRejection::Wire(e)) => e,
+    Self::PrivateBlock { cause, .. } => cause.as_ref(),
     Self::Damaged(PayloadDamage::DecodeFailed(e)) => e,
     Self::Io(e) => e,
     Self::Wire(e) => e,
@@ -274,6 +293,11 @@ impl purrdf_hash::error::StructuredError for SnapshotError {
         Identity => "gts-snapshot-identity" {},
         Structure => "gts-snapshot-structure" {},
         Selector => "gts-snapshot-selector" {},
+        Authority(cause) => "gts-snapshot-authority" { "rejection" => Record(cause) },
+        UnsupportedPrivateLayout => "gts-private-layout-unsupported" {},
+        PrivateBlock { location, cause } => "gts-private-snapshot-block" {
+            "block" => Record(location), "cause" => Cause(cause.as_ref()),
+        },
         Write(cause) => "gts-snapshot-write" { "cause" => Cause(cause) },
         TransportContent(cause) => "gts-snapshot-transport-content" { "cause" => Cause(cause.as_ref()) },
         NoLocation => "gts-snapshot-no-location" {},
@@ -295,11 +319,28 @@ purrdf_lex::variant_from!(SnapshotError { Write(crate::v2::SegmentWriteError), I
 #[derive(Debug)]
 pub struct SnapshotBlock {
     encoded: Vec<u8>,
-    decompressed: Option<Vec<u8>>,
-    payload: Range<usize>,
+    payload: BlockPayload,
+}
+
+#[derive(Debug)]
+enum BlockPayload {
+    Stored(Range<usize>),
+    Decompressed(Vec<u8>),
+    Private(crate::v2::read::Plaintext),
 }
 
 impl SnapshotBlock {
+    pub(super) const fn is_private(&self) -> bool {
+        matches!(self.payload, BlockPayload::Private(_))
+    }
+
+    pub(super) const fn private(encoded: Vec<u8>, inner: crate::v2::read::Plaintext) -> Self {
+        Self {
+            encoded,
+            payload: BlockPayload::Private(inner),
+        }
+    }
+
     /// Exact envelope bytes, including P6 signature entries.
     #[must_use]
     pub fn encoded(&self) -> &[u8] {
@@ -308,9 +349,11 @@ impl SnapshotBlock {
     /// Complete decoded metadata or page including its role.
     #[must_use]
     pub fn payload(&self) -> &[u8] {
-        self.decompressed
-            .as_deref()
-            .unwrap_or_else(|| &self.encoded[self.payload.clone()])
+        match &self.payload {
+            BlockPayload::Stored(range) => &self.encoded[range.clone()],
+            BlockPayload::Decompressed(bytes) => bytes,
+            BlockPayload::Private(bytes) => bytes.as_slice(),
+        }
     }
     /// One deterministic CBOR value following the authenticated role tag.
     #[must_use]
@@ -415,23 +458,19 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             return Err(SnapshotError::Identity);
         }
         let decoded = checked_native(&frame, role, location.encoded, location.decoded)?;
-        let (payload, decompressed) = match decoded {
+        let payload = match decoded {
             Cow::Borrowed(bytes) => {
                 let end = frame.start(FrameField::Identifier);
-                (end - bytes.len()..end, None)
+                BlockPayload::Stored(end - bytes.len()..end)
             }
-            Cow::Owned(bytes) => (0..bytes.len(), Some(bytes)),
+            Cow::Owned(bytes) => BlockPayload::Decompressed(bytes),
         };
         if new_block {
             self.reader
                 .retain_verified_block(VerifiedBlockLocation(location));
         }
         self.usage.verified_frames += 1;
-        Ok(SnapshotBlock {
-            encoded,
-            decompressed,
-            payload,
-        })
+        Ok(SnapshotBlock { encoded, payload })
     }
 }
 

@@ -10,7 +10,7 @@ use super::{Digest, SegmentWriteError, signature::SignedCommit};
 use crate::cose::SigningKeyRef;
 use crate::v2::{
     FrameEnvelope, Generation, Header, Item, ItemKind, Profile, REGISTRY_VERSION, Range, RangeFull,
-    ReadCapacity, ReadGraph, Visibility, WireError, read,
+    ReadGraph, ReadLimits, SignatureInputs, WireError, read_with_inputs, sealing::SealingInputs,
 };
 
 /// An existing file could not accept a co-signer's commit.
@@ -151,10 +151,40 @@ pub fn append_cosigned_commit_with_mode<'a>(
     signers: &[SigningKeyRef<'_>],
     mode: impl Into<super::CompositeSigning<'a>>,
 ) -> Result<Digest, CoSignError> {
+    append_cosigned_commit_with_inputs(
+        file,
+        signers,
+        mode,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        None,
+    )
+}
+
+/// Co-sign a prefix with an explicit read allowance and authorized keys
+/// for Bundle admission. Only a declared Bundle needs the whole read.
+/// Its outer file and every nested member must be completely visible
+/// under the shared allowance, including members without a profile.
+/// Opening a member grants no authority to sign it.
+///
+/// # Errors
+/// Returns the same errors as [`append_cosigned_commit_with_mode`].
+/// Insufficient allowance or incomplete visibility leaves the file unchanged.
+pub fn append_cosigned_commit_with_inputs<'a>(
+    file: &mut Vec<u8>,
+    signers: &[SigningKeyRef<'_>],
+    mode: impl Into<super::CompositeSigning<'a>>,
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+) -> Result<Digest, CoSignError> {
     if signers.is_empty() {
         return Err(CoSignError::NoSigner);
     }
-    let prefix = walk_prefix(file)?;
+    let (prefix, bundle) = walk_prefix(file)?;
+    if bundle {
+        check_bundle(file, limits, signatures, sealing)?;
+    }
     if prefix.range.count().get() == u64::MAX {
         return Err(SegmentWriteError::RangeFull(RangeFull).into());
     }
@@ -215,7 +245,7 @@ fn framed_at(bytes: &[u8], offset: usize) -> Result<Option<FramedItem<'_>>, CoSi
     }))
 }
 
-fn walk_prefix(bytes: &[u8]) -> Result<Prefix, CoSignError> {
+fn walk_prefix(bytes: &[u8]) -> Result<(Prefix, bool), CoSignError> {
     let mut offset = 0;
     let mut current = framed_at(bytes, offset)?.ok_or(CoSignError::Empty)?;
     let generation = current
@@ -268,27 +298,28 @@ fn walk_prefix(bytes: &[u8]) -> Result<Prefix, CoSignError> {
             }
         }
         let Some(next) = next else {
-            let prefix = prefix?;
-            if bundle {
-                check_bundle(bytes)?;
-            }
-            return Ok(prefix);
+            return Ok((prefix?, bundle));
         };
         current = next;
         offset = end;
     }
 }
 
-fn check_bundle(bytes: &[u8]) -> Result<(), CoSignError> {
-    let ReadGraph::Second(graph) =
-        read(bytes, ReadCapacity::default()).map_err(SegmentWriteError::source_read)?
+fn check_bundle(
+    bytes: &[u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+) -> Result<(), CoSignError> {
+    let ReadGraph::Second(graph) = read_with_inputs(bytes, limits, signatures, sealing)
+        .map_err(SegmentWriteError::source_read)?
     else {
         return Err(CoSignError::Generation(Generation::First));
     };
     let graph = graph
         .require_complete_content()
         .map_err(SegmentWriteError::source_read)?;
-    if graph.left_out != 0 || !matches!(graph.visibility, Visibility::Complete { .. }) {
+    if !graph.complete_signing_view() {
         return Err(SegmentWriteError::IncompleteFold.into());
     }
     Ok(())

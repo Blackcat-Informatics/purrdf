@@ -147,8 +147,11 @@ Bundle files. Complete RDF projection, snapshot projection, co-signing,
 orphan closure and compaction require registry 3 throughout. A bound
 member with unavailable bytes prevents this check from succeeding.
 Co-signing performs the P6 boundary walk first. For a Bundle it also
-requires a complete view under the default read limits without opening
-keys. Orphan closure uses the supplied keys and shares its read budget
+requires a complete view of the outer file and every nested member,
+including ordinary files with sealed content. The default calls use the default read limits
+without opening keys. Use `append_cosigned_commit_with_inputs` to supply
+read limits, signature inputs and authorized opening keys for this check.
+Orphan closure uses the supplied keys and shares its read budget
 across the Bundle before labelling the closing segment. Certification
 checks the openers in the certified byte stream. Check nested files
 independently before using their contents.
@@ -306,6 +309,21 @@ required to serve it. Exact fallback retains any reads already charged.
 catalog pages for a named state, dataset or manifest. Supply a trusted
 publication pin to authenticate the inventory. Derivation and freshness each
 require their own evidence. A missing range or exhausted budget returns an error.
+
+For a private inline publication, use `RecipientVisibility::admit` on a
+complete source read with the principal's own keys. Supply the history,
+state, projection, audience and authorization generations independently.
+Use `may_disclose_to` with every output key holder and every contributing
+source grant, including the grants for hidden suppressions.
+
+Bind `RecipientSession` to a confidential bootstrap, authenticated
+registry 3 opener, immutable transport pin and delegated signer. Supply
+the current grant to each `read_inline` call. Pass `None` on revocation
+and discard the session when access changes. Keep request traces, errors
+and results within the authorized audience. The reader checks a revision
+one inline manifest without a descriptor catalog against the reconstructed
+source and the signed derivation. Verify the complete file and outer
+commitment separately before making either claim.
 
 Use `SnapshotSelection::lookup_descriptor` for one kind and revision.
 It returns a located claim. Use `DescriptorRef::read_payload` for the root
@@ -508,8 +526,20 @@ charging their folds. Its file labelling and segment digests are absent.
 For a claimed canonical form, the segment report compares ordinary
 frames and item placement against the canonical construction. It checks
 the stored labels as a renaming of its own fold, compares the eligible
-index digest, and reports the first difference. The storage level reports
-whether capacity or the unavailable reference encoder prevents comparison.
+index digest, and reports the first difference.
+
+The portable reader reports `EncoderNotHeld` when the storage comparison
+would otherwise run. A host with the exact
+[P7 reference encoder](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md#44-the-reference-encoder-and-the-bytes-claim)
+can call `RdfGraph::check_reference_storage` on the original labelled
+read. The host supplies the encoder for each eligible decoded payload.
+The comparison covers the segment's own frames, parity, offsets and
+locator. A storage difference leaves the fold and findings unchanged.
+An encoder error leaves every segment result unchanged.
+
+Use `v2::read_profile_with_dispatch` to select a single generation 2
+profile while retaining first generation dispatch. The reader reports
+other declared profiles as unchecked.
 
 The crate owns the wire-format machinery:
 
@@ -611,7 +641,9 @@ The primitive adds no transport envelope or hybrid-recipient policy.
 
 The P8 sealing primitives live in `v2::sealing`. A recipient derives
 its X-Wing key pair with `RecipientSecretKey::from_seed`. Publish the
-encapsulation key and keep the 32-byte seed private. The sender calls
+encapsulation key and keep the 32-byte seed private. Use
+`RecipientPublicKey::try_from` on a byte slice to reject a length
+other than 1216 before checking the key. The sender calls
 `RecipientPublicKey::wrap` with the segment opener, independently assigned
 segment key identifier, uniform segment key and fresh encapsulation randomness.
 The recipient recovers the key with `RecipientSecretKey::unwrap_key` using
