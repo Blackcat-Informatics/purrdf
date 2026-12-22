@@ -7,8 +7,9 @@ use core::ops::Range;
 
 use purrdf_core::{FastMap, QuadIds, SubjectOrderedScan, hash::reserve_map_with_memory};
 use purrdf_gts::v2::snapshot::native::NativePattern;
-use purrdf_lex::allocation::{Admission, Memory, Shared, StorageError};
+use purrdf_lex::allocation::{Admission, Memory, StorageError};
 
+use super::account::Usage;
 use super::{Account, Grant, Id, ShardQueryError, ShardTermId};
 
 /// Physical work for the quad probes in one strict shard query.
@@ -35,30 +36,130 @@ impl purrdf_hash::error::StructuredError for ShardScanEvidence {
     }
 }
 
-// The account owns the cache. A cached batch therefore carries the charge
-// without holding a reference back to the account.
-type Batch = Shared<(Vec<[u64; 4]>, u64)>;
+// Only idle buffers live in the table. An empty slot reserves space to
+// return a checked-out buffer without allocating when its cursor closes.
+type Buffer = Vec<[u64; 4]>;
 
 #[derive(Debug, Default)]
 pub(super) struct Cache {
-    complete: FastMap<NativePattern, Batch>,
+    complete: FastMap<NativePattern, Option<(Buffer, usize)>>,
     slots: usize,
     table: usize,
 }
 
 impl Cache {
-    /// Release the whole table under the usage lock. Live cursors keep their
-    /// rows and transfer the charge back when the last one closes.
     pub(super) fn evict(&mut self) -> u64 {
         let old = core::mem::take(self);
-        let mut refund = old.table as u64;
-        for batch in old.complete.into_values() {
-            if batch.strong_count() == 1 {
-                refund += batch.1;
-            }
-        }
-        refund
+        old.table as u64
+            + old
+                .complete
+                .into_values()
+                .flatten()
+                .map(|(_, bytes)| bytes as u64)
+                .sum::<u64>()
     }
+}
+
+pub(super) struct Batch {
+    pattern: NativePattern,
+    rows: Buffer,
+    grant: Grant,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let account = self.grant.account.clone();
+        let mut book = account.usage();
+        if let Some(slot @ None) = book.cache.complete.get_mut(&self.pattern) {
+            *slot = Some((core::mem::take(&mut self.rows), self.grant.transfer()));
+        }
+    }
+}
+
+// One driver and one dependent probe cover a binary join. Keep both
+// handles inline in the view. Additional concurrent probes can leave a
+// fully evictable copy instead of pinning another sharing allocation.
+#[derive(Default)]
+pub(super) struct Active {
+    broad: Slot,
+    point: Slot,
+}
+
+impl Active {
+    fn slot(&self, pattern: NativePattern) -> &Slot {
+        if pattern.slots[0].is_some() {
+            &self.point
+        } else {
+            &self.broad
+        }
+    }
+}
+
+// Take this lock before the account lock, never in the reverse order.
+#[derive(Default)]
+pub(super) struct Slot(std::sync::Mutex<Option<(Batch, usize)>>);
+
+impl Slot {
+    fn open(&self, batch: Batch) -> Result<Rows<'_>, ShardQueryError> {
+        let mut current = purrdf_core::dataset_view::lock_read_state(&self.0);
+        if current.is_none() {
+            let end = batch.rows.len();
+            *current = Some((batch, 1));
+            return Ok(Rows::Shared(self, 0..end));
+        }
+        drop(current);
+        let mut book = batch.grant.account.usage();
+        let available = book.limit - book.live;
+        if let Some(slot @ None) = book.cache.complete.get_mut(&batch.pattern)
+            && let Some((copy, bytes)) = copy_rows(&batch.rows, available)?
+        {
+            *slot = Some((copy, bytes));
+            book.record_copy(bytes);
+        }
+        drop(book);
+        Ok(Rows::Exclusive(batch))
+    }
+
+    fn share(&self, pattern: NativePattern, subject: Option<NonZeroU64>) -> Option<Rows<'_>> {
+        let mut current = purrdf_core::dataset_view::lock_read_state(&self.0);
+        let (batch, count) = current.as_mut()?;
+        if batch.pattern != pattern {
+            return None;
+        }
+        let range = subject.map_or_else(|| 0..batch.rows.len(), |s| run(&batch.rows, s));
+        *count = count.checked_add(1)?;
+        drop(current);
+        Some(Rows::Shared(self, range))
+    }
+}
+
+fn copy_rows(
+    rows: &[[u64; 4]],
+    available: u64,
+) -> Result<Option<(Buffer, usize)>, ShardQueryError> {
+    let mut room = Headroom {
+        limit: usize::try_from(available).unwrap_or(usize::MAX),
+        peak: 0,
+    };
+    let mut memory = Memory::new(&mut room);
+    match memory.collect(rows.iter().copied()) {
+        Ok(copy) => Ok(Some((copy, memory.admitted_bytes()))),
+        Err(StorageError::AdmissionFailed) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+impl Usage {
+    fn record_copy(&mut self, bytes: usize) {
+        self.live += bytes as u64;
+        self.peak = self.peak.max(self.live);
+    }
+}
+
+fn run(rows: &[[u64; 4]], subject: NonZeroU64) -> Range<usize> {
+    let first = rows.partition_point(|q| q[0] < subject.get());
+    let count = rows[first..].partition_point(|q| q[0] == subject.get());
+    first..first + count
 }
 
 // A refusal here changes only retention. The caller holds the usage lock
@@ -93,73 +194,77 @@ impl Probes {
         }
     }
 
-    pub(super) fn get(&mut self, pattern: NativePattern) -> Option<Rows> {
-        let batch = self.account.usage().cache.complete.get(&pattern)?.clone();
+    pub(super) fn get<'a>(
+        &mut self,
+        active: &'a Active,
+        pattern: NativePattern,
+    ) -> Result<Option<Rows<'a>>, ShardQueryError> {
+        let slot = active.slot(pattern);
+        let rows = if let Some(rows) = slot.share(pattern, None) {
+            rows
+        } else {
+            let Some((rows, bytes)) = self
+                .account
+                .usage()
+                .cache
+                .complete
+                .get_mut(&pattern)
+                .and_then(Option::take)
+            else {
+                return Ok(None);
+            };
+            slot.open(Batch {
+                pattern,
+                rows,
+                grant: self.account.reclaim(bytes),
+            })?
+        };
         self.evidence.reused = self.evidence.reused.saturating_add(1);
-        Some(Rows::Retained(
-            0..batch.0.len(),
-            Some(batch),
-            self.account.grant(),
-        ))
+        Ok(Some(rows))
     }
 
     /// Share the driver's live batch on a self-join. Copy just the
     /// matching run from an idle batch so it stays evictable.
-    pub(super) fn point(
+    pub(super) fn point<'a>(
         &mut self,
+        active: &'a Active,
         mut pattern: NativePattern,
-    ) -> Result<Option<Rows>, ShardQueryError> {
+    ) -> Result<Option<Rows<'a>>, ShardQueryError> {
         let Some(subject) = pattern.slots[0].take() else {
             return Ok(None);
         };
-        let range = {
-            let book = self.account.usage();
-            let Some(batch) = book.cache.complete.get(&pattern) else {
+        let rows = if let Some(rows) = active.broad.share(pattern, Some(subject)) {
+            rows
+        } else {
+            let mut book = self.account.usage();
+            let Some(Some((rows, _))) = book.cache.complete.get(&pattern) else {
                 return Ok(None);
             };
-            let first = batch.0.partition_point(|q| q[0] < subject.get());
-            let count = batch.0[first..].partition_point(|q| q[0] == subject.get());
-            let run = first..first + count;
-            if batch.strong_count() > 1 {
-                self.evidence.reused = self.evidence.reused.saturating_add(1);
-                return Ok(Some(Rows::Retained(
-                    run,
-                    Some(batch.clone()),
-                    self.account.grant(),
-                )));
-            }
-            if size_of_val(&batch.0[run.clone()]) as u64 > book.limit - book.live {
+            let Some((copy, bytes)) = copy_rows(&rows[run(rows, subject)], book.limit - book.live)?
+            else {
                 return Ok(None);
-            }
-            run
+            };
+            book.record_copy(bytes);
+            drop(book);
+            Rows::Owned(copy, self.account.reclaim(bytes))
         };
-        let mut rows = Vec::new();
-        let mut grant = self.account.grant();
-        grant.memory().reserve(&mut rows, range.len())?;
-        // The operation lock excludes insertions. A reservation can evict
-        // the source, in which case the ordinary point lookup takes over.
-        let book = self.account.usage();
-        let Some(batch) = book.cache.complete.get(&pattern) else {
-            return Ok(None);
-        };
-        rows.extend_from_slice(&batch.0[range]);
         self.evidence.reused = self.evidence.reused.saturating_add(1);
-        Ok(Some(Rows::Owned(rows, grant)))
+        Ok(Some(rows))
     }
 
-    pub(super) fn retain(
+    pub(super) fn retain<'a>(
         &self,
+        active: &'a Active,
         pattern: NativePattern,
-        rows: Vec<[u64; 4]>,
-        mut grant: Grant,
-    ) -> Result<Rows, ShardQueryError> {
+        rows: Buffer,
+        grant: Grant,
+    ) -> Result<Rows<'a>, ShardQueryError> {
         let mut book = self.account.usage();
         let cost = rows.len().max(1);
-        if cost > self.limit - book.cache.slots {
+        if cost > self.limit - book.cache.slots || book.cache.complete.contains_key(&pattern) {
             return Ok(Rows::Owned(rows, grant));
         }
         let old = book.cache.table;
-        let shared = Batch::allocation_layout().size();
         let mut room = Headroom {
             limit: old
                 .saturating_add(usize::try_from(book.limit - book.live).unwrap_or(usize::MAX)),
@@ -167,59 +272,61 @@ impl Probes {
         };
         let mut memory = Memory::resume(&mut room, old);
         let size = book.cache.complete.len() + 1;
-        let reserved = memory
-            .add_bytes(shared)
-            .and_then(|()| reserve_map_with_memory(&mut book.cache.complete, size, &mut memory));
-        match reserved {
+        match reserve_map_with_memory(&mut book.cache.complete, size, &mut memory) {
             Err(StorageError::AdmissionFailed) => return Ok(Rows::Owned(rows, grant)),
             Err(error) => return Err(error.into()),
             Ok(()) => {}
         }
-        let total = memory.admitted_bytes();
         let base = book.live - old as u64;
+        book.cache.table = memory.admitted_bytes();
         book.peak = book.peak.max(base + room.peak as u64);
-        book.cache.table = total - shared;
         book.live = base + book.cache.table as u64;
-        let batch = Shared::try_new_with(|| (rows, grant.transfer() as u64 + shared as u64))
-            .map_err(|_| ShardQueryError::Allocation)?;
-        book.live += shared as u64;
-        book.cache.complete.insert(pattern, batch.clone());
+        book.cache.complete.insert(pattern, None);
         book.cache.slots += cost;
         drop(book);
-        Ok(Rows::Retained(0..batch.0.len(), Some(batch), grant))
+        active.slot(pattern).open(Batch {
+            pattern,
+            rows,
+            grant,
+        })
     }
 }
 
-pub(super) enum Rows {
-    Owned(Vec<[u64; 4]>, Grant),
-    Retained(Range<usize>, Option<Batch>, Grant),
+pub(super) enum Rows<'a> {
+    Owned(Buffer, Grant),
+    Exclusive(Batch),
+    Shared(&'a Slot, Range<usize>),
 }
 
-impl Rows {
-    fn parts(&self) -> (&[[u64; 4]], &Grant) {
+impl Rows<'_> {
+    fn with_rows<T>(&self, read: impl FnOnce(&[[u64; 4]], &Grant) -> T) -> T {
         match self {
-            Self::Owned(rows, grant) => (rows, grant),
-            Self::Retained(range, Some(batch), grant) => (&batch.0[range.clone()], grant),
-            Self::Retained(_, None, _) => unreachable!("only drop takes a retained batch"),
+            Self::Owned(rows, grant) => read(rows, grant),
+            Self::Exclusive(batch) => read(&batch.rows, &batch.grant),
+            Self::Shared(driver, range) => {
+                let current = purrdf_core::dataset_view::lock_read_state(&driver.0);
+                let (batch, _) = current
+                    .as_ref()
+                    .expect("a shared cursor holds a reader count");
+                let result = read(&batch.rows[range.clone()], &batch.grant);
+                drop(current);
+                result
+            }
         }
     }
 }
 
-impl Drop for Rows {
+impl Drop for Rows<'_> {
     fn drop(&mut self) {
-        if let Self::Retained(_, slot, grant) = self
-            && let Some(batch) = slot.take()
-        {
-            // Serialize the count check and release with eviction and all
-            // other cursor closes, including closes on another thread.
-            let mut book = grant.account.usage();
-            let refund = if batch.strong_count() == 1 {
-                batch.1
-            } else {
-                0
-            };
-            drop(batch);
-            book.live -= refund;
+        if let Self::Shared(driver, _) = self {
+            let mut current = purrdf_core::dataset_view::lock_read_state(&driver.0);
+            let (_, count) = current
+                .as_mut()
+                .expect("a shared cursor holds a reader count");
+            *count -= 1;
+            if *count == 0 {
+                *current = None;
+            }
         }
     }
 }
@@ -230,15 +337,17 @@ fn term(rank: u64) -> ShardTermId {
     ))
 }
 
-pub(super) struct SubjectCursor {
-    rows: Option<Rows>,
+pub(super) struct SubjectCursor<'a> {
+    rows: Option<Rows<'a>>,
     unread: Range<usize>,
 }
 
-impl SubjectCursor {
-    pub(super) fn new(rows: Option<Rows>) -> Self {
-        let rows = rows.filter(|batch| !batch.parts().0.is_empty());
-        let end = rows.as_ref().map_or(0, |batch| batch.parts().0.len());
+impl<'a> SubjectCursor<'a> {
+    pub(super) fn new(rows: Option<Rows<'a>>) -> Self {
+        let end = rows
+            .as_ref()
+            .map_or(0, |batch| batch.with_rows(|rows, _| rows.len()));
+        let rows = rows.filter(|_| end != 0);
         Self {
             rows,
             unread: 0..end,
@@ -252,18 +361,20 @@ impl SubjectCursor {
     }
 }
 
-impl Iterator for SubjectCursor {
+impl Iterator for SubjectCursor<'_> {
     type Item = QuadIds<ShardTermId>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (rows, grant) = self.rows.as_ref()?.parts();
-        // Another cursor or a workspace reservation can fail after this
-        // scan completes. Every live arm shares the same sticky failure.
-        if grant.account.usage().failure.is_some() {
+        let index = self.unread.next()?;
+        // All cursors stop at the first operational failure.
+        let row = self
+            .rows
+            .as_ref()?
+            .with_rows(|rows, grant| grant.account.usage().failure.is_none().then(|| rows[index]));
+        let Some([s, p, o, g]) = row else {
             self.rows = None;
             return None;
-        }
-        let [s, p, o, g] = rows[self.unread.next()?];
+        };
         self.release_if_empty();
         Some(QuadIds {
             s: term(s),
@@ -274,11 +385,12 @@ impl Iterator for SubjectCursor {
     }
 }
 
-impl SubjectOrderedScan<ShardTermId> for SubjectCursor {
+impl SubjectOrderedScan<ShardTermId> for SubjectCursor<'_> {
     fn advance_to(&mut self, minimum: ShardTermId) {
         if let Some(rows) = &self.rows {
-            let rest = &rows.parts().0[self.unread.clone()];
-            self.unread.start += rest.partition_point(|q| term(q[0]) < minimum);
+            self.unread.start += rows.with_rows(|rows, _| {
+                rows[self.unread.clone()].partition_point(|q| term(q[0]) < minimum)
+            });
             self.release_if_empty();
         }
     }
@@ -286,13 +398,14 @@ impl SubjectOrderedScan<ShardTermId> for SubjectCursor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Account, Batch, NativePattern, Probes, Rows, ShardQueryError, SubjectCursor};
+    use super::{Account, Active, NativePattern, Probes, ShardQueryError, SubjectCursor};
     use purrdf_core::WorkspaceReservation;
 
     #[test]
     fn a_cached_subject_keeps_only_its_own_run_live_under_pressure() {
         let account = Account::new(8192).unwrap();
         let available = 8192 - account.usage().live;
+        let slot = Active::default();
         let mut probes = Probes::new(&account, 4);
         let mut pattern = NativePattern::default();
         let mut grant = account.grant();
@@ -300,20 +413,20 @@ mod tests {
             .memory()
             .collect([[1, 2, 1, 0], [2, 2, 3, 0], [2, 2, 4, 0], [3, 2, 5, 0]])
             .unwrap();
-        let driver = probes.retain(pattern, rows, grant).unwrap();
+        let driver = probes.retain(&slot, pattern, rows, grant).unwrap();
         pattern.slots[0] = core::num::NonZeroU64::new(2);
         let mut required = account.grant();
         // A live driver leaves no room for a second copy of its own run.
         let spare = 8192 - account.usage().live;
         required.resize(spare).unwrap();
-        let mut shared = SubjectCursor::new(probes.point(pattern).unwrap());
+        let mut shared = SubjectCursor::new(probes.point(&slot, pattern).unwrap());
         assert_eq!(shared.next().unwrap().o, super::term(3));
         assert_eq!(shared.next().unwrap().o, super::term(4));
         assert!(shared.next().is_none());
         drop(driver);
         required.resize(0).unwrap();
         // An idle batch must yield the other subjects to required storage.
-        let mut point = SubjectCursor::new(probes.point(pattern).unwrap());
+        let mut point = SubjectCursor::new(probes.point(&slot, pattern).unwrap());
         required
             .resize(available - 2 * size_of::<[u64; 4]>() as u64)
             .unwrap();
@@ -326,25 +439,24 @@ mod tests {
     #[test]
     fn required_storage_reclaims_cached_rows_without_invalidating_live_cursors() {
         let account = Account::new(8192).unwrap();
+        let slot = Active::default();
         let mut probes = Probes::new(&account, 2);
         let pattern = NativePattern::default();
         let scan = |probes: &Probes| {
             let mut grant = account.grant();
             let mut rows = Vec::new();
             grant.memory().push(&mut rows, [1, 2, 3, 0]).unwrap();
-            probes.retain(pattern, rows, grant).unwrap()
+            let bytes = (rows.capacity() * size_of::<[u64; 4]>()) as u64;
+            (probes.retain(&slot, pattern, rows, grant).unwrap(), bytes)
         };
         let available = 8192 - account.usage().live;
         let mut required = account.grant();
-        let rows = scan(&probes);
-        let replay = probes.get(pattern).unwrap();
-        let Rows::Retained(_, Some(batch), _) = &rows else {
-            panic!("one row fits the cache");
-        };
-        let pinned = batch.1;
-        let buffer = pinned - Batch::allocation_layout().size() as u64;
-        required.resize(available - pinned).unwrap();
-        assert!(probes.get(pattern).is_none());
+        let (rows, buffer) = scan(&probes);
+        let replay = probes.get(&slot, pattern).unwrap().unwrap();
+        // Even with two unread cursors, a required reservation can
+        // reclaim every byte except the original row allocation.
+        required.resize(available - buffer).unwrap();
+        assert!(account.usage().cache.complete.is_empty());
         drop(rows);
         let mut replay = SubjectCursor::new(Some(replay));
         assert!(replay.next().is_some());
@@ -353,17 +465,14 @@ mod tests {
         required.resize(0).unwrap();
         drop(scan(&probes));
         required.resize(available).unwrap();
-        // Refuse the table and then the shared handle. Both owning
-        // cursors must still deliver the verified row.
-        for room in [pinned, buffer] {
-            required.resize(available - room).unwrap();
-            let mut cursor = SubjectCursor::new(Some(scan(&probes)));
-            assert!(cursor.next().is_some());
-            required.resize(available).unwrap();
-            assert!(cursor.next().is_none());
-            assert!(probes.get(pattern).is_none());
-            assert!(account.usage().failure.is_none());
-        }
+        // Only the row fits. Declining the table leaves the cursor usable.
+        required.resize(available - buffer).unwrap();
+        let mut cursor = SubjectCursor::new(Some(scan(&probes).0));
+        assert!(cursor.next().is_some());
+        required.resize(available).unwrap();
+        assert!(cursor.next().is_none());
+        assert!(probes.get(&slot, pattern).unwrap().is_none());
+        assert!(account.usage().failure.is_none());
         required.resize(available - buffer + 1).unwrap();
         assert!(matches!(
             account.grant().resize(buffer),

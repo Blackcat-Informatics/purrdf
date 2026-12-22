@@ -40,9 +40,13 @@ impl Account {
         purrdf_core::dataset_view::lock_read_state(&self.0)
     }
     pub(super) fn grant(&self) -> Grant {
+        self.reclaim(0)
+    }
+    /// Resume the existing charge of a buffer taken from this account.
+    pub(super) fn reclaim(&self, held: usize) -> Grant {
         Grant {
             account: self.clone(),
-            held: 0,
+            held,
         }
     }
     pub(super) fn owned(

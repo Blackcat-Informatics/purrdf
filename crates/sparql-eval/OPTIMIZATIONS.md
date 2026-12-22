@@ -23,6 +23,12 @@ contract; this file covers cost.
   the evaluator opens the arm for one driver subject at a time. This
   trades extra seeks for bounded reads on stores with selective access.
   Repeated driver keys replay the matching run in either case.
+  If the view reports available workspace, the planner estimates the
+  concrete three-stream boxes, multiway probe array, active bindings
+  and allocation controls before opening the driver. Streaming retains
+  its projection before this estimate. A tight estimate
+  selects ordinary evaluation. This check cannot predict later result
+  growth or concurrent reads. Each allocation still needs admission.
 
 - **Interned evaluation.** Constants resolve to a dataset id once; solutions are compared as
   integers; a computed `FILTER`/`BIND` value that already exists in the dataset is promoted

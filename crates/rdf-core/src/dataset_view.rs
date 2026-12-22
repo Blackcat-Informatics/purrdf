@@ -1300,6 +1300,15 @@ pub trait DatasetView {
         true
     }
 
+    /// Bytes available for evaluator controls and bindings before opening
+    /// a subject join of `arms` patterns, after allowing for provider buffers.
+    /// The estimate performs no reads or reservations. A planner can decline
+    /// an optional join here. Actual allocations still require admission.
+    /// `None` supplies no estimate.
+    fn subject_join_headroom(&self, _arms: usize) -> Option<u64> {
+        None
+    }
+
     /// Scan one statement stream in nondecreasing subject identity order, if supported.
     ///
     /// The optional lower and upper bounds are inclusive and in this view's own
@@ -2699,6 +2708,10 @@ impl<T: DatasetView> DatasetView for Arc<T> {
         graph: GraphMatch<Self::Id>,
     ) -> bool {
         (**self).may_scan_in_subject_order(predicate, object, graph)
+    }
+
+    fn subject_join_headroom(&self, arms: usize) -> Option<u64> {
+        (**self).subject_join_headroom(arms)
     }
 
     fn ordered_subject_quads(

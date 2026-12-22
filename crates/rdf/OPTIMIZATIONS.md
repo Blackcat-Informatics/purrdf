@@ -68,15 +68,23 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   by their three bound or free positions and exact graph scope. The
   per-probe row limit also bounds total retained rows across probes.
   Each empty result consumes one slot. Further probes that do not fit
-  own their rows until the cursor closes. Both the lookup table and
-  retained batches count against live workspace. A required allocation
-  can evict the table and idle batches. Each cursor releases its rows
-  on exhaustion or close. Core mode avoids retention.
+  own their rows until the cursor closes. The table reserves a slot
+  for each admitted probe. A cursor takes the stored buffer and its
+  grant. The view shares one broad scan and one exact subject scan
+  without a heap allocation. Sharing takes a lock on each read.
+  Other concurrent scans can keep a separate copy for reuse if it
+  fits. Closing the last reader returns its buffer to an empty slot.
+  Required growth can evict the table and every idle buffer. Core
+  mode avoids retention.
   Ordered joins probe each distinct driver subject. A self-join can
-  share a live cursor's batch. When a complete arm is idle in the
-  cache, the dependent cursor copies only the matching run in
+  share the active driver. When a complete arm is idle in the cache,
+  the dependent cursor copies only the matching run in
   global SPOG order. The copy costs one row buffer but leaves the whole
   arm available for eviction. A cache miss requires a point read.
+  Before opening an ordered join, allow for the manifest's total
+  quad count per arm, including spare capacity and buffer replacement.
+  This can select ordinary probes for a selective
+  query on a large publication with a tight workspace limit.
   Use `evidence.scans` to compare
   repeated work with the additional peak workspace.
 

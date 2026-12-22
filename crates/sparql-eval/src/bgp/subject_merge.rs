@@ -120,6 +120,16 @@ pub(super) fn start<'a, D: DatasetView + Sync>(
     program: &CompiledBgp<D::Id>,
     ctx: &EvalCtx<'a, D>,
 ) -> Result<Option<Cursor<'a, D::Id>>, EvalError> {
+    Ok(start_with(program, ctx, || Ok(()))?.map(|(cursor, ())| cursor))
+}
+
+/// Retain the caller's fixed state only for structurally eligible joins.
+/// The workspace estimate then includes the streaming projection.
+pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
+    program: &CompiledBgp<D::Id>,
+    ctx: &EvalCtx<'a, D>,
+    prepare: impl FnOnce() -> Result<T, EvalError>,
+) -> Result<Option<(Cursor<'a, D::Id>, T)>, EvalError> {
     // Finite execution and evidence retain their existing charge sequence.
     if ctx.stop_signal().is_some()
         || ctx.governor_state().is_some()
@@ -163,6 +173,33 @@ pub(super) fn start<'a, D: DatasetView + Sync>(
             .ok_or_else(|| EvalError::internal("ordered join lost an eligible pattern"))
     };
     let driver_arm = required_arm(driver)?;
+    let retained = prepare()?;
+    let width = program.working.len();
+    if let Some(room) = ctx.dataset.subject_join_headroom(patterns.len()) {
+        // Infer the concrete three-stream box layout without opening a scan.
+        fn scan_bytes<S>(_: impl FnOnce() -> Option<S>) -> u64 {
+            size_of::<S>() as u64
+        }
+        let arms = patterns.len() as u64;
+        let owner = size_of::<crate::workspace::WorkspaceCharge<D::ReadError>>() as u64;
+        let scan = scan_bytes(|| driver_arm.rows(ctx.dataset, None, None));
+        let probes = if arms > 2 {
+            (arms - 1)
+                .saturating_mul(size_of::<Probe<'_, D::Id>>() as u64)
+                .saturating_add(owner)
+        } else {
+            0
+        };
+        // The unit and each active prefix can coexist with the next result.
+        let binding = RetainedRow::<D::Id>::allocation_bytes(width)?.saturating_add(owner);
+        let required = arms
+            .saturating_mul(scan.saturating_add(owner))
+            .saturating_add(probes)
+            .saturating_add(binding.saturating_mul(arms + 1));
+        if required > room {
+            return Ok(None);
+        }
+    }
     let Some(driver_scan) = driver_arm.open(ctx, None, None)? else {
         return Ok(None);
     };
@@ -177,18 +214,20 @@ pub(super) fn start<'a, D: DatasetView + Sync>(
         }
     };
 
-    let width = program.working.len();
     let unit = RetainedRow::from_cells(width, core::iter::repeat_n(None, width), &ctx.growth)?;
-    Ok(Some(Cursor {
-        driver: driver_scan,
-        driver_arm,
-        probes,
-        unit,
-        group: None,
-        depth: None,
-        initialized: false,
-        ended: false,
-    }))
+    Ok(Some((
+        Cursor {
+            driver: driver_scan,
+            driver_arm,
+            probes,
+            unit,
+            group: None,
+            depth: None,
+            initialized: false,
+            ended: false,
+        },
+        retained,
+    )))
 }
 
 impl<I: ViewTermId> Arm<I> {

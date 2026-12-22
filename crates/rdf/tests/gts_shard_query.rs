@@ -808,6 +808,42 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
             assert_eq!(one.result.solutions().unwrap().1.len(), 1);
             assert_eq!(one.evidence.scans.ordered, 0);
 
+            // A wide star has a single solution. At the ordinary peak,
+            // decline the cursor array before it can poison the view.
+            let wide = "SELECT ?s WHERE {
+                ?s <urn:p> <urn:b> .
+                ?s <urn:q> ?a, ?b, ?c, ?d, ?e, ?f, ?g, ?h, ?i, ?j, ?k, ?l
+            }";
+            let run = |workspace, ordered| {
+                let data = ShardDatasetView::new(
+                    &set,
+                    &proof,
+                    object(&wire, 0, &log),
+                    |_| Ok(Some(object(&member, 1, &log))),
+                    ShardQueryLimits {
+                        workspace,
+                        ..LIMITS
+                    },
+                )
+                .unwrap();
+                let data = if ordered {
+                    data.with_query_pages(&selection, &[], mode).unwrap()
+                } else {
+                    data
+                };
+                engine
+                    .query_fallible_view(&data, request(wide), &QueryOptions::EMPTY)
+                    .unwrap()
+            };
+            let ordinary = run(LIMITS.workspace, false);
+            assert_eq!(ordinary.result.solutions().unwrap().1.len(), 1);
+            let tight = run(ordinary.evidence.peak_bytes, true);
+            assert_eq!(tight.result.solutions(), ordinary.result.solutions());
+            assert_eq!(tight.evidence.scans.ordered, 0);
+            let roomy = run(LIMITS.workspace, true);
+            assert_eq!(roomy.result.solutions(), ordinary.result.solutions());
+            assert!(roomy.evidence.scans.ordered > 0);
+
             // Withhold a member page needed only by the unbound q arm.
             // The driver binds a, so the dependent probe needs only q(a).
             let selective = |deny: Option<u64>| {
@@ -877,7 +913,11 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                 ?s <urn:p> ?o
                 FILTER NOT EXISTS { GRAPH <urn:g> { ?s <urn:p> ?other } }
             } ORDER BY ?s ?o";
-            for (query, count) in [(multiway, 5), (repeated, 7)] {
+            // Both q arms need the same two-row run before either closes.
+            let concurrent = "SELECT ?x ?y WHERE {
+                ?s <urn:p> <urn:a> . ?s <urn:q> ?x, ?y
+            } ORDER BY ?x ?y";
+            for (query, count) in [(multiway, 5), (repeated, 7), (concurrent, 4)] {
                 let plan = engine.prepare_query(query, None).unwrap();
                 let expected = engine
                     .query_prepared(&resident, &plan, &[], &QueryOptions::EMPTY)
@@ -904,6 +944,9 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                     assert!(scans.ordered >= 3);
                     assert_eq!(scans.started, 3);
                     assert_eq!(scans.rows, 7);
+                } else if query == concurrent {
+                    assert_eq!(scans.started, 2);
+                    assert_eq!(scans.rows, 3);
                 } else {
                     assert!(scans.started < core.evidence.scans.started);
                 }

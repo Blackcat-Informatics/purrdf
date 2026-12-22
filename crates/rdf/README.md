@@ -469,6 +469,9 @@ result shares a live batch or copies one subject from an idle batch. If the
 cache cannot fit, the cursor keeps its own rows. Required workspace
 can reclaim idle results. A query with a small row limit keeps ordinary
 probes if the manifest cannot bound the entire arm within that limit.
+The planner also keeps ordinary probes when the available workspace
+cannot cover the estimated row buffers, cursors and bindings. A real
+allocation failure during execution still stops the query.
 
 Inspect `evidence.scans` alongside the transport counters. `started`
 counts core quad scans and `rows` counts the rows they supplied before

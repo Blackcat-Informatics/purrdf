@@ -686,9 +686,11 @@ pub(crate) fn start_bgp_cursor<'a, D: DatasetView + Sync>(
         .map(|(_, spec)| spec);
     if input.is_none()
         && window.is_none()
-        && let Some(cursor) = subject_merge::start(&program, ctx)?
+        && let Some((cursor, projection)) = subject_merge::start_with(&program, ctx, || {
+            BgpProjection::new_admitted(&program.working, &ctx.growth)
+        })?
     {
-        program.projection = Some(BgpProjection::new_admitted(&program.working, &ctx.growth)?);
+        program.projection = Some(projection);
         return Ok(BgpStart::Cursor(BgpCursor {
             kind: BgpCursorKind::Subject {
                 program,

@@ -36,7 +36,7 @@ use account::{Account, Grant};
 use pages::{AccessPlan, PageAccess, PageProbe};
 pub use pages::{ShardPageEvidence, ShardPageMode};
 pub use probes::ShardScanEvidence;
-use probes::{Probes, Rows, SubjectCursor};
+use probes::{Active, Probes, Rows, SubjectCursor};
 use ranges::{Cached, Sources};
 
 /// A global P10 rank or a datatype IRI which exists only inside literals.
@@ -378,6 +378,7 @@ pub struct ShardDatasetView<'a, R, F, T> {
     proof: &'a StrictShardProjection,
     pages: Option<PageAccess<'a>>,
     operation: Mutex<Operation<R, F, T>>,
+    active: Active,
     account: Account,
     limits: ShardQueryLimits,
 }
@@ -422,6 +423,7 @@ where
                 pages: ShardPageEvidence::default(),
                 probes: Probes::new(&account, limits.rows),
             }),
+            active: Active::default(),
             account,
             limits,
         })
@@ -487,7 +489,7 @@ where
         o: Option<ShardTermId>,
         g: GraphMatch<ShardTermId>,
         kind: ProbeKind<'_>,
-    ) -> Result<Rows, ShardQueryError> {
+    ) -> Result<Rows<'_>, ShardQueryError> {
         let mut grant = self.account.grant();
         let pattern = || {
             let mut slots = [None; 3];
@@ -520,11 +522,11 @@ where
             // A filtered descriptor result does not cover an ordinary scan.
             // Required discovery also runs independently for each invocation.
             let reuse = range.is_none() && self.pages.as_ref().is_some_and(PageAccess::accelerator);
-            if reuse && let Some(rows) = op.probes.get(pattern) {
+            if reuse && let Some(rows) = op.probes.get(&self.active, pattern)? {
                 return Ok(rows);
             }
             if matches!(kind, ProbeKind::Ordered)
-                && let Some(rows) = op.probes.point(pattern)?
+                && let Some(rows) = op.probes.point(&self.active, pattern)?
             {
                 return Ok(rows);
             }
@@ -555,7 +557,7 @@ where
                 }
             };
             if reuse {
-                op.probes.retain(pattern, rows, grant)
+                op.probes.retain(&self.active, pattern, rows, grant)
             } else {
                 Ok(Rows::Owned(rows, grant))
             }
@@ -679,6 +681,31 @@ where
         // otherwise let a point lookup succeed at a much smaller row limit.
         self.pages.as_ref().is_some_and(PageAccess::accelerator)
             && self.cardinality_estimate(None, predicate, object, graph) <= self.limits.rows as u64
+    }
+    fn subject_join_headroom(&self, arms: usize) -> Option<u64> {
+        // Model the native scan's push growth. All arms can retain a full
+        // buffer and one can still be replacing its previous allocation.
+        let Ok(bound) = usize::try_from(self.set.counts()[1]) else {
+            return Some(0);
+        };
+        let (mut previous, mut capacity) = (0, 0);
+        while capacity < bound {
+            previous = capacity;
+            let Ok(next) =
+                purrdf_lex::allocation::growth_capacity::<[u64; 4]>(capacity, capacity + 1)
+            else {
+                return Some(0);
+            };
+            capacity = next;
+        }
+        let rows = (capacity as u64)
+            .saturating_mul(arms as u64)
+            .saturating_add(previous as u64)
+            .saturating_mul(size_of::<[u64; 4]>() as u64);
+        let book = self.account.usage();
+        let available = book.limit - book.live;
+        drop(book);
+        Some(available.saturating_sub(rows))
     }
     fn ordered_subject_quads(
         &self,
