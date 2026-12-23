@@ -267,6 +267,13 @@ let ds = b.freeze()?;
 - Compose independently parsed documents with `CompositeDatasetView::from_sources`
   instead of materializing a union; call `materialize()` only at an output
   boundary.
+- When you need a frozen subset of a union, use `RdfDataset::union_filtered`.
+  Capture exclusions across sources in the predicate and inspect local term IDs
+  with the source's `resolve`. Filtering precedes import, so the builder creates
+  no unfiltered dataset. It keeps the ordinary per-source term remap. A source
+  with reifiers and rejected assertions also needs one bit per quad and scratch
+  for the bindings of one annotated resource. Binding checks search the sorted
+  source quads by triple and graph.
 - Canonicalize once and reuse a `PreparedCanon` when you need several outputs
   (document and digests) of the same snapshot.
 - Use `FastMap`/`FastSet` keyed by `TermId` for lookups; use `IdSet` for id
