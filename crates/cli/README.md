@@ -239,8 +239,9 @@ No forwarded header chooses a role. Remove stale socket names only after
 the previous listener has stopped.
 
 The public listener and each private listener handle up to four connections
-each. Limit connections per origin at the proxy. Each socket has a five-second
-read and write timeout. Send one HTTP/1.1 GET or HEAD per connection. Use exactly one
+each. Limit connections per origin at the proxy and buffer responses there
+to isolate slow clients. Each connection has one five-second deadline from
+acceptance through the last response write. Send one HTTP/1.1 GET or HEAD per connection. Use exactly one
 Host field and at most one of each conditional or range field. Send no
 request body. The server refuses service worker installation and denies
 unknown host, path and audience combinations without a validator. It sets

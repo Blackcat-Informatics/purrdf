@@ -12,7 +12,10 @@
   through its response. Each public or private listener uses four workers.
   Each worker accepts one connection at a time and can retain one previous
   table while a reload activates a new one. Further connections wait in
-  the operating system's listen queue.
+  the operating system's listen queue. Each socket read and write sets
+  its timeout to the remaining connection budget. The host allocates the
+  new shared table before taking the write lock and retires the previous
+  table after unlocking.
   A public shard export reads one approved source file at a time
   and retains the projected partitions until it checks the set.
   All source reads share a byte limit and a labelling budget.

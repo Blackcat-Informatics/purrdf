@@ -82,7 +82,7 @@ fn build(
             .success()
     );
     let bytes = fs::read(&output_file).unwrap();
-    let receipt = dump.metadata(&bytes);
+    let receipt = dump.metadata(&bytes).unwrap();
     let export = Value::object([
         ("source", Value::from(source_file.to_str().unwrap())),
         ("authority", authority.into()),

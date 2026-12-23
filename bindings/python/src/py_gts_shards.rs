@@ -134,11 +134,11 @@ impl PyGtsShardSet {
                     workspace,
                     |pin, start, target| {
                         Python::attach(|py| {
-                            let data = read.bind(py).call1((
-                                PyBytes::new(py, pin),
-                                start,
-                                target.len(),
-                            ))?;
+                            let pin = PyBytes::new_with(py, pin.len(), |bytes| {
+                                bytes.copy_from_slice(pin);
+                                Ok(())
+                            })?;
+                            let data = read.bind(py).call1((pin, start, target.len()))?;
                             if data.is_none() {
                                 return Ok(None);
                             }

@@ -191,6 +191,8 @@ pub enum Refusal {
     Evidence(io::Error),
     /// Allocation refused.
     Capacity(TryReserveError),
+    /// Compact publication JSON could not be stored.
+    Record(purrdf_lex::allocation::StorageError),
     /// RDF projection failed.
     Projection(purrdf_rdf::RdfDiagnostic),
     /// SHACL validation failed.
@@ -286,7 +288,12 @@ impl From<v2::ReadError> for Refusal {
         purrdf_lex::allocation::try_boxed(error).map_or_else(Self::Capacity, Self::Read)
     }
 }
-purrdf_lex::variant_from!(Refusal { Publication(v2::snapshot::SnapshotError), Rete(purrdf_rdf::rete_export::ReteExportError), Order(v2::SegmentWriteError), Evidence(io::Error), Capacity(TryReserveError), Projection(purrdf_rdf::RdfDiagnostic), Validation(purrdf_shapes::ShapesError) });
+purrdf_lex::variant_from!(Refusal {
+    Publication(v2::snapshot::SnapshotError), Rete(purrdf_rdf::rete_export::ReteExportError),
+    Order(v2::SegmentWriteError), Evidence(io::Error), Capacity(TryReserveError),
+    Record(purrdf_lex::allocation::StorageError),
+    Projection(purrdf_rdf::RdfDiagnostic), Validation(purrdf_shapes::ShapesError)
+});
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -297,6 +304,7 @@ impl std::fmt::Display for Refusal {
             Self::Rete(e) => return e.fmt(f),
             Self::Evidence(e) => return e.fmt(f),
             Self::Capacity(e) => return e.fmt(f),
+            Self::Record(e) => return e.fmt(f),
             Self::Projection(e) => return e.fmt(f),
             Self::Validation(e) => return e.fmt(f),
             Self::Shapes => "missing or violated site shapes",
@@ -356,6 +364,7 @@ impl std::error::Error for Refusal {
             Self::Rete(e) => Some(e),
             Self::Evidence(e) => Some(e),
             Self::Capacity(e) => Some(e),
+            Self::Record(e) => Some(e),
             Self::Projection(e) => Some(e),
             Self::Validation(e) => Some(e),
             _ => None,
@@ -371,6 +380,7 @@ impl purrdf_hash::error::StructuredError for Refusal {
         Order(e) => "site-order" { "cause" => Cause(e) },
         Evidence(e) => "site-evidence" { "cause" => Cause(e) },
         Capacity(e) => "site-capacity" { "cause" => Cause(e) },
+        Record(e) => "site-publication-record" { "cause" => Cause(e) },
         Projection(e) => "site-projection" { "cause" => Cause(e) },
         Validation(e) => "site-validation" { "cause" => Cause(e) },
         Shapes => "site-shapes" {},

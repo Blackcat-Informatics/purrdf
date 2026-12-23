@@ -14,7 +14,10 @@ The contract is in the [README](README.md).
   state and projected dataset shares member selections across intervals
   while preserving each bound and blank map. The builder selects each
   member from its locator, close and manifest. It charges all
-  representations and discovery against one output budget.
+  representations and discovery against one output budget. Discovery
+  keeps binary digests and lengths in one reserved member vector. The
+  compact writer borrows this vector and the Rete metadata and reports
+  storage refusals before the host activates the site.
 
 - **Public GTS shards.** `ShardInputs` checks the combined encoded
   size of the set, members and sources before allocating each pair.

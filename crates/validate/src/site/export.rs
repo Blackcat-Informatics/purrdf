@@ -8,8 +8,11 @@ use purrdf_gts::v2::snapshot::{
     SnapshotReader, SnapshotSelection,
     native::{NativePacking, ShardBound, ShardInput},
 };
-use purrdf_hash::{blake3, hex};
-use purrdf_lex::json::{Value, record::ToJson, write_compact};
+use purrdf_hash::{
+    blake3,
+    hex::{self, Digest32},
+};
+use purrdf_model::json::record_string;
 use purrdf_rdf::{
     gts::dataset_from_gts_v2_snapshot,
     projections::GraphSelection,
@@ -122,6 +125,36 @@ struct OutputBudget {
     used: usize,
     limit: usize,
 }
+
+struct Member {
+    publication: Digest32,
+    state: Digest32,
+    gts: Digest32,
+    length: usize,
+}
+
+purrdf_lex::json_record!(impl ToJson for Member {
+    "publication" => publication, "state" => state, "gts" => gts, "length" => length,
+});
+
+struct Discovery<'a> {
+    publication: Digest32,
+    gts: Digest32,
+    state: Digest32,
+    variant: &'static str,
+    dataset: Digest32,
+    audience: &'a str,
+    members: Vec<Member>,
+    length: usize,
+    metadata: Option<Digest32>,
+}
+
+purrdf_lex::json_record!(impl ToJson for Discovery<'_> {
+    "publication" => publication, "gts" => gts, "state" => state,
+    "variant" => variant, "dataset" => dataset, "audience" => audience,
+    "members" => members, "length" => length, "metadata" => metadata,
+});
+
 impl Release {
     /// Add standalone query objects under `/published/<digest>` with extensions
     /// .gts, .rete and .json. Use the GTS digest for the native object,
@@ -131,7 +164,7 @@ impl Release {
     ///
     /// # Errors
     /// Rejects an unbound audience, graph or export pin mismatch, output
-    /// limit, failed native projection, or lossy Rete mapping.
+    /// limit, failed native projection, storage refusal or lossy Rete mapping.
     pub fn publish(mut self, request: Publication<'_>) -> Result<(Self, Published), Refusal> {
         let Publication {
             authority,
@@ -197,12 +230,12 @@ impl Release {
                     object,
                     &mut budget,
                 )?;
-                members.push(Value::object([
-                    ("publication", Value::from(hex::encode(&pin))),
-                    ("state", hex::encode(partition.projection.state()).into()),
-                    ("gts", hex::encode(&name).into()),
-                    ("length", length.into()),
-                ]));
+                members.push(Member {
+                    publication: pin.into(),
+                    state: (*partition.projection.state()).into(),
+                    gts: name.into(),
+                    length,
+                });
             }
             for part in &layout.partitions {
                 inputs.push(ShardInput {
@@ -250,7 +283,7 @@ impl Release {
                     max_dump_bytes: max_bytes,
                 },
             )?;
-            let metadata = dump.metadata(&rete.bytes);
+            let metadata = dump.metadata(&rete.bytes)?;
             PinField::Dump.check(
                 rete.dump,
                 hex::decode_32_canonical(&metadata.dump_digest).ok_or(Refusal::DigestType)?,
@@ -271,7 +304,7 @@ impl Release {
                 audience,
                 Address::Digest("json"),
                 "application/json",
-                write_compact(&metadata.to_json()).into_bytes(),
+                record_string(&metadata)?.into_bytes(),
                 &mut budget,
             )?;
             (Some(metadata), Some(digest))
@@ -282,27 +315,23 @@ impl Release {
             ProjectionVariant::Visible => "visible",
             ProjectionVariant::Whole => "whole",
         };
-        let state = hex::encode(projection.state());
-        let record = Value::object([
-            ("publication", Value::from(hex::encode(&publication))),
-            ("gts", hex::encode(&gts).into()),
-            ("state", state.as_str().into()),
-            ("variant", variant.into()),
-            ("dataset", hex::encode(&dataset).into()),
-            ("audience", audience.into()),
-            ("members", Value::Array(members)),
-            ("length", length.into()),
-            (
-                "metadata",
-                metadata.map_or(Value::Null, |d| hex::encode(&d).into()),
-            ),
-        ]);
+        let record = Discovery {
+            publication: publication.into(),
+            gts: gts.into(),
+            state: (*projection.state()).into(),
+            variant,
+            dataset: dataset.into(),
+            audience,
+            members,
+            length,
+            metadata: metadata.map(Digest32::new),
+        };
         self.add_object(
             authority,
             audience,
             Address::Discovery(projection.state(), variant),
             "application/json",
-            write_compact(&record).into_bytes(),
+            record_string(&record)?.into_bytes(),
             &mut budget,
         )?;
         Ok((

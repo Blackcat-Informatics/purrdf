@@ -9,11 +9,12 @@ use purrdf::gts::v2::{
     sealing::{SealingInputs, SegmentInput},
     snapshot::HttpRead,
 };
+use purrdf_lex::allocation::{Shared, SharedAllocError};
 use purrdf_lex::json::record::{FromJson, read_document};
 use purrdf_validate::site::{Policy, Release, Response};
 use std::io::{self, IsTerminal, Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
-use std::sync::{Arc, RwLock, mpsc};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::{RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::{CliError, cli::ServeArgs, source::read_raw_bytes_bounded};
@@ -21,7 +22,7 @@ use crate::{CliError, cli::ServeArgs, source::read_raw_bytes_bounded};
 const TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTIONS_PER_LISTENER: usize = 4;
 const CONTROL_LIMIT: usize = 1 << 20;
-type Active = Arc<RwLock<Arc<Release>>>;
+type Active = Shared<RwLock<Shared<Release>>>;
 type HostResult<T> = Result<T, HostError>;
 
 #[derive(Debug)]
@@ -30,9 +31,10 @@ enum HostError {
     KeyLength(usize),
     Cause(Box<dyn purrdf_hash::error::NativeError>),
     Allocation(std::collections::TryReserveError),
+    Shared(SharedAllocError),
 }
 
-purrdf_lex::variant_from!(HostError { Configuration(&'static str), Allocation(std::collections::TryReserveError) });
+purrdf_lex::variant_from!(HostError { Configuration(&'static str), Allocation(std::collections::TryReserveError), Shared(SharedAllocError) });
 macro_rules! host_causes {
     ($($kind:ty),+ $(,)?) => {$(
         impl From<$kind> for HostError {
@@ -59,12 +61,14 @@ impl std::fmt::Display for HostError {
             ),
             Self::Cause(cause) => cause.fmt(f),
             Self::Allocation(cause) => cause.fmt(f),
+            Self::Shared(cause) => cause.fmt(f),
         }
     }
 }
 purrdf_lex::error_source!(HostError => {
     Self::Cause(cause)=>cause.as_ref(),
     Self::Allocation(cause)=>cause,
+    Self::Shared(cause)=>cause,
 });
 impl purrdf_hash::error::StructuredError for HostError {
     purrdf_hash::error_visit! {
@@ -72,6 +76,7 @@ impl purrdf_hash::error::StructuredError for HostError {
         KeyLength(n)=>"site-publisher-key-length"{"observed"=>ByteCount(*n as u128),"expected"=>ByteCount(purrdf::gts::cose::composite::PUBLIC_KEY_LENGTH as u128)},
         Cause(cause)=>"site-host"{"cause"=>Cause(cause.as_ref())},
         Allocation(cause)=>"site-host-allocation"{"cause"=>Cause(cause)},
+        Shared(cause)=>"site-host-shared-allocation"{"cause"=>Cause(cause)},
     }
 }
 
@@ -198,7 +203,8 @@ fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
         }
         Ok(key)
     };
-    let active = Arc::new(RwLock::new(Arc::new(load(&config, args, &*read_key()?)?)));
+    let initial = Shared::try_new(load(&config, args, &*read_key()?)?)?;
+    let active = Shared::try_new(RwLock::new(initial))?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port))?;
     let addr = listener.local_addr()?;
     let max_body = config.max_body;
@@ -208,7 +214,7 @@ fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
     }
     #[cfg(unix)]
     let channels = bind_private(&config.channels)?;
-    let reload = Arc::clone(&active);
+    let reload = active.clone();
     let args = ServeArgs {
         archive: args.archive.clone(),
         policy: args.policy.clone(),
@@ -231,8 +237,14 @@ fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
                             {
                                 return Err("listener or key changes require restart".into());
                             }
-                            let release = load(&candidate, &args, &key)?;
-                            *reload.write().map_err(|_| "site table poisoned")? = Arc::new(release);
+                            let next = Shared::try_new(load(&candidate, &args, &key)?)?;
+                            // Retire the old table outside the write lock.
+                            let old = {
+                                let mut current =
+                                    reload.write().map_err(|_| "site table poisoned")?;
+                                std::mem::replace(&mut *current, next)
+                            };
+                            drop(old);
                             Ok(())
                         })();
                         match attempt {
@@ -251,11 +263,15 @@ fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
     let (failed, failures) = mpsc::channel();
     #[cfg(unix)]
     for (grant, socket) in channels {
-        let private = Arc::clone(&active);
+        use std::os::unix::net::UnixStream;
+        let private = active.clone();
         workers(&failed, move || {
-            let (mut stream, _) = socket.accept()?;
-            stream.set_read_timeout(Some(TIMEOUT))?;
-            stream.set_write_timeout(Some(TIMEOUT))?;
+            let (client, _) = socket.accept()?;
+            let mut stream = Connection::new(
+                client,
+                UnixStream::set_read_timeout,
+                UnixStream::set_write_timeout,
+            );
             if let Err(err) = handle(&mut stream, &private, &grant, None, max_body) {
                 eprintln!("private site request failed: {err}");
             }
@@ -263,9 +279,12 @@ fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
         })?;
     }
     workers(&failed, move || {
-        let (mut stream, _) = listener.accept()?;
-        stream.set_read_timeout(Some(TIMEOUT))?;
-        stream.set_write_timeout(Some(TIMEOUT))?;
+        let (client, _) = listener.accept()?;
+        let mut stream = Connection::new(
+            client,
+            TcpStream::set_read_timeout,
+            TcpStream::set_write_timeout,
+        );
         if let Err(err) = handle(&mut stream, &active, "public", Some(addr.port()), max_body) {
             eprintln!("site request failed: {err}");
         }
@@ -282,10 +301,10 @@ fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
 fn workers(
     failed: &mpsc::Sender<io::Error>,
     serve: impl Fn() -> io::Result<()> + Send + Sync + 'static,
-) -> io::Result<()> {
-    let serve = Arc::new(serve);
+) -> HostResult<()> {
+    let serve = Shared::try_new(serve)?;
     for _ in 0..CONNECTIONS_PER_LISTENER {
-        let serve = Arc::clone(&serve);
+        let serve = serve.clone();
         let failed = failed.clone();
         std::thread::Builder::new()
             .name("site-request".into())
@@ -330,6 +349,55 @@ fn bind_private(
         sockets.push((channel.grant.clone(), UnixListener::bind(path)?));
     }
     Ok(sockets)
+}
+
+// Both socket types expose the same timeout setters as inherent methods.
+// Recompute the remaining budget at each syscall, including partial writes
+// made by write_all and buffered header flushes.
+type SetTimeout<S> = fn(&S, Option<Duration>) -> io::Result<()>;
+
+struct Connection<S> {
+    socket: S,
+    started: Instant,
+    read_timeout: SetTimeout<S>,
+    write_timeout: SetTimeout<S>,
+}
+
+impl<S> Connection<S> {
+    fn new(socket: S, read_timeout: SetTimeout<S>, write_timeout: SetTimeout<S>) -> Self {
+        Self {
+            socket,
+            started: Instant::now(),
+            read_timeout,
+            write_timeout,
+        }
+    }
+
+    fn limit(&self, set: SetTimeout<S>) -> io::Result<()> {
+        let remaining = TIMEOUT.saturating_sub(self.started.elapsed());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        set(&self.socket, Some(remaining))
+    }
+}
+
+impl<S: Read> Read for Connection<S> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.limit(self.read_timeout)?;
+        self.socket.read(bytes)
+    }
+}
+
+impl<S: Write> Write for Connection<S> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.limit(self.write_timeout)?;
+        self.socket.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
 }
 
 struct Request<'a> {
@@ -403,9 +471,8 @@ fn handle(
 ) -> io::Result<()> {
     let mut header = [0; 16384];
     let mut used = 0;
-    let start = Instant::now();
     while !header[..used].ends_with(b"\r\n\r\n") {
-        if used == header.len() || start.elapsed() > TIMEOUT {
+        if used == header.len() {
             return stream.write_all(DENIED);
         }
         let n = stream.read(&mut header[used..])?;
@@ -466,4 +533,38 @@ fn reply(stream: &mut impl Write, response: Response<'_>) -> io::Result<()> {
     out.write_all(b"\r\n")?;
     out.write_all(r.body)?;
     out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_response_cannot_renew_the_request_deadline() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let mut stream = Connection::new(
+            socket,
+            TcpStream::set_read_timeout,
+            TcpStream::set_write_timeout,
+        );
+        peer.write_all(b"Q").unwrap();
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        stream.write_all(b"A").unwrap();
+        stream.started -= TIMEOUT;
+        assert_eq!(
+            stream.write_all(b"B").unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            stream.read(&mut byte).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        drop(stream);
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).unwrap();
+        assert_eq!(received, b"A");
+    }
 }

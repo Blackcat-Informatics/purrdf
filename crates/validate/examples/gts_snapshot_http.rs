@@ -17,7 +17,7 @@ use purrdf_gts::v2::snapshot::{
     HttpObject, HttpRangeRequest, HttpRangeResponse, HttpRead, HttpSnapshot, ProjectionVariant,
     SelectedSnapshot, SnapshotBinding, SnapshotBounds, SnapshotError, SnapshotLocation,
     SnapshotOffer, SnapshotProjection, SnapshotReader, SnapshotSelection, SnapshotSelector,
-    SnapshotWriter, check_derivation,
+    SnapshotTraffic, SnapshotWriter, check_derivation,
 };
 use purrdf_gts::v2::{CompositeSigning, Header, HeldKey, Item, SignatureInputs};
 use purrdf_hash::hex;
@@ -188,11 +188,17 @@ fn reopen(inputs: &[String]) -> Result<ShardArchive> {
         65536,
         LIMITS.transport,
     )?;
-    println!(
-        "reopened strict set {:?} traffic={:?}",
-        archive.identity(),
-        archive.certification_traffic()
-    );
+    let traffic = SnapshotTraffic {
+        blocks: 2,
+        requests: 4,
+        physical: 1040,
+        decoded: 659,
+        verified_frames: 3,
+    };
+    if archive.certification_traffic() != traffic {
+        return Err("unexpected read counts while reopening the public set".into());
+    }
+    println!("reopened strict set traffic={traffic:?}");
     Ok(archive)
 }
 
@@ -356,11 +362,17 @@ fn certify_set(
         purrdf_gts::v2::ReadLimits::default(),
         LIMITS.transport,
     )?;
-    println!(
-        "certified set {:?} traffic={:?}",
-        archive.identity(),
-        archive.certification_traffic()
-    );
+    let traffic = SnapshotTraffic {
+        blocks: 12,
+        requests: 16,
+        physical: 2861,
+        decoded: 1463,
+        verified_frames: 14,
+    };
+    if archive.certification_traffic() != traffic {
+        return Err("unexpected read counts while certifying the public set".into());
+    }
+    println!("certified set traffic={traffic:?}");
     assert!(archive.release_member(&pin));
     Ok((archive, bytes))
 }

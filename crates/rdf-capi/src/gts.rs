@@ -715,7 +715,11 @@ mod authenticated_storage_tests {
     #[test]
     fn shard_inputs_require_exact_pair_order_and_publish_one_owned_answer() {
         use super::{PurrdfGtsShardInputV1, purrdf_gts_shard_query_v1};
-        use crate::{buffer::purrdf_buffer_free, error::purrdf_error_free, status::PurrdfStatus};
+        use crate::{
+            buffer::{purrdf_buffer_data, purrdf_buffer_free},
+            error::purrdf_error_free,
+            status::PurrdfStatus,
+        };
         use purrdf_lex::json::{self, Value};
         let files =
             json::record::read_document(include_bytes!("../../rdf/tests/gts_shard_hosts.json"))
@@ -791,8 +795,18 @@ mod authenticated_storage_tests {
                 PurrdfStatus::Ok as i32
             );
             assert!(!output.is_null());
-            let answer = json::record::read_document((*output).as_bytes()).unwrap();
+            assert!(error.is_null());
+            let mut bytes = ptr::null();
+            let mut len = 0;
+            assert_eq!(
+                purrdf_buffer_data(output, &raw mut bytes, &raw mut len),
+                PurrdfStatus::Ok as i32
+            );
+            assert!(!bytes.is_null() && len > 0);
+            // The handle owns these bytes until free. The parser returns an owned document.
+            let answer = json::record::read_document(std::slice::from_raw_parts(bytes, len));
             purrdf_buffer_free(output);
+            let answer = answer.unwrap();
             assert_eq!(
                 answer["fields"]["result"]["value"]["fields"]["exact"]["value"].as_str(),
                 Some("2")

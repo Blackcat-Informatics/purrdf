@@ -190,7 +190,7 @@ fn the_metadata_binds_the_snapshot_audience_mapping_and_output() {
     )
     .unwrap();
     let rete = b"a rete file";
-    let metadata = dump.metadata(rete);
+    let metadata = dump.metadata(rete).unwrap();
     assert_eq!(metadata.gts_digest, "07".repeat(32));
     assert_eq!(metadata.audience, "public");
     assert_eq!(metadata.mapping_version, RETE_MAPPING_VERSION);
@@ -201,7 +201,7 @@ fn the_metadata_binds_the_snapshot_audience_mapping_and_output() {
     assert_ne!(metadata.output_digest, metadata.dump_digest);
     assert!(metadata.lossless);
     assert_ne!(
-        dump.metadata(b"another file").output_digest,
+        dump.metadata(b"another file").unwrap().output_digest,
         metadata.output_digest
     );
     use purrdf_lex::json::record::ToJson;

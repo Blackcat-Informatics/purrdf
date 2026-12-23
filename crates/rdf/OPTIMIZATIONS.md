@@ -310,4 +310,5 @@ the bytes written and saves a cached string per triple term of the import. The
 dump grows through a sink that checks the caller's byte limit and reserves
 fallibly before it appends, so a refusal keeps its cause and an export that
 passes the limit returns no dump. A selection that names few graphs still scans
-every line of the import once.
+every line of the import once. `ReteDump::metadata` reserves each text
+field fallibly, including exactly 64 digits for each digest.

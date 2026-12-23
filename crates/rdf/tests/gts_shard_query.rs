@@ -565,10 +565,10 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
         };
         for failure in [returned, error] {
             let ShardQueryError::Compound(ref cause) = failure else {
-                panic!("expected the physical refusal, got {failure:?}")
+                panic!("expected a compound query refusal")
             };
             let Refusal::Physical(cause, reads) = &**cause else {
-                panic!("expected the attempted read, got {failure:?}")
+                panic!("expected physical read evidence for the refused query")
             };
             assert!(matches!(
                 **cause,

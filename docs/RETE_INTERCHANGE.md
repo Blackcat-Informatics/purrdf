@@ -59,7 +59,7 @@ and withdrawal. Run it separately from the reader qualification.
 
 Compute `ReteBinding::gts_digest` over the original GTS bytes with BLAKE3.
 Keep the binding and loss report under the same grant as their source.
-Build the dump with the qualified reader and retain `dump.metadata(&rete)`
+Build the dump with the qualified reader and retain `dump.metadata(&rete)?`
 with the resulting bytes. Assign an immutable URL such as
 `/public/release-a/graph.rete` only when every byte is public.
 Serve it as `application/octet-stream` with the quoted output digest as

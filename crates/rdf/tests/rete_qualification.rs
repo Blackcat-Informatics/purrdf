@@ -484,7 +484,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
             "the private neighbour reached the .rete bytes"
         );
     }
-    let metadata = dump.metadata(&rete);
+    let metadata = dump.metadata(&rete).unwrap();
     let validator = format!("\"{}\"", metadata.output_digest);
     std::fs::write(
         work.join("metadata.json"),
@@ -691,7 +691,7 @@ fn the_unmodified_upstream_reader_answers_each_advertised_shape_as_purrdf_does()
         std::fs::write(&dump_path, dump.nquads()).unwrap();
         dumps.push_str(dump.nquads());
         let rete = build_rete(&cli, &dump_path, &work.join(format!("shape-{index}.rete")));
-        let metadata = dump.metadata(&rete);
+        let metadata = dump.metadata(&rete).unwrap();
         let host = Host::start(rete, &metadata.audience, Mode::Honour);
         put!(report, "== {file}\n{}", dump.nquads());
         for query in queries {

@@ -42,13 +42,18 @@ export async function withGtsRanges(members, operation) {
     }
     credit -= length;
     Atomics.store(state, 0, 0);
+    const deadline = performance.now() + 15000;
     port.postMessage({ resource, start, length, buffer });
-    if (Atomics.wait(state, 0, 0, 15000) === "timed-out") {
-      active = false;
-      worker.terminate();
-      throw new Error("GTS range timed out");
+    // A wake can belong to the preceding read. Only a stored status completes this one.
+    let status;
+    while ((status = Atomics.load(state, 0)) === 0) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0 || Atomics.wait(state, 0, 0, remaining) === "timed-out") {
+        active = false;
+        worker.terminate();
+        throw new Error("GTS range timed out");
+      }
     }
-    const status = Atomics.load(state, 0);
     if (status === 206) return new Uint8Array(buffer, 4, Number(length)).slice();
     if (status === 404 || status === 503) return null;
     if (status === 412) throw new Error("GTS representation changed");
