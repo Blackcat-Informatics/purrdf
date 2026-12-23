@@ -49,6 +49,8 @@ time and memory of the harness.
 - SHACL peer replay drains both process output pipes concurrently. It keeps
   at most 8 MiB of data from each pipe per case. Excess output fails the
   case before JSON decoding. The general adapter retains its full replies.
+  The replay stores a prefix and digest for large diagnostics so memory
+  for earlier cases stays bounded. See the [publication limits](../../docs/CONFORMANCE.md).
 - Select a single target and lower `--test-threads`; each worker holds its case's
   dataset and result set.
 - The harness runs cases through `purrdf-sparql-eval`; per-query ceilings belong to the

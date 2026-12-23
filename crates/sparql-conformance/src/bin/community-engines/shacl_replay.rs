@@ -23,6 +23,34 @@ const FREEZE: &str = "scripts/conformance-frozen/vectors-shacl.sha256";
 const INVENTORY: &str = "docs/conformance-cases.tsv";
 const PROFILE: &str = purrdf_shapes::ShaclProfile::REC_20170720.id();
 const PEER_PROFILE: &str = "shacl-20170720";
+const ARTIFACT_BYTES: usize = 1 << 20;
+
+// Retain a readable prefix and the identity of the complete diagnostic.
+fn retain_evidence(text: String, limit: usize) -> String {
+    if text.len() <= limit {
+        return text;
+    }
+    let prefix = &text[..text.floor_char_boundary(limit)];
+    format!(
+        "{prefix}… [truncated, SHA-256 {}]",
+        sha256_hex(text.as_bytes())
+    )
+}
+
+fn check_artifact_size(path: &Path, size: usize) -> Result<(), String> {
+    if size > ARTIFACT_BYTES {
+        return Err(format!(
+            "{} exceeds the replay publication limit of {ARTIFACT_BYTES} bytes",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn write_artifact(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    check_artifact_size(path, bytes.len())?;
+    write(path, bytes)
+}
 
 struct Fixtures<'a> {
     root: PathBuf,
@@ -125,22 +153,23 @@ impl PeerAdapter for Peer<'_> {
     }
 
     fn run(&mut self, case: &CaseRecord, manifest: &Path) -> PeerOutcome {
+        let evidence = |text| retain_evidence(text, 3072);
         let (observed, result) = match self.run_pinned(case, manifest) {
             Err(error) => {
                 return PeerOutcome {
                     grade: Grade::Unattempted,
                     observed: "not-run".to_owned(),
-                    reason: error.to_string(),
+                    reason: evidence(error.to_string()),
                 };
             }
             Ok(Attempt::Inapplicable) => {
                 return PeerOutcome {
                     grade: Grade::Inapplicable,
                     observed: "not-run".to_owned(),
-                    reason: format!(
+                    reason: evidence(format!(
                         "{} does not declare validation under {PEER_PROFILE}",
                         self.engine.name
-                    ),
+                    )),
                 };
             }
             Ok(Attempt::Graded { observed, result }) => (observed, result),
@@ -156,8 +185,8 @@ impl PeerAdapter for Peer<'_> {
         };
         PeerOutcome {
             grade,
-            observed,
-            reason,
+            observed: evidence(observed),
+            reason: evidence(reason),
         }
     }
 }
@@ -397,7 +426,7 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
         if digests.insert(name.clone(), sha256_hex(bytes)).is_some() {
             return Err(format!("duplicate replay artifact {name}"));
         }
-        write(&output.join(name), bytes)
+        write_artifact(&output.join(name), bytes)
     };
     let mut attempted = false;
     for engine in &engines.engines {
@@ -450,7 +479,7 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
         ("engineIdentity", identity),
         ("artifactSha256", Value::object(digests)),
     ]);
-    write(
+    write_artifact(
         &output.join("run.json"),
         json::write_pretty(&metadata).as_bytes(),
     )?;
@@ -507,6 +536,18 @@ mod tests {
     }
 
     #[test]
+    fn replay_retains_distinct_diagnostics_and_refuses_oversized_publication() {
+        let retain = |text: &str| super::retain_evidence(text.to_owned(), 4);
+        assert_eq!(retain("abcd"), "abcd");
+        let first = retain("abcα");
+        assert!(first.starts_with("abc…"));
+        assert_ne!(first, retain("abcβ"));
+        let path = Path::new("run.json");
+        super::check_artifact_size(path, super::ARTIFACT_BYTES).unwrap();
+        assert!(super::check_artifact_size(path, super::ARTIFACT_BYTES + 1).is_err());
+    }
+
+    #[test]
     fn published_peer_comparisons_account_for_the_entire_pinned_slice() {
         let workspace = workspace();
         let artifacts = workspace.join(ARTIFACTS);
@@ -515,10 +556,10 @@ mod tests {
             let mut contents = String::new();
             std::fs::File::open(path)
                 .expect("published replay file")
-                .take((1 << 20) + 1)
+                .take(super::ARTIFACT_BYTES as u64 + 1)
                 .read_to_string(&mut contents)
                 .expect("UTF-8 replay file");
-            assert!(contents.len() <= 1 << 20);
+            assert!(contents.len() <= super::ARTIFACT_BYTES);
             contents
         };
         let native = Inventory::parse(&read(&artifacts.join("native.tsv"))).expect("native result");

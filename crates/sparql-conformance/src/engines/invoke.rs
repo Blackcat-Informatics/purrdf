@@ -407,7 +407,7 @@ fn tail(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{EngineError, Value, capture, exited};
-    use std::io::ErrorKind;
+    use std::io::{self, ErrorKind};
 
     #[test]
     fn capture_drains_excess_without_grading_a_valid_json_prefix() {
@@ -418,10 +418,10 @@ mod tests {
             Some(reply.as_slice())
         );
         let mut excess = reply.as_slice().to_vec();
-        excess.resize(128 * 1024, b' ');
-        let mut pipe = excess.as_slice();
+        excess.extend_from_slice(b"   ");
+        let mut pipe = io::Cursor::new(&excess);
         assert!(capture(&mut pipe, limit).unwrap().is_none());
-        assert!(pipe.is_empty());
+        assert_eq!(pipe.position(), excess.len() as u64);
     }
 
     #[test]

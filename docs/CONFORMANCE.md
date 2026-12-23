@@ -827,6 +827,11 @@ records `OutputLimitExceeded` as an engine failure and continues with
 the next case. It never grades a truncated reply. The preliminary lexical
 probe uses the same limits. A failed probe stops the run before grading.
 
+For an observation or reason longer than 3,072 bytes, the inventory keeps
+a complete UTF-8 prefix of at most that length and the SHA-256 digest of
+the full text. The grade uses the complete reply. The runner refuses
+any output file larger than 1 MiB, including the final run receipt.
+
 Before building path trees, the runner admits up to 4,096 path term
 occurrences and 1 MiB of combined IRI and blank node label bytes across a
 peer report. Each path root, operand and alternative list head counts once
