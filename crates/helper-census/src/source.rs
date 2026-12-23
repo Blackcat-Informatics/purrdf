@@ -209,7 +209,7 @@ impl Workspace {
         inspect: &mut dyn FnMut(&str, &str, &syn::File),
     ) -> Result<(), Discovery> {
         let path = format!("{package_dir}/Cargo.toml");
-        let Some(document) = manifest::read(&path, &tree.read(&path)?)? else {
+        let Some(document) = manifest::read(&path, &tree.read_source(&path)?)? else {
             return Ok(());
         };
         let mut parsed = Inventory::default();

@@ -532,6 +532,7 @@ impl CompleteValidationError {
                 matches!(
                     cause,
                     crate::rules::RulesError::Failed(_)
+                        | crate::rules::RulesError::Schedule { .. }
                         | crate::rules::RulesError::Shapes(
                             ShapesError::Invalid(_) | ShapesError::Processor(_)
                         )

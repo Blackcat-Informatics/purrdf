@@ -77,8 +77,12 @@ pub(crate) trait Tree {
     fn read(&self, path: &str) -> Result<String, Discovery>;
     fn list(&self, path: &str) -> Result<Entries, Discovery>;
 
+    fn read_source(&self, path: &str) -> Result<String, Discovery> {
+        self.read(path)
+    }
+
     fn optional(&self, path: &str) -> Result<Option<String>, Discovery> {
-        match self.read(path) {
+        match self.read_source(path) {
             Err(Discovery::Io { cause, .. }) if cause.kind() == io::ErrorKind::NotFound => Ok(None),
             other => other.map(Some),
         }
@@ -101,6 +105,19 @@ pub(crate) struct Disk {
 }
 
 impl Tree for Disk {
+    fn read_source(&self, path: &str) -> Result<String, Discovery> {
+        let full = self.root.join(path);
+        let metadata = std::fs::symlink_metadata(&full)
+            .map_err(|cause| io_error("inspect source", &full, cause))?;
+        if metadata.is_symlink() {
+            return Err(Discovery::Invalid {
+                path: full.display().to_string(),
+                message: "cannot establish a unique source or manifest through a symbolic link"
+                    .into(),
+            });
+        }
+        self.read(path)
+    }
     fn read(&self, path: &str) -> Result<String, Discovery> {
         let full = self.root.join(path);
         std::fs::read_to_string(&full).map_err(|cause| io_error("read", &full, cause))
@@ -257,7 +274,7 @@ impl Inventory {
         if let Some(source) = self.files.get(path) {
             return Ok(source.clone());
         }
-        self.insert(path, tree.read(path)?)
+        self.insert(path, tree.read_source(path)?)
     }
     pub(super) fn available(&mut self, tree: &dyn Tree, path: &str) -> Result<bool, Discovery> {
         if self.contains(path) {

@@ -21,6 +21,13 @@ pub(super) struct Storage {
     used: BTreeSet<usize>,
 }
 
+pub(super) fn rewind_source(path: &str) -> bool {
+    path == "crates/lex/src/xml/escape.rs"
+        || ((path.starts_with("crates/rdf/src/native_codecs/")
+            || path.starts_with("crates/sparql-results/src/"))
+            && !path.ends_with("tests.rs"))
+}
+
 impl Storage {
     pub(super) fn scan(
         &mut self,
@@ -30,12 +37,8 @@ impl Storage {
         rewinds: bool,
         findings: &mut Vec<String>,
     ) {
-        let threads = threads && path.starts_with("crates/");
-        let rewinds = rewinds
-            && (path == "crates/lex/src/xml/escape.rs"
-                || ((path.starts_with("crates/rdf/src/native_codecs/")
-                    || path.starts_with("crates/sparql-results/src/"))
-                    && !path.ends_with("tests.rs")));
+        let threads = threads && path.starts_with("crates/") && !super::under_target(path);
+        let rewinds = rewinds && rewind_source(path);
         if threads || rewinds {
             Check {
                 state: self,

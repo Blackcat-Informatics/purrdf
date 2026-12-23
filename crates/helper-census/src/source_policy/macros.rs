@@ -6,6 +6,35 @@ use proc_macro2::{Group, TokenStream, TokenTree};
 use syn::{parse::Parser, visit::Visit};
 
 pub(super) fn visit<V: for<'a> Visit<'a>>(visitor: &mut V, node: &syn::Macro) {
+    // A matches! pattern may contain wildcards, guards and alternatives
+    // which do not parse as an expression list. Visit each part once.
+    if node
+        .path
+        .segments
+        .last()
+        .is_some_and(|name| name.ident == "matches")
+        && let Ok((expr, pattern, guard)) =
+            node.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+                let expression = input.parse::<syn::Expr>()?;
+                input.parse::<syn::Token![,]>()?;
+                let pattern = syn::Pat::parse_multi_with_leading_vert(input)?;
+                let guard = if input.peek(syn::Token![if]) {
+                    input.parse::<syn::Token![if]>()?;
+                    Some(input.parse::<syn::Expr>()?)
+                } else {
+                    None
+                };
+                input.parse::<Option<syn::Token![,]>>()?;
+                Ok((expression, pattern, guard))
+            })
+    {
+        visitor.visit_expr(&expr);
+        visitor.visit_pat(&pattern);
+        if let Some(guard) = guard {
+            visitor.visit_expr(&guard);
+        }
+        return;
+    }
     if !node.path.is_ident("macro_rules") {
         crate::rules::visit_macro_arguments(visitor, node);
         return;

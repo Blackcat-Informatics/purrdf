@@ -14,6 +14,10 @@ fn productions() -> Result<bool, String> {
     let mut findings = Vec::new();
     let source = r#"
         use purrdf_core::parse_iri as parse;
+        fn is_absolute_iri(s:&str) -> bool { matches!(purrdf_iri::parse(s), Ok(_)) }
+        fn has_iri_scheme(s:&str) -> bool { matches!(s, candidate if purrdf_iri::parse(candidate).is_ok()) }
+        mod language { use purrdf_iri::langtag::parse as parse_tag; fn is_absolute_iri(s:&str) -> bool { parse_tag(s).is_ok() } }
+        mod local_lexer { fn is_absolute_iri(s:&str) -> bool { matches!(parse(s), Ok(_)) } }
         fn resolve_relative(s: &str) { parse(s); }
         fn resolve_reference(s: &str) { self.parse(s); }
         mod sibling { use purrdf_core::parse_iri as parse; fn resolve_ref(s:&str) {parse(s);} }
@@ -29,6 +33,7 @@ fn productions() -> Result<bool, String> {
         fn trim(s: &str) { let _ = ".is_whitespace()"; }
         impl Reader {
             #[cfg(test)] fn probe(c: char) { c.is_control(); }
+            fn guarded(&self) { matches!(self.peek(), c if c.is_alphabetic()); }
             fn peek(&self) -> char { self.pos }
             fn classify(&self) { if self.peek().is_whitespace() { self.advance(); } }
         }
@@ -42,14 +47,27 @@ fn productions() -> Result<bool, String> {
         &ledger,
         &mut findings,
     );
+    checker.scan(
+        "crates/fixture/target/debug/gen.rs",
+        &syn::parse_file(source).map_err(|e| e.to_string())?,
+        &selected,
+        &ledger,
+        &mut findings,
+    );
     checker.finish(true, false, &ledger, &mut findings);
-    Ok(findings.len() == 7
+    Ok(findings.len() == 10
+        && findings
+            .iter()
+            .filter(|line| line.contains("[scheme-fn]"))
+            .count()
+            == 2
         && [
             "scheme-grammar",
             "missing iri-reference-resolution",
             "resolver-fn",
             "forked-terminal",
             "unicode-whitespace",
+            "unicode-name-class",
         ]
         .iter()
         .all(|rule| findings.iter().any(|line| line.contains(rule))))
@@ -82,6 +100,13 @@ fn buffers() -> Result<bool, String> {
     let path = "crates/sparql-results/src/sample.rs";
     checker.scan(
         path,
+        &syn::parse_file(source).map_err(|e| e.to_string())?,
+        true,
+        true,
+        &mut findings,
+    );
+    checker.scan(
+        "crates/fixture/target/debug/gen.rs",
         &syn::parse_file(source).map_err(|e| e.to_string())?,
         true,
         true,
@@ -164,8 +189,38 @@ fn includes() -> Result<bool, String> {
         && findings[2].contains("foreign"))
 }
 
+fn generated() -> Result<bool, String> {
+    let ledger = ledger::parse("job = []")?;
+    let mut policy = super::Policy {
+        selected: BTreeSet::from(super::RULES),
+        ledger: &ledger,
+        tracked: shared::Tracked::default(),
+        domains: domains::Domains::default(),
+        grammar: grammar::Grammar::default(),
+        storage: storage::Storage::default(),
+        files: BTreeSet::new(),
+        findings: Vec::new(),
+    };
+    let mut tree = crate::source::Memory::default();
+    tree.files.insert(
+        "crates/fixture/target/debug/gen.rs".into(),
+        "fn unfinished(".into(),
+    );
+    let mut workspace = crate::source::Workspace::default();
+    policy.extra(&tree, "", &mut workspace)?;
+    tree.files
+        .insert("crates/fixture/src/gen.rs".into(), "fn unfinished(".into());
+    Ok(policy
+        .extra(&tree, "", &mut workspace)
+        .is_err_and(|error| error.contains("crates/fixture/src/gen.rs")))
+}
+
 pub(crate) fn cases() -> Vec<(&'static str, bool)> {
     [
+        (
+            "untracked build output outside the selected source scopes",
+            generated(),
+        ),
         (
             "scanner boundaries and shared resolver aliases",
             productions(),

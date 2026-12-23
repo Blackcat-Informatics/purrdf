@@ -2850,6 +2850,16 @@ reason = "The shared and the exclusive borrow of the ordered expression: Rust sp
 
 [[distinct]]
 members = [
+    "purrdf_geo_kernel::json::Found::fmt",
+    "purrdf_shapes::srl::syntax::Found::fmt",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_shapes::srl::syntax::SyntaxRefusal"
+reason = "A rule syntax refusal quotes a complete SPARQL token or reports the end of the document. The geometry JSON reader identifies one source character or the end of the text, preserving its character position without tokenizing JSON again."
+
+[[distinct]]
+members = [
     "purrdf_shex::parser::Parser::peek_kw",
     "purrdf_shapes::srl::syntax::SrlParser::at_kw",
     "purrdf_sparql_algebra::parser::Parser::peek_kw",

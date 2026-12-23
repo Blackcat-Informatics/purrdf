@@ -151,6 +151,9 @@ jobs:
       - name: Check shared helpers, hash domains, scanners, serializers and thread locals
         run: cargo run -q --locked -p helper-census -- --source-policy
 
+      - name: Verify conformance test source digests
+        run: cargo run -q --locked -p helper-census -- --conformance-sources
+
       - name: Check no Rust test module hides in the PyO3 extension crate
         run: cargo run -q --locked -p helper-census -- --python-binding-tests
 

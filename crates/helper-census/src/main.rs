@@ -66,6 +66,7 @@ Usage: helper-census [--root DIR] [--ledger FILE] <mode>
                      | home-for CRATE ... | integration-order CRATE ... | shared-helper-evidence]
        helper-census --wasm-imports FILE
        helper-census --build-dir-sizes DIR
+       helper-census [--root DIR] --conformance-sources
        helper-census [--root DIR] --conformance-cases RESULTS_DIR
                      [--write | --export SLICE]
        helper-census [--root DIR] --error-inspection
@@ -120,6 +121,8 @@ Modes:
   --non-rust-ratchet fail when TARGET adds a non-Rust file without a
                      `Why not Rust:` explanation, or grows a legacy one under
                      a ratcheted root, compared with BASE (see AGENTS.md)
+  --conformance-sources
+                    verify the source digests in docs/conformance-cases.tsv
   --conformance-cases RESULTS_DIR
                      read the conformance matrix shard results in RESULTS_DIR,
                      reconcile every row's counts with the unique case
@@ -175,6 +178,7 @@ enum Mode {
     ErrorInspection,
     BookGuides,
     NonRustRatchet,
+    ConformanceSources,
     ConformanceCases(PathBuf),
     Help,
 }
@@ -264,6 +268,7 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
             "--error-inspection" => set(Mode::ErrorInspection, &mut mode)?,
             "--write-book-guides" => set(Mode::BookGuides, &mut mode)?,
             "--non-rust-ratchet" => set(Mode::NonRustRatchet, &mut mode)?,
+            "--conformance-sources" => set(Mode::ConformanceSources, &mut mode)?,
             "--conformance-cases" => set(
                 Mode::ConformanceCases(
                     args.next()
@@ -415,6 +420,9 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
             };
             return non_rust::run(&arguments.workspace_root(), base, target);
         }
+        Mode::ConformanceSources => {
+            return conformance_cases::check_sources(&arguments.workspace_root());
+        }
         Mode::ConformanceCases(results) => {
             return conformance_cases::run(&arguments.workspace_root(), results, &arguments.cases);
         }
@@ -511,6 +519,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         | Mode::AsmReports
         | Mode::SelfTest
         | Mode::NonRustRatchet
+        | Mode::ConformanceSources
         | Mode::ConformanceCases(_)
         | Mode::Help
         | Mode::NoFeatures

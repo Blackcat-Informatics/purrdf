@@ -117,7 +117,7 @@ INVOCATION = re.compile(  # noqa: E501
 )
 HELPER_POLICY_INVOCATION = re.compile(
     r"\bcargo\s+run\b[^\n;&|#]*?\s(?:-p|--package)\s+helper-census\s+--\s+"
-    r"(--(?:no-features|python-binding-tests|glossary-gate|self-test|check-job-homes|source-policy|cargo-policy))([^\n;&|#]*)",
+    r"(--(?:no-features|python-binding-tests|glossary-gate|self-test|check-job-homes|source-policy|conformance-sources|cargo-policy))([^\n;&|#]*)",
     re.MULTILINE,
 )
 

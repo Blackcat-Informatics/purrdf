@@ -70,6 +70,8 @@ pub(crate) struct RulesOptions<'a> {
     pub(crate) srl: Option<&'a str>,
     /// `--srl-base`.
     pub(crate) srl_base: Option<&'a str>,
+    /// Grammar and scoping law for the root and its imports.
+    pub(crate) srl_draft: srl::Draft,
     /// `--import IRI=FILE`, repeatable: the rule source's imports.
     pub(crate) imports: &'a [String],
     /// Per-IRI YAML-LD controls for declared RDF imports.
@@ -117,7 +119,7 @@ enum RuleSource<'a> {
         shapes_graph: Option<String>,
     },
     /// A SPARQL 1.2 RL rule set.
-    Srl { path: &'a str, base: Option<String> },
+    Srl { path: &'a str },
 }
 
 /// Run the `rules` subcommand.
@@ -235,10 +237,7 @@ pub(crate) fn run_rules(
                 shapes_graph,
             }
         }
-        (None, Some(path)) => RuleSource::Srl {
-            path,
-            base: srl_base(path, options.srl_base)?,
-        },
+        (None, Some(path)) => RuleSource::Srl { path },
         // the argument parser makes exactly one of the two required; reported rather than unwrapped,
         // because an unreachable panic in a CLI is a crash report.
         _ => {
@@ -305,11 +304,12 @@ pub(crate) fn run_rules(
                 &format!("--shapes {path}"),
             )?
         }
-        RuleSource::Srl { path, base } => {
+        RuleSource::Srl { path } => {
             let document = check_srl(
                 path,
-                base.as_deref(),
+                options.srl_base,
                 &srl_pairs,
+                options.srl_draft,
                 srl::CheckLevel::Stratified,
             )?
             .into_document();
@@ -363,26 +363,30 @@ fn rules_run(
     xpath_regex: Option<Profile>,
     context: &str,
 ) -> Result<Inference, CliError> {
+    let refusal = |error| {
+        emit_rule_failure(&error);
+        CliError::retain(|m| {
+            Ok(CliError::RuleEvaluation {
+                context: m.string(context)?,
+                cause: m.boxed(error)?,
+            })
+        })
+    };
     let Some(profile) = xpath_regex else {
-        return purrdf::shapes::run_rules_with_options(source, data, options).map_err(|error| {
-            emit_rule_failure(&error);
-            CliError::Runtime(format!("{context}: {error}"))
-        });
+        return purrdf::shapes::run_rules_with_options(source, data, options).map_err(refusal);
     };
     purrdf::shapes::xpath::run_rules_with_options(source, data, options, profile, Limits::new())
-        .map_err(|error| match error {
-            XPathValidationError::RuleExecution { cause, coordinates } => {
+        .map_err(|error| {
+            if let XPathValidationError::Shapes(error) = error {
+                return refusal(error);
+            }
+            if let XPathValidationError::RuleExecution { coordinates, .. } = &error {
                 eprintln!(
                     "purrdf-execution {}",
-                    purrdf_validate::query::rule_execution_receipt_json(&coordinates)
+                    purrdf_validate::query::rule_execution_receipt_json(coordinates)
                 );
-                xpath_regex_error(profile, &cause)
             }
-            XPathValidationError::Shapes(error) => {
-                emit_rule_failure(&error);
-                CliError::Runtime(format!("{context}: {error}"))
-            }
-            other => xpath_regex_error(profile, &other),
+            xpath_regex_error(profile, error)
         })
 }
 
@@ -398,8 +402,13 @@ fn emit_rule_failure(error: &purrdf::shapes::ShapesError) {
 /// A refusal only the `--xpath-regex` law raises, as the runtime failure (exit 1) it
 /// reports: the law's stable name, then the engine's own typed cause — the spelling
 /// `validate --xpath-regex` gives the same refusal.
-fn xpath_regex_error(profile: Profile, error: &XPathValidationError) -> CliError {
-    CliError::Runtime(format!("--xpath-regex {}: {error}", profile.name()))
+fn xpath_regex_error(profile: Profile, error: XPathValidationError) -> CliError {
+    CliError::retain(|m| {
+        Ok(CliError::RuleEvaluation {
+            context: format!("--xpath-regex {}", profile.name()),
+            cause: m.boxed(error)?,
+        })
+    })
 }
 
 /// The rule-evaluation limits' knobs, as this command spells them.
@@ -416,16 +425,6 @@ fn cli_limit_knobs() -> purrdf::shapes::LimitKnobs {
 fn utf8_text(path: &str, flag: &str) -> Result<String, CliError> {
     String::from_utf8(source::read_bytes(path)?)
         .map_err(|error| CliError::Runtime(format!("{flag} {path}: not UTF-8 text: {error}")))
-}
-
-/// The base a `--srl` rule set parses under: `--srl-base`, else the file's `file://`
-/// retrieval IRI; stdin has none.
-fn srl_base(path: &str, srl_base: Option<&str>) -> Result<Option<String>, CliError> {
-    Ok(match srl_base {
-        Some(base) => Some(base.to_owned()),
-        None if path == "-" => None,
-        None => Some(source::retrieval_base_iri(path)?),
-    })
 }
 
 /// `rules --srl FILE --check[=LEVEL]`: check the rule set to `level` through the one
@@ -448,8 +447,7 @@ fn run_srl_check(
         ));
     };
     let pairs = parse_import_pairs(options.imports, ImportRole::RULE_SET)?;
-    let base = srl_base(path, options.srl_base)?;
-    let checked = check_srl(path, base.as_deref(), &pairs, level)?;
+    let checked = check_srl(path, options.srl_base, &pairs, options.srl_draft, level)?;
     println!("--srl {path}: {}", checked.summary());
     Ok(())
 }
@@ -465,6 +463,7 @@ fn check_srl(
     path: &str,
     base: Option<&str>,
     pairs: &[ImportPair<'_>],
+    draft: srl::Draft,
     level: srl::CheckLevel,
 ) -> Result<srl::CheckedRuleSet, CliError> {
     let text = utf8_text(path, "--srl")?;
@@ -477,41 +476,55 @@ fn check_srl(
         .zip(&texts)
         .map(|(pair, text)| (pair.iri, text.as_str()))
         .collect();
-    srl::check(&text, base, &table, level).map_err(|error| match error {
-        srl::SrlError::UnreachedImports { iris } => {
-            let specs: Vec<&str> = pairs
-                .iter()
-                .filter(|pair| iris.iter().any(|unreached| unreached == pair.iri))
-                .map(|pair| pair.spec)
-                .collect();
-            CliError::Usage(format!(
-                "--import {}: the rule set's import closure never reaches {}, so {} would be \
+    let retrieval = (path != "-")
+        .then(|| purrdf::slice::retrieval_base_iri(std::path::Path::new(path)))
+        .transpose()
+        .map_err(|error| CliError::Runtime(format!("--srl {path}: {error}")))?;
+    draft.check_source(&text, base, retrieval.as_ref(), &table, level).map_err(|error| {
+        let message = match &error {
+            srl::SrlError::UnreachedImports { iris } => {
+                let specs: Vec<&str> = pairs
+                    .iter()
+                    .filter(|pair| iris.iter().any(|unreached| unreached == pair.iri))
+                    .map(|pair| pair.spec)
+                    .collect();
+                format!(
+                    "--import {}: the rule set's import closure never reaches {}, so {} would be \
                  read and never used. Remove {}",
-                specs.join(" --import "),
-                iris.iter()
-                    .map(|iri| format!("<{iri}>"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                if iris.len() == 1 {
-                    "this document"
-                } else {
-                    "these documents"
-                },
-                if iris.len() == 1 {
-                    "the pair"
-                } else {
-                    "the pairs"
-                },
-            ))
-        }
-        srl::SrlError::Import { iri, message } if message == srl::UNRESOLVED_IMPORT_MESSAGE => {
-            CliError::Runtime(format!(
+                    specs.join(" --import "),
+                    iris.iter()
+                        .map(|iri| format!("<{iri}>"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if iris.len() == 1 {
+                        "this document"
+                    } else {
+                        "these documents"
+                    },
+                    if iris.len() == 1 {
+                        "the pair"
+                    } else {
+                        "the pairs"
+                    },
+                )
+            }
+            srl::SrlError::Import {
+                iri,
+                cause: srl::ImportRefusal::MissingEntry,
+            } => format!(
                 "--srl {path}: SPARQL 1.2 RL import <{iri}> failed: no --import pair resolves \
                  it, and PurRDF fetches nothing the operator did not name; pass \
                  `--import {iri}=FILE`"
-            ))
-        }
-        other => CliError::Runtime(format!("--srl {path}: {other}")),
+            ),
+            other => format!("--srl {path}: {other}"),
+        };
+        CliError::retain(|m| {
+            Ok(CliError::RuleCheck {
+                path: m.string(path)?,
+                message,
+                cause: m.boxed(error)?,
+            })
+        })
     })
 }
 
@@ -728,7 +741,7 @@ pub(crate) fn run_node_expr(
             purrdf::shapes::xpath::evaluate_free_expression(&expression, profile, Limits::new())
                 .map_err(|error| match error {
                     XPathValidationError::Shapes(error) => refused(error),
-                    other => xpath_regex_error(profile, &other),
+                    other => xpath_regex_error(profile, other),
                 })?
         }
     };

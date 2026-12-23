@@ -151,6 +151,7 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	python3 scripts/check-stream-chunk.py --self-test
 	python3 scripts/check-stream-chunk.py
 	cargo run -q --locked -p helper-census -- --source-policy
+	cargo run -q --locked -p helper-census -- --conformance-sources
 	cargo run -q --locked -p helper-census -- --python-binding-tests
 	python3 scripts/check-shapes-parser-drops.py --self-test
 	python3 scripts/check-shapes-parser-drops.py

@@ -6,6 +6,10 @@ mod exceptions;
 pub(crate) mod fixtures;
 mod shared;
 
+fn under_target(path: &str) -> bool {
+    path.split('/').any(|component| component == "target")
+}
+
 fn item(symbol: &str) -> &str {
     symbol.rsplit("::").next().unwrap_or(symbol)
 }
@@ -87,8 +91,11 @@ impl Policy<'_> {
                 }
             } else if Path::new(&path).extension().is_some_and(|ext| ext == "rs")
                 && !self.files.contains(&path)
+                && (!under_target(&path)
+                    || self.tracked.sources.contains(&path)
+                    || self.selected.contains(REWINDS) && storage::rewind_source(&path))
             {
-                let text = tree.read(&path).map_err(|error| error.to_string())?;
+                let text = tree.read_source(&path).map_err(|error| error.to_string())?;
                 let source = workspace
                     .counts
                     .parse(&path, text)

@@ -36,6 +36,9 @@ impl Grammar {
         ledger: &Ledger,
         findings: &mut Vec<String>,
     ) {
+        if super::under_target(path) {
+            return;
+        }
         let iri = (selected.contains(super::IRI) || selected.contains(super::SHARED))
             && !path.starts_with("crates/iri/src/");
         let terminals = selected.contains(super::TERMINALS)
@@ -147,21 +150,16 @@ struct Imports {
 }
 
 impl Imports {
-    fn record(&mut self, tree: &syn::UseTree, shared: bool, terminals: bool) {
+    fn record(&mut self, tree: &syn::UseTree, prefix: &str) {
         use syn::UseTree;
         let (name, local) = match tree {
             UseTree::Path(path) => {
-                let name = path.ident.to_string();
-                self.record(
-                    &path.tree,
-                    shared || matches!(name.as_str(), "purrdf_core" | "purrdf_iri" | "purrdf_lex"),
-                    terminals || name == "terminals",
-                );
+                self.record(&path.tree, &format!("{prefix}{}::", path.ident));
                 return;
             }
             UseTree::Group(group) => {
                 for item in &group.items {
-                    self.record(item, shared, terminals);
+                    self.record(item, prefix);
                 }
                 return;
             }
@@ -169,10 +167,19 @@ impl Imports {
             UseTree::Rename(name) => (&name.ident, &name.rename),
             UseTree::Glob(_) => return,
         };
-        if shared && matches!(name.to_string().as_str(), "parse" | "parse_iri") {
+        if matches!(
+            (prefix, name.to_string().as_str()),
+            ("purrdf_iri::", "parse") | ("purrdf_core::", "parse_iri")
+        ) {
             self.parse.insert(local.to_string());
         }
-        if shared && (terminals || name == "terminals") {
+        if matches!(prefix, "purrdf_lex::" | "purrdf_core::" | "purrdf_iri::")
+            && name == "terminals"
+            || matches!(
+                prefix,
+                "purrdf_lex::terminals::" | "purrdf_core::terminals::" | "purrdf_iri::terminals::"
+            )
+        {
             self.terminal.insert(local.to_string());
         }
     }
@@ -184,7 +191,7 @@ impl Imports {
             if let syn::Item::Use(binding) = item
                 && !source::is_test_only(&binding.attrs)
             {
-                imports.record(&binding.tree, false, false);
+                imports.record(&binding.tree, "");
             }
         }
         imports
@@ -258,13 +265,16 @@ struct Delegate {
 }
 
 impl Visit<'_> for Delegate {
+    fn visit_macro(&mut self, node: &syn::Macro) {
+        super::macros::visit(self, node);
+    }
     fn visit_block(&mut self, block: &syn::Block) {
         let outer = self.imports.clone();
         for statement in &block.stmts {
             if let syn::Stmt::Item(syn::Item::Use(binding)) = statement
                 && !source::is_test_only(&binding.attrs)
             {
-                self.imports.record(&binding.tree, false, false);
+                self.imports.record(&binding.tree, "");
             }
         }
         visit::visit_block(self, block);
@@ -489,26 +499,6 @@ impl Visit<'_> for Check {
         visit::visit_expr_method_call(self, node);
     }
     fn visit_macro(&mut self, node: &syn::Macro) {
-        if let Some(method) = self.alphanumeric
-            && node.span().start().line == method.line
-            && node.span().start().column >= method.column
-            && node
-                .tokens
-                .clone()
-                .into_iter()
-                .collect::<Vec<_>>()
-                .windows(5)
-                .any(|tokens| {
-                    let spelling = tokens
-                        .iter()
-                        .cloned()
-                        .collect::<proc_macro2::TokenStream>()
-                        .to_string();
-                    matches!(spelling.as_str(), "'+' | '-' | '.'" | "b'+' | b'-' | b'.'")
-                })
-        {
-            self.hits.insert((method.line, "scheme-grammar"));
-        }
         super::macros::visit(self, node);
     }
 }

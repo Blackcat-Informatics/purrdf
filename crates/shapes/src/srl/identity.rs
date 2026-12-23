@@ -3,11 +3,12 @@
 
 //! Rule identities use the existing SHACL model codec and algebra token walk.
 
-use super::ir::{Element, IrRuleBody, PatternTerm, RuleSet, Scheduling, TriplePattern};
+use super::ir::{Aggregate, Element, IrRuleBody, PatternTerm, RuleSet, Scheduling, TriplePattern};
 use purrdf_hash::{blake3::Hasher, hex::Digest32};
 use purrdf_lex::allocation::{Memory, Resident};
 
-const PROGRAM: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-program/v1");
+const GUARD: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-guard/v2");
+const PROGRAM: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-program/v2");
 
 struct Encoder(Hasher);
 impl Encoder {
@@ -78,10 +79,55 @@ impl Encoder {
                     self.count(elements.len());
                     pending.extend(elements.iter().rev());
                 }
+                Element::Group(group) => {
+                    self.field(b"group");
+                    self.count(group.keys.len());
+                    for key in &group.keys {
+                        self.field(key.as_bytes());
+                    }
+                    self.count(group.assignments.len());
+                    for (target, aggregate) in &group.assignments {
+                        self.field(target.as_bytes());
+                        self.field(match aggregate {
+                            Aggregate::Count {
+                                distinct: false, ..
+                            } => b"count",
+                            Aggregate::Count { distinct: true, .. } => b"count-distinct",
+                            Aggregate::Min(_) => b"min",
+                            Aggregate::Max(_) => b"max",
+                            Aggregate::Sum(_) => b"sum",
+                        });
+                        self.field(aggregate.variable().unwrap_or("*").as_bytes());
+                    }
+                    self.count(group.pattern.len());
+                    pending.extend(group.pattern.iter().rev());
+                }
             }
         }
         Ok(())
     }
+}
+
+/// A guard identity includes the graph, instructions and frozen clock value.
+pub(super) fn guard(
+    element: &Element,
+    base: bool,
+    base_iri: Option<&str>,
+    now: Option<&purrdf_sparql_algebra::Literal>,
+) -> Result<String, crate::error::ShapesError> {
+    let mut encoder = Encoder(Hasher::new());
+    encoder.field(GUARD.as_bytes());
+    encoder.field(base_iri.unwrap_or_default().as_bytes());
+    encoder.field(&[u8::from(base)]);
+    if let Some(value) = now {
+        encoder.field(value.value().as_bytes());
+        encoder.field(value.datatype().as_str().as_bytes());
+    }
+    encoder.elements(std::slice::from_ref(element))?;
+    Ok(format!(
+        "srl-model {}",
+        Digest32::from(*encoder.0.finalize().as_bytes())
+    ))
 }
 
 pub(super) fn program(
@@ -160,6 +206,12 @@ pub(super) fn program(
             IrRuleBody::Shacl(_) => encoder.field(b"shacl"),
             IrRuleBody::Elements(rule) => {
                 encoder.field(b"elements");
+                encoder.field(
+                    rule.base_iri
+                        .as_ref()
+                        .map_or("", purrdf_sparql_algebra::NamedNode::as_str)
+                        .as_bytes(),
+                );
                 encoder.field(&[u8::from(rule.data)]);
                 encoder.count(rule.head.len());
                 for pattern in &rule.head {
