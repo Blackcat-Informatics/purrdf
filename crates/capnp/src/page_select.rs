@@ -107,10 +107,7 @@ impl SelectPlan {
         &mut self,
         memory: &mut Memory<'_, Ceiling>,
     ) -> Result<(), Error<E>> {
-        let expected = self
-            .rows
-            .checked_mul(self.variables.len())
-            .ok_or(Error::Overflow)?;
+        let expected = crate::error::product(self.rows, self.variables.len())?;
         while self.cells.len() < expected {
             memory.push(&mut self.cells, None)?;
         }
@@ -212,14 +209,9 @@ impl SelectPlan {
             for _ in 0..rows {
                 plan.record()?;
             }
-            let cell_charge = cells
-                .capacity()
-                .checked_mul(size_of::<Option<TermId>>())
-                .ok_or(Error::Overflow)?;
-            let graph_charge = auxiliary
-                .capacity()
-                .checked_mul(size_of::<GraphItem<TermId>>())
-                .ok_or(Error::Overflow)?;
+            let cell_charge = crate::error::product(cells.capacity(), size_of::<Option<TermId>>())?;
+            let graph_charge =
+                crate::error::product(auxiliary.capacity(), size_of::<GraphItem<TermId>>())?;
             let mut refs = Vec::new();
             for cell in cells {
                 let wire = cell.map(|id| plan.top(id, memory)).transpose()?;

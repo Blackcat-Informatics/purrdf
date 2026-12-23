@@ -3,10 +3,144 @@
 
 use std::{convert::Infallible, fmt, str::Utf8Error};
 
+use capnp::ErrorKind;
 use purrdf_core::RdfDiagnostic;
 use purrdf_core::ir::NativeBuildError;
-use purrdf_hash::error::StructuredError;
+use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::allocation::StorageError;
+
+const fn transport_code(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::Failed => "failed",
+        ErrorKind::Overloaded => "overloaded",
+        ErrorKind::Disconnected => "disconnected",
+        ErrorKind::Unimplemented => "unimplemented",
+        ErrorKind::BufferNotLargeEnough => "buffer-not-large-enough",
+        ErrorKind::CannotCreateACanonicalMessageWithACapability => {
+            "cannot-create-a-canonical-message-with-a-capability"
+        }
+        ErrorKind::CannotSetAnyPointerFieldToAPrimitiveValue => {
+            "cannot-set-any-pointer-field-to-a-primitive-value"
+        }
+        ErrorKind::CantHandleNonStructInlineComposite => "cant-handle-non-struct-inline-composite",
+        ErrorKind::EmptyBuffer => "empty-buffer",
+        ErrorKind::EmptySlice => "empty-slice",
+        ErrorKind::EnumValueOrUnionDiscriminantNotPresent(..) => {
+            "enum-value-or-union-discriminant-not-present"
+        }
+        ErrorKind::ExistingListPointerIsNotByteSized => "existing-list-pointer-is-not-byte-sized",
+        ErrorKind::ExistingListValueIsIncompatibleWithExpectedType => {
+            "existing-list-value-is-incompatible-with-expected-type"
+        }
+        ErrorKind::ExistingPointerIsNotAList => "existing-pointer-is-not-a-list",
+        ErrorKind::ExpectedAListOrBlob => "expected-a-list-or-blob",
+        ErrorKind::ExpectedAPointerListButGotAListOfDataOnlyStructs => {
+            "expected-a-pointer-list-but-got-a-list-of-data-only-structs"
+        }
+        ErrorKind::ExpectedAPrimitiveListButGotAListOfPointerOnlyStructs => {
+            "expected-a-primitive-list-but-got-a-list-of-pointer-only-structs"
+        }
+        ErrorKind::FailedToFillTheWholeBuffer => "failed-to-fill-the-whole-buffer",
+        ErrorKind::FieldAndDefaultMismatch => "field-and-default-mismatch",
+        ErrorKind::FieldNotFound => "field-not-found",
+        ErrorKind::FoundBitListWhereStructListWasExpected => {
+            "found-bit-list-where-struct-list-was-expected"
+        }
+        ErrorKind::FoundStructListWhereBitListWasExpected => {
+            "found-struct-list-where-bit-list-was-expected"
+        }
+        ErrorKind::FourByteLengthTooBigForUSize => "four-byte-length-too-big-for-usize",
+        ErrorKind::FourByteSegmentLengthTooBigForUSize => {
+            "four-byte-segment-length-too-big-for-usize"
+        }
+        ErrorKind::GroupFieldButTypeIsNotStruct => "group-field-but-type-is-not-struct",
+        ErrorKind::InitIsOnlyValidForStructAndAnyPointerFields => {
+            "init-is-only-valid-for-struct-and-any-pointer-fields"
+        }
+        ErrorKind::InitnIsOnlyValidForListTextOrDataFields => {
+            "initn-is-only-valid-for-list-text-or-data-fields"
+        }
+        ErrorKind::InlineCompositeListWithNonStructElementsNotSupported => {
+            "inline-composite-list-with-non-struct-elements-not-supported"
+        }
+        ErrorKind::InlineCompositeListsElementsOverrunItsWordCount => {
+            "inline-composite-lists-elements-overrun-its-word-count"
+        }
+        ErrorKind::InlineCompositeListsOfNonStructTypeAreNotSupported => {
+            "inline-composite-lists-of-non-struct-type-are-not-supported"
+        }
+        ErrorKind::InvalidNumberOfSegments(..) => "invalid-number-of-segments",
+        ErrorKind::InvalidSegmentId(..) => "invalid-segment-id",
+        ErrorKind::ListAnyPointerNotSupported => "list-any-pointer-not-supported",
+        ErrorKind::ListCapabilityNotSupported => "list-capability-not-supported",
+        ErrorKind::MalformedDoubleFarPointer => "malformed-double-far-pointer",
+        ErrorKind::MessageContainsInvalidCapabilityPointer => {
+            "message-contains-invalid-capability-pointer"
+        }
+        ErrorKind::MessageContainsListPointerOfNonBytesWhereDataWasExpected => {
+            "message-contains-list-pointer-of-non-bytes-where-data-was-expected"
+        }
+        ErrorKind::MessageContainsListPointerOfNonBytesWhereTextWasExpected => {
+            "message-contains-list-pointer-of-non-bytes-where-text-was-expected"
+        }
+        ErrorKind::MessageContainsListWithIncompatibleElementType => {
+            "message-contains-list-with-incompatible-element-type"
+        }
+        ErrorKind::MessageContainsNonCapabilityPointerWhereCapabilityPointerWasExpected => {
+            "message-contains-non-capability-pointer-where-capability-pointer-was-expected"
+        }
+        ErrorKind::MessageContainsNonStructPointerWhereStructPointerWasExpected => {
+            "message-contains-non-struct-pointer-where-struct-pointer-was-expected"
+        }
+        ErrorKind::MessageContainsNonListPointerWhereDataWasExpected => {
+            "message-contains-non-list-pointer-where-data-was-expected"
+        }
+        ErrorKind::MessageContainsNonListPointerWhereListPointerWasExpected => {
+            "message-contains-non-list-pointer-where-list-pointer-was-expected"
+        }
+        ErrorKind::MessageContainsNonListPointerWhereTextWasExpected => {
+            "message-contains-non-list-pointer-where-text-was-expected"
+        }
+        ErrorKind::MessageContainsNullCapabilityPointer => {
+            "message-contains-null-capability-pointer"
+        }
+        ErrorKind::MessageContainsOutOfBoundsPointer => "message-contains-out-of-bounds-pointer",
+        ErrorKind::MessageContainsTextThatIsNotNULTerminated => {
+            "message-contains-text-that-is-not-nul-terminated"
+        }
+        ErrorKind::MessageEndsPrematurely(..) => "message-ends-prematurely",
+        ErrorKind::MessageIsTooDeeplyNested => "message-is-too-deeply-nested",
+        ErrorKind::MessageIsTooDeeplyNestedOrContainsCycles => {
+            "message-is-too-deeply-nested-or-contains-cycles"
+        }
+        ErrorKind::MessageNotAlignedBy8BytesBoundary => "message-not-aligned-by-8-bytes-boundary",
+        ErrorKind::MessageSizeOverflow => "message-size-overflow",
+        ErrorKind::MessageTooLarge(..) => "message-too-large",
+        ErrorKind::NestingLimitExceeded => "nesting-limit-exceeded",
+        ErrorKind::NotAStruct => "not-a-struct",
+        ErrorKind::OnlyOneOfTheSectionPointersIsPointingToOurself => {
+            "only-one-of-the-section-pointers-is-pointing-to-ourself"
+        }
+        ErrorKind::PackedInputDidNotEndCleanlyOnASegmentBoundary => {
+            "packed-input-did-not-end-cleanly-on-a-segment-boundary"
+        }
+        ErrorKind::PrematureEndOfFile => "premature-end-of-file",
+        ErrorKind::PrematureEndOfPackedInput => "premature-end-of-packed-input",
+        ErrorKind::ReadLimitExceeded => "read-limit-exceeded",
+        ErrorKind::SettingDynamicCapabilitiesIsUnsupported => {
+            "setting-dynamic-capabilities-is-unsupported"
+        }
+        ErrorKind::StructReaderHadBitwidthOtherThan1 => "struct-reader-had-bitwidth-other-than-1",
+        ErrorKind::TextBlobMissingNULTerminator => "text-blob-missing-nul-terminator",
+        ErrorKind::TextContainsNonUtf8Data(..) => "text-contains-non-utf8-data",
+        ErrorKind::TriedToReadFromNullArena => "tried-to-read-from-null-arena",
+        ErrorKind::TypeMismatch => "type-mismatch",
+        ErrorKind::UnalignedSegment => "unaligned-segment",
+        ErrorKind::UnexpectedFarPointer => "unexpected-far-pointer",
+        ErrorKind::UnknownPointerType => "unknown-pointer-type",
+        _ => "unknown-capnp-kind",
+    }
+}
 
 /// An independently bounded operation cost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +245,14 @@ pub enum Error<View = Infallible> {
         limit: usize,
     },
     /// A demand could not be represented by the transport or host.
-    Overflow,
+    Overflow {
+        /// The target or operation that cannot represent this demand.
+        resource: &'static str,
+        /// Exact demand before narrowing or arithmetic overflow.
+        used: u128,
+        /// Maximum representable value.
+        limit: u128,
+    },
     /// A SELECT wire row does not match the projected column count.
     RowWidth {
         /// The number of projected columns.
@@ -127,17 +268,79 @@ pub enum Error<View = Infallible> {
     TrailingData,
 }
 
+impl<View> Error<View> {
+    pub(crate) const fn overflow(resource: &'static str, used: u128, limit: u128) -> Self {
+        Self::Overflow {
+            resource,
+            used,
+            limit,
+        }
+    }
+}
+
+pub(crate) fn product<E>(lhs: usize, rhs: usize) -> Result<usize, Error<E>> {
+    lhs.checked_mul(rhs).ok_or_else(|| {
+        Error::overflow(
+            "count-product",
+            lhs as u128 * rhs as u128,
+            usize::MAX as u128,
+        )
+    })
+}
+
 impl<View: StructuredError> StructuredError for Error<View> {
     purrdf_hash::error_visit! {
-        Transport(_cause) => "rdf-capnp-transport" {},
+        Transport(cause) => "rdf-capnp-transport" {
+            "kind" => Code(transport_code(cause.kind)),
+            "extra" => Message(cause.extra()),
+            "detail_ids" => List(cause.get_details().iter().map(|d| {
+                ErrorValue::Unsigned(u128::from(d.id))
+            })),
+            "detail_data" => List(cause.get_details().iter().map(|d| ErrorValue::Bytes(&d.data))),
+            "discriminant" => Value(match cause.kind {
+                ErrorKind::EnumValueOrUnionDiscriminantNotPresent(n) => {
+                    ErrorValue::Unsigned(u128::from(n.0))
+                }
+                _ => ErrorValue::Absent,
+            }),
+            "segment_count" => Value(match cause.kind {
+                ErrorKind::InvalidNumberOfSegments(n) => ErrorValue::Unsigned(n as u128),
+                _ => ErrorValue::Absent,
+            }),
+            "segment_id" => Value(match cause.kind {
+                ErrorKind::InvalidSegmentId(n) => ErrorValue::Unsigned(u128::from(n)),
+                _ => ErrorValue::Absent,
+            }),
+            "claimed_words" => Value(match cause.kind {
+                ErrorKind::MessageEndsPrematurely(n, _) | ErrorKind::MessageTooLarge(n) => {
+                    ErrorValue::Unsigned(n as u128)
+                }
+                _ => ErrorValue::Absent,
+            }),
+            "available_words" => Value(match cause.kind {
+                ErrorKind::MessageEndsPrematurely(_, n) => ErrorValue::Unsigned(n as u128),
+                _ => ErrorValue::Absent,
+            }),
+            "valid_up_to" => Value(match cause.kind {
+                ErrorKind::TextContainsNonUtf8Data(e) => ErrorValue::ByteCount(e.valid_up_to() as u128),
+                _ => ErrorValue::Absent,
+            }),
+            "error_length" => Value(match cause.kind {
+                ErrorKind::TextContainsNonUtf8Data(e) => e.error_len().map_or(
+                    ErrorValue::Absent,
+                    |length| ErrorValue::ByteCount(length as u128),
+                ),
+                _ => ErrorValue::Absent,
+            }),
+        },
         UnknownArm(cause) => "rdf-capnp-unknown-arm" {
             "discriminant" => Unsigned(u128::from(cause.0)),
         },
         Utf8(cause) => "rdf-capnp-utf8" {
             "valid_up_to" => ByteCount(cause.valid_up_to() as u128),
             "error_length" => Value(cause.error_len().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |length| purrdf_hash::error::ErrorValue::ByteCount(length as u128),
+                ErrorValue::Absent,
+                |length| ErrorValue::ByteCount(length as u128),
             )),
         },
         Validation(cause) => "rdf-capnp-validation" { "cause" => Cause(cause) },
@@ -156,7 +359,11 @@ impl<View: StructuredError> StructuredError for Error<View> {
             "used" => Unsigned(*used as u128),
             "limit" => Unsigned(*limit as u128),
         },
-        Overflow => "rdf-capnp-overflow" {},
+        Overflow { resource, used, limit } => "rdf-capnp-overflow" {
+            "resource" => Code(resource),
+            "used" => Unsigned(*used),
+            "limit" => Unsigned(*limit),
+        },
         RowWidth { expected, actual } => "rdf-capnp-row-width" {
             "expected" => Unsigned(*expected as u128),
             "actual" => Unsigned(*actual as u128),
@@ -203,7 +410,14 @@ impl<View: fmt::Display> fmt::Display for Error<View> {
                     "RDF transport {dimension:?} demand {used} exceeds {limit}"
                 )
             }
-            Self::Overflow => out.write_str("RDF transport demand exceeds a representable size"),
+            Self::Overflow {
+                resource,
+                used,
+                limit,
+            } => write!(
+                out,
+                "RDF transport {resource} demand {used} exceeds {limit}"
+            ),
             Self::RowWidth { expected, actual } => {
                 write!(out, "result row has {actual} cells for {expected} columns")
             }

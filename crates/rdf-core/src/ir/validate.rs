@@ -131,13 +131,11 @@ pub(crate) fn validate_record_native(
             )
             .into());
         }
-        if !matches!(o, Kind::Triple) {
-            return Err(diag(
-                "rdf-ir-reifier-not-triple",
-                "a reifier record must bind a triple term",
-            )
-            .into());
-        }
+        require_reifier_target_with_memory(
+            o,
+            || "a reifier record",
+            &mut Memory::new(&mut Resident),
+        )?;
     }
     Ok(())
 }
@@ -385,10 +383,6 @@ fn require_graph_kind(kind: Kind, ctx: impl FnOnce() -> String) -> Result<(), Rd
     ))
 }
 
-fn kind_str(term: &InternedTerm) -> &'static str {
-    kind_name(interned_kind(term))
-}
-
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Iri => "an IRI",
@@ -536,16 +530,8 @@ pub(super) fn validate_rows_with_memory<
             let term = check_id_in_range_with_memory(g, terms, || graph_context, memory)?;
             require_graph_name_with_memory(term, || graph_context, memory)?;
         }
-        if !matches!(triple, InternedTerm::Triple { .. }) {
-            return Err(diag_with_memory(
-                "rdf-ir-reifier-not-triple",
-                format_args!(
-                    "reifier #{i} must bind a triple term, but its target resolves to {}",
-                    kind_str(triple)
-                ),
-                memory,
-            ));
-        }
+        let context = format_args!("reifier #{i}");
+        require_reifier_target_with_memory(interned_kind(triple), || context, memory)?;
     }
 
     // 5. Annotation id-reference validity + predicate-is-IRI.
@@ -725,6 +711,59 @@ fn native_subject_failure_with_memory<S: Admission + ?Sized, C: core::fmt::Displ
     memory: &mut Memory<'_, S>,
 ) -> Result<(), NativeBuildError> {
     require_subject_kind_with_memory(interned_kind(term), || ctx, triple_reason, memory)
+}
+
+/// A column role checked independently of the other fields of a row.
+#[derive(Clone, Copy)]
+pub(super) enum Position {
+    Subject,
+    TripleSubject,
+    Predicate,
+    Graph,
+    ReifierTarget,
+}
+
+impl Position {
+    pub(super) fn check(self, kind: Kind) -> Result<(), NativeBuildError> {
+        let mut resident = Resident;
+        let memory = &mut Memory::new(&mut resident);
+        match self {
+            Self::Subject => require_subject_kind_with_memory(
+                kind,
+                || "statement subject",
+                ASSERTED_SUBJECT,
+                memory,
+            ),
+            Self::TripleSubject => require_subject_kind_with_memory(
+                kind,
+                || "triple term subject",
+                TRIPLE_COMPONENT_SUBJECT,
+                memory,
+            ),
+            Self::Predicate => require_predicate_kind_with_memory(kind, || "predicate", memory),
+            Self::Graph => require_graph_kind_with_memory(kind, || "graph name", memory),
+            Self::ReifierTarget => require_reifier_target_with_memory(kind, || "a reifier", memory),
+        }
+    }
+}
+
+fn require_reifier_target_with_memory<S: Admission + ?Sized, C: core::fmt::Display>(
+    kind: Kind,
+    ctx: impl FnOnce() -> C,
+    memory: &mut Memory<'_, S>,
+) -> Result<(), NativeBuildError> {
+    if kind == Kind::Triple {
+        return Ok(());
+    }
+    Err(diag_with_memory(
+        "rdf-ir-reifier-not-triple",
+        format_args!(
+            "{} must bind a triple term, but its target resolves to {}",
+            ctx(),
+            kind_name(kind)
+        ),
+        memory,
+    ))
 }
 
 fn require_subject_kind_with_memory<S: Admission + ?Sized, C: core::fmt::Display>(

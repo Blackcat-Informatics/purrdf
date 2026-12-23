@@ -347,34 +347,22 @@ impl DatasetView for PackView<'_> {
     /// Both sources are walked in ascending order and merged, so a pack whose side
     /// tables name no graph enumerates its partitions without allocating.
     fn named_graphs(&self) -> impl Iterator<Item = PackId> + '_ {
-        let mut side: Vec<PackTermId> = self.side().graph_references().collect();
-        side.sort_unstable();
-        side.dedup();
         let mut partitions = self.triples().named_graph_ids().peekable();
-        let mut side = side.into_iter().peekable();
+        let mut side = self.side_graphs.iter().copied().peekable();
         std::iter::from_fn(move || {
             let next = match (partitions.peek(), side.peek()) {
-                (Some(&p), Some(&s)) => {
-                    if s < p {
-                        side.next()
-                    } else {
-                        if s == p {
-                            side.next();
-                        }
-                        partitions.next()
-                    }
-                }
+                (Some(&p), Some(&s)) if p < s => partitions.next(),
                 (Some(_), None) => partitions.next(),
-                (None, _) => side.next(),
+                _ => side.next(),
             };
             next.map(PackId::from_unified)
         })
     }
 
-    /// Membership in [`named_graphs`](DatasetView::named_graphs): one lookup in the
-    /// triples buffer's graph-to-partition index.
+    /// Include named graphs that own only reifier or annotation rows.
     fn has_named_graph(&self, graph: PackId) -> bool {
         self.triples().has_named_graph(graph.as_unified())
+            || self.side_graphs.binary_search(&graph.as_unified()).is_ok()
     }
 }
 

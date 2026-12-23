@@ -86,6 +86,11 @@ pub(super) fn read_header_u64(bytes: &[u8], pos: &mut usize) -> Result<u64, Pack
     Ok(value)
 }
 
+pub(super) fn read_size(bytes: &[u8], pos: &mut usize) -> Result<usize, PackBitsError> {
+    usize::try_from(read_header_u64(bytes, pos)?)
+        .map_err(|_| PackBitsError::Malformed("pack length exceeds address space"))
+}
+
 /// Read a 4-byte little-endian header field at `*pos`, advancing `*pos` past it.
 fn read_header_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, PackBitsError> {
     let value = crate::bytes::read_u32_le(bytes, *pos).ok_or_else(|| PackBitsError::Truncated {
@@ -370,15 +375,18 @@ impl<'a> IntVectorRef<'a> {
     /// promises; [`PackBitsError::Malformed`] if the header's `width` exceeds 64.
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, PackBitsError> {
         let mut pos = 0usize;
-        let len = read_header_u64(bytes, &mut pos)? as usize;
+        let len = read_size(bytes, &mut pos)?;
         let width = read_header_u32(bytes, &mut pos)?;
         if width > 64 {
             return Err(PackBitsError::Malformed("int_vector: width exceeds 64"));
         }
-        let total_bits = len as u64 * u64::from(width);
-        let words_len = total_bits.div_ceil(64) as usize;
-        let words_bytes_len = words_len * 8;
-        let end = pos + words_bytes_len;
+        let overflow = PackBitsError::Malformed("int_vector: length overflow");
+        let total_bits = (len as u64).checked_mul(u64::from(width)).ok_or(overflow)?;
+        let words_len = usize::try_from(total_bits.div_ceil(64)).map_err(|_| overflow)?;
+        let end = words_len
+            .checked_mul(8)
+            .and_then(|n| pos.checked_add(n))
+            .ok_or(overflow)?;
         if bytes.len() < end {
             return Err(PackBitsError::Truncated {
                 needed: end,
@@ -979,10 +987,10 @@ impl<'a> RankSelectRef<'a> {
     /// derived from `len`, or `total_ones > len`).
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, PackBitsError> {
         let mut pos = 0usize;
-        let len = read_header_u64(bytes, &mut pos)? as usize;
-        let total_ones = read_header_u64(bytes, &mut pos)? as usize;
-        let words_len = read_header_u64(bytes, &mut pos)? as usize;
-        let superblock_count = read_header_u64(bytes, &mut pos)? as usize;
+        let len = read_size(bytes, &mut pos)?;
+        let total_ones = read_size(bytes, &mut pos)?;
+        let words_len = read_size(bytes, &mut pos)?;
+        let superblock_count = read_size(bytes, &mut pos)?;
         if total_ones > len {
             return Err(PackBitsError::Malformed(
                 "rank_select: total_ones exceeds len",
@@ -1011,7 +1019,7 @@ impl<'a> RankSelectRef<'a> {
                 found: bytes.len(),
             });
         }
-        Ok(Self {
+        let view = Self {
             len,
             total_ones,
             words_len,
@@ -1019,7 +1027,31 @@ impl<'a> RankSelectRef<'a> {
             superblock_bytes: &bytes[sb_start..sb_end],
             block_bytes: &bytes[sb_end..block_end],
             words_bytes: &bytes[block_end..words_end],
-        })
+        };
+        let mut total = 0;
+        for i in 0..words_len {
+            let base = view.dir_superblock_rank(i / WORDS_PER_SUPERBLOCK);
+            if (i % WORDS_PER_SUPERBLOCK == 0 && base != total)
+                || base.checked_add(view.dir_block_rank(i)) != Some(total)
+            {
+                return Err(PackBitsError::Malformed(
+                    "rank_select: inconsistent rank directory",
+                ));
+            }
+            let word = view.dir_word(i);
+            if i + 1 == words_len && len % 64 != 0 && word >> (len % 64) != 0 {
+                return Err(PackBitsError::Malformed(
+                    "rank_select: nonzero padding bits",
+                ));
+            }
+            total += u64::from(word.count_ones());
+        }
+        if total != total_ones as u64 {
+            return Err(PackBitsError::Malformed(
+                "rank_select: inconsistent population",
+            ));
+        }
+        Ok(view)
     }
 
     /// The bitmap's length in bits.
@@ -1132,8 +1164,8 @@ impl RankSelectDir for RankSelectRef<'_> {
 // Varint / zigzag / delta-list helpers (for the later FoQ inverted lists).
 // ---------------------------------------------------------------------------
 
-/// Append `value` as an unsigned LEB128 varint (7 payload bits per byte, MSB =
-/// continuation flag): 1..=10 bytes.
+/// Append `value` as an unsigned `LEB128` varint in one to ten bytes.
+/// Each byte carries seven payload bits and a high continuation bit.
 pub fn write_varint(out: &mut impl Extend<u8>, value: u64) {
     let mut v = value;
     loop {
@@ -1147,14 +1179,13 @@ pub fn write_varint(out: &mut impl Extend<u8>, value: u64) {
     }
 }
 
-/// Decode one unsigned LEB128 varint starting at `*pos`, advancing `*pos` past
-/// it.
+/// Decode one unsigned `LEB128` varint at `*pos` and advance past it.
 ///
 /// # Errors
 ///
-/// [`PackBitsError::Truncated`] if the buffer ends before a terminating byte
-/// (continuation bit clear) is seen; [`PackBitsError::Malformed`] if the
-/// encoding runs past 64 payload bits (not a valid `u64` varint).
+/// Returns [`PackBitsError::Truncated`] if the buffer ends before a byte
+/// with a clear continuation bit. Returns [`PackBitsError::Malformed`] if
+/// the encoding exceeds 64 payload bits.
 pub fn read_varint(bytes: &[u8], pos: &mut usize) -> Result<u64, PackBitsError> {
     let mut result = 0u64;
     let mut shift = 0u32;
@@ -1872,9 +1903,8 @@ mod tests {
 
     #[test]
     fn select_in_word_matches_bitwise_on_seeded_words() {
-        // A splitmix64 stream, so the words are the same on every run. Every
-        // word is also thinned and thickened, so sparse and dense words are both
-        // well represented, not only popcounts near 32.
+        // Use a fixed seed for reproducible words. Thin and thicken each
+        // word to cover sparse and dense bit patterns.
         let mut state = 0x5E1E_C7ED_u64;
         for _ in 0..4096 {
             let word = purrdf_testkit::rng::splitmix64_next(&mut state);

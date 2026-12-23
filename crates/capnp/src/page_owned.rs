@@ -135,6 +135,44 @@ fn own_completion(
     })
 }
 
+fn own_record(
+    row: GraphItem<crate::WireRef>,
+    terms: &[Row],
+    import: &mut Import,
+) -> Result<GraphItem<TermId>, Error> {
+    let mut at = |id, role| import.result_term(terms, id, role);
+    let kind = match row.kind {
+        GraphKind::NamedGraph(id) => GraphKind::NamedGraph(at(id, Position::Graph)?),
+        GraphKind::Asserted(statement) | GraphKind::Annotation(statement) => {
+            let held = QuadIds {
+                s: at(statement.s, Position::Subject)?,
+                p: at(statement.p, Position::Predicate)?,
+                o: at(statement.o, Position::Object)?,
+                g: statement.g.map(|id| at(id, Position::Graph)).transpose()?,
+            };
+            if matches!(row.kind, GraphKind::Asserted(_)) {
+                GraphKind::Asserted(held)
+            } else {
+                GraphKind::Annotation(held)
+            }
+        }
+        GraphKind::Reifier {
+            resource,
+            target,
+            graph,
+        } => GraphKind::Reifier {
+            resource: at(resource, Position::Reifier)?,
+            target: at(target, Position::Target)?,
+            graph: graph.map(|id| at(id, Position::Graph)).transpose()?,
+        },
+    };
+
+    Ok(GraphItem {
+        membership: row.membership,
+        kind,
+    })
+}
+
 fn own_graph(
     rows: GraphRows<'_>,
     terms: &[Row],
@@ -143,45 +181,70 @@ fn own_graph(
 ) -> Result<Vec<GraphItem<TermId>>, Error> {
     let mut out = Vec::new();
     for row in rows.iter() {
-        let row = row?;
-        let mut at = |id, role| import.result_term(terms, id, role);
-        let kind = match row.kind {
-            GraphKind::NamedGraph(id) => GraphKind::NamedGraph(at(id, Position::Graph)?),
-            GraphKind::Asserted(statement) | GraphKind::Annotation(statement) => {
-                let held = QuadIds {
-                    s: at(statement.s, Position::Subject)?,
-                    p: at(statement.p, Position::Predicate)?,
-                    o: at(statement.o, Position::Object)?,
-                    g: statement.g.map(|id| at(id, Position::Graph)).transpose()?,
-                };
-                if matches!(row.kind, GraphKind::Asserted(_)) {
-                    GraphKind::Asserted(held)
-                } else {
-                    GraphKind::Annotation(held)
-                }
-            }
-            GraphKind::Reifier {
-                resource,
-                target,
-                graph,
-            } => GraphKind::Reifier {
-                resource: at(resource, Position::Reifier)?,
-                target: at(target, Position::Target)?,
-                graph: graph.map(|id| at(id, Position::Graph)).transpose()?,
-            },
-        };
-        memory.push(
-            &mut out,
-            GraphItem {
-                membership: row.membership,
-                kind,
-            },
-        )?;
+        memory.push(&mut out, own_record(row?, terms, import)?)?;
     }
     Ok(out)
 }
 
 impl Page<'_> {
+    /// Import a complete, single primary graph page as a queryable dataset.
+    /// Rebind scoped blanks within the message and preserve each RDF graph layer.
+    ///
+    /// # Errors
+    /// Refuses a nonzero page ordinal, nonterminal or incomplete result,
+    /// auxiliary membership, another result form, invalid RDF or exhausted budget.
+    pub fn import_graph(self, limits: Limits) -> Result<RdfDataset, Error> {
+        let PagePayload::Graph(rows) = self.payload() else {
+            return Err(Error::Missing("graph page"));
+        };
+        if self.ordinal() != 0 || self.completion() != PageCompletion::Complete {
+            return Err(Error::ResultShape("expected one complete graph page"));
+        }
+        let mut ceiling = Ceiling(limits.working_bytes);
+        let mut memory = Memory::new(&mut ceiling);
+        let mut import = Import::new(limits);
+        import.charge_rows(self.terms().len() as usize)?;
+        import.charge_rows(rows.len() as usize)?;
+        let terms = import.table(self.terms(), &mut memory)?;
+        for row in rows.iter() {
+            let row = row?;
+            if row.membership != crate::Membership::Primary {
+                return Err(Error::ResultShape("auxiliary record in a primary graph"));
+            }
+            let item = own_record(row, &terms, &mut import)?;
+            let builder = &mut import.builder;
+            match item.kind {
+                GraphKind::NamedGraph(id) => {
+                    builder.declare_named_graph_with_memory(id, &mut memory)?;
+                }
+                GraphKind::Asserted(q) => {
+                    builder.push_quad_with_memory(q.s, q.p, q.o, q.g, &mut memory)?;
+                }
+                GraphKind::Reifier {
+                    resource,
+                    target,
+                    graph,
+                } => builder.push_reifier_in_graph_with_memory(
+                    resource,
+                    target,
+                    graph,
+                    &mut memory,
+                )?,
+                GraphKind::Annotation(q) => {
+                    builder.push_annotation_in_graph_with_memory(
+                        q.s,
+                        q.p,
+                        q.o,
+                        q.g,
+                        &mut memory,
+                    )?;
+                }
+            }
+        }
+        memory.release_vec(terms)?;
+        Ok(import.builder.freeze_with_memory(&mut memory)?)
+    }
+
     /// Detach this page from its original message into native shared term
     /// storage and native row coordinates. Every repeated term reference
     /// charges its expanded work before publication.
@@ -201,7 +264,7 @@ impl Page<'_> {
             PagePayload::Select(solutions) => {
                 let cols = solutions.columns() as usize;
                 let rows = solutions.len() as usize;
-                let refs = cols.checked_mul(rows).ok_or(Error::Overflow)?;
+                let refs = crate::error::product(cols, rows)?;
                 let records = add(
                     add(cols, rows)?,
                     add(refs, solutions.auxiliary().len() as usize)?,

@@ -12,6 +12,13 @@ use crate::{Dimension, Error, Limits, Position, VERSION, bounded, rdf_capnp, ter
 pub struct WireRef(NonZeroU32);
 
 impl WireRef {
+    pub(crate) fn from_count<E>(count: usize) -> Result<Self, Error<E>> {
+        u32::try_from(count)
+            .ok()
+            .and_then(Self::new)
+            .ok_or_else(|| Error::overflow("term-reference", count as u128, u128::from(u32::MAX)))
+    }
+
     /// Keep a nonzero wire ordinal. Its table bounds are checked when read.
     #[must_use]
     pub const fn new(value: u32) -> Option<Self> {
@@ -94,8 +101,9 @@ impl<'bytes> Unpacked<'bytes> {
     /// Open exactly one unpacked, aligned framed message without copying it.
     ///
     /// # Errors
-    /// Refuses a byte limit violation, invalid framing, misalignment or a
-    /// trailing frame. Transport and pointer faults keep their native cause.
+    /// Refuses a byte limit violation, invalid framing or a trailing frame.
+    /// Reading a segment, including the root, checks eight-byte alignment.
+    /// Transport and pointer faults keep their native cause.
     pub fn open(bytes: &'bytes [u8], limits: Limits) -> Result<Self, Error> {
         bounded(Dimension::Bytes, bytes.len(), limits.bytes)?;
         let mut remaining = bytes;
@@ -107,6 +115,25 @@ impl<'bytes> Unpacked<'bytes> {
             return Err(Error::TrailingData);
         }
         Ok(Self { message, limits })
+    }
+
+    /// Borrow a caller-defined root under the original traversal and nesting policy.
+    ///
+    /// # Errors
+    /// Returns the original Cap’n Proto pointer or traversal error.
+    pub fn root<'a, T: capnp::traits::FromPointerReader<'a>>(&'a self) -> Result<T, Error> {
+        self.message.get_root().map_err(Error::from)
+    }
+
+    /// Open a borrowed, queryable pack without constructing an owned dataset.
+    ///
+    /// # Errors
+    /// Returns the original envelope, transport or native pack failure.
+    pub fn snapshot(
+        &self,
+        limits: crate::PackLimits,
+    ) -> Result<crate::Snapshot<'_>, crate::SnapshotError> {
+        crate::Snapshot::from_reader(self.root()?, limits)
     }
 
     /// Borrow the RDF envelope and check its format and row-count limits.
@@ -123,6 +150,71 @@ impl<'bytes> Unpacked<'bytes> {
     /// Returns the original transport or result-page refusal.
     pub fn page(&self) -> Result<crate::Page<'_>, Error> {
         crate::Page::from_reader(self.message.get_root()?, self.limits)
+    }
+}
+
+/// One packed message unpacked into caller-provided aligned workspace.
+pub struct Packed<'a> {
+    message: capnp::message::Reader<capnp::serialize::NoAllocBufferSegments<&'a [u8]>>,
+}
+impl std::fmt::Debug for Packed<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Packed").finish_non_exhaustive()
+    }
+}
+impl<'bytes> Packed<'bytes> {
+    /// Bound the wire bytes and unpack exactly one frame. The expansion stays
+    /// within both the supplied workspace and [`Limits::bytes`]. Traversal
+    /// is also bounded by the largest addressable slice in words.
+    ///
+    /// # Errors
+    /// Refuses a wire, segment or traversal limit, insufficient scratch,
+    /// malformed packed input and trailing bytes.
+    pub fn open(
+        bytes: &[u8],
+        wire_limit: usize,
+        scratch: &'bytes mut [capnp::Word],
+        limits: Limits,
+    ) -> Result<Self, Error> {
+        bounded(Dimension::Bytes, bytes.len(), wire_limit)?;
+        let mut remaining = bytes;
+        let cap = scratch.len().min(limits.bytes / 8);
+        let buffer = capnp::Word::words_to_bytes_mut(&mut scratch[..cap]);
+        // The packed reader converts the claimed body to bytes and adds the
+        // segment table before checking scratch length. Leave the upper half
+        // of usize free for the table, including on 32-bit hosts.
+        let limits = Limits {
+            traversal_words: limits.traversal_words.min(isize::MAX as usize / 8),
+            ..limits
+        };
+        let message = capnp::serialize_packed::read_message_no_alloc(
+            &mut remaining,
+            buffer,
+            limits.reader_options(),
+        )?;
+        if !remaining.is_empty() {
+            return Err(Error::TrailingData);
+        }
+        Ok(Self { message })
+    }
+
+    /// Borrow a caller-defined root under the original traversal and nesting policy.
+    ///
+    /// # Errors
+    /// Returns the original Cap’n Proto pointer or traversal error.
+    pub fn root<'a, T: capnp::traits::FromPointerReader<'a>>(&'a self) -> Result<T, Error> {
+        self.message.get_root().map_err(Error::from)
+    }
+
+    /// Open a borrowed, queryable pack without constructing an owned dataset.
+    ///
+    /// # Errors
+    /// Returns the original envelope, transport or native pack failure.
+    pub fn snapshot(
+        &self,
+        limits: crate::PackLimits,
+    ) -> Result<crate::Snapshot<'_>, crate::SnapshotError> {
+        crate::Snapshot::from_reader(self.root()?, limits)
     }
 }
 
@@ -199,8 +291,9 @@ impl<'message> Document<'message> {
                     dataset.get_named_graphs()?.len(),
                 ]
                 .into_iter()
-                .try_fold(0_usize, |total, rows| total.checked_add(rows as usize))
-                .ok_or(Error::Overflow)?;
+                .try_fold(0_usize, |total, rows| {
+                    crate::import::add(total, rows as usize)
+                })?;
                 bounded(Dimension::Nodes, count, limits.nodes)?;
                 Ok(Self {
                     flat,
