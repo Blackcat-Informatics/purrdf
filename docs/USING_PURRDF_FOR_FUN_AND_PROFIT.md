@@ -139,8 +139,9 @@ counters, flags, codes and byte strings by field and index without parsing or
 rebuilding the image. An umbrella-only consumer reaches the same APIs through
 `purrdf::model`. Use `Bytes` for one binary scalar and `Vec<u8>` for a
 sequence of integers. Apply `edit::Edit` changes through the JSON, TOML or
-YAML document to keep unrelated source bytes intact. For a sequence of
-documents, use `stream::Reader` and `stream::Writer` with line or length
+YAML document to insert nested fields, edit array members and keep unrelated
+source bytes intact. For a sequence of documents, use `stream::Reader` and
+`stream::Writer` with line or length
 framing. Both support synchronous and asynchronous transports. For strict
 JSON records with native constructors, use `json_record!` and
 `json::write_record`.
