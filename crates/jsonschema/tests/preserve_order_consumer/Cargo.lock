@@ -25,11 +25,11 @@ dependencies = [
 
 [[package]]
 name = "purrdf-hash"
-version = "5.1.2"
+version = "5.1.3"
 
 [[package]]
 name = "purrdf-iri"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-jsonschema"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-iri",
@@ -57,21 +57,21 @@ dependencies = [
 
 [[package]]
 name = "purrdf-lex"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-regex"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-testkit"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-regex",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-xsd"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",

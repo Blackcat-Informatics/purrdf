@@ -27,7 +27,6 @@ a dependency line carrying BOTH ``path = "…"`` and ``version = "…"``):
                                            including aliases, need no rewrite
 
 Other version locations:
-* ``crates/rdf-capi/Cargo.toml``         — ``[package.metadata.capi.library] version``
 * ``bindings/python/uv.lock``            — the editable ``purrdf`` package pin
 * ``CITATION.cff``                       — ``version`` (and ``date-released``,
                                            stamped to today's release date)
@@ -277,12 +276,7 @@ def main(argv: list[str]) -> int:
     for manifest in member_manifests(root):
         pins += set_path_dep_versions(manifest, version)
 
-    # 3. The capi C-ABI library version and the editable purrdf uv.lock pin.
-    set_toml_version(
-        root / "crates" / "rdf-capi" / "Cargo.toml",
-        "[package.metadata.capi.library]",
-        version,
-    )
+    # 3. The editable Python packages and their requirements in uv.lock.
     set_uv_lock(root, version)
 
     # 4. Citation metadata (cited version + release date; pinned by the gate).
