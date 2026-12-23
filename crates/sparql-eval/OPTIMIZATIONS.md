@@ -76,12 +76,13 @@ contract; this file covers cost.
 - **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
   `UNION` and slices forward row units. A governed UNION cursor can forward committed
   rows before evaluating another arm. For basic graph patterns, property
-  paths, joins, projections and `VALUES`, it counts each variable once across
+  paths, joins, `GRAPH`, `OPTIONAL`, projections and `VALUES`, it counts each variable once across
   arms and applies a finite cell ceiling as rows arrive. The count includes
   columns hidden by an outer projection. A direct `SERVICE` can receive its
   columns from the response, so a finite ceiling requires the runtime
   layout. Project the service in a subquery to fix its width before the
-  request. Joins retain their factors and stream the
+  request. A correlated right operand can contribute no columns when its
+  driver is empty. Joins retain their factors and stream the
   product, checking a configured stop signal before admitting each Cartesian row.
   `buffering_report()` on a cursor lists the retaining operators selected so far.
 - **Streaming order windows.** A finite slice above plain projections and

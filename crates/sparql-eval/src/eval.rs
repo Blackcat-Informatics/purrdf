@@ -644,11 +644,21 @@ fn fixed_union_width(
                 }
                 GraphPattern::Bgp { .. }
                 | GraphPattern::Path { .. }
+                | GraphPattern::PropertyFunction(_)
                 | GraphPattern::Group { .. } => {
                     let schema = syntactic_schema_admitted(arm, workspace)?;
                     columns.try_extend(schema.vars().iter().cloned())?;
                 }
-                GraphPattern::Join { left, right } => {
+                GraphPattern::Join { left, right }
+                | GraphPattern::LeftJoin { left, right, .. }
+                | GraphPattern::Lateral { left, right } => {
+                    // Lateral property functions compile their columns even
+                    // for an empty driver. Other right operands need a row.
+                    if matches!(arm, GraphPattern::Lateral { .. })
+                        && !matches!(right.as_ref(), GraphPattern::PropertyFunction(_))
+                    {
+                        return Ok(None);
+                    }
                     pending.push(right.as_ref())?;
                     arm = left;
                     continue;
@@ -658,6 +668,24 @@ fn fixed_union_width(
                         pending.push(child)?;
                     }
                 }
+                GraphPattern::Graph { name, inner } => {
+                    if let NamedNodePattern::Variable(variable) = name {
+                        columns.push(variable.clone())?;
+                    }
+                    arm = inner;
+                    continue;
+                }
+                GraphPattern::Unfold {
+                    inner,
+                    element,
+                    companion,
+                    ..
+                } => {
+                    columns.push(element.clone())?;
+                    columns.try_extend(companion.iter().cloned())?;
+                    arm = inner;
+                    continue;
+                }
                 GraphPattern::Extend {
                     variable, inner, ..
                 } => {
@@ -666,13 +694,17 @@ fn fixed_union_width(
                     continue;
                 }
                 GraphPattern::Filter { inner, .. }
+                | GraphPattern::Distinct { inner }
+                | GraphPattern::Reduced { inner }
                 | GraphPattern::OrderBy { inner, .. }
                 | GraphPattern::Slice { inner, .. }
                 | GraphPattern::Minus { left: inner, .. } => {
                     arm = inner;
                     continue;
                 }
-                _ => return Ok(None),
+                // SERVICE gets columns from the response. Correlated evaluation
+                // discovers right columns only when the driver has a row.
+                GraphPattern::Service { .. } | GraphPattern::Apply { .. } => return Ok(None),
             }
             let Some(next) = pending.pop() else { break };
             arm = next;

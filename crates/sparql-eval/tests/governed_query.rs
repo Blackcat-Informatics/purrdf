@@ -2190,7 +2190,9 @@ fn union_streams_graph_and_path_rows_before_a_later_service() {
         .prepare_query(
             "SELECT ?s ?remote WHERE {
                 { ?s <http://example.org/p> ?o . VALUES ?remote { UNDEF } }
-                UNION { ?s <http://example.org/p>+ ?o }
+                UNION { ?s <http://example.org/p>+ ?o
+                        OPTIONAL { GRAPH ?remote { ?s <http://example.org/p> ?o } } }
+                UNION { GRAPH <http://example.org/g> { ?s <http://example.org/p> ?o } }
                 UNION { SELECT ?remote WHERE {
                     SERVICE <https://query.example/sparql> { BIND(\"ok\" AS ?remote) }
                 } }
