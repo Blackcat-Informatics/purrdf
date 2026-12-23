@@ -7618,95 +7618,16 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
     entry: OrdinaryEntry<'a, D::Id>,
     ctx: &mut EvalCtx<'d, D>,
 ) -> Result<OrdinaryPoll<'a, 'd, D>, EvalError> {
-    let mut runner = OrdinaryRunner { state, ctx };
-    let mut ready = None;
-    let mut literal_root = false;
-    let mut current = match entry {
-        OrdinaryEntry::Pattern(position) => position,
-        OrdinaryEntry::Literal(position) => {
-            literal_root = true;
-            position
-        }
-        OrdinaryEntry::Delivery(event) => {
-            match runner.state.advance_delivery(event, runner.ctx)? {
-                DeliveryAdvance::Complete(position, evaluated) => {
-                    ready = Some(evaluated);
-                    position
-                }
-                DeliveryAdvance::Function(invocation) => return Ok(runner.suspend(invocation)),
-                DeliveryAdvance::Descend(next) => next,
-                DeliveryAdvance::Yield { rows, resume } => {
-                    return Ok(runner.yield_rows(rows, resume));
-                }
-            }
-        }
-        OrdinaryEntry::Function((value, record)) => {
-            let frame = runner
-                .state
-                .pop()
-                .ok_or_else(|| EvalError::internal("function caller is absent"))?;
-            let OrdinaryFrame {
-                position,
-                boundary,
-                after,
-            } = frame;
-            runner.state.active = Some(boundary);
-            let OrdinaryAfter::Function { mut state, .. } = after else {
-                return Err(EvalError::internal(
-                    "function returned to another continuation",
-                ));
-            };
-            let node = position.pattern();
-            let advanced = (|| {
-                let value = value
-                    .map(|value| crate::expr::intern(runner.ctx, value))
-                    .transpose()?
-                    .flatten();
-                state.sequence.resume(value, record, runner.ctx)?;
-                runner
-                    .state
-                    .advance_expression(position.clone(), node, state.sequence, runner.ctx)
-            })();
-            match advanced {
-                Ok(OrdinaryAdvance::Consumed(stopped)) => {
-                    match runner
-                        .state
-                        .advance_delivery(DeliveryEvent::Consumed { stopped }, runner.ctx)?
-                    {
-                        DeliveryAdvance::Complete(position, evaluated) => {
-                            ready = Some(evaluated);
-                            position
-                        }
-                        DeliveryAdvance::Function(invocation) => {
-                            return Ok(runner.suspend(invocation));
-                        }
-                        DeliveryAdvance::Descend(next) => next,
-                        DeliveryAdvance::Yield { rows, resume } => {
-                            return Ok(runner.yield_rows(rows, resume));
-                        }
-                    }
-                }
-                Ok(OrdinaryAdvance::Descend(next)) => next,
-                Ok(OrdinaryAdvance::Function(invocation)) => return Ok(runner.suspend(invocation)),
-                other => {
-                    ready = Some(finish_ordinary_active(
-                        &mut runner.state.active,
-                        runner.ctx,
-                        node,
-                        other.and_then(|done| match done {
-                            OrdinaryAdvance::Complete(done) => Ok(done),
-                            _ => Err(EvalError::internal(
-                                "missing returned expression completion",
-                            )),
-                        }),
-                    ));
-                    position
-                }
-            }
-        }
-    };
-    'drive: loop {
-        let mut completed = if let Some(done) = ready.take() {
+    // Release planning temporaries before the ordinary parent loop resumes.
+    // Streamed consumers can still evaluate expressions during descent.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn descend<'a, 'd: 'a, D: DatasetView + Sync>(
+        runner: &mut OrdinaryRunner<'a, '_, 'd, D>,
+        mut current: OrdinaryPosition<'a>,
+        mut literal_root: bool,
+        ready: Option<Result<Evaluated<D::Id>, EvalError>>,
+    ) -> Result<DeliveryAdvance<'a, 'd, D>, EvalError> {
+        let completed = if let Some(done) = ready {
             done
         } else {
             loop {
@@ -7928,27 +7849,12 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 plan,
                                 &runner.ctx.growth,
                             )?;
-                            match runner.state.start_positive(
+                            return runner.state.start_positive(
                                 current.clone(),
                                 state,
                                 None,
                                 runner.ctx,
-                            )? {
-                                DeliveryAdvance::Complete(position, evaluated) => {
-                                    current = position;
-                                    break evaluated;
-                                }
-                                DeliveryAdvance::Descend(next) => {
-                                    current = next;
-                                    continue;
-                                }
-                                DeliveryAdvance::Function(invocation) => {
-                                    return Ok(runner.suspend(invocation));
-                                }
-                                DeliveryAdvance::Yield { rows, resume } => {
-                                    return Ok(runner.yield_rows(rows, resume));
-                                }
-                            }
+                            );
                         }
                         let evaluated =
                             eval_positive_body(current_pattern, None, &plan, true, runner.ctx)
@@ -8022,25 +7928,9 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                 {
                     let state =
                         positive_cursor::PositiveExecution::leaf(current.clone(), runner.ctx)?;
-                    match runner
+                    return runner
                         .state
-                        .start_positive(current.clone(), state, None, runner.ctx)?
-                    {
-                        DeliveryAdvance::Complete(position, evaluated) => {
-                            current = position;
-                            break evaluated;
-                        }
-                        DeliveryAdvance::Descend(next) => {
-                            current = next;
-                            continue;
-                        }
-                        DeliveryAdvance::Function(invocation) => {
-                            return Ok(runner.suspend(invocation));
-                        }
-                        DeliveryAdvance::Yield { rows, resume } => {
-                            return Ok(runner.yield_rows(rows, resume));
-                        }
-                    }
+                        .start_positive(current.clone(), state, None, runner.ctx);
                 }
                 if let GraphPattern::Bgp { patterns } = current_pattern
                     && runner.ctx.bgp_cursor_sources.is_some()
@@ -8078,25 +7968,10 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 },
                             );
                             runner.state.active = Some(NodeBoundary::delivery_overlay(None));
-                            match runner.state.advance_delivery(
+                            return runner.state.advance_delivery(
                                 DeliveryEvent::BgpNext { stopped: false },
                                 runner.ctx,
-                            )? {
-                                DeliveryAdvance::Complete(position, evaluated) => {
-                                    current = position;
-                                    break evaluated;
-                                }
-                                DeliveryAdvance::Descend(next) => {
-                                    current = next;
-                                    continue;
-                                }
-                                DeliveryAdvance::Function(invocation) => {
-                                    return Ok(runner.suspend(invocation));
-                                }
-                                DeliveryAdvance::Yield { rows, resume } => {
-                                    return Ok(runner.yield_rows(rows, resume));
-                                }
-                            }
+                            );
                         }
                     }
                 }
@@ -8504,6 +8379,114 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     );
                 }
             }
+        };
+        Ok(DeliveryAdvance::Complete(current, completed))
+    }
+
+    let mut runner = OrdinaryRunner { state, ctx };
+    let mut ready = None;
+    let mut literal_root = false;
+    let mut current = match entry {
+        OrdinaryEntry::Pattern(position) => position,
+        OrdinaryEntry::Literal(position) => {
+            literal_root = true;
+            position
+        }
+        OrdinaryEntry::Delivery(event) => {
+            match runner.state.advance_delivery(event, runner.ctx)? {
+                DeliveryAdvance::Complete(position, evaluated) => {
+                    ready = Some(evaluated);
+                    position
+                }
+                DeliveryAdvance::Function(invocation) => return Ok(runner.suspend(invocation)),
+                DeliveryAdvance::Descend(next) => next,
+                DeliveryAdvance::Yield { rows, resume } => {
+                    return Ok(runner.yield_rows(rows, resume));
+                }
+            }
+        }
+        OrdinaryEntry::Function((value, record)) => {
+            let frame = runner
+                .state
+                .pop()
+                .ok_or_else(|| EvalError::internal("function caller is absent"))?;
+            let OrdinaryFrame {
+                position,
+                boundary,
+                after,
+            } = frame;
+            runner.state.active = Some(boundary);
+            let OrdinaryAfter::Function { mut state, .. } = after else {
+                return Err(EvalError::internal(
+                    "function returned to another continuation",
+                ));
+            };
+            let node = position.pattern();
+            let advanced = (|| {
+                let value = value
+                    .map(|value| crate::expr::intern(runner.ctx, value))
+                    .transpose()?
+                    .flatten();
+                state.sequence.resume(value, record, runner.ctx)?;
+                runner
+                    .state
+                    .advance_expression(position.clone(), node, state.sequence, runner.ctx)
+            })();
+            match advanced {
+                Ok(OrdinaryAdvance::Consumed(stopped)) => {
+                    match runner
+                        .state
+                        .advance_delivery(DeliveryEvent::Consumed { stopped }, runner.ctx)?
+                    {
+                        DeliveryAdvance::Complete(position, evaluated) => {
+                            ready = Some(evaluated);
+                            position
+                        }
+                        DeliveryAdvance::Function(invocation) => {
+                            return Ok(runner.suspend(invocation));
+                        }
+                        DeliveryAdvance::Descend(next) => next,
+                        DeliveryAdvance::Yield { rows, resume } => {
+                            return Ok(runner.yield_rows(rows, resume));
+                        }
+                    }
+                }
+                Ok(OrdinaryAdvance::Descend(next)) => next,
+                Ok(OrdinaryAdvance::Function(invocation)) => return Ok(runner.suspend(invocation)),
+                other => {
+                    ready = Some(finish_ordinary_active(
+                        &mut runner.state.active,
+                        runner.ctx,
+                        node,
+                        other.and_then(|done| match done {
+                            OrdinaryAdvance::Complete(done) => Ok(done),
+                            _ => Err(EvalError::internal(
+                                "missing returned expression completion",
+                            )),
+                        }),
+                    ));
+                    position
+                }
+            }
+        }
+    };
+    'drive: loop {
+        let mut completed = match descend(
+            &mut runner,
+            current,
+            std::mem::take(&mut literal_root),
+            ready.take(),
+        )? {
+            DeliveryAdvance::Complete(position, evaluated) => {
+                current = position;
+                evaluated
+            }
+            DeliveryAdvance::Descend(next) => {
+                current = next;
+                continue;
+            }
+            DeliveryAdvance::Function(invocation) => return Ok(runner.suspend(invocation)),
+            DeliveryAdvance::Yield { rows, resume } => return Ok(runner.yield_rows(rows, resume)),
         };
         loop {
             macro_rules! delivery_event {

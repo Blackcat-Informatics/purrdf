@@ -912,9 +912,9 @@ jobs:
     needs: simd-asm-compiler
     if: github.event_name != 'workflow_dispatch' || !inputs.simd_projection
     runs-on: ubuntu-latest
-    # A cold x86_64-v4 build can consume 30 minutes; retain time to upload its
-    # checked report instead of cancelling immediately after measurement passes.
-    timeout-minutes: 45
+    # Cold assembly builds can exceed 45 minutes on aarch64. Leave time to
+    # verify and upload the report and to seed compiled outputs on main.
+    timeout-minutes: 90
     env:
       # Outranks rust-toolchain.toml, so every step of this job runs the one
       # compiler the resolver chose rather than the floating nightly.

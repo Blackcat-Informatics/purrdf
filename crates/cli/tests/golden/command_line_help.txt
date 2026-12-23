@@ -6330,25 +6330,25 @@ Options:
 argv: --version
 status: 0
 --- stdout
-purrdf 5.1.2
+purrdf 5.1.3
 --- stderr
 
 argv: -V
 status: 0
 --- stdout
-purrdf 5.1.2
+purrdf 5.1.3
 --- stderr
 
 argv: convert --version
 status: 0
 --- stdout
-purrdf-convert 5.1.2
+purrdf-convert 5.1.3
 --- stderr
 
 argv: pack verify --version
 status: 0
 --- stdout
-purrdf-pack-verify 5.1.2
+purrdf-pack-verify 5.1.3
 --- stderr
 
 argv: help

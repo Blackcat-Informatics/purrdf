@@ -8,6 +8,12 @@ contract; this file covers cost.
 
 ## Automatic
 
+- **Query stack.** On WebAssembly a separate call frame holds planning
+  temporaries during descent. That frame is released before the ordinary
+  loop resumes a parent. Streamed consumers can still evaluate expressions
+  during descent, including correlated substitution for a definition-path
+  `EXISTS`. Suspension and row delivery keep the same owner and stack reserve.
+
 - **Certified path and value probes.** Bound repetitions of one predicate
   can use a graph-specific proof of absence. Zero-length alternatives
   and positive witnesses use ordinary path semantics. Direct conjunctive

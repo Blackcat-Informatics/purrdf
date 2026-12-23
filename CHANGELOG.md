@@ -1,12 +1,14 @@
 # Changelog
 
 All notable changes to the PurRDF crate suite are recorded here. The suite
-ships one lockstep version across crates.io, PyPI, and npm; from 1.0.0 a
-breaking change bumps the major version, a minor bump is additive, and a patch
-bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
-0.x.
+ships one lockstep version across crates.io, PyPI, and npm. The usual versioning
+uses major bumps for breaking changes, minor bumps for additive changes, and
+patch bumps for bug fixes. Each release section documents any migration its
+changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ## [Unreleased]
+
+## [5.1.3] - 2026-12-23
 
 ### Added
 

@@ -27,7 +27,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "purrdf"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-columnar",
  "purrdf-core",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-aes"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-ed25519",
  "purrdf-hash",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-cdt"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-events",
  "purrdf-hash",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-columnar"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-deflate",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-core"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-cdt",
  "purrdf-deflate",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-datalog"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -119,21 +119,21 @@ dependencies = [
 
 [[package]]
 name = "purrdf-deflate"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-ed25519"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-entail"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-datalog",
@@ -145,14 +145,14 @@ dependencies = [
 
 [[package]]
 name = "purrdf-events"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-geo"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-geo-kernel",
  "purrdf-sparql-eval",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-geo-kernel"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-glob"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-gts"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-aes",
  "purrdf-core",
@@ -199,11 +199,11 @@ dependencies = [
 
 [[package]]
 name = "purrdf-hash"
-version = "5.1.2"
+version = "5.1.3"
 
 [[package]]
 name = "purrdf-hnsw"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-iri"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-json"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -233,14 +233,14 @@ dependencies = [
 
 [[package]]
 name = "purrdf-lex"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-markdown"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-mime"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-model"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
@@ -269,14 +269,14 @@ dependencies = [
 
 [[package]]
 name = "purrdf-model-derive"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-org"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -287,14 +287,14 @@ dependencies = [
 
 [[package]]
 name = "purrdf-par"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-rdf"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-ed25519",
@@ -313,14 +313,14 @@ dependencies = [
 
 [[package]]
 name = "purrdf-regex"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-retrieval"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-shapes"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-datalog",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-shex"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-slice"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-gts",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-sparql-algebra"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-cdt",
  "purrdf-hash",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-sparql-eval"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "getrandom",
  "purrdf-cdt",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-sparql-results"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-stack"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "libc",
  "purrdf-hash",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-text"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-toml"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-validate"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-datalog",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-xsd"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-yaml"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-zstd"
-version = "5.1.2"
+version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
