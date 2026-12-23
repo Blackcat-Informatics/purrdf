@@ -151,3 +151,80 @@ without an RPC envelope.
 | 8 | 1 | 824 | 1496 | 4.40 | 1.65 |
 | 16 | 4 | 1608 | 2904 | 8.13 | 3.01 |
 | 32 | 4 | 2888 | 5720 | 14.90 | 5.23 |
+
+## Queryable snapshots
+
+Choose typed graph pages for small one-time sends, streaming and peers
+that inspect the RDF fields directly. Cache a prepared snapshot when a
+complete dataset serves multiple requests. In the larger fixture the pack
+costs 113.3 µs to build and send, compared with 7.466 µs to send a page.
+Reusing the prepared pack costs 0.168 µs per send. Sending it sixteen
+times covers the initial build cost at these sender medians. Independent
+RDF verification costs another 154.3 µs on the receiver. Budget that
+operation separately whenever the canonical identity matters.
+
+Run the comparison from the workspace root.
+
+```sh
+PURRDF_BENCH_HOME=.stage/snapshot-bench cargo run --locked -p purrdf-capnp --example snapshot_probe -- --bench --quick
+```
+
+The probe compares a single assertion with a dataset of 32 assertions
+sharing a nested triple. The latter includes a directional literal, two
+blank scopes, a reifier, an annotation and three graph names. Before
+timing, the probe checks the complete repacked page against the source
+pack and compares the ordered SELECT rows from all three views. Each page
+is complete and contains only primary records. All frames use standard
+unpacked framing and the default builder.
+
+| Assertions | Pack bytes | Snapshot frame bytes | Page frame bytes | Page terms | Page records |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 781 | 816 | 256 | 3 | 1 |
+| 32 | 1741 | 1776 | 3288 | 43 | 37 |
+
+Both fresh and cached sends copy the pack once into Data and flatten the
+frame once. With the destination segment already reserved, forwarding
+copies 781 or 1741 bytes with zero allocations and zero heap scratch.
+Writing the typed records into a reserved segment takes three allocations
+and 340 bytes of scratch for one assertion. The larger page takes 17
+allocations, 10160 requested bytes and 5200 bytes of peak scratch.
+
+The table gives wall-time medians over ten samples on an AMD Ryzen AI
+Max+ 395 running `x86_64-unknown-linux-gnu` with Rust 1.103.0 nightly
+and the optimized development profile. Allocation windows cover one
+operation on the current thread. The live peak includes retained output
+and bounds scratch from above. Storage columns are bytes.
+
+| Assertions | Operation | Median µs | Allocations | Requested | Retained | Peak live |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Build and send | 12.61 | 125 | 18801 | 816 | 9853 |
+| 1 | Send cached | 0.197 | 3 | 9072 | 816 | 9072 |
+| 1 | Send page | 0.803 | 6 | 8852 | 256 | 8596 |
+| 1 | Open Data | 2.311 | 9 | 3363 | 708 | 3172 |
+| 1 | Open and drop snapshot frame | 2.493 | 10 | 3379 | 0 | 3188 |
+| 1 | Import page | 4.299 | 23 | 2592 | 830 | 1500 |
+| 1 | Snapshot first query | 16.51 | 39 | 14207 | 340 | 8660 |
+| 1 | Page first query | 18.36 | 51 | 10664 | 340 | 6050 |
+| 1 | Snapshot eight queries | 98.47 | 232 | 86624 | 0 | 7936 |
+| 1 | Page eight queries | 103.5 | 216 | 64544 | 0 | 5216 |
+| 1 | Verify pack | 5.603 | 35 | 6367 | 0 | 2796 |
+| 32 | Build and send | 113.3 | 1463 | 178783 | 1776 | 63184 |
+| 32 | Send cached | 0.168 | 3 | 10032 | 1776 | 10032 |
+| 32 | Send page | 7.466 | 20 | 21704 | 3288 | 13456 |
+| 32 | Open Data | 17.08 | 58 | 14801 | 3807 | 7875 |
+| 32 | Open and drop snapshot frame | 15.73 | 59 | 14817 | 0 | 7891 |
+| 32 | Import page | 80.40 | 59 | 19983 | 8322 | 8419 |
+| 32 | Snapshot first query | 103.0 | 695 | 93154 | 29163 | 36917 |
+| 32 | Page first query | 157.5 | 694 | 93896 | 29163 | 40520 |
+| 32 | Snapshot eight queries | 638.5 | 5088 | 626696 | 0 | 33094 |
+| 32 | Page eight queries | 719.9 | 5072 | 590280 | 0 | 32070 |
+| 32 | Verify pack | 154.3 | 1270 | 137811 | 0 | 60339 |
+
+Opening Data retains a decoded dictionary and graph indexes alongside
+the borrowed sections. The frame measurement also opens the transport
+reader and drops the whole view inside the allocation window. First query
+includes frame admission, snapshot opening or native page import, and an
+ordered scan of all default graph bindings. The eight-query times cover
+eight executions of that prepared query on an already open view. The
+three-name inventory and membership scan allocates nothing and takes
+29.25 ns on the larger snapshot.

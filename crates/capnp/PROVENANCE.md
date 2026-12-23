@@ -7,6 +7,10 @@
   canonical messages.
 - [Cap’n Proto schema evolution](https://capnproto.org/language.html#evolving-your-protocol)
   governs schema IDs, ordinals and additive compatibility.
+- The [Rust framing API](https://docs.rs/capnp/0.28.6/capnp/serialize_packed/index.html)
+  defines the packed reader and caller-owned unpacking workspace.
+  The [native pack API](https://docs.rs/purrdf-core/latest/purrdf_core/ir/pack/)
+  owns the snapshot payload and its RDF identity.
 - The generated Rust comes from the shipped schemas, the
   [capnpc compiler plugin](https://crates.io/crates/capnpc) and the Cap’n
   Proto CLI.

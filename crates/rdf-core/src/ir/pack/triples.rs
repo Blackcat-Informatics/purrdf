@@ -540,7 +540,7 @@ fn assert_in_range(
     what: &'static str,
 ) -> Result<(), PackTriplesError> {
     for i in 0..vec.len() {
-        if vec.get(i) as usize >= bound {
+        if vec.get(i) >= bound as u64 {
             return Err(PackTriplesError::Malformed(what));
         }
     }
@@ -568,9 +568,16 @@ fn validate_delta_index(
     data: &[u8],
     offsets: IntVectorRef<'_>,
     counts: IntVectorRef<'_>,
-    position_bound: u64,
+    boundaries: RankSelectRef<'_>,
+    totals: Option<IntVectorRef<'_>>,
+    contains: impl Fn(u64, usize, usize, usize) -> bool,
 ) -> Result<(), PackTriplesError> {
     let n = offsets.len();
+    if (n == 0 && !data.is_empty()) || (n != 0 && offsets.get(0) != 0) {
+        return Err(PackTriplesError::Malformed(
+            "triples: unreferenced index prefix",
+        ));
+    }
     let mut prev_offset = 0u64;
     for i in 0..n {
         let offset = offsets.get(i);
@@ -580,7 +587,9 @@ fn validate_delta_index(
             ));
         }
         prev_offset = offset;
-        let count = counts.get(i) as usize;
+        let count = usize::try_from(counts.get(i))
+            .map_err(|_| PackTriplesError::Malformed("triples: posting count exceeds usize"))?;
+        let mut total = 0u64;
         let offset_usize = usize::try_from(offset)
             .map_err(|_| PackTriplesError::Malformed("triples: foq index offset exceeds usize"))?;
         let slice = data.get(offset_usize..).ok_or(PackTriplesError::Malformed(
@@ -591,18 +600,35 @@ fn validate_delta_index(
         for item in &mut list {
             let v = item?;
             if let Some(l) = last
-                && v < l
+                && v <= l
             {
                 return Err(PackTriplesError::Malformed(
                     "triples: foq index positions are not ascending",
                 ));
             }
-            if v >= position_bound {
+            if v >= boundaries.total_ones() as u64 {
                 return Err(PackTriplesError::Malformed(
                     "triples: foq index position out of range",
                 ));
             }
+            let (start, end) =
+                boundaries
+                    .mark_last_range(v as usize)
+                    .ok_or(PackTriplesError::Malformed(
+                        "triples: missing posting group",
+                    ))?;
+            if !contains(i as u64, v as usize, start, end) {
+                return Err(PackTriplesError::Malformed(
+                    "triples: posting disagrees with primary rows",
+                ));
+            }
+            total += (end - start) as u64;
             last = Some(v);
+        }
+        if totals.is_some_and(|values| values.get(i) != total) {
+            return Err(PackTriplesError::Malformed(
+                "triples: predicate total disagrees with primary rows",
+            ));
         }
         let consumed = list.consumed_len();
         let next_boundary = if i + 1 < n {
@@ -631,7 +657,10 @@ impl<'a> PartitionRef<'a> {
     ///
     /// [`PackTriplesError`] on any truncation or structural inconsistency (see
     /// the [module docs](self) for what is validated).
-    fn from_bytes(bytes: &'a [u8]) -> Result<(Self, usize), PackTriplesError> {
+    fn from_bytes(
+        bytes: &'a [u8],
+        rows: &mut super::limits::Rows,
+    ) -> Result<(Self, usize), PackTriplesError> {
         let mut pos = 0usize;
         let graph_id_raw = read_header_u64(bytes, &mut pos)?;
         let graph_id = if graph_id_raw == 0 {
@@ -640,6 +669,7 @@ impl<'a> PartitionRef<'a> {
             Some(graph_id_raw)
         };
         let n_triples = read_header_u64(bytes, &mut pos)?;
+        rows.charge(n_triples)?;
 
         let local_s = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += local_s.serialized_len();
@@ -661,30 +691,42 @@ impl<'a> PartitionRef<'a> {
         pos += pred_counts.serialized_len();
         let pred_totals = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += pred_totals.serialized_len();
-        let pred_data_len = read_header_u64(bytes, &mut pos)? as usize;
-        let pred_index_data =
-            bytes
-                .get(pos..pos + pred_data_len)
-                .ok_or(PackTriplesError::Truncated {
-                    needed: pos + pred_data_len,
-                    found: bytes.len(),
-                })?;
+        let pred_data_len = super::bits::read_size(bytes, &mut pos)?;
+        let end = pos
+            .checked_add(pred_data_len)
+            .ok_or(PackTriplesError::Malformed(
+                "triples: index length overflow",
+            ))?;
+        let pred_index_data = bytes.get(pos..end).ok_or(PackTriplesError::Truncated {
+            needed: end,
+            found: bytes.len(),
+        })?;
         pos += pred_data_len;
         let obj_offsets = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += obj_offsets.serialized_len();
         let obj_counts = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += obj_counts.serialized_len();
-        let obj_data_len = read_header_u64(bytes, &mut pos)? as usize;
-        let obj_index_data =
-            bytes
-                .get(pos..pos + obj_data_len)
-                .ok_or(PackTriplesError::Truncated {
-                    needed: pos + obj_data_len,
-                    found: bytes.len(),
-                })?;
+        let obj_data_len = super::bits::read_size(bytes, &mut pos)?;
+        let end = pos
+            .checked_add(obj_data_len)
+            .ok_or(PackTriplesError::Malformed(
+                "triples: index length overflow",
+            ))?;
+        let obj_index_data = bytes.get(pos..end).ok_or(PackTriplesError::Truncated {
+            needed: end,
+            found: bytes.len(),
+        })?;
         pos += obj_data_len;
 
         // -- Structural validation (fail-closed) ---------------------------
+        if [local_s, local_p, local_o, sp, so]
+            .iter()
+            .any(|v| v.len() as u64 > n_triples)
+        {
+            return Err(PackTriplesError::Malformed(
+                "triples: column exceeds row count",
+            ));
+        }
         assert_strictly_ascending(local_s, "triples: local_s map is not strictly ascending")?;
         assert_strictly_ascending(local_p, "triples: local_p map is not strictly ascending")?;
         assert_strictly_ascending(local_o, "triples: local_o map is not strictly ascending")?;
@@ -703,6 +745,13 @@ impl<'a> PartitionRef<'a> {
             return Err(PackTriplesError::Malformed(
                 "triples: so length disagrees with n_triples",
             ));
+        }
+        for bitmap in [bp, bo] {
+            if !bitmap.is_empty() && bitmap.rank1(bitmap.len() - 1) == bitmap.total_ones() {
+                return Err(PackTriplesError::Malformed(
+                    "triples: missing final group boundary",
+                ));
+            }
         }
         if bp.total_ones() != local_s.len() {
             return Err(PackTriplesError::Malformed(
@@ -753,10 +802,34 @@ impl<'a> PartitionRef<'a> {
                 "triples: object index counts do not sum to so.len()",
             ));
         }
-        // Both FoQ indexes store Sp-POSITIONS (not local ids), so both are
-        // bounded by sp.len().
-        validate_delta_index(pred_index_data, pred_offsets, pred_counts, sp.len() as u64)?;
-        validate_delta_index(obj_index_data, obj_offsets, obj_counts, sp.len() as u64)?;
+        // Binary search requires strictly increasing ids within each group.
+        for (column, boundaries) in [(sp, bp), (so, bo)] {
+            for i in 1..column.len() {
+                if column.get(i - 1) >= column.get(i)
+                    && boundaries.rank1(i - 1) == boundaries.rank1(i)
+                {
+                    return Err(PackTriplesError::Malformed("triples: unordered group"));
+                }
+            }
+        }
+        // Strictly increasing postings and matching total counts give exact
+        // coverage once every entry is bound to its own primary row.
+        validate_delta_index(
+            pred_index_data,
+            pred_offsets,
+            pred_counts,
+            bo,
+            Some(pred_totals),
+            |id, pos, _, _| sp.get(pos) == id,
+        )?;
+        validate_delta_index(
+            obj_index_data,
+            obj_offsets,
+            obj_counts,
+            bo,
+            None,
+            |id, _, start, end| binary_search_range(so, start, end, id).is_some(),
+        )?;
 
         Ok((
             Self {
@@ -1095,6 +1168,16 @@ impl<'a> TriplesRef<'a> {
     /// the [module docs](self); every invariant is checked once, here, so a
     /// later query never panics on a successfully-opened buffer).
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, PackTriplesError> {
+        Self::open(
+            bytes,
+            &mut super::limits::Rows::new(super::PackLimits::UNBOUNDED),
+        )
+    }
+
+    pub(super) fn open(
+        bytes: &'a [u8],
+        rows: &mut super::limits::Rows,
+    ) -> Result<Self, PackTriplesError> {
         let version = *bytes.first().ok_or(PackTriplesError::Truncated {
             needed: 1,
             found: 0,
@@ -1105,22 +1188,38 @@ impl<'a> TriplesRef<'a> {
             ));
         }
         let mut pos = 1usize;
-        let partition_count = read_header_u64(bytes, &mut pos)? as usize;
+        let partition_count = super::bits::read_size(bytes, &mut pos)?;
         if partition_count == 0 {
             return Err(PackTriplesError::Malformed(
                 "triples: missing the mandatory default-graph partition",
             ));
         }
-        let mut partitions = Vec::with_capacity(partition_count);
+        rows.limits
+            .check(
+                purrdf_lex::allocation::CapacitySpace::PackGraphs,
+                (partition_count - 1) as u128,
+            )
+            .map_err(PackTriplesError::Storage)?;
+        // Each partition needs its length, graph and triple count, even when empty.
+        if partition_count > (bytes.len() - pos) / 24 {
+            return Err(PackTriplesError::Malformed(
+                "triples: partition count exceeds input",
+            ));
+        }
+        let mut partitions = Vec::new();
+        partitions.try_reserve_exact(partition_count).map_err(|_| {
+            PackTriplesError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed)
+        })?;
         for idx in 0..partition_count {
-            let plen = read_header_u64(bytes, &mut pos)? as usize;
-            let pbytes = bytes
-                .get(pos..pos + plen)
-                .ok_or(PackTriplesError::Truncated {
-                    needed: pos + plen,
-                    found: bytes.len(),
-                })?;
-            let (partition, consumed) = PartitionRef::from_bytes(pbytes)?;
+            let plen = super::bits::read_size(bytes, &mut pos)?;
+            let end = pos.checked_add(plen).ok_or(PackTriplesError::Malformed(
+                "triples: partition length overflow",
+            ))?;
+            let pbytes = bytes.get(pos..end).ok_or(PackTriplesError::Truncated {
+                needed: end,
+                found: bytes.len(),
+            })?;
+            let (partition, consumed) = PartitionRef::from_bytes(pbytes, rows)?;
             if consumed != pbytes.len() {
                 return Err(PackTriplesError::Malformed(
                     "triples: partition block has trailing garbage",
@@ -1257,6 +1356,31 @@ impl<'a> TriplesRef<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_range_postings_must_point_to_their_own_predicate_and_object() {
+        let valid = encode_partition(None, &[(1, 2, 3), (1, 4, 5)]);
+        let parse = |bytes: &[u8]| {
+            PartitionRef::from_bytes(
+                bytes,
+                &mut super::super::limits::Rows::new(super::super::PackLimits::default()),
+            )
+            .map(|(part, _)| {
+                [part.pred_index_data, part.obj_index_data]
+                    .map(|data| data.as_ptr() as usize - bytes.as_ptr() as usize)
+            })
+        };
+        for start in parse(&valid).unwrap() {
+            let mut swapped = valid.clone();
+            swapped.swap(start, start + 1);
+            assert!(matches!(
+                parse(&swapped),
+                Err(PackTriplesError::Malformed(
+                    "triples: posting disagrees with primary rows"
+                ))
+            ));
+        }
+    }
     use crate::ir::pack::dict::PackDict;
     use crate::{RdfDataset, RdfDatasetBuilder, TermValue};
 

@@ -76,13 +76,28 @@ use purrdf_iri::IriError;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use purrdf_lex::walk::WorkList;
 
+use super::PackLimits;
 use crate::ShallowTermKey;
 use crate::TermLookupError;
 use crate::dataset_view::DatasetView;
+use purrdf_lex::allocation::CapacitySpace;
 
 mod encode;
 
 type Encoding<Id> = (EncodedDict, crate::FastMap<Id, PackTermId>);
+
+pub(super) struct Expansion(Vec<Option<(usize, usize)>>);
+impl Expansion {
+    pub(super) fn nodes(&self, id: u64) -> usize {
+        if self.0.is_empty() {
+            1
+        } else {
+            self.0[(id - 1) as usize]
+                .expect("every validated term has a cost")
+                .1
+        }
+    }
+}
 
 pub(super) enum EncodeError<E> {
     Source(TermLookupError<E>),
@@ -398,8 +413,8 @@ fn decode_record(bytes: &[u8]) -> Result<(RawRecordRef<'_>, usize), PackDictErro
 /// Read a `varint(len)` followed by `len` UTF-8 bytes, advancing `*pos` past both.
 /// The returned `&str` aliases `bytes`; nothing is copied.
 fn read_len_prefixed_str<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<&'a str, PackDictError> {
-    let len = read_varint(bytes, pos)? as usize;
-    let end = *pos + len;
+    let len = usize::try_from(read_varint(bytes, pos)?).map_err(|_| StorageError::SizeOverflow)?;
+    let end = pos.checked_add(len).ok_or(StorageError::SizeOverflow)?;
     let slice = bytes.get(*pos..end).ok_or(PackDictError::Truncated {
         needed: end,
         found: bytes.len(),
@@ -460,10 +475,20 @@ fn encode_values<'a>(values: impl ExactSizeIterator<Item = TermRef<'a, PackTermI
 
 /// Decode the PFC-encoded value list, pushing each entry into `dict` in unified-id
 /// order (`1..=n_terms`). Returns the term count.
-fn decode_values(bytes: &[u8], dict: &mut PackDict) -> Result<u64, PackDictError> {
+fn decode_values(
+    bytes: &[u8],
+    dict: &mut PackDict,
+    limits: PackLimits,
+) -> Result<u64, PackDictError> {
     let mut pos = 0usize;
     let term_count = read_header_u64(bytes, &mut pos)?;
     let bucket_count = read_header_u64(bytes, &mut pos)?;
+    limits.check(CapacitySpace::PackTerms, u128::from(term_count))?;
+    if bucket_count != term_count.div_ceil(BUCKET_SIZE as u64) {
+        return Err(PackDictError::Malformed(
+            "dict: bucket count disagrees with term count",
+        ));
+    }
     let offsets = IntVectorRef::from_bytes(&bytes[pos..])?;
     if offsets.len() as u64 != bucket_count {
         return Err(PackDictError::Malformed(
@@ -473,19 +498,18 @@ fn decode_values(bytes: &[u8], dict: &mut PackDict) -> Result<u64, PackDictError
     pos += offsets.serialized_len();
     let bucket_data = &bytes[pos..];
 
-    // One reserve for the whole decode instead of a doubling walk per section.
-    // `term_count` is UNTRUSTED header data, so it is clamped by the length of the
-    // bucket stream every term must occupy at least one byte of — a hostile header
-    // claiming 2^63 terms therefore reserves the buffer's own size and nothing more.
-    // The entry count is then exact for any buffer that actually decodes, and the
-    // arena's first extent is the compressed stream's length (a front-coded stream is
-    // normally SHORTER than the strings it reconstructs, so this is a floor that
-    // removes the early doublings rather than an over-reservation that is never used).
-    let reserve = usize::try_from(term_count)
-        .unwrap_or(usize::MAX)
-        .min(bucket_data.len());
-    dict.entries.reserve(reserve);
-    dict.arena.reserve(bucket_data.len());
+    let count = usize::try_from(term_count).map_err(|_| StorageError::SizeOverflow)?;
+    if count > bucket_data.len() {
+        return Err(PackDictError::Malformed(
+            "dict: more terms than record bytes",
+        ));
+    }
+    dict.entries
+        .try_reserve_exact(count)
+        .map_err(|_| StorageError::AllocationFailed)?;
+    dict.arena
+        .try_reserve_exact(bucket_data.len().min(limits.text))
+        .map_err(|_| StorageError::AllocationFailed)?;
 
     // The two front-coding buffers, reused for every record of every bucket: `prev`
     // holds the record the next suffix is spliced onto, `record` is the splice
@@ -495,7 +519,7 @@ fn decode_values(bytes: &[u8], dict: &mut PackDict) -> Result<u64, PackDictError
     let mut record: Vec<u8> = Vec::new();
 
     let mut term_idx = 0u64;
-    for bucket_idx in 0..bucket_count as usize {
+    for bucket_idx in 0..offsets.len() {
         let bucket_start = usize::try_from(offsets.get(bucket_idx))
             .map_err(|_| PackDictError::Malformed("dict: bucket offset exceeds usize"))?;
         let items_in_bucket = (term_count - term_idx).min(BUCKET_SIZE as u64) as usize;
@@ -506,15 +530,21 @@ fn decode_values(bytes: &[u8], dict: &mut PackDict) -> Result<u64, PackDictError
                     .get(cursor..)
                     .ok_or(PackDictError::Malformed("dict: bucket offset out of range"))?;
                 let (raw, consumed) = decode_record(slice)?;
-                push_entry(dict, raw)?;
+                admit_entry(dict, raw, limits)?;
                 prev.clear();
+                prev.try_reserve(consumed)
+                    .map_err(|_| StorageError::AllocationFailed)?;
                 prev.extend_from_slice(&slice[..consumed]);
                 cursor += consumed;
             } else {
                 let mut p = cursor;
-                let shared_len = read_varint(bucket_data, &mut p)? as usize;
-                let suffix_len = read_varint(bucket_data, &mut p)? as usize;
-                let suffix_end = p + suffix_len;
+                let shared_len = usize::try_from(read_varint(bucket_data, &mut p)?)
+                    .map_err(|_| StorageError::SizeOverflow)?;
+                let suffix_len = usize::try_from(read_varint(bucket_data, &mut p)?)
+                    .map_err(|_| StorageError::SizeOverflow)?;
+                let suffix_end = p
+                    .checked_add(suffix_len)
+                    .ok_or(StorageError::SizeOverflow)?;
                 let suffix = bucket_data
                     .get(p..suffix_end)
                     .ok_or(PackDictError::Truncated {
@@ -525,6 +555,16 @@ fn decode_values(bytes: &[u8], dict: &mut PackDict) -> Result<u64, PackDictError
                     "dict: front-coded shared-prefix length exceeds previous record",
                 ))?;
                 record.clear();
+                let size = shared_len
+                    .checked_add(suffix_len)
+                    .ok_or(StorageError::SizeOverflow)?;
+                // A literal has at most three ten-byte varints plus tag, presence and direction.
+                if size > limits.text.saturating_add(33) {
+                    limits.check(CapacitySpace::PackText, (size - 33) as u128)?;
+                }
+                record
+                    .try_reserve(size)
+                    .map_err(|_| StorageError::AllocationFailed)?;
                 record.extend_from_slice(shared);
                 record.extend_from_slice(suffix);
                 let (raw, consumed) = decode_record(&record)?;
@@ -533,7 +573,7 @@ fn decode_values(bytes: &[u8], dict: &mut PackDict) -> Result<u64, PackDictError
                         "dict: front-coded record has trailing garbage",
                     ));
                 }
-                push_entry(dict, raw)?;
+                admit_entry(dict, raw, limits)?;
                 std::mem::swap(&mut prev, &mut record);
                 cursor = suffix_end;
             }
@@ -548,6 +588,28 @@ fn decode_values(bytes: &[u8], dict: &mut PackDict) -> Result<u64, PackDictError
     // such fit: its length came from the header and was reserved exactly.
     dict.arena.shrink_to_fit();
     Ok(term_idx)
+}
+
+fn admit_entry(
+    dict: &mut PackDict,
+    raw: RawRecordRef<'_>,
+    limits: PackLimits,
+) -> Result<(), PackDictError> {
+    let added = match &raw {
+        RawRecordRef::Iri(t) | RawRecordRef::Blank { label: t, .. } => t.len(),
+        RawRecordRef::Literal {
+            lexical, language, ..
+        } => lexical.len() + language.map_or(0, str::len),
+        RawRecordRef::Triple { .. } => 0,
+    };
+    limits.check(
+        CapacitySpace::PackText,
+        dict.arena.len() as u128 + added as u128,
+    )?;
+    dict.arena
+        .try_reserve(added)
+        .map_err(|_| StorageError::AllocationFailed)?;
+    push_entry(dict, raw)
 }
 
 /// Push a decoded [`RawRecordRef`] into `dict`'s owned arena/entry table as the NEXT
@@ -765,7 +827,8 @@ impl EncodedDict {
     /// entries outside strict canonical term order are also refused: normalizing or
     /// sorting decoded entries would invalidate ids referenced by other pack sections.
     pub fn decode(&self) -> Result<PackDict, PackDictError> {
-        decode_value_list(&self.values_bytes, self.n_terms)
+        decode_value_list(&self.values_bytes, self.n_terms, PackLimits::UNBOUNDED)
+            .map(|(dict, _)| dict)
     }
 }
 
@@ -787,20 +850,29 @@ fn strip_version(bytes: &[u8]) -> Result<&[u8], PackDictError> {
 /// The one decode body behind both [`EncodedDict::decode`] and [`PackDict::open`], so
 /// the owned-buffer route and the borrowed-buffer route cannot drift in what they
 /// validate.
-fn decode_value_list(values_bytes: &[u8], expected_terms: u64) -> Result<PackDict, PackDictError> {
+fn decode_value_list(
+    values_bytes: &[u8],
+    expected_terms: u64,
+    limits: PackLimits,
+) -> Result<(PackDict, Expansion), PackDictError> {
+    if expected_terms != peek_term_count(values_bytes)? {
+        return Err(PackDictError::Malformed(
+            "dict: header disagrees with section term count",
+        ));
+    }
     let mut dict = PackDict {
         arena: Vec::new(),
         entries: Vec::new(),
     };
-    let decoded = decode_values(values_bytes, &mut dict)?;
+    let decoded = decode_values(values_bytes, &mut dict, limits)?;
     if decoded != expected_terms {
         return Err(PackDictError::Malformed(
             "dict: decoded term count disagrees with the header",
         ));
     }
-    dict.validate_references()?;
+    let expansion = dict.validate_with_limits(limits)?;
     dict.validate_canonical_order()?;
-    Ok(dict)
+    Ok((dict, expansion))
 }
 
 /// Peek the value list's own leading `u64 term_count` header field without
@@ -861,7 +933,7 @@ impl PackDict {
     pub fn try_encode<D: DatasetView>(
         view: &D,
     ) -> Result<EncodedDict, TermLookupError<D::ReadError>> {
-        match Self::encode_with_ids(view) {
+        match Self::encode_with_ids(view, PackLimits::UNBOUNDED) {
             Ok((dict, _)) => Ok(dict),
             Err(EncodeError::Source(error)) => Err(error),
             Err(EncodeError::Storage(error)) => panic!("resident dictionary allocation: {error}"),
@@ -870,8 +942,9 @@ impl PackDict {
 
     pub(super) fn encode_with_ids<D: DatasetView>(
         view: &D,
+        limits: PackLimits,
     ) -> Result<Encoding<D::Id>, EncodeError<D::ReadError>> {
-        view.checked_read(encode::collect)
+        view.checked_read(|view| encode::collect(view, limits))
             .map_err(TermLookupError::Read)?
     }
 
@@ -890,7 +963,20 @@ impl PackDict {
     /// out-of-range internal id reference.
     pub fn open(bytes: &[u8]) -> Result<Self, PackDictError> {
         let values_bytes = strip_version(bytes)?;
-        decode_value_list(values_bytes, peek_term_count(values_bytes)?)
+        decode_value_list(
+            values_bytes,
+            peek_term_count(values_bytes)?,
+            PackLimits::UNBOUNDED,
+        )
+        .map(|(dict, _)| dict)
+    }
+
+    pub(super) fn open_bounded(
+        bytes: &[u8],
+        terms: u64,
+        limits: PackLimits,
+    ) -> Result<(Self, Expansion), PackDictError> {
+        decode_value_list(strip_version(bytes)?, terms, limits)
     }
 
     /// The total number of unified ids this dictionary mints — one per distinct
@@ -1096,7 +1182,12 @@ impl PackDict {
     /// This is what lets [`term_value`](Self::term_value) treat a literal's
     /// datatype entry as an IRI unconditionally: any pack that survived this
     /// check can never violate that invariant.
+    #[cfg(test)]
     fn validate_references(&self) -> Result<(), PackDictError> {
+        self.validate_with_limits(PackLimits::UNBOUNDED).map(drop)
+    }
+
+    fn validate_with_limits(&self, limits: PackLimits) -> Result<Expansion, PackDictError> {
         let n = self.n_terms();
         let in_range = |id: PackTermId| id >= 1 && id <= n;
         for entry in &self.entries {
@@ -1151,7 +1242,7 @@ impl PackDict {
         // bounded. (Component ids are NOT ordered relative to their triple's own
         // id — a triple term's object may itself be a triple term that sorts after it —
         // so a plain id-comparison cannot stand in for this reachability check.)
-        self.validate_triple_terms_acyclic()
+        self.validate_triple_terms_acyclic(limits)
     }
 
     /// Check the canonical order required by binary value lookup, after references
@@ -1234,7 +1325,10 @@ impl PackDict {
     /// The traversal runs over a work list, and a per-entry memo means a sub-term shared by many
     /// triple terms (a "diamond" DAG) is expanded ONCE rather than exponentially. The
     /// pass is therefore `O(n_terms)` and cannot itself be a denial of service.
-    fn validate_triple_terms_acyclic(&self) -> Result<(), PackDictError> {
+    fn validate_triple_terms_acyclic(
+        &self,
+        limits: PackLimits,
+    ) -> Result<Expansion, PackDictError> {
         // A dictionary with no triple-term entry has no reference graph to walk: every
         // entry is a leaf, so the traversal would visit each one, record depth 0, and
         // conclude. The scan that establishes that is allocation-free, whereas the
@@ -1242,7 +1336,7 @@ impl PackDict {
         // takes this arm. This is an early return, not a weakened check: the property
         // being proven is a property OF triple terms.
         if !self.has_triple_term() {
-            return Ok(());
+            return Ok(Expansion(Vec::new()));
         }
         // Intrinsic nesting depth of each entry (`None` until computed); `on_path`
         // marks the entries on the current DFS path so a back-edge (a cycle) is caught
@@ -1257,16 +1351,17 @@ impl PackDict {
                 return Err(original.into());
             }
         };
-        let result = (|| {
+        let result: Result<(), PackDictError> = (|| {
             for root in 1..=self.n_terms() {
-                self.triple_term_depth(root, &mut depth, &mut on_path, &mut memory)?;
+                let cost = self.triple_term_depth(root, &mut depth, &mut on_path, &mut memory)?;
+                limits.check(CapacitySpace::PackDepth, cost.0 as u128)?;
+                limits.check(CapacitySpace::PackExpansion, cost.1 as u128)?;
             }
             Ok(())
         })();
-        let states = memory.release_vec(on_path);
-        let depths = memory.release_vec(depth);
-        let cleanup = states.and(depths).map_err(PackDictError::Storage);
-        result.and(cleanup)
+        memory.release_vec(on_path)?;
+        result?;
+        Ok(Expansion(depth))
     }
 
     /// The triple-term nesting depth reachable from `id`, or [`PackDictError::Malformed`]
@@ -1281,10 +1376,10 @@ impl PackDict {
     fn triple_term_depth<S: Admission + ?Sized>(
         &self,
         id: PackTermId,
-        depth: &mut [Option<usize>],
+        depth: &mut [Option<(usize, usize)>],
         on_path: &mut [bool],
         memory: &mut Memory<'_, S>,
-    ) -> Result<usize, PackDictError> {
+    ) -> Result<(usize, usize), PackDictError> {
         enum Step {
             /// Search this entry.
             Enter(PackTermId),
@@ -1295,7 +1390,7 @@ impl PackDict {
             return Ok(depth);
         }
         let mut steps: WorkList<Step, 16> = WorkList::new();
-        let mut depths: Vec<usize> = Vec::new();
+        let mut depths: Vec<(usize, usize)> = Vec::new();
         let result = (|| {
             steps.try_push_admitted(Step::Enter(id), memory)?;
             while let Some(step) = steps.pop() {
@@ -1316,8 +1411,8 @@ impl PackDict {
                         // A non-triple entry is a leaf: an IRI/blank is atomic, and a
                         // literal resolves its datatype IRI directly, so its depth is 0.
                         let DictEntry::Triple { s, p, o } = self.entries[idx] else {
-                            depth[idx] = Some(0);
-                            memory.push(&mut depths, 0)?;
+                            depth[idx] = Some((0, 1));
+                            memory.push(&mut depths, (0, 1))?;
                             continue;
                         };
                         on_path[idx] = true;
@@ -1335,7 +1430,13 @@ impl PackDict {
                         let dp = depths.pop().expect("a triple's predicate is searched");
                         let ds = depths.pop().expect("a triple's subject is searched");
                         on_path[idx] = false;
-                        let d = 1 + ds.max(dp).max(dobj);
+                        let d = (
+                            1 + ds.0.max(dp.0).max(dobj.0),
+                            1usize
+                                .saturating_add(ds.1)
+                                .saturating_add(dp.1)
+                                .saturating_add(dobj.1),
+                        );
                         depth[idx] = Some(d);
                         depths.push(d);
                     }
@@ -2244,9 +2345,9 @@ mod tests {
     fn reference_depth(
         dict: &PackDict,
         id: PackTermId,
-        depth: &mut [Option<usize>],
+        depth: &mut [Option<(usize, usize)>],
         on_path: &mut [bool],
-    ) -> Result<usize, PackDictError> {
+    ) -> Result<(usize, usize), PackDictError> {
         let idx = usize::try_from(id - 1).expect("a test id fits usize");
         if let Some(d) = depth[idx] {
             return Ok(d);
@@ -2257,15 +2358,15 @@ mod tests {
             ));
         }
         let DictEntry::Triple { s, p, o } = dict.entries[idx] else {
-            depth[idx] = Some(0);
-            return Ok(0);
+            depth[idx] = Some((0, 1));
+            return Ok((0, 1));
         };
         on_path[idx] = true;
         let ds = reference_depth(dict, s, depth, on_path)?;
         let dp = reference_depth(dict, p, depth, on_path)?;
         let dobj = reference_depth(dict, o, depth, on_path)?;
         on_path[idx] = false;
-        let d = 1 + ds.max(dp).max(dobj);
+        let d = (1 + ds.0.max(dp.0).max(dobj.0), 1 + ds.1 + dp.1 + dobj.1);
         depth[idx] = Some(d);
         Ok(d)
     }

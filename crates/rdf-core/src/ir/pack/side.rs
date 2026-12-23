@@ -404,6 +404,16 @@ impl<'a> SideTablesRef<'a> {
     /// [`PackSideError`] on truncation or any structural inconsistency (see the
     /// [module docs](self) for what is validated).
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, PackSideError> {
+        Self::open(
+            bytes,
+            &mut super::limits::Rows::new(super::PackLimits::UNBOUNDED),
+        )
+    }
+
+    pub(super) fn open(
+        bytes: &'a [u8],
+        rows: &mut super::limits::Rows,
+    ) -> Result<Self, PackSideError> {
         let version = *bytes.first().ok_or(PackSideError::Truncated {
             needed: 1,
             found: 0,
@@ -435,6 +445,13 @@ impl<'a> SideTablesRef<'a> {
         let _ = pos; // no trailing-garbage check: a later container may frame more after us.
 
         // -- Structural validation (fail-closed) -----------------------------
+        rows.charge(reifier_reifier.len() as u64)?;
+        rows.charge(annotation_pred.len() as u64)?;
+        if local_reifier.len() > annotation_pred.len() {
+            return Err(PackSideError::Malformed(
+                "side: more annotation groups than rows",
+            ));
+        }
         if reifier_triple.len() != reifier_reifier.len()
             || reifier_graph.len() != reifier_reifier.len()
         {

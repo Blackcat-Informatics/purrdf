@@ -15,9 +15,9 @@ fn import(bytes: &[u8]) -> Result<RdfDataset, Error> {
             limit: limits.bytes,
         });
     }
-    let mut cursor = std::io::Cursor::new(bytes);
-    let message = capnp::serialize::read_message(&mut cursor, limits.reader_options())?;
-    if cursor.position() != u64::try_from(bytes.len()).map_err(|_| Error::Overflow)? {
+    let mut remaining = bytes;
+    let message = capnp::serialize::read_message(&mut remaining, limits.reader_options())?;
+    if !remaining.is_empty() {
         return Err(Error::TrailingData);
     }
     import_datasets(

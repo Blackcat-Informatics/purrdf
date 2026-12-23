@@ -63,7 +63,13 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   subject or predicate, comparison follows the first unequal child.
   The pack writer reuses the id translation across sections and builds
   contiguous predicate and object postings. Dictionary lookup borrows text
-  and uses a work list for nested values.
+  and uses a work list for nested values. Bounded opening charges decoded
+  front-coded text, memoizes triple depth and expanded size, and charges
+  every use of a term in a row. The reader keeps a sorted index of distinct
+  side-only graph names. Membership checks search that index after a
+  partition miss. Enumeration merges the two ordered streams without
+  allocating a fresh set. Explicit verification reconstructs the RDF and
+  runs canonicalization under its own control.
 - **Term walks.** A resident fold or clone of a triple with three leaf
   components uses no traversal buffer. A consuming fold defers unboxing each
   child until the visit. Without progress controls it keeps up to sixteen

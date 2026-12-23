@@ -169,12 +169,7 @@ pub fn verify_pack_bytes<'a>(
     bytes: &'a [u8],
     control: &mut crate::CanonicalizationControl<'_>,
 ) -> Result<VerifiedPack<'a>, PackError> {
-    let rdf_digest = verify_pack(bytes, control)?;
-    Ok(VerifiedPack {
-        bytes,
-        exact_digest: crate::ContentDigest::of(bytes),
-        rdf_digest,
-    })
+    PackView::from_bytes(bytes)?.verify(control)
 }
 
 impl PackDigest {
@@ -356,8 +351,33 @@ pub fn verify_pack(
     control: &mut crate::CanonicalizationControl<'_>,
 ) -> Result<PackDigest, PackError> {
     let view = PackView::from_bytes(bytes)?;
+    verify_view(&view, control)
+}
 
-    let reconstructed = dataset_from_view(&view).map_err(PackError::Materialization)?;
+impl<'a> PackView<'a> {
+    /// Independently reconstruct and canonicalize this open view using its format
+    /// version. Retain exact byte identity and verified RDF identity together.
+    ///
+    /// # Errors
+    /// Returns the reconstruction, canonicalization or digest failure of [`verify_pack`].
+    pub fn verify(
+        &self,
+        control: &mut crate::CanonicalizationControl<'_>,
+    ) -> Result<VerifiedPack<'a>, PackError> {
+        let rdf_digest = verify_view(self, control)?;
+        Ok(VerifiedPack {
+            bytes: self.bytes.0,
+            exact_digest: crate::ContentDigest::of(self.bytes.0),
+            rdf_digest,
+        })
+    }
+}
+
+fn verify_view(
+    view: &PackView<'_>,
+    control: &mut crate::CanonicalizationControl<'_>,
+) -> Result<PackDigest, PackError> {
+    let reconstructed = dataset_from_view(view).map_err(PackError::Materialization)?;
 
     // A version-1 pack recorded its digest under RDFC-1.0, so it is recomputed with
     // that function; a version-2 pack recorded the canonical line-sequence digest.

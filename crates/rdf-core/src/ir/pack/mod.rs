@@ -70,6 +70,8 @@
 
 #[doc(hidden)]
 pub mod bits;
+mod limits;
+pub use limits::PackLimits;
 #[doc(hidden)]
 pub mod certify;
 #[doc(hidden)]

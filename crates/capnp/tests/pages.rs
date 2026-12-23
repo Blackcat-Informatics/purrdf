@@ -125,6 +125,40 @@ fn graph_layers_and_scopes_survive_an_independent_frame() {
 }
 
 #[test]
+fn only_one_complete_primary_page_can_stand_for_a_dataset() {
+    let data = graph(S);
+    let limits = Limits::default();
+    for (membership, ordinal, completion) in [
+        (Membership::Primary, 0, PageCompletion::Complete),
+        (Membership::Primary, 1, PageCompletion::Complete),
+        (Membership::Primary, 0, PageCompletion::Continued),
+        (Membership::Auxiliary, 0, PageCompletion::Complete),
+    ] {
+        let mut target = Message::new_default();
+        write_graph_page(
+            &data,
+            graph_items(&data, membership),
+            ordinal,
+            completion,
+            &mut target.init_root(),
+            limits,
+        )
+        .unwrap();
+        let result = open(&target).import_graph(limits);
+        if ordinal == 0
+            && membership == Membership::Primary
+            && completion == PageCompletion::Complete
+        {
+            let imported = result.unwrap();
+            let row = imported.quads().next().unwrap();
+            assert_eq!(imported.term_value(row.s), TermValue::Iri(S.into()));
+        } else {
+            assert!(matches!(result, Err(Error::ResultShape(_))));
+        }
+    }
+}
+
+#[test]
 fn independent_graphs_with_overlapping_local_ids_read_independently() {
     let first = graph(S);
     let second = graph("https://example.org/second");

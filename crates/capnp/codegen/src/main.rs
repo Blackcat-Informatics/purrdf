@@ -41,6 +41,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(io::Error::other("run the generator from crates/capnp").into());
     }
     let generated = Path::new("src/generated");
+    generate(
+        "schema",
+        "schema/snapshot.capnp",
+        generated,
+        &["snapshot_capnp.rs"],
+    )?;
+    generate(
+        "schema/fixtures",
+        "schema/fixtures/transfer.capnp",
+        Path::new("examples/support/generated"),
+        &["transfer_capnp.rs"],
+    )?;
     generate("schema", "schema/rdf.capnp", generated, &["rdf_capnp.rs"])?;
     generate(
         "schema",

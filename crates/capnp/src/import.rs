@@ -42,9 +42,13 @@ impl Extent {
         for child in children {
             extent.nodes = add(extent.nodes, child.nodes)?;
             extent.bytes = add(extent.bytes, child.bytes)?;
-            extent.depth = extent
-                .depth
-                .max(child.depth.checked_add(1).ok_or(Error::Overflow)?);
+            extent.depth = extent.depth.max(child.depth.checked_add(1).ok_or_else(|| {
+                Error::overflow(
+                    "term-depth",
+                    u128::from(child.depth) + 1,
+                    u128::from(u32::MAX),
+                )
+            })?);
         }
         Ok(extent)
     }
@@ -61,7 +65,8 @@ impl Extent {
 }
 
 pub(crate) fn add<E>(a: usize, b: usize) -> Result<usize, Error<E>> {
-    a.checked_add(b).ok_or(Error::Overflow)
+    a.checked_add(b)
+        .ok_or_else(|| Error::overflow("count-sum", a as u128 + b as u128, usize::MAX as u128))
 }
 
 #[derive(Clone, Copy)]
@@ -312,8 +317,12 @@ impl Import {
         self.builder.intern_event_term_with_memory(
             term,
             |id| {
-                let raw = u32::try_from(id.0).map_err(|_| Error::Overflow)?;
-                let maximum = u32::try_from(known.len()).map_err(|_| Error::Overflow)?;
+                let raw = u32::try_from(id.0).map_err(|_| {
+                    Error::overflow("term-reference", u128::from(id.0), u128::from(u32::MAX))
+                })?;
+                let maximum = u32::try_from(known.len()).map_err(|_| {
+                    Error::overflow("term-reference", known.len() as u128, u128::from(u32::MAX))
+                })?;
                 let wire = reference(raw, maximum, Position::Root)?;
                 Ok(known[wire.index()].id)
             },
@@ -419,7 +428,9 @@ impl Import {
 }
 
 fn lookup(known: &[Row], raw: u32, position: Position) -> Result<Row, Error> {
-    let max = u32::try_from(known.len()).map_err(|_| Error::Overflow)?;
+    let max = u32::try_from(known.len()).map_err(|_| {
+        Error::overflow("term-reference", known.len() as u128, u128::from(u32::MAX))
+    })?;
     Ok(known[reference(raw, max, position)?.index()])
 }
 
