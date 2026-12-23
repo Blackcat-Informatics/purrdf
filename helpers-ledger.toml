@@ -3548,12 +3548,12 @@ sink = "source:bcb4a119fb003223"
 class = "local-stored-index"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The private interner hash stores only ordinals minted after LocalCapacity.required and TermId.from_index. Lookup reconstructs the stored ordinal and indexes the same live term vector."
 
 [[job.capacity_proof]]
@@ -3565,63 +3565,63 @@ sink = "source:bcb4a119fb003223"
 class = "local-stored-index"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The private interner hash stores only ordinals minted after LocalCapacity.required and TermId.from_index. Lookup reconstructs the stored ordinal and indexes the same live term vector."
 
 [[job.capacity_proof]]
 
 file = "crates/rdf-core/src/ir/builder.rs"
 symbol = "crates/rdf-core/src/ir/builder.rs::transaction_try_with_memory"
-line = 1038
+line = 1042
 sink = "source:68501dd74980d201"
 class = "local-stored-index"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Rollback enumerates only the appended suffix of the admitted interner before truncation. Both the usize-to-u32 conversion and niche reconstruction address that same retained vector."
 
 [[job.capacity_proof]]
 
 file = "crates/rdf-core/src/ir/builder.rs"
 symbol = "crates/rdf-core/src/ir/builder.rs::transaction_try_with_memory"
-line = 1038
+line = 1042
 sink = "source:469fd0ba6adc3424"
 class = "local-stored-index"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Rollback enumerates only the appended suffix of the admitted interner before truncation. Both the usize-to-u32 conversion and niche reconstruction address that same retained vector."
 
 [[job.capacity_proof]]
 
 file = "crates/rdf-core/src/ir/builder.rs"
 symbol = "crates/rdf-core/src/ir/builder.rs::append_builder_with_memory"
-line = 2545
+line = 2574
 sink = "source:f9e400eaac2b01f1"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Append enumerates the validated source builder term_count. The source interner bounds this count; the preceding u32 conversion already propagates refusal."
 
 [[job.capacity_proof]]
@@ -3633,13 +3633,13 @@ sink = "source:cff2cf01734ea1d3"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
     "crates/rdf-core/src/ir/composite.rs=source:cce9faed79cc7e2b",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Carrier.term_ids uses native RdfDataset length or private Selection.ids length. Selection construction checks u32 length before publishing; Delta delegates its own iterator. Enumeration is strictly below the checked count."
 
 [[job.capacity_proof]]
@@ -3651,30 +3651,30 @@ sink = "source:d14392e033854316"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
     "crates/rdf-core/src/ir/composite.rs=source:cce9faed79cc7e2b",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Carrier.term_ids uses native RdfDataset length or private Selection.ids length. Selection construction checks u32 length before publishing; Delta delegates its own iterator. Enumeration is strictly below the checked count."
 
 [[job.capacity_proof]]
 
 file = "crates/rdf-core/src/ir/dataset.rs"
 symbol = "crates/rdf-core/src/ir/dataset.rs::permutation"
-line = 1496
+line = 1498
 sink = "source:93359fa72451a90c"
 class = "resident-permutation"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Native frozen row tables have the original Quads bound, equal to the native permutation limit. This resident wrapper can still panic on physical allocation failure; reduced test limits use try_permutation and are not asserted here."
 
 [[job.capacity_proof]]
@@ -3686,12 +3686,12 @@ sink = "source:bcb4a119fb003223"
 class = "local-stored-index"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Frozen hash entries are transferred from the admitted interner. Both predicates reconstruct an existing index; from_parts callers and consumer source are pinned."
 
 [[job.capacity_proof]]
@@ -3703,12 +3703,12 @@ sink = "source:bcb4a119fb003223"
 class = "local-stored-index"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Frozen hash entries are transferred from the admitted interner. Both predicates reconstruct an existing index; from_parts callers and consumer source are pinned."
 
 [[job.capacity_proof]]
@@ -3725,7 +3725,7 @@ authorities = [
     "crates/rdf-core/src/ir/embedding/mod.rs=source:9781ad9eb21f4ed9",
     "crates/purrdf/src/embedding/wire.rs=source:f6dd5849e4da1ed9",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "FileLayout.plan validates section descriptors including count<=65535. Private entries retain that count; header narrows the already validated directory length."
 
 [[job.capacity_proof]]
@@ -3743,7 +3743,7 @@ authorities = [
     "crates/purrdf/src/embedding/wire.rs=source:f6dd5849e4da1ed9",
     "crates/purrdf/src/embedding/writer.rs=source:fcd5578b9b87c1ac",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "This equality checks serialized byte shape, not a logical table limit. validate_row enforces stored_dimension; private MatrixScalar f32/f64 raw_bytes writes exactly WIDTH bytes per value. Row capacity was checked before allocation."
 
 [[job.capacity_proof]]
@@ -3761,7 +3761,7 @@ authorities = [
     "crates/purrdf/src/embedding/wire.rs=source:f6dd5849e4da1ed9",
     "crates/purrdf/src/embedding/writer.rs=source:fcd5578b9b87c1ac",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "This equality checks the encoded matrix byte count. checked_matrix_byte_length and VectorDtype.width agree with private MatrixScalar raw_bytes; each row is validated before append. Arithmetic and allocation refusal remain separate."
 
 [[job.capacity_proof]]
@@ -3773,13 +3773,13 @@ sink = "source:c4edb708dec6980b"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/mutable.rs=source:92590d7076dcdc07",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The blank visitor enumerates the concrete frozen base term table, whose constructor closure and original interner capacity are pinned."
 
 [[job.capacity_proof]]
@@ -3791,13 +3791,13 @@ sink = "source:eb9a0b3db238c761"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/mutable.rs=source:92590d7076dcdc07",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The blank visitor enumerates the concrete frozen base term table, whose constructor closure and original interner capacity are pinned."
 
 [[job.capacity_proof]]
@@ -3809,13 +3809,13 @@ sink = "source:3d42d43948575620"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/mutable/delta_view.rs=source:34c87d49290c6e10",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "DeltaDatasetView.new enumerates its concrete frozen delta table before constructing the private delta ID mapping; both conversions reuse the native ordinal."
 
 [[job.capacity_proof]]
@@ -3827,13 +3827,13 @@ sink = "source:bfcc85921a648621"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/mutable/delta_view.rs=source:34c87d49290c6e10",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "DeltaDatasetView.new enumerates its concrete frozen delta table before constructing the private delta ID mapping; both conversions reuse the native ordinal."
 
 [[job.capacity_proof]]
@@ -3845,13 +3845,13 @@ sink = "source:c4edb708dec6980b"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/mutable/delta_view.rs=source:34c87d49290c6e10",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "DeltaDatasetView.term_ids enumerates the concrete frozen base table, then chains already minted added IDs. It does not trust a foreign DatasetView count."
 
 [[job.capacity_proof]]
@@ -3863,13 +3863,13 @@ sink = "source:eb9a0b3db238c761"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/mutable/delta_view.rs=source:34c87d49290c6e10",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "DeltaDatasetView.term_ids enumerates the concrete frozen base table, then chains already minted added IDs. It does not trust a foreign DatasetView count."
 
 [[job.capacity_proof]]
@@ -3881,13 +3881,13 @@ sink = "source:ae1073a499b2ccac"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/event_sink.rs=source:06dde97381917c60",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The event emitter enumerates its concrete frozen RdfDataset term table; no new slot is allocated by this reconstruction."
 
 [[job.capacity_proof]]
@@ -3901,7 +3901,7 @@ authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
     "crates/rdf-core/src/ir/global.rs=source:5228f8d490189559",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "GlobalDictionary private hash entries are inserted only after its exact GlobalTerms capacity and checked ID mint. The owner module pins all constructors and mutation paths."
 
 [[job.capacity_proof]]
@@ -3915,7 +3915,7 @@ authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
     "crates/rdf-core/src/ir/global.rs=source:5228f8d490189559",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The value index enumerates the resident nonzero-sized GlobalInternedTerm vector. On supported 32/64-bit pointers its addressable element count is below the reserved u64 terminal index; no remote logical count is used."
 
 [[job.capacity_proof]]
@@ -3927,13 +3927,13 @@ sink = "source:ae1073a499b2ccac"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/ingest.rs=source:28ae1ac6565a0083",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Both ingest passes enumerate the same concrete frozen RdfDataset term table, first for blank scopes and then emission. The original admitted count bounds both ordinal reconstructions."
 
 [[job.capacity_proof]]
@@ -3945,13 +3945,13 @@ sink = "source:ae1073a499b2ccac"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/ingest.rs=source:28ae1ac6565a0083",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Both ingest passes enumerate the same concrete frozen RdfDataset term table, first for blank scopes and then emission. The original admitted count bounds both ordinal reconstructions."
 
 [[job.capacity_proof]]
@@ -3963,13 +3963,13 @@ sink = "source:20664803727b8ebe"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/paged/provider.rs=source:e8789aaee241c642",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "logical_rdf_byte_len takes a concrete RdfDataset and enumerates its retained terms. The nested narrowing and niche conversion reconstruct native ordinals."
 
 [[job.capacity_proof]]
@@ -3981,13 +3981,13 @@ sink = "source:a89aa0bcdd678ca2"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/paged/provider.rs=source:e8789aaee241c642",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "logical_rdf_byte_len takes a concrete RdfDataset and enumerates its retained terms. The nested narrowing and niche conversion reconstruct native ordinals."
 
 [[job.capacity_proof]]
@@ -3999,14 +3999,14 @@ sink = "source:77a0de8cadadbe03"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/paged/mod.rs=source:384cd29c21bae1b6",
     "crates/rdf-core/src/ir/paged/translation.rs=source:500732f59d61ad26",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The page metadata check visits every concrete frozen term after establishing that the translation has exactly the same length. The two checked conversions recover retained local ordinals, not new storage slots."
 
 [[job.capacity_proof]]
@@ -4018,14 +4018,14 @@ sink = "source:2b2967d384636018"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/paged/mod.rs=source:384cd29c21bae1b6",
     "crates/rdf-core/src/ir/paged/translation.rs=source:500732f59d61ad26",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The page metadata check visits every concrete frozen term after establishing that the translation has exactly the same length. The two checked conversions recover retained local ordinals, not new storage slots."
 
 [[job.capacity_proof]]
@@ -4040,7 +4040,7 @@ authorities = [
     "crates/rdf-core/src/ir/global.rs=source:5228f8d490189559",
     "crates/rdf-core/src/ir/paged/stack.rs=source:771b7a54c6d4b0c5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "Current snapshots and checked historical prefixes enumerate retained GlobalDictionary resident term vectors. Prefix position is checked against the retained source list before selection; neither route uses a foreign logical interval. The private dictionary owner and consuming stack source are pinned."
 
 [[job.capacity_proof]]
@@ -4052,13 +4052,13 @@ sink = "source:082c3ff94178a18d"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/paged/translation.rs=source:500732f59d61ad26",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "PageTranslation.try_build copies exactly the concrete frozen page term_count. Both conversions reconstruct local IDs already admitted by that page owner."
 
 [[job.capacity_proof]]
@@ -4070,13 +4070,13 @@ sink = "source:dbc961a86092a7d3"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/paged/translation.rs=source:500732f59d61ad26",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "PageTranslation.try_build copies exactly the concrete frozen page term_count. Both conversions reconstruct local IDs already admitted by that page owner."
 
 [[job.capacity_proof]]
@@ -4088,13 +4088,13 @@ sink = "source:082c3ff94178a18d"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/paged/translation.rs=source:500732f59d61ad26",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "PageTranslation.remap enumerates its private local_to_global table created by try_build; it changes global values while preserving local cardinality. All owning module source is pinned."
 
 [[job.capacity_proof]]
@@ -4106,13 +4106,13 @@ sink = "source:dbc961a86092a7d3"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/paged/translation.rs=source:500732f59d61ad26",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "PageTranslation.remap enumerates its private local_to_global table created by try_build; it changes global values while preserving local cardinality. All owning module source is pinned."
 
 [[job.capacity_proof]]
@@ -4124,15 +4124,15 @@ sink = "source:399173dc809511f8"
 class = "segmented-checked-interval"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/global.rs=source:5228f8d490189559",
     "crates/rdf-core/src/ir/segmented/build.rs=source:2a7fc1ee924538ab",
     "crates/rdf-core/src/ir/segmented/mod.rs=source:362287d1dd042a9e",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "SegmentedBuildLimits private fields are created with bounded terms and checked first+terms. All builder mint paths enforce that term budget. global/map_id translate only admitted local IDs; local first subtracts/checks against the stored builder count. The entire interval owner and all encoding callers are pinned."
 
 [[job.capacity_proof]]
@@ -4144,15 +4144,15 @@ sink = "source:93bf37ec51519cfd"
 class = "segmented-checked-interval"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/global.rs=source:5228f8d490189559",
     "crates/rdf-core/src/ir/segmented/build.rs=source:2a7fc1ee924538ab",
     "crates/rdf-core/src/ir/segmented/mod.rs=source:362287d1dd042a9e",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "SegmentedBuildLimits private fields are created with bounded terms and checked first+terms. All builder mint paths enforce that term budget. global/map_id translate only admitted local IDs; local first subtracts/checks against the stored builder count. The entire interval owner and all encoding callers are pinned."
 
 [[job.capacity_proof]]
@@ -4164,15 +4164,15 @@ sink = "source:495627ce45322797"
 class = "segmented-checked-interval"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/global.rs=source:5228f8d490189559",
     "crates/rdf-core/src/ir/segmented/build.rs=source:2a7fc1ee924538ab",
     "crates/rdf-core/src/ir/segmented/mod.rs=source:362287d1dd042a9e",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "SegmentedBuildLimits private fields are created with bounded terms and checked first+terms. All builder mint paths enforce that term budget. global/map_id translate only admitted local IDs; local first subtracts/checks against the stored builder count. The entire interval owner and all encoding callers are pinned."
 
 [[job.capacity_proof]]
@@ -4184,13 +4184,13 @@ sink = "source:55afea662f67f62d"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
     "crates/rdf-core/src/ir/validate.rs=source:b5070fba2e0a51fc",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The private triple validator is called with the actual builder term_count in the same pinned module. Both passes enumerate that bounded interner; callers cannot provide an arbitrary count to this private helper."
 
 [[job.capacity_proof]]
@@ -4202,13 +4202,13 @@ sink = "source:55afea662f67f62d"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
     "crates/rdf-core/src/ir/validate.rs=source:b5070fba2e0a51fc",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The private triple validator is called with the actual builder term_count in the same pinned module. Both passes enumerate that bounded interner; callers cannot provide an arbitrary count to this private helper."
 
 [[job.capacity_proof]]
@@ -4220,13 +4220,13 @@ sink = "source:ae1073a499b2ccac"
 class = "concrete-frozen-term-range"
 authorities = [
     "crates/lex/src/allocation.rs=source:b7b4b670f91359d1",
-    "crates/rdf-core/src/ir/builder.rs=source:56a16ec97a5a9315",
-    "crates/rdf-core/src/ir/dataset.rs=source:4b9dddd70d053357",
+    "crates/rdf-core/src/ir/builder.rs=source:1038612b058c5d6e",
+    "crates/rdf-core/src/ir/dataset.rs=source:794eab4aa04fdcb7",
     "crates/rdf-core/src/ir/frozen_terms.rs=source:40ce2e40bad9c7f8",
     "crates/rdf-core/src/ir/term.rs=source:a1e3cdb617a36cf5",
     "crates/rdf-core/src/turtle_render.rs=source:cfa1100ca72efa47",
 ]
-constructors = "source:ca5c827ff47b05f0"
+constructors = "source:6ad712a8f7cd8901"
 reason = "The Turtle renderer searches an explicitly borrowed RdfDataset. Enumeration reuses its original bounded term IDs; it is not a DatasetView count."
 
 [[job]]
