@@ -741,26 +741,36 @@ mod tests {
                 &options,
             )
             .unwrap();
-        let open = |limit| {
+        let generous_governors = QueryGovernors::UNBOUNDED.with_max_live_bytes(1_000_000);
+        let open = || {
             engine
                 .open_select_cursor_governed_view(
                     dataset.as_ref(),
                     &prepared,
                     &[],
                     &options,
-                    &QueryGovernors::UNBOUNDED.with_max_live_bytes(limit),
+                    &generous_governors,
                 )
                 .unwrap()
         };
-        drop(open(1_000_000));
-        let active = open(1_000_000);
+        drop(open());
+        let active = open();
         let peak = active
             .governor_evidence()
             .unwrap()
             .consumed_in(ResourceDimension::LiveBytes);
         let original = &active.identity.as_ref().unwrap().value;
         assert_eq!(original.iris, [iri]);
-        let refused = open(peak - 1);
+        let limited_governors = QueryGovernors::UNBOUNDED.with_max_live_bytes(peak - 1);
+        let refused = engine
+            .open_select_cursor_governed_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &options,
+                &limited_governors,
+            )
+            .unwrap();
         assert!(matches!(
             refused.execution,
             PreparedCursorExecution::Refused { .. }
