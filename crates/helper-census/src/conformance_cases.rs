@@ -44,6 +44,10 @@ const RESULTS_FORMAT: &str = "purrdf-conformance-shard/1";
 const SHARDS: [&str; 4] = ["core", "sparql", "shapes", "python"];
 /// The committed inventory, relative to the workspace.
 const INVENTORY: &str = "docs/conformance-cases.tsv";
+/// Native cases used for the pinned peer comparison.
+const SHACL_REPLAY: &str = "docs/conformance-peer/shacl-rec-2017-07-20/native.tsv";
+/// Canonical output identities from the independent RDFC-1.0 implementation.
+const RDFC_REPLAY: &str = "docs/conformance-peer/rdfc-1.0/rdf-canonize.tsv";
 /// The document holding the generated release table.
 const DOCUMENT: &str = "docs/CONFORMANCE.md";
 /// The start of the generated block.
@@ -130,7 +134,7 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
     for row in &rows {
         reconcile(row, &live, &mut findings);
     }
-    let table = release_table(&live);
+    let table = release_table(&live)?;
     let output = root.join(OUTPUT);
     std::fs::create_dir_all(&output).map_err(|error| format!("{}: {error}", output.display()))?;
     write(&output.join("cases.tsv"), &live.render())?;
@@ -168,6 +172,17 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
             "{INVENTORY}: {error}; write it with `make conformance-cases-regenerate`"
         )),
     }
+    // The replay retains its engine version. Every fixture, grade and
+    // observation must still agree with the live Recommendation slice.
+    let replay = std::fs::read_to_string(root.join(SHACL_REPLAY))
+        .map_err(|error| format!("{SHACL_REPLAY}: {error}"))?;
+    let native = Inventory::parse(&replay).map_err(|error| format!("{SHACL_REPLAY}: {error}"))?;
+    if !native.cases().eq(live.cases_of("shacl10/w3c")) {
+        findings.push(format!(
+            "{SHACL_REPLAY}: the native cases differ from shacl10/w3c. Refresh the SHACL peer replay."
+        ));
+    }
+    check_rdfc_peer(root, &live, &mut findings)?;
     match block_of(&document) {
         Some(committed) if committed == table => {}
         Some(_) => findings.push(format!(
@@ -184,6 +199,32 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
         return Ok(ExitCode::SUCCESS);
     }
     report(&findings)
+}
+
+fn check_rdfc_peer(
+    root: &Path,
+    live: &Inventory,
+    findings: &mut Vec<String>,
+) -> Result<(), String> {
+    let text = std::fs::read_to_string(root.join(RDFC_REPLAY))
+        .map_err(|error| format!("{RDFC_REPLAY}: {error}"))?;
+    let peer = Inventory::parse(&text).map_err(|error| format!("{RDFC_REPLAY}: {error}"))?;
+    let expected = live
+        .export("rdfc10/w3c")
+        .map_err(|error| error.to_string())?;
+    let mut slice = expected.slices()["rdfc10/w3c"].clone();
+    "peer:rdf-canonize".clone_into(&mut slice.surface);
+    "5.0.0".clone_into(&mut slice.engine);
+    if peer.slices().len() != 1
+        || peer.slices().get("rdfc10/w3c") != Some(&slice)
+        || peer.coverage() != expected.coverage()
+        || !peer.cases().eq(expected.cases())
+    {
+        findings.push(format!(
+            "{RDFC_REPLAY}: the peer identity, canonical bytes or cases differ. Refresh the RDFC peer replay."
+        ));
+    }
+    Ok(())
 }
 
 /// The rendered replay export of `slice`, or `None` when `findings` refuse it.
@@ -480,6 +521,25 @@ fn contained(base: &Path, relative: &str) -> Option<std::path::PathBuf> {
     (plain && candidate.is_file()).then_some(candidate)
 }
 
+// Pytest prints a bare node ID for a pass. In other outcomes the
+// separator can also occur inside the final parameter list.
+fn pytest_node(rest: &str, grade: Grade) -> Option<(&str, &str)> {
+    if grade == Grade::Pass {
+        return Some((rest, ""));
+    }
+    let (id, reason) = rest.split_once(" - ").unwrap_or((rest, ""));
+    if !id.contains('[') {
+        return Some((id, reason));
+    }
+    let mut ends = rest.match_indices("] - ");
+    let Some((end, _)) = ends.next() else {
+        return rest.ends_with(']').then_some((rest, ""));
+    };
+    ends.next()
+        .is_none()
+        .then(|| (&rest[..=end], &rest[end + "] - ".len()..]))
+}
+
 /// The slice and case records of a Python row, read from the `-rfExXsp`
 /// short summary of its pytest run.
 fn pytest_lines(
@@ -504,7 +564,12 @@ fn pytest_lines(
         revision: python.revision,
         profile: python.profile,
     };
-    for text in row.log.lines() {
+    let mut summary = row.log.lines();
+    if !summary.any(|text| text.trim_matches('=').trim() == "short test summary info") {
+        findings.push(format!("row `{}`: missing pytest short summary", row.name));
+        return lines;
+    }
+    for text in summary {
         let Some((outcome, rest)) = text.split_once(' ') else {
             continue;
         };
@@ -517,27 +582,35 @@ fn pytest_lines(
             "SKIPPED" => ("skipped", Grade::Unattempted),
             _ => continue,
         };
-        let (id, reason) = if outcome == "SKIPPED" {
-            // `SKIPPED [1] path:line: reason`
-            let rest = rest.split_once("] ").map_or(rest, |(_, after)| after);
-            let (location, why) = rest.split_once(": ").unwrap_or((rest, "skipped"));
-            (location.to_owned(), format!("skipped by pytest: {why}"))
-        } else {
-            let (id, why) = rest.split_once(" - ").unwrap_or((rest, ""));
-            let why = if why.is_empty() && grade == Grade::Xfail {
-                "strict expected failure"
-            } else {
-                why
-            };
-            (id.trim().to_owned(), why.to_owned())
+        // A folded skip gives one source location for an entire group.
+        // Even a group of one loses the parameterized node's identity.
+        if outcome == "SKIPPED" && rest.starts_with('[') {
+            findings.push(format!(
+                "row `{}`: folded pytest skip lacks node identifiers. Run pytest with --no-fold-skipped",
+                row.name
+            ));
+            continue;
+        }
+        let Some((id, why)) = pytest_node(rest, grade) else {
+            findings.push(format!(
+                "row `{}`: ambiguous pytest node in {text}",
+                row.name
+            ));
+            continue;
+        };
+        let id = id.trim();
+        let reason = match grade {
+            Grade::Xfail if why.is_empty() => "strict expected failure",
+            Grade::Unattempted if why.is_empty() => "skipped by pytest",
+            _ => why,
         };
         let file = id
             .split("::")
             .next()
-            .unwrap_or(&id)
+            .unwrap_or(id)
             .split(':')
             .next()
-            .unwrap_or(&id);
+            .unwrap_or(id);
         let Some(manifest) = contained(&root.join(python.base), file) else {
             findings.push(format!(
                 "row `{}`: node {id} names no file under {}",
@@ -546,7 +619,7 @@ fn pytest_lines(
             ));
             continue;
         };
-        let record = CaseRecord::new(python.slice, &source, &pin_of(&manifest), id.clone())
+        let record = CaseRecord::new(python.slice, &source, &pin_of(&manifest), id)
             .kind("pytest-node")
             .group(file)
             .observed(observed)
@@ -784,7 +857,7 @@ fn reconcile(row: &Row, inventory: &Inventory, findings: &mut Vec<String>) {
 
 /// The release table: what each slice discovered, applied, attempted and
 /// graded, where it comes from and why a case was not attempted.
-fn release_table(inventory: &Inventory) -> String {
+fn release_table(inventory: &Inventory) -> Result<String, String> {
     let mut out = String::new();
     out.push_str("Counts by slice. A case is discovered when the harness reports it, applicable unless it is inapplicable, and attempted when it ran and was compared. Typed refusals are the attempted cases whose observed outcome is a refusal. The grade is independent of the observed outcome.\n\n");
     out.push_str("| Slice | Matrix row | Unit | Counted as | Discovered | Applicable | Attempted | Pass | Fail | XFAIL | XPASS | Skipped | Unattempted | Inapplicable | Typed refusals | Groups |\n");
@@ -818,6 +891,8 @@ fn release_table(inventory: &Inventory) -> String {
             groups.len(),
         );
     }
+
+    geo_classes(&mut out, inventory)?;
 
     out.push_str("\nOrigins by slice: the suite, its manifest root, the pinned upstream revision and the dated specification or profile each case is graded under, with the case types and the language surface and engine version that ran them.\n\n");
     out.push_str("| Slice | Origin | Root | Revision | Profile | Case types | Group unit | Surface | Engine |\n");
@@ -880,7 +955,65 @@ fn release_table(inventory: &Inventory) -> String {
         let _ = writeln!(out, "| `{slice}` | {} | {count} |", cell(probe));
     }
 
-    out
+    Ok(out)
+}
+
+/// Count the attempted probes and distinct Annex A tests across adapters.
+/// A datatype check and a query can exercise the same abstract test.
+fn geo_classes(out: &mut String, inventory: &Inventory) -> Result<(), String> {
+    let mut tests = BTreeMap::<u8, Vec<&CaseRecord>>::new();
+    for case in inventory
+        .cases()
+        .filter(|case| case.slice.starts_with("geo/ogc-"))
+    {
+        let number = case
+            .group
+            .strip_prefix("A.")
+            .and_then(|digits| digits.parse::<u8>().ok())
+            .filter(|id| (1..=55).contains(id) && case.group == format!("A.{id}"))
+            .ok_or_else(|| {
+                format!(
+                    "{} {} has invalid GeoSPARQL Annex A test `{}`",
+                    case.slice, case.id, case.group
+                )
+            })?;
+        if case.grade.attempted() {
+            tests.entry(number).or_default().push(case);
+        }
+    }
+    out.push_str("\n[GeoSPARQL 1.1 probes](GEOSPARQL-CONFORMANCE.md) by class. A test ID counts once if at least one probe ran. The denominator includes every abstract test in the class. These counts establish no whole-class claim.\n\n");
+    out.push_str("| Class | Annex A tests | IDs exercised | Attempted | Pass | Fail | Typed refusals |\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\n");
+    for (name, start, end) in [
+        ("Core", 1, 6),
+        ("Topology vocabulary", 7, 9),
+        ("Geometry", 10, 37),
+        ("DGGS", 38, 45),
+        ("Geometry topology", 46, 49),
+        ("RDFS", 50, 52),
+        ("Query rewrite", 53, 55),
+    ] {
+        let groups = tests.range(start..=end);
+        let exercised = groups.clone().count();
+        let cases = groups.flat_map(|(_, probes)| probes);
+        let _ = writeln!(
+            out,
+            "| {name} | A.{start}–{end} | {exercised}/{} | {} | {} | {} | {} |",
+            end - start + 1,
+            cases.clone().count(),
+            cases
+                .clone()
+                .filter(|case| case.grade == Grade::Pass)
+                .count(),
+            cases
+                .clone()
+                .filter(|case| case.grade == Grade::Fail)
+                .count(),
+            cases
+                .filter(|case| case.observed.starts_with("refused"))
+                .count(),
+        );
+    }
+    Ok(())
 }
 
 /// `text` as one Markdown table cell.
@@ -990,6 +1123,50 @@ mod tests {
         format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS)
     }
 
+    /// Multiple observations can cover one Annex A test, even when a
+    /// successful observation is a refusal. An unknown test would vanish
+    /// from every class denominator, so reporting it must fail.
+    #[test]
+    fn geo_classes_distinguish_abstract_tests_from_executions() {
+        use purrdf_testkit::cases::Line;
+
+        let source = Source {
+            origin: "adapter",
+            root: "r",
+            revision: "first-party",
+            profile: "GeoSPARQL 1.1",
+        };
+        let inventory = |test: &str| {
+            let name = "geo/ogc-datatype";
+            let probe = |id: &str, group: &str, result: &str| {
+                Line::Case(
+                    CaseRecord::new(name, &source, &Pin::inline("r/m"), id)
+                        .kind("geometry API")
+                        .group(group)
+                        .observed(result),
+                )
+            };
+            let (inventory, findings) = Inventory::collect([
+                Line::Slice(SliceRecord::rust(
+                    name,
+                    "Row",
+                    "validation",
+                    "test",
+                    RowUnit::Apart,
+                    "e1",
+                )),
+                probe("valid", "A.17", "accepted"),
+                probe("invalid", test, "refused:geo-wkt-syntax"),
+            ]);
+            assert!(findings.is_empty(), "{findings:?}");
+            inventory
+        };
+        let table = super::release_table(&inventory("A.17")).expect("known test");
+        assert!(table.contains("| Geometry | A.10–37 | 1/28 | 2 | 2 | 0 | 1 |"));
+        let error = super::release_table(&inventory("A.56")).expect_err("outside Annex A");
+        assert!(error.contains("A.56"), "{error}");
+    }
+
     /// A name from a shard log reaches the filesystem only as a plain relative
     /// path under its fixture base: a parent or absolute name is refused even
     /// when the file it names exists, and a plain name of an existing file is
@@ -1001,6 +1178,66 @@ mod tests {
         assert!(contained(base, "../helper-census/Cargo.toml").is_none());
         assert!(contained(base, env!("CARGO_MANIFEST_DIR")).is_none());
         assert!(contained(base, "missing.rs").is_none());
+    }
+
+    /// Two parameters can skip on the same source line with the same reason.
+    /// A folded summary cannot establish the identity of either test.
+    #[test]
+    fn skipped_parameters_need_individual_node_ids() {
+        let python = &super::PYTHON_ROWS[1];
+        let root = purrdf_testkit::paths::workspace_root!();
+        let mut row = super::Row {
+            name: python.row.to_owned(),
+            source: "first-party".to_owned(),
+            passed: 0,
+            xskip: 2,
+            failed: 0,
+            scoreboard_missing: false,
+            log: "=== short test summary info ===\nSKIPPED [2] tests/test_acceptance_matrix.py:124: offline".to_owned(),
+        };
+        let mut findings = Vec::new();
+        let folded = super::pytest_lines(&row, python, &root, &mut findings);
+        assert!(
+            findings
+                .iter()
+                .any(|item| item.contains("folded pytest skip"))
+        );
+        assert!(
+            !folded
+                .iter()
+                .any(|line| matches!(line, super::Line::Case(_)))
+        );
+        findings.clear();
+        let node = "tests/test_acceptance_matrix.py::test_network";
+        row.log = format!(
+            "PASSED {node}[preamble]\n=== short test summary info ===\n\
+             SKIPPED {node}[x - a] - offline\nSKIPPED {node}[x - b] - offline\n\
+             PASSED {node}[x - c]"
+        );
+        let lines = super::pytest_lines(&row, python, &root, &mut findings);
+        assert!(findings.is_empty(), "{findings:?}");
+        let (inventory, errors) = Inventory::collect(lines);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            inventory
+                .cases()
+                .map(|case| (&case.id, case.grade, case.reason.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    &format!("{node}[x - a]"),
+                    super::Grade::Unattempted,
+                    "offline"
+                ),
+                (
+                    &format!("{node}[x - b]"),
+                    super::Grade::Unattempted,
+                    "offline"
+                ),
+                (&format!("{node}[x - c]"), super::Grade::Pass, ""),
+            ]
+        );
+        assert!(super::pytest_node("test[x] - y] - offline", super::Grade::Unattempted).is_none());
     }
 
     /// A libtest log that cargo coloured, as CI prints it, reads the same as

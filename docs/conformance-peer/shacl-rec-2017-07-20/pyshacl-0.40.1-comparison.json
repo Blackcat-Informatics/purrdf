@@ -1,0 +1,29 @@
+[
+  {
+    "case": "core/property/uniqueLang-002",
+    "kind": "grade",
+    "nativeObserved": "report:conforms",
+    "nativeGrade": "pass",
+    "peerObserved": "report:nonconforming",
+    "peerGrade": "fail",
+    "reason": "conforms mismatch: produced=false, expected=true"
+  },
+  {
+    "case": "sparql/node/prefixes-001",
+    "kind": "grade",
+    "nativeObserved": "report:nonconforming",
+    "nativeGrade": "pass",
+    "peerObserved": "crash",
+    "peerGrade": "fail",
+    "reason": "the engine returned crash (Exception)"
+  },
+  {
+    "case": "sparql/pre-binding/shapesGraph-001",
+    "kind": "grade",
+    "nativeObserved": "report:nonconforming",
+    "nativeGrade": "pass",
+    "peerObserved": "crash",
+    "peerGrade": "fail",
+    "reason": "the engine returned crash (NotImplementedError)"
+  }
+]

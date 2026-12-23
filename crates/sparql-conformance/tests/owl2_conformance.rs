@@ -71,26 +71,21 @@ const EXPECTED_EXCLUDED: usize = 220;
 /// entering the excluded set.
 const EXPECTED_EXCLUDED_NON_TERMINATING: usize = 0;
 
-/// The date and provenance of the measurement `census.tsv`'s `dl_probe`
-/// column records for every consistency-shaped case this corpus does not vendor.
+/// The measurement covers excluded consistency cases with an RDF/XML premise.
 const DL_PROBE: &str = "2026-08-10 release-build probe, one process per case, 40 s ceiling; \
      crates/sparql-conformance/entailment-suite/w3c-owl2-rl/PROVENANCE.md, census.tsv dl_probe";
 
 /// The case type a census row's `otest:` types make it for the DL lane.
-fn consistency_kind(otest_types: &str) -> String {
-    let types: Vec<&str> = otest_types.split(';').collect();
-    if types.contains(&"InconsistencyTest") {
-        "otest:InconsistencyTest".to_owned()
-    } else if types.contains(&"ConsistencyTest") {
-        "otest:ConsistencyTest".to_owned()
-    } else {
-        format!("otest:{}", types.first().copied().unwrap_or("none"))
-    }
+fn consistency_kind(row: &owl2_rl::CensusRow) -> String {
+    row.otest_types
+        .split(';')
+        .find(|name| matches!(*name, "ConsistencyTest" | "InconsistencyTest"))
+        .map_or_else(|| row.first_test_kind(), |name| format!("otest:{name}"))
 }
 
 /// One case record per upstream census entry: the graded cases with this run's
 /// answer, the consistency-shaped cases this corpus does not vendor as
-/// unattempted with their dated probe, and the other entries as inapplicable.
+/// unattempted with a dated probe where one ran, and the other entries as inapplicable.
 fn emit_case_records(summary: &owl2::Owl2Summary) {
     use purrdf_testkit::cases::{self, CaseRecord, Grade, RowUnit, SliceRecord, Source};
     let slice = "owl2/dl-consistency";
@@ -157,16 +152,26 @@ fn emit_case_records(summary: &owl2::Owl2Summary) {
                     .observed(observed)
                     .graded(grade, reason)
             }
-            "not-vendored" => CaseRecord::new(slice, &census_source, &census_pin, row.case.clone())
-                .kind(consistency_kind(&row.otest_types))
-                .observed(format!("probe:{}", row.dl_probe))
-                .graded(
-                    Grade::Unattempted,
-                    "a consistency-shaped case the DL corpus does not vendor",
-                )
-                .probe(DL_PROBE),
+            "not-vendored" => {
+                let record = CaseRecord::new(slice, &census_source, &census_pin, row.case.clone())
+                    .kind(consistency_kind(row));
+                if row.dl_probe == "no-rdfxml-premise" {
+                    record.observed("not-run").graded(
+                        Grade::Unattempted,
+                        "the case has no RDF/XML premise for the DL probe",
+                    )
+                } else {
+                    record
+                        .observed(format!("probe:{}", row.dl_probe))
+                        .graded(
+                            Grade::Unattempted,
+                            "a consistency-shaped case the DL corpus does not vendor",
+                        )
+                        .probe(DL_PROBE)
+                }
+            }
             other => CaseRecord::new(slice, &census_source, &census_pin, row.case.clone())
-                .kind(consistency_kind(&row.otest_types))
+                .kind(consistency_kind(row))
                 .observed("not-run")
                 .graded(
                     Grade::Inapplicable,
