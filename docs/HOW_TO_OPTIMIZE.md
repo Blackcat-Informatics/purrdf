@@ -191,7 +191,7 @@ Cost on each frontier:
 | `purrdf-regex` | [crates/regex/OPTIMIZATIONS.md](../crates/regex/OPTIMIZATIONS.md) | Shared programs, Boolean bitsets, ordered captures, execution budgets |
 | `purrdf-model` | [crates/model/OPTIMIZATIONS.md](../crates/model/OPTIMIZATIONS.md) | Borrowed scalars, static record names, inline JSON keys, shared CBOR byte arena, source edits, caller-owned sinks, bounded XML staging, bounded sync and async frames, indexed JSON records, vectorized dense fields and masked fixed-layout writes |
 | `purrdf-model-derive` | [crates/model-derive/OPTIMIZATIONS.md](../crates/model-derive/OPTIMIZATIONS.md) | Shared field analysis, compiler-native generation, typed field slots and flatten routing |
-| `purrdf-capnp` | [crates/capnp/OPTIMIZATIONS.md](../crates/capnp/OPTIMIZATIONS.md) | Borrowed terms, shared wire references, bounded result pages, direct builder writes |
+| `purrdf-capnp` | [crates/capnp/OPTIMIZATIONS.md](../crates/capnp/OPTIMIZATIONS.md) | Borrowed terms, shared wire references, bounded result pages, cached queryable packs, direct builder writes |
 | `purrdf-iri` | [crates/iri/OPTIMIZATIONS.md](../crates/iri/OPTIMIZATIONS.md) | Allocation-free `absolute_verdict`, borrowed `components`, single-allocation resolution without dot segments, `BaseIri::relativize`, `*_with_memory` variants |
 | `purrdf-xsd` | [crates/xsd/OPTIMIZATIONS.md](../crates/xsd/OPTIMIZATIONS.md) | `XsdDatatype::from_iri` once, memory-admitted parsing, prepared coefficients, explicit XSD 1.0 parsing |
 | `purrdf-events` | [crates/rdf-events/OPTIMIZATIONS.md](../crates/rdf-events/OPTIMIZATIONS.md) | Batch `quads` rows, skip forward-reference buffering, cancel early |

@@ -3,6 +3,7 @@
 //! Close the dictionary over source ids in postorder. Keep scalar bytes in
 //! one arena so a paged view can release each guard before the next read.
 
+use super::{CapacitySpace, PackLimits};
 use super::{DictEntry, EncodeError, EncodedDict, RDF_REIFIES, encode_values};
 use crate::ir::term::{StrRange, push_arena_str_with_memory};
 use crate::ir::term_walk::{Nested, try_fold_nested_with_memory};
@@ -11,6 +12,8 @@ use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
 struct Closure<'a, Id> {
     memory: Memory<'a, Resident>,
+    limits: PackLimits,
+    pending: usize,
     arena: Vec<u8>,
     entries: Vec<DictEntry<u64>>,
     slots: FastMap<Id, u64>,
@@ -18,10 +21,16 @@ struct Closure<'a, Id> {
 
 impl<Id: ViewTermId> Closure<'_, Id> {
     fn text(&mut self, s: &str) -> Result<StrRange<u64>, StorageError> {
+        self.limits.check(
+            CapacitySpace::PackText,
+            self.arena.len() as u128 + s.len() as u128,
+        )?;
         push_arena_str_with_memory(&mut self.arena, s, &mut self.memory)
     }
 
     fn add(&mut self, id: Id, entry: DictEntry<u64>) -> Result<u64, StorageError> {
+        self.limits
+            .check(CapacitySpace::PackTerms, self.entries.len() as u128 + 1)?;
         let slot = self.entries.len() as u64;
         self.slots
             .try_reserve(1)
@@ -48,7 +57,12 @@ impl<Id: ViewTermId> Closure<'_, Id> {
                 }
                 let guard = view.resolve(id).map_err(TermLookupError::Read)?;
                 let entry = match guard.term() {
-                    TermRef::Triple { s, p, o } => return Ok(Nested::Triple(s, p, o)),
+                    TermRef::Triple { s, p, o } => {
+                        this.pending += 1;
+                        this.limits
+                            .check(CapacitySpace::PackDepth, this.pending as u128)?;
+                        return Ok(Nested::Triple(s, p, o));
+                    }
                     TermRef::Iri(iri) => DictEntry::Iri(this.text(iri)?),
                     TermRef::Blank { label, scope } => DictEntry::Blank {
                         label: this.text(label)?,
@@ -86,7 +100,10 @@ impl<Id: ViewTermId> Closure<'_, Id> {
                 };
                 Ok(Nested::Leaf(this.add(id, entry)?))
             },
-            |this, id, s, p, o, _| Ok(this.add(id, DictEntry::Triple { s, p, o })?),
+            |this, id, s, p, o, _| {
+                this.pending -= 1;
+                Ok(this.add(id, DictEntry::Triple { s, p, o })?)
+            },
             |_, _, _| {},
             |error, _| EncodeError::Storage(error),
             &mut Memory::new(&mut Resident),
@@ -240,30 +257,41 @@ fn sort_object_chains(
 
 pub(super) fn collect<D: DatasetView>(
     view: &D,
+    limits: PackLimits,
 ) -> Result<super::Encoding<D::Id>, EncodeError<D::ReadError>> {
     let mut admission = Resident;
     let mut terms = Closure {
+        limits,
+        pending: 0,
         memory: Memory::new(&mut admission),
         arena: Vec::new(),
         entries: Vec::new(),
         slots: FastMap::default(),
     };
+    let mut count = 0u128;
     for q in view.quads().chain(view.annotation_quads()) {
+        count += 1;
+        limits.check(CapacitySpace::PackRows, count)?;
         for id in [q.s, q.p, q.o].into_iter().chain(q.g) {
             terms.visit(view, id)?;
         }
     }
-    let mut reifiers = view.reifier_quads().peekable();
-    if reifiers.peek().is_some() {
-        let iri = terms.text(RDF_REIFIES)?;
-        terms.memory.push(&mut terms.entries, DictEntry::Iri(iri))?;
-    }
-    for q in reifiers {
-        for id in [q.s, q.o].into_iter().chain(q.g) {
+    for q in view.reifier_quads() {
+        count += 1;
+        limits.check(CapacitySpace::PackRows, count)?;
+        for id in [q.s, q.p, q.o].into_iter().chain(q.g) {
             terms.visit(view, id)?;
         }
+        let predicate = terms.slots[&q.p] as usize;
+        if !matches!(
+            terms.entries[predicate].resolve(&terms.arena),
+            TermRef::Iri(RDF_REIFIES)
+        ) {
+            return Err(EncodeError::Source(TermLookupError::ForeignId));
+        }
     }
-    for g in view.named_graphs() {
+    for (index, g) in view.named_graphs().enumerate() {
+        limits.check(CapacitySpace::PackGraphs, index as u128 + 1)?;
         terms.visit(view, g)?;
     }
     Ok(terms.encode())

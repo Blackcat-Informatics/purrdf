@@ -68,7 +68,7 @@ what it uses.
 | Build, canonicalize and hash an RDF graph | [`purrdf-core`](#purrdf-core) |
 | Convert between Turtle, TriG, N-Triples, N-Quads, RDF/XML and JSON-LD | [`purrdf-rdf`](#purrdf-rdf) |
 | Ship a graph as Parquet or as a signed append-only file | [`purrdf-columnar`](#purrdf-columnar), [`purrdf-gts`](#purrdf-gts) |
-| Exchange typed RDF 1.2 terms and datasets in Cap’n Proto messages | [`purrdf-capnp`](#purrdf-capnp) |
+| Exchange typed RDF 1.2 terms, datasets and queryable snapshots in Cap’n Proto messages | [`purrdf-capnp`](#purrdf-capnp) |
 | Run SPARQL and write its results | [`purrdf-sparql-algebra`](#purrdf-sparql-algebra), [`purrdf-sparql-eval`](#purrdf-sparql-eval), [`purrdf-sparql-results`](#purrdf-sparql-results) |
 | Validate data against shapes | [`purrdf-shapes`](#purrdf-shapes), [`purrdf-shex`](#purrdf-shex), [`purrdf-validate`](#purrdf-validate) |
 | Run rules or reason over an ontology | [`purrdf-datalog`](#purrdf-datalog), [`purrdf-entail`](#purrdf-entail) |
@@ -393,7 +393,7 @@ The umbrella exposes the same types through `purrdf::regex`.
 
 ### `purrdf-capnp`
 
-**What it is.** A Cap’n Proto boundary for RDF 1.2 terms, datasets and
+**What it is.** A Cap’n Proto boundary for RDF 1.2 terms, datasets, snapshots and
 independently readable SPARQL result pages.
 
 **Why use it.** Inspect terms while a message still owns the text, import
@@ -404,7 +404,9 @@ solution order and distinguish continuation from source completion.
 **Its job inside PurRDF.** Supplies a portable schema and an adapter for
 independently generated nested term representations. The native builder
 validates terms and the evaluator supplies retained results and completion
-evidence. The crate does not define RPC or a queryable snapshot.
+evidence. A snapshot carries a complete pack in a Data field for direct
+queries and optional independent RDF verification. The crate leaves RPC
+to the application.
 
 **Outside PurRDF.** Use [the transport guide](../crates/capnp/README.md) to
 choose a borrowed, owned or direct builder operation.

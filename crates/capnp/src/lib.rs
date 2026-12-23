@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Cap’n Proto transport for RDF 1.2 values, datasets and SPARQL result pages.
+//! Cap’n Proto transport for RDF 1.2 values, datasets, queryable snapshots
+//! and SPARQL result pages.
 //!
 //! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/capnp.html>
 
@@ -46,6 +47,23 @@ pub mod results_capnp;
 )]
 pub mod terms_capnp;
 
+/// Bindings for a versioned pack snapshot.
+#[path = "generated/snapshot_capnp.rs"]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::expl_impl_clone_on_copy,
+    clippy::needless_pass_by_ref_mut,
+    clippy::semicolon_if_nothing_returned,
+    clippy::unnecessary_struct_initialization,
+    clippy::use_self,
+    clippy::used_underscore_binding,
+    reason = "These are generated bindings. The schema documents transport members."
+)]
+pub mod snapshot_capnp;
+
+mod snapshot;
+pub use snapshot::{PackLimits, PreparedSnapshot, Snapshot, SnapshotError};
 mod error;
 mod import;
 mod nested;
@@ -72,7 +90,7 @@ pub use page_cursor::{
 pub use page_owned::{OwnedPage, OwnedPagePayload, OwnedSolutions};
 pub use page_select::{AuxiliaryGraph, write_retained_select_page};
 pub use page_write::{graph_items, write_ask_page, write_graph_page};
-pub use read::{Document, Flat, Payload, Term, Unpacked, WireRef};
+pub use read::{Document, Flat, Packed, Payload, Term, Unpacked, WireRef};
 pub use write::{WriteError, WriteReceipt, write_dataset, write_term};
 
 /// The supported RDF transport schema version.
