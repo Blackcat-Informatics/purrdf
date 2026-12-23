@@ -1096,10 +1096,7 @@ fn canonical_artifact_use(command: &str, artifact: &str) -> bool {
     if parsed.separators.iter().any(|separator| separator != "|") {
         return false;
     }
-    let Some(first) = parsed.invocations.first() else {
-        return false;
-    };
-    canonical_artifact_invocation(first, artifact)
+    canonical_artifact_invocation(&parsed, artifact)
         && match parsed.invocations.as_slice() {
             [_] => true,
             [_, tail] => canonical_head_tail(tail),
@@ -1118,7 +1115,10 @@ fn canonical_head_tail(invocation: &[String]) -> bool {
     })
 }
 
-fn canonical_artifact_invocation(invocation: &[String], artifact: &str) -> bool {
+fn canonical_artifact_invocation(parsed: &ParsedShell, artifact: &str) -> bool {
+    let Some(invocation) = parsed.invocations.first() else {
+        return false;
+    };
     let Some((program, index)) = shell_program_with_index(invocation) else {
         return false;
     };
@@ -1136,8 +1136,13 @@ fn canonical_artifact_invocation(invocation: &[String], artifact: &str) -> bool 
                 && !invocation_has_redirection(invocation)
         }
         "python" | "python3" => {
-            (arguments.first().is_some_and(|value| *value == artifact)
-                && !invocation_has_redirection(invocation))
+            let extracts_zip = matches!(arguments.as_slice(), ["-I", "-m", "zipfile", "-e", source, _]
+                if *source == artifact)
+                && parsed.fixed_operands[0].iter().all(|fixed| *fixed)
+                && parsed.runtime_expansions[0].get(5) == Some(&artifact.contains('$'));
+            let reads_artifact =
+                arguments.first().is_some_and(|value| *value == artifact) || extracts_zip;
+            (reads_artifact && !invocation_has_redirection(invocation))
                 || arguments
                     .strip_prefix(&["-m", "pip", "install"])
                     .is_some_and(|arguments| pip_install_reads(arguments, artifact))

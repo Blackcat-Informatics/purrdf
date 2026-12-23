@@ -114,9 +114,8 @@ crates.
 
 ## Cutting a release
 
-Prepare the release bump on an isolated branch, using the `make` helpers to
-keep the three lanes aligned. Merge the reviewed release changes before cutting
-tags from a clean, synchronized `main`:
+Prepare the release bump on an isolated branch. Use the `make` helpers to
+keep the three lanes aligned, and select a reviewed commit for all three tags.
 
 Rename the changelog's Unreleased section to the release version and date, and
 write the reviewed short summary at `docs/releases/<version>.md`. Use
@@ -136,33 +135,20 @@ make capi-check
 # 4. Stage only the reviewed bump, header, changelog and summary, then commit.
 git commit -m "chore(release): 0.2.2"
 
-# 5. After merging the release PR, use up-to-date main for the gated tag push.
+# 5. Use the fetched origin/main tip.
 make release-tags VERSION=0.2.2
+
+# Set release_commit to the full hash of the reviewed release tree first.
+make release-tags VERSION=0.2.2 RELEASE_COMMIT="${release_commit:?}"
 ```
 
-`make release-tags` refuses to run unless the working tree is clean, the
-branch is `main` and synchronized with `origin/main`, the version and crates.io
-record/lock checks pass, `VERSION` matches the tree, the full changelog section
-and validated reviewed summary exist, and none of the three tags already exists
-locally or remotely. It then
-runs these gates in order:
-
-1. `make check`: the Rust and wasm workspace gate and repository hygiene.
-2. `make capi-check`: the C-ABI header check and linked C smoke.
-3. `make pytest`: the native Python binding suite.
-4. `make python-release-check`: build and audit both Python wheel/sdist pairs,
-   check them with the pinned publisher tools, and install them together.
-5. `make wasm-pkg-test`: the optimized size-gated npm/wasm package tests.
-6. `make capi-bundle`: build and audit the native C distribution, including
-   recipient notices and relocated linked smoke.
-
-Only after every surface passes does it recheck the clean synchronized state
-and atomically push the `rust-v`, `py-v`, and `npm-v` tags together. No tag is
-created before the complete cross-surface preflight passes. Each tag triggers
-its own lane, and the cargo lane additionally publishes a GitHub Release using
-the committed reviewed summary in `docs/releases/<version>.md`, linked to the
-complete changelog. The shared checker validates the exact version and 64 KiB
-UTF-8 size ceiling before tags and publication; no notes are truncated.
+`make release-tags` captures one commit, checks the version in its Git tree,
+and atomically pushes the annotated `rust-v`, `py-v`, and `npm-v` tags with the
+requested version. Existing release tags stop the command. Each tag starts
+its hosted qualification and publication workflow. The Cargo workflow also
+publishes a GitHub Release using the committed review summary and full
+changelog link. The summary validator checks the exact version and 64 KiB
+UTF-8 size ceiling before publication.
 
 The GitHub Release attaches `purrdf-source-<version>.tar.gz` from the exact
 Rust release tag. The archive and its license receipt are both listed in
