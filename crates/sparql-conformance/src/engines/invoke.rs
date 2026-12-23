@@ -42,7 +42,7 @@ pub trait Adapter {
     fn invoke(&self, request: &Value) -> Result<Reply, EngineError>;
 }
 
-/// One engine reply: the JSON document and the process facts around it.
+/// One engine reply after the transport has checked the process outcome.
 #[derive(Debug, Clone)]
 pub struct Reply {
     /// The reply document.
@@ -362,31 +362,34 @@ fn exited(
     stdout: &[u8],
     stderr: &[u8],
 ) -> Result<Reply, EngineError> {
-    let parsed = json::read_slice(stdout, json::Limits::DEFAULT);
-    if parsed.is_err()
-        && let Err(error) = sent
+    if let Err(error) = sent
         && error.kind() != io::ErrorKind::BrokenPipe
     {
         return Err(EngineError::io(format!("send request to {engine}"), error));
     }
-    match parsed {
-        Ok(value) => Ok(Reply { value }),
-        Err(error) => Ok(Reply {
-            value: Value::object([
-                ("kind", Value::from("crash")),
-                (
-                    "message",
-                    Value::from(
-                        format!(
-                            "exit {code:?}, no JSON reply ({error}); stderr: {}",
-                            tail(&String::from_utf8_lossy(stderr))
-                        )
-                        .as_str(),
-                    ),
-                ),
-            ]),
-        }),
-    }
+    let detail = match json::read_slice(stdout, json::Limits::DEFAULT) {
+        // A nonzero exit can carry a structured refusal or crash.
+        // Only a clean exit can deliver a result to a grader.
+        Ok(value) => {
+            let failure = matches!(
+                value.get("kind").and_then(Value::as_str),
+                Some("refusal" | "crash" | "syntax-rejection" | "unsupported" | "timeout")
+            );
+            if code == Some(0) || (code.is_some() && failure) {
+                return Ok(Reply { value });
+            }
+            "process failed after a JSON reply".to_owned()
+        }
+        Err(error) => format!("no JSON reply ({error})"),
+    };
+    let diagnostics = String::from_utf8_lossy(stderr);
+    let message = format!("exit {code:?}, {detail}; stderr: {}", tail(&diagnostics));
+    Ok(Reply {
+        value: Value::object([
+            ("kind", Value::from("crash")),
+            ("message", Value::from(message.as_str())),
+        ]),
+    })
 }
 
 fn protocol(engine: &Engine, detail: &str) -> EngineError {
@@ -437,9 +440,16 @@ mod tests {
             refusal.value.get("kind").and_then(Value::as_str),
             Some("refusal")
         );
-        assert!(matches!(
-            reply(Err(ErrorKind::PermissionDenied.into()), b""),
-            Err(EngineError::Io { .. })
-        ));
+        for (code, kind) in [(Some(0), "report"), (Some(1), "crash"), (None, "crash")] {
+            let report = exited("peer", Ok(()), code, br#"{"kind":"report"}"#, b"")
+                .expect("collected report");
+            assert_eq!(report.value.get("kind").and_then(Value::as_str), Some(kind));
+        }
+        for bytes in [b"".as_slice(), br#"{"kind":"refusal"}"#] {
+            assert!(matches!(
+                reply(Err(ErrorKind::PermissionDenied.into()), bytes),
+                Err(EngineError::Io { .. })
+            ));
+        }
     }
 }

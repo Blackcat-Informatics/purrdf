@@ -61,6 +61,8 @@
 //! Run with `--nocapture` for the per-manifest-section scoreboard:
 //! `cargo test -p purrdf-shapes --test w3c_conformance -- --nocapture`
 
+#[path = "support/shacl10_source.rs"]
+mod shacl10_source;
 #[path = "support/w3c_earl.rs"]
 mod w3c_earl;
 
@@ -104,18 +106,7 @@ const SPEC_CONTRADICTED: &[(&str, &str)] = &[];
 /// [`SPEC_CONTRADICTED`] pinned by count.
 const SPEC_CONTRADICTED_COUNT: usize = 0;
 
-/// The law the vendored W3C entries are graded under: the Recommendation they test.
-/// The pySHACL commit the vendored DASH tests of `vectors/shacl/af` come from.
-const DASH_COMMIT: &str = "5b46638cadde2e32efaed0ee53fc2545d5c0a179";
-/// The `af/` entries this repository authors, whatever else the directory holds.
-const AF_FIRST_PARTY: [&str; 3] = [
-    "node-by-expression-001",
-    "node-expr-shnex-001",
-    "node-expr-shnex-002",
-];
-
-/// The first-party `af/` seam exercises SHACL-AF, which the Recommendation does not
-/// define, and keeps the compatibility law.
+/// The W3C cases use the Recommendation. The AF cases keep the compatibility profile.
 const LAW: purrdf_shapes::ShaclProfile = purrdf_shapes::ShaclProfile::REC_20170720;
 
 /// This suite's report: its file, the full commit of the vendored suite, and the
@@ -135,14 +126,14 @@ const SCOPE_FAILED_LABEL: &str = "spec-contradicted";
 struct Graded {
     id: String,
     section: String,
-    first_party: bool,
+    advanced_features: bool,
     result: Result<(), String>,
     /// What the engine did, independent of the grade.
     observed: &'static str,
     /// The file that declares the entry.
     file: std::path::PathBuf,
-    /// The dated law the entry is graded under.
-    profile: &'static str,
+    /// The suite and profile used to grade this entry.
+    source: purrdf_testkit::cases::Source<'static>,
 }
 
 /// Every discovered case, graded exactly once per harness binary.
@@ -150,7 +141,7 @@ fn graded() -> &'static [Graded] {
     static GRADED: std::sync::OnceLock<Vec<Graded>> = std::sync::OnceLock::new();
     GRADED.get_or_init(|| {
         let mut tests = w3c_cases();
-        for tc in tests.iter_mut().filter(|tc| !tc.first_party) {
+        for tc in tests.iter_mut().filter(|tc| !tc.advanced_features) {
             tc.profile = LAW;
         }
         // Engine panics are caught by `report_grading::no_panic` and reported as
@@ -164,11 +155,11 @@ fn graded() -> &'static [Graded] {
                 Graded {
                     id: tc.id.clone(),
                     section: tc.section.clone(),
-                    first_party: tc.first_party,
+                    advanced_features: tc.advanced_features,
                     result,
                     observed,
                     file: tc.manifest_path.clone(),
-                    profile: tc.profile.id(),
+                    source: shacl10_source::source(tc),
                 }
             })
             .collect();
@@ -178,12 +169,12 @@ fn graded() -> &'static [Graded] {
 }
 
 /// The entries a SHACL 2017 EARL report covers: the vendored W3C entries, not the
-/// first-party `af/` seam.
+/// Advanced Features cases.
 fn scope_entries(graded: &[Graded]) -> Vec<w3c_earl::Entry<'_>> {
     let spec: BTreeMap<&str, &str> = SPEC_CONTRADICTED.iter().copied().collect();
     graded
         .iter()
-        .filter(|g| !g.first_party)
+        .filter(|g| !g.advanced_features)
         .map(|g| w3c_earl::Entry {
             id: &g.id,
             result: &g.result,
@@ -220,7 +211,7 @@ fn scoreboard() -> Scoreboard {
         );
     }
     w3c_earl::check_spec_table(SPEC_CONTRADICTED, SPEC_CONTRADICTED_COUNT, |id| {
-        graded.iter().any(|g| g.id == id && !g.first_party)
+        graded.iter().any(|g| g.id == id && !g.advanced_features)
     })
     .unwrap_or_else(|error| panic!("{error}"));
     let spec: BTreeMap<&str, &str> = SPEC_CONTRADICTED.iter().copied().collect();
@@ -254,7 +245,7 @@ fn scoreboard() -> Scoreboard {
             }
             w3c_earl::Class::SpecContradicted => board.spec_contradicted += 1,
         }
-        if !g.first_party {
+        if !g.advanced_features {
             if class == w3c_earl::Class::Xfailed {
                 // The EARL-scope line labels every failure spec-contradicted.
                 board.errors.push(format!(
@@ -282,11 +273,11 @@ fn scope_line() -> String {
 /// The matrix row both approved slices reconcile with.
 const ROW: &str = "SHACL Core + SHACL-SPARQL";
 
-/// The vendored W3C entries, the first-party `af/` seam and the proposed
+/// The vendored W3C entries, the Advanced Features cases and the proposed
 /// entries no manifest includes, each its own slice: the first two make up the
 /// row, the third is reported beside it.
 fn emit_case_records(graded: &[Graded]) {
-    use purrdf_testkit::cases::{self, CaseRecord, RowUnit, SliceRecord, Source};
+    use purrdf_testkit::cases::{self, CaseRecord, RowUnit, SliceRecord};
     let engine = env!("CARGO_PKG_VERSION");
     let xfail: BTreeMap<&str, &str> = XFAIL.iter().copied().collect();
     let spec: BTreeMap<&str, &str> = SPEC_CONTRADICTED.iter().copied().collect();
@@ -305,27 +296,17 @@ fn emit_case_records(graded: &[Graded]) {
         .emit();
     }
     for g in graded {
-        let (slice, origin, revision) = if g.first_party {
-            if AF_FIRST_PARTY.iter().any(|stem| g.id.ends_with(stem)) {
-                ("shacl10/af", "first-party SHACL-AF seam", "first-party")
-            } else {
-                ("shacl10/af", "RDFLib/pySHACL DASH tests", DASH_COMMIT)
-            }
+        let slice = if g.advanced_features {
+            "shacl10/af"
         } else {
-            ("shacl10/w3c", "W3C data-shapes", W3C_SUITE_COMMIT)
-        };
-        let source = Source {
-            origin,
-            root: "vectors/shacl",
-            revision,
-            profile: g.profile,
+            "shacl10/w3c"
         };
         let (grade, reason) = w3c_earl::record_grade(
             &g.result,
             xfail.get(g.id.as_str()).copied(),
             spec.get(g.id.as_str()).copied(),
         );
-        CaseRecord::new(slice, &source, &cases::pin(&g.file), g.id.clone())
+        CaseRecord::new(slice, &g.source, &cases::pin(&g.file), g.id.clone())
             .kind("sht:Validate")
             .group(g.section.clone())
             .observed(g.observed)
@@ -456,7 +437,7 @@ fn the_2017_suite_commit_is_the_vendored_one() {
 fn spec_contradicted_entries_fail_unamended() {
     let graded = graded();
     w3c_earl::check_spec_table(SPEC_CONTRADICTED, SPEC_CONTRADICTED_COUNT, |id| {
-        graded.iter().any(|g| g.id == id && !g.first_party)
+        graded.iter().any(|g| g.id == id && !g.advanced_features)
     })
     .expect("the table is well formed");
     for (id, _) in SPEC_CONTRADICTED {
@@ -478,12 +459,12 @@ fn w3c_2017_earl_support_behaviour() {
     w3c_earl::check_write_errors();
 }
 
-/// The 2017 subset is the 120 vendored `core/` and `sparql/` entries, found by the
-/// discovery field and not by a path: the first-party `af/` seam is the rest.
+/// The 2017 subset contains the 120 vendored `core/` and `sparql/` entries.
+/// Check the discovery flag against the paths of both subsets.
 #[test]
 fn w3c_2017_subset_is_the_vendored_entries() {
     let graded = graded();
-    let subset: Vec<&Graded> = graded.iter().filter(|g| !g.first_party).collect();
+    let subset: Vec<&Graded> = graded.iter().filter(|g| !g.advanced_features).collect();
     assert_eq!(subset.len(), W3C_SUBSET_CASES);
     assert_eq!(
         graded.len() - subset.len(),
@@ -498,15 +479,14 @@ fn w3c_2017_subset_is_the_vendored_entries() {
     assert!(
         graded
             .iter()
-            .filter(|g| g.first_party)
+            .filter(|g| g.advanced_features)
             .all(|g| g.id.starts_with("af/")),
-        "the first-party entries are af/"
+        "the Advanced Features entries are af/"
     );
 }
 
-/// Exactly the 120 vendored entries are assertions, once each, every one
-/// `earl:automatic`; the first-party entries and the proposed entry no manifest
-/// includes are absent; each outcome is the unamended grade.
+/// Every W3C manifest entry yields one `earl:automatic` assertion with
+/// its unamended grade. Advanced Features and the unlisted case stay out.
 #[test]
 fn w3c_2017_earl_covers_the_subset_and_nothing_else() {
     let written =
@@ -521,7 +501,7 @@ fn w3c_2017_earl_covers_the_subset_and_nothing_else() {
     );
     let subset: std::collections::BTreeSet<&str> = graded()
         .iter()
-        .filter(|g| !g.first_party)
+        .filter(|g| !g.advanced_features)
         .map(|g| g.id.as_str())
         .collect();
     assert_eq!(
@@ -531,7 +511,7 @@ fn w3c_2017_earl_covers_the_subset_and_nothing_else() {
             .collect::<std::collections::BTreeSet<_>>(),
         subset
     );
-    for g in graded().iter().filter(|g| !g.first_party) {
+    for g in graded().iter().filter(|g| !g.advanced_features) {
         assert_eq!(
             written[&g.id].outcome,
             if g.result.is_ok() {

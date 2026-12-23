@@ -76,7 +76,9 @@ use std::sync::Arc;
 
 use purrdf_shapes::engine::ValidationOptions;
 use purrdf_shapes::model::sh;
-use purrdf_shapes::report::{ConformanceDisallows, ValidationReport, ValidationResult};
+use purrdf_shapes::report::{
+    CompleteValidationError, ConformanceDisallows, ValidationReport, ValidationResult,
+};
 
 use std::collections::BTreeSet;
 
@@ -129,17 +131,12 @@ impl std::error::Error for RecGradingError {
     }
 }
 
-/// The shapes graph a case loads: its dataset, and the shapes the loader built from
-/// it — or the loader's TYPED error. The outer `Err` is a file that cannot be read or
-/// Turtle that does not parse.
-type LoadedShapes = (
-    Arc<purrdf_rdf::RdfDataset>,
-    Result<purrdf_shapes::shapes::Shapes, purrdf_shapes::ShapesError>,
-);
+type ValidationAttempt = Result<ValidationReport, CompleteValidationError>;
 
-/// Read and parse a case's shapes graph and load it with an empty import table: no
-/// vendored case's `owl:imports` sits on an import anchor, so none needs a document.
-fn load_shapes(tc: &W3cCase) -> Result<LoadedShapes, String> {
+/// Read both graphs and the requested options before grading any refusal.
+/// The outer error belongs to the fixture. Only the inner result comes
+/// from SHACL admission or execution.
+fn attempt_validation(tc: &W3cCase) -> Result<ValidationAttempt, String> {
     let shapes_text = fs::read_to_string(&tc.shapes_path)
         .map_err(|e| format!("cannot read shapes {}: {e}", tc.shapes_path.display()))?;
     let purrdf_shapes::text_ingest::TurtleDocument {
@@ -160,6 +157,18 @@ fn load_shapes(tc: &W3cCase) -> Result<LoadedShapes, String> {
                 .join("; ")
         )
     })?;
+    let data = if tc.data_path == tc.shapes_path {
+        None
+    } else {
+        Some(
+            super::parse_turtle_file(&tc.data_path)
+                .map_err(|e| format!("data graph parse error: {e}"))?,
+        )
+    };
+    let disallows = (!tc.conformance_disallows.is_empty())
+        .then(|| ConformanceDisallows::from_iris(&tc.conformance_disallows))
+        .transpose()
+        .map_err(|e| format!("the expected report's sh:conformanceDisallows: {e}"))?;
     let shapes = if tc.profile == purrdf_shapes::profile::ShaclProfile::LEGACY {
         purrdf_shapes::shapes::from_dataset_with_base(
             &shapes_dataset,
@@ -169,6 +178,7 @@ fn load_shapes(tc: &W3cCase) -> Result<LoadedShapes, String> {
             tc.shapes_graph_iri.clone(),
             &purrdf_shapes::ShapesImports::new(),
         )
+        .map_err(CompleteValidationError::Shapes)
     } else {
         purrdf_shapes::shapes::from_dataset_with_options(
             &shapes_dataset,
@@ -179,44 +189,43 @@ fn load_shapes(tc: &W3cCase) -> Result<LoadedShapes, String> {
             &purrdf_shapes::ShapesImports::new(),
             &ValidationOptions::default().with_profile(tc.profile),
         )
-        .map_err(|error| match error {
-            purrdf_shapes::report::CompleteValidationError::Shapes(error) => error,
-            other => purrdf_shapes::ShapesError::Invalid(other.to_string()),
-        })
     };
-    Ok((shapes_dataset, shapes))
+    Ok(shapes.and_then(|mut shapes| {
+        if let Some(disallows) = disallows {
+            shapes.set_validation_options(
+                ValidationOptions::default()
+                    .with_profile(tc.profile)
+                    .with_conformance_disallows(disallows),
+            );
+        }
+        purrdf_shapes::engine::validate_dataset_with_shapes_graph(
+            data.as_deref().unwrap_or(&shapes_dataset),
+            &shapes,
+            tc.shapes_graph_iri.as_deref(),
+        )
+        .map_err(CompleteValidationError::Shapes)
+    }))
 }
 
-/// Load graphs, run the engine. `Err` carries the parse/validation error.
+/// Load both graphs and validate the data.
+///
+/// # Errors
+/// Returns the fixture or validation diagnostic on failure.
 pub fn validate_case(tc: &W3cCase) -> Result<ValidationReport, String> {
-    let (shapes_dataset, shapes) = load_shapes(tc)?;
-    let shapes = shapes.map_err(|e| format!("shapes parse error: {e}"))?;
-    let shapes_graph_iri = tc.shapes_graph_iri.as_deref();
+    attempt_validation(tc)?.map_err(|e| format!("validation error: {e}"))
+}
 
-    let data_dataset = if tc.data_path == tc.shapes_path {
-        shapes_dataset
-    } else {
-        super::parse_turtle_file(&tc.data_path)
-            .map_err(|e| format!("data graph parse error: {e}"))?
-    };
-
-    let mut shapes = shapes;
-    if !tc.conformance_disallows.is_empty() {
-        let disallows = ConformanceDisallows::from_iris(&tc.conformance_disallows)
-            .map_err(|e| format!("the expected report's sh:conformanceDisallows: {e}"))?;
-        shapes.set_validation_options(
-            ValidationOptions::default()
-                .with_profile(tc.profile)
-                .with_conformance_disallows(disallows),
-        );
+fn is_refusal(mut error: &CompleteValidationError) -> bool {
+    while let CompleteValidationError::RuleExecution { cause, .. } = error {
+        error = cause;
     }
-
-    purrdf_shapes::engine::validate_dataset_with_shapes_graph(
-        data_dataset.as_ref(),
-        &shapes,
-        shapes_graph_iri,
-    )
-    .map_err(|e| format!("validation error: {e}"))
+    match error {
+        CompleteValidationError::Shapes(cause) => {
+            cause.failure_class() != purrdf_shapes::FailureClass::Processor
+        }
+        CompleteValidationError::Admission(_) | CompleteValidationError::Semantic(_) => true,
+        _ => false,
+    }
 }
 
 /// The two report checks beyond the tuple multiset (see the module docs): the
@@ -744,9 +753,9 @@ pub fn run_validate_case(tc: &W3cCase) -> Result<(), String> {
 
 /// Grade one case as [`run_validate_case`] does, and name what the engine did
 /// independently of the grade: `report:conforms` or `report:nonconforming`
-/// for a produced report, `refused` for a load or validation error (an
-/// expected `sht:Failure` passes on it), and `panicked` for an engine panic,
-/// which fails whatever the case expects.
+/// for a produced report and `refused` for a SHACL refusal. Only a refusal
+/// can satisfy `sht:Failure`. Fixture errors (`not-run`), processor errors
+/// (`engine-failure`) and panics (`panicked`) fail every expectation.
 pub fn run_validate_case_observed(tc: &W3cCase) -> (Result<(), String>, &'static str) {
     grade_against_observed(tc, &tc.expected)
 }
@@ -764,9 +773,14 @@ pub fn grade_against_observed(
     tc: &W3cCase,
     expected: &Expected,
 ) -> (Result<(), String>, &'static str) {
-    match guarded(|| validate_case(tc)) {
+    match guarded(|| attempt_validation(tc)) {
         Guarded::Panicked(message) => (Err(message), "panicked"),
-        Guarded::Returned(report) => {
+        Guarded::Returned(Err(message)) => (Err(message), "not-run"),
+        Guarded::Returned(Ok(Err(error))) if !is_refusal(&error) => {
+            (Err(error.to_string()), "engine-failure")
+        }
+        Guarded::Returned(Ok(attempt)) => {
+            let report = attempt.map_err(|error| error.to_string());
             let observed = observed_of(&report);
             (grade_report(tc, expected, report), observed)
         }
@@ -1003,6 +1017,39 @@ mod tests {
                 .expect_err("malformed required field fails");
             assert!(error.to_string().contains(diagnosis), "{error}");
         }
+    }
+
+    /// An unreadable companion cannot satisfy a negative case, even if
+    /// the shapes alone already violate a pre-binding restriction.
+    #[test]
+    fn an_expected_refusal_requires_readable_fixtures() {
+        let mut case = crate::w3c_cases()
+            .into_iter()
+            .find(|case| case.id == "sparql/pre-binding/unsupported-sparql-001")
+            .expect("pre-binding fixture");
+        case.profile = purrdf_shapes::ShaclProfile::REC_20170720;
+        assert_eq!(
+            super::run_validate_case_observed(&case),
+            (Ok(()), "refused")
+        );
+        let data = case.data_path.clone();
+        case.data_path = data.with_extension("missing");
+        assert!(matches!(
+            super::run_validate_case_observed(&case),
+            (Err(_), "not-run")
+        ));
+        case.data_path = data;
+        case.shapes_path.set_extension("missing");
+        assert!(matches!(
+            super::run_validate_case_observed(&case),
+            (Err(_), "not-run")
+        ));
+        let failure = purrdf_shapes::ProcessorFailure::Internal {
+            what: "fixture".to_owned(),
+        };
+        let stopped =
+            super::CompleteValidationError::Shapes(purrdf_shapes::ShapesError::Processor(failure));
+        assert!(!super::is_refusal(&stopped));
     }
 
     /// A panic is kept apart from a returned error, so it can never stand in

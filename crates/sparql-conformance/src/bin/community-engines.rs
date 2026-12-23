@@ -13,15 +13,18 @@
 //!   `evidence.json` and `run.json`.
 //! * `community-engines replay-shacl WORKSPACE ENGINE_DIRECTORY NEW_OUTPUT_DIRECTORY`
 //!   replays the committed SHACL 2017 W3C case inventory through each engine.
+//! * `community-engines replay-rdfc WORKSPACE PEER_DIRECTORY NEW_OUTPUT_DIRECTORY`
+//!   saves the peer's canonical bytes and fails on any difference from the W3C files.
 //!
 //! A `run` first drives each adapter with the written integers `"01"` and `"1"`
 //! and refuses an adapter that answers them as one value, before it reads the
 //! corpus.
 //!
-//! The lane is report-only: a disagreement is evidence, not a failure. The exit
+//! The community corpus lane records disagreements as evidence. Its exit
 //! status is nonzero only when acquisition or a run cannot complete, or when the
 //! triage ledger misses a disagreement or names one that did not occur.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -29,8 +32,11 @@ use purrdf_conformance_kit::outcome::{AssertorDescription, DescriptionTerm, to_e
 use purrdf_iri::vocab::{earl, rdfs};
 use purrdf_lex::json::{self, Value, record::ToJson};
 use purrdf_sparql_conformance::community::{Corpus, earl_report};
-use purrdf_sparql_conformance::engines::{self, Engine, Engines, Triage};
+use purrdf_sparql_conformance::engines::{self, Engine, EngineError, Engines, Triage};
+use purrdf_testkit::vectors::sha256_hex;
 
+#[path = "community-engines/rdfc_replay.rs"]
+mod rdfc_replay;
 #[path = "community-engines/shacl_replay.rs"]
 mod shacl_replay;
 
@@ -47,6 +53,60 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+const ARTIFACT_BYTES: usize = 1 << 20;
+
+fn io_at(path: &Path, source: std::io::Error) -> EngineError {
+    EngineError::Io {
+        context: path.display().to_string(),
+        source,
+    }
+}
+
+fn canonical_path(path: &Path) -> Result<PathBuf, EngineError> {
+    path.canonicalize().map_err(|source| io_at(path, source))
+}
+
+// Retain a readable prefix and the identity of the complete diagnostic.
+fn retain_evidence(text: String, limit: usize) -> String {
+    if text.len() <= limit {
+        return text;
+    }
+    let prefix = &text[..text.floor_char_boundary(limit)];
+    format!(
+        "{prefix}… [truncated, SHA-256 {}]",
+        sha256_hex(text.as_bytes())
+    )
+}
+
+fn check_artifact_size(path: &Path, size: usize) -> Result<(), EngineError> {
+    if size > ARTIFACT_BYTES {
+        return Err(io_at(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("artifact exceeds the replay publication limit of {ARTIFACT_BYTES} bytes"),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn write_artifact(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
+    check_artifact_size(path, bytes.len())?;
+    std::fs::File::create_new(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|source| io_at(path, source))
+}
+
+fn native_slice(workspace: &Path, slice: &str) -> Result<purrdf_testkit::cases::Inventory, String> {
+    let path = workspace.join("docs/conformance-cases.tsv");
+    let input =
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    purrdf_testkit::cases::Inventory::parse(&input)
+        .and_then(|inventory| inventory.export(slice))
+        .map_err(|error| error.to_string())
 }
 
 /// What every engine's run shares.
@@ -196,11 +256,15 @@ fn main() -> ExitCode {
         (Some("replay-shacl"), [workspace, engine_directory, output]) => {
             shacl_replay::run(workspace, engine_directory, output)
         }
+        (Some("replay-rdfc"), [workspace, engine_directory, output]) => {
+            rdfc_replay::run(workspace, engine_directory, output)
+        }
         _ => {
             eprintln!(
                 "usage: community-engines acquire PIN_DIRECTORY NEW_ENGINE_DIRECTORY\n       \
                  community-engines run CORPUS ENGINE_DIRECTORY TRIAGE_FILE NEW_OUTPUT_DIRECTORY\n       \
-                 community-engines replay-shacl WORKSPACE ENGINE_DIRECTORY NEW_OUTPUT_DIRECTORY"
+                 community-engines replay-shacl WORKSPACE ENGINE_DIRECTORY NEW_OUTPUT_DIRECTORY\n       \
+                 community-engines replay-rdfc WORKSPACE PEER_DIRECTORY NEW_OUTPUT_DIRECTORY"
             );
             return ExitCode::from(2);
         }

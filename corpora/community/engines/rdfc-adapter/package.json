@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "rdf-canonize": "5.0.0",
+    "setimmediate": "1.0.5"
+  }
+}

@@ -1,23 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Print `purrdf-geo`'s cross-target determinism digest, natively.
+//! Grade native geometry results for the conformance matrix.
+//! See `purrdf_geo::determinism` for the serialized bytes the digest covers.
+//! The geo-kernel example `qualify_determinism` checks cross-target identity.
 //!
-//! The native half of `scripts/check-geo-determinism.sh`, which compares this
-//! number against the one the same function produces under
-//! `wasm32-unknown-unknown`. See `purrdf_geo::determinism` for what the digest
-//! covers and why it is folded over serialized bytes.
-//!
-//! Deliberately an example rather than a test, so the harness can read one clean
-//! line of stdout without parsing a test runner's output format.
-
-//! It also reports one case record per corpus member. The digest is one value
+//! The matrix reads the digest and corpus size directly from standard output.
+//! It also receives one case record per corpus member. The digest is one value
 //! over the whole corpus, so every member carries the same verdict: the digest
 //! compared with the golden pinned in `tests/determinism.rs`.
+//! Independent spatial queries and datatype checks have separate case records.
+
+#[path = "geo_digest/ogc.rs"]
+mod ogc;
 
 use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source, pin};
 
 const SLICE: &str = "geo/determinism";
+const ROW: &str = "GeoSPARQL 1.1 determinism corpus";
 
 /// The golden digest, read from the test that pins it.
 fn golden() -> Option<u64> {
@@ -38,7 +38,7 @@ fn main() {
     println!("corpus_len={}", purrdf_geo::determinism::corpus_len());
     SliceRecord::rust(
         SLICE,
-        "GeoSPARQL 1.1 determinism corpus",
+        ROW,
         "corpus geometry",
         "corpus",
         RowUnit::Case,
@@ -80,4 +80,10 @@ fn main() {
                 .emit(),
         }
     }
+    ogc::run();
+    assert_eq!(
+        golden,
+        Some(digest),
+        "missing or different native geometry digest"
+    );
 }

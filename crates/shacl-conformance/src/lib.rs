@@ -70,7 +70,7 @@ use purrdf_shapes::term::{NamedNode, Term, term_id_to_native};
 
 // ── Corpus locations ──────────────────────────────────────────────────────────
 
-/// The vendored W3C data-shapes suite plus the first-party `af/` seam.
+/// The vendored W3C data-shapes suite plus the Advanced Features cases.
 pub const VECTORS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vectors/shacl");
 
 /// The commit of `w3c/data-shapes` the vendored SHACL 1.0 suite was taken from
@@ -79,7 +79,7 @@ pub const W3C_SUITE_COMMIT: &str = "b59a977a336fd7e99a1312318923fc2ceaca7ba8";
 
 /// Exact number of vendored W3C entries (`core/` and `sparql/`) among the
 /// [`W3C_TOTAL_CASES`], the scope of a SHACL 2017 EARL report; the rest are the
-/// first-party `af/` seam ([`W3cCase::first_party`]).
+/// Advanced Features cases ([`W3cCase::advanced_features`]).
 pub const W3C_SUBSET_CASES: usize = 120;
 
 /// The first-party numbered-case corpus.
@@ -262,10 +262,8 @@ pub struct W3cCase {
     /// validity once per shapes file, which a dated law's extra refusals would
     /// confound, so it runs the compatibility law.
     pub profile: purrdf_shapes::profile::ShaclProfile,
-    /// Whether the case belongs to the first-party `af/` seam rather than to the
-    /// vendored W3C suite. Set by [`w3c_cases`]; every other discovery path leaves
-    /// it `false`.
-    pub first_party: bool,
+    /// True only for entries under the Advanced Features manifest.
+    pub advanced_features: bool,
 }
 
 /// One numbered case directory from the first-party corpus.
@@ -388,20 +386,13 @@ pub fn w3c_cases() -> Vec<W3cCase> {
     let mut cases: Vec<W3cCase> = Vec::new();
     collect_manifest(&root.join("manifest.ttl"), &root, &mut cases);
 
-    // First-party AF (Advanced Features) seam: the vendored root manifest stays
-    // pristine (no mf:include is added to it), so future upstream AF manifests
-    // slot in at `af/manifest.ttl` and are discovered here without re-vendoring.
-    // Today this adds 9 SHACL-AF validation tests from expression/, function/,
-    // and target/ sub-manifests.
-    let af = root.join("af/manifest.ttl");
-    if af.exists() {
-        let vendored = cases.len();
-        collect_manifest(&af, &root, &mut cases);
-        for case in &mut cases[vendored..] {
-            case.first_party = true;
-        }
-        af_case_files_are_all_reachable_from_a_manifest(&root.join("af"));
+    // The separate Advanced Features manifest keeps the W3C root intact.
+    let vendored = cases.len();
+    collect_manifest(&root.join("af/manifest.ttl"), &root, &mut cases);
+    for case in &mut cases[vendored..] {
+        case.advanced_features = true;
     }
+    af_case_files_are_all_reachable_from_a_manifest(&root.join("af"));
 
     assert_eq!(
         cases.len(),
@@ -586,7 +577,7 @@ pub fn parse_entry(
         expected_annotations,
         expected_details,
         profile: purrdf_shapes::profile::ShaclProfile::LEGACY,
-        first_party: false,
+        advanced_features: false,
     })
 }
 

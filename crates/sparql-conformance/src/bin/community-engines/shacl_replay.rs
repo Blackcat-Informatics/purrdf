@@ -15,42 +15,15 @@ use purrdf_testkit::cases::{
 };
 use purrdf_testkit::vectors::sha256_hex;
 
-use super::{read, write};
+#[cfg(test)]
+use super::{ARTIFACT_BYTES, check_artifact_size};
+use super::{canonical_path, native_slice, read, retain_evidence, write_artifact};
 
 const SLICE: &str = "shacl10/w3c";
 const ROOT: &str = "vectors/shacl";
 const FREEZE: &str = "scripts/conformance-frozen/vectors-shacl.sha256";
-const INVENTORY: &str = "docs/conformance-cases.tsv";
 const PROFILE: &str = purrdf_shapes::ShaclProfile::REC_20170720.id();
 const PEER_PROFILE: &str = "shacl-20170720";
-const ARTIFACT_BYTES: usize = 1 << 20;
-
-// Retain a readable prefix and the identity of the complete diagnostic.
-fn retain_evidence(text: String, limit: usize) -> String {
-    if text.len() <= limit {
-        return text;
-    }
-    let prefix = &text[..text.floor_char_boundary(limit)];
-    format!(
-        "{prefix}… [truncated, SHA-256 {}]",
-        sha256_hex(text.as_bytes())
-    )
-}
-
-fn check_artifact_size(path: &Path, size: usize) -> Result<(), String> {
-    if size > ARTIFACT_BYTES {
-        return Err(format!(
-            "{} exceeds the replay publication limit of {ARTIFACT_BYTES} bytes",
-            path.display()
-        ));
-    }
-    Ok(())
-}
-
-fn write_artifact(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    check_artifact_size(path, bytes.len())?;
-    write(path, bytes)
-}
 
 struct Fixtures<'a> {
     root: PathBuf,
@@ -125,13 +98,6 @@ impl<'a> Fixtures<'a> {
         self.check(&case.shapes_path)?;
         Ok(case)
     }
-}
-
-fn canonical_path(path: &Path) -> Result<PathBuf, EngineError> {
-    path.canonicalize().map_err(|source| EngineError::Io {
-        context: path.display().to_string(),
-        source,
-    })
 }
 
 struct Peer<'a> {
@@ -300,11 +266,12 @@ fn grade_reply(engine: &str, case: &W3cCase, reply: &Value) -> Result<Attempt, E
                 });
             (observed.to_owned(), result)
         }
-        "refusal" | "engine-failure" if kind == "refusal" || exception == "ValidationFailure" => {
-            let observed =
-                reason.map_or_else(|| "refused".to_owned(), |code| format!("refused:{code}"));
-            let result = grade(&case.expected, Err(reason.unwrap_or(exception).to_owned()))
-                .map_err(Disagreement::Refused);
+        "refusal" => {
+            let code = reason
+                .filter(|code| !code.is_empty())
+                .ok_or_else(|| protocol("a refusal needs a reason code"))?;
+            let observed = format!("refused:{code}");
+            let result = grade(&case.expected, Err(code.to_owned())).map_err(Disagreement::Refused);
             (observed, result)
         }
         "unsupported" | "timeout" | "crash" | "engine-failure" => (
@@ -395,11 +362,7 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
     let freeze =
         String::from_utf8(read(&workspace.join(FREEZE))?).map_err(|error| error.to_string())?;
     let fixtures = Fixtures::load(&workspace, &freeze).map_err(|error| error.to_string())?;
-    let native = Inventory::parse(
-        &std::fs::read_to_string(workspace.join(INVENTORY)).map_err(|error| error.to_string())?,
-    )
-    .and_then(|inventory| inventory.export(SLICE))
-    .map_err(|error| error.to_string())?;
+    let native = native_slice(&workspace, SLICE)?;
     if native.coverage() != Coverage::Counted || native.cases().count() != W3C_SUBSET_CASES {
         return Err(format!(
             "the native inventory must cover all {W3C_SUBSET_CASES} standard cases"
@@ -426,7 +389,7 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
         if digests.insert(name.clone(), sha256_hex(bytes)).is_some() {
             return Err(format!("duplicate replay artifact {name}"));
         }
-        write_artifact(&output.join(name), bytes)
+        write_artifact(&output.join(name), bytes).map_err(|error| error.to_string())
     };
     let mut attempted = false;
     for engine in &engines.engines {
@@ -482,7 +445,8 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
     write_artifact(
         &output.join("run.json"),
         json::write_pretty(&metadata).as_bytes(),
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     print!("{scoreboard}");
     Ok(())
 }
@@ -533,6 +497,31 @@ mod tests {
         assert!(
             matches!(error, super::EngineError::Digest { artifact, .. } if Path::new(&artifact) == companion)
         );
+    }
+
+    #[test]
+    fn an_unrecognized_validation_failure_cannot_satisfy_a_refusal_case() {
+        let case = purrdf_shacl_conformance::w3c_cases()
+            .into_iter()
+            .find(|case| case.id == "sparql/pre-binding/unsupported-sparql-001")
+            .expect("negative pre-binding fixture");
+        let reply = |kind: &str, reason: &str| {
+            Value::object([
+                ("kind", Value::from(kind)),
+                ("exception", Value::from("ValidationFailure")),
+                ("reason", Value::from(reason)),
+            ])
+        };
+        let grade = |kind, reason| super::grade_reply("peer", &case, &reply(kind, reason));
+        assert!(matches!(
+            grade("refusal", "minus"),
+            Ok(super::Attempt::Graded { result: Ok(()), .. })
+        ));
+        assert!(matches!(
+            grade("engine-failure", ""),
+            Ok(super::Attempt::Graded { result: Err(_), .. })
+        ));
+        assert!(grade("refusal", "").is_err());
     }
 
     #[test]

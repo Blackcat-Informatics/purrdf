@@ -507,16 +507,12 @@ exceptions and shadow imports; their totals do not refresh the broad-suite rows.
 
 The `Budget` column is the ledger ratchet's committed ceiling (see
 [Ledger discipline](#ledger-discipline)); the live `XFail/Skip` must equal it.
-Five rows count harness test functions rather than fixtures. Four do so because
-each test fans out over its vectors internally: `IRI (RFC 3987 / RFC 3986
-resolution)`, `RDFC-1.0 canonicalization`, `RDF 1.2 canonicalization profile`,
-and `ShEx syntax + ShExC/ShExJ round-trip`. Their fixture-level totals live in
-the `Source` column's companion detail and in the per-engine scoreboard below.
-The fifth, `SPARQL embedding kNN (first-party)`, does so because it has **no
-corpus at all**: it grades a seam rather than a document format, over PURREMB
-artifacts sealed in-process and pinned literals, so the test function is the
-only per-case unit that exists and the row says so rather than inventing a
-fixture count.
+Six rows count harness test functions. The IRI, RDFC-1.0, RDF 1.2
+canonicalization and ShEx syntax harnesses can exercise many fixtures
+per function. The per-engine scoreboard below distinguishes those
+fixtures from the functions that run them. The HNSW approximate kNN and
+SPARQL embedding kNN rows count native test functions directly. The
+embedding tests use PURREMB artifacts sealed in process and pinned literals.
 
 A test-function tally is used only where it is **reproducible**, and that is a
 gate rather than a preference. `GeoSPARQL 1.1 determinism corpus` was first
@@ -585,16 +581,23 @@ matrix run and fails when
   whatever the totals are; or
 - the release table below is stale.
 
-A slice whose row counts groups, such as `RDFC-1.0 canonicalization`, whose six
-test functions each grade many inputs, reports its inputs as cases and each
-test function as a group; the check requires the groups, and the failing
-groups, to equal the row's units exactly. A slice marked `apart` is reported
+The RDFC-1.0 row counts six test functions. Five grade the 65 W3C
+inputs, including the negative case. The sixth checks the inventory.
+The checker reconciles both the total and the failing groups across
+the two slices. Each JSON Schema draft also has a separate PurRDF
+inventory check. It contributes one case to the matrix row, leaving
+the upstream slice to count only tests declared by the suite.
+
+A slice marked `apart` is reported
 beside its row and is not part of its counts. A row whose harness reports no
 records is counted by test function and takes its origin, revision and profile
 from a table in the checker, with each test binary's source file pinned by
 digest. The two Python rows read their pytest nodes from the short test summary
-and record the `python` surface; a skipped node is `unattempted` with pytest's
-reason.
+and record the `python` surface. Both runners request `--no-fold-skipped`
+so each skip retains its node identifier and reason. A skipped node is
+`unattempted`. The inventory preserves spaces and dashes in parameter
+IDs. It rejects grouped skips and ambiguous separators between a
+parameter and the reason.
 
 Replay by a peer engine verifies each exported manifest against its pinned
 digest before the case runs. A case with no digest to verify, such as an inline
@@ -634,11 +637,19 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `codec/trig` | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | manifest entry | case | 67 | 67 | 67 | 67 | 0 | 0 | 0 | 0 | 0 | 0 | 11 | 3 |
 | `codec/turtle` | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | manifest entry | case | 110 | 110 | 110 | 110 | 0 | 0 | 0 | 0 | 0 | 0 | 33 | 3 |
 | `geo/determinism` | GeoSPARQL 1.1 determinism corpus | corpus geometry | case | 20 | 20 | 20 | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 14 |
+| `geo/ogc-datatype` | GeoSPARQL 1.1 determinism corpus | validation or refusal | apart | 4 | 4 | 4 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 3 |
+| `geo/ogc-rewrite` | GeoSPARQL 1.1 determinism corpus | rewritten pattern | apart | 66 | 66 | 66 | 66 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| `geo/ogc-scalar` | GeoSPARQL 1.1 determinism corpus | geographic query | apart | 14 | 14 | 14 | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
+| `geo/ogc-topology` | GeoSPARQL 1.1 determinism corpus | Cartesian query | apart | 80 | 80 | 80 | 80 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
+| `geo/ogc-vocabulary` | GeoSPARQL 1.1 determinism corpus | asserted pattern | apart | 14 | 14 | 14 | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 14 |
 | `gts/frozen-vectors` | GTS transport (frozen vectors) | vector | case | 39 | 39 | 39 | 38 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | `iri/rfc-vectors` | IRI (RFC 3987 / RFC 3986 resolution) | vector | apart | 79 | 79 | 79 | 79 | 0 | 0 | 0 | 0 | 0 | 0 | 18 | 5 |
-| `jsonschema/draft2019-09` | JSON Schema draft 2019-09 (official suite) | suite test | case | 2298 | 2298 | 2298 | 2298 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 82 |
-| `jsonschema/draft2020-12` | JSON Schema draft 2020-12 (official suite) | suite test | case | 2342 | 2342 | 2342 | 2342 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 84 |
-| `jsonschema/draft7` | JSON Schema draft-07 (official suite) | suite test | case | 1841 | 1841 | 1841 | 1841 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 65 |
+| `jsonschema/draft2019-09` | JSON Schema draft 2019-09 (official suite) | suite test | case | 2297 | 2297 | 2297 | 2297 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 81 |
+| `jsonschema/draft2019-09/inventory` | JSON Schema draft 2019-09 (official suite) | inventory check | case | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `jsonschema/draft2020-12` | JSON Schema draft 2020-12 (official suite) | suite test | case | 2341 | 2341 | 2341 | 2341 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 83 |
+| `jsonschema/draft2020-12/inventory` | JSON Schema draft 2020-12 (official suite) | inventory check | case | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `jsonschema/draft7` | JSON Schema draft-07 (official suite) | suite test | case | 1840 | 1840 | 1840 | 1840 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 64 |
+| `jsonschema/draft7/inventory` | JSON Schema draft-07 (official suite) | inventory check | case | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | `matrix/hnsw-approximate-knn-first-party` | HNSW approximate kNN (first-party) | test function | case | 93 | 93 | 93 | 93 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 |
 | `matrix/iri-rfc-3987-rfc-3986-resolution` | IRI (RFC 3987 / RFC 3986 resolution) | test function | case | 29 | 29 | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | `matrix/rdf-1-2-canonicalization-profile` | RDF 1.2 canonicalization profile | test function | case | 14 | 14 | 14 | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -648,11 +659,12 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `owl2/rl-entailment` | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 census entry | case | 489 | 50 | 50 | 50 | 0 | 0 | 0 | 0 | 0 | 439 | 0 | 6 |
 | `python/binding-suite` | Python binding suite | pytest test node | case | 1602 | 1602 | 1601 | 1597 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 97 |
 | `python/rdflib-gate` | rdflib LSP drop-in gate | pytest test node | case | 86 | 86 | 86 | 79 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 21 |
-| `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 66 | 66 | 66 | 66 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 6 |
+| `rdfc10/inventory` | RDFC-1.0 canonicalization | inventory check | group | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 65 | 65 | 65 | 65 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 5 |
 | `rdfc12/profile-corpus` | RDF 1.2 canonicalization profile | manifest entry | apart | 26 | 26 | 26 | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 2 |
 | `shacl/community` | Community SHACL dated profiles (REC 2017 / WD 2026) | dated execution | case | 115 | 115 | 115 | 115 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 64 |
 | `shacl/first-party-corpus` | SHACL (first-party corpus) | frozen report | case | 73 | 73 | 73 | 73 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 73 |
-| `shacl/product-equivalence` | SHACL prepared-product equivalence | shapes graph | case | 476 | 468 | 468 | 468 | 0 | 0 | 0 | 0 | 0 | 8 | 0 | 3 |
+| `shacl/product-equivalence` | SHACL prepared-product equivalence | shapes graph | case | 476 | 468 | 468 | 468 | 0 | 0 | 0 | 0 | 0 | 8 | 0 | 5 |
 | `shacl/rules` | SHACL Rules | rules case | case | 20 | 20 | 20 | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 1 |
 | `shacl10/af` | SHACL Core + SHACL-SPARQL | sht:Validate entry | case | 9 | 9 | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | `shacl10/proposed` | SHACL Core + SHACL-SPARQL | sht:Validate entry | apart | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -676,6 +688,18 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `sparql/w3c-sparql12` | SPARQL 1.0/1.1/1.2 evaluation (full corpus) | manifest entry | case | 269 | 269 | 269 | 269 | 0 | 0 | 0 | 0 | 0 | 0 | 83 | 10 |
 | `xsd-regex/first-party` | XSD/XPath regExp (first-party corpus) | corpus line | case | 292 | 292 | 292 | 292 | 0 | 0 | 0 | 0 | 0 | 0 | 75 | 7 |
 
+[GeoSPARQL 1.1 probes](GEOSPARQL-CONFORMANCE.md) by class. A test ID counts once if at least one probe ran. The denominator includes every abstract test in the class. These counts establish no whole-class claim.
+
+| Class | Annex A tests | IDs exercised | Attempted | Pass | Fail | Typed refusals |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Core | A.1–6 | 5/6 | 5 | 5 | 0 | 0 |
+| Topology vocabulary | A.7–9 | 3/3 | 3 | 3 | 0 | 0 |
+| Geometry | A.10–37 | 17/28 | 24 | 24 | 0 | 3 |
+| DGGS | A.38–45 | 0/8 | 0 | 0 | 0 | 0 |
+| Geometry topology | A.46–49 | 4/4 | 80 | 80 | 0 | 0 |
+| RDFS | A.50–52 | 0/3 | 0 | 0 | 0 | 0 |
+| Query rewrite | A.53–55 | 3/3 | 66 | 66 | 0 | 0 |
+
 Origins by slice: the suite, its manifest root, the pinned upstream revision and the dated specification or profile each case is graded under, with the case types and the language surface and engine version that ran them.
 
 | Slice | Origin | Root | Revision | Profile | Case types | Group unit | Surface | Engine |
@@ -686,29 +710,44 @@ Origins by slice: the suite, its manifest root, the pinned upstream revision and
 | `codec/trig` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax, positive-syntax` | manifest | rust | 5.1.2 |
 | `codec/turtle` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax, positive-syntax` | manifest | rust | 5.1.2 |
 | `geo/determinism` | `purrdf-geo first-party; OGC 22-047r1` | `crates/geo-kernel/src` | `first-party` | `geosparql-1.1` | `wkt` | corpus | rust | 5.1.2 |
+| `geo/ogc-datatype` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 default CRS84` | `geometry API` | Annex A test | rust | 5.1.2 |
+| `geo/ogc-rewrite` | `JTS TestRelate` | `crates/geo/examples/geo_digest` | `6e95fe82feb9` | `GeoSPARQL 1.1 Cartesian default geometries` | `ASK` | Annex A test | rust | 5.1.2 |
+| `geo/ogc-rewrite` | `Local geometry pair, GEOS relate` | `crates/geo/examples/geo_digest` | `GEOS 3.15.1` | `GeoSPARQL 1.1 Cartesian default geometries` | `ASK` | Annex A test | rust | 5.1.2 |
+| `geo/ogc-scalar` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 5.1.2 |
+| `geo/ogc-scalar` | `Natural Earth, PROJ 9.9.0 geod` | `crates/geo/examples/geo_digest` | `f1890d9f152c` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 5.1.2 |
+| `geo/ogc-scalar` | `OGC coordinate examples and PROJ` | `crates/geo/examples/geo_digest` | `PROJ 9.9.0` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 5.1.2 |
+| `geo/ogc-topology` | `JTS TestRelate` | `crates/geo/examples/geo_digest` | `6e95fe82feb9` | `GeoSPARQL 1.1 Cartesian WKT` | `SELECT` | Annex A test | rust | 5.1.2 |
+| `geo/ogc-topology` | `Local geometry pair, GEOS relate` | `crates/geo/examples/geo_digest` | `GEOS 3.15.1` | `GeoSPARQL 1.1 Cartesian WKT` | `SELECT` | Annex A test | rust | 5.1.2 |
+| `geo/ogc-vocabulary` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 asserted RDF` | `ASK` | Annex A test | rust | 5.1.2 |
 | `gts/frozen-vectors` | `gmeow-gts frozen corpus` | `vectors` | `frozen` | `gts-fold` | `fold:default, fold:pre-segment` | vector | rust | 5.1.2 |
 | `iri/rfc-vectors` | `RFC 3986 / RFC 3987 curated vectors` | `crates/iri/tests` | `curated` | `RFC-3987` | `invalid_iris_are_rejected, rfc3986_5_4_1_normal_examples, rfc3986_5_4_2_abnormal_examples, valid_iri_only, valid_uris_and_iris` | table | rust | 5.1.2 |
-| `jsonschema/draft2019-09` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2019-09` | `format-test, inventory-tripwire, output-test, validation-test` | suite file | rust | 5.1.2 |
-| `jsonschema/draft2020-12` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2020-12` | `format-test, inventory-tripwire, output-test, validation-test` | suite file | rust | 5.1.2 |
-| `jsonschema/draft7` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft7` | `format-test, inventory-tripwire, validation-test` | suite file | rust | 5.1.2 |
+| `jsonschema/draft2019-09` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2019-09` | `format-test, output-test, validation-test` | suite file | rust | 5.1.2 |
+| `jsonschema/draft2019-09/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft2019-09` | `inventory-tripwire` | test function | rust | 5.1.2 |
+| `jsonschema/draft2020-12` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2020-12` | `format-test, output-test, validation-test` | suite file | rust | 5.1.2 |
+| `jsonschema/draft2020-12/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft2020-12` | `inventory-tripwire` | test function | rust | 5.1.2 |
+| `jsonschema/draft7` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft7` | `format-test, validation-test` | suite file | rust | 5.1.2 |
+| `jsonschema/draft7/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft7` | `inventory-tripwire` | test function | rust | 5.1.2 |
 | `matrix/hnsw-approximate-knn-first-party` | `purrdf-hnsw (first-party)` | `crates` | `first-party` | `hnsw` | `test function` | test binary | rust | 5.1.2 |
 | `matrix/iri-rfc-3987-rfc-3986-resolution` | `W3C IRI + RFC vectors` | `crates/iri/tests` | `first-party` | `RFC-3987` | `test function` | test binary | rust | 5.1.2 |
 | `matrix/rdf-1-2-canonicalization-profile` | `purrdf-rdfc12 v3 (first-party)` | `vectors/rdf12-canon` | `first-party` | `rdfc12-v3` | `test function` | test binary | rust | 5.1.2 |
 | `matrix/shex-syntax-shexc-shexj-round-trip` | `shexTest v2.1.0` | `crates/shex/tests` | `first-party` | `shex-2.1` | `test function` | test binary | rust | 5.1.2 |
 | `matrix/sparql-embedding-knn-first-party` | `purrdf-embedding-knn (first-party)` | `crates/purrdf/tests` | `first-party` | `purremb` | `test function` | test binary | rust | 5.1.2 |
 | `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:ConsistencyTest, otest:InconsistencyTest` | DL corpus disposition | rust | 5.1.2 |
-| `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:, otest:ConsistencyTest, otest:InconsistencyTest, otest:ProfileIdentificationTest` | DL corpus disposition | rust | 5.1.2 |
-| `owl2/rl-entailment` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-profiles-20121211 (OWL 2 RL)` | `otest:, otest:ConsistencyTest, otest:InconsistencyTest, otest:NegativeEntailmentTest, otest:PositiveEntailmentTest, otest:ProfileIdentificationTest` | RL corpus disposition | rust | 5.1.2 |
+| `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:ConsistencyTest, otest:InconsistencyTest, otest:ProfileIdentificationTest, untyped` | DL corpus disposition | rust | 5.1.2 |
+| `owl2/rl-entailment` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-profiles-20121211 (OWL 2 RL)` | `otest:ConsistencyTest, otest:InconsistencyTest, otest:NegativeEntailmentTest, otest:PositiveEntailmentTest, otest:ProfileIdentificationTest, untyped` | RL corpus disposition | rust | 5.1.2 |
 | `python/binding-suite` | `first-party (incl. compat differential vs rdflib)` | `bindings/python/tests` | `first-party` | `purrdf-python` | `pytest-node` | test file | python | 5.1.2 |
 | `python/rdflib-gate` | `rdflib 7.6 own tests` | `bindings/python/tests/rdflib_suite/vendor` | `rdflib-7.6` | `rdflib-7.6` | `pytest-node` | test file | python | 5.1.2 |
-| `rdfc10/w3c` | `W3C rdf-canon` | `crates/rdf/tests/fixtures/rdfc` | `vendored` | `rdfc-1.0` | `eval, inventory-tripwire, negative-poison` | test function | rust | 5.1.2 |
+| `rdfc10/inventory` | `PurRDF RDFC inventory` | `crates/rdf/tests` | `first-party` | `REC-rdf-canon-20240521` | `inventory-tripwire` | test function | rust | 5.1.2 |
+| `rdfc10/w3c` | `W3C rdf-canon` | `crates/rdf/tests/fixtures/rdfc` | `5ffaaa13c0e1` | `REC-rdf-canon-20240521` | `eval-sha256, eval-sha384, negative-poison` | test function | rust | 5.1.2 |
 | `rdfc12/profile-corpus` | `purrdf-rdfc12 v3 (first-party)` | `vectors/rdf12-canon` | `first-party` | `rdfc12-v3` | `golden, refusal` | expectation | rust | 5.1.2 |
 | `shacl/community` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `shacl-20170720` | `rules, validation` | case | rust | 5.1.2 |
 | `shacl/community` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `shacl12-20260918` | `rules, validation` | case | rust | 5.1.2 |
 | `shacl/first-party-corpus` | `first-party` | `crates/shapes/corpus` | `first-party` | `legacy` | `frozen validation report` | case directory | rust | 5.1.2 |
+| `shacl/product-equivalence` | `RDFLib/pySHACL DASH tests` | `vectors/shacl` | `5b46638cadde` | `legacy` | `shapes graph` | corpus | rust | 5.1.2 |
 | `shacl/product-equivalence` | `W3C data-shapes` | `vectors/shacl` | `b59a977a336f` | `legacy` | `shapes graph` | corpus | rust | 5.1.2 |
 | `shacl/product-equivalence` | `W3C shacl12-test-suite, SHACL root` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `shapes graph` | corpus | rust | 5.1.2 |
 | `shacl/product-equivalence` | `first-party` | `crates/shapes/corpus` | `first-party` | `legacy` | `shapes graph` | corpus | rust | 5.1.2 |
+| `shacl/product-equivalence` | `first-party SHACL-AF seam` | `vectors/shacl` | `first-party` | `legacy` | `shapes graph` | corpus | rust | 5.1.2 |
 | `shacl/rules` | `RDFLib/pySHACL DASH rules tests` | `vectors/shacl/af/rules` | `5b46638cadde` | `legacy` | `rules inference` | rules case | rust | 5.1.2 |
 | `shacl/rules` | `first-party` | `vectors/shacl/af/rules` | `first-party` | `legacy` | `rules inference, rules refusal` | rules case | rust | 5.1.2 |
 | `shacl10/af` | `RDFLib/pySHACL DASH tests` | `vectors/shacl` | `5b46638cadde` | `legacy` | `sht:Validate` | manifest section | rust | 5.1.2 |
@@ -746,7 +785,8 @@ Cases not passed or failed, by reason.
 | Slice | Grade | Reason | Cases |
 | --- | --- | --- | ---: |
 | `gts/frozen-vectors` | xfail | the oracle spells anonymous entries as authored labels; the projection keeps them distinct | 1 |
-| `owl2/dl-consistency` | unattempted | a consistency-shaped case the DL corpus does not vendor | 220 |
+| `owl2/dl-consistency` | unattempted | a consistency-shaped case the DL corpus does not vendor | 197 |
+| `owl2/dl-consistency` | unattempted | the case has no RDF/XML premise for the DL probe | 23 |
 | `owl2/dl-consistency` | inapplicable | census disposition not-a-consistency-test: not a consistency-shaped case | 7 |
 | `owl2/rl-entailment` | inapplicable | census disposition direct-semantics-only | 5 |
 | `owl2/rl-entailment` | inapplicable | census disposition no-rdfxml-premise | 3 |
@@ -756,7 +796,7 @@ Cases not passed or failed, by reason.
 | `python/binding-suite` | xfail | RDF 1.2 triple term has no rdflib 7.6 counterpart | 1 |
 | `python/binding-suite` | xfail | SERVICE federation has no remote query source configured in the native engine, so a SERVICE clause is an evaluation hard-error rather than a federated fetch; wiring an HTTP result source into the engine is out of scope for the drop-in (SERVICE federation gap) | 1 |
 | `python/binding-suite` | xfail | register_custom_function records a Python callable for API parity, but the native SPARQL engine evaluates in Rust and cannot call back into an arbitrary Python function, so a call-position IRI referencing the registered function is an evaluation hard-error rather than a dispatch to the Python callable (native custom-function gap) | 1 |
-| `python/binding-suite` | unattempted | skipped by pytest: SPARQLWrapper's live-query transport needs a running SPARQL endpoint; the offline acceptance environment has none, so only the rdflib-backed result-conversion path is exercised (see test_sparqlwrapper_result_conversion). Not a shim gap. | 1 |
+| `python/binding-suite` | unattempted | Skipped: SPARQLWrapper's live-query transport needs a running SPARQL endpoint; the offline acceptance environment has none, so only the rdflib-backed result-conversion path is exercised (see test_sparqlwrapper_result_conversion). Not a shim gap. | 1 |
 | `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:normalizedString in their shared native character-sequence value space after whitespace replacement; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
 | `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:token in their shared native character-sequence value space after whitespace collapse; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
 | `python/rdflib-gate` | xfail | The misspelled projection returns two unbound rows in RDFLib 7.6 and zero rows in the PurRDF shadow. Inserting the missing space returns both bound group keys in each engine. | 1 |
@@ -772,7 +812,7 @@ Dated probes: measurements this run did not take, with their own date and proven
 
 | Slice | Probe | Cases |
 | --- | --- | ---: |
-| `owl2/dl-consistency` | 2026-08-10 release-build probe, one process per case, 40 s ceiling; crates/sparql-conformance/entailment-suite/w3c-owl2-rl/PROVENANCE.md, census.tsv dl_probe | 220 |
+| `owl2/dl-consistency` | 2026-08-10 release-build probe, one process per case, 40 s ceiling; crates/sparql-conformance/entailment-suite/w3c-owl2-rl/PROVENANCE.md, census.tsv dl_probe | 197 |
 <!-- END GENERATED: conformance-cases -->
 
 `helper-census --conformance-cases RESULTS_DIR --export SLICE` prints one slice
@@ -793,6 +833,56 @@ result keeps the record, and a comparison in which either side is unreconciled
 is marked unreconciled, so an empty list of disagreements is agreement on the
 cases compared and not on every case of the slice.
 
+### Independent spatial checks
+
+The [GeoSPARQL applicability table](GEOSPARQL-CONFORMANCE.md)
+maps the public adapters to all 55 Annex A test identifiers. The
+`geo/ogc-*` slices record vocabulary patterns, datatype and profile
+refusals, geographic queries, Cartesian topology and query rewriting.
+They run alongside the digest and each has its own denominator.
+The digest row still counts only the 20 first-party geometries.
+
+### Canonical N-Quads peer replay
+
+The `rdfc10/w3c` slice compares **RDFC-1.0** on the N-Quads inputs
+from the [W3C suite](../PROVENANCE.md) under the
+[21 May 2024 Recommendation](https://www.w3.org/TR/2024/REC-rdf-canon-20240521/).
+The comparison covers the canonical document on that input domain.
+It excludes identifier maps, the RDF 1.2 overlay and the
+[PurRDF 5.x BLAKE3 identity](MIGRATION-5.0.md).
+
+The native harness and `rdf-canonize` parse each original input
+independently. Both use SHA-256 for canonicalization except on
+`test075`, which specifies SHA-384. Both outputs must equal the
+expected N-Quads byte for byte, including order and final line feeds.
+In both cases the inventory records SHA-256 of those exact bytes in
+`canonicalized:sha256:<hex>`. The negative input `test074` requires
+a work refusal. The JavaScript peer has a 100,000 iteration limit.
+Only its explicit iteration refusal counts. A timeout, an output
+limit, an abnormal exit or a parse failure cannot satisfy the case.
+
+Install the peer from the checked lock with Node.js 18 or later and npm.
+Use a new installation directory and a separate new output directory.
+The runner uses GNU `timeout` with a 60 second deadline per case.
+
+```bash
+mkdir "$peer"
+cp corpora/community/engines/rdfc-adapter/package{,-lock}.json "$peer/"
+npm ci --prefix "$peer" --ignore-scripts --no-fund --no-audit
+cargo run --locked -p purrdf-sparql-conformance --bin community-engines -- \
+  replay-rdfc . "$peer" "$output"
+```
+
+The runner checks the installed manifests and the peer's reported
+version. npm verifies the package archives during installation. The
+runner saves each emitted document as `testNNN-rdfc10.nq` and the
+per-case grades as `rdf-canonize.tsv`. Each output pipe admits up to
+8 MiB and each saved file up to 1 MiB. A difference fails the replay
+and leaves the emitted bytes beside the case records for inspection.
+The group count in the matrix cannot prove input coverage. The export
+keeps its `unreconciled` mark. The replay additionally checks all 65
+inputs, their pins and the two special case assignments.
+
 ### SHACL Recommendation peer replay
 
 The peer run replays the 120 W3C cases in `shacl10/w3c` under the
@@ -808,8 +898,10 @@ file. [Suite freeze receipt](../scripts/conformance-frozen/vectors-shacl.sha256)
 Replay passes only execution inputs to each peer process. The runner grades
 the returned report against the manifest using the native harness's
 conformance flag, result multiset and required message sets. A validation
-refusal can satisfy `sht:Failure`. A crash or timeout fails the
-case. If an engine does not declare validation under the dated profile, its
+refusal can satisfy `sht:Failure`. Native fixture read and Turtle parse
+errors prevent execution. Processor errors, unrecognized peer failures,
+crashes and timeouts fail the case. A peer refusal needs a reason code.
+If an engine does not declare validation under the dated profile, its
 case is inapplicable and the record names the missing capability.
 Each top-level result in a serialized report must carry one focus node, one
 severity IRI, and one source constraint component IRI. The result can also
@@ -902,7 +994,7 @@ The peer run is report-only.
 | SPARQL DESCRIBE (first-party corpus) | first-party corpus, `crates/sparql-conformance/corpus/describe/` | **16 / 16** cases · 0 ledgered. §16.4 leaves the description implementation-defined, so no vendored manifest grades a `DESCRIBE` — this corpus is the form's only conformance measurement, pinning the engine's documented **Symmetric Concise Bounded Description** clause by clause: outgoing edges, incoming edges, the blank-node closure, the RDF 1.2 statement layer (the reifiers whose reified triple's subject **or** object lies in the closure, and their annotations — measured on both sides of that disjunction, with the object side isolated on a term that is the subject of nothing and whose reified triple is unasserted, and composed with the blank closure through a blank reifier and a blank annotation object), the three target-resolution rules (concrete IRI, bound variable, `*`), that a non-IRI binding describes nothing, that an unmentioned subject is empty rather than an error, and that a described statement stays in the graph it came from at **every** layer — the base quad, the reifier declaration and the annotation alike. That last claim is carried by three cases read over **TriG** and expected as N-Quads, so every expected row pins a graph: the clause-4 cases above all read a default-graph-only fixture, whose graph-less expectations cannot observe where a described statement lands, only that it was selected. Those three fix the extractor's selection/emission split: a reifier declaration is selected by its reified triple's subject-or-object membership in the closure and by **nothing else** — graph membership takes no part in the selection — and is then re-emitted into the graph that declared it, so a declaration made in one graph about a triple asserted in another is kept, and kept where it was declared; and an annotation rides with the declaration it annotates rather than with the reifier resource, which one reifier id declared in two graphs, annotated in each under the same predicate, measures |
 | SPARQL CDT (SEP-0009) | vendored `awslabs/SPARQL-CDTs`, `vectors/sparql-cdt/` | **658 / 658** cases · 0 ledgered. Six groups: the `cdt:List` and `cdt:Map` function libraries (287 + 196), the `UNFOLD` graph pattern (42), the `FOLD` aggregate (30), `ORDER BY` over composite values (27), and blank-node identity inside composite lexical forms (76). This is an **independent oracle**: until it ran, every claim about this engine's CDT behavior rested on tests written beside the implementation by the same hand, which grade the engine against itself. Read it together with the [lexical-space divergence](#sep-0009-lexical-space-purrdf-reads-two-forms-the-spec-does-not) below — a number in this column cannot express it, because upstream ships no vector that exercises it |
 | Entailment (SPARQL regimes) | W3C `sparql11` `entailment/` group, via `purrdf-sparql-conformance` | **70 / 70** · 0 ledgered — RDF/RDFS/OWL-RL chase, open-world OWL-Direct via the SHOIQ(D) tableau, RIF-Core rule engine, and RDF-axiomatic predicate typing |
-| Entailment (OWL 2 DL consistency) | vendored W3C OWL 2 test suite, `crates/sparql-conformance/entailment-suite/w3c-owl2/` | **262 / 262** agreeing verdicts · 0 typed-ledger divergences · 0 unledgered · 0 stale. Consistency-shaped corpus (226 `otest:ConsistencyTest` + 36 `otest:InconsistencyTest`), so it grades the DL/tableau lane only; the upstream manifest's entailment tests are graded by the row below. It is also a **subset** — 262 of the 482 consistency-shaped cases upstream — and of the 220 it leaves out, **172 the tableau decided when the exclusion was measured** (108 consistent + 64 inconsistent), 0 did not terminate under a 40 s ceiling, 25 were withheld (20 reasoner, 5 parse) and 23 carry no RDF/XML premise. Those five figures are a DATED measurement recorded in `census.tsv`'s `dl_probe` column (see that suite's `PROVENANCE.md` for the date and conditions), not a live one: the harness reads the column and does not re-run the reasoner over the excluded cases, so this row cannot detect a regression among them |
+| Entailment (OWL 2 DL consistency) | vendored W3C OWL 2 test suite, `crates/sparql-conformance/entailment-suite/w3c-owl2/` | **262 / 262** agreeing verdicts with no ledgered divergence. The DL lane grades 226 consistency and 36 inconsistency cases. Of the other 220 consistency cases upstream, 197 have a [dated probe](../crates/sparql-conformance/entailment-suite/w3c-owl2-rl/PROVENANCE.md) and 23 have no RDF/XML premise to probe. The harness reads the records and runs only the 262 graded cases. |
 | Entailment (OWL 2 RL, W3C entailment tests) | vendored W3C OWL 2 entailment corpus, `crates/sparql-conformance/entailment-suite/w3c-owl2-rl/` | **50 / 50** agreeing · 0 typed-ledger divergences · 0 unledgered · 0 stale. Negative lane **23 / 23**: **no unsoundness** — the chase never derived a triple W3C publishes as *not* entailed. Read that number with its composition, which the harness prints: **3 of the 23 are decided refutations** and **20 are named admissions** (5 `premise-outside-rl`, 10 `conclusion-outside-rl`, 5 `construct-not-read`). All 23 make the soundness observation the lane grades; 3 of them are additionally entitled to call it a proof of non-entailment. Positive lane **27 / 27**, and the typed-divergence ledger is EMPTY (0 schema-conclusion, 0 negative-conclusion, 0 construct-outside-rl, 0 imports-unresolved); **0 are actionable** (0 missing-rule) |
 | Entailment rule tables | `purrdf-entail` `rules()` / `implemented()` | `OWL-RL` **78 / 78** (OWL 2 Profiles §4.3 Tables 4–9) · `RDFS` **18 / 18** · `RDF` **3 / 3** · `D` **5 / 5** (§4.3 Table 8). This is **rule-table coverage, not entailment conformance** — the two are measured separately, and the row above is the second one: on this vendored W3C corpus, the OWL 2 RL entailment tests score 27 of 27 positive and 23 of 23 negative. Neither column counts an **extension** — the one rule the `OWL-RL` lane fires that no specification table states (`ext-eq-diff-sym`, symmetry of `owl:differentFrom`) is `extensions(Regime::OwlRl)`, is in neither `rules()` nor `implemented()`, and is rendered on its own `extension` line in every report. Every materializable regime is rule-complete; the four existential rules (`rdfD1`, `rdfD1a`, `rdfs14`, `rdfs14a`) fire through the restricted chase and their surrogate blank nodes are withheld at the materialization boundary rather than answered. Per-rule detail is generated and drift-guarded: [`docs/book/src/entailment-rules.md`](book/src/entailment-rules.md) |
 | SPARQL execution governors | first-party frozen corpus, `vectors/sparql-governors/` | **57 / 57** pinned cases · 0 ledgered. **49 of them are band cases**, and the enumeration is exactly this: a **zero**, a **boundary** (the ceiling IS the measured cost, and must be admitted) and an **over-bound** (the measured cost minus one, and must trip) for each of the six caller-settable numeric dimensions (fuel, answer rows, intermediate cells, scratch bytes, remote requests, UDF depth) = 18; the same three for a deterministic injected deadline signal = 3; the same three for the two *engine-observed* property-function charge points taken **together** = 3; a boundary and an over-bound each for the two RDF 1.2 reifier lanes (fuel, answer rows) = 4, plus all three for the CONSTRUCTed reification layer = 3; a boundary and an over-bound each for the three lanes that take that engine-observed pair **apart** = 6 — one isolating `property-function-invocation` (twelve invocations of a relation that emits nothing, so the band carries zero row charges), one isolating `property-function-row` (one invocation emitting twelve rows), and one driving 1200 rows, above the evaluator's fork threshold, where the metered measurement runs on the sequential chunk driver and the band on the parallel one, so the boundary itself is the parity claim; a boundary and an over-bound each for the two lanes that take the **aggregate** pair apart = 4 — one isolating `aggregate-invocation` (twelve aggregate expressions folding one implicit group whose input matches nothing, so the band carries zero accumulation charges) and one isolating `aggregate-accumulation` (one aggregate expression folding twelve rows into one implicit group, so the band carries exactly one invocation charge); and a boundary and an over-bound each for the two lanes that exercise a **registered custom aggregate** rather than a built-in = 4 — `aggregate-custom-fuel-*` folds the identical group shape `aggregate-accumulation-*` does through the custom path instead, so the two lanes' fuel is directly comparable (and is, byte for byte: 45 either way), and `aggregate-custom-scratch-bytes-*` drives 1200 rows into one implicit group, above the within-group chunk threshold, banding the custom accumulator's declared `ScratchBytes` state bound — the one dimension no built-in aggregate ever charges, and the one whose within-group chunk plan is now a pure function of the group's row count rather than of the host's thread count. The isolating lanes carry no `zero` member on purpose: a zero fuel ceiling trips before any relation or aggregate expression is resolved, so a zero band would pin a case in which the seam never fires. The schedule's third property-function point, `property-function-work`, is *reported* by the relation rather than counted by the evaluator, and every relation in this corpus is a scripted fixture with nothing to report — so it appears as `property-function-work 0` in each decomposition below and is banded by the surface that reports it non-zero — the embedding kNN relation, whose four governor cases are in the `SPARQL embedding kNN` row above — rather than here. The two additional temporal-exact fuel bands pin 21-place dateTime/dayTimeDuration arithmetic and SECONDS under profile v18, with the completing boundary and one-below refusal. The two numeric-default fuel bands pin full-scale terminating division, half-even repeating division and the changed tower charge under profile v17. Numeric boundaries are derived from `QueryGovernors::METERED`; deadline boundaries are derived from the complete run's stop-poll count; every boundary is re-derived on each run, never authored. The remaining 8 cases name seams rather than bands: the federated `SERVICE` transport seam (3), the property-function relation seam's deaf/cooperating pair (2), a fuel ceiling that lands **between** an invocation and its first row — host code entered, one row pulled, that row refused at admission (1), a real wall-deadline smoke case that pins only that a trip happened and named the deadline, which is the whole of what a time-dependent trip guarantees (1), and `exists-inner-counters` — an authored, generous fuel ceiling naming the `EXISTS`/`NOT EXISTS` evidence seam, exercising all three counters (`exists-probe-answered`, `exists-definition-answered`, `exists-inner-solutions-consumed`) at once with its `.charges` decomposition read straight off `explain_query`'s ledger, the same way the two aggregate-isolating lanes are (1). Each deterministic case pins its outcome discriminant, its certified rows and certificate class, and — recorded **separately**, so a schedule change that cut in the same place is still visible — what it spent; each relation case, the two aggregate-isolating cases, AND the two custom-aggregate lanes additionally pin the metered fuel decomposed **per charge point**, which is what makes the isolating lanes isolating rather than merely differently shaped. The two custom-aggregate lanes reach that decomposition through `NativeSparqlEngine::explain_query_with_options` (with `QueryOptions::aggregates` populated) — the injected-seam explain entry a REGISTERED custom aggregate needs, the exact counterpart the same entry (with `QueryOptions::property_functions` populated instead) is for a scripted relation |
@@ -1463,15 +1555,13 @@ way the matrix stays honest:
      grade needs. They are now vendored under
      `entailment-suite/w3c-owl2-rl/` and graded by gap 3 below.
 
-     The subset is measured too, not asserted — though the measurement is DATED
-     rather than live. The DL corpus vendors 262 of the **482** consistency-shaped
-     cases upstream, and the harness's `OWL2-DL-EXCLUDED` line reports what the
-     other **220** did when the probe ran — **172 the tableau decided** (108
-     consistent, 64 inconsistent), 0 that did not
-     terminate under a 40 s ceiling, 25 withheld (20 reasoner, 5 parse),
-     and 23 with no RDF/XML premise. So the exclusion was payload-size triage,
-     not a capability limit, and 262 / 262 is a score over a corpus rather than
-     over what W3C published.
+     The DL corpus grades 262 of the **482** upstream consistency cases.
+     The `OWL2-DL-EXCLUDED` line accounts for the other **220**. The
+     [dated probe](../crates/sparql-conformance/entailment-suite/w3c-owl2-rl/PROVENANCE.md)
+     covers **197** of them. The tableau decided 172 cases (108 consistent
+     and 64 inconsistent). The reasoner withheld 20 answers and the parser
+     refused five inputs. No run reached the 40 s ceiling. The remaining
+     23 cases lack an RDF/XML premise and did not run.
   3. **OWL 2 RL entailment conformance is a different claim from `78 / 78`,
      and the space between them is now measured.** `78 / 78` is *rule-table
      coverage*: PurRDF implements every rule of OWL 2 Profiles §4.3 Tables 4–9.
