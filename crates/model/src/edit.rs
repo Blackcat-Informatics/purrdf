@@ -14,8 +14,20 @@ use std::{borrow::Cow, ops::Range};
 pub enum Edit<'a> {
     /// Replace one existing scalar at an exact path.
     Set(&'a [PathStep<'a>], Scalar<'a>),
-    /// Insert an absent scalar field in the root mapping.
-    Insert(&'a str, Scalar<'a>),
+    /// Insert an absent scalar field in the mapping at an exact path. An empty
+    /// path names the root mapping.
+    Insert(&'a [PathStep<'a>], &'a str, Scalar<'a>),
+}
+
+impl<'a> Edit<'a> {
+    /// The source path of the scalar to replace, or of the mapping that
+    /// receives the new field.
+    #[must_use]
+    pub const fn path(&self) -> &'a [PathStep<'a>] {
+        match self {
+            Self::Set(steps, _) | Self::Insert(steps, ..) => steps,
+        }
+    }
 }
 
 /// The byte positions of an ambiguous or unsupported source change.
@@ -65,18 +77,20 @@ pub fn conflict(at: usize, other: usize, expected: &'static str) -> ModelError {
 pub enum Location<'a> {
     /// Complete byte range, including any string delimiters.
     Token(Range<usize>),
+    /// An unbraced flow pair that needs braces around both fields.
+    FlowPair(Range<usize>),
     /// An insertion and its carrier-specific punctuation.
     Member {
         /// Byte position of the new entry.
         at: usize,
-        /// Punctuation before the key.
-        prefix: &'static str,
+        /// Carrier syntax before the new field name.
+        prefix: Cow<'a, str>,
         /// Punctuation between key and scalar.
         separator: &'static str,
         /// Punctuation after the scalar.
         suffix: &'static str,
         /// Indentation of the following source line.
-        indent: &'a str,
+        indent: Cow<'a, str>,
     },
 }
 
@@ -178,6 +192,13 @@ pub fn newline(source: &str) -> &'static str {
 /// # Errors
 /// Returns a storage refusal when the address cannot be retained.
 pub fn pointer(steps: &[PathStep<'_>]) -> Result<String, ModelError> {
+    child_pointer(steps, None)
+}
+
+/// Resolve source steps and an optional trailing key to an escaped JSON pointer.
+/// # Errors
+/// Returns a storage refusal when the address cannot be retained.
+pub fn child_pointer(steps: &[PathStep<'_>], key: Option<&str>) -> Result<String, ModelError> {
     let mut address = String::new();
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
@@ -193,7 +214,24 @@ pub fn pointer(steps: &[PathStep<'_>]) -> Result<String, ModelError> {
         purrdf_lex::json_pointer::push_token_with_memory(&mut address, token, &mut memory)
             .map_err(storage)?;
     }
+    if let Some(key) = key {
+        purrdf_lex::json_pointer::push_token_with_memory(&mut address, key, &mut memory)
+            .map_err(storage)?;
+    }
     Ok(address)
+}
+
+enum Replacement<'a> {
+    Scalar(&'a Scalar<'a>),
+    Member {
+        prefix: Cow<'a, str>,
+        name: &'a str,
+        separator: &'static str,
+        value: &'a Scalar<'a>,
+        suffix: &'static str,
+        indent: Cow<'a, str>,
+    },
+    CloseBrace,
 }
 
 /// Apply changes to immutable byte ranges, copying untouched runs once.
@@ -210,10 +248,28 @@ pub fn apply<'a>(
         return Ok(Cow::Borrowed(source));
     }
     let mut changes = Vec::new();
-    let mut insertion = None;
     for edit in edits {
-        let (span, value) = match (locate(edit)?, edit) {
-            (Location::Token(range), Edit::Set(_, value)) => (range, value),
+        let (span, replacement) = match (locate(edit)?, edit) {
+            (Location::Token(range), Edit::Set(_, value)) => (range, Replacement::Scalar(value)),
+            (Location::FlowPair(pair), Edit::Insert(_, name, value)) => {
+                if pair.is_empty() || source.get(pair.clone()).is_none() {
+                    return Err(conflict(pair.start, pair.end, "flow pair"));
+                }
+                // Leave the original pair available for disjoint scalar edits.
+                Resident::push(&mut changes, (pair.end..pair.end, Replacement::CloseBrace))
+                    .map_err(storage)?;
+                (
+                    pair.start..pair.start,
+                    Replacement::Member {
+                        prefix: Cow::Borrowed("{"),
+                        name,
+                        separator: ": ",
+                        value,
+                        suffix: ", ",
+                        indent: Cow::Borrowed(""),
+                    },
+                )
+            }
             (
                 Location::Member {
                     at,
@@ -222,23 +278,26 @@ pub fn apply<'a>(
                     suffix,
                     indent,
                 },
-                Edit::Insert(name, value),
-            ) => {
-                if let Some((first, ..)) =
-                    insertion.replace((at, prefix, *name, separator, suffix, indent))
-                {
-                    return Err(conflict(first, at, "one new root field"));
-                }
-                (at..at, value)
-            }
+                Edit::Insert(_, name, value),
+            ) => (
+                at..at,
+                Replacement::Member {
+                    prefix,
+                    name,
+                    separator,
+                    value,
+                    suffix,
+                    indent,
+                },
+            ),
             _ => return Err(conflict(0, 0, "matching source location")),
         };
         if source.get(span.clone()).is_none() {
             return Err(conflict(span.start, span.end, "source token"));
         }
-        Resident::push(&mut changes, (span, value)).map_err(storage)?;
+        Resident::push(&mut changes, (span, replacement)).map_err(storage)?;
     }
-    changes.sort_unstable_by_key(|(span, _)| span.start);
+    changes.sort_unstable_by_key(|(span, ..)| span.start);
     for pair in changes.windows(2) {
         let (left, right) = (&pair[0].0, &pair[1].0);
         if left.contains(&right.start) || left.start == right.start {
@@ -251,21 +310,28 @@ pub fn apply<'a>(
     };
     let sink = |cause| ModelError::sink(&ModelPath::root(), cause);
     let mut previous = 0;
-    for (span, value) in changes {
+    for (span, replacement) in changes {
         output
             .append(&source.as_bytes()[previous..span.start])
             .map_err(sink)?;
-        if let Some((at, prefix, name, separator, suffix, indent)) = insertion
-            && span.start == at
-        {
-            output.append(prefix.as_bytes()).map_err(sink)?;
-            output.scalar(&Scalar::Text(Cow::Borrowed(name)))?;
-            output.append(separator.as_bytes()).map_err(sink)?;
-            output.scalar(value)?;
-            output.append(suffix.as_bytes()).map_err(sink)?;
-            output.append(indent.as_bytes()).map_err(sink)?;
-        } else {
-            output.scalar(value)?;
+        match replacement {
+            Replacement::CloseBrace => output.append(b"}").map_err(sink)?,
+            Replacement::Scalar(value) => output.scalar(value)?,
+            Replacement::Member {
+                prefix,
+                name,
+                separator,
+                value,
+                suffix,
+                indent,
+            } => {
+                output.append(prefix.as_bytes()).map_err(sink)?;
+                output.quoted(name)?;
+                output.append(separator.as_bytes()).map_err(sink)?;
+                output.scalar(value)?;
+                output.append(suffix.as_bytes()).map_err(sink)?;
+                output.append(indent.as_bytes()).map_err(sink)?;
+            }
         }
         previous = span.end;
     }

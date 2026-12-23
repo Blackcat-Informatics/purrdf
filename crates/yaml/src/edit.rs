@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use crate::{Document, Profile, SourceDocument, analyze};
+use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_model::{
     Decode, ModelError, ModelPath, PathStep,
     edit::{self, Edit, Location, conflict},
@@ -83,7 +84,7 @@ fn lookup(
 }
 
 impl<'a> Document<'a> {
-    /// Apply disjoint scalar replacements and at most one new root field.
+    /// Apply disjoint scalar replacements and new fields of existing mappings.
     /// An empty batch returns the borrowed original. Reparse under the original
     /// profile and decode the revised YAML value before returning any bytes.
     /// # Errors
@@ -106,23 +107,19 @@ impl<'a> Document<'a> {
         };
         let output = edit::apply(source, edits, max, |change| {
             let mut id = doc.root;
-            if let Edit::Set(steps, _) = change {
-                for step in *steps {
-                    let node = unshared(arena, id)?;
-                    id = match (&node.kind, *step) {
-                        (NodeKind::Sequence { items, .. }, PathStep::Index(index)) => {
-                            items.get(index).copied()
-                        }
-                        (
-                            NodeKind::Mapping { entries, .. },
-                            PathStep::Key(name) | PathStep::Field(name),
-                        ) => lookup(arena, entries, name)?,
-                        _ => None,
+            for step in change.path() {
+                let node = unshared(arena, id)?;
+                id = match (&node.kind, *step) {
+                    (NodeKind::Sequence { items, .. }, PathStep::Index(index)) => {
+                        items.get(index).copied()
                     }
-                    .ok_or_else(|| {
-                        conflict(node.span.start, node.span.end, "existing YAML field")
-                    })?;
+                    (
+                        NodeKind::Mapping { entries, .. },
+                        PathStep::Key(name) | PathStep::Field(name),
+                    ) => lookup(arena, entries, name)?,
+                    _ => None,
                 }
+                .ok_or_else(|| conflict(node.span.start, node.span.end, "existing YAML field"))?;
             }
             let node = unshared(arena, id)?;
             let span = node.span;
@@ -136,34 +133,60 @@ impl<'a> Document<'a> {
                     }
                     Ok(Location::Token(raw.start..raw.end))
                 }
-                (Edit::Insert(name, _), NodeKind::Mapping { entries, style }) => {
+                (Edit::Insert(_, name, _), NodeKind::Mapping { entries, style }) => {
                     if let Some(existing) = lookup(arena, entries, name)? {
                         let found = unshared(arena, existing)?.span;
                         return Err(conflict(found.start, found.end, "absent YAML key"));
                     }
                     let at = mapping_start(arena, node);
                     if *style == CollectionStyle::Flow {
+                        // A single pair in a flow sequence can omit the braces.
+                        if source.as_bytes().get(at) != Some(&b'{') {
+                            // The explicit key indicator belongs inside the new braces.
+                            let start = entries
+                                .first()
+                                .and_then(|entry| arena.node(entry.key))
+                                .and_then(|key| key.explicit_key)
+                                .map_or(at, |question| question.start);
+                            return Ok(Location::FlowPair(start..span.end));
+                        }
                         let at = at + 1;
                         let suffix = if entries.is_empty() { "" } else { ", " };
                         Ok(Location::Member {
                             at,
-                            prefix: "",
+                            prefix: Cow::Borrowed(""),
                             separator: ": ",
                             suffix,
-                            indent: "",
+                            indent: Cow::Borrowed(""),
                         })
                     } else {
+                        // The first entry follows indentation and any sequence
+                        // indicators on its line.
                         let indent = source[..at]
                             .rsplit(['\r', '\n'])
                             .next()
                             .unwrap_or_default()
                             .trim_start_matches('\u{feff}');
-                        if !indent.trim().is_empty() {
+                        if !indent.chars().all(|c| matches!(c, ' ' | '\t' | '-')) {
                             return Err(conflict(at, at, "block mapping on its own line"));
                         }
+                        let indent = if indent.contains('-') {
+                            let mut column = String::new();
+                            Memory::new(&mut Resident)
+                                .reserve_string(&mut column, indent.len())
+                                .map_err(|cause| ModelError::storage(&path, cause))?;
+                            // Every admitted character takes one byte. Replacing
+                            // a dash with a space preserves the reserved length.
+                            for character in indent.chars() {
+                                column.push(if character == '-' { ' ' } else { character });
+                            }
+                            Cow::Owned(column)
+                        } else {
+                            Cow::Borrowed(indent)
+                        };
                         Ok(Location::Member {
                             at,
-                            prefix: "",
+                            prefix: Cow::Borrowed(""),
                             separator: ": ",
                             suffix: edit::newline(source),
                             indent,
@@ -173,7 +196,7 @@ impl<'a> Document<'a> {
                 _ => Err(conflict(
                     span.start,
                     span.end,
-                    "simple YAML scalar or root mapping",
+                    "simple YAML scalar or mapping",
                 )),
             }
         })?;

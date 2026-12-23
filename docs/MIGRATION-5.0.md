@@ -139,7 +139,7 @@ Use `Bytes` when the representation requires a binary scalar. A
 significant source formatting, parse a document and call
 `document.edit::<Config>(&profile, &changes)` with paths into the original
 source. The [source editing cases](../crates/purrdf/tests/model_source_edits.rs)
-show field insertion, array replacement and located conflicts.
+show field insertion at the root and below it, array member replacement and located conflicts.
 
 ## The canonical line sequence
 

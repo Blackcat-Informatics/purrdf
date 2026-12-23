@@ -322,9 +322,17 @@ separate statement layer. Use a resource edit to preserve that layer.
 
 Call the JSON, TOML or YAML carrier's `Document::edit::<T>` with the
 original profile and a slice of `edit::Edit`. An empty slice returns the
-borrowed source. Use `Set` with decoded field names and array indices or
-`Insert` to add one absent scalar root field. Text, Boolean and finite
-numeric changes use a common token spelling subject to the native grammar.
+borrowed source. Use `Set` with decoded field names and array indices to
+replace a scalar, including an array member. Use `Insert` with the path of an
+existing mapping, empty for the root, to add one absent scalar field. JSON adds
+the field after the last member of an object. TOML extends inline tables and
+dotted assignments using the original key path and placement. It adds a root
+field before the first line and a declared table field after its header. A
+table implied by a descendant header receives its own header if the source
+has no dotted assignment through it. YAML adds a field before the first entry
+of a block or flow mapping, including a mapping that is a sequence item.
+Text, Boolean and finite numeric changes use a common token spelling subject
+to the native grammar.
 The carrier checks the revised source and returns its decoded value with
 the bytes. Analyze those bytes to obtain the revised cover identity.
 
