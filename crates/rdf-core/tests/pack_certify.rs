@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use purrdf_core::ir::pack::PackLimits;
 use purrdf_core::ir::pack::bits::{IntVector, IntVectorRef};
 use purrdf_core::ir::pack::certify::{PackDigest, verify_pack};
 use purrdf_core::ir::pack::container::{PackBuilder, PackError, PackView};
@@ -273,39 +274,10 @@ const HEADER_LEN: usize = 64;
 /// (`DICT`, then `TRIPLES`, then `SIDE` — see the module docs).
 const SIDE_ENTRY_INDEX: usize = 2;
 
-/// `verify_pack` must fail CLOSED (a clean `Err`), never panic, when the
-/// independent reconstruction it drives through `RdfDatasetBuilder::freeze`
-/// finds a structural violation that survived `PackView::from_bytes`.
-///
-/// # Why this tamper crosses the `from_bytes` / `freeze` boundary
-///
-/// `from_bytes` validates each section in relative isolation:
-/// `dict.rs`'s `validate_references` only range-checks a `Triple` dictionary
-/// entry's own `s`/`p`/`o` ids (it never checks that the referenced entries
-/// hold the RIGHT *role* — e.g. that `p` resolves to an IRI), and
-/// `side.rs`'s `SideTablesRef::from_bytes` only checks that the
-/// `reifier_triple` column is nonzero and length-matches its sibling columns
-/// (it never checks that each id actually resolves to a `Triple` dictionary
-/// entry, only `freeze`'s structural validator — `ir::validate::validate`,
-/// specifically its reifier-target check — enforces that RDF 1.2 C0.4
-/// constraint). So repointing one `reifier_triple` row at a NON-triple,
-/// in-range, nonzero dictionary id is invisible to every check `from_bytes`
-/// runs, yet `reconstruct`'s replay of `view.reifier_quads()` carries that
-/// wrong-typed id straight into `push_reifier_in_graph`, and
-/// `RdfDatasetBuilder::freeze` rejects it with `rdf-ir-reifier-not-triple`.
-///
-/// The substitute id used here is unified id `1`. `TermValue`'s `Ord` impl
-/// (`ir::term`) orders every `Iri` before every `Blank`/`Literal`/`Triple`
-/// (see its `canonical_tag` precedence), and `dict.rs::PackDict::encode`
-/// assigns unified ids `1..=n` in that sorted order — so id `1` is always an
-/// IRI whenever the dataset interns at least one (true of `rich_fixture`),
-/// which is exactly a NON-triple, in-range, nonzero id: a valid substitute
-/// that trips no `from_bytes` check.
-///
-/// This drives the actual `verify_pack(bytes)` production entry point
-/// end-to-end (not a lower-level unit test), so it exercises the same code
-/// path a caller handed adversarial bytes would.
-fn verify_pack_returns_err_when_reconstruction_fails_structural_validation() {
+/// A valid checksum and an in-range identifier do not make an IRI a
+/// triple term. Borrowed reads, restoration and independent verification
+/// must agree on the original RDF refusal before exposing a row.
+fn reifier_target_must_be_a_triple_before_borrowed_queries() {
     let dataset = rich_fixture();
     let bytes = PackBuilder::build_bytes(
         &dataset,
@@ -368,38 +340,30 @@ fn verify_pack_returns_err_when_reconstruction_fails_structural_validation() {
     let digest_start = side_entry_start + 4 + 8 + 8;
     corrupted[digest_start..digest_start + 32].copy_from_slice(&new_side_digest);
 
-    // The tamper must be invisible to `from_bytes` — that is the whole point.
-    PackView::from_bytes(&corrupted).expect(
-        "a reifier-triple id repointed at an in-range, nonzero, non-triple id must \
-         still open cleanly: from_bytes never checks that cross-role constraint",
-    );
-
-    // `verify_pack` must fail CLOSED, not panic, once reconstruction hits it.
-    let err = verify_pack(
-        &corrupted,
-        &mut purrdf_core::CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None),
-    )
-    .expect_err(
-        "a reifier bound to a non-triple target must fail freeze's structural \
-         validation inside verify_pack, not panic",
-    );
-    let PackError::Materialization(purrdf_core::DatasetMaterializationError::Freeze(cause)) = &err
-    else {
-        panic!("expected the original structural freeze refusal, got {err:?}");
+    let err = PackView::from_bytes(&corrupted).unwrap_err();
+    let PackError::InvalidPosition { term: 1, cause } = &err else {
+        panic!("expected the original positional refusal, got {err:?}");
     };
+    assert_eq!(cause.code, "rdf-ir-reifier-not-triple");
     assert_eq!(
         std::error::Error::source(&err)
-            .unwrap()
-            .source()
             .unwrap()
             .downcast_ref::<purrdf_core::RdfDiagnostic>(),
         Some(cause)
     );
     let captured = purrdf_testkit::error_capture::Capture::read(&err);
-    assert_eq!(captured.code, "pack-materialization");
+    assert_eq!(captured.code, "pack-invalid-position");
     assert_eq!(
-        captured.child("cause").code,
-        "dataset-materialization-freeze"
+        PackView::from_bytes_bounded(&corrupted, PackLimits::default()).unwrap_err(),
+        err
+    );
+    assert_eq!(
+        verify_pack(
+            &corrupted,
+            &mut purrdf_core::CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None),
+        )
+        .unwrap_err(),
+        err
     );
     let restored = purrdf_core::restore_pack(&corrupted).unwrap_err();
     assert_eq!(restored, err);
@@ -412,8 +376,7 @@ fn verify_pack_returns_err_when_reconstruction_fails_structural_validation() {
         err
     );
 
-    // The untampered pack still verifies fine — the patch, not the fixture
-    // itself, is what breaks reconstruction.
+    // The original target is a valid triple term.
     assert!(
         verify_pack(
             &bytes,
@@ -504,6 +467,6 @@ purrdf_testkit::harness_main!(
     verify_pack_defers_to_section_integrity_for_body_corruption,
     verify_pack_reads_a_version_one_pack_by_its_rdfc12_digest,
     verify_pack_is_deterministic_across_two_builds,
-    verify_pack_returns_err_when_reconstruction_fails_structural_validation,
+    reifier_target_must_be_a_triple_before_borrowed_queries,
     pack_digest_to_hex_is_64_lowercase_hex_chars,
 );

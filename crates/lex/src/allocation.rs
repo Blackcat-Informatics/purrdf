@@ -206,10 +206,24 @@ pub enum CapacitySpace {
     Triples,
     /// Open records and sequences in the borrowed JSON writer.
     JsonRecordDepth,
+    /// Serialized pack payload.
+    PackBytes,
+    /// Distinct pack dictionary terms or source handles.
+    PackTerms,
+    /// Decoded pack dictionary text.
+    PackText,
+    /// Asserted and statement-layer pack rows.
+    PackRows,
+    /// Named graphs including declarations.
+    PackGraphs,
+    /// Nested triple depth in a pack.
+    PackDepth,
+    /// Expanded term occurrences across pack rows.
+    PackExpansion,
 }
 
 impl CapacitySpace {
-    const NAMES: [(Self, &'static str); 24] = [
+    const NAMES: [(Self, &'static str); 31] = [
         (Self::LocalTerms, "rdf-local-terms"),
         (Self::LocalTermBytes, "rdf-local-text"),
         (Self::GlobalTerms, "rdf-global-terms"),
@@ -234,6 +248,13 @@ impl CapacitySpace {
         (Self::DatalogSymbols, "datalog-symbols"),
         (Self::Triples, "rdf-triples"),
         (Self::JsonRecordDepth, "json-record-depth"),
+        (Self::PackBytes, "pack-bytes"),
+        (Self::PackTerms, "pack-terms"),
+        (Self::PackText, "pack-text"),
+        (Self::PackRows, "pack-rows"),
+        (Self::PackGraphs, "pack-graphs"),
+        (Self::PackDepth, "pack-depth"),
+        (Self::PackExpansion, "pack-expansion"),
     ];
 
     /// Stable allocation-free identity for error publication.
