@@ -49,6 +49,8 @@ use super::triple::{OrdinalRows, compare_masked, component_mask, masked_permutat
 mod inspection;
 mod statistics;
 mod subject_order;
+mod union;
+pub(super) use union::UnionSelection;
 
 /// Declare the shared sparse frozen-row location lookup on resident carriers.
 macro_rules! source_location_method {
@@ -2472,8 +2474,7 @@ impl RdfDataset {
     /// Deterministically merge several datasets into one frozen dataset.
     ///
     /// Every input's quads, reifier bindings, and statement annotations are
-    /// preserved; locations follow their quads through the merge (the builder's
-    /// owned-quad bridge carries each `RdfLocation`). The result is canonical: it is
+    /// preserved. Locations follow their quads through the merge. The result is
     /// re-interned BY VALUE and re-frozen through
     /// [`RdfDatasetBuilder`](super::builder::RdfDatasetBuilder), so quads
     /// deduplicate and the frozen `(s, p, o, g)` order is reproducible regardless
@@ -2490,15 +2491,9 @@ impl RdfDataset {
     /// DIFFERENT inputs stay distinct — the native equivalent of the pipeline's
     /// per-source string-prefix ingest. An input that already carries non-default
     /// scopes does not collide:
-    /// `push_dataset` re-interns its blanks through the owned-model boundary, where
-    /// each blank's label is its scope-qualified form, then re-scopes the whole input
+    /// `push_dataset` qualifies each blank label with its source scope and re-scopes the input
     /// under one fresh merge scope — so distinct source blanks remain distinct after
     /// composition.
-    ///
-    /// Re-interning routes through the existing builder/freeze machinery — no arena
-    /// is hand-rolled here. The merge HARD-fails (`expect`) only if re-freezing a
-    /// union of already-valid datasets somehow fails structural validation, which
-    /// cannot happen for inputs that each froze successfully.
     ///
     /// # Content addressing
     ///
@@ -2508,42 +2503,11 @@ impl RdfDataset {
     /// `content_id`/`content_ids` RE-DERIVE over the merged IRI bytes and the
     /// derivation-predecessor index resolves over the merged annotation table.
     /// Disagreeing inputs carry none forward — no fabricated compromise.
+    ///
+    /// # Errors
+    /// Returns a diagnostic if storage, blank scope allocation or freeze fails.
     pub fn union(datasets: &[&Self]) -> Result<Self, crate::RdfDiagnostic> {
-        let mut builder = Self::agreed_builder(datasets);
-        for ds in datasets {
-            builder.push_dataset(ds)?;
-        }
-        // `push_dataset` re-interns owned terms into a fresh builder, so the union is
-        // already standardized-apart; freeze re-sorts + dedups. Unwrap the `Arc` to
-        // an owned `RdfDataset` (the union owns its arena exclusively).
-        let frozen = builder.freeze()?;
-        Ok(Arc::try_unwrap(frozen).unwrap_or_else(|arc| arc.clone_dataset()))
-    }
-
-    /// Deep-clone a frozen dataset's tables into a fresh owned `RdfDataset`. The
-    /// fallback for [`union`](Self::union) when the freshly frozen `Arc` is somehow
-    /// shared (it is not, in practice — `freeze` returns a unique `Arc`). The
-    /// store-once term index is structural and cloned with the term table; lazy
-    /// permutation/derivation caches rebuild on demand.
-    fn clone_dataset(&self) -> Self {
-        Self {
-            dictionary: self.dictionary.clone(),
-            statistics: self.statistics.clone(),
-            native_statistics: self.native_statistics.clone(),
-            snapshot_identity: self.snapshot_identity.clone(),
-            quads: self.quads.clone(),
-            reifiers: self.reifiers.clone(),
-            reifier_targets: OnceLock::new(),
-            reifier_components: std::array::from_fn(|_| OnceLock::new()),
-            annotations: self.annotations.clone(),
-            annotation_orders: std::array::from_fn(|_| OnceLock::new()),
-            locations: self.locations.clone(),
-            caps: self.caps,
-            indexes: QuadIndexes::default(),
-            named_graphs: self.named_graphs.clone(),
-            predecessor_index: OnceLock::new(),
-            statement_graph_rows: OnceLock::new(),
-        }
+        Self::union_selected(datasets, None)
     }
 
     /// The capability flags, computed once at freeze.
@@ -4022,6 +3986,78 @@ mod tests {
 
     use crate::RdfTextDirection;
     use crate::ir::canon::try_canonicalize;
+
+    #[test]
+    fn union_filtered_skips_terms_and_keeps_source_ordinals_and_blank_scopes() {
+        let mut b = RdfDatasetBuilder::new();
+        let (s, p, g) = (iri(&mut b, "drop"), iri(&mut b, "p"), iri(&mut b, "g"));
+        let blank = b.intern_blank("b", BlankScope::DEFAULT).unwrap();
+        let dropped = b.push_quad_with_handle(s, p, blank, Some(g)).unwrap();
+        let kept = b.push_quad_with_handle(blank, p, blank, None).unwrap();
+        b.attach_location(dropped, RdfLocation::logical("dropped"));
+        b.attach_location(kept, RdfLocation::logical("kept"));
+        let source = b.freeze().unwrap();
+        let mut visits = 0;
+        let result = RdfDataset::union_filtered(&[&source, &source], |ds, row| {
+            visits += 1;
+            ds.resolve(row.s) != TermRef::Iri("http://example.org/drop")
+        })
+        .unwrap();
+        assert_eq!(visits, 4);
+        assert_eq!(result.quad_count(), 2);
+        assert_eq!(result.named_graphs().count(), 1);
+        assert!(result.term_id_by_iri("http://example.org/drop").is_none());
+        for i in 0..2 {
+            assert_eq!(
+                result
+                    .location_of(QuadHandle::from_index(i))
+                    .unwrap()
+                    .logical
+                    .as_deref(),
+                Some("kept")
+            );
+        }
+    }
+
+    #[test]
+    fn union_filtered_follows_assertions_per_graph_and_keeps_independent_bindings() {
+        let mut b = RdfDatasetBuilder::new();
+        let (s, p, o) = (iri(&mut b, "s"), iri(&mut b, "p"), iri(&mut b, "o"));
+        let (r, shared, g) = (iri(&mut b, "r"), iri(&mut b, "shared"), iri(&mut b, "g"));
+        let target = b.intern_triple(s, p, o).unwrap();
+        let independent = b.intern_triple(s, p, target).unwrap();
+        b.push_quad(s, p, o, Some(g)).unwrap();
+        for (resource, graph) in [(r, Some(g)), (shared, Some(g)), (r, None)] {
+            b.push_reifier_in_graph(resource, target, graph).unwrap();
+            b.push_annotation_in_graph(resource, p, o, graph).unwrap();
+        }
+        b.push_reifier_in_graph(shared, independent, Some(g))
+            .unwrap();
+        let source = b.freeze().unwrap();
+        let all = RdfDataset::union_filtered(&[&source, &source], |_, _| true).unwrap();
+        let ordinary = RdfDataset::union(&[&source, &source]).unwrap();
+        let digest = |ds: &RdfDataset| {
+            crate::DatasetStateDigest::from_view(
+                ds,
+                &mut crate::CanonicalizationControl::new(crate::CANON_CORPUS_POLICY, None),
+            )
+            .unwrap()
+        };
+        assert_eq!(digest(&all), digest(&ordinary));
+        let result = RdfDataset::union_filtered(&[&source], |_, _| false).unwrap();
+        assert_eq!(result.quad_count(), 0);
+        let shared = result.term_id_by_iri("http://example.org/shared").unwrap();
+        let g = result.term_id_by_iri("http://example.org/g").unwrap();
+        assert_eq!(result.reifiers().count(), 2);
+        assert_eq!(result.annotations().count(), 2);
+        for (resource, _, graph) in result.reifiers_with_graph() {
+            assert_eq!(graph, (resource == shared).then_some(g));
+            assert_eq!(
+                result.annotations_of_with_graph(resource).next().unwrap().2,
+                graph
+            );
+        }
+    }
 
     /// Two independent datasets with the same predicate but different objects merge
     /// to a dataset holding BOTH quads, and the merge is commutative up to RDF

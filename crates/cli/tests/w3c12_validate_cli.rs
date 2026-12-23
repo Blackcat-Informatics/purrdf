@@ -23,7 +23,7 @@ use std::process::Command;
 
 use purrdf_shacl_conformance::report_grading::grade;
 use purrdf_shacl_conformance::shacl12::{Body, shacl12_cases};
-use purrdf_shacl_conformance::{Expected, Multiset, W3cCase, file_iri, report_graph_outcome};
+use purrdf_shacl_conformance::{Expected, W3cCase, file_iri, report_graph_outcome};
 
 /// The law the 1.2 suite is graded under.
 const ED: &str = "shacl-ed-2026-11-26";
@@ -31,8 +31,8 @@ const ED: &str = "shacl-ed-2026-11-26";
 /// The discovered `sht:Validate` entries, restated so this lane cannot pass by running fewer.
 const VALIDATE_CASES: usize = 274;
 
-/// Run one entry through the binary and reduce the report it wrote to what the grader compares.
-fn produce(tc: &W3cCase) -> Result<(bool, Multiset), String> {
+/// Run one entry through the binary.
+fn produce(tc: &W3cCase) -> Result<std::process::Output, String> {
     let shapes = tc.shapes_path.to_str().ok_or("a non-UTF-8 corpus path")?;
     let data = tc.data_path.to_str().ok_or("a non-UTF-8 corpus path")?;
     let mut command = Command::new(env!("CARGO_BIN_EXE_purrdf"));
@@ -54,23 +54,50 @@ fn produce(tc: &W3cCase) -> Result<(bool, Multiset), String> {
         command.args(["--conformance-disallows", iri]);
     }
     command.args([data, "-"]);
-    let out = command.output().map_err(|e| format!("spawn purrdf: {e}"))?;
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    match out.status.code() {
+    command.output().map_err(|e| format!("spawn purrdf: {e}"))
+}
+
+fn grade_output(
+    expected: &Expected,
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<(), String> {
+    let stderr = String::from_utf8_lossy(stderr);
+    match code {
         Some(0) => {
-            let report = purrdf_rdf::parse_dataset(&out.stdout, "application/n-triples", None)
+            let report = purrdf_rdf::parse_dataset(stdout, "application/n-triples", None)
                 .map_err(|e| format!("the report is not N-Triples: {e}"))?;
-            report_graph_outcome(&report)
+            grade(expected, Ok(report_graph_outcome(&report)?))
         }
         // A refusal the binary decided: a runtime failure, never a usage error or a crash.
-        Some(1) => Err(format!("refused (exit 1): {stderr}")),
+        Some(1) => grade(expected, Err(format!("refused (exit 1): {stderr}"))),
         other => Err(format!("exit {other:?}: {stderr}")),
     }
 }
 
 /// Run one entry through the binary and grade the report it wrote.
 fn run_case(tc: &W3cCase) -> Result<(), String> {
-    grade(&tc.expected, produce(tc))
+    let out = produce(tc)?;
+    grade_output(&tc.expected, out.status.code(), &out.stdout, &out.stderr)
+}
+
+#[test]
+fn only_runtime_refusal_satisfies_an_expected_failure() {
+    use purrdf_shapes::model::{rdf, sh};
+
+    let untyped = format!(
+        "_:r <{}> <{}> .\n_:r <{}> \"true\" .\n",
+        rdf::TYPE,
+        sh::VALIDATION_REPORT,
+        sh::CONFORMS
+    );
+    let check = |code, bytes: &[u8]| grade_output(&Expected::Failure, code, bytes, b"");
+    assert!(check(Some(1), b"").is_ok());
+    assert!(check(Some(0), b"bad N-Triples").is_err());
+    assert!(check(Some(0), untyped.as_bytes()).is_err());
+    assert!(check(Some(2), b"").is_err());
+    assert!(check(None, b"").is_err());
 }
 
 #[test]
@@ -136,13 +163,14 @@ fn the_lane_grades_the_report_it_reads_and_does_not_pass_a_wrong_expectation() {
     let Expected::Report { conforms, results } = &tc.expected else {
         unreachable!("selected for its expected report");
     };
-    let produced = produce(tc).expect("the entry validates through the CLI");
-    assert!(grade(&tc.expected, Ok(produced.clone())).is_ok());
+    let out = produce(tc).expect("the entry validates through the CLI");
+    let check = |expected| grade_output(expected, out.status.code(), &out.stdout, &out.stderr);
+    assert!(check(&tc.expected).is_ok());
     let flipped = Expected::Report {
         conforms: !conforms,
         results: results.clone(),
     };
-    assert!(grade(&flipped, Ok(produced.clone())).is_err());
+    assert!(check(&flipped).is_err());
     let mut fewer = results.clone();
     let first = fewer.keys().next().expect("a result").clone();
     fewer.remove(&first);
@@ -150,6 +178,6 @@ fn the_lane_grades_the_report_it_reads_and_does_not_pass_a_wrong_expectation() {
         conforms: *conforms,
         results: fewer,
     };
-    assert!(grade(&dropped, Ok(produced.clone())).is_err());
-    assert!(grade(&Expected::Failure, Ok(produced)).is_err());
+    assert!(check(&dropped).is_err());
+    assert!(check(&Expected::Failure).is_err());
 }

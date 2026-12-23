@@ -1506,7 +1506,7 @@ impl<I: ViewTermId> SolutionSeq<I> {
     /// Restore an observable column layout without adding an algebra scope
     /// barrier. Driver-only columns follow the requested logical columns.
     pub(crate) fn reorder_like_admitted(
-        mut self,
+        self,
         target: &VarSchema,
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, crate::EvalError> {
@@ -1514,6 +1514,16 @@ impl<I: ViewTermId> SolutionSeq<I> {
             return Ok(self);
         }
         let out = target.union_admitted(&self.schema, workspace)?;
+        self.align_to_admitted(&out, workspace)
+    }
+
+    /// Deliver exactly the declared columns, with unbound cells for
+    /// variables absent from this block. Keep row and search evidence.
+    pub(crate) fn align_to_admitted(
+        mut self,
+        out: &VarSchema,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<Self, crate::EvalError> {
         if out.vars() == self.schema.vars() {
             return Ok(self);
         }
@@ -1535,7 +1545,7 @@ impl<I: ViewTermId> SolutionSeq<I> {
         let search = self.rows.search_evidence.clone();
         self.rows = rows.finish()?;
         self.rows.search_evidence = search;
-        self.schema = out.shared_admitted(workspace)?;
+        self.schema = out.clone().shared_admitted(workspace)?;
         Ok(self)
     }
 }

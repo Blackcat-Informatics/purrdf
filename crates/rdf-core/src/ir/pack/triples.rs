@@ -97,7 +97,7 @@
 //! returns it. [`TriplesRef::from_bytes`] is the borrowed, zero-copy reader: the
 //! `Sp`/`Bp`/`So`/`Bo` arrays and the FoQ index bytes all alias directly into the
 //! caller's buffer (no allocation, no copy) — only the small per-partition
-//! bookkeeping (the `Vec<PartitionRef>` and the named-graph lookup `BTreeMap`) is
+//! bookkeeping (one sorted vector of partition descriptors) is
 //! owned. `from_bytes` fails closed: every structural invariant (ascending local
 //! maps, in-range `Sp`/`So` entries, boundary-bitmap popcounts, FoQ delta-list
 //! decodability/ordering/range) is validated once at open time, so a query never
@@ -540,7 +540,7 @@ fn assert_in_range(
     what: &'static str,
 ) -> Result<(), PackTriplesError> {
     for i in 0..vec.len() {
-        if vec.get(i) as usize >= bound {
+        if vec.get(i) >= bound as u64 {
             return Err(PackTriplesError::Malformed(what));
         }
     }
@@ -568,9 +568,16 @@ fn validate_delta_index(
     data: &[u8],
     offsets: IntVectorRef<'_>,
     counts: IntVectorRef<'_>,
-    position_bound: u64,
+    boundaries: RankSelectRef<'_>,
+    totals: Option<IntVectorRef<'_>>,
+    contains: impl Fn(u64, usize, usize, usize) -> bool,
 ) -> Result<(), PackTriplesError> {
     let n = offsets.len();
+    if (n == 0 && !data.is_empty()) || (n != 0 && offsets.get(0) != 0) {
+        return Err(PackTriplesError::Malformed(
+            "triples: unreferenced index prefix",
+        ));
+    }
     let mut prev_offset = 0u64;
     for i in 0..n {
         let offset = offsets.get(i);
@@ -580,7 +587,9 @@ fn validate_delta_index(
             ));
         }
         prev_offset = offset;
-        let count = counts.get(i) as usize;
+        let count = usize::try_from(counts.get(i))
+            .map_err(|_| PackTriplesError::Malformed("triples: posting count exceeds usize"))?;
+        let mut total = 0u64;
         let offset_usize = usize::try_from(offset)
             .map_err(|_| PackTriplesError::Malformed("triples: foq index offset exceeds usize"))?;
         let slice = data.get(offset_usize..).ok_or(PackTriplesError::Malformed(
@@ -591,18 +600,35 @@ fn validate_delta_index(
         for item in &mut list {
             let v = item?;
             if let Some(l) = last
-                && v < l
+                && v <= l
             {
                 return Err(PackTriplesError::Malformed(
                     "triples: foq index positions are not ascending",
                 ));
             }
-            if v >= position_bound {
+            if v >= boundaries.total_ones() as u64 {
                 return Err(PackTriplesError::Malformed(
                     "triples: foq index position out of range",
                 ));
             }
+            let (start, end) =
+                boundaries
+                    .mark_last_range(v as usize)
+                    .ok_or(PackTriplesError::Malformed(
+                        "triples: missing posting group",
+                    ))?;
+            if !contains(i as u64, v as usize, start, end) {
+                return Err(PackTriplesError::Malformed(
+                    "triples: posting disagrees with primary rows",
+                ));
+            }
+            total += (end - start) as u64;
             last = Some(v);
+        }
+        if totals.is_some_and(|values| values.get(i) != total) {
+            return Err(PackTriplesError::Malformed(
+                "triples: predicate total disagrees with primary rows",
+            ));
         }
         let consumed = list.consumed_len();
         let next_boundary = if i + 1 < n {
@@ -631,7 +657,10 @@ impl<'a> PartitionRef<'a> {
     ///
     /// [`PackTriplesError`] on any truncation or structural inconsistency (see
     /// the [module docs](self) for what is validated).
-    fn from_bytes(bytes: &'a [u8]) -> Result<(Self, usize), PackTriplesError> {
+    fn from_bytes(
+        bytes: &'a [u8],
+        rows: &mut super::limits::Rows<'_>,
+    ) -> Result<(Self, usize), PackTriplesError> {
         let mut pos = 0usize;
         let graph_id_raw = read_header_u64(bytes, &mut pos)?;
         let graph_id = if graph_id_raw == 0 {
@@ -640,6 +669,7 @@ impl<'a> PartitionRef<'a> {
             Some(graph_id_raw)
         };
         let n_triples = read_header_u64(bytes, &mut pos)?;
+        rows.charge(n_triples)?;
 
         let local_s = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += local_s.serialized_len();
@@ -661,33 +691,56 @@ impl<'a> PartitionRef<'a> {
         pos += pred_counts.serialized_len();
         let pred_totals = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += pred_totals.serialized_len();
-        let pred_data_len = read_header_u64(bytes, &mut pos)? as usize;
-        let pred_index_data =
-            bytes
-                .get(pos..pos + pred_data_len)
-                .ok_or(PackTriplesError::Truncated {
-                    needed: pos + pred_data_len,
-                    found: bytes.len(),
-                })?;
+        let pred_data_len = super::bits::read_size(bytes, &mut pos)?;
+        let end = pos
+            .checked_add(pred_data_len)
+            .ok_or(PackTriplesError::Malformed(
+                "triples: index length overflow",
+            ))?;
+        let pred_index_data = bytes.get(pos..end).ok_or(PackTriplesError::Truncated {
+            needed: end,
+            found: bytes.len(),
+        })?;
         pos += pred_data_len;
         let obj_offsets = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += obj_offsets.serialized_len();
         let obj_counts = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += obj_counts.serialized_len();
-        let obj_data_len = read_header_u64(bytes, &mut pos)? as usize;
-        let obj_index_data =
-            bytes
-                .get(pos..pos + obj_data_len)
-                .ok_or(PackTriplesError::Truncated {
-                    needed: pos + obj_data_len,
-                    found: bytes.len(),
-                })?;
+        let obj_data_len = super::bits::read_size(bytes, &mut pos)?;
+        let end = pos
+            .checked_add(obj_data_len)
+            .ok_or(PackTriplesError::Malformed(
+                "triples: index length overflow",
+            ))?;
+        let obj_index_data = bytes.get(pos..end).ok_or(PackTriplesError::Truncated {
+            needed: end,
+            found: bytes.len(),
+        })?;
         pos += obj_data_len;
 
         // -- Structural validation (fail-closed) ---------------------------
+        if [local_s, local_p, local_o, sp, so]
+            .iter()
+            .any(|v| v.len() as u64 > n_triples)
+        {
+            return Err(PackTriplesError::Malformed(
+                "triples: column exceeds row count",
+            ));
+        }
         assert_strictly_ascending(local_s, "triples: local_s map is not strictly ascending")?;
         assert_strictly_ascending(local_p, "triples: local_p map is not strictly ascending")?;
         assert_strictly_ascending(local_o, "triples: local_o map is not strictly ascending")?;
+        // Ordered maps let us validate every global id at their endpoints.
+        // The adjacency columns below address only these maps.
+        for column in [local_s, local_p, local_o] {
+            if !column.is_empty()
+                && (column.get(0) == 0 || column.get(column.len() - 1) > rows.last_term())
+            {
+                return Err(PackTriplesError::Malformed(
+                    "triples: local map references an unknown term",
+                ));
+            }
+        }
 
         if bp.len() != sp.len() {
             return Err(PackTriplesError::Malformed(
@@ -703,6 +756,13 @@ impl<'a> PartitionRef<'a> {
             return Err(PackTriplesError::Malformed(
                 "triples: so length disagrees with n_triples",
             ));
+        }
+        for bitmap in [bp, bo] {
+            if !bitmap.is_empty() && bitmap.rank1(bitmap.len() - 1) == bitmap.total_ones() {
+                return Err(PackTriplesError::Malformed(
+                    "triples: missing final group boundary",
+                ));
+            }
         }
         if bp.total_ones() != local_s.len() {
             return Err(PackTriplesError::Malformed(
@@ -753,10 +813,34 @@ impl<'a> PartitionRef<'a> {
                 "triples: object index counts do not sum to so.len()",
             ));
         }
-        // Both FoQ indexes store Sp-POSITIONS (not local ids), so both are
-        // bounded by sp.len().
-        validate_delta_index(pred_index_data, pred_offsets, pred_counts, sp.len() as u64)?;
-        validate_delta_index(obj_index_data, obj_offsets, obj_counts, sp.len() as u64)?;
+        // Binary search requires strictly increasing ids within each group.
+        for (column, boundaries) in [(sp, bp), (so, bo)] {
+            for i in 1..column.len() {
+                if column.get(i - 1) >= column.get(i)
+                    && boundaries.rank1(i - 1) == boundaries.rank1(i)
+                {
+                    return Err(PackTriplesError::Malformed("triples: unordered group"));
+                }
+            }
+        }
+        // Strictly increasing postings and matching total counts give exact
+        // coverage once every entry is bound to its own primary row.
+        validate_delta_index(
+            pred_index_data,
+            pred_offsets,
+            pred_counts,
+            bo,
+            Some(pred_totals),
+            |id, pos, _, _| sp.get(pos) == id,
+        )?;
+        validate_delta_index(
+            obj_index_data,
+            obj_offsets,
+            obj_counts,
+            bo,
+            None,
+            |id, _, start, end| binary_search_range(so, start, end, id).is_some(),
+        )?;
 
         Ok((
             Self {
@@ -871,14 +955,25 @@ fn foq_list<'a>(
         .map(|r| r.expect("validated at PartitionRef::from_bytes time"))
 }
 
-/// [`foq_list`], collected.
-fn foq_positions(
-    data: &[u8],
-    offsets: IntVectorRef<'_>,
-    counts: IntVectorRef<'_>,
-    local_id: u64,
-) -> Vec<u64> {
-    foq_list(data, offsets, counts, local_id).collect()
+impl<'a> PartitionRef<'a> {
+    /// Each object completes one triple. Rank counts the preceding complete
+    /// groups, first to find its pair, then to find the pair's subject.
+    fn rows(&self) -> impl Iterator<Item = (u64, u64, u64)> + use<'a> {
+        let Self { sp, bp, so, bo, .. } = *self;
+        (0..so.len()).map(move |i| {
+            let pair = bo.rank1(i);
+            (bp.rank1(pair) as u64, sp.get(pair), so.get(i))
+        })
+    }
+
+    fn unified(&self, (s, p, o): (u64, u64, u64)) -> (u64, u64, u64, Option<u64>) {
+        (
+            self.local_s.get(s as usize),
+            self.local_p.get(p as usize),
+            self.local_o.get(o as usize),
+            self.graph_id,
+        )
+    }
 }
 
 /// Iterate one partition's triples, as LOCAL `(local_s, local_p, local_o)`
@@ -984,38 +1079,27 @@ fn partition_rows<'a>(
             }
         }
         (None, Some(lp), None) => {
-            let positions = foq_positions(
+            let positions = foq_list(
                 part.pred_index_data,
                 part.pred_offsets,
                 part.pred_counts,
                 lp,
             );
-            Box::new(positions.into_iter().flat_map(move |pos| {
+            Box::new(positions.flat_map(move |pos| {
                 let ls = subject_of(&part, pos);
                 let (ostart, oend) = sp_pair_slice(&part, pos);
                 (ostart..oend).map(move |oi| (ls, lp, part.so.get(oi)))
             }))
         }
         (None, None, Some(lo)) => {
-            let positions =
-                foq_positions(part.obj_index_data, part.obj_offsets, part.obj_counts, lo);
-            Box::new(positions.into_iter().map(move |pos| {
+            let positions = foq_list(part.obj_index_data, part.obj_offsets, part.obj_counts, lo);
+            Box::new(positions.map(move |pos| {
                 let ls = subject_of(&part, pos);
                 let lp = part.sp.get(pos as usize);
                 (ls, lp, lo)
             }))
         }
-        (None, None, None) => {
-            let n_s = part.local_s.len() as u64;
-            Box::new((0..n_s).flat_map(move |ls| {
-                let (start, end) = subject_slice(&part, ls);
-                (start..end).flat_map(move |i| {
-                    let p = part.sp.get(i);
-                    let (ostart, oend) = sp_pair_slice(&part, i as u64);
-                    (ostart..oend).map(move |oi| (ls, p, part.so.get(oi)))
-                })
-            }))
-        }
+        (None, None, None) => Box::new(part.rows()),
     }
 }
 
@@ -1080,9 +1164,6 @@ pub struct TriplesRef<'a> {
     /// Partition 0 = default graph; partitions `[1..]` = named graphs, ascending
     /// by graph unified id (also the [`GraphMatch::Any`] union order).
     partitions: Vec<PartitionRef<'a>>,
-    /// Named-graph unified id -> partition index (never `0`, that is always the
-    /// default graph).
-    graph_index: BTreeMap<PackTermId, usize>,
 }
 
 impl<'a> TriplesRef<'a> {
@@ -1095,6 +1176,13 @@ impl<'a> TriplesRef<'a> {
     /// the [module docs](self); every invariant is checked once, here, so a
     /// later query never panics on a successfully-opened buffer).
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, PackTriplesError> {
+        Self::open(bytes, &mut super::limits::Rows::standalone())
+    }
+
+    pub(super) fn open(
+        bytes: &'a [u8],
+        rows: &mut super::limits::Rows<'_>,
+    ) -> Result<Self, PackTriplesError> {
         let version = *bytes.first().ok_or(PackTriplesError::Truncated {
             needed: 1,
             found: 0,
@@ -1105,22 +1193,38 @@ impl<'a> TriplesRef<'a> {
             ));
         }
         let mut pos = 1usize;
-        let partition_count = read_header_u64(bytes, &mut pos)? as usize;
+        let partition_count = super::bits::read_size(bytes, &mut pos)?;
         if partition_count == 0 {
             return Err(PackTriplesError::Malformed(
                 "triples: missing the mandatory default-graph partition",
             ));
         }
-        let mut partitions = Vec::with_capacity(partition_count);
+        rows.limits
+            .check(
+                purrdf_lex::allocation::CapacitySpace::PackGraphs,
+                (partition_count - 1) as u128,
+            )
+            .map_err(PackTriplesError::Storage)?;
+        // Each partition needs its length, graph and triple count, even when empty.
+        if partition_count > (bytes.len() - pos) / 24 {
+            return Err(PackTriplesError::Malformed(
+                "triples: partition count exceeds input",
+            ));
+        }
+        let mut partitions = Vec::new();
+        partitions.try_reserve_exact(partition_count).map_err(|_| {
+            PackTriplesError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed)
+        })?;
         for idx in 0..partition_count {
-            let plen = read_header_u64(bytes, &mut pos)? as usize;
-            let pbytes = bytes
-                .get(pos..pos + plen)
-                .ok_or(PackTriplesError::Truncated {
-                    needed: pos + plen,
-                    found: bytes.len(),
-                })?;
-            let (partition, consumed) = PartitionRef::from_bytes(pbytes)?;
+            let plen = super::bits::read_size(bytes, &mut pos)?;
+            let end = pos.checked_add(plen).ok_or(PackTriplesError::Malformed(
+                "triples: partition length overflow",
+            ))?;
+            let pbytes = bytes.get(pos..end).ok_or(PackTriplesError::Truncated {
+                needed: end,
+                found: bytes.len(),
+            })?;
+            let (partition, consumed) = PartitionRef::from_bytes(pbytes, rows)?;
             if consumed != pbytes.len() {
                 return Err(PackTriplesError::Malformed(
                     "triples: partition block has trailing garbage",
@@ -1140,43 +1244,47 @@ impl<'a> TriplesRef<'a> {
             pos += plen;
             partitions.push(partition);
         }
-
-        let mut graph_index = BTreeMap::new();
-        let mut prev_g: Option<PackTermId> = None;
-        for (i, part) in partitions.iter().enumerate().skip(1) {
-            let g = part
-                .graph_id
-                .expect("checked above: partitions[1..] are all named-graph");
-            if let Some(p) = prev_g
-                && g <= p
-            {
-                return Err(PackTriplesError::Malformed(
-                    "triples: named-graph partitions are not strictly ascending by graph id",
-                ));
-            }
-            prev_g = Some(g);
-            graph_index.insert(g, i);
+        if rows.dict.is_some() && pos != bytes.len() {
+            return Err(PackTriplesError::Malformed(
+                "triples: trailing section bytes",
+            ));
         }
 
-        Ok(Self {
-            partitions,
-            graph_index,
-        })
+        if !partitions.is_sorted_by(|a, b| a.graph_id < b.graph_id) {
+            return Err(PackTriplesError::Malformed(
+                "triples: named-graph partitions are not strictly ascending by graph id",
+            ));
+        }
+
+        Ok(Self { partitions })
+    }
+
+    /// The adjacency lists can only reference terms in these local maps.
+    /// Check a shared subject or predicate once per partition.
+    pub(super) fn check_positions<E>(&self, dict: &PackDict) -> Result<(), super::PackError<E>> {
+        use crate::ir::validate::Position;
+        for part in &self.partitions {
+            for (ids, role) in [
+                (part.local_s, Position::Subject),
+                (part.local_p, Position::Predicate),
+            ] {
+                dict.check_column(ids, role)?;
+            }
+        }
+        Ok(())
     }
 
     /// Select the partitions `g` addresses, in the fixed deterministic order
     /// (`Any` = partition 0 then named graphs ascending; `Default` = just
     /// partition 0; `Named` = just that one partition, or none if absent).
-    fn selected_partitions(&self, g: GraphMatch<PackTermId>) -> Vec<PartitionRef<'a>> {
+    fn selected_partitions(&self, g: GraphMatch<PackTermId>) -> &[PartitionRef<'a>] {
         match g {
-            GraphMatch::Default => vec![self.partitions[0]],
+            GraphMatch::Default => &self.partitions[..1],
             GraphMatch::Named(gid) => self
-                .graph_index
-                .get(&gid)
-                .map(|&idx| self.partitions[idx])
-                .into_iter()
-                .collect(),
-            GraphMatch::Any => self.partitions.clone(),
+                .partitions
+                .binary_search_by_key(&Some(gid), |p| p.graph_id)
+                .map_or(&[], |i| &self.partitions[i..=i]),
+            GraphMatch::Any => &self.partitions,
         }
     }
 
@@ -1193,18 +1301,8 @@ impl<'a> TriplesRef<'a> {
         g: GraphMatch<PackTermId>,
     ) -> impl Iterator<Item = (PackTermId, PackTermId, PackTermId, Option<PackTermId>)> + '_ {
         self.selected_partitions(g)
-            .into_iter()
-            .flat_map(move |part| {
-                let graph_id = part.graph_id;
-                partition_rows(&part, s, p, o).map(move |(ls, lp, lo)| {
-                    (
-                        part.local_s.get(ls as usize),
-                        part.local_p.get(lp as usize),
-                        part.local_o.get(lo as usize),
-                        graph_id,
-                    )
-                })
-            })
+            .iter()
+            .flat_map(move |part| partition_rows(part, s, p, o).map(move |row| part.unified(row)))
     }
 
     /// Every quad in every partition (default graph first, then named graphs
@@ -1213,7 +1311,9 @@ impl<'a> TriplesRef<'a> {
     pub fn all_quads(
         &self,
     ) -> impl Iterator<Item = (PackTermId, PackTermId, PackTermId, Option<PackTermId>)> + '_ {
-        self.pattern(None, None, None, GraphMatch::Any)
+        self.partitions
+            .iter()
+            .flat_map(|part| part.rows().map(move |row| part.unified(row)))
     }
 
     /// Every named graph partition's unified id, ascending: each graph that owns a
@@ -1222,13 +1322,15 @@ impl<'a> TriplesRef<'a> {
     /// [`DatasetView::named_graphs`](crate::DatasetView::named_graphs) adds them
     /// from the side tables.
     pub fn named_graph_ids(&self) -> impl Iterator<Item = PackTermId> + '_ {
-        self.graph_index.keys().copied()
+        self.partitions.iter().filter_map(|part| part.graph_id)
     }
 
     /// Whether [`named_graph_ids`](Self::named_graph_ids) yields `graph`: one lookup in
     /// the graph-to-partition index.
     pub(crate) fn has_named_graph(&self, graph: PackTermId) -> bool {
-        self.graph_index.contains_key(&graph)
+        !self
+            .selected_partitions(GraphMatch::Named(graph))
+            .is_empty()
     }
 
     /// A cheap (`O(partitions)` × `O(1)`/`O(log n)` per partition, derived only
@@ -1244,8 +1346,8 @@ impl<'a> TriplesRef<'a> {
         g: GraphMatch<PackTermId>,
     ) -> usize {
         self.selected_partitions(g)
-            .into_iter()
-            .map(|part| partition_upper_bound(&part, s, p, o))
+            .iter()
+            .map(|part| partition_upper_bound(part, s, p, o))
             .sum()
     }
 }
@@ -1257,6 +1359,36 @@ impl<'a> TriplesRef<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_range_postings_must_point_to_their_own_predicate_and_object() {
+        let valid = encode_partition(None, &[(1, 2, 3), (1, 4, 5)]);
+        let parse = |bytes: &[u8]| {
+            PartitionRef::from_bytes(bytes, &mut super::super::limits::Rows::standalone()).map(
+                |(part, _)| {
+                    [part.pred_index_data, part.obj_index_data]
+                        .map(|data| data.as_ptr() as usize - bytes.as_ptr() as usize)
+                },
+            )
+        };
+        let unknown = encode_partition(None, &[(0, 2, 3), (1, 4, 5)]);
+        assert!(matches!(
+            parse(&unknown),
+            Err(PackTriplesError::Malformed(
+                "triples: local map references an unknown term"
+            ))
+        ));
+        for start in parse(&valid).unwrap() {
+            let mut swapped = valid.clone();
+            swapped.swap(start, start + 1);
+            assert!(matches!(
+                parse(&swapped),
+                Err(PackTriplesError::Malformed(
+                    "triples: posting disagrees with primary rows"
+                ))
+            ));
+        }
+    }
     use crate::ir::pack::dict::PackDict;
     use crate::{RdfDataset, RdfDatasetBuilder, TermValue};
 
@@ -1571,16 +1703,17 @@ mod tests {
         ));
     }
 
-    /// The `(?,p,o)` access path as it was before the shorter-list probe: both FoQ
-    /// lists decoded whole and merged. Kept as the oracle for [`partition_rows`].
+    /// Merge both complete FoQ lists as the oracle for [`partition_rows`].
     fn merge_intersect_rows(part: &PartitionRef<'_>, lp: u64, lo: u64) -> Vec<(u64, u64, u64)> {
-        let p_positions = foq_positions(
+        let p_positions: Vec<_> = foq_list(
             part.pred_index_data,
             part.pred_offsets,
             part.pred_counts,
             lp,
-        );
-        let o_positions = foq_positions(part.obj_index_data, part.obj_offsets, part.obj_counts, lo);
+        )
+        .collect();
+        let o_positions: Vec<_> =
+            foq_list(part.obj_index_data, part.obj_offsets, part.obj_counts, lo).collect();
         let mut common = Vec::new();
         let (mut i, mut j) = (0usize, 0usize);
         while i < p_positions.len() && j < o_positions.len() {

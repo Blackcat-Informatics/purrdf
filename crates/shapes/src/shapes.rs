@@ -41,6 +41,17 @@ pub(crate) use parser::node_expr::boolean_value as parser_boolean;
 pub(crate) use parser::shacl_instance::ShaclInstances;
 pub(crate) mod prefixes;
 
+/// Whether `node` has an asserted type equal to `class_iri` or reaching it
+/// through asserted `rdfs:subClassOf` edges in the union of all graphs.
+/// Missing terms return false. Cycles are allowed.
+#[must_use]
+pub fn is_asserted_instance(data: &RdfDataset, node: &Term, class_iri: &str) -> bool {
+    crate::data::resolve_id(data, node).is_some_and(|id| {
+        ShaclInstances::new(data, crate::ShaclProfile::REC_20170720)
+            .is_instance(id, data.term_id_by_iri(class_iri))
+    })
+}
+
 /// Re-derive a shapes graph's `sh:SPARQLFunction` declarations from the shapes
 /// dataset it carries.
 ///
@@ -115,6 +126,26 @@ impl NodeKindValue {
             Self::Iri | Self::BlankNode | Self::Literal | Self::TripleTerm
         )
     }
+}
+
+/// Read a property path from the union of the asserted graphs under
+/// the SHACL Recommendation of 20 July 2017.
+///
+/// # Errors
+/// Returns a [`ShapesError`] for an ill-formed path or a parser stack refusal.
+pub fn parse_rec_path(graph: &Arc<RdfDataset>, node: &Term) -> Result<Path, ShapesError> {
+    let parser = Parser::new(
+        graph,
+        None,
+        &[],
+        None,
+        Arc::clone(graph),
+        None,
+        crate::ShaclProfile::REC_20170720,
+    );
+    parser
+        .parse_path(node, node, &mut FastSet::default())
+        .map_err(|message| parser.load_error(message))
 }
 
 /// A SHACL property path (spec §2.3.1 — all six path forms are modelled).

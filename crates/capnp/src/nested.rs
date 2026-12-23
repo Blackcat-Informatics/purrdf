@@ -119,10 +119,7 @@ impl<'source, 'message, S: TermSource<'message>> Plan<'source, 'message, S> {
     ) -> Result<WireRef, Error> {
         let count = add(self.rows.len(), 1)?;
         bounded(Dimension::Nodes, count, self.limits.nodes)?;
-        let reference = u32::try_from(count)
-            .ok()
-            .and_then(WireRef::new)
-            .ok_or(Error::Overflow)?;
+        let reference = WireRef::from_count(count)?;
         memory.push(&mut self.rows, term)?;
         Ok(reference)
     }

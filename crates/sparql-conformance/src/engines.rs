@@ -51,6 +51,8 @@ pub enum EngineError {
     },
     /// The pin file or the engine description is malformed.
     Pins(String),
+    /// A pinned SHACL validation case could not be prepared for replay.
+    ShaclManifest(purrdf_shacl_conformance::report_grading::RecGradingError),
     /// An acquired artifact does not have the pinned digest.
     Digest {
         /// The artifact name.
@@ -83,6 +85,7 @@ impl fmt::Display for EngineError {
         match self {
             Self::Io { context, source } => write!(formatter, "{context}: {source}"),
             Self::Pins(detail) => write!(formatter, "pins: {detail}"),
+            Self::ShaclManifest(error) => write!(formatter, "pins: {error}"),
             Self::Digest {
                 artifact,
                 expected,
@@ -104,6 +107,7 @@ impl std::error::Error for EngineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
+            Self::ShaclManifest(error) => Some(error),
             _ => None,
         }
     }

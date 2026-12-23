@@ -100,6 +100,9 @@
 //! Run with `--nocapture` for the scoreboard:
 //! `cargo test -p purrdf-shapes --test product_corpus_equivalence -- --nocapture`
 
+#[path = "support/shacl10_source.rs"]
+mod shacl10_source;
+
 use purrdf_shacl_conformance as shacl_corpora;
 
 use std::collections::BTreeMap;
@@ -570,12 +573,7 @@ fn product_corpus_equivalence() {
             id: format!("w3c/{}", case.id),
             refusal_is_declared: matches!(case.expected, Expected::Failure),
             loaded: load_w3c(&case),
-            source: Source {
-                origin: "W3C data-shapes",
-                root: "vectors/shacl",
-                revision: shacl_corpora::W3C_SUITE_COMMIT,
-                profile: ShaclProfile::LEGACY.id(),
-            },
+            source: shacl10_source::source(&case),
             pin: cases::pin(&case.shapes_path),
         });
     }
@@ -609,7 +607,7 @@ fn product_corpus_equivalence() {
                 origin: "W3C shacl12-test-suite, SHACL root",
                 root: "vectors/shacl12/tests",
                 revision: shacl_corpora::shacl12::W3C12_SUITE_COMMIT,
-                profile: ShaclProfile::ED_20261126.id(),
+                profile: case.profile.id(),
             },
             pin: cases::pin(&case.shapes_path),
         });
@@ -663,7 +661,7 @@ fn product_corpus_equivalence() {
         let id = case.id.as_str();
         let record = CaseRecord::new(SLICE, &case.source, &case.pin, id)
             .kind("shapes graph")
-            .group(id.split('/').next().unwrap_or(id));
+            .group(case.source.origin);
         let bucket = match &case.loaded {
             Err(reason) => Bucket::Unloadable(reason.clone()),
             Ok(loaded) => classify(loaded),

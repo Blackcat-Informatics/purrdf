@@ -1638,6 +1638,18 @@ pub struct CensusRow {
     pub dl_probe: String,
 }
 
+impl CensusRow {
+    /// Report the first declared test type when no graded direction applies.
+    /// Import support entries can have no test type at all.
+    #[must_use]
+    pub fn first_test_kind(&self) -> String {
+        self.otest_types
+            .split(';')
+            .find(|name| !name.is_empty())
+            .map_or_else(|| "untyped".to_owned(), |name| format!("otest:{name}"))
+    }
+}
+
 /// The census's column header, asserted so a re-vendor cannot silently reshape it.
 pub const CENSUS_HEADER: &str = "identifier\tcase\totest_types\tsemantics\tprofiles\tstatus\t\
      normative_syntax\tpremise\tconclusion\trl_corpus\tdl_corpus\tdl_probe";

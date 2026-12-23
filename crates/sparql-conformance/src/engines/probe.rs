@@ -15,7 +15,7 @@ use std::path::Path;
 use purrdf::xsd::datatype::XSD_INTEGER;
 use purrdf_lex::json::{self, Value};
 
-use super::{Adapter, EngineError};
+use super::{Adapter, Engine, EngineError};
 
 fn probe_data() -> String {
     format!(
@@ -90,8 +90,8 @@ pub fn require_lexical_forms(engine: &str, reply: &Value) -> Result<(), EngineEr
 ///
 /// # Errors
 /// Refuses an unwritable scratch directory, an adapter that cannot be run, and
-/// a reply that [`require_lexical_forms`] refuses.
-pub fn probe_lexical_forms(adapter: &dyn Adapter, scratch: &Path) -> Result<(), EngineError> {
+/// a reply that exceeds the capture limit or fails [`require_lexical_forms`].
+pub fn probe_lexical_forms(adapter: &Engine, scratch: &Path) -> Result<(), EngineError> {
     let data = scratch.join("probe-data.ttl");
     let query = scratch.join("probe-query.rq");
     let write = |path: &Path, text: &str| {
@@ -119,7 +119,7 @@ pub fn probe_lexical_forms(adapter: &dyn Adapter, scratch: &Path) -> Result<(), 
             ])]),
         ),
     ]);
-    let reply = adapter.invoke(&request);
+    let reply = adapter.invoke_bounded(&request);
     for file in [&data, &query] {
         std::fs::remove_file(file)
             .map_err(|error| EngineError::io(format!("remove {}", file.display()), error))?;

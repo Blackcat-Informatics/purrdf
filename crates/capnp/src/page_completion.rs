@@ -67,7 +67,13 @@ impl From<&SelectCompletion> for PageCompletion<'_> {
 
 fn read_prefix(reader: wire::prefix::Reader<'_>) -> Result<CursorPrefix, Error> {
     Ok(CursorPrefix {
-        rows: usize::try_from(reader.get_rows()).map_err(|_| Error::Overflow)?,
+        rows: usize::try_from(reader.get_rows()).map_err(|_| {
+            Error::overflow(
+                "prefix-rows",
+                u128::from(reader.get_rows()),
+                usize::MAX as u128,
+            )
+        })?,
         positional: reader.get_positional(),
     })
 }
@@ -249,7 +255,13 @@ pub(crate) fn set_completion<E>(
                     return Ok(());
                 }
             };
-            prefix.set_rows(u64::try_from(certificate.rows).map_err(|_| Error::Overflow)?);
+            prefix.set_rows(u64::try_from(certificate.rows).map_err(|_| {
+                Error::overflow(
+                    "prefix-rows",
+                    certificate.rows as u128,
+                    u128::from(u64::MAX),
+                )
+            })?);
             prefix.set_positional(certificate.positional);
         }
     }

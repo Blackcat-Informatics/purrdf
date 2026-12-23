@@ -63,7 +63,20 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   subject or predicate, comparison follows the first unequal child.
   The pack writer reuses the id translation across sections and builds
   contiguous predicate and object postings. Dictionary lookup borrows text
-  and uses a work list for nested values.
+  and uses a work list for nested values. Bounded opening charges decoded
+  front-coded text, memoizes triple depth and expanded size, and charges
+  every use of a term in a row. The partition vector doubles as the
+  named-graph index. Binary search selects a borrowed slice. Full scans
+  use the boundary ranks to recover the pair and subject for each object,
+  without cloning the partitions or boxing a cursor for each graph.
+  Predicate and object probes decode postings as needed. Opening checks
+  RDF positions on dictionary entries, partition maps and side columns
+  without reconstructing the dataset. Both paths count distinct graph
+  names that occur only in the statement layers. Only the reader sorts
+  and retains this index. Membership checks search that index after a
+  partition miss. Enumeration merges the two ordered streams without
+  allocating a fresh set. Explicit verification reconstructs the RDF and
+  runs canonicalization under its own control.
 - **Term walks.** A resident fold or clone of a triple with three leaf
   components uses no traversal buffer. A consuming fold defers unboxing each
   child until the visit. Without progress controls it keeps up to sixteen
@@ -272,6 +285,13 @@ let ds = b.freeze()?;
 - Compose independently parsed documents with `CompositeDatasetView::from_sources`
   instead of materializing a union; call `materialize()` only at an output
   boundary.
+- When you need a frozen subset of a union, use `RdfDataset::union_filtered`.
+  Capture exclusions across sources in the predicate and inspect local term IDs
+  with the source's `resolve`. Filtering precedes import, so the builder creates
+  no unfiltered dataset. It keeps the ordinary per-source term remap. A source
+  with reifiers and rejected assertions also needs one bit per quad and scratch
+  for the bindings of one annotated resource. Binding checks search the sorted
+  source quads by triple and graph.
 - Canonicalize once and reuse a `PreparedCanon` when you need several outputs
   (document and digests) of the same snapshot.
 - Use `FastMap`/`FastSet` keyed by `TermId` for lookups; use `IdSet` for id

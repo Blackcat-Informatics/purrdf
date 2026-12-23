@@ -105,6 +105,7 @@ import sys
 import subprocess
 import tomllib
 from typing import Protocol
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import unicodedata
@@ -4109,21 +4110,20 @@ def load_census() -> list[dict[str, str]]:
 def census_counts() -> dict[str, int]:
     """The upstream tallies the documentation restates, all from the census."""
     rows = load_census()
-    types: dict[str, int] = {}
+    types = Counter(kind for row in rows for kind in row["otest_types"].split(";"))
+    probe = Counter(row["dl_probe"] for row in rows)
+    rl = Counter(row["rl_corpus"] for row in rows)
+    graded: Counter[str] = Counter()
     for row in rows:
-        for kind in row["otest_types"].split(";"):
-            types[kind] = types.get(kind, 0) + 1
-    probe: dict[str, int] = {}
-    for row in rows:
-        probe[row["dl_probe"]] = probe.get(row["dl_probe"], 0) + 1
-    rl: dict[str, int] = {}
-    for row in rows:
-        rl[row["rl_corpus"]] = rl.get(row["rl_corpus"], 0) + 1
-
-    consistency_shaped = types.get("ConsistencyTest", 0) + types.get(
-        "InconsistencyTest", 0
-    )
-    dl_graded = sum(1 for r in rows if r["dl_corpus"] == "graded")
+        if row["dl_corpus"] == "graded":
+            kinds = {"ConsistencyTest", "InconsistencyTest"}.intersection(
+                row["otest_types"].split(";")
+            )
+            if len(kinds) != 1:
+                raise SystemExit(f"check-doc-claims: ambiguous DL test type for {row['case']}")
+            graded.update(kinds)
+    consistency_shaped = types["ConsistencyTest"] + types["InconsistencyTest"]
+    dl_graded = graded.total()
     decides = probe.get("decides-consistent", 0) + probe.get("decides-inconsistent", 0)
     withholds = probe.get("withholds-reasoner", 0) + probe.get("withholds-parse", 0)
     return {
@@ -4132,6 +4132,8 @@ def census_counts() -> dict[str, int]:
         "negative_entailment": types.get("NegativeEntailmentTest", 0),
         "consistency_shaped": consistency_shaped,
         "dl_graded": dl_graded,
+        "dl_consistency": graded["ConsistencyTest"],
+        "dl_inconsistency": graded["InconsistencyTest"],
         "dl_excluded": consistency_shaped - dl_graded,
         "dl_decides": decides,
         "dl_decides_consistent": probe.get("decides-consistent", 0),
@@ -5565,6 +5567,12 @@ def build_claims(
 ) -> list[Claim]:
     owl2_pass, owl2_ledger = matrix["Entailment (OWL 2 DL consistency)"]
     owl2_total = owl2_pass + owl2_ledger
+    dl_kinds = {"consistency": census["dl_consistency"], "inconsistency": census["dl_inconsistency"]}
+    if census["dl_graded"] != owl2_total:
+        raise SystemExit(
+            f"check-doc-claims: census grades {census['dl_graded']} DL cases, "
+            f"matrix grades {owl2_total}"
+        )
     sparql_pass, sparql_xfail = matrix["SPARQL 1.0/1.1/1.2 evaluation (full corpus)"]
     shacl_pass, shacl_ledgered = matrix["SHACL Core + SHACL-SPARQL"]
     corpus_pass, _ = matrix["SHACL (first-party corpus)"]
@@ -5738,31 +5746,23 @@ def build_claims(
         (
             "the DL subset/exclusion tally in the CONFORMANCE scoreboard row",
             _CONFORMANCE,
-            r"(?P<graded>\d+) of the (?P<shaped>\d+) consistency-shaped cases upstream — "
-            r"and of the (?P<excluded>\d+) it leaves out, \*\*(?P<decides>\d+) the tableau "
-            r"decided when the exclusion was measured\*\* \((?P<dc>\d+) consistent \+ "
-            r"(?P<di>\d+) inconsistent\), (?P<nonterm>\d+) did not terminate under a 40 s "
-            r"ceiling, (?P<withheld>\d+) were withheld \((?P<wr>\d+) reasoner, "
-            r"(?P<wp>\d+) parse\) and (?P<nopremise>\d+) carry no RDF/XML premise",
+            r"The DL lane runs (?P<graded>\d+) of (?P<shaped>\d+) upstream consistency cases "
+            r"\([^)]*\)\. Of the (?P<excluded>\d+) cases outside this run, (?P<probed>\d+) have a "
+            r"\[dated probe\]\([^)]+\) and (?P<nopremise>\d+) lack an RDF/XML premise",
         ),
         (
             "the DL subset/exclusion tally in the CONFORMANCE known-gaps item",
             _CONFORMANCE,
             _flow(
-                r"vendors (?P<graded>\d+) of the \*\*(?P<shaped>\d+)\*\* "
-                r"consistency-shaped cases upstream"
-            )
-            + ANY
-            + _flow(
-                r"reports what the other \*\*(?P<excluded>\d+)\*\* did when the probe ran — "
-                r"\*\*(?P<decides>\d+) the tableau decided\*\* "
-                r"\((?P<dc>\d+) consistent, (?P<di>\d+) inconsistent\), "
-                r"(?P<nonterm>\d+) that did not terminate under a 40 s ceiling"
-            )
-            + ANY
-            + _flow(
-                r"(?P<withheld>\d+) withheld \((?P<wr>\d+) reasoner, "
-                r"(?P<wp>\d+) parse\), and (?P<nopremise>\d+) with no RDF/XML premise"
+                r"The DL corpus grades (?P<graded>\d+) of the \*\*(?P<shaped>\d+)\*\* "
+                r"upstream consistency cases\. The `OWL2-DL-EXCLUDED` line accounts for "
+                r"the other \*\*(?P<excluded>\d+)\*\*\. The \[dated probe\]\([^)]+\) "
+                r"covers \*\*(?P<probed>\d+)\*\* cases\. The tableau decided (?P<decides>\d+) "
+                r"\((?P<dc>\d+) consistent and (?P<di>\d+) inconsistent\)\. The probe "
+                r"withheld (?P<withheld>\d+) answers \((?P<wr>\d+) reasoner refusals "
+                r"and (?P<wp>\d+) parse failures\)\. Of the attempted cases, "
+                r"(?P<nonterm>\d+) reached the 40 s ceiling\. The remaining "
+                r"(?P<nopremise>\d+) cases lack an RDF/XML premise and did not run"
             ),
         ),
         (
@@ -5784,6 +5784,7 @@ def build_claims(
         "graded": census["dl_graded"],
         "shaped": census["consistency_shaped"],
         "excluded": census["dl_excluded"],
+        "probed": census["dl_excluded"] - census["dl_no_premise"],
         "decides": census["dl_decides"],
         "dc": census["dl_decides_consistent"],
         "di": census["dl_decides_inconsistent"],
@@ -6211,9 +6212,8 @@ def build_claims(
             _CONFORMANCE,
             r"\((?P<consistency>\d+) `otest:ConsistencyTest` \+ "
             r"(?P<inconsistency>\d+) `otest:InconsistencyTest`",
-            # The two case kinds must account for the whole corpus.
-            {"consistency": owl2_total - 36, "inconsistency": 36},
-            f"{mat} (agreed + ledgered = the vendored corpus size)",
+            dl_kinds,
+            cen,
         ),
         Claim(
             "the OWL 2 conformance paragraph in the entailment chapter",
@@ -6229,12 +6229,8 @@ def build_claims(
             r"all (?P<total>\d+) vendored cases are\n  `otest:ConsistencyTest` "
             r"\((?P<consistency>\d+)\) or `otest:InconsistencyTest` "
             r"\((?P<inconsistency>\d+)\)",
-            {
-                "total": owl2_total,
-                "consistency": owl2_total - 36,
-                "inconsistency": 36,
-            },
-            mat,
+            {"total": owl2_total, **dl_kinds},
+            cen,
         ),
         Claim(
             "the OWL 2 divergence count in the entailment chapter",

@@ -945,7 +945,11 @@ impl ValidatedRdfDatasetBuilder {
     /// # Errors
     /// Returns checked layout or physical buffer allocation refusal.
     pub fn freeze(self) -> Result<Arc<RdfDataset>, StorageError> {
-        self.inner.materialize().map(Arc::new)
+        self.freeze_owned().map(Arc::new)
+    }
+
+    pub(super) fn freeze_owned(self) -> Result<RdfDataset, StorageError> {
+        self.inner.materialize()
     }
 }
 
@@ -2315,9 +2319,17 @@ impl RdfDatasetBuilder {
     /// # Errors
     /// Refuses exhausted merge scopes or resident tables with their exact cause.
     pub fn push_dataset(&mut self, other: &RdfDataset) -> Result<(), StorageError> {
+        self.push_selected(other, None)
+    }
+
+    pub(super) fn push_selected(
+        &mut self,
+        other: &RdfDataset,
+        selection: Option<&mut super::dataset::UnionSelection<'_>>,
+    ) -> Result<(), StorageError> {
         let mut resident = Resident;
         let bytes = self.native_buffer_bytes()?;
-        self.push_dataset_with_memory(other, &mut Memory::resume(&mut resident, bytes))
+        self.merge_dataset_with_memory(other, &mut Memory::resume(&mut resident, bytes), selection)
     }
 
     /// Merge an immutable source under the destination's original admission.
@@ -2333,9 +2345,7 @@ impl RdfDatasetBuilder {
         other: &RdfDataset,
         memory: &mut Memory<'_, S>,
     ) -> Result<(), StorageError> {
-        self.transaction_with_memory(memory, |builder, memory| {
-            builder.merge_dataset_with_memory(other, memory)
-        })
+        self.merge_dataset_with_memory(other, memory, None)
     }
 
     fn import_binding_scope<S: Admission + ?Sized>(
@@ -2369,9 +2379,12 @@ impl RdfDatasetBuilder {
         &mut self,
         other: &RdfDataset,
         memory: &mut Memory<'_, S>,
+        selection: Option<&mut super::dataset::UnionSelection<'_>>,
     ) -> Result<(), StorageError> {
-        let remap = self.merge_dataset_mapping_with_memory(other, memory)?;
-        memory.release_vec(remap)
+        self.transaction_with_memory(memory, |builder, memory| {
+            let remap = builder.merge_dataset_mapping_with_memory(other, memory, selection)?;
+            memory.release_vec(remap)
+        })
     }
 
     /// Import a complete source graph and return its source-local term remap.
@@ -2385,7 +2398,7 @@ impl RdfDatasetBuilder {
         memory: &mut Memory<'_, S>,
     ) -> Result<Vec<Option<TermId>>, StorageError> {
         self.transaction_with_memory(memory, |builder, memory| {
-            builder.merge_dataset_mapping_with_memory(other, memory)
+            builder.merge_dataset_mapping_with_memory(other, memory, None)
         })
     }
 
@@ -2419,6 +2432,7 @@ impl RdfDatasetBuilder {
         &mut self,
         other: &RdfDataset,
         memory: &mut Memory<'_, S>,
+        mut selection: Option<&mut super::dataset::UnionSelection<'_>>,
     ) -> Result<Vec<Option<TermId>>, StorageError> {
         let mut binding = ImportBinding::Fresh(None);
         let mut remap = Vec::new();
@@ -2427,6 +2441,11 @@ impl RdfDatasetBuilder {
         }
         let resolve = |id| other.resolve(id);
         for (ordinal, quad) in other.quads().enumerate() {
+            if let Some(filter) = &mut selection
+                && !filter.keep_quad(other, ordinal, quad)?
+            {
+                continue;
+            }
             let mut import =
                 |id| self.import_term_with_memory(&resolve, id, &mut remap, &mut binding, memory);
             let s = import(quad.s)?;
@@ -2450,6 +2469,11 @@ impl RdfDatasetBuilder {
             }
         }
         for (r, t, g) in other.reifiers_with_graph() {
+            if let Some(filter) = &selection
+                && !filter.keep_binding(other, t, g)
+            {
+                continue;
+            }
             let mut import =
                 |id| self.import_term_with_memory(&resolve, id, &mut remap, &mut binding, memory);
             let r = import(r)?;
@@ -2458,6 +2482,11 @@ impl RdfDatasetBuilder {
             self.push_reifier_in_graph_with_memory(r, t, g, memory)?;
         }
         for (r, p, o, g) in other.annotations_with_graph() {
+            if let Some(filter) = &mut selection
+                && !filter.keep_annotation(other, r, g)?
+            {
+                continue;
+            }
             let mut import =
                 |id| self.import_term_with_memory(&resolve, id, &mut remap, &mut binding, memory);
             let r = import(r)?;

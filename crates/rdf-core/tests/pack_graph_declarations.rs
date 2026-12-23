@@ -350,7 +350,15 @@ fn packs_without_declaration_only_graphs_are_byte_identical_to_the_previous_writ
 #[test]
 fn the_committed_version_one_pack_reads_certifies_and_rewrites_its_frame() {
     let golden = std::fs::read(GOLDEN_PATH).expect("the committed golden pack");
-    let view = PackView::from_bytes(&golden).expect("an existing pack opens");
+    let view = PackView::from_bytes_bounded(
+        &golden,
+        purrdf_core::ir::pack::PackLimits {
+            bytes: golden.len(),
+            graphs: 1,
+            ..Default::default()
+        },
+    )
+    .expect("an existing pack opens");
     assert_eq!(view.format_version(), 1);
     assert_eq!(graph_values(&view), vec![iri("g1")]);
     verify_pack(
@@ -387,6 +395,8 @@ fn a_pack_view_enumerates_graphs_that_own_only_statement_layer_rows() {
     expected.sort();
     assert_eq!(graph_values(&*dataset), expected, "fixture premise");
     assert_eq!(graph_values(&view), expected);
+    assert!(view.named_graphs().all(|id| view.has_named_graph(id)));
+    assert!(!view.has_named_graph(view.quads().next().unwrap().s));
 }
 
 /// Partitions, side-table graphs and declarations interleave and overlap; the pack

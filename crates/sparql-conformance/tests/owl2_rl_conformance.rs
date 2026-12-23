@@ -106,10 +106,7 @@ fn emit_case_records(summary: &owl2_rl::RlSummary) {
                 row.case
             );
             CaseRecord::new(slice, &source, &census_pin, row.case.clone())
-                .kind(format!(
-                    "otest:{}",
-                    row.otest_types.split(';').next().unwrap_or("none")
-                ))
+                .kind(row.first_test_kind())
                 .observed("not-run")
                 .graded(
                     Grade::Inapplicable,

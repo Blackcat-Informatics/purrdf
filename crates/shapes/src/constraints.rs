@@ -4895,6 +4895,16 @@ struct ShaclList {
     vocab: ListIds,
 }
 
+/// Walk a SHACL list across all graphs without collecting its members.
+/// The head must be an ID from `ds`. Each item is a member ID or the first
+/// structural fault, which ends the walk. Stopping early checks only a prefix.
+pub fn walk_shacl_list(
+    ds: &impl ShaclRead,
+    head: TermId,
+) -> impl Iterator<Item = Result<TermId, ListFault<TermId>>> + '_ {
+    ListIds::of(ds).walk(ds, head)
+}
+
 /// The list vocabulary's ids in one data graph; `None` where it is not interned.
 #[derive(Clone, Copy)]
 struct ListIds {

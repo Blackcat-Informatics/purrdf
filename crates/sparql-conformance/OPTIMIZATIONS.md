@@ -41,11 +41,18 @@ time and memory of the harness.
 
 - Raise `--test-threads` for the manifest-driven target and select one test target
   rather than the whole package.
-- Run through the repository's managed cargo wrapper, serialized with the lock the
-  repository names, so concurrent runs do not compete for the same build.
+- Use the managed Cargo wrapper. Cargo serializes access to its build
+  directory. Reserve the measurement lock for timed comparisons.
 
 ## Minimum memory
 
+- SHACL and RDFC peer replay drain both process output pipes concurrently.
+  Each runner keeps
+  at most 8 MiB of data from each pipe per case. Excess output fails the
+  case before JSON decoding. The general adapter retains its full replies.
+  SHACL stores a prefix and digest for large diagnostics. RDFC writes each
+  canonical document before the next request and keeps the digest in the
+  inventory. See the [publication limits](../../docs/CONFORMANCE.md).
 - Select a single target and lower `--test-threads`; each worker holds its case's
   dataset and result set.
 - The harness runs cases through `purrdf-sparql-eval`; per-query ceilings belong to the
