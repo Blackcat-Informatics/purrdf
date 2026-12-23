@@ -821,6 +821,12 @@ Blank node labels have no effect on this comparison. The native inventory
 uses the existing SHACL harness, which compares blank result paths as
 `_:`. Only the peer grades check the structure of those paths.
 
+The replay limits standard output and standard error to 8 MiB each per
+case. If either stream exceeds the limit, the runner drains the pipes,
+records `OutputLimitExceeded` as an engine failure and continues with
+the next case. It never grades a truncated reply. The preliminary lexical
+probe uses the same limits. A failed probe stops the run before grading.
+
 Before building path trees, the runner admits up to 4,096 path term
 occurrences and 1 MiB of combined IRI and blank node label bytes across a
 peer report. Each path root, operand and alternative list head counts once

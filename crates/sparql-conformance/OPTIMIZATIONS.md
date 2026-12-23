@@ -46,6 +46,9 @@ time and memory of the harness.
 
 ## Minimum memory
 
+- SHACL peer replay drains both process output pipes concurrently. It keeps
+  at most 8 MiB of data from each pipe per case. Excess output fails the
+  case before JSON decoding. The general adapter retains its full replies.
 - Select a single target and lower `--test-threads`; each worker holds its case's
   dataset and result set.
 - The harness runs cases through `purrdf-sparql-eval`; per-query ceilings belong to the

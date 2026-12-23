@@ -440,7 +440,7 @@ impl PathAllowance {
     };
 
     fn admit(self, graph: &purrdf_rdf::RdfDataset, root: &Term) -> Result<(), RecGradingError> {
-        use purrdf_core::collections::{RdfListWalk, SoleObject};
+        use purrdf_core::collections::SoleObject;
         use purrdf_core::{DatasetView as _, GraphMatch, TermRef};
         use purrdf_shapes::model::rdf;
 
@@ -454,8 +454,6 @@ impl PathAllowance {
             return Ok(());
         };
         let first = graph.term_id_by_iri(rdf::FIRST);
-        let rest = graph.term_id_by_iri(rdf::REST);
-        let nil = graph.term_id_by_iri(rdf::NIL);
         let alternative = graph.term_id_by_iri(sh::ALTERNATIVE_PATH);
         let mut remaining = self;
         let mut pending = Vec::new();
@@ -497,13 +495,7 @@ impl PathAllowance {
             while let Some((node, list)) = pending.pop() {
                 let head = graph.sole_object(node, first, GraphMatch::Any);
                 if list || head != SoleObject::None {
-                    let members = RdfListWalk::new(
-                        node,
-                        nil,
-                        |cell| graph.sole_object(cell, first, GraphMatch::Any),
-                        |cell| graph.sole_object(cell, rest, GraphMatch::Any),
-                    );
-                    for member in members {
+                    for member in purrdf_shapes::constraints::walk_shacl_list(graph, node) {
                         let member = member.map_err(RecGradingError::List)?;
                         schedule(&mut pending, member, false)?;
                     }

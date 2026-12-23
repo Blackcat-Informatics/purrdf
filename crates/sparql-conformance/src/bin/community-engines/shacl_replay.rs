@@ -229,7 +229,7 @@ impl Peer<'_> {
                 ])]),
             ),
         ]);
-        let reply = self.engine.invoke(&request)?;
+        let reply = self.engine.invoke_bounded(&request)?;
         grade_reply(&self.engine.name, &case, &reply.value)
     }
 }

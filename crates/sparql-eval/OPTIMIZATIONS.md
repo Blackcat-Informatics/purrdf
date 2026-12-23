@@ -8,11 +8,11 @@ contract; this file covers cost.
 
 ## Automatic
 
-- **Query stack.** The ordinary query loop finishes its descent into a
-  child before resuming the parent expression. On WebAssembly a separate
-  call frame holds the planning temporaries during descent. Returning
-  from that call releases the space before correlated substitution.
-  Suspension and row delivery keep the same owner and stack reserve.
+- **Query stack.** On WebAssembly a separate call frame holds planning
+  temporaries during descent. That frame is released before the ordinary
+  loop resumes a parent. Streamed consumers can still evaluate expressions
+  during descent, including correlated substitution for a definition-path
+  `EXISTS`. Suspension and row delivery keep the same owner and stack reserve.
 
 - **Certified path and value probes.** Bound repetitions of one predicate
   can use a graph-specific proof of absence. Zero-length alternatives

@@ -7618,8 +7618,8 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
     entry: OrdinaryEntry<'a, D::Id>,
     ctx: &mut EvalCtx<'d, D>,
 ) -> Result<OrdinaryPoll<'a, 'd, D>, EvalError> {
-    // Return from descent before resuming a parent. Its planning temporaries
-    // otherwise share the WASM shadow stack with correlated substitution.
+    // Release planning temporaries before the ordinary parent loop resumes.
+    // Streamed consumers can still evaluate expressions during descent.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn descend<'a, 'd: 'a, D: DatasetView + Sync>(
         runner: &mut OrdinaryRunner<'a, '_, 'd, D>,

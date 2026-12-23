@@ -3,7 +3,7 @@
 
 //! The process protocol: one JSON request on stdin, one JSON reply on stdout.
 
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -245,6 +245,29 @@ impl Adapter for Engine {
     /// Run the adapter process under `timeout(1)`, so a hung engine is killed and
     /// recorded rather than waited for.
     fn invoke(&self, request: &Value) -> Result<Reply, EngineError> {
+        self.invoke_with_output_limit(request, u64::MAX)
+    }
+}
+
+/// Drain excess bytes too, so an oversized response cannot block the child.
+fn capture(mut pipe: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    pipe.by_ref().take(limit).read_to_end(&mut bytes)?;
+    let excess = io::copy(&mut pipe, &mut io::sink())?;
+    Ok((excess == 0).then_some(bytes))
+}
+
+impl Engine {
+    /// Invoke the adapter with an 8 MiB ceiling on each output pipe.
+    /// Exceeding either ceiling yields an engine failure before JSON decoding.
+    ///
+    /// # Errors
+    /// Returns a host error for process, thread or pipe failures.
+    pub fn invoke_bounded(&self, request: &Value) -> Result<Reply, EngineError> {
+        self.invoke_with_output_limit(request, 8 << 20)
+    }
+
+    fn invoke_with_output_limit(&self, request: &Value, limit: u64) -> Result<Reply, EngineError> {
         let mut command = Command::new("timeout");
         command
             .arg("--kill-after=5")
@@ -275,14 +298,47 @@ impl Adapter for Engine {
             .take()
             .ok_or_else(|| protocol(self, "no stdin pipe"))?;
         let body = json::write_compact(request);
-        // An early exit can close stdin before or after the buffered write.
-        // Grade the same exit identically in either case.
-        let sent = stdin.write_all(body.as_bytes());
-        drop(stdin);
-        let output = child
-            .wait_with_output()
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| protocol(self, "no stdout pipe"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| protocol(self, "no stderr pipe"))?;
+        let pipes = std::thread::scope(|scope| {
+            let sender = std::thread::Builder::new()
+                .spawn_scoped(scope, move || stdin.write_all(body.as_bytes()))?;
+            let errors =
+                std::thread::Builder::new().spawn_scoped(scope, move || capture(stderr, limit))?;
+            let response = capture(stdout, limit);
+            let sent = sender
+                .join()
+                .map_err(|_| io::Error::other("adapter sender panicked"))?;
+            let diagnostics = errors
+                .join()
+                .map_err(|_| io::Error::other("adapter reader panicked"))?;
+            Ok((sent, response?, diagnostics?))
+        });
+        let status = child
+            .wait()
             .map_err(|error| EngineError::io(format!("wait for {}", self.name), error))?;
-        if output.status.code() == Some(124) || output.status.code() == Some(137) {
+        let (sent, response, diagnostics) = pipes.map_err(|error| {
+            EngineError::io(format!("collect output from {}", self.name), error)
+        })?;
+        let (Some(stdout), Some(stderr)) = (response, diagnostics) else {
+            return Ok(Reply {
+                value: Value::object([
+                    ("kind", Value::from("engine-failure")),
+                    ("exception", Value::from("OutputLimitExceeded")),
+                    (
+                        "message",
+                        Value::from(format!("adapter output exceeded {limit} bytes").as_str()),
+                    ),
+                ]),
+            });
+        };
+        if matches!(status.code(), Some(124 | 137)) {
             return Ok(Reply {
                 value: Value::object([
                     ("kind", Value::from("timeout")),
@@ -295,19 +351,13 @@ impl Adapter for Engine {
                 ]),
             });
         }
-        exited(
-            &self.name,
-            sent,
-            output.status.code(),
-            &output.stdout,
-            &output.stderr,
-        )
+        exited(&self.name, sent, status.code(), &stdout, &stderr)
     }
 }
 
 fn exited(
     engine: &str,
-    sent: std::io::Result<()>,
+    sent: io::Result<()>,
     code: Option<i32>,
     stdout: &[u8],
     stderr: &[u8],
@@ -315,7 +365,7 @@ fn exited(
     let parsed = json::read_slice(stdout, json::Limits::DEFAULT);
     if parsed.is_err()
         && let Err(error) = sent
-        && error.kind() != std::io::ErrorKind::BrokenPipe
+        && error.kind() != io::ErrorKind::BrokenPipe
     {
         return Err(EngineError::io(format!("send request to {engine}"), error));
     }
@@ -356,8 +406,23 @@ fn tail(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{EngineError, Value, exited};
+    use super::{EngineError, Value, capture, exited};
     use std::io::ErrorKind;
+
+    #[test]
+    fn capture_drains_excess_without_grading_a_valid_json_prefix() {
+        let reply = br#"{"kind":"refusal"}"#;
+        let limit = reply.len() as u64;
+        assert_eq!(
+            capture(reply.as_slice(), limit).unwrap().as_deref(),
+            Some(reply.as_slice())
+        );
+        let mut excess = reply.as_slice().to_vec();
+        excess.resize(128 * 1024, b' ');
+        let mut pipe = excess.as_slice();
+        assert!(capture(&mut pipe, limit).unwrap().is_none());
+        assert!(pipe.is_empty());
+    }
 
     #[test]
     fn an_early_exit_is_graded_even_if_the_child_closed_stdin() {
