@@ -15,12 +15,16 @@ use crate::{
     charge_bytes, rdf_capnp, require, terms_capnp,
 };
 
-const MAX_LIST_ELEMENTS: usize = (1 << 29) - 1;
+pub(crate) const MAX_LIST_ELEMENTS: usize = (1 << 29) - 1;
 
 pub(crate) fn text_size<E>(bytes: usize) -> Result<(), Error<E>> {
     // Cap’n Proto Text is a byte list whose element count includes its NUL.
     if bytes >= MAX_LIST_ELEMENTS {
-        return Err(Error::Overflow);
+        return Err(Error::overflow(
+            "text-elements",
+            bytes as u128 + 1,
+            MAX_LIST_ELEMENTS as u128,
+        ));
     }
     Ok(())
 }
@@ -189,8 +193,7 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
     ) -> Result<WireRef, Error<D::ReadError>> {
         extent.check(self.limits)?;
         let count = add(self.terms.len(), 1)?;
-        let raw = u32::try_from(count).map_err(|_| Error::Overflow)?;
-        let wire = WireRef::new(raw).ok_or(Error::Overflow)?;
+        let wire = WireRef::from_count(count)?;
         self.charge_rows(count, self.records)?;
         self.bytes = add(self.bytes, bytes)?;
         bounded(Dimension::Bytes, self.bytes, self.limits.bytes)?;
@@ -543,15 +546,19 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
 
 pub(crate) fn width<E>(value: usize) -> Result<u32, Error<E>> {
     if value > MAX_LIST_ELEMENTS {
-        return Err(Error::Overflow);
+        return Err(Error::overflow(
+            "list-elements",
+            value as u128,
+            MAX_LIST_ELEMENTS as u128,
+        ));
     }
-    u32::try_from(value).map_err(|_| Error::Overflow)
+    Ok(value as u32)
 }
 
 pub(crate) fn transport_words<E>(records: usize, lexical: usize) -> Result<(), Error<E>> {
     // Inline-composite lists use a 29-bit word count. Bound any single
     // allocation, including the per-record headers, pointers and text padding.
-    let per_record = records.checked_mul(16).ok_or(Error::Overflow)?;
+    let per_record = crate::error::product(records, 16)?;
     let words = add(add(per_record, lexical.div_ceil(8))?, 32)?;
     width(words)?;
     Ok(())
@@ -654,15 +661,27 @@ impl<View: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredEr
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, MAX_LIST_ELEMENTS, text_size};
+    use super::{Error, MAX_LIST_ELEMENTS, text_size, width};
     use std::convert::Infallible;
 
     #[test]
     fn capnp_text_requires_an_element_for_its_nul() {
         assert!(text_size::<Infallible>(MAX_LIST_ELEMENTS - 1).is_ok());
-        assert!(matches!(
-            text_size::<Infallible>(MAX_LIST_ELEMENTS),
-            Err(Error::Overflow)
-        ));
+        assert!(width::<Infallible>(MAX_LIST_ELEMENTS).is_ok());
+        for (resource, error) in [
+            (
+                "text-elements",
+                text_size::<Infallible>(MAX_LIST_ELEMENTS).unwrap_err(),
+            ),
+            (
+                "list-elements",
+                width::<Infallible>(MAX_LIST_ELEMENTS + 1).unwrap_err(),
+            ),
+        ] {
+            assert!(
+                matches!(error, Error::Overflow { resource: name, used, limit }
+                if resource == name && limit == MAX_LIST_ELEMENTS as u128 && used == limit + 1)
+            );
+        }
     }
 }

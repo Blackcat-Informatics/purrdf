@@ -95,7 +95,7 @@ fn star(projection: &Json, input: &Json) -> Json {
         .iter()
         .map(|p| ranks[usize::try_from(uint(p) - 1).unwrap()].unwrap())
         .collect();
-    let subjects = |visible| {
+    let subjects = |visible: bool| {
         list(ranks.iter().enumerate().filter_map(|(i, &subject)| {
             let s = subject?;
             predicates

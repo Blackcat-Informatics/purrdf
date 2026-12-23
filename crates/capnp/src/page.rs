@@ -195,9 +195,7 @@ impl<'message> Solutions<'message> {
         if completion.withheld() && (!rows.is_empty() || !auxiliary.is_empty()) {
             return Err(Error::ResultShape("withheld SELECT has records"));
         }
-        let cells = (variables.len() as usize)
-            .checked_mul(rows.len() as usize)
-            .ok_or(Error::Overflow)?;
+        let cells = crate::error::product(variables.len() as usize, rows.len() as usize)?;
         let structural = add(
             add(rows.len() as usize, variables.len() as usize)?,
             auxiliary.len() as usize,
