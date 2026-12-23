@@ -81,12 +81,11 @@ Cargo graphs, the registry records, the exception ledger and `evaluation.json`.
 ### Release preparation
 
 The lock state digest covers the SHA-256 of every audited lock and the
-installed tool inventory. `make release-tags` runs `make release-advisory-evidence`,
-which requires a successful audit run of the exact `HEAD` commit and recomputes
-the digest from the tree (`advisory-gate verify-evidence`); any difference
-stops the release. Each tag-triggered release workflow also runs the audit on the tagged
-commit before it publishes; the recovery paths that republish an earlier
-qualified release do not.
+installed tool inventory. Each tag-triggered release workflow audits the
+tagged commit before publication. To inspect a successful audit against a
+local checkout, run `make release-advisory-evidence`. It recomputes the digest
+from the exact `HEAD` tree. Recovery paths for a qualified release use the
+retained evidence from the original run.
 
 The audit tooling, the exception ledger and the tool ledger always come from the
 revision that runs the workflow; the audited source is checked out beside them
@@ -98,9 +97,8 @@ workflow.
 
 ## Cutting a release
 
-The suite ships **one** version to crates.io, PyPI, and npm. Cutting a release
-is a single coherent flow from `main`, using the version-coherence gate and the
-`make` helpers so the three lanes can never drift:
+The suite ships **one** version to crates.io, PyPI, and npm. Prepare the
+release changes and select one commit for all three release tags.
 
 ```sh
 # 1. Bump all three version sources in lockstep (fails unless they end up equal).
@@ -129,8 +127,11 @@ make capi-check
 # refreshed documentation.
 git add -A && git commit -m "chore(release): 0.2.2"
 
-# 7. From an up-to-date main, run every release gate, then push all three tags.
+# 7. Push all three tags from the fetched tip of origin/main.
 make release-tags VERSION=0.2.2
+
+# Set release_commit to the full hash of the reviewed release tree first.
+make release-tags VERSION=0.2.2 RELEASE_COMMIT="${release_commit:?}"
 ```
 
 Step 5 updates [USING_PURRDF_FOR_FUN_AND_PROFIT](./USING_PURRDF_FOR_FUN_AND_PROFIT.md),
@@ -148,20 +149,16 @@ two guides link, before the tag. Check that:
   fails when the book's table of contents or a crate-root documentation link does not
   match the packages. The book build is the check that the guides publish.
 
-`make release-tags` refuses to run unless the working tree is clean, the branch
-is `main` and synchronized with `origin/main`, `scripts/check-versions.py`
-passes, `VERSION` matches the tree, the full changelog section and validated
-reviewed summary exist, and none
-of the three tags already exists locally or remotely. It then runs the Rust and
-wasm workspace gate, the C-ABI header check, the native Python binding
-suite, the optimized npm/wasm package tests, and `make w3c-earl`, which
-regenerates the two W3C SHACL implementation reports for the commit about to be
-tagged. Only after every
-surface passes does it recheck the clean synchronized state and atomically push
-`rust-v0.2.2`, `py-v0.2.2`, and `npm-v0.2.2` together. No tag is created before
-the complete cross-surface preflight passes. Each tag triggers its own lane
-(below); the cargo lane additionally publishes a GitHub Release using the
-committed reviewed summary, with a link to the complete changelog.
+Use the full hash of an available, reviewed commit to fix the release source.
+With no hash supplied, the command fetches `origin/main` and captures its tip
+once. Both forms read the workspace version from the selected Git tree and
+refuse existing local or remote release tags. The command atomically pushes
+`rust-v0.2.2`, `py-v0.2.2`, and `npm-v0.2.2` at the selected commit. Changes
+to a checkout or branch after selection do not affect those tags.
+
+Each tag starts its hosted qualification and publication workflow. The Cargo
+workflow also publishes a GitHub Release with the committed review summary,
+the full changelog link and the generated release artifacts.
 
 The per-lane tag commands in the sections below remain valid for a single-lane
 re-release, but the coherent path above is the default.
@@ -368,7 +365,7 @@ The GitHub Release notes are **not** regenerated at tag time. Complete and commi
 `docs/releases/<version>.md` with the exact `# PurRDF <version>` heading, concise
 consumer changes and links to the tagged full changelog, migration guidance and
 registries. `scripts/check-release-notes.py` validates its workspace version,
-visible prose and 64 KiB UTF-8 size ceiling before tags and before crate
+visible prose and 64 KiB UTF-8 size ceiling during preparation and before crate
 publication. It copies the exact committed bytes, without truncation or a
 fallback to the full history. The workflow makes no repository commits.
 
