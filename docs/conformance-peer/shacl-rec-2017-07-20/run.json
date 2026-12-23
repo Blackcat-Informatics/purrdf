@@ -22,5 +22,13 @@
       "JenaAdapter.java": "c70ba64848a9781009aa0fdaf47ed6a58d4b6dd904d56c896152424afaf1a282",
       "pyshacl_adapter.py": "eafbc0fca38fac083eaa01327482b90479ef82ce004afe8e9bd9d946c94f4d92"
     }
+  },
+  "artifactSha256": {
+    "jena-6.2.0-comparison.json": "a401d5a7a0fe070c852b71fb154c21615200b7469abe6129c496817a59e82d9d",
+    "jena-6.2.0.tsv": "8418edfeb3432bd77e96f33609f1f687a2ba236f20206cb49c25abfacf6febc5",
+    "native.tsv": "973caedab4c594513afb0fc26645627f45b0e3183ae1677141c1917e437ed46d",
+    "pyshacl-0.40.1-comparison.json": "82bc5b0242ceb08abaa5dde55f0e9530a8faf38c40a335f8cecbdbcd1516733a",
+    "pyshacl-0.40.1.tsv": "de2e1f03ed2023db9b7385dd833d8eccaf7dda167cb9532dfbfb7bd626aae79f",
+    "scoreboard.tsv": "bc03a7baaa56b36c2c375e87231e4412c4347a1f1a9410d81ecffcd30abd42b9"
   }
 }

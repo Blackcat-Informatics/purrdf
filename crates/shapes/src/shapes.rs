@@ -41,6 +41,17 @@ pub(crate) use parser::node_expr::boolean_value as parser_boolean;
 pub(crate) use parser::shacl_instance::ShaclInstances;
 pub(crate) mod prefixes;
 
+/// Whether `node` has an asserted type equal to `class_iri` or reaching it
+/// through asserted `rdfs:subClassOf` edges in the union of all graphs.
+/// Missing terms return false. Cycles are allowed.
+#[must_use]
+pub fn is_asserted_instance(data: &RdfDataset, node: &Term, class_iri: &str) -> bool {
+    crate::data::resolve_id(data, node).is_some_and(|id| {
+        ShaclInstances::new(data, crate::ShaclProfile::REC_20170720)
+            .is_instance(id, data.term_id_by_iri(class_iri))
+    })
+}
+
 /// Re-derive a shapes graph's `sh:SPARQLFunction` declarations from the shapes
 /// dataset it carries.
 ///

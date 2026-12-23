@@ -300,6 +300,9 @@ pub fn grade_rec_report_graph(
 /// the manifest tuple reducer supplies a default or selects one object.
 fn check_rec_result_fields(report: &purrdf_rdf::RdfDataset, root: &Term) -> Result<(), String> {
     for result in super::objects(report, root, sh::RESULT) {
+        if !purrdf_shapes::shapes::is_asserted_instance(report, &result, sh::VALIDATION_RESULT) {
+            return Err("sh:result must be a SHACL instance of sh:ValidationResult".to_owned());
+        }
         if super::objects(report, &result, sh::FOCUS_NODE).len() != 1 {
             return Err(format!(
                 "a validation result must carry exactly one <{}>",
@@ -642,8 +645,16 @@ mod tests {
         let entry = named(&format!("{}/core/misc/message-001", file_iri(&root)));
         let case = parse_entry(&expected, &entry, &path, &root).expect("validation entry");
         assert!(grade_rec_report_graph(&case, &expected, false).is_ok());
+        let indirect = source.replace("rdf:type sh:ValidationResult", "rdf:type ex:Specific");
+        let cycle = format!(
+            "{indirect}\nex:Specific rdfs:subClassOf ex:General . ex:General rdfs:subClassOf ex:Specific ."
+        );
+        assert!(grade_rec_report_graph(&case, &graph(&cycle), false).is_err());
+        let subclass = format!("{cycle}\nex:General rdfs:subClassOf sh:ValidationResult .");
+        assert!(grade_rec_report_graph(&case, &graph(&subclass), false).is_ok());
 
         for (authored, replacement, diagnosis) in [
+            ("rdf:type sh:ValidationResult ;", "", "SHACL instance"),
             (
                 "sh:focusNode ex:InvalidNode ;",
                 "",

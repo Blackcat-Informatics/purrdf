@@ -9,7 +9,7 @@ use purrdf_shacl_conformance::{
     W3C_SUBSET_CASES, W3C_SUITE_COMMIT, W3cCase, file_iri, named, parse_entry, parse_turtle_file,
     report_grading::{grade, grade_rec_report_graph},
 };
-use purrdf_sparql_conformance::engines::{self, Adapter, Engine, Engines};
+use purrdf_sparql_conformance::engines::{self, Adapter, Engine, EngineError, Engines};
 use purrdf_testkit::cases::{
     self, CaseRecord, Coverage, DisagreementKind, Grade, Inventory, PeerAdapter, PeerOutcome,
 };
@@ -30,71 +30,81 @@ struct Fixtures<'a> {
 }
 
 impl<'a> Fixtures<'a> {
-    fn load(workspace: &Path, freeze: &'a str) -> Result<Self, String> {
+    fn load(workspace: &Path, freeze: &'a str) -> Result<Self, EngineError> {
         let root = workspace.join(ROOT);
-        if root.canonicalize().map_err(|error| error.to_string())? != root {
-            return Err(format!(
+        if canonical_path(&root)? != root {
+            return Err(EngineError::Pins(format!(
                 "the suite root {} resolves elsewhere",
                 root.display()
-            ));
+            )));
         }
         let mut pins = BTreeMap::new();
         for line in freeze.lines() {
-            let (digest, path) = line
-                .split_once("  ")
-                .ok_or_else(|| format!("invalid SHA-256 record in {FREEZE}: {line}"))?;
+            let (digest, path) = line.split_once("  ").ok_or_else(|| {
+                EngineError::Pins(format!("invalid SHA-256 record in {FREEZE}: {line}"))
+            })?;
             if pins.insert(Path::new(path), digest).is_some() {
-                return Err(format!("duplicate fixture pin in {FREEZE}: {path}"));
+                return Err(EngineError::Pins(format!(
+                    "duplicate fixture pin in {FREEZE}: {path}"
+                )));
             }
         }
         Ok(Self { root, pins })
     }
 
-    fn check(&self, path: &Path) -> Result<(), String> {
+    fn check(&self, path: &Path) -> Result<(), EngineError> {
         let relative = path
             .strip_prefix(&self.root)
-            .map_err(|_| format!("{} is outside {ROOT}", path.display()))?;
-        let digest = self
-            .pins
-            .get(relative)
-            .ok_or_else(|| format!("{} has no pin in {FREEZE}", relative.display()))?;
-        let resolved = path
-            .canonicalize()
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+            .map_err(|_| EngineError::Pins(format!("{} is outside {ROOT}", path.display())))?;
+        let digest = self.pins.get(relative).ok_or_else(|| {
+            EngineError::Pins(format!("{} has no pin in {FREEZE}", relative.display()))
+        })?;
+        let resolved = canonical_path(path)?;
         if resolved != path {
-            return Err(format!(
+            return Err(EngineError::Pins(format!(
                 "{} resolves outside its pinned location",
                 path.display()
-            ));
+            )));
         }
-        let actual = engines::sha256_file(&resolved).map_err(|error| error.to_string())?;
+        let actual = engines::sha256_file(&resolved)?;
         if &actual != digest {
-            return Err(format!(
-                "{} differs from its frozen SHA-256 {digest}",
-                relative.display()
-            ));
+            return Err(EngineError::Digest {
+                artifact: relative.display().to_string(),
+                expected: (*digest).to_owned(),
+                actual,
+            });
         }
         Ok(())
     }
 
-    fn case(&self, record: &CaseRecord, manifest: &Path) -> Result<W3cCase, String> {
+    fn case(&self, record: &CaseRecord, manifest: &Path) -> Result<W3cCase, EngineError> {
         if record.root != ROOT
             || record.origin != "W3C data-shapes"
             || record.revision != W3C_SUITE_COMMIT
             || record.profile != PROFILE
             || record.kind != "sht:Validate"
         {
-            return Err("the record does not identify a W3C SHACL 2017 validation case".to_owned());
+            return Err(EngineError::Pins(
+                "the record does not identify a W3C SHACL 2017 validation case".to_owned(),
+            ));
         }
         self.check(manifest)?;
-        let dataset = parse_turtle_file(manifest)?;
+        let dataset = parse_turtle_file(manifest).map_err(EngineError::Pins)?;
         let entry = named(&format!("{}/{}", file_iri(&self.root), record.id));
-        let case = parse_entry(&dataset, &entry, manifest, &self.root)
-            .ok_or("the pinned manifest has no such sht:Validate entry")?;
+        let case = parse_entry(&dataset, &entry, manifest, &self.root).ok_or_else(|| {
+            EngineError::Pins("the pinned manifest has no such sht:Validate entry".to_owned())
+        })?;
         self.check(&case.data_path)?;
         self.check(&case.shapes_path)?;
         Ok(case)
     }
+}
+
+fn canonical_path(path: &Path) -> Result<PathBuf, EngineError> {
+    path.canonicalize().map_err(|source| EngineError::Io {
+        context: path.display().to_string(),
+        source,
+    })
 }
 
 struct Peer<'a> {
@@ -116,32 +126,91 @@ impl PeerAdapter for Peer<'_> {
     }
 
     fn run(&mut self, case: &CaseRecord, manifest: &Path) -> PeerOutcome {
-        self.run_pinned(case, manifest)
-            .unwrap_or_else(|reason| PeerOutcome {
-                grade: Grade::Unattempted,
-                observed: "not-run".to_owned(),
-                reason,
-            })
+        let (observed, result) = match self.run_pinned(case, manifest) {
+            Err(error) => {
+                return PeerOutcome {
+                    grade: Grade::Unattempted,
+                    observed: "not-run".to_owned(),
+                    reason: error.to_string(),
+                };
+            }
+            Ok(Attempt::Inapplicable) => {
+                return PeerOutcome {
+                    grade: Grade::Inapplicable,
+                    observed: "not-run".to_owned(),
+                    reason: format!(
+                        "{} does not declare validation under {PEER_PROFILE}",
+                        self.engine.name
+                    ),
+                };
+            }
+            Ok(Attempt::Graded { observed, result }) => (observed, result),
+        };
+        let (grade, reason) = match result {
+            Ok(()) => (Grade::Pass, String::new()),
+            Err(error) => (
+                Grade::Fail,
+                error
+                    .to_string()
+                    .replace(&file_iri(&self.fixtures.root), ROOT),
+            ),
+        };
+        PeerOutcome {
+            grade,
+            observed,
+            reason,
+        }
+    }
+}
+
+enum Attempt {
+    Inapplicable,
+    Graded {
+        observed: String,
+        result: Result<(), Disagreement>,
+    },
+}
+
+#[derive(Debug)]
+enum Disagreement {
+    Malformed(Box<purrdf::RdfDiagnostic>),
+    Mismatch(String),
+    Refused(String),
+    Failed { kind: String, exception: String },
+}
+
+impl std::fmt::Display for Disagreement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed(error) => write!(f, "malformed report: {error}"),
+            Self::Mismatch(reason) => f.write_str(reason),
+            Self::Refused(reason) => write!(f, "validation refused: {reason}"),
+            Self::Failed { kind, exception } => {
+                write!(f, "the engine returned {kind} ({exception})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Disagreement {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Malformed(error) => Some(error.as_ref()),
+            _ => None,
+        }
     }
 }
 
 impl Peer<'_> {
-    fn run_pinned(&self, record: &CaseRecord, manifest: &Path) -> Result<PeerOutcome, String> {
+    fn run_pinned(&self, record: &CaseRecord, manifest: &Path) -> Result<Attempt, EngineError> {
         let case = self.fixtures.case(record, manifest)?;
         if !can_validate_rec(self.engine) {
-            return Ok(PeerOutcome {
-                grade: Grade::Inapplicable,
-                observed: "not-run".to_owned(),
-                reason: format!(
-                    "{} does not declare validation under {PEER_PROFILE}",
-                    self.engine.name
-                ),
-            });
+            return Ok(Attempt::Inapplicable);
         }
         let path = |path: &'_ Path| {
             path.to_str()
                 .map(Value::from)
-                .ok_or("a fixture path is not UTF-8")
+                .ok_or_else(|| EngineError::Pins("a fixture path is not UTF-8".to_owned()))
         };
         let request = Value::object([
             ("kind", Value::from("validation")),
@@ -160,42 +229,31 @@ impl Peer<'_> {
                 ])]),
             ),
         ]);
-        let reply = self
-            .engine
-            .invoke(&request)
-            .map_err(|error| error.to_string())?;
-        let (observed, result) = grade_reply(&case, &reply.value)?;
-        let (grade, reason) = match result {
-            Ok(()) => (Grade::Pass, String::new()),
-            Err(reason) => (
-                Grade::Fail,
-                reason.replace(&file_iri(&self.fixtures.root), ROOT),
-            ),
-        };
-        Ok(PeerOutcome {
-            grade,
-            observed,
-            reason,
-        })
+        let reply = self.engine.invoke(&request)?;
+        grade_reply(&self.engine.name, &case, &reply.value)
     }
 }
 
-fn grade_reply(case: &W3cCase, reply: &Value) -> Result<(String, Result<(), String>), String> {
+fn grade_reply(engine: &str, case: &W3cCase, reply: &Value) -> Result<Attempt, EngineError> {
+    let protocol = |detail: &str| EngineError::Protocol {
+        engine: engine.to_owned(),
+        detail: detail.to_owned(),
+    };
     let kind = reply
         .get("kind")
         .and_then(Value::as_str)
-        .ok_or("the engine reply has no kind")?;
+        .ok_or_else(|| protocol("the engine reply has no kind"))?;
     let exception = reply
         .get("exception")
         .and_then(Value::as_str)
         .unwrap_or("unspecified");
     let reason = reply.get("reason").and_then(Value::as_str);
-    Ok(match kind {
+    let (observed, result) = match kind {
         "report" => {
             let conforms = reply
                 .get("conforms")
                 .and_then(Value::as_bool)
-                .ok_or("the report reply has no conformance flag")?;
+                .ok_or_else(|| protocol("the report reply has no conformance flag"))?;
             let observed = if conforms {
                 "report:conforms"
             } else {
@@ -205,30 +263,31 @@ fn grade_reply(case: &W3cCase, reply: &Value) -> Result<(String, Result<(), Stri
                 .get("payload")
                 .and_then(|payload| payload.get("report"))
                 .and_then(Value::as_str)
-                .ok_or("the report reply has no N-Triples carrier")?;
+                .ok_or_else(|| protocol("the report reply has no N-Triples carrier"))?;
             let result = purrdf::parse_dataset(report.as_bytes(), "application/n-triples", None)
-                .map_err(|error| format!("malformed report: {error}"))
-                .and_then(|dataset| grade_rec_report_graph(case, &dataset, conforms));
+                .map_err(|error| Disagreement::Malformed(Box::new(error)))
+                .and_then(|dataset| {
+                    grade_rec_report_graph(case, &dataset, conforms).map_err(Disagreement::Mismatch)
+                });
             (observed.to_owned(), result)
         }
         "refusal" | "engine-failure" if kind == "refusal" || exception == "ValidationFailure" => {
             let observed =
                 reason.map_or_else(|| "refused".to_owned(), |code| format!("refused:{code}"));
-            let result = grade(
-                &case.expected,
-                Err(format!(
-                    "validation refused: {}",
-                    reason.unwrap_or(exception)
-                )),
-            );
+            let result = grade(&case.expected, Err(reason.unwrap_or(exception).to_owned()))
+                .map_err(Disagreement::Refused);
             (observed, result)
         }
         "unsupported" | "timeout" | "crash" | "engine-failure" => (
             kind.to_owned(),
-            Err(format!("the engine returned {kind} ({exception})")),
+            Err(Disagreement::Failed {
+                kind: kind.to_owned(),
+                exception: exception.to_owned(),
+            }),
         ),
-        _ => return Err(format!("unknown reply kind {kind}")),
-    })
+        _ => return Err(protocol(&format!("unknown reply kind {kind}"))),
+    };
+    Ok(Attempt::Graded { observed, result })
 }
 
 fn comparison(native: &Inventory, peer: &Inventory) -> Value {
@@ -306,7 +365,7 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
         .map_err(|error| error.to_string())?;
     let freeze =
         String::from_utf8(read(&workspace.join(FREEZE))?).map_err(|error| error.to_string())?;
-    let fixtures = Fixtures::load(&workspace, &freeze)?;
+    let fixtures = Fixtures::load(&workspace, &freeze).map_err(|error| error.to_string())?;
     let native = Inventory::parse(
         &std::fs::read_to_string(workspace.join(INVENTORY)).map_err(|error| error.to_string())?,
     )
@@ -333,6 +392,13 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
         "engine\tdiscovered\tapplicable\tattempted\tpassed\tfailed\txfail\txpass\tskipped\tunattempted\tinapplicable\trefusals\n",
     );
     scoreboard.push_str(&denominators("PurRDF", &native));
+    let mut digests = BTreeMap::new();
+    let mut publish = |name: String, bytes: &[u8]| {
+        if digests.insert(name.clone(), sha256_hex(bytes)).is_some() {
+            return Err(format!("duplicate replay artifact {name}"));
+        }
+        write(&output.join(name), bytes)
+    };
     let mut attempted = false;
     for engine in &engines.engines {
         if engine.name.is_empty()
@@ -359,12 +425,9 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
             ));
         }
         attempted |= peer.cases().any(|case| case.grade.attempted());
-        write(
-            &output.join(format!("{}.tsv", engine.name)),
-            peer.render().as_bytes(),
-        )?;
-        write(
-            &output.join(format!("{}-comparison.json", engine.name)),
+        publish(format!("{}.tsv", engine.name), peer.render().as_bytes())?;
+        publish(
+            format!("{}-comparison.json", engine.name),
             json::write_pretty(&comparison(&native, &peer)).as_bytes(),
         )?;
         scoreboard.push_str(&denominators(&engine.name, &peer));
@@ -372,6 +435,8 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
     if !attempted {
         return Err("no peer declared validation under the SHACL 2017 profile".to_owned());
     }
+    publish("native.tsv".to_owned(), native.render().as_bytes())?;
+    publish("scoreboard.tsv".to_owned(), scoreboard.as_bytes())?;
     let metadata = Value::object([
         ("slice", Value::from(SLICE)),
         ("upstreamRevision", Value::from(W3C_SUITE_COMMIT)),
@@ -383,9 +448,8 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
             Value::from(sha256_hex(freeze.as_bytes()).as_str()),
         ),
         ("engineIdentity", identity),
+        ("artifactSha256", Value::object(digests)),
     ]);
-    write(&output.join("native.tsv"), native.render().as_bytes())?;
-    write(&output.join("scoreboard.tsv"), scoreboard.as_bytes())?;
     write(
         &output.join("run.json"),
         json::write_pretty(&metadata).as_bytes(),
@@ -437,14 +501,26 @@ mod tests {
         let error = fixtures
             .case(record, &manifest)
             .expect_err("check the companion's pin");
-        assert!(error.contains("path-complex-002-shapes.ttl differs from its frozen SHA-256"));
+        assert!(
+            matches!(error, super::EngineError::Digest { artifact, .. } if Path::new(&artifact) == companion)
+        );
     }
 
     #[test]
     fn published_peer_comparisons_account_for_the_entire_pinned_slice() {
         let workspace = workspace();
         let artifacts = workspace.join(ARTIFACTS);
-        let read = |path: &Path| std::fs::read_to_string(path).expect("published replay file");
+        let read = |path: &Path| {
+            use std::io::Read;
+            let mut contents = String::new();
+            std::fs::File::open(path)
+                .expect("published replay file")
+                .take((1 << 20) + 1)
+                .read_to_string(&mut contents)
+                .expect("UTF-8 replay file");
+            assert!(contents.len() <= 1 << 20);
+            contents
+        };
         let native = Inventory::parse(&read(&artifacts.join("native.tsv"))).expect("native result");
         assert_eq!(native.coverage(), Coverage::Counted);
         assert_eq!(native.cases().count(), W3C_SUBSET_CASES);
@@ -455,6 +531,23 @@ mod tests {
             json::Limits::DEFAULT,
         )
         .expect("published replay identity");
+        let files = [
+            "jena-6.2.0-comparison.json",
+            "jena-6.2.0.tsv",
+            "native.tsv",
+            "pyshacl-0.40.1-comparison.json",
+            "pyshacl-0.40.1.tsv",
+            "scoreboard.tsv",
+        ];
+        assert_eq!(
+            artifacts.read_dir().expect("published files").count(),
+            files.len() + 1
+        );
+        let receipt = metadata.get("artifactSha256").expect("artifact digests");
+        let expected = Value::object(
+            files.map(|name| (name, sha256_hex(read(&artifacts.join(name)).as_bytes()))),
+        );
+        assert_eq!(receipt, &expected);
         let freeze = read(&workspace.join(FREEZE));
         assert_eq!(
             metadata.get("freezeReceiptSha256").and_then(Value::as_str),

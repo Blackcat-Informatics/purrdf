@@ -828,7 +828,9 @@ The run writes `native.tsv` and a case inventory for each peer.
 `scoreboard.tsv` reconciles the grades and observed refusals with the case
 IDs. Each peer's comparison lists its disagreements with PurRDF by case ID.
 `run.json` records the suite and profile pins, the freeze receipt digest,
-and the acquired engine identities. Launch digests include absolute paths
+and the acquired engine identities. Its `artifactSha256` object binds each
+inventory, comparison and scoreboard filename to the SHA-256 digest of its
+exact bytes. Launch digests include absolute paths
 and depend on the acquisition directory.
 `make conformance-cases` checks every native case in the published replay
 against the live Recommendation slice, including its inputs, grade and
