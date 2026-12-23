@@ -21,6 +21,7 @@
 //! indexed read surface through `DatasetView` (the inherent `quads_for_pattern`
 //! override, P4b).
 
+mod columns;
 mod cursor_answer;
 mod cursor_buffering;
 pub use cursor_buffering::{CursorBufferReason, CursorBufferingReport};
@@ -29,6 +30,7 @@ mod cursor_status;
 pub use cursor_status::{CursorAnswerStatus, CursorPrefix, SelectCompletion, SelectSettlement};
 mod positive_cursor;
 
+pub(crate) use columns::{syntactic_schema, syntactic_schema_admitted};
 pub(crate) use cursor_query::CursorQuery;
 
 use std::sync::Arc;
@@ -36,10 +38,7 @@ use std::sync::Arc;
 use purrdf_core::{
     DatasetView, GraphMatch, RdfDataset, TermId, TermValue, TrippedGovernor, ViewTermId,
 };
-use purrdf_sparql_algebra::{
-    GraphPattern, NamedNodePattern, Query, SparqlVersion, TermPattern, TriplePattern, Update,
-    Variable,
-};
+use purrdf_sparql_algebra::{GraphPattern, Query, SparqlVersion, Update, Variable};
 
 use crate::DetHashMap;
 use crate::dataset_spec::ActiveDataset;
@@ -620,97 +619,6 @@ impl CursorDelivery {
     fn requires_commit_units(self) -> bool {
         matches!(self, Self::CommitUnits)
     }
-}
-
-/// Count each column once across the arms, including columns hidden by an
-/// outer projection. A projected subquery fixes its own layout even when
-/// the inner SERVICE gets its columns from the response.
-fn fixed_union_width(
-    arms: &purrdf_sparql_algebra::Chain<GraphPattern>,
-    workspace: &crate::WorkspaceCapability,
-) -> Result<Option<usize>, EvalError> {
-    let mut columns = crate::solution::SchemaBuilder::new(workspace);
-    let mut pending = crate::AdmittedVec::new(workspace);
-    for root in arms {
-        let mut arm = root;
-        loop {
-            match arm {
-                GraphPattern::Project { variables, .. }
-                | GraphPattern::Values { variables, .. } => {
-                    columns.try_extend(variables.iter().cloned())?;
-                }
-                GraphPattern::ProjectStar { variables, .. } => {
-                    columns.try_extend(variables.iter().cloned())?;
-                }
-                GraphPattern::Bgp { .. }
-                | GraphPattern::Path { .. }
-                | GraphPattern::PropertyFunction(_)
-                | GraphPattern::Group { .. } => {
-                    let schema = syntactic_schema_admitted(arm, workspace)?;
-                    columns.try_extend(schema.vars().iter().cloned())?;
-                }
-                GraphPattern::Join { left, right }
-                | GraphPattern::LeftJoin { left, right, .. }
-                | GraphPattern::Lateral { left, right } => {
-                    // Lateral property functions compile their columns even
-                    // for an empty driver. Other right operands need a row.
-                    if matches!(arm, GraphPattern::Lateral { .. })
-                        && !matches!(right.as_ref(), GraphPattern::PropertyFunction(_))
-                    {
-                        return Ok(None);
-                    }
-                    pending.push(right.as_ref())?;
-                    arm = left;
-                    continue;
-                }
-                GraphPattern::Union { arms } => {
-                    for child in arms {
-                        pending.push(child)?;
-                    }
-                }
-                GraphPattern::Graph { name, inner } => {
-                    if let NamedNodePattern::Variable(variable) = name {
-                        columns.push(variable.clone())?;
-                    }
-                    arm = inner;
-                    continue;
-                }
-                GraphPattern::Unfold {
-                    inner,
-                    element,
-                    companion,
-                    ..
-                } => {
-                    columns.push(element.clone())?;
-                    columns.try_extend(companion.iter().cloned())?;
-                    arm = inner;
-                    continue;
-                }
-                GraphPattern::Extend {
-                    variable, inner, ..
-                } => {
-                    columns.push(variable.clone())?;
-                    arm = inner;
-                    continue;
-                }
-                GraphPattern::Filter { inner, .. }
-                | GraphPattern::Distinct { inner }
-                | GraphPattern::Reduced { inner }
-                | GraphPattern::OrderBy { inner, .. }
-                | GraphPattern::Slice { inner, .. }
-                | GraphPattern::Minus { left: inner, .. } => {
-                    arm = inner;
-                    continue;
-                }
-                // SERVICE gets columns from the response. Correlated evaluation
-                // discovers right columns only when the driver has a row.
-                GraphPattern::Service { .. } | GraphPattern::Apply { .. } => return Ok(None),
-            }
-            let Some(next) = pending.pop() else { break };
-            arm = next;
-        }
-    }
-    Ok(Some(columns.vars().len()))
 }
 
 /// The mutable evaluation context threaded through [`eval`].
@@ -3901,6 +3809,7 @@ enum StreamKind<'a, I: ViewTermId> {
     Union {
         ordinal: usize,
         cell_limit: Option<(usize, usize)>,
+        schema: Option<VarSchema>,
     },
     BinaryRight {
         minus: bool,
@@ -5017,8 +4926,9 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                     .checked_add(block.rows.len())
                                     .ok_or(EvalError::WorkspaceBoundOverflow)?;
                             }
+                            let stream = self.stream_mut(target)?;
                             let computation: Result<Option<OrdinaryExpression<'a, I>>, EvalError> =
-                                match &self.stream_mut(target)?.kind {
+                                match &stream.kind {
                                     StreamKind::Application(application) if application_right => {
                                         let drivers = application.drivers.as_ref().ok_or_else(|| EvalError::internal("application right block has no original driver"))?;
                                         let driver = drivers.rows.get(application.ordinal).ok_or_else(|| EvalError::internal("application right block lost its driver ordinal"))?;
@@ -5192,12 +5102,13 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                         ));
                                         continue;
                                     }
-                                    StreamKind::Union { cell_limit, .. } => {
+                                    StreamKind::Union {
+                                        cell_limit, schema, ..
+                                    } => {
                                         let mut block = block;
                                         if let Some((ceiling, width)) = *cell_limit {
-                                            let consumer = self.stream_mut(target)?;
                                             let remaining =
-                                                ceiling.saturating_sub(consumer.output_count);
+                                                ceiling.saturating_sub(stream.output_count);
                                             if block.rows.len() > remaining {
                                                 let restore = ctx.enter_node(node);
                                                 let _ = ctx.observe_cells(
@@ -5206,8 +5117,15 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                                 );
                                                 ctx.leave_node(restore);
                                                 block.rows.truncate(remaining);
-                                                consumer.stopped = true;
+                                                stream.stopped = true;
                                             }
+                                        }
+                                        // Stateful consumers compare cells across blocks. Give
+                                        // every arm the same positions before any comparison.
+                                        if let Some(schema) = schema {
+                                            block = checked_transform!(
+                                                block.reorder_like_admitted(schema, &ctx.growth)
+                                            );
                                         }
                                         event = DeliveryEvent::Transformed(finish_ordinary_active(
                                             &mut self.active,
@@ -5719,6 +5637,11 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
             return Ok(None);
         }
         let node = position.pattern();
+        // A projection or another UNION already aligns its inputs by
+        // name. Avoid padding a row that will be projected immediately.
+        let parent_aligns = matches!(node, GraphPattern::Union { .. })
+            && matches!(target, DeliveryTarget::Parent(parent)
+                if matches!(self.stream_mut(parent)?.kind, StreamKind::Project { .. } | StreamKind::Union { .. }));
         let contextual = self
             .special_application_policy(node)
             .and_then(|policy| policy.group_domain.as_deref());
@@ -5728,6 +5651,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         }
         let consumed = self.delivery_is_consumed(target, ctx)?;
         let mut union_cell_limit = None;
+        let mut union_schema = None;
         let streaming_union = if let GraphPattern::Union { arms } = node {
             let bounded = consumed
                 && ctx.governor_state().is_some_and(|state| {
@@ -5735,15 +5659,19 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         .caller_ceiling(purrdf_core::ResourceDimension::IntermediateCells)
                         .is_some()
                 });
-            if bounded {
-                if let Some(width) = fixed_union_width(arms, &ctx.growth)? {
-                    union_cell_limit = ctx.cell_row_ceiling(width).map(|limit| (limit, width));
-                    true
-                } else {
-                    false
-                }
-            } else {
+            if parent_aligns && !bounded {
                 true
+            } else if let Some(schema) = columns::union_columns(arms, bounded, &ctx.growth)? {
+                if bounded {
+                    let width = schema.vars().len();
+                    union_cell_limit = ctx.cell_row_ceiling(width).map(|limit| (limit, width));
+                }
+                if !parent_aligns {
+                    union_schema = Some(schema.finish()?);
+                }
+                true
+            } else {
+                false
             }
         } else {
             false
@@ -5934,6 +5862,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                 StreamKind::Union {
                     ordinal: 0,
                     cell_limit: union_cell_limit,
+                    schema: union_schema,
                 },
                 &arms[0],
                 true,
@@ -6683,7 +6612,6 @@ struct QueryExecution<'a, 'd, D: DatasetView + Sync> {
 /// caller has finished reading its cells and evidence.
 pub struct SelectCursor<'q, 'd: 'q, D: DatasetView + Sync> {
     query: CursorQuery<'q>,
-    layout: Option<&'q crate::engine::PreparedQuery>,
     schema: crate::solution::SharedSchema,
     execution: crate::WorkspaceBox<dyn QueryContinuation<'d, D> + 'q>,
     context: EvalCtx<'d, D>,
@@ -6856,12 +6784,11 @@ impl<'q, 'd: 'q, D: purrdf_core::CursorDatasetView> SelectCursor<'q, 'd, D> {
                     streaming.then_some(0),
                     &mut context,
                 )?;
-                Some(cursor_settlement(done)?.0)
+                Some(cursor_settlement(done, &schema)?.0)
             }
         };
         Ok(Self {
             query,
-            layout: None,
             schema,
             execution,
             context,
@@ -6882,7 +6809,7 @@ impl<'q, 'd: 'q, D: purrdf_core::CursorDatasetView> SelectCursor<'q, 'd, D> {
 impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
     pub(crate) fn set_prepared_layout(
         &mut self,
-        prepared: &'q crate::engine::PreparedQuery,
+        prepared: &crate::engine::PreparedQuery,
     ) -> Result<(), EvalError> {
         self.schema = crate::blank_scope::without_joined_blanks_admitted(
             prepared.restore_solution_layout(
@@ -6892,7 +6819,6 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
             &self.context.growth,
         )?
         .schema;
-        self.layout = Some(prepared);
         Ok(())
     }
 
@@ -7076,15 +7002,10 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
                         answer.begin_block(search)?;
                         self.context.evidence_stop = answer.witness_stop();
                     }
-                    self.block = Some(crate::blank_scope::without_joined_blanks_admitted(
-                        match self.layout {
-                            Some(prepared) => {
-                                prepared.restore_solution_layout(rows, &self.context.growth)?
-                            }
-                            None => rows,
-                        },
-                        &self.context.growth,
-                    )?);
+                    // The header already restores the prepared layout and omits
+                    // shared blanks. A buffered UNION may have fewer columns
+                    // when a correlated right operand never runs.
+                    self.block = Some(rows.align_to_admitted(&self.schema, &self.context.growth)?);
                 }
                 QueryPoll::Complete(done) => {
                     let done = finish_solution_query(
@@ -7093,16 +7014,11 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
                         self.streaming.then_some(self.final_produced),
                         &mut self.context,
                     )?;
-                    let done = match self.layout {
-                        Some(prepared) => {
-                            prepared.restore_evaluated_layout(done, &self.context.growth)?
-                        }
-                        None => done,
-                    };
-                    let (outcome, rows) = cursor_settlement(done)?;
+                    let (outcome, rows) = cursor_settlement(done, &self.schema)?;
                     self.outcome = Some(outcome);
                     if !self.streaming {
-                        self.block = Some(rows);
+                        self.block =
+                            Some(rows.align_to_admitted(&self.schema, &self.context.growth)?);
                     }
                 }
             }
@@ -7346,9 +7262,10 @@ impl<D: DatasetView + Sync> Drop for SelectCursor<'_, '_, D> {
 /// original search and bound metadata without retaining another answer owner.
 fn cursor_settlement<I: ViewTermId>(
     outcome: EvaluatedOutcome<I>,
+    schema: &crate::solution::SharedSchema,
 ) -> Result<(EvaluatedOutcome<I>, SolutionSeq<I>), EvalError> {
     let header = |rows: &SolutionSeq<I>| {
-        let mut header = SolutionSeq::empty(rows.schema.clone());
+        let mut header = SolutionSeq::empty(schema.clone());
         header
             .rows
             .retain_search_evidence(rows.rows.search_evidence().clone());
@@ -11168,296 +11085,6 @@ fn dispatch_node<D: DatasetView + Sync>(
     }
 }
 
-/// Derive the columns an algebra node exposes without evaluating it.
-///
-/// This is used only on early-stop and known-empty paths, where executing a child merely
-/// to discover its schema would spend a budget that has already tripped or trigger side
-/// effects in a branch known not to match. The match is exhaustive so a new algebra node
-/// cannot silently inherit an empty schema.
-///
-/// The schema is a fold over the node's tree — a leaf's columns are its own term
-/// positions, a binary operator's the ordered union of its left operand's then its
-/// right's, a `Union`'s the ordered union of its arms' in arm order, a row-shaping
-/// operator's its inner pattern's with its own targets appended — run over a work list
-/// of the nodes still to derive and a stack of the schemas already derived, each
-/// operator's built once its operands' are on the stack. So a node of any depth is
-/// derived without a machine-stack frame per level, and the columns come out in the
-/// same order a recursive reading pushes them: an operand's whole schema before the
-/// next operand's, a node's own targets after its inner's columns. The term positions
-/// of a triple pattern are read the same way, subject then predicate then object,
-/// through a quoted triple's positions at any depth.
-pub(crate) fn syntactic_schema(pattern: &GraphPattern) -> crate::solution::SharedSchema {
-    syntactic_schema_admitted(pattern, &crate::WorkspaceCapability::default())
-        .expect("resident syntactic schema allocation")
-}
-
-pub(crate) fn syntactic_schema_admitted(
-    pattern: &GraphPattern,
-    workspace: &crate::WorkspaceCapability,
-) -> Result<crate::solution::SharedSchema, EvalError> {
-    use crate::solution::SchemaBuilder;
-    /// One term position still to read for its variables.
-    enum Position<'a> {
-        Term(&'a TermPattern),
-        Predicate(&'a NamedNodePattern),
-    }
-
-    /// Push the variables of the positions on `pending` onto `schema`, in the order the
-    /// positions pop: a quoted triple's subject, then its predicate, then its object.
-    fn push_positions(
-        pending: &mut crate::AdmittedVec<Position<'_>>,
-        schema: &mut SchemaBuilder,
-    ) -> Result<(), EvalError> {
-        while let Some(position) = pending.pop() {
-            match position {
-                Position::Term(TermPattern::Variable(variable)) => {
-                    schema.push(variable.clone())?;
-                }
-                Position::Term(TermPattern::Triple(triple)) => {
-                    pending.push(Position::Term(&triple.object))?;
-                    pending.push(Position::Predicate(&triple.predicate))?;
-                    pending.push(Position::Term(&triple.subject))?;
-                }
-                Position::Term(
-                    TermPattern::NamedNode(_) | TermPattern::BlankNode(_) | TermPattern::Literal(_),
-                ) => {}
-                Position::Predicate(NamedNodePattern::Variable(variable)) => {
-                    schema.push(variable.clone())?;
-                }
-                Position::Predicate(NamedNodePattern::NamedNode(_)) => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn push_term(
-        term: &TermPattern,
-        schema: &mut SchemaBuilder,
-        workspace: &crate::WorkspaceCapability,
-    ) -> Result<(), EvalError> {
-        let mut pending = crate::AdmittedVec::new(workspace);
-        pending.push(Position::Term(term))?;
-        push_positions(&mut pending, schema)
-    }
-
-    fn push_triple(
-        triple: &TriplePattern,
-        schema: &mut SchemaBuilder,
-        workspace: &crate::WorkspaceCapability,
-    ) -> Result<(), EvalError> {
-        let mut pending = crate::AdmittedVec::with_capacity(3, workspace)?;
-        pending.push(Position::Term(&triple.object))?;
-        pending.push(Position::Predicate(&triple.predicate))?;
-        pending.push(Position::Term(&triple.subject))?;
-        push_positions(&mut pending, schema)
-    }
-
-    /// What a row-shaping operator appends to its inner pattern's columns.
-    enum Append<'a> {
-        /// A `GRAPH` name, when it is a variable.
-        GraphName(&'a NamedNodePattern),
-        /// A `BIND` target.
-        Variable(&'a Variable),
-        /// An `UNFOLD`'s element target, then its companion when there is one.
-        Unfold(&'a Variable, Option<&'a Variable>),
-    }
-
-    /// One step of the fold.
-    enum Step<'a> {
-        /// Derive this node's schema, or schedule its operands and the operator over
-        /// them.
-        Derive(&'a GraphPattern),
-        /// Replace the schema on top of the stack by that schema with `append` added.
-        Shape(Append<'a>),
-        /// Replace the top two schemas (the right operand's on top) by the left's union
-        /// with the right's.
-        Union,
-        /// Replace the top `count` schemas (the first arm's deepest) by the ordered union
-        /// of all of them, starting from no columns.
-        UnionArms(usize),
-    }
-
-    let mut steps = crate::AdmittedVec::new(workspace);
-    steps.push(Step::Derive(pattern))?;
-    let mut schemas = crate::AdmittedVec::<SchemaBuilder>::new(workspace);
-    while let Some(step) = steps.pop() {
-        match step {
-            Step::Derive(pattern) => match pattern {
-                GraphPattern::Bgp { patterns } => {
-                    let mut schema = SchemaBuilder::new(workspace);
-                    for pattern in patterns {
-                        push_triple(pattern, &mut schema, workspace)?;
-                    }
-                    schemas.push(schema)?;
-                }
-                GraphPattern::Path {
-                    subject,
-                    path: _,
-                    object,
-                } => {
-                    let mut schema = SchemaBuilder::new(workspace);
-                    push_term(subject, &mut schema, workspace)?;
-                    push_term(object, &mut schema, workspace)?;
-                    schemas.push(schema)?;
-                }
-                GraphPattern::Join { left, right }
-                | GraphPattern::LeftJoin {
-                    left,
-                    right,
-                    expression: _,
-                }
-                | GraphPattern::Lateral { left, right }
-                | GraphPattern::Apply { left, right, .. } => {
-                    steps.push(Step::Union)?;
-                    steps.push(Step::Derive(right))?;
-                    steps.push(Step::Derive(left))?;
-                }
-                GraphPattern::Union { arms } => {
-                    steps.push(Step::UnionArms(arms.len()))?;
-                    for arm in arms.iter().rev() {
-                        steps.push(Step::Derive(arm))?;
-                    }
-                }
-                GraphPattern::Minus { left, right: _ } => steps.push(Step::Derive(left))?,
-                GraphPattern::Filter { expr: _, inner }
-                | GraphPattern::OrderBy {
-                    inner,
-                    expression: _,
-                }
-                | GraphPattern::Distinct { inner }
-                | GraphPattern::Reduced { inner }
-                | GraphPattern::Slice {
-                    inner,
-                    start: _,
-                    length: _,
-                }
-                | GraphPattern::Service {
-                    name: _,
-                    inner,
-                    silent: _,
-                } => steps.push(Step::Derive(inner))?,
-                GraphPattern::Graph { name, inner } => {
-                    steps.push(Step::Shape(Append::GraphName(name)))?;
-                    steps.push(Step::Derive(inner))?;
-                }
-                GraphPattern::Extend {
-                    inner,
-                    variable,
-                    expression: _,
-                } => {
-                    steps.push(Step::Shape(Append::Variable(variable)))?;
-                    steps.push(Step::Derive(inner))?;
-                }
-                // `UNFOLD`'s columns are its inner pattern's plus its own one or two
-                // targets, in declaration order — the same rule `Extend` follows for
-                // its single target.
-                GraphPattern::Unfold {
-                    inner,
-                    expression: _,
-                    element,
-                    companion,
-                } => {
-                    steps.push(Step::Shape(Append::Unfold(element, companion.as_ref())))?;
-                    steps.push(Step::Derive(inner))?;
-                }
-                GraphPattern::Values {
-                    variables,
-                    bindings: _,
-                }
-                | GraphPattern::Project {
-                    inner: _,
-                    variables,
-                } => {
-                    let mut schema = SchemaBuilder::new(workspace);
-                    for variable in variables {
-                        schema.push(variable.clone())?;
-                    }
-                    schemas.push(schema)?;
-                }
-                GraphPattern::ProjectStar { variables, .. } => {
-                    let mut schema = SchemaBuilder::new(workspace);
-                    for variable in variables {
-                        schema.push(variable.clone())?;
-                    }
-                    schemas.push(schema)?;
-                }
-                GraphPattern::Group {
-                    inner: _,
-                    variables,
-                    aggregates,
-                } => {
-                    let mut schema = SchemaBuilder::new(workspace);
-                    for variable in variables {
-                        schema.push(variable.clone())?;
-                    }
-                    for (variable, _) in aggregates {
-                        schema.push(variable.clone())?;
-                    }
-                    schemas.push(schema)?;
-                }
-                // Every argument variable of a property function is in scope in the
-                // enclosing group (the arguments are simultaneously the call's inputs and
-                // its bindings), so the node's columns are exactly those variables — in
-                // flattened first-seen order, subject side then object side, which is the
-                // order the dispatch fills them in.
-                GraphPattern::PropertyFunction(call) => {
-                    let mut schema = SchemaBuilder::new(workspace);
-                    for term in call.subject_args.iter().chain(&call.object_args) {
-                        push_term(term, &mut schema, workspace)?;
-                    }
-                    schemas.push(schema)?;
-                }
-            },
-            Step::Shape(append) => {
-                let schema = schemas
-                    .as_mut_slice()
-                    .last_mut()
-                    .expect("the inner pattern's schema is derived before its operator's");
-                match append {
-                    Append::GraphName(name) => {
-                        if let NamedNodePattern::Variable(variable) = name {
-                            schema.push(variable.clone())?;
-                        }
-                    }
-                    Append::Variable(variable) => {
-                        schema.push(variable.clone())?;
-                    }
-                    Append::Unfold(element, companion) => {
-                        schema.push(element.clone())?;
-                        if let Some(companion) = companion {
-                            schema.push(companion.clone())?;
-                        }
-                    }
-                }
-            }
-            Step::Union => {
-                let right = schemas.pop().expect("the right operand's schema");
-                let mut left = schemas.pop().expect("the left operand's schema");
-                for variable in right.vars() {
-                    left.push(variable.clone())?;
-                }
-                schemas.push(left)?;
-            }
-            Step::UnionArms(count) => {
-                let first = schemas.len() - count;
-                let mut union = SchemaBuilder::new(workspace);
-                for arm in schemas.drain_from(first) {
-                    for variable in arm.vars() {
-                        union.push(variable.clone())?;
-                    }
-                }
-                schemas.push(union)?;
-            }
-        }
-    }
-
-    schemas
-        .pop()
-        .expect("the root's schema is the last one derived")
-        .finish()?
-        .shared_admitted(workspace)
-}
-
 /// Evaluate a graph pattern to a multiset of solutions, requiring completion.
 ///
 /// The **completion-only** entry point, and the one every caller that holds no governor
@@ -12254,7 +11881,7 @@ pub(crate) fn materialize_solutions<D: DatasetView + Sync>(
 mod tests {
     use super::*;
     use purrdf_core::RdfDatasetBuilder;
-    use purrdf_sparql_algebra::{Child, NamedNode};
+    use purrdf_sparql_algebra::{Child, NamedNode, NamedNodePattern};
 
     #[test]
     fn ordinary_runner_lateral_box_and_pending_spill_refuse_before_child_entry() {
@@ -14201,10 +13828,17 @@ mod syntactic_schema_tests {
                 })
             }
             GraphPattern::Minus { left, .. } => reference(left),
+            GraphPattern::Distinct { inner } | GraphPattern::Reduced { inner } => {
+                VarSchema::from_vars(
+                    reference(inner)
+                        .vars()
+                        .iter()
+                        .filter(|v| !v.is_hidden())
+                        .cloned(),
+                )
+            }
             GraphPattern::Filter { inner, .. }
             | GraphPattern::OrderBy { inner, .. }
-            | GraphPattern::Distinct { inner }
-            | GraphPattern::Reduced { inner }
             | GraphPattern::Slice { inner, .. }
             | GraphPattern::Service { inner, .. } => reference(inner),
             GraphPattern::Graph { name, inner } => {
@@ -14291,7 +13925,10 @@ mod syntactic_schema_tests {
         }
 
         fn variable(&mut self) -> Variable {
-            Variable::new(NAMES[self.choose(NAMES.len())])
+            let index = self.choose(NAMES.len() + 1);
+            NAMES
+                .get(index)
+                .map_or_else(|| Variable::hidden("join"), |name| Variable::new(*name))
         }
 
         fn variables(&mut self) -> Vec<Variable> {
@@ -14351,7 +13988,7 @@ mod syntactic_schema_tests {
             };
         }
         let expression = Expression::Variable(Variable::new("v"));
-        match choices.choose(20) {
+        match choices.choose(21) {
             0 | 1 => GraphPattern::Bgp {
                 patterns: (0..choices.choose(3)).map(|_| triple(choices)).collect(),
             },

@@ -703,7 +703,7 @@ at the former and a certified positional-prefix `budget-exhausted` at the latter
 ### 11.1 The corpus digest, and how to pin it
 
 ```text
-GOVERNOR_CORPUS_DIGEST = d8dba125e92664037fdc00ef736906cb04bdfd4345bbfb4c0e6958c50204c4ac
+GOVERNOR_CORPUS_DIGEST = 37f39553602ecd25cd6da06d4b602dd443369f349fc2e58636a810e840df6186
 ```
 
 It is the SHA-256 of the corpus freeze manifest, which in turn covers every payload
@@ -768,7 +768,7 @@ increment it. That restraint is what makes the number worth pinning.
 | **24** | The schedule is unchanged. `live-bytes` joins the governed dimensions: a native prepared `SELECT` run under a live-byte ceiling admits its evaluator workspace against an inclusive ceiling, runs allocation-bearing work sequentially and reports the granted peak; a trip is a typed incomplete outcome. A query that sets no live-byte ceiling charges and trips exactly as under v23. Size a ceiling from the peak a repeat execution reports. |
 | **25** | The charge schedule is unchanged. Cartesian joins check the host stop signal before admitting each product row. Governed SELECT cursors can deliver committed UNION rows before starting the next arm when the intermediate-cell ceiling is unbounded. |
 | **26** | The charge schedule is unchanged. When the merged UNION width is fixed by the algebra, governed SELECT cursors apply the finite intermediate-cell ceiling as committed rows arrive. Completed UNION arms can certify a prefix when later work exhausts the governor. |
-| **27** | The charge schedule is unchanged. With a finite cell limit, SELECT cursors can stop a UNION of basic graph patterns, property paths, joins, GRAPH and OPTIONAL before opening later arms. The merged width includes columns hidden by an outer projection. |
+| **27** | The charge schedule is unchanged. With a finite cell limit, SELECT cursors can stop a UNION of basic graph patterns, property paths, joins, GRAPH and OPTIONAL before opening later arms. The merged width includes columns hidden by an outer projection. DISTINCT and REDUCED remove internal blank columns within their own operands. Each remaining column counts once across all arms. |
 
 Version **15** keeps the charge schedule unchanged. Evidence-bearing
 `EXISTS`/`NOT EXISTS` evaluates the original body, retaining every alternative
