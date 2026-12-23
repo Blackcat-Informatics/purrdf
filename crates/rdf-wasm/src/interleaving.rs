@@ -15,7 +15,7 @@
 //! ([`Safety::NeverSpansSuspension`]), or it is not compiled into this package at all
 //! ([`Safety::NotCompiledIn`]).
 //!
-//! `scripts/check-thread-locals.py` keeps [`LEDGER`] equal to the source: it reads every
+//! `helper-census --source-policy thread-locals` keeps [`LEDGER`] equal to the source: it reads every
 //! `thread_local!` block under `crates/` and refuses a static that is declared but not
 //! listed here, and one that is listed here but no longer declared. A file path in an
 //! entry is relative to the repository root; a name is the static's identifier.

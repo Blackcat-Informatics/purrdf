@@ -8,7 +8,7 @@
 //! host random draw (`Math.random`) are declared here once too: the asynchronous job
 //! clock reads the first, and `JsHostSource` is the source this crate installs in the
 //! evaluator, which imports nothing itself. A second declaration of `Date.now` or
-//! `Reflect.get` fails `scripts/check-shared-helpers.py`.
+//! `Reflect.get` fails `helper-census --source-policy shared-helpers`.
 //!
 //! Each call looks up the current global `Date.now` or `Math.random`. The wasm
 //! test runner temporarily replaces those globals inside its host seal, so a

@@ -11,7 +11,7 @@
 //! forwarders that forward to the same place, integer constants compared by value
 //! whatever their spelling, and hex-digit tables. It reads `helpers-ledger.toml`,
 //! which names the one home of each job and the sanctioned variants, and reports
-//! against it. `scripts/check-shared-helpers.py` is the gate built on it; see
+//! against it. The shared helper source policy verifies that ledger. See
 //! [`USAGE`] for the modes.
 //!
 //! It hosts the Cargo graph, manifest and build-policy checks
@@ -41,6 +41,7 @@ mod normalize;
 mod policy;
 mod rules;
 mod source;
+mod source_policy;
 mod structure;
 mod toml;
 mod wasm_imports;
@@ -81,7 +82,7 @@ Modes:
                      ledger variants
   --check            fail on any unsanctioned isomorphic group and on any
                      forbidden match outside its home
-  --index            print the JSON index scripts/check-shared-helpers.py reads
+  --index            print the JSON index of resolved symbols and matches
   --merge-asm-reports validate reports against source/manifest/producer receipts
                      using a JSON request read from stdin
   --dump-ledger      print the parsed ledger as JSON
@@ -126,6 +127,11 @@ Modes:
                      docs/conformance-cases.tsv or from the release table in
                      docs/CONFORMANCE.md; --write regenerates both, --export
                      prints one slice as the pinned replay export
+  --source-policy    check all or selected source policies: shared-helpers,
+                     hash-domains, iri-resolver-singleton, terminal-predicates,
+                     serializer-rewinds, thread-locals. For hash-domains alone
+                     use --list or --write-readme. For terminal-predicates
+                     alone use --census or --census-refusals.
   --cargo-policy     run the Cargo graph, manifest and build-policy checks
                      named after it (toolchain, build-profiles, banned-deps,
                      ledger-complete, layers, ring-fence, test-shards), every
@@ -156,6 +162,7 @@ enum Mode {
     Census(String),
     Count(String),
     Check,
+    SourcePolicy(Vec<String>),
     Index,
     AsmReports,
     DumpLedger,
@@ -231,6 +238,7 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
                 &mut mode,
             )?,
             "--check" => set(Mode::Check, &mut mode)?,
+            "--source-policy" => set(Mode::SourcePolicy(args.by_ref().collect()), &mut mode)?,
             "--index" => set(Mode::Index, &mut mode)?,
             "--merge-asm-reports" => set(Mode::AsmReports, &mut mode)?,
             "--dump-ledger" => set(Mode::DumpLedger, &mut mode)?,
@@ -423,6 +431,9 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
     let ledger_text = std::fs::read_to_string(&ledger_path)
         .map_err(|error| format!("{}: {error}", ledger_path.display()))?;
     let ledger = ledger::parse(&ledger_text)?;
+    if let Mode::SourcePolicy(selected) = &arguments.mode {
+        return source_policy::run(&Disk { root }, &ledger, selected);
+    }
     if arguments.mode == Mode::DumpLedger {
         println!("{}", toml::Value::Table(ledger.document).to_json());
         return Ok(ExitCode::SUCCESS);
@@ -431,8 +442,9 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         job_homes::run(&root, &ledger.jobs, output)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let workspace = Workspace::walk(&Disk { root: root.clone() });
-    if !workspace.errors.is_empty() && arguments.mode != Mode::Index {
+    let workspace =
+        Workspace::walk(&Disk { root: root.clone() }).map_err(|error| error.to_string())?;
+    if !workspace.errors.is_empty() {
         return Err(format!(
             "the walk failed:\n  {}",
             workspace.errors.join("\n  ")
@@ -493,6 +505,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
             );
         }
         Mode::Index => println!("{}", census::index(&workspace, &ledger)),
+        Mode::SourcePolicy(_) => unreachable!("handled during discovery"),
         Mode::DumpLedger
         | Mode::JobHomes(_)
         | Mode::AsmReports
@@ -570,7 +583,12 @@ fn distinct_findings(tree: &dyn Tree, members: &str, kind: &str, anchor: &str) -
         .replace("ANCHOR", anchor);
     ledger::parse(&row).map_or_else(
         |error| vec![error],
-        |ledger| census::check_findings(&Workspace::walk(tree), &ledger),
+        |ledger| {
+            Workspace::walk(tree).map_or_else(
+                |error| vec![error.to_string()],
+                |workspace| census::check_findings(&workspace, &ledger),
+            )
+        },
     )
 }
 
@@ -842,7 +860,9 @@ pub fn shared() -> u64 {
 /// The near-miss cases: each seeded copy is one group with its original, and
 /// no neighbour joins a group.
 fn near_miss_cases() -> Vec<(&'static str, bool)> {
-    let workspace = Workspace::walk(&near_miss_tree());
+    let Ok(workspace) = Workspace::walk(&near_miss_tree()) else {
+        return vec![("fixture inventory is complete", false)];
+    };
     let groups: Vec<Vec<&str>> = census::isomorphic_groups(&workspace)
         .iter()
         .map(|group| {
@@ -934,7 +954,9 @@ fn near_miss_cases() -> Vec<(&'static str, bool)> {
 /// One seeded case: its name and whether it held.
 fn self_test_cases() -> Vec<(&'static str, bool)> {
     let tree: &dyn Tree = &fixture_tree();
-    let workspace = Workspace::walk(tree);
+    let Ok(workspace) = Workspace::walk(tree) else {
+        return vec![("fixture inventory is complete", false)];
+    };
     let Ok(plain) = ledger::parse(FIXTURE_JOB) else {
         return vec![("the fixture ledger parses", false)];
     };
@@ -1036,6 +1058,7 @@ fn self_test_cases() -> Vec<(&'static str, bool)> {
     cases.extend(distinct_cases());
     cases.extend(near_miss_cases());
     cases.extend(policy::self_test_cases());
+    cases.extend(source_policy::fixtures::cases());
     cases.extend(asm_reports::self_test_cases());
     cases.extend(workflow_security::self_test_cases());
     cases.extend(cargo_policy::self_test_cases());

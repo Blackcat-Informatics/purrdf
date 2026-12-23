@@ -47,16 +47,16 @@ struct Page {
 }
 
 /// Every page the checkout produces: the two guides, then each package's guide.
-fn pages(tree: &dyn Tree) -> Vec<Page> {
+fn pages(tree: &dyn Tree) -> Result<Vec<Page>, String> {
     let wide = WIDE.iter().map(|(source, page)| Page {
         source: (*source).to_owned(),
         page: (*page).to_owned(),
     });
-    let per_package = packages(tree).into_iter().map(|directory| Page {
+    let per_package = packages(tree)?.into_iter().map(|directory| Page {
         source: format!("{directory}/{GUIDE}"),
         page: package_page(&directory),
     });
-    wide.chain(per_package).collect()
+    Ok(wide.chain(per_package).collect())
 }
 
 /// The page of the package at `directory` (`crates/lex`).
@@ -89,7 +89,7 @@ pub(crate) fn run(root: &Path) -> Result<std::process::ExitCode, String> {
 
 /// The text of every page by page path, or every link that cannot be rewritten.
 fn render(tree: &dyn Tree) -> Result<BTreeMap<String, String>, String> {
-    let pages = pages(tree);
+    let pages = pages(tree)?;
     let by_source: BTreeMap<&str, &str> = pages
         .iter()
         .map(|page| (page.source.as_str(), page.page.as_str()))
@@ -97,10 +97,7 @@ fn render(tree: &dyn Tree) -> Result<BTreeMap<String, String>, String> {
     let mut rendered = BTreeMap::new();
     let mut problems = Vec::new();
     for page in &pages {
-        let Some(text) = tree.read(&page.source) else {
-            problems.push(format!("{} is missing", page.source));
-            continue;
-        };
+        let text = tree.read(&page.source).map_err(|e| e.to_string())?;
         let context = Context {
             tree,
             by_source: &by_source,
@@ -350,7 +347,7 @@ fn resolve(target: &str, context: &Context<'_>) -> Result<String, String> {
     };
     if let Some(page) = context.by_source.get(resolved.as_str()) {
         if !fragment.is_empty() {
-            let text = context.tree.read(&resolved).unwrap_or_default();
+            let text = context.tree.read(&resolved).map_err(|e| e.to_string())?;
             if !anchors(&text).iter().any(|a| a == fragment) {
                 return Err(format!(
                     "{resolved} has no heading with anchor `{fragment}`"
@@ -359,7 +356,7 @@ fn resolve(target: &str, context: &Context<'_>) -> Result<String, String> {
         }
         return Ok(format!("{}{suffix}", relative(context.page, page)));
     }
-    let Some(is_directory) = entry(context.tree, &resolved) else {
+    let Some(is_directory) = entry(context.tree, &resolved)? else {
         return Err(format!("{resolved} does not exist"));
     };
     if let Some(inside) = resolved.strip_prefix(BOOK_SRC) {
@@ -392,12 +389,14 @@ fn normalize(directory: &str, path: &str) -> Result<String, String> {
 }
 
 /// Whether `path` exists in `tree`, and whether it is a directory.
-fn entry(tree: &dyn Tree, path: &str) -> Option<bool> {
+fn entry(tree: &dyn Tree, path: &str) -> Result<Option<bool>, String> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-    tree.list(parent)
+    Ok(tree
+        .list(parent)
+        .map_err(|e| e.to_string())?
         .into_iter()
         .find(|(entry, _)| entry == name)
-        .map(|(_, is_directory)| is_directory)
+        .map(|(_, is_directory)| is_directory))
 }
 
 /// The path from the directory of `from` to `to`, both relative to the book
@@ -476,10 +475,13 @@ pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
     if let Err(error) = render(tree) {
         problems.push(format!("the guide pages do not render: {error}"));
     }
-    let pages = pages(tree);
+    let pages = match pages(tree) {
+        Ok(pages) => pages,
+        Err(error) => return vec![error],
+    };
     match tree.read(SUMMARY) {
-        None => problems.push(format!("{SUMMARY} is missing")),
-        Some(summary) => {
+        Err(error) => problems.push(error.to_string()),
+        Ok(summary) => {
             let listed = listed_pages(&summary);
             for page in &pages {
                 let count = listed.iter().filter(|l| **l == page.page).count();
@@ -500,16 +502,24 @@ pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
             }
         }
     }
-    for directory in packages(tree) {
-        let Some(root) = ["lib.rs", "main.rs"]
-            .iter()
-            .map(|name| format!("{directory}/src/{name}"))
-            .find(|path| tree.read(path).is_some())
-        else {
-            continue;
-        };
-        let wanted = rustdoc_line(&directory);
-        let text = tree.read(&root).unwrap_or_default();
+    for directory in pages
+        .iter()
+        .filter_map(|page| page.source.strip_suffix(&format!("/{GUIDE}")))
+    {
+        let mut found = None;
+        for name in ["lib.rs", "main.rs"] {
+            let root = format!("{directory}/src/{name}");
+            match tree.optional(&root) {
+                Ok(Some(text)) => {
+                    found = Some((root, text));
+                    break;
+                }
+                Ok(None) => {}
+                Err(error) => problems.push(error.to_string()),
+            }
+        }
+        let Some((root, text)) = found else { continue };
+        let wanted = rustdoc_line(directory);
         if !text.lines().any(|line| line == wanted) {
             problems.push(format!("{root} does not carry the line `{wanted}`"));
         }

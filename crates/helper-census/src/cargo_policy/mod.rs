@@ -187,9 +187,25 @@ fn banned_deps(evidence: &mut Evidence) -> Result<Outcome, Error> {
     )))
 }
 
-/// The banned names and bench targets `scripts/check-shared-helpers.py`
+/// The banned names and bench targets the shared helper policy
 /// holds the helpers ledger's `replaces_external` and `bench` claims to.
 fn shared_helper_evidence(evidence: &mut Evidence) -> Result<String, Error> {
+    let (benches, banned) = bench_and_bans(evidence)?;
+    Ok(json::write_compact(&Value::object([
+        ("banned", Value::from(banned)),
+        ("benches", Value::from(benches)),
+    ])))
+}
+
+pub(crate) fn job_evidence(
+    root: &std::path::Path,
+) -> Result<(Vec<String>, Vec<&'static str>), String> {
+    Evidence::new(root)
+        .and_then(|mut evidence| bench_and_bans(&mut evidence))
+        .map_err(|e| e.to_string())
+}
+
+fn bench_and_bans(evidence: &mut Evidence) -> Result<(Vec<String>, Vec<&'static str>), Error> {
     let metadata = evidence.metadata("Cargo.toml", false, None)?;
     let benches: Vec<String> = metadata
         .packages
@@ -204,10 +220,7 @@ fn shared_helper_evidence(evidence: &mut Evidence) -> Result<String, Error> {
         })
         .collect();
     let banned: Vec<&str> = bans::BANNED.iter().map(|(name, _)| *name).collect();
-    Ok(json::write_compact(&Value::object([
-        ("banned", Value::from(banned)),
-        ("benches", Value::from(benches)),
-    ])))
+    Ok((benches, banned))
 }
 
 /// What the arguments select.

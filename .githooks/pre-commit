@@ -90,10 +90,7 @@ gates=(
     cargo-policy
     check-gate-parity
     check-stream-chunk
-    check-iri-resolver-singleton
-    check-serializer-rewinds
-    check-terminal-predicates
-    check-thread-locals
+    source-policy
     check-shapes-parser-drops
     check-licenses
     check-corpus-frozen
@@ -110,6 +107,10 @@ for gate in "${gates[@]}"; do
     if [ "$gate" = glossary-gate ]; then
         cargo run -q --locked -p helper-census -- --glossary-gate \
             --root "$snapshot" >"$logs/$gate" 2>&1 &
+    elif [ "$gate" = source-policy ]; then
+        cargo run -q --locked -p helper-census -- --root "$snapshot" \
+            --source-policy iri-resolver-singleton serializer-rewinds terminal-predicates thread-locals \
+            >"$logs/$gate" 2>&1 &
     elif [ "$gate" = cargo-policy ]; then
         cargo run -q --locked -p helper-census -- --root "$snapshot" \
             --cargo-policy toolchain layers test-shards >"$logs/$gate" 2>&1 &

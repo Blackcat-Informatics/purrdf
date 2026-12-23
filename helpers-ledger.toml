@@ -3,9 +3,8 @@
 
 # The helpers ledger: one row per job — a piece of functionality the workspace
 # implements exactly once — naming its single home, what it replaces, and the
-# sanctioned second implementations. Read by crates/helper-census and by
-# scripts/check-shared-helpers.py (in `make check`); the IRI resolver gate
-# (scripts/check-iri-resolver-singleton.py) reads its exemptions from here too.
+# sanctioned second implementations. The source policies of helper-census
+# read these jobs and the exemptions for IRI resolution and hash domains.
 #
 # [[job]] — every key is required; an empty array states "none".
 #   id                = the row id, used by `--census <id>` and `--count <id>`.
@@ -50,9 +49,8 @@
 #                  `{:02x}`/`{:02X}` format inside a loop or closure;
 #                  `rule:hex-pair-radix`: `u8::from_str_radix(_, 16)`;
 #                  `rule:hex-table`: a hex-digit table, exempt inside the home
-#                  package), or a rule another gate computes
-#                  over shipping code (from scripts/check-hash-domains.py:
-#                  `rule:raw-hash-domain`, a domain-shaped literal handed to a
+#                  package), or a hash domain rule for shipping code
+#                  (`rule:raw-hash-domain`, a domain-shaped literal handed to a
 #                  hasher without a purrdf_hash::Domain; `rule:shared-hash-domain`,
 #                  one domain opening hashers in two functions of its file), or
 #                  a literal rule over shipping code (`rule:vocabulary-literal`:
@@ -76,7 +74,7 @@
 #   detector  = what it is exempt from: `isomorphic` (it may share a body shape
 #               with the home), `forbidden` (it may hold a forbidden pattern),
 #               a rule id of the IRI resolver gate, or a rule of
-#               scripts/check-hash-domains.py: `shared-hash-domain` (the named
+#               the hash domain policy, `shared-hash-domain` (the named
 #               domain may open two constructions) or `undomained-digest` (the
 #               named function may compute a digest with no domain).
 #   criterion = why it may exist: `a` (a specification or conformance suite
@@ -242,7 +240,7 @@ id = "hash-domain"
 summary = "Every hash domain-separation string is a registered purrdf_hash::Domain constant, unique and prefix-free across the workspace"
 home = "purrdf_hash::Domain"
 entry_points = []
-spec = "scripts/check-hash-domains.py: one preimage family per domain, no domain a byte-prefix of another, no domain-shaped literal handed to a hasher outside a Domain; the registry table in crates/hash/README.md"
+spec = "helper-census --source-policy hash-domains checks one preimage family per domain, prefix freedom, registration of domain-shaped literals and the registry in crates/hash/README.md"
 vectors = []
 bench = []
 sites = []
