@@ -75,31 +75,28 @@ The profile differs from RDFC-1.0 in two directions, and both matter:
   canonicalizes here to bytes an RDFC-1.0 implementation would not produce, because
   RDFC-1.0 has no notion of those constructs to emit (§3).
 
-The vendored W3C `rdf-canon` suite checks the retained profile against
-the standard examples. The strict entry point has a separate pinned
-W3C digest and first-degree ordering checks. Even on RDF 1.1 inputs,
-version 3 retains its own escaping and composite literal conventions.
-Reproduce the recorded profile when checking a digest.
+The W3C `rdf-canon` suite checks `canonical_rdfc10` against the standard
+examples. Even on RDF 1.1 inputs, version 3 retains its own escaping and
+composite literal conventions. Reproduce the recorded profile when
+checking a digest.
 
 ## 2. Base algorithm
 
-RDFC-1.0 in full, including *Hash First Degree Quads* (§4.6), initial canonical
-assignment (§4.4), and *Hash N-Degree Quads* (§4.8) with *Hash Related Blank Node*
+The profile uses the RDFC-1.0 search, including *Hash First Degree Quads*
+(§4.6), initial canonical assignment (§4.4), and *Hash N-Degree Quads* (§4.8) with *Hash Related Blank Node*
 (§4.7) and permutation backtracking. Blank nodes receive canonical labels
 `c14n0`, `c14n1`, … Output is the set of statement lines, each `\n`-terminated,
 **sorted bytewise ascending and deduplicated**.
 
-The hash is SHA-256 by default; SHA-384 is selectable
-(`purrdf_core::CanonHash::Sha384`) and corresponds to RDFC-1.0 §3. **The hash
-algorithm is part of the identity**: bytes produced under SHA-384 are not
-comparable to bytes produced under SHA-256, and a consumer pinning this profile
-must pin the algorithm alongside it.
+The default hash is SHA-256. Select SHA-384 with
+`purrdf_core::rdfc12::CanonHash::Sha384` (RDFC-1.0 §3).
+Record the selected hash with the profile. Changing it can change the
+blank-node assignment and the resulting bytes.
 
-RDFC-1.0 canonicalizes **blank node labels only**. Literal lexical forms,
-datatype IRIs, language tags and base directions are emitted verbatim and are
-never normalized: `"0.70"` ≠ `"0.7"`, `@en--ltr` ≠ `@en--rtl`, and no Unicode
-normalization is applied to any lexical form. Two datasets differing only in a
-lexical form are different datasets under this profile.
+The profile relabels blank nodes, including those embedded in supported
+composite literals. Other lexical distinctions survive. For example,
+`"0.70"` and `"0.7"` remain distinct, as do `@en--ltr` and `@en--rtl`.
+Standard RDFC-1.0 treats composite lexical forms as opaque text.
 
 ## 3. The RDF 1.2 overlay
 
@@ -177,7 +174,7 @@ named-graph annotation lossless. No quad can carry that line, so none is folded;
 the identity above holds for every dataset whose canonical form contains no
 named-graph annotation.
 
-The **graph-scoped** entry point (`purrdf_core::try_canonicalize_graph_view`)
+The **graph-scoped** entry point (`purrdf_core::rdfc12::try_canonicalize_graph_view`)
 erases the graph slot, so its output is always quad-shaped and
 **fully idempotent** — a consumer that needs the round trip unconditionally should
 mint from a graph-scoped canonicalization.
@@ -208,7 +205,7 @@ Every admitted RDF 1.2 statement layer has, in addition to the §3 rendering abo
 second SPELLING: the **flat assertion presentation**, exported as
 `purrdf_core::rdfc12::CANON_PRESENTATION_FLAT_ASSERTION_ID` /
 `purrdf_core::rdfc12::CANON_PRESENTATION_FLAT_ASSERTION_VERSION` and reached through
-`purrdf_core::try_canonicalize_flat_view` and its `_flat_` siblings
+`purrdf_core::rdfc12::try_canonicalize_flat_view` and its `_flat_` siblings
 (`try_canonicalize_flat_graph_view`, `check_admissible_flat_view`,
 `try_flat_digest_view`, `try_flat_blake3_view`). The rendering of §3 is itself a named presentation too,
 exported as `purrdf_core::rdfc12::CANON_PRESENTATION_OVERLAY_ID` /
@@ -276,12 +273,12 @@ projection**: its row-level dedup law (above) means a row asserted both as a
 declared reifier/annotation and as its own base quad, or spelled through the fold
 shape, produces the same bytes as the row asserted once — so a declared reifier
 and a plain `rdf:reifies` base quad, which the overlay keeps distinct (sentinel
-row vs. ordinary predicate), are indistinguishable in flat bytes. §3's
-unconditional lossless-identity property is an **overlay** guarantee: a consumer
-that must observe statement-layer structure unconditionally — reifier counts,
-which spelling asserted a row — pins the overlay presentation; a consumer that
-wants the RDF 1.2 assertion set an independent RDFC-1.0 implementation could
-reproduce pins the flat presentation.
+row vs. ordinary predicate), are indistinguishable in flat bytes. Select the
+**overlay** to distinguish reifier bindings and annotations from base rows.
+Select the **flat presentation** to identify the asserted statements. Neither
+presentation records an empty named graph declaration. Use the complete
+binary line sequence for identity that includes those declarations.
+`canonical_rdfc10` rejects them before computing a standard attestation.
 
 `Canonicalized::labels` carries the same caveat under either presentation: labels
 are isomorphism-invariant only **up to automorphism**. Where a graph carries a
@@ -300,7 +297,7 @@ urn:purrdf:rdfc:
 ```
 
 is **reserved by this profile**, and is exported as
-`purrdf_core::RESERVED_NAMESPACE`. This version lowers into exactly two names
+`purrdf_core::rdfc12::RESERVED_NAMESPACE`. This version lowers into exactly two names
 within it — `urn:purrdf:rdfc:reifies` and `urn:purrdf:rdfc:annotation` — but the
 reservation covers **the whole namespace**, not those two names.
 
@@ -422,8 +419,8 @@ otherwise they first differ after their first 32 bytes, or `a` is a proper
 prefix of `b`, and the keys agree on the bytes of `a` while each zero of its
 padding is at most the byte of `b` in the same place, so `key(a) <= key(b)`.
 
-`purrdf_core::check_admissible` applies the §5 predicate alone, so a store may
-screen at **admission** rather than only at the moment identity is minted.
+Use `purrdf_core::rdfc12::check_admissible` to apply the §5 predicate
+when admitting data to a store.
 
 ### 5.3 The reported violation is deterministic
 
@@ -635,14 +632,14 @@ Running the corpus of §8 against a linked build turns that pin into a receipt: 
 demonstrates that this build produces the bytes the profile specifies and refuses
 the inputs the stated corpus configuration refuses.
 
-The presentation coordinate is also readable back off a produced result, not only
-off the entry point a caller happened to call: every `purrdf_core::Canonicalized`
-exposes a `presentation()` accessor naming exactly which of the two presentations
-produced its `nquads()` document. A consumer holding a `Canonicalized` value can
-therefore verify its pin's presentation coordinate directly, rather than having
-to remember or re-derive it from the call site. Its text and ordered blank labels
-are immutable borrowed views; cloning shares the payload and its original owned
-storage reservation. This ownership does not change canonical identity or bytes.
+For this profile, `Canonicalized::presentation()` reports
+`Some(Overlay)` or `Some(FlatAssertion)`. The standard `canonical_rdfc10`
+operation also reports `Some(FlatAssertion)` because it emits ordinary
+quads. Keep the algorithm and version alongside the presentation to
+distinguish the two. Nested refinement reports `None`.
+
+The canonical document and ordered blank labels are immutable borrowed
+views. Cloning shares their payload and its original storage reservation.
 
 The execution pin additionally states the per-run search policy and charging-law
 version. Read the complete typed configuration and actual work from the caller's

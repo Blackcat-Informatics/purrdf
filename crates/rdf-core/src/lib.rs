@@ -108,8 +108,8 @@ pub mod graph;
 // `(nested-refinement-labelling, 1)`: typed lines in, a typed canonical map,
 // canonical line sequence with its digest, and structural record out.
 pub mod canonical_labelling;
-// The RDFC-1.0 family under its own name: the W3C algorithm, and the recompute of
-// every digest recorded under the profile that preceded the canonical labelling.
+// The extended overlay and flat presentations reproduce identities recorded
+// under the version 3 profile.
 pub mod rdfc12;
 pub use ir::canon::attestation::{
     AttestationAlgorithm, AttestationError, CanonicalAttestation, DocumentHash, Rdfc10Refusal,

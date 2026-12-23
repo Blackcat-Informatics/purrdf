@@ -33,11 +33,12 @@ loss ledger) and adds what the kernel deliberately leaves out:
 - **RDF 1.2 statement layer** — reifier bindings and annotations survive every
   star-capable round-trip; star-incapable projections drop them *loudly*, with
   the realized count handed to the loss ledger.
-- **Canonicalization entry points** — `canonical_flat_nquads` and
-  `try_canonicalize` return the canonical line sequence of the nested-refinement
-  labelling, spelled as N-Quads 1.2 with decimal blank-node labels.
-  `canonical_flat_nquads_with` and the `rdfc12` module run W3C RDFC-1.0 and
-  recompute digests recorded by 4.x.
+- **Canonicalization** — `canonical_flat_nquads` and `try_canonicalize`
+  render the nested-refinement labelling as N-Quads 1.2. Empty graph
+  declarations participate in the binary line sequence and its digest
+  but have no spelling in N-Quads. Use `canonical_rdfc10` for standard
+  RDFC-1.0, `canonical_flat_nquads_with` for the flat version 3 profile
+  and `rdfc12` for the other 4.x entry points.
 - **GTS adapters** — import/export between `RdfDataset` and the
   [`purrdf-gts`](https://crates.io/crates/purrdf-gts) container, including
   snapshot composition and content-chain verification.
@@ -106,13 +107,13 @@ codec can provide one — never a silent partial parse.
 
 ### Restricting source syntax for attestations
 
-RDF 1.2 is the default. Rust callers can opt into RDF 1.1 source syntax.
+RDF 1.2 is the default. Rust callers can select RDF 1.1 source syntax.
 The language bindings retain the default grammar. Pass
 `ParseOptions { syntax: SyntaxProfile::Rdf11, ..Default::default() }` to
-`parse_dataset_with`. The reader and controlled entry points accept the same
-profile through `parse_dataset_from_reader_with_syntax` and
-`parse_dataset_controlled_with_syntax`. Encoded readers take
-`EncodedReadOptions::syntax`. For an offline JSON-LD context use
+`parse_dataset_with` or select the same profile in
+`parse_dataset_from_reader_with_syntax` and `EncodedReadOptions::syntax`.
+For controlled Turtle and TriG reads use `parse_dataset_controlled_with_syntax`.
+For an offline JSON-LD context use
 `native_codecs::jsonld::parse_jsonld_with_context_and_syntax`.
 
 Turtle, TriG, N-Triples and N-Quads reject version announcements, triple
