@@ -507,14 +507,18 @@ fn insertion_reaches_inline_and_flow_mappings_and_refuses_unextendable_targets()
         .unwrap();
     assert_eq!(text, "name: n\nserver: {\"port\": 1, host: h}\nitems: []\n");
     assert_eq!(site.server.port, Some(1));
-    for source in ["[host: h]", "[{host: h}]"] {
+    for (source, expected) in [
+        ("[host: h]", "[{\"port\": 1, host: h}]"),
+        ("[{host: h}]", "[{\"port\": 1, host: h}]"),
+        ("[? host: h]", "[{\"port\": 1, ? host: h}]"),
+    ] {
         let (text, items) = analyze(source)
             .edit::<Vec<Server>>(
                 &yaml,
                 &[Edit::Insert(&[Index(0)], "port", Scalar::Unsigned(1))],
             )
             .unwrap();
-        assert_eq!(text, "[{\"port\": 1, host: h}]");
+        assert_eq!(text, expected);
         assert_eq!(items, [server("h", Some(1))]);
     }
     // A mapping shared through an alias would change two locations at once.

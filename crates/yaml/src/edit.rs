@@ -142,7 +142,13 @@ impl<'a> Document<'a> {
                     if *style == CollectionStyle::Flow {
                         // A single pair in a flow sequence can omit the braces.
                         if source.as_bytes().get(at) != Some(&b'{') {
-                            return Ok(Location::FlowPair(at..span.end));
+                            // The explicit key indicator belongs inside the new braces.
+                            let start = entries
+                                .first()
+                                .and_then(|entry| arena.node(entry.key))
+                                .and_then(|key| key.explicit_key)
+                                .map_or(at, |question| question.start);
+                            return Ok(Location::FlowPair(start..span.end));
                         }
                         let at = at + 1;
                         let suffix = if entries.is_empty() { "" } else { ", " };
