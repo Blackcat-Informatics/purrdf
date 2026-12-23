@@ -128,6 +128,26 @@ impl NodeKindValue {
     }
 }
 
+/// Read a property path from the union of the asserted graphs under
+/// the SHACL Recommendation of 20 July 2017.
+///
+/// # Errors
+/// Returns a [`ShapesError`] for an ill-formed path or a parser stack refusal.
+pub fn parse_rec_path(graph: &Arc<RdfDataset>, node: &Term) -> Result<Path, ShapesError> {
+    let parser = Parser::new(
+        graph,
+        None,
+        &[],
+        None,
+        Arc::clone(graph),
+        None,
+        crate::ShaclProfile::REC_20170720,
+    );
+    parser
+        .parse_path(node, node, &mut FastSet::default())
+        .map_err(|message| parser.load_error(message))
+}
+
 /// A SHACL property path (spec §2.3.1 — all six path forms are modelled).
 #[derive(Debug)]
 pub enum Path {

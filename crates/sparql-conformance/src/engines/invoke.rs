@@ -37,8 +37,8 @@ pub trait Adapter {
     /// Send one request and return the reply.
     ///
     /// # Errors
-    /// Refuses a process that cannot start, times out or replies outside the
-    /// protocol.
+    /// Returns host errors for process or pipe failures. The process adapter
+    /// reports timeouts and exits without a JSON reply as engine outcomes.
     fn invoke(&self, request: &Value) -> Result<Reply, EngineError>;
 }
 
@@ -275,15 +275,13 @@ impl Adapter for Engine {
             .take()
             .ok_or_else(|| protocol(self, "no stdin pipe"))?;
         let body = json::write_compact(request);
-        // An engine may exit before it reads the request; its exit status and output
-        // are still collected, and the write failure is reported only when they do
-        // not explain it.
+        // An early exit can close stdin before or after the buffered write.
+        // Grade the same exit identically in either case.
         let sent = stdin.write_all(body.as_bytes());
         drop(stdin);
         let output = child
             .wait_with_output()
             .map_err(|error| EngineError::io(format!("wait for {}", self.name), error))?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.code() == Some(124) || output.status.code() == Some(137) {
             return Ok(Reply {
                 value: Value::object([
@@ -297,34 +295,47 @@ impl Adapter for Engine {
                 ]),
             });
         }
-        let parsed = json::read_slice(&output.stdout, json::Limits::DEFAULT);
-        if parsed.is_err()
-            && let Err(error) = sent
-        {
-            return Err(EngineError::io(
-                format!("send request to {}", self.name),
-                error,
-            ));
-        }
-        match parsed {
-            Ok(value) => Ok(Reply { value }),
-            Err(error) => Ok(Reply {
-                value: Value::object([
-                    ("kind", Value::from("crash")),
-                    (
-                        "message",
-                        Value::from(
-                            format!(
-                                "exit {:?}, no JSON reply ({error}); stderr: {}",
-                                output.status.code(),
-                                tail(&stderr)
-                            )
-                            .as_str(),
-                        ),
+        exited(
+            &self.name,
+            sent,
+            output.status.code(),
+            &output.stdout,
+            &output.stderr,
+        )
+    }
+}
+
+fn exited(
+    engine: &str,
+    sent: std::io::Result<()>,
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<Reply, EngineError> {
+    let parsed = json::read_slice(stdout, json::Limits::DEFAULT);
+    if parsed.is_err()
+        && let Err(error) = sent
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(EngineError::io(format!("send request to {engine}"), error));
+    }
+    match parsed {
+        Ok(value) => Ok(Reply { value }),
+        Err(error) => Ok(Reply {
+            value: Value::object([
+                ("kind", Value::from("crash")),
+                (
+                    "message",
+                    Value::from(
+                        format!(
+                            "exit {code:?}, no JSON reply ({error}); stderr: {}",
+                            tail(&String::from_utf8_lossy(stderr))
+                        )
+                        .as_str(),
                     ),
-                ]),
-            }),
-        }
+                ),
+            ]),
+        }),
     }
 }
 
@@ -341,4 +352,29 @@ fn tail(text: &str) -> String {
         .find(|index| text.is_char_boundary(*index))
         .unwrap_or(text.len());
     text[start..].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EngineError, Value, exited};
+    use std::io::ErrorKind;
+
+    #[test]
+    fn an_early_exit_is_graded_even_if_the_child_closed_stdin() {
+        let reply = |sent, bytes: &[u8]| exited("peer", sent, Some(1), bytes, b"");
+        for sent in [Ok(()), Err(ErrorKind::BrokenPipe.into())] {
+            let value = reply(sent, b"").expect("collected exit").value;
+            assert_eq!(value.get("kind").and_then(Value::as_str), Some("crash"));
+        }
+        let refusal = reply(Err(ErrorKind::BrokenPipe.into()), br#"{"kind":"refusal"}"#)
+            .expect("parsed reply");
+        assert_eq!(
+            refusal.value.get("kind").and_then(Value::as_str),
+            Some("refusal")
+        );
+        assert!(matches!(
+            reply(Err(ErrorKind::PermissionDenied.into()), b""),
+            Err(EngineError::Io { .. })
+        ));
+    }
 }

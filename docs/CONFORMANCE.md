@@ -813,7 +813,13 @@ case. If an engine does not declare validation under the dated profile, its
 case is inapplicable and the record names the missing capability.
 Each top-level result in a serialized report must carry one focus node, one
 severity IRI, and one source constraint component IRI. The result can also
-carry one path, one value and one source shape.
+carry one path, one value and one source shape. Replay parses paths in both
+graphs and compares their SPARQL mappings within each result. The
+[Recommendation's path mapping](https://www.w3.org/TR/2017/REC-shacl-20170720/#property-paths)
+groups sequences and alternatives into the first step and the remaining list.
+Blank node labels have no effect on this comparison. The native inventory
+uses the existing SHACL harness, which compares blank result paths as
+`_:`. Only the peer grades check the structure of those paths.
 
 Acquire the independent engines using the
 [pinned acquisition commands](../corpora/community/engines/README.md), then
@@ -831,7 +837,10 @@ IDs. Each peer's comparison lists its disagreements with PurRDF by case ID.
 and the acquired engine identities. Its `artifactSha256` object binds each
 inventory, comparison and scoreboard filename to the SHA-256 digest of its
 exact bytes. Launch digests include absolute paths
-and depend on the acquisition directory.
+and depend on the acquisition directory. Each new run checks the acquisition
+against the current engine pins, dependency lock and adapter sources. The
+published bundle test pins the digest of the acquisition's `identity.json`
+for that run. Refresh that digest together with the complete replay bundle.
 `make conformance-cases` checks every native case in the published replay
 against the live Recommendation slice, including its inputs, grade and
 observation. The replay keeps the engine version used for that run.
@@ -839,12 +848,14 @@ observation. The replay keeps the engine version used for that run.
 | Engine | Discovered | Applicable | Attempted | Pass | Fail | XFAIL | XPASS | Skipped | Unattempted | Inapplicable | Refusals |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | PurRDF 5.1.2 | 120 | 120 | 120 | 120 | 0 | 0 | 0 | 0 | 0 | 0 | 7 |
-| Apache Jena 6.2.0 | 120 | 120 | 120 | 112 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Apache Jena 6.2.0 | 120 | 120 | 120 | 111 | 9 | 0 | 0 | 0 | 0 | 0 | 0 |
 | pySHACL 0.40.1 | 120 | 120 | 120 | 117 | 3 | 0 | 0 | 0 | 0 | 0 | 7 |
 
 The differences include validation refusals expected by the suite, result
-multiset and conformance-flag mismatches, and exceptions. The peer run is
-report-only.
+multiset and conformance-flag mismatches, and exceptions. In
+`core/path/path-sequence-002`, Apache Jena groups the first two steps as
+`(p1/p2)/p3`. The expected three-member list maps to `p1/(p2/p3)`.
+The peer run is report-only.
 [Case inventories and per-engine comparisons](conformance-peer/shacl-rec-2017-07-20)
 
 ## Scoreboard (per engine)

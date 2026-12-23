@@ -631,12 +631,16 @@ fn expected_result_messages(g: &RdfDataset, report_node: &Term) -> Vec<(Tuple, B
     objects(g, report_node, sh::RESULT)
         .into_iter()
         .filter_map(|result| {
-            let messages: BTreeSet<String> = objects(g, &result, sh::RESULT_MESSAGE)
-                .into_iter()
-                .map(|message| message_key(&message))
-                .collect();
+            let messages = result_messages(g, &result);
             (!messages.is_empty()).then(|| (expected_tuple(g, &result), messages))
         })
+        .collect()
+}
+
+fn result_messages(g: &RdfDataset, result: &Term) -> BTreeSet<String> {
+    objects(g, result, sh::RESULT_MESSAGE)
+        .into_iter()
+        .map(|message| message_key(&message))
         .collect()
 }
 
@@ -759,29 +763,6 @@ fn report_graph_root(report: &RdfDataset) -> Result<(Term, bool), String> {
     }
     let conforms = purrdf_xsd::simple::read_boolean(value.value()).map_err(str::to_owned)?;
     Ok((root.clone(), conforms))
-}
-
-#[cfg(test)]
-mod report_graph_tests {
-    use super::{report_graph_outcome, sh};
-    use purrdf_xsd::datatype::XSD_BOOLEAN;
-
-    #[test]
-    fn report_conformance_requires_a_single_typed_boolean() {
-        let outcome = |value: &str| {
-            let text = format!(
-                "@prefix sh: <{}> . [] a sh:ValidationReport; sh:conforms {value} .",
-                sh::NS
-            );
-            let dataset = purrdf_rdf::parse_dataset(text.as_bytes(), "text/turtle", None)
-                .expect("valid RDF syntax");
-            report_graph_outcome(&dataset)
-        };
-        let typed_alternate = format!("\"0\"^^<{XSD_BOOLEAN}>");
-        assert!(!outcome(&typed_alternate).expect("valid report").0);
-        assert!(outcome("\"false\"").is_err());
-        assert!(outcome("true, false").is_err());
-    }
 }
 
 /// Prove every `.ttl` under `af/` is REACHED by a manifest, so the corpus on disk
@@ -1000,4 +981,27 @@ pub fn corpus_relations() -> (
         }),
     );
     (Arc::new(registry), opens)
+}
+
+#[cfg(test)]
+mod report_graph_tests {
+    use super::{report_graph_outcome, sh};
+    use purrdf_xsd::datatype::XSD_BOOLEAN;
+
+    #[test]
+    fn report_conformance_requires_a_single_typed_boolean() {
+        let outcome = |value: &str| {
+            let text = format!(
+                "@prefix sh: <{}> . [] a sh:ValidationReport; sh:conforms {value} .",
+                sh::NS
+            );
+            let dataset = purrdf_rdf::parse_dataset(text.as_bytes(), "text/turtle", None)
+                .expect("valid RDF syntax");
+            report_graph_outcome(&dataset)
+        };
+        let typed_alternate = format!("\"0\"^^<{XSD_BOOLEAN}>");
+        assert!(!outcome(&typed_alternate).expect("valid report").0);
+        assert!(outcome("\"false\"").is_err());
+        assert!(outcome("true, false").is_err());
+    }
 }

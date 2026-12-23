@@ -24,11 +24,11 @@
     }
   },
   "artifactSha256": {
-    "jena-6.2.0-comparison.json": "a401d5a7a0fe070c852b71fb154c21615200b7469abe6129c496817a59e82d9d",
-    "jena-6.2.0.tsv": "8418edfeb3432bd77e96f33609f1f687a2ba236f20206cb49c25abfacf6febc5",
+    "jena-6.2.0-comparison.json": "0e3c68b447eef848de22454732d095812e554c54d3685cabefdbd3059de42159",
+    "jena-6.2.0.tsv": "d00a1e5fb6ede793fd0773eaf865d6449a871fddfa39a950a65cc5c478c752c4",
     "native.tsv": "973caedab4c594513afb0fc26645627f45b0e3183ae1677141c1917e437ed46d",
     "pyshacl-0.40.1-comparison.json": "82bc5b0242ceb08abaa5dde55f0e9530a8faf38c40a335f8cecbdbcd1516733a",
     "pyshacl-0.40.1.tsv": "de2e1f03ed2023db9b7385dd833d8eccaf7dda167cb9532dfbfb7bd626aae79f",
-    "scoreboard.tsv": "bc03a7baaa56b36c2c375e87231e4412c4347a1f1a9410d81ecffcd30abd42b9"
+    "scoreboard.tsv": "8213356f6dfad1f399e1efab57d5101240b6f06edfe584521fa33d9a5d4347f0"
   }
 }

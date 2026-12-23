@@ -72,6 +72,7 @@
 //! what a verdict means against its ledger.
 
 use std::fs;
+use std::sync::Arc;
 
 use purrdf_shapes::engine::ValidationOptions;
 use purrdf_shapes::model::sh;
@@ -87,7 +88,7 @@ use super::{Expected, ExpectedResult, Multiset, Tuple, W3cCase, file_iri, norm};
 /// it — or the loader's TYPED error. The outer `Err` is a file that cannot be read or
 /// Turtle that does not parse.
 type LoadedShapes = (
-    std::sync::Arc<purrdf_rdf::RdfDataset>,
+    Arc<purrdf_rdf::RdfDataset>,
     Result<purrdf_shapes::shapes::Shapes, purrdf_shapes::ShapesError>,
 );
 
@@ -263,7 +264,84 @@ fn grade_messages(
     Ok(())
 }
 
-/// Grade a serialized report for the SHACL 2017 Recommendation suite.
+/// Read a validation case for peer replay, retaining the structure of each
+/// expected result path independently of the manifest's blank node labels.
+///
+/// # Errors
+/// Returns a diagnostic for a non-validation entry or an invalid path.
+///
+/// # Panics
+/// Requires a well-formed frozen manifest as in [`super::parse_entry`].
+pub fn parse_rec_entry(
+    graph: &Arc<purrdf_rdf::RdfDataset>,
+    entry: &Term,
+    manifest: &std::path::Path,
+    root: &std::path::Path,
+) -> Result<W3cCase, String> {
+    let mut case = super::parse_entry(graph, entry, manifest, root)
+        .ok_or("the pinned manifest has no such sht:Validate entry")?;
+    if let Expected::Report { results, .. } = &mut case.expected {
+        let report = super::object(graph, entry, super::mf::RESULT)
+            .ok_or("validation entry lacks an expected report")?;
+        (*results, case.expected_messages) = rec_results(graph, &report)?;
+    }
+    Ok(case)
+}
+
+type ResultMessages = Vec<(Tuple, BTreeSet<String>)>;
+
+/// SHACL 2017 §2.3.1 maps a sequence or alternative to the first member
+/// and the path of the remaining list. Preserve explicit left grouping.
+fn mapped_path(mut path: purrdf_shapes::shapes::Path) -> String {
+    use purrdf_shapes::shapes::Path;
+    fn group(parts: &mut Vec<Path>, join: fn(Vec<Path>) -> Path) -> &mut Vec<Path> {
+        while parts.len() > 2 {
+            let tail = parts.split_off(parts.len() - 2);
+            parts.push(join(tail));
+        }
+        parts
+    }
+
+    let mut pending = vec![&mut path];
+    while let Some(node) = pending.pop() {
+        match node {
+            Path::Predicate(_) => {}
+            Path::Inverse(child)
+            | Path::ZeroOrMore(child)
+            | Path::OneOrMore(child)
+            | Path::ZeroOrOne(child) => pending.push(child),
+            Path::Sequence(parts) => pending.extend(group(parts, Path::Sequence)),
+            Path::Alternative(parts) => pending.extend(group(parts, Path::Alternative)),
+        }
+    }
+    purrdf_shapes::path::path_to_sparql(&path)
+}
+
+/// Compare paths in their own result tuples, including when two results
+/// differ only by path and only one of them requires a specific message.
+fn rec_results(
+    graph: &Arc<purrdf_rdf::RdfDataset>,
+    report: &Term,
+) -> Result<(Multiset, ResultMessages), String> {
+    let mut counts = Multiset::new();
+    let mut messages = Vec::new();
+    for result in super::objects(graph, report, sh::RESULT) {
+        let mut tuple = super::expected_tuple(graph, &result);
+        if let Some(path) = super::object(graph, &result, sh::RESULT_PATH) {
+            let parsed = purrdf_shapes::shapes::parse_rec_path(graph, &path)
+                .map_err(|error| error.to_string())?;
+            tuple.1 = Some(mapped_path(parsed));
+        }
+        let carried = super::result_messages(graph, &result);
+        if !carried.is_empty() {
+            messages.push((tuple.clone(), carried));
+        }
+        *counts.entry(tuple).or_default() += 1;
+    }
+    Ok((counts, messages))
+}
+
+/// Grade a serialized report against a case from [`parse_rec_entry`].
 ///
 /// Compare conformance, result tuples and any messages required by the manifest
 /// using the same rules as the native harness. The graph must agree with the
@@ -274,7 +352,7 @@ fn grade_messages(
 /// annotations, nested details or conformance-disallow parameters.
 pub fn grade_rec_report_graph(
     case: &W3cCase,
-    report: &purrdf_rdf::RdfDataset,
+    report: &Arc<purrdf_rdf::RdfDataset>,
     observed_conforms: bool,
 ) -> Result<(), String> {
     if !case.conformance_disallows.is_empty()
@@ -288,11 +366,8 @@ pub fn grade_rec_report_graph(
         return Err("the report graph and the reply disagree on conformance".to_owned());
     }
     check_rec_result_fields(report, &root)?;
-    grade(
-        &case.expected,
-        Ok((conforms, super::expected_multiset(report, &root))),
-    )?;
-    let carried = super::expected_result_messages(report, &root);
+    let (results, carried) = rec_results(report, &root)?;
+    grade(&case.expected, Ok((conforms, results)))?;
     grade_messages(&case.expected_messages, carried)
 }
 
@@ -629,8 +704,31 @@ fn multiset_diff(expected: &Multiset, produced: &Multiset) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Expected, Guarded, grade, grade_rec_report_graph, guarded};
-    use crate::{file_iri, named, parse_entry, w3c_root};
+    use super::{Expected, Guarded, grade, grade_rec_report_graph, guarded, parse_rec_entry};
+    use crate::{file_iri, named, w3c_root};
+
+    #[test]
+    fn peer_result_paths_compare_their_steps_without_blank_labels() {
+        let root = w3c_root();
+        let path = root.join("core/path/path-sequence-002.ttl");
+        let source = std::fs::read_to_string(&path).expect("sequence fixture");
+        let graph = |text: &str| {
+            purrdf_rdf::parse_dataset(text.as_bytes(), "text/turtle", Some(&file_iri(&path)))
+                .expect("valid Turtle")
+        };
+        let entry = named(&format!("{}/core/path/path-sequence-002", file_iri(&root)));
+        let case = parse_rec_entry(&graph(&source), &entry, &path, &root).expect("sequence");
+        let (before, tail) = source.split_once("sh:resultPath (").expect("path");
+        let (_, after) = tail.split_once(')').expect("list end");
+        let check = |replacement: &str| {
+            let text = format!("{before}sh:resultPath {replacement}{after}");
+            grade_rec_report_graph(&case, &graph(&text), false)
+        };
+        assert!(check("(ex:property1 (ex:property2 ex:property3))").is_ok());
+        assert!(check("((ex:property1 ex:property2) ex:property3)").is_err());
+        assert!(check("(ex:property2 ex:property1 ex:property3)").is_err());
+        assert!(check("[]").is_err());
+    }
 
     #[test]
     fn peer_report_requires_explicit_result_fields() {
@@ -643,7 +741,7 @@ mod tests {
         };
         let expected = graph(&source);
         let entry = named(&format!("{}/core/misc/message-001", file_iri(&root)));
-        let case = parse_entry(&expected, &entry, &path, &root).expect("validation entry");
+        let case = parse_rec_entry(&expected, &entry, &path, &root).expect("validation entry");
         assert!(grade_rec_report_graph(&case, &expected, false).is_ok());
         let indirect = source.replace("rdf:type sh:ValidationResult", "rdf:type ex:Specific");
         let cycle = format!(

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use purrdf_lex::json::{self, Value};
 use purrdf_shacl_conformance::{
-    W3C_SUBSET_CASES, W3C_SUITE_COMMIT, W3cCase, file_iri, named, parse_entry, parse_turtle_file,
-    report_grading::{grade, grade_rec_report_graph},
+    W3C_SUBSET_CASES, W3C_SUITE_COMMIT, W3cCase, file_iri, named, parse_turtle_file,
+    report_grading::{grade, grade_rec_report_graph, parse_rec_entry},
 };
 use purrdf_sparql_conformance::engines::{self, Adapter, Engine, EngineError, Engines};
 use purrdf_testkit::cases::{
@@ -91,9 +91,8 @@ impl<'a> Fixtures<'a> {
         self.check(manifest)?;
         let dataset = parse_turtle_file(manifest).map_err(EngineError::Pins)?;
         let entry = named(&format!("{}/{}", file_iri(&self.root), record.id));
-        let case = parse_entry(&dataset, &entry, manifest, &self.root).ok_or_else(|| {
-            EngineError::Pins("the pinned manifest has no such sht:Validate entry".to_owned())
-        })?;
+        let case =
+            parse_rec_entry(&dataset, &entry, manifest, &self.root).map_err(EngineError::Pins)?;
         self.check(&case.data_path)?;
         self.check(&case.shapes_path)?;
         Ok(case)
@@ -462,7 +461,7 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
 mod tests {
     use super::{
         Coverage, FREEZE, Fixtures, Inventory, Path, PathBuf, SLICE, Value, W3C_SUBSET_CASES,
-        comparison, denominators, json, sha256_hex, verify_sources,
+        comparison, denominators, json, sha256_hex,
     };
 
     const ARTIFACTS: &str = "docs/conformance-peer/shacl-rec-2017-07-20";
@@ -553,13 +552,15 @@ mod tests {
             metadata.get("freezeReceiptSha256").and_then(Value::as_str),
             Some(sha256_hex(freeze.as_bytes()).as_str())
         );
-        verify_sources(
-            &workspace,
-            metadata
-                .get("engineIdentity")
-                .expect("peer engine identity"),
-        )
-        .expect("recorded engine identity matches the pins");
+        // The acquisition receipt belongs to this published run. New executions
+        // independently verify the checkout's current sources before launch.
+        let identity = metadata
+            .get("engineIdentity")
+            .expect("peer engine identity");
+        assert_eq!(
+            sha256_hex(format!("{}\n", json::write_pretty(identity)).as_bytes()),
+            "8058774fcdbe2af7ecbd2bccd91de9123fb5485a9375d50b50250c4d4c1ca0aa"
+        );
         assert!(
             scoreboard
                 .lines()

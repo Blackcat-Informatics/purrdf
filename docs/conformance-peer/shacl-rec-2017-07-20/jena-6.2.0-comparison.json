@@ -1,5 +1,14 @@
 [
   {
+    "case": "core/path/path-sequence-002",
+    "kind": "grade",
+    "nativeObserved": "report:nonconforming",
+    "nativeGrade": "pass",
+    "peerObserved": "report:nonconforming",
+    "peerGrade": "fail",
+    "reason": "result multiset mismatch:\n  expected x1, produced x0: (\"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#InvalidResource1>\", Some(\"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property1>/(<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property2>/<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property3>)\"), None, \"<http://www.w3.org/ns/shacl#MinCountConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#TestShape>\")\n  expected x1, produced x0: (\"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#InvalidResource2>\", Some(\"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property1>/(<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property2>/<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property3>)\"), None, \"<http://www.w3.org/ns/shacl#MinCountConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#TestShape>\")\n  expected x0, produced x1: (\"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#InvalidResource1>\", Some(\"(<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property1>/<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property2>)/<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property3>\"), None, \"<http://www.w3.org/ns/shacl#MinCountConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#TestShape>\")\n  expected x0, produced x1: (\"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#InvalidResource2>\", Some(\"(<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property1>/<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property2>)/<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#property3>\"), None, \"<http://www.w3.org/ns/shacl#MinCountConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/path/path-sequence-002.test#TestShape>\")"
+  },
+  {
     "case": "core/property/uniqueLang-001",
     "kind": "grade",
     "nativeObserved": "report:nonconforming",
