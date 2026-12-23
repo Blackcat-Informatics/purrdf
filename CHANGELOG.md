@@ -8,6 +8,8 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ## [Unreleased]
 
+## [5.1.3] - 2026-12-23
+
 ### Added
 
 - Every GTS generation 2 writer emits registry 3, including ordinary,

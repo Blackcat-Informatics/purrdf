@@ -10,7 +10,7 @@
 /* ABI contract: keep it in step with crates/rdf-capi/src; `make capi-check` verifies it. */
 #define PURRDF_MAJOR 5
 #define PURRDF_MINOR 1
-#define PURRDF_PATCH 2
+#define PURRDF_PATCH 3
 
 
 #include <stdarg.h>
