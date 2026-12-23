@@ -331,13 +331,8 @@ pub fn restore_pack(bytes: &[u8]) -> Result<Arc<RdfDataset>, PackError> {
 ///   pack's own decoded quads/reifiers/annotations into a fresh
 ///   [`RdfDatasetBuilder`] — fails [`RdfDatasetBuilder::freeze`]'s structural
 ///   validation (C0 positional constraints, id-reference validity, triple-term
-///   acyclicity). A cross-role inconsistency that survives `from_bytes` (e.g. a
-///   side-table reifier row repointed at a non-triple target, or a dictionary
-///   triple-term entry whose predicate is not an IRI) surfaces here, not as a
-///   panic: `from_bytes`'s per-submodule checks validate each section in
-///   isolation, but only this reconstruct-then-freeze step re-checks those
-///   cross-section role constraints, and untrusted bytes must fail closed
-///   rather than hang or panic even when they trip it.
+///   acyclicity). Opening already checks term roles in the compact columns.
+///   Reconstruction independently validates the resulting dataset.
 /// - [`PackError::CanonRefused`] if canonicalization refuses the reconstructed
 ///   dataset — the labelling's limit (or, for version 1, the call budget)
 ///   exhausted by a pathologically symmetric blank graph, or, for version 1, an

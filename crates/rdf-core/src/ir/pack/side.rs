@@ -162,13 +162,15 @@ fn assert_ascending(column: IntVectorRef<'_>, what: &'static str) -> Result<(), 
     Ok(())
 }
 
-/// Verify every value in `vec` is nonzero — every id column here EXCEPT the
-/// graph columns (which reserve `0` as the "no graph" sentinel) holds a real,
-/// 1-based unified [`PackTermId`], so a stored `0` can only be corruption.
-fn assert_nonzero(vec: IntVectorRef<'_>, what: &'static str) -> Result<(), PackSideError> {
+/// Non-graph columns contain one-based dictionary references.
+fn check_terms(vec: IntVectorRef<'_>, last: u64, what: &'static str) -> Result<(), PackSideError> {
     for i in 0..vec.len() {
-        if vec.get(i) == 0 {
+        let id = vec.get(i);
+        if id == 0 {
             return Err(PackSideError::Malformed(what));
+        }
+        if id > last {
+            return Err(PackSideError::Malformed("side: unknown dictionary term"));
         }
     }
     Ok(())
@@ -404,15 +406,12 @@ impl<'a> SideTablesRef<'a> {
     /// [`PackSideError`] on truncation or any structural inconsistency (see the
     /// [module docs](self) for what is validated).
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, PackSideError> {
-        Self::open(
-            bytes,
-            &mut super::limits::Rows::new(super::PackLimits::UNBOUNDED),
-        )
+        Self::open(bytes, &mut super::limits::Rows::standalone())
     }
 
     pub(super) fn open(
         bytes: &'a [u8],
-        rows: &mut super::limits::Rows,
+        rows: &mut super::limits::Rows<'_>,
     ) -> Result<Self, PackSideError> {
         let version = *bytes.first().ok_or(PackSideError::Truncated {
             needed: 1,
@@ -442,7 +441,9 @@ impl<'a> SideTablesRef<'a> {
         pos += annotation_obj.serialized_len();
         let annotation_graph = IntVectorRef::from_bytes(&bytes[pos..])?;
         pos += annotation_graph.serialized_len();
-        let _ = pos; // no trailing-garbage check: a later container may frame more after us.
+        if rows.dict.is_some() && pos != bytes.len() {
+            return Err(PackSideError::Malformed("side: trailing section bytes"));
+        }
 
         // -- Structural validation (fail-closed) -----------------------------
         rows.charge(reifier_reifier.len() as u64)?;
@@ -487,11 +488,16 @@ impl<'a> SideTablesRef<'a> {
             reifier_reifier,
             "side: reifier column is not ascending by reifier id",
         )?;
-        assert_nonzero(reifier_reifier, "side: reifier id is zero")?;
-        assert_nonzero(reifier_triple, "side: reifier triple-term id is zero")?;
-        assert_nonzero(local_reifier, "side: local_reifier id is zero")?;
-        assert_nonzero(annotation_pred, "side: annotation predicate id is zero")?;
-        assert_nonzero(annotation_obj, "side: annotation object id is zero")?;
+        let last = rows.last_term();
+        check_terms(reifier_reifier, last, "side: reifier id is zero")?;
+        check_terms(reifier_triple, last, "side: reifier triple-term id is zero")?;
+        check_terms(local_reifier, last, "side: local_reifier id is zero")?;
+        check_terms(
+            annotation_pred,
+            last,
+            "side: annotation predicate id is zero",
+        )?;
+        check_terms(annotation_obj, last, "side: annotation object id is zero")?;
 
         if reifies_predicate == 0 && !reifier_reifier.is_empty() {
             return Err(PackSideError::Malformed(
@@ -502,6 +508,18 @@ impl<'a> SideTablesRef<'a> {
             return Err(PackSideError::Malformed(
                 "side: reifies-predicate id present despite an empty reifier table",
             ));
+        }
+        // Reconstruction supplies rdf:reifies implicitly. Borrowed queries
+        // must observe the same predicate as the reconstructed dataset.
+        if let Some(dict) = rows.dict
+            && reifies_predicate != 0
+            && (reifies_predicate > last
+                || !matches!(
+                    dict.resolve(reifies_predicate),
+                    crate::TermRef::Iri(RDF_REIFIES)
+                ))
+        {
+            return Err(PackSideError::Malformed("side: invalid reifies predicate"));
         }
 
         // The offset/count index must be an EXACT prefix sum of the counts
@@ -671,6 +689,21 @@ impl<'a> SideTablesRef<'a> {
                 (0..self.annotation_graph.len())
                     .filter_map(|i| decode_graph(self.annotation_graph.get(i))),
             )
+    }
+
+    /// The reifier predicate is fixed by the section header. Annotation
+    /// subjects come from the local map shared by their row groups.
+    pub(super) fn check_positions<E>(&self, dict: &PackDict) -> Result<(), super::PackError<E>> {
+        use crate::ir::validate::Position;
+        for (ids, role) in [
+            (self.reifier_reifier, Position::Subject),
+            (self.reifier_triple, Position::ReifierTarget),
+            (self.local_reifier, Position::Subject),
+            (self.annotation_pred, Position::Predicate),
+        ] {
+            dict.check_column(ids, role)?;
+        }
+        Ok(())
     }
 }
 

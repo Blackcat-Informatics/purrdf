@@ -7,6 +7,7 @@ use capnp::ErrorKind;
 use purrdf_core::RdfDiagnostic;
 use purrdf_core::ir::NativeBuildError;
 use purrdf_hash::error::{ErrorValue, StructuredError};
+use purrdf_lex::allocation::StorageError;
 
 const fn transport_code(kind: ErrorKind) -> &'static str {
     match kind {
@@ -16,10 +17,10 @@ const fn transport_code(kind: ErrorKind) -> &'static str {
         ErrorKind::Unimplemented => "unimplemented",
         ErrorKind::BufferNotLargeEnough => "buffer-not-large-enough",
         ErrorKind::CannotCreateACanonicalMessageWithACapability => {
-            "cannot-create-acanonical-message-with-acapability"
+            "cannot-create-a-canonical-message-with-a-capability"
         }
         ErrorKind::CannotSetAnyPointerFieldToAPrimitiveValue => {
-            "cannot-set-any-pointer-field-to-aprimitive-value"
+            "cannot-set-any-pointer-field-to-a-primitive-value"
         }
         ErrorKind::CantHandleNonStructInlineComposite => "cant-handle-non-struct-inline-composite",
         ErrorKind::EmptyBuffer => "empty-buffer",
@@ -31,13 +32,13 @@ const fn transport_code(kind: ErrorKind) -> &'static str {
         ErrorKind::ExistingListValueIsIncompatibleWithExpectedType => {
             "existing-list-value-is-incompatible-with-expected-type"
         }
-        ErrorKind::ExistingPointerIsNotAList => "existing-pointer-is-not-alist",
-        ErrorKind::ExpectedAListOrBlob => "expected-alist-or-blob",
+        ErrorKind::ExistingPointerIsNotAList => "existing-pointer-is-not-a-list",
+        ErrorKind::ExpectedAListOrBlob => "expected-a-list-or-blob",
         ErrorKind::ExpectedAPointerListButGotAListOfDataOnlyStructs => {
-            "expected-apointer-list-but-got-alist-of-data-only-structs"
+            "expected-a-pointer-list-but-got-a-list-of-data-only-structs"
         }
         ErrorKind::ExpectedAPrimitiveListButGotAListOfPointerOnlyStructs => {
-            "expected-aprimitive-list-but-got-alist-of-pointer-only-structs"
+            "expected-a-primitive-list-but-got-a-list-of-pointer-only-structs"
         }
         ErrorKind::FailedToFillTheWholeBuffer => "failed-to-fill-the-whole-buffer",
         ErrorKind::FieldAndDefaultMismatch => "field-and-default-mismatch",
@@ -105,23 +106,23 @@ const fn transport_code(kind: ErrorKind) -> &'static str {
         }
         ErrorKind::MessageContainsOutOfBoundsPointer => "message-contains-out-of-bounds-pointer",
         ErrorKind::MessageContainsTextThatIsNotNULTerminated => {
-            "message-contains-text-that-is-not-nulterminated"
+            "message-contains-text-that-is-not-nul-terminated"
         }
         ErrorKind::MessageEndsPrematurely(..) => "message-ends-prematurely",
         ErrorKind::MessageIsTooDeeplyNested => "message-is-too-deeply-nested",
         ErrorKind::MessageIsTooDeeplyNestedOrContainsCycles => {
             "message-is-too-deeply-nested-or-contains-cycles"
         }
-        ErrorKind::MessageNotAlignedBy8BytesBoundary => "message-not-aligned-by8bytes-boundary",
+        ErrorKind::MessageNotAlignedBy8BytesBoundary => "message-not-aligned-by-8-bytes-boundary",
         ErrorKind::MessageSizeOverflow => "message-size-overflow",
         ErrorKind::MessageTooLarge(..) => "message-too-large",
         ErrorKind::NestingLimitExceeded => "nesting-limit-exceeded",
-        ErrorKind::NotAStruct => "not-astruct",
+        ErrorKind::NotAStruct => "not-a-struct",
         ErrorKind::OnlyOneOfTheSectionPointersIsPointingToOurself => {
             "only-one-of-the-section-pointers-is-pointing-to-ourself"
         }
         ErrorKind::PackedInputDidNotEndCleanlyOnASegmentBoundary => {
-            "packed-input-did-not-end-cleanly-on-asegment-boundary"
+            "packed-input-did-not-end-cleanly-on-a-segment-boundary"
         }
         ErrorKind::PrematureEndOfFile => "premature-end-of-file",
         ErrorKind::PrematureEndOfPackedInput => "premature-end-of-packed-input",
@@ -129,17 +130,17 @@ const fn transport_code(kind: ErrorKind) -> &'static str {
         ErrorKind::SettingDynamicCapabilitiesIsUnsupported => {
             "setting-dynamic-capabilities-is-unsupported"
         }
-        ErrorKind::StructReaderHadBitwidthOtherThan1 => "struct-reader-had-bitwidth-other-than1",
-        ErrorKind::TextBlobMissingNULTerminator => "text-blob-missing-nulterminator",
-        ErrorKind::TextContainsNonUtf8Data(..) => "text-contains-non-utf8data",
+        ErrorKind::StructReaderHadBitwidthOtherThan1 => "struct-reader-had-bitwidth-other-than-1",
+        ErrorKind::TextBlobMissingNULTerminator => "text-blob-missing-nul-terminator",
+        ErrorKind::TextContainsNonUtf8Data(..) => "text-contains-non-utf8-data",
         ErrorKind::TriedToReadFromNullArena => "tried-to-read-from-null-arena",
         ErrorKind::TypeMismatch => "type-mismatch",
         ErrorKind::UnalignedSegment => "unaligned-segment",
         ErrorKind::UnexpectedFarPointer => "unexpected-far-pointer",
+        ErrorKind::UnknownPointerType => "unknown-pointer-type",
         _ => "unknown-capnp-kind",
     }
 }
-use purrdf_lex::allocation::StorageError;
 
 /// An independently bounded operation cost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,15 +293,45 @@ impl<View: StructuredError> StructuredError for Error<View> {
         Transport(cause) => "rdf-capnp-transport" {
             "kind" => Code(transport_code(cause.kind)),
             "extra" => Message(cause.extra()),
-            "detail_ids" => List(cause.get_details().iter().map(|d| ErrorValue::Unsigned(u128::from(d.id)))),
+            "detail_ids" => List(cause.get_details().iter().map(|d| {
+                ErrorValue::Unsigned(u128::from(d.id))
+            })),
             "detail_data" => List(cause.get_details().iter().map(|d| ErrorValue::Bytes(&d.data))),
-            "discriminant" => Value(match cause.kind {ErrorKind::EnumValueOrUnionDiscriminantNotPresent(n)=>ErrorValue::Unsigned(u128::from(n.0)), _=>ErrorValue::Absent}),
-            "segment_count" => Value(match cause.kind {ErrorKind::InvalidNumberOfSegments(n)=>ErrorValue::Unsigned(n as u128),_=>ErrorValue::Absent}),
-            "segment_id" => Value(match cause.kind {ErrorKind::InvalidSegmentId(n)=>ErrorValue::Unsigned(u128::from(n)),_=>ErrorValue::Absent}),
-            "claimed_words" => Value(match cause.kind {ErrorKind::MessageEndsPrematurely(n,_) | ErrorKind::MessageTooLarge(n)=>ErrorValue::Unsigned(n as u128),_=>ErrorValue::Absent}),
-            "available_words" => Value(match cause.kind {ErrorKind::MessageEndsPrematurely(_,n)=>ErrorValue::Unsigned(n as u128),_=>ErrorValue::Absent}),
-            "valid_up_to" => Value(match cause.kind {ErrorKind::TextContainsNonUtf8Data(e)=>ErrorValue::ByteCount(e.valid_up_to() as u128),_=>ErrorValue::Absent}),
-            "error_length" => Value(match cause.kind {ErrorKind::TextContainsNonUtf8Data(e)=> e.error_len().map_or(ErrorValue::Absent,|n|ErrorValue::ByteCount(n as u128)),_=>ErrorValue::Absent})
+            "discriminant" => Value(match cause.kind {
+                ErrorKind::EnumValueOrUnionDiscriminantNotPresent(n) => {
+                    ErrorValue::Unsigned(u128::from(n.0))
+                }
+                _ => ErrorValue::Absent,
+            }),
+            "segment_count" => Value(match cause.kind {
+                ErrorKind::InvalidNumberOfSegments(n) => ErrorValue::Unsigned(n as u128),
+                _ => ErrorValue::Absent,
+            }),
+            "segment_id" => Value(match cause.kind {
+                ErrorKind::InvalidSegmentId(n) => ErrorValue::Unsigned(u128::from(n)),
+                _ => ErrorValue::Absent,
+            }),
+            "claimed_words" => Value(match cause.kind {
+                ErrorKind::MessageEndsPrematurely(n, _) | ErrorKind::MessageTooLarge(n) => {
+                    ErrorValue::Unsigned(n as u128)
+                }
+                _ => ErrorValue::Absent,
+            }),
+            "available_words" => Value(match cause.kind {
+                ErrorKind::MessageEndsPrematurely(_, n) => ErrorValue::Unsigned(n as u128),
+                _ => ErrorValue::Absent,
+            }),
+            "valid_up_to" => Value(match cause.kind {
+                ErrorKind::TextContainsNonUtf8Data(e) => ErrorValue::ByteCount(e.valid_up_to() as u128),
+                _ => ErrorValue::Absent,
+            }),
+            "error_length" => Value(match cause.kind {
+                ErrorKind::TextContainsNonUtf8Data(e) => e.error_len().map_or(
+                    ErrorValue::Absent,
+                    |length| ErrorValue::ByteCount(length as u128),
+                ),
+                _ => ErrorValue::Absent,
+            }),
         },
         UnknownArm(cause) => "rdf-capnp-unknown-arm" {
             "discriminant" => Unsigned(u128::from(cause.0)),
@@ -328,7 +359,11 @@ impl<View: StructuredError> StructuredError for Error<View> {
             "used" => Unsigned(*used as u128),
             "limit" => Unsigned(*limit as u128),
         },
-        Overflow {resource,used,limit} => "rdf-capnp-overflow" {"resource"=>Code(resource),"used"=>Unsigned(*used),"limit"=>Unsigned(*limit)},
+        Overflow { resource, used, limit } => "rdf-capnp-overflow" {
+            "resource" => Code(resource),
+            "used" => Unsigned(*used),
+            "limit" => Unsigned(*limit),
+        },
         RowWidth { expected, actual } => "rdf-capnp-row-width" {
             "expected" => Unsigned(*expected as u128),
             "actual" => Unsigned(*actual as u128),

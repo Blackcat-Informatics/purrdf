@@ -68,8 +68,8 @@
 //! than in a fourth one: its name has a DICT entry like every other term, and the
 //! TRIPLES section holds a zero-row partition keyed by that name's unified id (the
 //! same empty partition the default graph has always been allowed to be; see
-//! [`super::triples`]). The frame is unchanged — `FORMAT_VERSION` stays `1`,
-//! `SECTION_COUNT` stays `3` — and the header's `named_graphs` flag is set, because a
+//! [`super::triples`]). Both format versions use the same three sections.
+//! The header's `named_graphs` flag is set because a
 //! declared named graph is a named graph the pack carries. [`PackView`] lists the graph
 //! among [`DatasetView::named_graphs`], and every reconstruction
 //! ([`super::certify::dataset_from_view`], [`super::certify::restore_pack`]) declares
@@ -123,9 +123,9 @@
 //! are handed to its own reader), each submodule's own internal structural
 //! validation ([`super::dict::PackDict::open`]/
 //! [`super::triples::TriplesRef::from_bytes`]/
-//! [`super::side::SideTablesRef::from_bytes`]), then the header's `flags`/
-//! `n_terms` fields against the values recomputed from the decoded sections.
-//! A successfully-opened [`PackView`] therefore never panics on a later query.
+//! [`super::side::SideTablesRef::from_bytes`]), the RDF positions of the
+//! referenced terms and the header counts and flags. Canonical identity
+//! requires independent verification.
 
 use purrdf_hash::sha2::Sha256;
 
@@ -223,22 +223,6 @@ fn capabilities_to_flags(caps: RdfStoreCapabilities) -> u32 {
     flags
 }
 
-/// Decode a header `flags` bitmask back to [`RdfStoreCapabilities`] — the
-/// inverse of [`capabilities_to_flags`], used only to CROSS-CHECK the stored
-/// field against the independently recomputed capabilities at open time (see
-/// "Capability flags" in the [module docs](self)); never trusted on its own.
-fn flags_to_capabilities(flags: u32) -> RdfStoreCapabilities {
-    RdfStoreCapabilities {
-        named_graphs: flags & FLAG_NAMED_GRAPHS != 0,
-        quoted_triples: flags & FLAG_QUOTED_TRIPLES != 0,
-        reifiers: flags & FLAG_REIFIERS != 0,
-        annotations: flags & FLAG_ANNOTATIONS != 0,
-        source_locations: flags & FLAG_SOURCE_LOCATIONS != 0,
-        loss_records: flags & FLAG_LOSS_RECORDS != 0,
-        lookaside: flags & FLAG_LOOKASIDE != 0,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -297,6 +281,13 @@ impl From<DrainCheckpoint> for PackCheckpoint {
 pub enum PackError<E = core::convert::Infallible> {
     /// A pack ceiling or native allocation refused the operation.
     Storage(StorageError),
+    /// A referenced dictionary term cannot occupy this RDF position.
+    InvalidPosition {
+        /// One-based dictionary identifier of the term.
+        term: u64,
+        /// Native RDF positional refusal.
+        cause: crate::RdfDiagnostic,
+    },
     /// The buffer's leading 8 bytes are not `MAGIC`.
     BadMagic,
     /// The header's `version` field is not `FORMAT_VERSION`.
@@ -367,6 +358,10 @@ pub enum PackError<E = core::convert::Infallible> {
 impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for PackError<E> {
     purrdf_hash::error_visit! {
         Storage(cause) => "pack-storage" { "cause" => Cause(cause) },
+        InvalidPosition { term, cause } => "pack-invalid-position" {
+            "term" => Unsigned(u128::from(*term)),
+            "cause" => Cause(cause),
+        },
         BadMagic => "pack-bad-magic" {},
         UnsupportedVersion(version) => "pack-unsupported-version" {
             "version" => Unsigned(u128::from(*version)),
@@ -396,6 +391,9 @@ impl<E: std::fmt::Display> std::fmt::Display for PackError<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Storage(cause) => cause.fmt(f),
+            Self::InvalidPosition { term, cause } => {
+                write!(f, "pack-container: term {term}: {cause}")
+            }
             Self::BadMagic => write!(f, "pack-container: bad magic"),
             Self::UnsupportedVersion(v) => {
                 write!(f, "pack-container: unsupported format version {v}")
@@ -438,6 +436,7 @@ impl<E: std::error::Error + 'static> std::error::Error for PackError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Storage(cause) => Some(cause),
+            Self::InvalidPosition { cause, .. } => Some(cause),
             Self::Dict(inner) => Some(inner),
             Self::Triples(inner) => Some(inner),
             Self::Side(inner) => Some(inner),
@@ -485,11 +484,8 @@ impl PackBuilder {
     ///
     /// [`PackError::CanonRefused`] if canonicalization refuses the dataset — its
     /// call budget exhausted by a pathologically symmetric blank graph, or an IRI
-    /// found in the canonicalization profile's reserved namespace. The
-    /// dict/triples/side encode steps are infallible; the ONLY way this
-    /// method otherwise fails is if one of THIS module's own just-written
-    /// sections fails to re-open — a broken-invariant bug in this module or
-    /// an upstream submodule, not a data-dependent error.
+    /// found in the canonicalization profile's reserved namespace. Propagates
+    /// storage errors and any failure to open the encoded sections.
     pub fn build_bytes(
         dataset: &RdfDataset,
         control: &mut crate::CanonicalizationControl<'_>,
@@ -536,10 +532,8 @@ impl PackBuilder {
     /// [`PackError::ViewNotReady`] if either checkpoint observed an operational
     /// failure; [`PackError::CanonRefused`] if canonicalization refuses the view —
     /// its call budget exhausted by a pathologically symmetric blank graph, or an
-    /// IRI found in the canonicalization profile's reserved namespace. The
-    /// dict/triples/side encode steps are infallible; the ONLY way this method
-    /// otherwise fails is if one of THIS module's own just-written sections fails
-    /// to re-open — a broken-invariant bug, not a data-dependent error.
+    /// IRI found in the canonicalization profile's reserved namespace.
+    /// Propagates storage errors and any failure to open the encoded sections.
     /// The returned error retains the reader's native cause, including term lookup
     /// classification, without calling `Display` or `Debug`. Explicit formatting
     /// remains available when the caller requests a human diagnostic.
@@ -585,13 +579,6 @@ impl PackBuilder {
     }
 }
 
-/// THE encoder. Both public surfaces run exactly this body, so a section's bytes,
-/// the header's capability flags and the canonical-identity digest mean the same
-/// thing however the source was spelled.
-///
-/// Scratch is bounded by the source's own dimensions: one dictionary's values, one
-/// partition list, two side-table column sets — the same buffers the flat path
-/// always allocated, with no per-row owned copy retained beyond its use.
 fn source_read_error<E>(error: crate::TermLookupError<E>) -> PackError<E> {
     PackError::ViewNotReady {
         checkpoint: PackCheckpoint::AfterRows,
@@ -599,6 +586,8 @@ fn source_read_error<E>(error: crate::TermLookupError<E>) -> PackError<E> {
     }
 }
 
+/// Both builders derive the sections, capabilities and canonical digest
+/// from the same view. Only a reader needs a sorted graph index.
 fn encode_view<D: DatasetView>(
     view: &D,
     control: &mut crate::CanonicalizationControl<'_>,
@@ -617,7 +606,7 @@ fn encode_view<D: DatasetView>(
     let dict_bytes = encoded_dict.to_bytes();
     let n_terms = encoded_dict.n_terms();
     let (dict, expansion) = PackDict::open_bounded(&dict_bytes, n_terms, limits)?;
-    let mut rows = Rows::new(limits);
+    let mut rows = Rows::new(limits, &dict);
 
     let triples_bytes = Triples::encode_using(view, resolve).map_err(source_read_error)?;
     let triples_ref = TriplesRef::open(&triples_bytes, &mut rows).map_err(PackError::Triples)?;
@@ -626,9 +615,7 @@ fn encode_view<D: DatasetView>(
     drop(ids);
     let side_ref = SideTablesRef::open(&side_bytes, &mut rows).map_err(PackError::Side)?;
 
-    if limits != PackLimits::UNBOUNDED {
-        admit_roots(&dict, &expansion, &triples_ref, &side_ref, limits)?;
-    }
+    admit_roots(&dict, &expansion, &triples_ref, &side_ref, limits)?;
     let base_named_graphs = triples_ref.named_graph_ids().next().is_some();
     let capabilities = side::capabilities(&dict, &side_ref, base_named_graphs);
 
@@ -728,7 +715,12 @@ fn admit_roots<E>(
     triples: &TriplesRef<'_>,
     side: &SideTablesRef<'_>,
     limits: PackLimits,
-) -> Result<Vec<u64>, PackError<E>> {
+) -> Result<crate::FastSet<u64>, PackError<E>> {
+    // A borrowed query does not run the materializer. Check positional
+    // constraints on the compact columns before exposing any rows.
+    dict.check_triple_positions()?;
+    triples.check_positions(dict)?;
+    side.check_positions(dict)?;
     let mut nodes = 0u128;
     let mut charge = |id: u64| {
         if id == 0 || id > dict.n_terms() {
@@ -742,6 +734,7 @@ fn admit_roots<E>(
     for id in triples.named_graph_ids() {
         graphs += 1;
         charge(id)?;
+        dict.check_position(id, crate::ir::validate::Position::Graph)?;
     }
     let mut extra = crate::FastSet::default();
     for id in side.graph_references() {
@@ -749,13 +742,16 @@ fn admit_roots<E>(
             graphs += 1;
             limits.check(CapacitySpace::PackGraphs, graphs)?;
             charge(id)?;
+            dict.check_position(id, crate::ir::validate::Position::Graph)?;
             extra
                 .try_reserve(1)
                 .map_err(|_| StorageError::AllocationFailed)?;
             extra.insert(id);
         }
     }
-    if limits != PackLimits::UNBOUNDED {
+    // The column readers have already checked every non-graph id against
+    // the dictionary. Only expanded occurrence budgets require a row walk.
+    if limits.expanded != usize::MAX {
         for (s, p, o, g) in triples
             .all_quads()
             .chain(side.reifier_quads())
@@ -766,13 +762,7 @@ fn admit_roots<E>(
             }
         }
     }
-    let mut names = Vec::new();
-    names
-        .try_reserve_exact(extra.len())
-        .map_err(|_| StorageError::AllocationFailed)?;
-    names.extend(extra);
-    names.sort_unstable();
-    Ok(names)
+    Ok(extra)
 }
 
 // ---------------------------------------------------------------------------
@@ -812,15 +802,14 @@ pub struct PackView<'a> {
 }
 
 impl<'a> PackView<'a> {
-    /// Parse and fully verify [`PackBuilder::build_bytes`]'s output.
+    /// Check the structure of exactly one pack. Use [`Self::verify`] to
+    /// compare the canonical RDF identity with the claim in its header.
     ///
     /// Fails closed, in order: magic, format version, section count, then
     /// EACH section's SHA-256 against its stored directory digest (before any
     /// section's bytes are handed to its own reader), then each submodule's
-    /// own structural validation, then the header's `flags`/`n_terms` fields
-    /// against the values recomputed from the decoded sections. A
-    /// successfully-returned `PackView` therefore never panics on a later
-    /// query.
+    /// own structural validation, the RDF position of every reference and
+    /// the header counts and flags.
     ///
     /// # Errors
     ///
@@ -853,6 +842,9 @@ impl<'a> PackView<'a> {
         let flags = read_u32_le(bytes, 12).ok_or(PackError::Truncated)?;
         let n_terms = read_u64_le(bytes, 16).ok_or(PackError::Truncated)?;
         let section_count = read_u32_le(bytes, 24).ok_or(PackError::Truncated)?;
+        if read_u32_le(bytes, 28) != Some(0) {
+            return Err(PackError::Malformed("container: nonzero reserved word"));
+        }
         let rdfc_digest: [u8; 32] = *bytes[32..].first_chunk().ok_or(PackError::Truncated)?;
 
         if section_count as usize != SECTION_COUNT {
@@ -867,6 +859,7 @@ impl<'a> PackView<'a> {
         }
 
         let mut section_bytes: [&'a [u8]; SECTION_COUNT] = [&[], &[], &[]];
+        let mut cursor = HEADER_LEN + dir_len;
         for (i, &expected_kind) in SECTION_KINDS.iter().enumerate() {
             let entry = HEADER_LEN + i * ENTRY_LEN;
             let kind = read_u32_le(bytes, entry).ok_or(PackError::Truncated)?;
@@ -883,6 +876,19 @@ impl<'a> PackView<'a> {
             }
             let offset = usize::try_from(offset)
                 .map_err(|_| PackError::Malformed("container: section offset exceeds usize"))?;
+            // The previous extent is inside a slice, so rounding it up by
+            // at most seven bytes always fits usize.
+            if offset != cursor.next_multiple_of(8) {
+                return Err(PackError::Malformed("container: unexpected section offset"));
+            }
+            if bytes
+                .get(cursor..offset)
+                .ok_or(PackError::Truncated)?
+                .iter()
+                .any(|&b| b != 0)
+            {
+                return Err(PackError::Malformed("container: nonzero section padding"));
+            }
             let len = usize::try_from(len)
                 .map_err(|_| PackError::Malformed("container: section length exceeds usize"))?;
             let end = offset
@@ -895,23 +901,33 @@ impl<'a> PackView<'a> {
                 return Err(PackError::SectionDigestMismatch { kind });
             }
             section_bytes[i] = slice;
+            cursor = end;
+        }
+        if cursor != bytes.len() {
+            return Err(PackError::Malformed("container: trailing pack bytes"));
         }
 
         let (dict, expansion) = PackDict::open_bounded(section_bytes[0], n_terms, limits)?;
-        let mut rows = Rows::new(limits);
+        let mut rows = Rows::new(limits, &dict);
         let triples = TriplesRef::open(section_bytes[1], &mut rows).map_err(PackError::Triples)?;
         let side = SideTablesRef::open(section_bytes[2], &mut rows).map_err(PackError::Side)?;
 
-        let side_graphs = admit_roots(&dict, &expansion, &triples, &side, limits)?;
+        let extra = admit_roots(&dict, &expansion, &triples, &side, limits)?;
         let base_named_graphs = triples.named_graph_ids().next().is_some();
         let capabilities = side::capabilities(&dict, &side, base_named_graphs);
 
-        if flags_to_capabilities(flags) != capabilities {
+        if flags != capabilities_to_flags(capabilities) {
             return Err(PackError::Malformed(
                 "container: header capability flags disagree with the recomputed capabilities",
             ));
         }
 
+        let mut side_graphs = Vec::new();
+        side_graphs
+            .try_reserve_exact(extra.len())
+            .map_err(|_| StorageError::AllocationFailed)?;
+        side_graphs.extend(extra);
+        side_graphs.sort_unstable();
         Ok(Self {
             bytes: ContainerBytes(bytes),
             snapshot_identity: std::sync::OnceLock::new(),
@@ -999,7 +1015,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_flags_round_trip() {
+    fn capability_flags_preserve_the_wire_bit_positions() {
         let caps = RdfStoreCapabilities {
             named_graphs: true,
             quoted_triples: false,
@@ -1009,15 +1025,9 @@ mod tests {
             loss_records: false,
             lookaside: true,
         };
-        let flags = capabilities_to_flags(caps);
-        assert_eq!(flags_to_capabilities(flags), caps);
-    }
-
-    #[test]
-    fn capability_flags_all_off_and_all_on() {
+        assert_eq!(capabilities_to_flags(caps), 0b0101_0101);
         let none = RdfStoreCapabilities::plain_rdf();
         assert_eq!(capabilities_to_flags(none), 0);
-        assert_eq!(flags_to_capabilities(0), none);
 
         let all = RdfStoreCapabilities {
             named_graphs: true,
@@ -1030,7 +1040,94 @@ mod tests {
         };
         let flags = capabilities_to_flags(all);
         assert_eq!(flags, 0b0111_1111);
-        assert_eq!(flags_to_capabilities(flags), all);
+    }
+
+    #[test]
+    fn one_queryable_pack_owns_exactly_its_sections_and_dictionary() {
+        let valid = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/goldens/pack_small_v2.bin"
+        ));
+        let opened = PackView::from_bytes(valid).unwrap();
+        let check = |bytes: &[u8]| {
+            let ordinary = PackView::from_bytes(bytes).unwrap_err();
+            let bounded = PackView::from_bytes_bounded(bytes, PackLimits::default()).unwrap_err();
+            assert_eq!(ordinary, bounded);
+            ordinary
+        };
+        for at in [
+            15,
+            28,
+            HEADER_LEN + 4,
+            HEADER_LEN + ENTRY_LEN * SECTION_COUNT,
+        ] {
+            let mut edited = *valid;
+            edited[at] ^= 0x80;
+            assert!(matches!(check(&edited), PackError::Malformed(_)));
+        }
+        let mut extended = valid.to_vec();
+        extended.push(0);
+        assert!(matches!(check(&extended), PackError::Malformed(_)));
+
+        // Rebuild the enclosing lengths and checksums so each section
+        // decoder must establish its own exact extent.
+        let sections = std::array::from_fn::<_, SECTION_COUNT, _>(|i| {
+            let entry = HEADER_LEN + i * ENTRY_LEN;
+            let start = read_u64_le(valid, entry + 4).unwrap() as usize;
+            let len = read_u64_le(valid, entry + 12).unwrap() as usize;
+            valid[start..start + len].to_vec()
+        });
+        let frame = |[dict, triples, side]: &[Vec<u8>; SECTION_COUNT]| {
+            assemble(
+                PackLimits::default(),
+                opened.dict().n_terms(),
+                opened.capabilities(),
+                opened.rdfc_digest(),
+                dict,
+                triples,
+                side,
+            )
+            .unwrap()
+        };
+        assert_eq!(&frame(&sections), valid);
+        for i in 0..SECTION_COUNT {
+            let mut changed = sections.clone();
+            changed[i].push(0);
+            assert!(matches!(
+                check(&frame(&changed)),
+                PackError::Dict(_) | PackError::Triples(_) | PackError::Side(_)
+            ));
+        }
+        // Re-encode the actual base columns with in-range identifiers
+        // that cannot play the corresponding RDF roles.
+        let named = opened.quads().find(|row| row.g.is_some()).unwrap();
+        let triple = opened.reifier_quads().next().unwrap().o;
+        for (bad, code) in [
+            (named.s, "rdf-ir-triple-subject"),
+            (named.p, "rdf-ir-predicate-not-iri"),
+            (named.g.unwrap(), "rdf-ir-graph-name-invalid"),
+        ] {
+            let mut changed = sections.clone();
+            changed[1] = Triples::encode_using(&opened, |id| {
+                Ok(if id == bad { triple.get() } else { id.get() })
+            })
+            .unwrap();
+            let PackError::InvalidPosition { term, cause } = check(&frame(&changed)) else {
+                panic!("invalid role must retain the term and original cause");
+            };
+            assert_eq!(term, triple.get());
+            assert_eq!(cause.code, code);
+        }
+        // The reifier predicate must match the one reconstruction supplies.
+        let mut changed = sections;
+        let other = opened.quads().next().unwrap().p.get();
+        for id in [other, opened.dict().n_terms() + 1] {
+            changed[2][1..9].copy_from_slice(&id.to_le_bytes());
+            assert!(matches!(
+                check(&frame(&changed)),
+                PackError::Side(PackSideError::Malformed("side: invalid reifies predicate"))
+            ));
+        }
     }
 
     #[test]

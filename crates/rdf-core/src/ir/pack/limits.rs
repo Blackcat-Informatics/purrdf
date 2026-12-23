@@ -64,14 +64,33 @@ impl Default for PackLimits {
     }
 }
 
-pub(super) struct Rows {
+/// Admission shared by the base and side sections. A standalone column
+/// reader has no enclosing dictionary or exact section extent.
+pub(super) struct Rows<'a> {
     pub(super) limits: PackLimits,
+    pub(super) dict: Option<&'a super::dict::PackDict>,
     count: u128,
 }
 
-impl Rows {
-    pub(super) const fn new(limits: PackLimits) -> Self {
-        Self { limits, count: 0 }
+impl<'a> Rows<'a> {
+    pub(super) const fn new(limits: PackLimits, dict: &'a super::dict::PackDict) -> Self {
+        Self {
+            limits,
+            dict: Some(dict),
+            count: 0,
+        }
+    }
+
+    pub(super) const fn standalone() -> Self {
+        Self {
+            limits: PackLimits::UNBOUNDED,
+            dict: None,
+            count: 0,
+        }
+    }
+
+    pub(super) fn last_term(&self) -> u64 {
+        self.dict.map_or(u64::MAX, super::dict::PackDict::n_terms)
     }
 
     pub(super) fn charge(&mut self, count: u64) -> Result<(), super::bits::PackBitsError> {

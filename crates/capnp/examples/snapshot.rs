@@ -115,8 +115,16 @@ fn sender_enforces_both_frame_ceilings_before_output() {
     }
 }
 
+fn aligned_buffer(bytes: usize) -> Result<Vec<capnp::Word>> {
+    let words = bytes.div_ceil(8);
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(words)?;
+    buffer.resize(words, capnp::word(0, 0, 0, 0, 0, 0, 0, 0));
+    Ok(buffer)
+}
+
 fn consume(caller: bool, packed: bool) -> Result<()> {
-    let mut frame = capnp::Word::allocate_zeroed_vec((MAX + 1).div_ceil(8));
+    let mut frame = aligned_buffer(MAX + 1)?;
     let buffer = capnp::Word::words_to_bytes_mut(&mut frame);
     let mut size = 0;
     let mut input = io::stdin().lock();
@@ -140,11 +148,10 @@ fn consume(caller: bool, packed: bool) -> Result<()> {
         bytes: MAX,
         ..PackLimits::default()
     };
-    let mut scratch = Vec::new();
+    let mut scratch;
     let (compressed, standard);
     let content = if packed {
-        scratch.try_reserve_exact(MAX / 8)?;
-        scratch.resize(MAX / 8, capnp::word(0, 0, 0, 0, 0, 0, 0, 0));
+        scratch = aligned_buffer(MAX)?;
         compressed = Packed::open(frame, MAX, &mut scratch, limits)?;
         if caller {
             Snapshot::from_data(

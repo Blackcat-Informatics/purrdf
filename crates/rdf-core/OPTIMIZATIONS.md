@@ -65,8 +65,15 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   contiguous predicate and object postings. Dictionary lookup borrows text
   and uses a work list for nested values. Bounded opening charges decoded
   front-coded text, memoizes triple depth and expanded size, and charges
-  every use of a term in a row. The reader keeps a sorted index of distinct
-  side-only graph names. Membership checks search that index after a
+  every use of a term in a row. The partition vector doubles as the
+  named-graph index. Binary search selects a borrowed slice. Full scans
+  use the boundary ranks to recover the pair and subject for each object,
+  without cloning the partitions or boxing a cursor for each graph.
+  Predicate and object probes decode postings as needed. Opening checks
+  RDF positions on dictionary entries, partition maps and side columns
+  without reconstructing the dataset. Both paths count distinct graph
+  names that occur only in the statement layers. Only the reader sorts
+  and retains this index. Membership checks search that index after a
   partition miss. Enumeration merges the two ordered streams without
   allocating a fresh set. Explicit verification reconstructs the RDF and
   runs canonicalization under its own control.

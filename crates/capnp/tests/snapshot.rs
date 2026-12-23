@@ -17,15 +17,12 @@ use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
 use purrdf_testkit::error_capture::Capture;
 
-fn control() -> CanonicalizationControl<'static> {
-    CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
-}
-
 #[test]
 fn forward_after_query_retains_scopes_layers_and_original_bytes() {
+    let mut control = CanonicalizationControl::new(CANON_CORPUS_POLICY, None);
     let source = fixture::source(2).unwrap();
     let policy = PackLimits::default();
-    let sender = PreparedSnapshot::build(source.as_ref(), &mut control(), policy).unwrap();
+    let sender = PreparedSnapshot::build(source.as_ref(), &mut control, policy).unwrap();
     let cached = PreparedSnapshot::cached(sender.bytes(), policy).unwrap();
     assert_eq!(cached.bytes().as_ptr(), sender.bytes().as_ptr());
     let mut builder = Builder::new_default();
@@ -72,7 +69,7 @@ fn forward_after_query_retains_scopes_layers_and_original_bytes() {
         assert_eq!(actual, expected, "{query}");
         assert_eq!(actual.len(), count, "{query}");
     }
-    let verified = view.verify(&mut control()).unwrap();
+    let verified = view.verify(&mut control).unwrap();
     assert_eq!(verified.exact_digest(), snapshot.exact_digest());
     let mut other = Builder::new_default();
     snapshot.forward().write(other.init_root());
@@ -88,7 +85,7 @@ fn forward_after_query_retains_scopes_layers_and_original_bytes() {
     let changed = Snapshot::from_data(&forged, policy).unwrap();
     assert_ne!(changed.exact_digest(), snapshot.exact_digest());
     assert!(
-        matches!(changed.view().verify(&mut control()),Err(PackError::RdfcDigestMismatch{expected,computed}) if expected!=computed)
+        matches!(changed.view().verify(&mut control), Err(PackError::RdfcDigestMismatch { expected, computed }) if expected != computed)
     );
     assert!(matches!(
         Snapshot::from_data(&forged[..forged.len() - 1], policy),
@@ -109,9 +106,10 @@ fn forward_after_query_retains_scopes_layers_and_original_bytes() {
 
 #[test]
 fn exact_pack_boundaries_charge_repeated_terms_and_the_two_statement_layers() {
+    let mut control = CanonicalizationControl::new(CANON_CORPUS_POLICY, None);
     let source = fixture::source(2).unwrap();
     let sender =
-        PreparedSnapshot::build(source.as_ref(), &mut control(), PackLimits::default()).unwrap();
+        PreparedSnapshot::build(source.as_ref(), &mut control, PackLimits::default()).unwrap();
     let data = sender.bytes();
     let open = Snapshot::from_data(data, PackLimits::default()).unwrap();
     let dict = open.view().dict();
@@ -127,7 +125,7 @@ fn exact_pack_boundaries_charge_repeated_terms_and_the_two_statement_layers() {
     };
     Snapshot::from_data(data, exact).unwrap();
     assert_eq!(
-        PreparedSnapshot::build(source.as_ref(), &mut control(), exact)
+        PreparedSnapshot::build(source.as_ref(), &mut control, exact)
             .unwrap()
             .bytes(),
         data
@@ -155,13 +153,13 @@ fn exact_pack_boundaries_charge_repeated_terms_and_the_two_statement_layers() {
     ] {
         assert!(Snapshot::from_data(data, short).is_err(), "{short:?}");
         assert!(
-            PreparedSnapshot::build(source.as_ref(), &mut control(), short).is_err(),
+            PreparedSnapshot::build(source.as_ref(), &mut control, short).is_err(),
             "{short:?}"
         );
     }
     let interrupted = BudgetedView::new(source, 1);
     assert!(matches!(
-        PreparedSnapshot::build(&interrupted, &mut control(), exact),
+        PreparedSnapshot::build(&interrupted, &mut control, exact),
         Err(SnapshotError::Pack(PackError::ViewNotReady {
             checkpoint: PackCheckpoint::AfterRows,
             ..
@@ -171,6 +169,7 @@ fn exact_pack_boundaries_charge_repeated_terms_and_the_two_statement_layers() {
 
 #[test]
 fn packed_frame_has_separate_wire_workspace_and_traversal_limits() {
+    let mut control = CanonicalizationControl::new(CANON_CORPUS_POLICY, None);
     let limits = Limits::default();
     let policy = PackLimits::default();
     let mut message = Builder::new_default();
@@ -186,7 +185,7 @@ fn packed_frame_has_separate_wire_workspace_and_traversal_limits() {
         Err(SnapshotError::Envelope(Error::Missing("pack")))
     ));
     let sender =
-        PreparedSnapshot::build(fixture::source(1).unwrap().as_ref(), &mut control(), policy)
+        PreparedSnapshot::build(fixture::source(1).unwrap().as_ref(), &mut control, policy)
             .unwrap();
     sender.write(root);
     let standard = capnp::serialize::write_message_to_words(&message);

@@ -519,11 +519,12 @@ fn decode_values(
     let mut record: Vec<u8> = Vec::new();
 
     let mut term_idx = 0u64;
+    let mut cursor = 0;
     for bucket_idx in 0..offsets.len() {
-        let bucket_start = usize::try_from(offsets.get(bucket_idx))
-            .map_err(|_| PackDictError::Malformed("dict: bucket offset exceeds usize"))?;
+        if offsets.get(bucket_idx) != cursor as u64 {
+            return Err(PackDictError::Malformed("dict: unexpected bucket offset"));
+        }
         let items_in_bucket = (term_count - term_idx).min(BUCKET_SIZE as u64) as usize;
-        let mut cursor = bucket_start;
         for j in 0..items_in_bucket {
             if j == 0 {
                 let slice = bucket_data
@@ -579,6 +580,9 @@ fn decode_values(
             }
             term_idx += 1;
         }
+    }
+    if cursor != bucket_data.len() {
+        return Err(PackDictError::Malformed("dict: trailing bucket bytes"));
     }
     // A decoded dictionary is read for as long as its pack is open, so the arena's
     // spare capacity is retained for that whole time. The reserve above is a floor
@@ -1053,6 +1057,47 @@ impl PackDict {
     #[must_use]
     pub fn resolve(&self, id: PackTermId) -> TermRef<'_, PackTermId> {
         self.entry(id).resolve(&self.arena)
+    }
+
+    /// The section readers have established the bounds of these identifiers.
+    /// Inspect the compact entry directly, without expanding a triple term.
+    pub(super) fn check_position<E>(
+        &self,
+        term: PackTermId,
+        role: crate::ir::validate::Position,
+    ) -> Result<(), super::PackError<E>> {
+        use crate::ir::validate::Kind;
+        let kind = match self.entry(term) {
+            DictEntry::Iri(_) => Kind::Iri,
+            DictEntry::Blank { .. } => Kind::Blank,
+            DictEntry::Literal { .. } => Kind::Literal,
+            DictEntry::Triple { .. } => Kind::Triple,
+        };
+        role.check(kind).map_err(|error| match error {
+            crate::NativeBuildError::Diagnostic(cause) => {
+                super::PackError::InvalidPosition { term, cause }
+            }
+            crate::NativeBuildError::Storage(cause) => super::PackError::Storage(cause),
+        })
+    }
+
+    pub(super) fn check_column<E>(
+        &self,
+        ids: IntVectorRef<'_>,
+        role: crate::ir::validate::Position,
+    ) -> Result<(), super::PackError<E>> {
+        (0..ids.len()).try_for_each(|i| self.check_position(ids.get(i), role))
+    }
+
+    pub(super) fn check_triple_positions<E>(&self) -> Result<(), super::PackError<E>> {
+        use crate::ir::validate::Position;
+        for entry in &self.entries {
+            if let DictEntry::Triple { s, p, .. } = *entry {
+                self.check_position(s, Position::TripleSubject)?;
+                self.check_position(p, Position::Predicate)?;
+            }
+        }
+        Ok(())
     }
 
     /// Resolve a unified id to its self-contained, dataset-independent
@@ -1825,6 +1870,13 @@ mod tests {
         dict.validate_references().expect("acyclic shared DAG");
         dict.validate_canonical_order().expect("canonical DAG");
         assert_eq!(dict.n_terms() as usize, LEVELS + 1);
+        // A compact dictionary can describe this DAG, but a queryable
+        // RDF graph cannot contain a triple term in subject position.
+        assert!(matches!(
+            dict.check_triple_positions::<Infallible>(),
+            Err(super::super::PackError::InvalidPosition { term: 2, cause })
+                if cause.code == "rdf-ir-triple-subject"
+        ));
     }
 
     #[test]

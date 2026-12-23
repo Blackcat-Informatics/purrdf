@@ -80,6 +80,11 @@ the path coordinates handed to the target. Native RDF failures preserve
 their diagnostics. Pointer errors, unknown arms, invalid UTF-8, invalid term
 positions and storage refusals remain distinguishable.
 
+Match `Error::Overflow { resource, used, limit }` to inspect the demand
+before narrowing, or `Error::Overflow { .. }` to handle every overflow.
+The structured code is `rdf-capnp-overflow`. The `used` and `limit`
+fields are unsigned 128-bit integers in the units named by `resource`.
+
 Term import uses the native event interner. This boundary resolves message
 references and binds blank scopes before passing borrowed data to it. The
 child-before-parent table does not require the general event sink's
@@ -178,12 +183,20 @@ field to `Snapshot::from_data`. Set `PackLimits` independently for total
 payload size, dictionary entries, decoded text, rows, graphs, triple depth
 and expanded occurrences. These logical limits do not measure heap capacity.
 
-Structural opening checks the pack and its sections. Query `view()`
+Structural opening admits exactly one pack, checks the section layout,
+dictionary references, RDF term positions and postings, and rejects trailing bytes.
+Query `view()`
 directly while the reader and backing storage remain live. Use
 `exact_digest()` for SHA-256 of the Data bytes alone. Call `view().verify`
 under a canonicalization control to reconstruct RDF and compare its digest
 with the claim in the pack header. A changed claim can pass structural
 opening and changes the byte digest. Independent verification rejects it.
+
+A graph can contain only reifier or annotation rows. The borrowed reader
+in `purrdf-core` 5.1.2 lists such a graph but misses it in membership checks.
+A fixed `GRAPH` query then returns no solution even when the restored dataset
+has a matching row. Use `restore_pack` for these queries on that version.
+The current reader checks both the triple partitions and the side tables.
 
 Use `forward()` to reuse the admitted bytes without encoding or verifying
 again. For a handoff beyond the message lifetime, reserve space with

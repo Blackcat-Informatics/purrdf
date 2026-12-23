@@ -236,148 +236,33 @@ const SEAM_FOCUS_NODES: usize = 4_096;
 /// the check costs this figure nothing either.
 const BIND_ALLOC_CONST: u64 = 59;
 
-/// How many allocations one prepared-product `admit` costs.
+/// Allocation count for admitting the fixed prepared product with either
+/// instance dataset bound. The measured call excludes structural opening.
+/// Both restored validators must still produce the expected results.
 ///
-/// The same kind of pin as [`BIND_ALLOC_CONST`], over the other once-per-snapshot
-/// seam, and here the figure really is constant: admission makes 304 allocations
-/// with either seam dataset bound.
+/// The identity includes the graphs used to assemble the shapes graph,
+/// the declared function and relation namespaces and the host registry.
+/// These determine which shapes apply and which predicates denote calls.
+/// Ranked declarations include both axes of `RankFidelity` and their evidence.
+/// Identity and scalar-registry checks stream their framing into SHA-256.
 ///
-/// # Why it moved from 291
+/// Admission restores sixteen asserted rows through `restore_pack`. The
+/// front-coded dictionary reserves each reconstructed record before copying
+/// its prefix and suffix. For `ex:FocusShape`, the one-byte tag shared with
+/// `ex:Focus` and the suffix fit in that single reservation.
 ///
-/// The product identity gained an `included-graphs` component (row 12): the IRIs of
-/// every graph the shapes graph was assembled from by name — the `owl:imports`
-/// documents its closure absorbed and the data-graph `sh:shapesGraph` links it
-/// resolved. They decide which links a restored preparation holds (SHACL 1.2 Core
-/// section 6.4), and a table-supplied document with no ontology header leaves no trace
-/// in the merged dataset, so two products over one dataset could otherwise share an
-/// identity and still answer a data graph differently.
+/// The importer borrows the default partition twice, once for `len_hint`
+/// and once for `quads`. Neither operation copies the partition vector.
+/// The scan traverses its compact columns directly without boxing a row
+/// iterator. The datatype cache owns one string and one table because all
+/// `sh:minCount` literals have datatype `xsd:integer`.
 ///
-/// ATTRIBUTED, as the twelve below were: with the row present but its value emptied the
-/// figure measures 300, and with the unmodified encoder it measures 304.
-///
-/// * **9** are the row's EXISTENCE — one more component in the fixed-order table, its
-///   label, and its framing in the identity preimage, owed for every product because the
-///   restore check needs a position to compare.
-/// * **4** are the value: the sized buffer [`encode_included_graphs`] writes the framed
-///   count into, and that non-empty value's copies into the declared identity the
-///   restore decodes and into the one it assembles to compare against.
-///
-/// [`encode_included_graphs`]: ../src/product/identity.rs
-///
-/// # Why it moved from 284
-///
-/// Because admission's *input* grew again, and for the same shape of reason. The
-/// product identity gained a `parse-configuration` component: the
-/// extension-function and relation NAMESPACES the writing host declared.
-///
-/// It has to be in there. A registry's keys decide which EXACT predicate IRIs are
-/// calls; a declared namespace decides it for a whole prefix, including IRIs no
-/// registry names — and an IRI under a declared namespace that no registry answers
-/// is a hard error rather than a silent data triple. Two hosts holding the identical
-/// registry can therefore still disagree about which predicates are calls, so the
-/// registry row alone cannot catch it: a product written under a declared relation
-/// namespace and restored under a host that declares nothing would read every
-/// prefixed relation IRI in its shapes graph as ordinary data, match nothing, and
-/// report conformance.
-///
-/// The twelve are ATTRIBUTED rather than assumed, because a pin whose stated cause is
-/// wrong enshrines whatever waste is actually there. Emptying `encode_parser_options`
-/// so the component is present but carries no bytes measures 294, and the unmodified
-/// encoder measures 296. So:
-///
-/// * **10** are the row's EXISTENCE — one more component in the fixed-order table,
-///   its label, and its framing in the identity preimage. They are owed whether or
-///   not the writing host declared anything, because the row has to be there for the
-///   restore check to have a position to compare.
-/// * **2** are encoding the options themselves.
-///
-/// It was 15 before the encoder was sized. `encode_parser_options` always writes
-/// three labels and three 8-byte counts, even for a host that declared nothing, so
-/// building that known-size payload in a `Vec::new()` walked the doubling ladder from
-/// zero and bought three allocations on a once-per-restore path for nothing. The
-/// buffer is now reserved up front.
-///
-/// The property this test is about is untouched: the figure is still identical for
-/// both seam datasets, which is the assertion above this one.
-///
-/// # Why it moved from 304
-///
-/// Because the labelled framing every registry fingerprint and the compilation
-/// key write through (`purrdf_hash::frame::frame_be_labelled`) now reserves the
-/// label's and the value's bytes before it writes them, so a description built
-/// part by part reaches its final capacity without walking the doubling ladder
-/// one part at a time: 27 fewer allocations on this once-per-restore path, and
-/// the same bytes. Measured by removing the reservation alone, which restores
-/// 304.
-///
-/// # Why it moved from 282
-///
-/// Because admission's *input* grew, not because admission started doing more
-/// per row. `admit` re-derives the host-binding identity, which folds the
-/// property-function registry's canonical description, and a ranked declaration
-/// now carries a `RankFidelity` — what its producer promises about the rows it
-/// can name. That term is two independent axes, each contributing a framed
-/// discriminant and an explicit present/absent evidence field, so the
-/// description every declaration writes is four fields longer and the string it
-/// is built in reaches its next capacity two allocations sooner.
-///
-/// It has to be in there. The fidelity is part of what a producer declared, so a
-/// fingerprint that omitted it would let two registries differing only in
-/// whether a producer calls itself exhaustive share one identity — and a plan
-/// admitted against the honest one would be admitted against the other. The
-/// retrieval crate pins the consequence directly: two registries differing in
-/// nothing but one producer's fidelity compile to different plan ids.
-///
-/// The property this test is actually about is untouched: the figure is still
-/// the same for both seam datasets, which is the assertion above this one, and
-/// which is what says admission does not read the data.
-///
-/// # What the function linker costs
-///
-/// Admission re-runs the function linker over the carried shapes graph, and that
-/// linker scans THREE declaring classes (`sh:NodeExpressionFunction` beside the
-/// two parameter-function classes, so a built-in declared under the wrong class is
-/// caught). Each class scan first asks the dataset's term table whether the class
-/// IRI occurs at all, and skips the pattern probe — and the two IRI terms it would
-/// build for it — when it does not. The seam shapes graph declares no function, so
-/// all three scans end at that lookup and allocate nothing.
-///
-/// # What list-valued `sh:class` and `sh:datatype` cost
-///
-/// The carried model's `sh:class` and `sh:datatype` values are LISTS — a SHACL 1.2
-/// value of either may be a SHACL list, read as a disjunction — so the decoder
-/// reads each as a sequence into its own vector. The seam shapes graph carries one
-/// of each: two allocations, once per restore, whatever the data.
-///
-/// # Deferred statistics on the carried shapes graph
-///
-/// Product admission restores its own fixed shapes graph through `restore_pack`,
-/// which freezes the native RDF tables with deferred predicate/domain and source
-/// metadata. This replaces fifteen eager predicate/domain allocations and one
-/// source-record allocation for the fixed carried graph's sixteen asserted rows
-/// with two nonempty bitset allocations, one for scalar statistics and one for
-/// distinct-domain visitors. No source directory is retained by ordinary freeze.
-/// The measured restore retains its complete original definition domain once.
-/// A graph with no function class needs no function parser or prefix-map copies,
-/// and an edgeless strong ownership graph needs no SCC scratch. Identity refresh
-/// hashes the canonical framing directly, without serialization buffers.
-/// Scalar-registry fingerprints
-/// now stream into SHA-256 too. Admission fingerprints these empty populations
-/// five times: once for host admission, twice when checking installed declarations,
-/// and twice when checking the restored identity. Each previously allocated a
-/// domain frame and then grew its buffer for the population frame. Streaming
-/// removes those ten allocations; the resident capability and empty declaration
-/// ordering allocate nothing. The measured restore is 208 for both instance
-/// sizes. This is work on the carried product rather than a scan or copy of the
-/// instance dataset. The equality across sizes and the live restored-validator
-/// checks below remain part of the contract.
-///
-/// Two of the 208 allocations come from the archive importer, which caches each
-/// distinct literal datatype IRI as an owned string in a fixed-key map. The seam
-/// shapes graph's only literals are `sh:minCount 1` values typed `xsd:integer`,
-/// so the cache holds one string, and the map's first table adds one more
-/// allocation. The count is the same at both instance sizes.
-const ADMIT_ALLOC_CONST: u64 = 208;
+/// Freeze defers predicate and domain statistics and allocates two bitsets
+/// for their visitors. The model decoder stores `sh:class` and `sh:datatype`
+/// in separate vectors because each constraint accepts a list. The function
+/// linker finds no declaring class in the term table and allocates no
+/// pattern probes. None of this work depends on the number of focus nodes.
+const ADMIT_ALLOC_CONST: u64 = 204;
 
 /// Conforming focus nodes per case in the golden fixture.
 const GOLDEN_CONFORMING: usize = 2;
