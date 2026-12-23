@@ -142,6 +142,40 @@ pub(super) enum Storage {
     Located(SnapshotLocation),
 }
 
+impl SnapshotProjection {
+    /// Publish just this projection in a fresh bounded object. The returned
+    /// pin identifies its sole publication. No source bytes precede the layout.
+    ///
+    /// # Errors
+    /// Returns the native layout, storage or publication failure, including
+    /// exhaustion of the total output size or per-frame limit.
+    pub fn standalone(
+        &self,
+        packing: NativePacking,
+        requests: &[crate::v2::snapshot::PageRequest],
+        max_bytes: usize,
+        max_frame: u64,
+    ) -> Result<(Vec<u8>, [u8; 32]), SnapshotError> {
+        use crate::v2::snapshot::{SnapshotBinding, SnapshotOffer};
+        let mut layout = SnapshotWriter::new(BoundedBytes(Vec::new(), max_bytes), 0, max_frame)?;
+        let manifest = layout.write_native_with_pages(self, packing, &[], requests)?;
+        let offset = layout.position();
+        let writer = SnapshotWriter::new(layout.into_inner(), offset, max_frame)?;
+        let (sink, pin) = writer.publish(&[SnapshotOffer {
+            binding: SnapshotBinding {
+                variant: self.variant(),
+                state: *self.state(),
+                manifest,
+                authority: None,
+            },
+            dataset: *self.dataset_digest(),
+            // A single selection has no relative ordering peers.
+            position: (0, 1),
+        }])?;
+        Ok((sink.0, pin))
+    }
+}
+
 impl<W: Write> SnapshotWriter<W> {
     /// Append a revision-one dictionary, inventory, and the four required quad families.
     /// `additional` selects further permutations to certify. The returned manifest can

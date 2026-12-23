@@ -30,7 +30,7 @@ fn request(selection: GraphSelection, policy: ReteLossPolicy) -> ReteExportReque
 }
 
 fn dump_of(file: &str, selection: GraphSelection, policy: ReteLossPolicy) -> String {
-    let projection = rete_snapshot::published(file);
+    let (projection, _) = rete_snapshot::published(file);
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     export_rete_dump(&dataset, &request(selection, policy))
         .unwrap()
@@ -46,7 +46,7 @@ fn a_lossless_export_carries_every_statement_and_refuses_only_an_empty_graph() {
     let cases = snapshot_fidelity::cases("cases.json");
     let mut exported = 0;
     for case in cases["cases"].as_array().unwrap() {
-        let projection = snapshot_fidelity::project(case, ProjectionVariant::Visible);
+        let (projection, _) = snapshot_fidelity::project(case, ProjectionVariant::Visible);
         let Ok(dataset) = dataset_from_gts_v2_snapshot(&projection) else {
             continue;
         };
@@ -141,7 +141,7 @@ fn a_selection_exports_the_chosen_graphs_with_stable_blank_labels() {
             .all(|line| !line.contains("example.org/g"))
     );
 
-    let projection = rete_snapshot::published(file);
+    let (projection, _) = rete_snapshot::published(file);
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let refused = export_rete_dump(
         &dataset,
@@ -157,7 +157,7 @@ fn a_selection_exports_the_chosen_graphs_with_stable_blank_labels() {
 /// fills it exactly.
 #[test]
 fn the_dump_limit_refuses_one_byte_over_and_admits_the_exact_size() {
-    let projection = rete_snapshot::published("directed.bin");
+    let (projection, _) = rete_snapshot::published("directed.bin");
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let size = dump_of(
         "directed.bin",
@@ -182,7 +182,7 @@ fn the_dump_limit_refuses_one_byte_over_and_admits_the_exact_size() {
 /// version and the digests of the dump and of the `.rete` bytes it was given.
 #[test]
 fn the_metadata_binds_the_snapshot_audience_mapping_and_output() {
-    let projection = rete_snapshot::published("directed.bin");
+    let (projection, _) = rete_snapshot::published("directed.bin");
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let dump = export_rete_dump(
         &dataset,

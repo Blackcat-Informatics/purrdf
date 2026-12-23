@@ -18,6 +18,8 @@ and how to shape use for speed or for memory.
 - **Public GTS shards.** `GtsShardSet` copies admitted input bytes
   once, then releases the GIL during certification and query execution.
   Reuse the certified handle for queries over the same publication.
+  A range callback on `query_evidence` reacquires the GIL for each
+  uncached member read and copies the exact bytes into an admitted buffer.
 - **The GIL is released for heavy work.** Parsing, serialization, canonicalization, GTS
   fold and emit, SPARQL query and update evaluation, SHACL and ShEx validation,
   entailment materialization, slice analysis, SSSOM and ranked retrieval convert

@@ -412,6 +412,79 @@ HTTP 404 and 503 withhold the requested range. Withholding a required
 leaf leaves the scan incomplete. Authenticate the publication pin,
 manifest and derivation independently of the HTTP validator.
 
+Use `HttpObject::new(bytes, audience)` to serve one immutable export.
+A blank audience denies all requests. The authorization callback receives
+the bound audience. Bind a distinct URL and authorization policy to each
+audience and version. Supply bounded,
+parsed GET or HEAD fields as `HttpRead`. Check the URL, audience and
+current grants in the authorization callback on every request, including
+HEAD. Apply that check before exposing any other metadata or redirects.
+Set the body limit for each request. A stale If-Range selects the full
+body and still obeys that limit. Send the reply without content coding.
+Keep private responses out of shared caches. Withdraw the URL when its
+grant expires. Never expose byte ranges of a mixed working archive.
+
+For a static public export, place the standalone bytes under an immutable
+name such as `/public/release-a/graph.gts`. Restrict the document root to
+public exports. Disable content coding and directory listings. Send
+`Content-Type: application/vnd.blackcat.gts+cbor-seq`, `Accept-Ranges: bytes`
+and a strong ETag on successful reads. Share the URL, length, tag, source
+selector, publication pin and grant through the trusted release channel.
+A reader can check the tail locator with a conditional request.
+
+```http
+GET /public/release-a/graph.gts HTTP/1.1
+Host: example.org
+Range: bytes=1800-1810
+If-Match: "release-a"
+Accept-Encoding: identity
+```
+
+For a 1,811-byte object with this tag, expect status 206, the same ETag,
+`Content-Range: bytes 1800-1810/1811` and `Content-Length: 11`.
+Publish updates at new URLs. A client holding the old URL must read
+the pinned version or encounter a withdrawal. Give a
+[Rete export](../../docs/RETE_INTERCHANGE.md) its own URL and validator.
+
+Use `HttpSnapshot::bind` to supply a member range input under the budget
+of a shard scan. Bind the authorized extent and strong tag together.
+
+Run `cargo run --locked -p purrdf-validate --example gts_snapshot_http` in a
+source checkout to publish the registry 3 fixture and query a loopback
+host from fresh processes. The embedded case appends the same publication
+to its entirely public source. The registry 3 fixture shares the public
+layout and deciding leaf with the supplier example. Its source state,
+catalog and publication pins belong to the local fixture. The supplier
+source opens under registry 1 and cannot certify this projection.
+The publisher reconstructs the layout and signs a detached derivation
+with a public test key. Never trust this key outside the fixture.
+Each child receives the public key and
+proof independently of HTTP. It requests the locator, close, catalog,
+manifest and one SPOG leaf over HTTP. It checks the proof against the
+expected selection and an explicit grant before reading the leaf.
+The output pairs physical intervals with expected pins. It distinguishes
+an exact match, verified absence, an unavailable deciding leaf, revoked
+access and changed validators. The rank scan uses a historical selector
+and makes no freshness claim. It needs no local snapshot or RDF source.
+For the match, absence and unavailable cases, the child also opens
+the public set under a strict RDF receipt pinned by the publishing
+process. The reader needs no local source or member. Only HTTP supplies
+the member dictionary and index for SPARQL ASK. The child
+checks the query transcript against the requested ranges and requires an undecided ASK when the leaf is unavailable.
+
+Append `-- export <new-directory>` to generate both fixtures for a
+browser or Python client. The top level holds the standalone fixture.
+The `embedded` directory has its own set and receipt bound to the
+prefixed member. For each case, publish `member.gts` on a static range
+host. Use the printed publication pin, length and quoted validator.
+Supply `set.gts`, `receipt.bin` and `approval.json` as bytes to
+`GtsShardSet.reopen` with the read limits. Transfer the approval and
+printed values independently of the range host. Use core mode with
+`PREFIX e: <https://example.org/> ASK { e:z e:p e:a }` for the positive
+case and replace `e:a` with `e:p` for the negative case. Withhold bytes
+255 through 344 for the standalone member or 641 through 730 for the
+embedded member on the negative case to observe the incomplete result.
+
 Use `SnapshotWriter::write_native_layout` with a named P10 bytewise
 `SnapshotProjection` to write deterministic dictionary ranks, a named graph
 inventory and sorted quad indexes. Supply the returned manifest location to the
@@ -452,6 +525,18 @@ Open the published set with `NativeShardSet::open` and call `inventory`
 for the pattern. Its `ShardInventory` carries the selected `ShardMember`
 records and any missing intervals. For SPARQL, pass the reconstructed
 set proof to the RDF adapter's `StrictShardProjection::certify`.
+
+To reuse a completed public P10 section 9 reconstruction, authenticate
+the complete `CertifiedShardSet::receipt_prefix` and any application
+payload with a trusted `SegmentedReceiptAuthority`. The 170-byte
+PurRDF prefix begins with ASCII `PURRDFGS`, version byte 1 and the
+projection byte (1 visible, 2 whole). Five 32-byte identifiers follow
+in history, publication, state, dataset and manifest order.
+`CertifiedShardSet::reopen` checks the prefix against the selected set
+and returns the authenticated application payload. The authority must
+attest the full reconstruction, including all member orders, graph
+inventory, routing and blank mappings. A single member endorsement
+cannot establish that result. This record lives outside the GTS file.
 
 A PF-rollset catalogue describes files and their ordering bounds.
 Use `v2::roll_set::CatalogueWriter::append_sealed` to derive each entry

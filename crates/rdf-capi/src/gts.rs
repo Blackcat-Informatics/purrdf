@@ -509,6 +509,123 @@ fn native_limits(limits: &PurrdfGtsReadLimits) -> Result<GtsReadLimits, PurrdfEr
     })
 }
 
+/// Borrowed input for a certified shard query. The name is an exact UTF-8
+/// identifier without a terminator. The library performs no path lookup.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PurrdfGtsShardInputV1 {
+    /// Name in the authorized request document.
+    pub name: *const u8,
+    /// Name byte length.
+    pub name_len: usize,
+    /// Immutable publication or source.
+    pub bytes: *const u8,
+    /// File byte length.
+    pub len: usize,
+}
+
+/// Certify a public shard set and evaluate a SPARQL evidence request.
+///
+/// Supply trusted request JSON and a table of files in request order,
+/// publication followed by source for each pair, beginning with the set.
+/// The request carries the history, projection, file pins, query, page mode,
+/// page parameters, workspace and output ceilings. Successful output is the
+/// structured witness JSON, including incomplete coverage and count bounds.
+/// Release it with `purrdf_buffer_free`. An invalid request, untrusted file,
+/// unsupported query or storage refusal leaves the output unchanged.
+///
+/// # Safety
+/// Supply aligned initialized inputs readable for their stated lengths,
+/// including every nested byte range, throughout this call. Output locations
+/// must be writable, disjoint from all input and distinct from one another.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn purrdf_gts_shard_query_v1(
+    request: *const u8,
+    request_len: usize,
+    files: *const PurrdfGtsShardInputV1,
+    file_count: usize,
+    limits: *const PurrdfGtsReadLimits,
+    out_buffer: *mut *mut PurrdfBuffer,
+    out_error: *mut *mut PurrdfError,
+) -> i32 {
+    if !out_buffer.is_null() && out_buffer.cast::<*mut PurrdfError>() == out_error {
+        return PurrdfStatus::InvalidArgument as i32;
+    }
+    // SAFETY: the caller guarantees readable initialized extents, and the
+    // output is published only after allocation and validation succeed.
+    unsafe {
+        ffi_try!(out_error, {
+            if request.is_null() || files.is_null() || limits.is_null() || out_buffer.is_null() {
+                return Err(PurrdfError::new(
+                    PurrdfStatus::NullPointer,
+                    "missing GTS shard input or output",
+                ));
+            }
+            let limits = native_limits(&*limits)?;
+            if file_count > isize::MAX as usize / size_of::<PurrdfGtsShardInputV1>()
+                || request_len > isize::MAX as usize
+            {
+                return Err(PurrdfError::new(
+                    PurrdfStatus::InvalidArgument,
+                    "GTS request extent exceeds this host",
+                ));
+            }
+            let mut rows = std::slice::from_raw_parts(files, file_count).iter();
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            let result = purrdf_validate::shard_query::execute_shard_request(
+                std::slice::from_raw_parts(request, request_len),
+                limits,
+                |name, left| {
+                    let invalid = || {
+                        purrdf_core::RdfDiagnostic::error(
+                            "gts-shard-input",
+                            "expected each authorized file in request order",
+                        )
+                    };
+                    let row = rows.next().ok_or_else(invalid)?;
+                    if row.name.is_null()
+                        || row.bytes.is_null()
+                        || row.name_len != name.len()
+                        || row.len > isize::MAX as usize
+                        || std::slice::from_raw_parts(row.name, row.name_len) != name.as_bytes()
+                    {
+                        return Err(invalid());
+                    }
+                    if row.len > left {
+                        return Err(purrdf_validate::native_error::diagnostic(
+                            "gts-shard-operation",
+                            purrdf_rs::gts::reader::GtsReadLimitError::input(
+                                (limits.encoded_input_bytes - left).saturating_add(row.len),
+                                limits,
+                            ),
+                            None,
+                        ));
+                    }
+                    let mut bytes = Vec::new();
+                    memory.reserve(&mut bytes, row.len)?;
+                    bytes.extend_from_slice(std::slice::from_raw_parts(row.bytes, row.len));
+                    Ok(bytes)
+                },
+            )
+            .map_err(|diagnostic| {
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::GtsError, diagnostic)
+            })?;
+            if rows.next().is_some() {
+                return Err(PurrdfError::new(
+                    PurrdfStatus::InvalidArgument,
+                    "extra GTS shard input",
+                ));
+            }
+            let output = memory.boxed(PurrdfBuffer::from(result)).map_err(|cause| {
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
+            })?;
+            *out_buffer = publish_handle(output);
+            Ok(PurrdfStatus::Ok)
+        })
+    }
+}
+
 /// Write a frozen dataset to canonical GTS v1 bytes under `profile`
 /// (e.g. `"dist"`). The output goes to `*out_buffer` (free with
 /// `purrdf_buffer_free`).
@@ -594,6 +711,94 @@ mod authenticated_storage_tests {
         PurrdfGtsReadLimits, PurrdfGtsTrustedKeyV1, admit_authenticated_dataset_handle,
         authenticated_import_from_c_with_memory, authenticated_keys_from_c,
     };
+
+    #[test]
+    fn shard_inputs_require_exact_pair_order_and_publish_one_owned_answer() {
+        use super::{PurrdfGtsShardInputV1, purrdf_gts_shard_query_v1};
+        use crate::{buffer::purrdf_buffer_free, error::purrdf_error_free, status::PurrdfStatus};
+        use purrdf_lex::json::{self, Value};
+        let files =
+            json::record::read_document(include_bytes!("../../rdf/tests/gts_shard_hosts.json"))
+                .unwrap();
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gts/tests/golden/snapshot");
+        let names = files
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| ["file", "source"].map(|k| entry[k].as_str().unwrap()))
+            .collect::<Vec<_>>();
+        let bodies = names
+            .iter()
+            .map(|name| std::fs::read(root.join(format!("{name}.bin"))).unwrap())
+            .collect::<Vec<_>>();
+        let mut inputs = names
+            .iter()
+            .zip(&bodies)
+            .map(|(name, bytes)| PurrdfGtsShardInputV1 {
+                name: name.as_ptr(),
+                name_len: name.len(),
+                bytes: bytes.as_ptr(),
+                len: bytes.len(),
+            })
+            .collect::<Vec<_>>();
+        let request = json::write_compact(&Value::object([
+            ("history", Value::from("4d".repeat(32))),
+            ("projection", "visible".into()),
+            ("files", files.clone()),
+            (
+                "query",
+                "SELECT (COUNT(*) AS ?n) WHERE { ?s <https://example.org/p> ?x }".into(),
+            ),
+            ("mode", "core".into()),
+            ("workspace", 16_000_000.into()),
+            ("pages", Value::Array(Vec::new())),
+            ("max_output", 1_000_000.into()),
+        ]));
+        let mut output = ptr::null_mut();
+        let mut error = ptr::null_mut();
+        let limits = PurrdfGtsReadLimits::DEFAULT;
+        // SAFETY: the request, records, names and files outlive both calls.
+        // Each out parameter has distinct storage and each owner is freed once.
+        unsafe {
+            inputs.swap(0, 1);
+            assert_eq!(
+                purrdf_gts_shard_query_v1(
+                    request.as_ptr(),
+                    request.len(),
+                    inputs.as_ptr(),
+                    inputs.len(),
+                    &raw const limits,
+                    &raw mut output,
+                    &raw mut error
+                ),
+                PurrdfStatus::GtsError as i32
+            );
+            assert!(output.is_null());
+            purrdf_error_free(error);
+            error = ptr::null_mut();
+            inputs.swap(0, 1);
+            assert_eq!(
+                purrdf_gts_shard_query_v1(
+                    request.as_ptr(),
+                    request.len(),
+                    inputs.as_ptr(),
+                    inputs.len(),
+                    &raw const limits,
+                    &raw mut output,
+                    &raw mut error
+                ),
+                PurrdfStatus::Ok as i32
+            );
+            assert!(!output.is_null());
+            let answer = json::record::read_document((*output).as_bytes()).unwrap();
+            purrdf_buffer_free(output);
+            assert_eq!(
+                answer["fields"]["result"]["value"]["fields"]["exact"]["value"].as_str(),
+                Some("2")
+            );
+        }
+    }
 
     #[test]
     fn c_key_table_refuses_before_partial_publication_and_accepts_exact_storage() {

@@ -1,0 +1,359 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Native loopback HTTP host for a pinned release behind an authenticating proxy.
+
+mod export;
+use purrdf::gts::v2::{
+    self,
+    sealing::{SealingInputs, SegmentInput},
+    snapshot::HttpRead,
+};
+use purrdf_lex::json::record::{FromJson, read_document};
+use purrdf_validate::site::{Policy, Release, Response};
+use std::io::{self, IsTerminal, Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use crate::{CliError, cli::ServeArgs, source::read_raw_bytes_bounded};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+const CONTROL_LIMIT: usize = 1 << 20;
+type Active = Arc<RwLock<Arc<Release>>>;
+type HostResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Channel {
+    grant: String,
+    socket: String,
+}
+purrdf_lex::json_record!(impl FromJson for Channel as "private site listener" {
+    "grant"=>grant:required,"socket"=>socket:required,
+});
+
+struct Config {
+    policy: Policy,
+    public_key: String,
+    segment_id: Option<String>,
+    shapes: String,
+    channels: Vec<Channel>,
+    exports: Vec<export::Export>,
+    max_body: usize,
+}
+purrdf_lex::json_record!(impl FromJson for Config as "site host" {
+    "policy"=>policy:required,"public_key"=>public_key:required,"segment_id"=>segment_id:optional,
+    "exports"=>exports:defaulted,"shapes"=>shapes:required,"channels"=>channels:required,"max_body"=>max_body:required,
+});
+
+impl Config {
+    fn read(args: &ServeArgs) -> HostResult<Self> {
+        if args.archive == "-" || args.policy == "-" {
+            return Err("standard input is reserved for site control".into());
+        }
+        let bytes = read_raw_bytes_bounded(&args.policy, CONTROL_LIMIT)?;
+        let config = Self::from_json(&read_document(&bytes)?)?;
+        if config.max_body == 0 || config.policy.max_archive == 0 {
+            return Err("site limits must be positive".into());
+        }
+        for (i, ch) in config.channels.iter().enumerate() {
+            if ch.grant == "public"
+                || ch.grant == "disabled"
+                || config.channels[..i]
+                    .iter()
+                    .any(|prev| prev.grant == ch.grant || prev.socket == ch.socket)
+            {
+                return Err("invalid private listener".into());
+            }
+        }
+        if config.policy.mounts.iter().any(|m| {
+            m.authority.is_some()
+                && m.request != "public"
+                && !config.channels.iter().any(|ch| ch.grant == m.request)
+        }) {
+            return Err("no protected listener for enabled site role".into());
+        }
+        Ok(config)
+    }
+
+    fn keys(&self, key: &[u8; 32]) -> HostResult<Option<SealingInputs>> {
+        let Some(id) = &self.segment_id else {
+            return Ok(None);
+        };
+        let id = purrdf_hash::hex::decode_32_canonical(id).ok_or("invalid segment identifier")?;
+        Ok(Some(SealingInputs::new(&[SegmentInput { id, key }], &[])?))
+    }
+
+    fn admit(&self, args: &ServeArgs, keys: Option<&SealingInputs>) -> HostResult<Release> {
+        let public = purrdf_hash::hex::decode_canonical(&self.public_key)?;
+        let publisher = v2::HeldKey::composite(public.as_slice().try_into()?);
+        let shapes = purrdf::shapes::engine::parse_shapes(&self.shapes, None)?;
+        let bytes = read_raw_bytes_bounded(&args.archive, self.policy.max_archive)?;
+        let mut limits = v2::ReadLimits::default();
+        limits.work.labelling_units = 1_000_000_000;
+        limits.work.cryptographic_units = 1_000_000_000;
+        let mut release = Release::admit(&bytes, &self.policy, &shapes, publisher, keys, limits)?;
+        for export in &self.exports {
+            release = export.publish(release, limits)?;
+        }
+        Ok(release)
+    }
+}
+
+pub(crate) fn run(args: &ServeArgs) -> Result<(), CliError> {
+    listen(args).map_err(|err| CliError::native_in("site host: ", err.as_ref()))
+}
+
+fn listen(args: &ServeArgs) -> HostResult<()> {
+    let config = Config::read(args)?;
+    let keyed = config.segment_id.is_some();
+    let load = |config: &Config, args: &ServeArgs, key: &[u8; 32]| {
+        config
+            .keys(key)
+            .and_then(|keys| config.admit(args, keys.as_ref()))
+    };
+    let read_key = move || -> HostResult<_> {
+        let mut key = purrdf_hash::SecretArray::new([0; 32]);
+        if keyed {
+            if io::stdin().is_terminal() {
+                return Err("provide the segment key over a protected binary pipe".into());
+            }
+            io::stdin().read_exact(&mut key[..])?;
+        }
+        Ok(key)
+    };
+    let active = Arc::new(RwLock::new(Arc::new(load(&config, args, &*read_key()?)?)));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port))?;
+    let addr = listener.local_addr()?;
+    let max_body = config.max_body;
+    #[cfg(not(unix))]
+    if !config.channels.is_empty() {
+        return Err("private site channels require Unix sockets".into());
+    }
+    #[cfg(unix)]
+    let channels = bind_private(&config.channels)?;
+    let reload = Arc::clone(&active);
+    let args = ServeArgs {
+        archive: args.archive.clone(),
+        policy: args.policy.clone(),
+        port: args.port,
+    };
+    std::thread::Builder::new()
+        .name("site-control".into())
+        .spawn(move || {
+            let mut command = [0];
+            loop {
+                match io::stdin().read(&mut command) {
+                    Ok(0) => return,
+                    Ok(_) if command == *b"r" => {
+                        let attempt = (|| -> HostResult<()> {
+                            let key = read_key()?;
+                            let candidate = Config::read(&args)?;
+                            if candidate.channels != config.channels
+                                || candidate.segment_id.is_some() != keyed
+                                || candidate.max_body != max_body
+                            {
+                                return Err("listener or key changes require restart".into());
+                            }
+                            let release = load(&candidate, &args, &key)?;
+                            *reload.write().map_err(|_| "site table poisoned")? = Arc::new(release);
+                            Ok(())
+                        })();
+                        match attempt {
+                            Ok(()) => eprintln!("site release active"),
+                            Err(err) => eprintln!("site release rejected: {err}"),
+                        }
+                    }
+                    Ok(_) => eprintln!("unsupported site control byte"),
+                    Err(e) => {
+                        eprintln!("site control failed: {e}");
+                        return;
+                    }
+                }
+            }
+        })?;
+    #[cfg(unix)]
+    for (grant, socket) in channels {
+        let private = Arc::clone(&active);
+        std::thread::Builder::new()
+            .name("site-private".into())
+            .spawn(move || {
+                for connection in socket.incoming() {
+                    if let Err(err) = connection.and_then(|mut stream| {
+                        stream.set_read_timeout(Some(TIMEOUT))?;
+                        stream.set_write_timeout(Some(TIMEOUT))?;
+                        handle(&mut stream, &private, &grant, None, max_body)
+                    }) {
+                        eprintln!("private site request failed: {err}");
+                    }
+                }
+            })?;
+    }
+    eprintln!("site listener {addr}");
+    for connection in listener.incoming() {
+        let mut stream = connection?;
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        if let Err(err) = handle(&mut stream, &active, "public", Some(addr.port()), max_body) {
+            eprintln!("site request failed: {err}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn bind_private(
+    channels: &[Channel],
+) -> HostResult<Vec<(String, std::os::unix::net::UnixListener)>> {
+    use std::os::unix::{fs::PermissionsExt as _, net::UnixListener};
+    let mut sockets = Vec::new();
+    sockets.try_reserve_exact(channels.len())?;
+    for channel in channels {
+        let path = std::path::Path::new(&channel.socket);
+        let dir = path
+            .parent()
+            .ok_or("missing private socket directory")?
+            .symlink_metadata()?;
+        if !path.is_absolute() || !dir.is_dir() || dir.permissions().mode() & 0o077 != 0 {
+            return Err("use an absolute socket path inside an owner-only directory".into());
+        }
+        sockets.push((channel.grant.clone(), UnixListener::bind(path)?));
+    }
+    Ok(sockets)
+}
+
+struct Request<'a> {
+    host: &'a str,
+    target: &'a str,
+    read: HttpRead<'a>,
+    none_match: Option<&'a str>,
+}
+
+fn request(bytes: &[u8], port: Option<u16>) -> Option<Request<'_>> {
+    let mut fields = str::from_utf8(bytes)
+        .ok()?
+        .strip_suffix("\r\n\r\n")?
+        .split("\r\n");
+    let (method, target) = fields.next()?.strip_suffix(" HTTP/1.1")?.split_once(' ')?;
+    if !matches!(method, "GET" | "HEAD") || !target.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let mut read = HttpRead {
+        head: method == "HEAD",
+        ..HttpRead::default()
+    };
+    let mut host = None;
+    let mut none_match = None;
+    for field in fields {
+        let (name, value) = field.split_once(':')?;
+        if name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\t'))
+        {
+            return None;
+        }
+        let slot = match name.to_ascii_lowercase().as_str() {
+            "host" => &mut host,
+            "range" => &mut read.range,
+            "if-match" => &mut read.if_match,
+            "if-range" => &mut read.if_range,
+            "if-none-match" => &mut none_match,
+            "transfer-encoding" | "content-length" | "expect" | "upgrade" | "service-worker" => {
+                return None;
+            }
+            _ => continue,
+        };
+        if slot.replace(value.trim_ascii()).is_some() {
+            return None;
+        }
+    }
+    let mut host = host?;
+    if let Some((name, number)) = host.rsplit_once(':') {
+        if number != port?.to_string() {
+            return None;
+        }
+        host = name;
+    }
+    Some(Request {
+        host,
+        target,
+        read,
+        none_match,
+    })
+}
+
+fn handle(
+    stream: &mut (impl Read + Write),
+    active: &Active,
+    grant: &str,
+    port: Option<u16>,
+    max_body: usize,
+) -> io::Result<()> {
+    let mut header = [0; 16384];
+    let mut used = 0;
+    let start = Instant::now();
+    while !header[..used].ends_with(b"\r\n\r\n") {
+        if used == header.len() || start.elapsed() > TIMEOUT {
+            return stream.write_all(DENIED);
+        }
+        let n = stream.read(&mut header[used..])?;
+        if n == 0 {
+            return Ok(());
+        }
+        used += n;
+    }
+    let Some(request) = request(&header[..used], port) else {
+        return stream.write_all(DENIED);
+    };
+    let table = active
+        .read()
+        .map_err(|_| io::Error::other("site table poisoned"))?
+        .clone();
+    let Some(response) = table.plan(
+        request.host,
+        request.target,
+        grant,
+        request.read,
+        request.none_match,
+        max_body,
+    ) else {
+        return stream.write_all(DENIED);
+    };
+    reply(stream, response)
+}
+
+const DENIED:&[u8]=b"HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+fn reply(stream: &mut impl Write, response: Response<'_>) -> io::Result<()> {
+    let workers = if response.static_only {
+        "'none'"
+    } else {
+        "'self'"
+    };
+    let scripts = if response.static_only {
+        "'none'"
+    } else {
+        "'self' 'wasm-unsafe-eval'"
+    };
+    let r = response.reply;
+    let mut out = io::BufWriter::new(stream);
+    write!(
+        out,
+        "HTTP/1.1 {} \r\nConnection: close\r\nCache-Control: private, no-store\r\nAccept-Ranges: bytes\r\nContent-Type: {}\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src {scripts}; object-src 'none'; worker-src {workers}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n",
+        r.status, response.media
+    )?;
+    if r.status != 304 {
+        write!(out, "Content-Length: {}\r\n", r.length)?;
+    }
+    if let Some(etag) = r.etag {
+        write!(out, "ETag: {etag}\r\n")?;
+    }
+    if let Some(range) = r.content_range {
+        write!(out, "Content-Range: {range}\r\n")?;
+    }
+    out.write_all(b"\r\n")?;
+    out.write_all(r.body)?;
+    out.flush()
+}

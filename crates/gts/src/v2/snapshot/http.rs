@@ -3,6 +3,7 @@
 
 //! Single-range HTTP transport for an independently pinned static representation.
 
+use std::borrow::Cow;
 use std::io::{self, Read};
 
 use super::{SnapshotBounds, SnapshotError, SnapshotRangeInput, SnapshotReader, SnapshotTraffic};
@@ -61,6 +62,17 @@ where
         limits: SnapshotBounds,
         send: F,
     ) -> Result<SnapshotReader<Self>, SnapshotError> {
+        let (extent, input) = Self::bind(extent, tag, send)?;
+        Ok(SnapshotReader::new(extent, limits, input))
+    }
+
+    /// Bind a range input for a member resolver under the caller's read budget.
+    /// The extent and strong tag must identify the same authorized object.
+    /// The callback follows the conditional GET contract of [`Self::reader`].
+    ///
+    /// # Errors
+    /// Rejects a missing, weak or malformed entity tag before any request.
+    pub fn bind(extent: u64, tag: &'a [u8], send: F) -> Result<(u64, Self), SnapshotError> {
         let [b'"', opaque @ .., b'"'] = tag else {
             return Err(SnapshotError::Identity);
         };
@@ -70,11 +82,7 @@ where
         {
             return Err(SnapshotError::Identity);
         }
-        Ok(SnapshotReader::new(
-            extent,
-            limits,
-            Self { extent, tag, send },
-        ))
+        Ok((extent, Self { extent, tag, send }))
     }
 }
 
@@ -187,5 +195,217 @@ where
             }
         }
         Ok(bytes)
+    }
+}
+
+/// One immutable HTTP representation. Only bind bytes separately published
+/// for the audience of this URL. Never bind a mixed working archive.
+pub struct HttpObject<'a> {
+    audience: Cow<'a, str>,
+    bytes: Cow<'a, [u8]>,
+    tag: [u8; 66],
+}
+
+purrdf_hash::debug_non_exhaustive!(HttpObject<'_> {});
+
+/// An HTTP GET or HEAD after the host bounds and parses the request headers.
+/// Pass each field once, with outer whitespace removed. Combine multiple
+/// If-Match fields as a list and reject duplicate Range or If-Range fields.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HttpRead<'a> {
+    /// Send headers only and ignore the Range field.
+    pub head: bool,
+    /// One byte range, including its unit.
+    pub range: Option<&'a str>,
+    /// Strong validator list or wildcard.
+    pub if_match: Option<&'a str>,
+    /// Only use the range for this exact strong validator.
+    pub if_range: Option<&'a str>,
+}
+
+/// Reply for a single immutable representation. Use the exact body and
+/// content length, without encoding or transforming the payload.
+pub struct HttpReply<'a> {
+    /// HTTP response status.
+    pub status: u16,
+    /// Strong entity tag for authorized requests.
+    pub etag: Option<&'a str>,
+    /// Length advertised even for HEAD.
+    pub length: usize,
+    /// Content-Range for a partial or unsatisfiable response.
+    pub content_range: Option<HttpContentRange>,
+    /// Response bytes, empty for HEAD and failures.
+    pub body: &'a [u8],
+}
+
+purrdf_hash::debug_non_exhaustive!(HttpReply<'_> {status, length, content_range});
+
+/// Exact Content-Range field with an inclusive upper bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpContentRange {
+    /// Inclusive endpoints and complete representation length.
+    Slice(usize, usize, usize),
+    /// The requested interval lies outside this representation.
+    Unsatisfied(usize),
+}
+
+impl core::fmt::Display for HttpContentRange {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Slice(first, last, extent) => write!(f, "bytes {first}-{last}/{extent}"),
+            Self::Unsatisfied(extent) => write!(f, "bytes */{extent}"),
+        }
+    }
+}
+
+fn single_range(spec: &str, extent: usize) -> Option<core::ops::Range<usize>> {
+    let (first, last) = spec.trim().split_once('-')?;
+    let number = |digits: &str| {
+        if digits.is_empty() || !digits.as_bytes().iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        Some(digits.parse::<usize>().unwrap_or(usize::MAX))
+    };
+    let span = if first.is_empty() {
+        extent.saturating_sub(number(last)?)..extent
+    } else {
+        let end = if last.is_empty() {
+            extent
+        } else {
+            number(last)?.saturating_add(1).min(extent)
+        };
+        number(first)?..end
+    };
+    (!span.is_empty()).then_some(span)
+}
+
+impl<'a> HttpObject<'a> {
+    /// Bind an immutable export to its intended audience. The strong
+    /// validator covers the precise transmitted bytes.
+    ///
+    /// # Panics
+    /// Panics if the shared hex encoder cannot encode 32 bytes into 64 digits.
+    #[must_use]
+    pub fn new(bytes: &'a [u8], audience: &'a str) -> Self {
+        let mut tag = [b'"'; 66];
+        purrdf_hash::hex::encode_to_slice(
+            purrdf_hash::blake3::hash(bytes).as_bytes(),
+            &mut tag[1..65],
+        )
+        .expect("a 32-byte digest has 64 hexadecimal digits");
+        Self {
+            audience: Cow::Borrowed(audience),
+            bytes: Cow::Borrowed(bytes),
+            tag,
+        }
+    }
+
+    /// Move a staged payload and grant into a long-lived route table.
+    ///
+    /// # Panics
+    /// Panics under the same conditions as [Self::new].
+    #[must_use]
+    pub fn owned(bytes: Vec<u8>, audience: String) -> HttpObject<'static> {
+        let tag = HttpObject::new(&bytes, &audience).tag;
+        HttpObject {
+            bytes: Cow::Owned(bytes),
+            audience: Cow::Owned(audience),
+            tag,
+        }
+    }
+
+    /// Check authorization before any validator or range decision. Use a
+    /// fresh authorization for the URL and supplied audience on each call.
+    /// A blank audience or denial returns 404 with no validator or
+    /// representation length. A stale
+    /// If-Match yields 412. A stale If-Range requests the whole representation.
+    /// An unknown unit leaves the range unused. A malformed, multiple or
+    /// unsatisfiable byte range returns 416. A response
+    /// exceeding the body's byte budget returns 503. No bytes are copied.
+    ///
+    /// # Panics
+    /// Panics if the generated hexadecimal tag contains invalid UTF-8.
+    pub fn reply(
+        &self,
+        request: HttpRead<'_>,
+        max_body: usize,
+        authorize: impl FnOnce(&str) -> bool,
+    ) -> HttpReply<'_> {
+        self.conditional_reply(request, None, max_body, authorize)
+    }
+
+    /// Evaluate If-None-Match after authorization and If-Match, before Range.
+    /// Use weak comparison for GET and HEAD. Omit Content-Length on 304.
+    ///
+    /// # Panics
+    /// Panics under the same conditions as [Self::reply].
+    pub fn conditional_reply(
+        &self,
+        request: HttpRead<'_>,
+        if_none_match: Option<&str>,
+        max_body: usize,
+        authorize: impl FnOnce(&str) -> bool,
+    ) -> HttpReply<'_> {
+        let mut reply = HttpReply {
+            status: 404,
+            etag: None,
+            length: 0,
+            content_range: None,
+            body: &[],
+        };
+        if self.audience.trim().is_empty() || !authorize(&self.audience) {
+            return reply;
+        }
+        let tag = str::from_utf8(&self.tag)
+            .expect("the entity tag consists of quotes and hexadecimal digits");
+        reply.etag = Some(tag);
+        if request
+            .if_match
+            .is_some_and(|tags| tags != "*" && !tags.split(',').any(|v| v.trim() == tag))
+        {
+            reply.status = 412;
+            return reply;
+        }
+        if if_none_match.is_some_and(|tags| {
+            tags == "*"
+                || tags.split(',').any(|v| {
+                    let item = v.trim();
+                    item.strip_prefix("W/").unwrap_or(item) == tag
+                })
+        }) {
+            reply.status = 304;
+            return reply;
+        }
+        let extent = self.bytes.len();
+        if request.head {
+            reply.status = 200;
+            reply.length = extent;
+            return reply;
+        }
+        let (status, span, content_range) = if let Some((unit, spec)) = request
+            .range
+            .map(|field| field.split_once('=').unwrap_or((field, "")))
+            && unit.trim_ascii().eq_ignore_ascii_case("bytes")
+            && request.if_range.is_none_or(|value| value == tag)
+        {
+            let Some(span) = single_range(spec, extent) else {
+                reply.status = 416;
+                reply.content_range = Some(HttpContentRange::Unsatisfied(extent));
+                return reply;
+            };
+            let range = HttpContentRange::Slice(span.start, span.end - 1, extent);
+            (206, span, Some(range))
+        } else {
+            (200, 0..extent, None)
+        };
+        if span.len() > max_body {
+            reply.status = 503;
+            return reply;
+        }
+        reply.status = status;
+        reply.length = span.len();
+        reply.content_range = content_range;
+        reply.body = &self.bytes[span];
+        reply
     }
 }

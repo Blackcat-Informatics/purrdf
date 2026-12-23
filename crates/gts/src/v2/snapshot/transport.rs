@@ -6,6 +6,7 @@ use std::{borrow::Cow, collections::TryReserveError, io};
 
 use purrdf_lex::cbor::StructuralError;
 
+use super::ObjectRead;
 use crate::v2::fields::Fields;
 use crate::v2::{
     FrameEnvelope, FrameField, Item, PayloadBudget, PayloadCapacity, PayloadCheck, PayloadDamage,
@@ -147,6 +148,13 @@ pub enum SnapshotError {
     UnsupportedLayout(u64),
     /// Unknown descriptor requirement prevents deciding which projections are mandatory.
     UnsupportedRequirement(u64),
+    /// Required descriptor discovery cannot establish the selected claim.
+    DescriptorUnsupported {
+        /// First unsupported claim.
+        finding: super::DescriptorFinding,
+        /// Unavailable blocks encountered during discovery.
+        missing: Vec<super::native::MissingSnapshotBlock>,
+    },
     /// The descriptor catalog contradicts its routing, coverage or manifest.
     Catalog(super::CatalogProblem),
     /// A descriptor page or payload was withheld at this location.
@@ -228,6 +236,9 @@ impl fmt::Display for SnapshotError {
                 f,
                 "snapshot descriptor catalog failed the {problem:?} check"
             ),
+            Self::DescriptorUnsupported { finding, .. } => {
+                write!(f, "required descriptor unavailable ({})", finding.code())
+            }
             Self::DescriptorWithheld(loc) => {
                 write!(f, "descriptor block withheld at byte {}", loc.start)
             }
@@ -293,6 +304,10 @@ impl purrdf_hash::error::StructuredError for SnapshotError {
         UnsupportedLayout(revision) => "gts-snapshot-unsupported-layout" { "revision" => Unsigned(u128::from(*revision)) },
         UnsupportedRequirement(code) => "gts-snapshot-requirement" { "code" => Unsigned(u128::from(*code)) },
         Catalog(problem) => "gts-snapshot-catalog" { "problem" => Record(problem) },
+        DescriptorUnsupported { finding, missing } => "gts-descriptor-unsupported" {
+            "finding" => Code(finding.code()),
+            "missing" => List(missing.iter().map(|m| purrdf_hash::error::ErrorValue::Record(m)))
+        },
         DescriptorWithheld(block) => "gts-descriptor-withheld" { "block" => Record(block) },
         DescriptorCapacity(block) => "gts-descriptor-capacity" { "block" => Record(block) },
         Extent => "gts-snapshot-extent" {},
@@ -376,6 +391,54 @@ impl SnapshotBlock {
     }
 }
 
+/// One requested range of an immutable snapshot publication.
+/// A served range can still fail authentication.
+#[derive(Debug)]
+pub struct SnapshotRead {
+    /// Zero-based compound consultation.
+    pub consultation: usize,
+    /// Set or member publication selected for this request.
+    pub publication: [u8; 32],
+    /// Byte start within this immutable representation.
+    pub start: u64,
+    /// Number of bytes requested.
+    pub length: u64,
+    /// Physical P4 callbacks in issue order. Direct reads use this range itself.
+    pub objects: Vec<ObjectRead>,
+    /// Number of physical reads charged, zero on a cache hit.
+    pub requests: u64,
+    /// The reader received exactly the requested bytes.
+    pub served: bool,
+    /// Parent pin and decoded extent, absent for bootstrap reads.
+    pub expected: Option<SnapshotLocation>,
+    /// The expected frame passed role, digest and length verification.
+    pub verified: bool,
+}
+
+impl purrdf_hash::error::StructuredError for SnapshotRead {
+    purrdf_hash::error_visit! {
+        @record self {consultation, publication, start, length, objects, requests, served, expected, verified} => "gts-snapshot-read" {
+            "consultation" => Unsigned(self.consultation as u128),
+            "publication" => Bytes(&self.publication),
+            "start" => Unsigned(u128::from(self.start)),
+            "length" => ByteCount(u128::from(self.length)),
+            "objects" => List(self.objects.iter().map(|r|purrdf_hash::error::ErrorValue::Record(r))),
+            "requests" => Unsigned(u128::from(self.requests)),
+            "served" => Boolean(self.served),
+            "expected" => Value(self.expected.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |pin| purrdf_hash::error::ErrorValue::Record(pin))),
+            "verified" => Boolean(self.verified)
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Transcript {
+    pub(super) consultation: usize,
+    pub(super) publication: [u8; 32],
+    pub(super) reads: Vec<SnapshotRead>,
+    pub(super) max_ranges: u64,
+}
+
 /// A caller-owned, synchronous range reader for one immutable object.
 #[derive(Debug)]
 pub struct SnapshotReader<R> {
@@ -383,6 +446,7 @@ pub struct SnapshotReader<R> {
     pub(super) size: u64,
     pub(super) limits: SnapshotBounds,
     pub(super) usage: SnapshotTraffic,
+    pub(super) transcript: Option<Transcript>,
 }
 
 impl<R: SnapshotRangeInput> SnapshotReader<R> {
@@ -392,6 +456,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             reader: read,
             size,
             limits,
+            transcript: None,
             usage: SnapshotTraffic {
                 blocks: 0,
                 requests: 0,
@@ -399,6 +464,15 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
                 decoded: 0,
                 verified_frames: 0,
             },
+        }
+    }
+
+    // Keep the running transcript in request order as the active transport
+    // switches between member and set, including nested rank translations.
+    pub(super) fn continue_from<T>(&mut self, previous: &mut SnapshotReader<T>) {
+        self.usage = previous.usage;
+        if let (Some(current), Some(prior)) = (&mut self.transcript, &mut previous.transcript) {
+            core::mem::swap(&mut current.reads, &mut prior.reads);
         }
     }
 
@@ -413,6 +487,15 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
     }
 
     pub(super) fn fetch(&mut self, start: u64, length: u64) -> Result<Vec<u8>, SnapshotError> {
+        self.fetch_range(start, length, None)
+    }
+
+    fn fetch_range(
+        &mut self,
+        start: u64,
+        length: u64,
+        expected: Option<SnapshotLocation>,
+    ) -> Result<Vec<u8>, SnapshotError> {
         start
             .checked_add(length)
             .filter(|&v| v <= self.size)
@@ -420,9 +503,37 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         if length > self.limits.range_output {
             return Err(SnapshotError::Capacity);
         }
-        let bytes = self
-            .reader
-            .range(start, length, self.limits, &mut self.usage)?;
+        let preceding = self.usage.requests;
+        if let Some(trace) = &mut self.transcript {
+            if trace.reads.len() as u64 >= trace.max_ranges {
+                return Err(SnapshotError::Capacity);
+            }
+            trace.reads.try_reserve(1)?;
+        }
+        let mut objects = Vec::new();
+        let response = self.reader.range_recorded(
+            start,
+            length,
+            self.limits,
+            &mut self.usage,
+            self.transcript.as_ref().map(|_| &mut objects),
+        );
+        if let Some(trace) = &mut self.transcript {
+            trace.reads.push(SnapshotRead {
+                consultation: trace.consultation,
+                objects,
+                publication: trace.publication,
+                start,
+                length,
+                expected,
+                requests: self.usage.requests.saturating_sub(preceding),
+                served: response
+                    .as_ref()
+                    .is_ok_and(|bytes| bytes.len() as u64 == length),
+                verified: false,
+            });
+        }
+        let bytes = response?;
         if bytes.len() as u64 != length {
             return Err(SnapshotError::ResponseLength {
                 expected: usize::try_from(length).map_err(|_| SnapshotError::Capacity)?,
@@ -459,7 +570,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         if new_block {
             self.usage.blocks += 1;
         }
-        let encoded = self.fetch(location.start, location.encoded);
+        let encoded = self.fetch_range(location.start, location.encoded, Some(location));
         if encoded.is_err() && self.usage.requests == preceding.requests {
             self.usage = preceding;
         }
@@ -481,6 +592,13 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         if new_block {
             self.reader
                 .retain_verified_block(VerifiedBlockLocation(location));
+        }
+        if let Some(trace) = &mut self.transcript {
+            trace
+                .reads
+                .last_mut()
+                .ok_or(SnapshotError::Structure)?
+                .verified = true;
         }
         self.usage.verified_frames += 1;
         Ok(SnapshotBlock { encoded, payload })
@@ -606,6 +724,22 @@ pub trait SnapshotRangeInput {
     /// Associate successful role-2 verification with the original retained bytes.
     /// Drop this receipt whenever those bytes or the representation change.
     fn retain_verified_block(&mut self, _: VerifiedBlockLocation) {}
+
+    /// Forward a logical read, appending any nested P4 callbacks when requested.
+    /// A direct range uses the logical interval as its physical interval.
+    ///
+    /// # Errors
+    /// Returns a range failure or an allocation failure before issuing a callback.
+    fn range_recorded(
+        &mut self,
+        start: u64,
+        length: u64,
+        limits: SnapshotBounds,
+        usage: &mut SnapshotTraffic,
+        _trace: Option<&mut Vec<ObjectRead>>,
+    ) -> Result<Vec<u8>, SnapshotError> {
+        self.range(start, length, limits, usage)
+    }
 
     /// Return exactly the requested logical interval and charge every physical request and decode.
     ///

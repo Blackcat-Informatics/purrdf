@@ -7,6 +7,8 @@ PurRDF: convert, query, update, reason, decide entailment, decide consistency, v
 Usage: purrdf [OPTIONS] <COMMAND>
 
 Commands:
+  snapshot-query        Certify a public shard set and return SPARQL witnesses
+  serve                 Serve a verified site release on a loopback listener
   document-expand       Expand JSON-LD/YAML-LD document structure without creating an RDF dataset
   document-compact      Compact JSON-LD/YAML-LD document structure under an explicit output context
   document-flatten      Flatten JSON-LD/YAML-LD, optionally compacting under an output context

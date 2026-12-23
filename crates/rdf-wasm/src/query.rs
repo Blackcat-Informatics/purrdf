@@ -498,6 +498,56 @@ impl CancellationToken {
     }
 }
 
+/// Native GTS query ceilings and the retained stop signal for one execution.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct GtsQueryGovernors(pub(crate) QueryGovernors);
+
+#[wasm_bindgen]
+impl GtsQueryGovernors {
+    /// Decode the governor options shared by attachment and shard queries.
+    ///
+    /// # Errors
+    /// Throws on a negative ceiling or incompatible settings.
+    #[wasm_bindgen(constructor)]
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::needless_pass_by_value,
+        reason = "the binding forwards named governor fields and takes ownership of the token share"
+    )]
+    pub fn new(
+        fuel: Option<i64>,
+        deadline_ms: Option<i64>,
+        max_answers: Option<i64>,
+        max_intermediate_cells: Option<i64>,
+        max_scratch_bytes: Option<i64>,
+        max_remote_requests: Option<i64>,
+        max_live_bytes: Option<i64>,
+        max_udf_depth: Option<i64>,
+        unlimited_udf_depth: Option<bool>,
+        no_ceiling: Option<bool>,
+        cancel: Option<CancellationToken>,
+    ) -> Result<Self, JsValue> {
+        let args = decode_governor_args(
+            fuel,
+            deadline_ms,
+            max_answers,
+            max_intermediate_cells,
+            max_scratch_bytes,
+            max_remote_requests,
+            max_live_bytes,
+            max_udf_depth,
+            unlimited_udf_depth,
+        )?
+        .with_no_ceiling(no_ceiling.unwrap_or(false));
+        let mut governors = args.ceilings().map_err(|message| JsError::new(&message))?;
+        if let Some(signal) = args.stop_watch(cancel.as_ref()) {
+            governors = governors.with_stop_signal(signal);
+        }
+        Ok(Self(governors))
+    }
+}
+
 /// The ceilings one governed call carries, after decoding and before they are engaged.
 ///
 /// `None` in a resource slot preserves the metered baseline without a reachable cap.
@@ -696,7 +746,7 @@ fn decode_ceiling_message(name: &str, value: Option<i64>) -> Result<Option<u64>,
     clippy::too_many_arguments,
     reason = "the binding forwards each governor to the shared typed decoder"
 )]
-fn decode_governor_args(
+pub(crate) fn decode_governor_args(
     fuel: Option<i64>,
     deadline_ms: Option<i64>,
     max_answers: Option<i64>,

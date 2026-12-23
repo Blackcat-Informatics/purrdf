@@ -21,7 +21,8 @@ use purrdf_gts::v2::{
 use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_sparql_eval::{
-    ExtensionEnv, NativeSparqlEngine, PropertyFunctionRegistry, QueryOptions,
+    ExtensionEnv, GovernedOutcome, NativeSparqlEngine, PropertyFunctionRegistry, QueryGovernors,
+    QueryOptions,
 };
 
 use self::relation::Relation;
@@ -198,14 +199,14 @@ purrdf_hash::debug_non_exhaustive!(AttachmentView { evidence });
 
 /// SPARQL answer together with the visible binding and search inventory.
 #[derive(Debug)]
-pub struct AttachmentAnswer {
-    /// Complete result of this query.
-    pub result: SparqlResult,
+pub struct AttachmentAnswer<R = SparqlResult> {
+    /// Complete result or a governed outcome carrying the answer bound.
+    pub result: R,
     /// Coverage before SPARQL filtering, aggregation and pagination.
     pub evidence: AttachmentEvidence,
 }
 
-impl StructuredError for AttachmentAnswer {
+impl<R: StructuredError> StructuredError for AttachmentAnswer<R> {
     purrdf_hash::error_visit! {
         @record self { result, evidence } => "gts-attachment-answer" {
             "result" => Record(&self.result),
@@ -228,9 +229,61 @@ pub fn query_gts_attachments(
     audience: &[u8],
     limits: GtsReadLimits,
     signatures: &SignatureInputs<'_>,
-    mut relations: AttachmentRelations<'_>,
+    relations: AttachmentRelations<'_>,
     query: &str,
 ) -> Result<AttachmentAnswer, RdfDiagnostic> {
+    let view = read_view(bytes, audience, limits, signatures, relations)?;
+    Ok(AttachmentAnswer {
+        result: view.query(query)?,
+        evidence: view.evidence,
+    })
+}
+
+/// Run SPARQL over the same bounded visible file fold as [query_gts_attachments].
+/// Read limits cover preparation and every requested search. Governors
+/// apply to SPARQL execution, including relation invocations. A trip
+/// retains the answer bound, the governor receipt and file coverage.
+///
+/// # Errors
+/// Returns a read, projection, search or query diagnostic. Incomplete
+/// searches cannot supply even a partial SPARQL answer.
+pub fn query_gts_attachments_governed(
+    bytes: &[u8],
+    audience: &[u8],
+    limits: GtsReadLimits,
+    signatures: &SignatureInputs<'_>,
+    relations: AttachmentRelations<'_>,
+    query: &str,
+    governors: &QueryGovernors,
+) -> Result<AttachmentAnswer<GovernedOutcome>, RdfDiagnostic> {
+    let view = read_view(bytes, audience, limits, signatures, relations)?;
+    let result = NativeSparqlEngine::new().query_governed_view(
+        view.dataset(),
+        request(query),
+        &view.options(),
+        governors,
+    )?;
+    Ok(AttachmentAnswer {
+        result,
+        evidence: view.evidence,
+    })
+}
+
+fn request(query: &str) -> SparqlRequest<'_> {
+    SparqlRequest {
+        query,
+        base_iri: None,
+        substitutions: &[],
+    }
+}
+
+fn read_view(
+    bytes: &[u8],
+    audience: &[u8],
+    limits: GtsReadLimits,
+    signatures: &SignatureInputs<'_>,
+    mut relations: AttachmentRelations<'_>,
+) -> Result<AttachmentView, RdfDiagnostic> {
     admit_gts_substring_input(bytes.len(), limits)?;
     if let Some(search) = &mut relations.search {
         if search.literal.len() > limits.total_decoded_bytes {
@@ -278,13 +331,7 @@ pub fn query_gts_attachments(
             GtsReadLimitError::rows(rows.max(bindings), limits),
         ));
     }
-    let view = AttachmentView::prepare_bounded(&read, &relations, Some(limits))?;
-    drop(read);
-    let result = view.query(query)?;
-    Ok(AttachmentAnswer {
-        result,
-        evidence: view.evidence,
-    })
+    AttachmentView::prepare_bounded(&read, &relations, Some(limits))
 }
 
 impl AttachmentView {
@@ -573,11 +620,7 @@ impl AttachmentView {
     pub fn query(&self, query: &str) -> Result<SparqlResult, RdfDiagnostic> {
         NativeSparqlEngine::new().query_with_options_view(
             self.dataset(),
-            SparqlRequest {
-                query,
-                base_iri: None,
-                substitutions: &[],
-            },
+            request(query),
             &self.options(),
         )
     }

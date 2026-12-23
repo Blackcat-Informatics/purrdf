@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use super::*;
 use purrdf_gts::cose::{SigningKeyRef, composite};
 use purrdf_gts::v2::{
     Binding, BlobIndexes, BlobSegmentOptions, CompositeSigning, HeldKey, Line, RdfFold,
     ReadCapacity, ReadGraph, ReadLimits, ReferenceFold, Referent, ResolvedLeaf, SegmentWriter,
     SignatureInputs, SummaryLaw, Suppression, Term, ValueName, read, write_indexed_blob_segment,
 };
-use purrdf_sparql_eval::{GovernedOutcome, QueryGovernors};
-
-use super::*;
 
 const FORWARD: &str = "SELECT ?o ?at WHERE {
     VALUES ?s { <urn:doc> <urn:doc> UNDEF }
@@ -94,7 +92,16 @@ fn rows(result: SparqlResult) -> Vec<Vec<Option<TermValue>>> {
 
 #[test]
 fn visible_fold_joins_both_ways_preserving_nested_blanks_multiplicity_and_offsets() {
-    let input = file(Vec::new(), b"ababa", false);
+    // Each predicate has a disjoint segment inventory. Intersect their
+    // subject domains only after combining all visible segments.
+    let mut writer = SegmentWriter::new(file(Vec::new(), b"ababa", false)).unwrap();
+    let mut metadata = RdfFold::default();
+    let row = ["urn:doc", "urn:type", "urn:paper"]
+        .map(|iri| metadata.intern_term(Term::Iri(iri.into())).unwrap());
+    metadata.add_line(Line::Quad(row, None)).unwrap();
+    writer.add_rdf(&metadata).unwrap();
+    writer.add_commit().unwrap();
+    let input = writer.into_inner();
     let read = source(&input, &SignatureInputs::default());
     let mut expected = None;
     for indexed in [false, true] {
@@ -135,6 +142,50 @@ fn visible_fold_joins_both_ways_preserving_nested_blanks_multiplicity_and_offset
             panic!("expected complete governed answer")
         };
         assert_eq!(found, rows(result));
+        // The first three hits fail the residual. Slice only the
+        // remaining offsets, in both join directions and index modes.
+        for statement in [FORWARD, REVERSE] {
+            let page = statement
+                .replace(
+                    "?s <urn:has> ?o",
+                    "?s <urn:type> <urn:paper> . ?s <urn:has> ?o",
+                )
+                .replace(
+                    "} ORDER BY ?at",
+                    "FILTER (?at > 0) } ORDER BY ?at LIMIT 2 OFFSET 1",
+                );
+            let run = |cap| {
+                query_gts_attachments_governed(
+                    &input,
+                    b"public",
+                    GtsReadLimits::DEFAULT,
+                    &SignatureInputs::default(),
+                    relations(indexed),
+                    &page,
+                    &QueryGovernors::METERED.with_max_answers(cap),
+                )
+                .unwrap()
+            };
+            let answer = run(2);
+            assert_eq!(answer.evidence.targets[0].matches, 2);
+            assert!(
+                answer
+                    .result
+                    .relations()
+                    .witness
+                    .get("urn:hit")
+                    .unwrap()
+                    .invocations
+                    > 0
+            );
+            assert_eq!(rows(answer.result.into_complete().unwrap()), found[4..]);
+            let tripped = run(1);
+            assert!(matches!(
+                tripped.result,
+                GovernedOutcome::BudgetExhausted(_)
+            ));
+            assert_eq!(tripped.evidence.bindings, 2);
+        }
     }
     for (bytes, matches, code) in [
         (4, 2, "gts-substring-scan-limit"),

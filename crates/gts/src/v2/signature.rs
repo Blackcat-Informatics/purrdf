@@ -33,7 +33,19 @@ pub struct HeldKey<'a> {
     pub public_key: &'a [u8],
 }
 
-impl HeldKey<'_> {
+impl<'a> HeldKey<'a> {
+    /// Identify the canonical P6 composite public key supplied by the caller.
+    /// This computes the identifier only. Selection still validates the key
+    /// and the caller separately grants trust for the intended scope.
+    #[must_use]
+    pub fn composite(public_key: &'a [u8; composite::PUBLIC_KEY_LENGTH]) -> Self {
+        Self {
+            key_id: key_identifier(COMPOSITE, public_key),
+            algorithm: COMPOSITE,
+            public_key,
+        }
+    }
+
     /// Whether this generation 2 identifier is derived from the claimed
     /// algorithm and public-key bytes.
     #[must_use]
@@ -868,16 +880,12 @@ pub(super) fn hash_head(hash: &mut Hasher, major: u8, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMPOSITE, HeldKey, key_identifier};
+    use super::{HeldKey, key_identifier};
 
     #[test]
     fn held_key_binding_requires_a_registered_algorithm_and_its_derived_id() {
         let public_key = &[11; crate::cose::composite::PUBLIC_KEY_LENGTH];
-        let mut key = HeldKey {
-            algorithm: COMPOSITE,
-            public_key,
-            key_id: key_identifier(COMPOSITE, public_key),
-        };
+        let mut key = HeldKey::composite(public_key);
         assert!(key.identifier_matches_material());
         key.key_id[0] ^= 1;
         assert!(!key.identifier_matches_material());

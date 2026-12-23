@@ -579,7 +579,9 @@ explicit trusted-input choice.
   length and strong validator let the host reject a changed representation
   before consuming a response body. The HTTP reader retains no response
   cache. Use the existing exact or suffix bootstrap according to the byte
-  and request limits.
+  and request limits. On the serving side, `HttpObject` hashes the
+  complete export once. Keep it for the lifetime of the immutable bytes.
+  Each authorized response borrows a slice without copying its body.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
   workspace, physical requests, decoded bytes and output allocations across page
   sizes and quad orders; use it to pick a page size for your access pattern.
@@ -600,6 +602,21 @@ explicit trusted-input choice.
   an independent join with a bind join over the same named graph.
   The `subject` case reports the pairs checked in an ordered self join.
   A distinct projection uses a set of borrowed mappings during reduction.
+  `evaluate_shards` resolves constants only for consulted steps and
+  keeps their deciding dictionary blocks with each scan. The reader
+  shares its transport limits across dictionary, set and member reads.
+  Repeated VALUES restrictions reuse the first scan and copy its
+  matching witnesses with their original proof indices. A table of
+  distinct restrictions stores the row range for each scan. Each
+  consultation retains the substituted request and the intervals,
+  publications and manifests of the members it tried. A proof index
+  binds these to the scan answer even after projection. The reader
+  records one range entry per attempt while composing a query.
+  Cache hits consume an entry. The request ceiling independently
+  bounds these entries and physical callbacks. Declared objects
+  retain one record per nested carrier or external callback.
+  Member and set transports exchange the same transcript buffer
+  when translating ranks, including on a failed range.
 
 ## Payload reuse
 

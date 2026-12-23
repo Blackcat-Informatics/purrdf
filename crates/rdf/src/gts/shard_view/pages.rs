@@ -4,15 +4,17 @@
 //! Positive candidates still flow through the ordinary core cursor.
 
 use super::{
-    Grant, GraphMatch, Id, NativeGraphScope, NativePattern, Operation, ShardDatasetView,
-    ShardQueryError, ShardTermId,
+    Grant, GraphMatch, Id, NativeGraphScope, NativePattern, ShardDatasetView, ShardQueryError,
+    ShardTermId,
 };
-use purrdf_gts::v2::snapshot::native::{MissingSnapshotBlock, ShardMember};
+use purrdf_gts::v2::snapshot::native::{
+    MissingSnapshotBlock, ShardMember, compound::DomainExclusion,
+};
 use purrdf_gts::v2::snapshot::{
     CatalogCertificate, CertifiedPages, DescriptorBlock, DescriptorCore, DescriptorEffect,
     DescriptorFinding, DescriptorInspection, DescriptorInvocation, DescriptorLimits,
-    DescriptorOutcome, DescriptorQuery, PageFamily, PageFilter, PageKey, QueryClass, SnapshotError,
-    SnapshotRangeInput, SnapshotReader, SnapshotSelection,
+    DescriptorOutcome, DescriptorQuery, DescriptorRef, PageFamily, PageFilter, PageKey, QueryClass,
+    SnapshotError, SnapshotRangeInput, SnapshotReader, SnapshotSelection,
 };
 use purrdf_lex::allocation::Resident;
 
@@ -22,6 +24,8 @@ use purrdf_lex::allocation::Resident;
 pub enum ShardPageMode<'a> {
     /// Use eligible optional pages. A withheld page leaves the core scan in charge.
     Accelerator,
+    /// Use eligible optional pages without preloading planner statistics.
+    FixedPlan,
     /// Discover and verify every required claim for the probe's class.
     Required {
         /// Bounds on catalog traversal.
@@ -266,6 +270,7 @@ where
 
 #[derive(Clone, Copy)]
 pub(super) enum PageProbe<'a> {
+    Discovery,
     Pattern(NativePattern, Option<purrdf_core::AnnotationValueRange<'a>>),
     Path {
         graph: u64,
@@ -279,6 +284,46 @@ pub(super) enum AccessPlan {
     Core,
     Absent,
     Values(Vec<[u64; 4]>),
+}
+
+pub(super) enum PageOutcome<'a> {
+    Ready(AccessPlan),
+    Excluded(DomainExclusion<'a>, DescriptorRef),
+    Missing(Vec<MissingSnapshotBlock>),
+}
+
+impl PageOutcome<'_> {
+    pub(super) fn strict(
+        result: Result<Self, SnapshotError>,
+        grant: &Grant,
+    ) -> Result<AccessPlan, ShardQueryError> {
+        match result {
+            Ok(Self::Ready(plan)) => Ok(plan),
+            Ok(Self::Excluded(..)) => Ok(AccessPlan::Absent),
+            Ok(Self::Missing(missing)) => Err(grant
+                .account
+                .retain_missing(missing, ShardQueryError::Missing)),
+            Err(SnapshotError::DescriptorUnsupported { finding, missing }) => {
+                let unsupported =
+                    |missing| ShardQueryError::UnsupportedDescriptor { finding, missing };
+                Err(if missing.is_empty() {
+                    unsupported(None)
+                } else {
+                    grant
+                        .account
+                        .retain_missing(missing, |blocks| unsupported(Some(blocks)))
+                })
+            }
+            Err(SnapshotError::Selector) => Err(ShardQueryError::Selection),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Findings<'a> {
+    candidates: Option<Vec<[u64; 4]>>,
+    domain: Option<(DomainExclusion<'a>, DescriptorRef)>,
 }
 
 impl PageProbe<'_> {
@@ -311,18 +356,19 @@ impl PageProbe<'_> {
         }
     }
 
-    fn inspect(
+    fn inspect<'p>(
         self,
-        proof: &CertifiedPages,
+        proof: &'p CertifiedPages,
         io: &mut SnapshotReader<impl SnapshotRangeInput>,
         root: &DescriptorBlock,
         limit: usize,
         grant: &mut Grant,
-        candidates: &mut Option<Vec<[u64; 4]>>,
+        findings: &mut Findings<'p>,
     ) -> Result<DescriptorInspection, SnapshotError> {
         let scope = proof.scope();
         if self.applies(proof.family()) {
             match (self, proof.family()) {
+                (Self::Discovery, _) => return Err(SnapshotError::Selector),
                 (Self::Path { from, to, .. }, _) => {
                     if !proof.positive_path_candidate(io, root, from, to, limit)? {
                         return Ok(DescriptorInspection::Exclusion(scope));
@@ -354,16 +400,16 @@ impl PageProbe<'_> {
                     // The ordinary shard view produces SPOG order. Both predicate
                     // and graph are fixed, irrespective of the descriptor's key.
                     rows.sort_unstable();
-                    *candidates = Some(rows);
+                    findings.candidates = Some(rows);
                 }
                 (Self::Pattern(pattern, _), _) => {
                     let [s, _, o] = pattern.slots;
                     for (role, id) in [(1, s), (2, o)] {
                         if let Some(rank) = id
-                            && proof
-                                .scan(io, root, PageFilter::Domain(role, rank.get()), limit)?
-                                .is_empty()
+                            && let Some(exclusion) =
+                                DomainExclusion::check(proof, io, root, role, rank, limit)?
                         {
+                            findings.domain = Some((exclusion, proof.entry().descriptor));
                             return Ok(DescriptorInspection::Exclusion(scope));
                         }
                     }
@@ -374,28 +420,38 @@ impl PageProbe<'_> {
     }
 }
 
-impl PageAccess<'_> {
-    pub(super) fn accelerator(&self) -> bool {
-        matches!(self.mode, ShardPageMode::Accelerator)
+impl<'a> PageAccess<'a> {
+    fn certified(&self, entry: DescriptorRef) -> Option<&'a CertifiedPages> {
+        self.proofs
+            .iter()
+            .find(|proof| proof.entry().descriptor.same_claim(entry))
     }
 
-    pub(super) fn plan<R: SnapshotRangeInput, F, T>(
+    pub(super) fn accelerator(&self) -> bool {
+        matches!(
+            self.mode,
+            ShardPageMode::Accelerator | ShardPageMode::FixedPlan
+        )
+    }
+
+    pub(super) fn plan<R: SnapshotRangeInput>(
         &self,
-        op: &mut Operation<R, F, T>,
+        reader: &mut SnapshotReader<R>,
+        pages: &mut ShardPageEvidence,
         probe: PageProbe<'_>,
         limit: usize,
         grant: &mut Grant,
-    ) -> Result<AccessPlan, ShardQueryError> {
+    ) -> Result<PageOutcome<'a>, SnapshotError> {
         let entry;
         let invocation = match self.mode {
-            ShardPageMode::Accelerator => {
+            ShardPageMode::Accelerator | ShardPageMode::FixedPlan => {
                 let Some(proof) = self
                     .proofs
                     .iter()
                     .filter(|p| p.entry().requirement == 2 && probe.applies(p.family()))
                     .max_by_key(|p| p.family().codes())
                 else {
-                    return Ok(AccessPlan::Core);
+                    return Ok(PageOutcome::Ready(AccessPlan::Core));
                 };
                 entry = proof.entry();
                 DescriptorInvocation::Accelerator(core::slice::from_ref(&entry))
@@ -409,14 +465,14 @@ impl PageAccess<'_> {
             },
         };
         let class = match probe {
-            PageProbe::Pattern(..) => QueryClass::Pattern,
+            PageProbe::Discovery | PageProbe::Pattern(..) => QueryClass::Pattern,
             PageProbe::Path { .. } => QueryClass::Exists,
         };
         let mut missing = Ok(Vec::new());
         let mut rejection = None;
-        let mut candidates = None;
+        let mut findings = Findings::default();
         let result = self.selection.judge_descriptors(
-            &mut op.reader,
+            reader,
             DescriptorCore::unscanned(&self.selection.binding()),
             DescriptorQuery {
                 class,
@@ -424,21 +480,23 @@ impl PageAccess<'_> {
                 invocation,
             },
             |io, descriptor, root| {
-                let Some(proof) = self
-                    .proofs
-                    .iter()
-                    .find(|p| p.entry().descriptor.same_claim(descriptor))
-                else {
+                let Some(proof) = self.certified(descriptor) else {
                     return descriptor.inspect_uncertified_pages(io, root);
                 };
-                probe.inspect(proof, io, root, limit, grant, &mut candidates)
+                let outcome = probe.inspect(proof, io, root, limit, grant, &mut findings)?;
+                if matches!(outcome, DescriptorInspection::Exclusion(_))
+                    && let Some((_, entry)) = &mut findings.domain
+                {
+                    *entry = descriptor;
+                }
+                Ok(outcome)
             },
             |descriptor, effect| {
                 if descriptor.is_some() {
-                    op.pages.inspected = op.pages.inspected.saturating_add(1);
+                    pages.inspected = pages.inspected.saturating_add(1);
                 }
                 if let DescriptorEffect::Finding(finding) = effect {
-                    op.pages.first_finding.get_or_insert(finding);
+                    pages.first_finding.get_or_insert(finding);
                     if matches!(self.mode, ShardPageMode::Required { .. })
                         && let Ok(entries) = &mut missing
                     {
@@ -463,38 +521,31 @@ impl PageAccess<'_> {
                 }
             },
         )?;
-        let missing = missing?;
+        let missing = missing.map_err(SnapshotError::Storage)?;
         match result.outcome {
             DescriptorOutcome::Absent => {
-                op.pages.excluded = op.pages.excluded.saturating_add(1);
-                Ok(AccessPlan::Absent)
+                pages.excluded = pages.excluded.saturating_add(1);
+                Ok(match findings.domain {
+                    Some((exclusion, entry)) => PageOutcome::Excluded(exclusion, entry),
+                    None => PageOutcome::Ready(AccessPlan::Absent),
+                })
             }
             DescriptorOutcome::Incomplete => {
                 if !missing.is_empty() {
-                    return Err(grant
-                        .account
-                        .retain_missing(missing, ShardQueryError::Missing));
+                    return Ok(PageOutcome::Missing(missing));
                 }
-                if let Some(rows) = candidates {
-                    op.pages.value_candidates =
-                        op.pages.value_candidates.saturating_add(rows.len() as u64);
-                    return Ok(AccessPlan::Values(rows));
+                if let Some(rows) = findings.candidates {
+                    pages.value_candidates =
+                        pages.value_candidates.saturating_add(rows.len() as u64);
+                    return Ok(PageOutcome::Ready(AccessPlan::Values(rows)));
                 }
-                Ok(AccessPlan::Core)
+                Ok(PageOutcome::Ready(AccessPlan::Core))
             }
-            DescriptorOutcome::Unsupported => {
-                let finding = rejection.ok_or(ShardQueryError::Selection)?;
-                let unsupported =
-                    |missing| ShardQueryError::UnsupportedDescriptor { finding, missing };
-                Err(if missing.is_empty() {
-                    unsupported(None)
-                } else {
-                    grant
-                        .account
-                        .retain_missing(missing, |blocks| unsupported(Some(blocks)))
-                })
-            }
-            DescriptorOutcome::Failed | DescriptorOutcome::Exact => Err(ShardQueryError::Selection),
+            DescriptorOutcome::Unsupported => Err(SnapshotError::DescriptorUnsupported {
+                finding: rejection.ok_or(SnapshotError::Selector)?,
+                missing,
+            }),
+            DescriptorOutcome::Failed | DescriptorOutcome::Exact => Err(SnapshotError::Selector),
         }
     }
 }

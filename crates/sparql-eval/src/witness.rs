@@ -144,6 +144,25 @@ pub struct RelationWitness {
     entries: Option<crate::workspace::SharedWorkspace<WitnessEntries>>,
 }
 
+impl purrdf_hash::error::StructuredError for RelationAttestations {
+    purrdf_hash::error_visit! {
+        @record self { invocations, generations, incompleteness } => "sparql-relation-attestations" {
+            "invocations" => Unsigned(u128::from(self.invocations)),
+            "generations" => List(self.generations.iter().map(|g| purrdf_hash::error::ErrorValue::Record(g))),
+            "incompleteness" => List(self.incompleteness.iter().map(|reason| purrdf_hash::error::ErrorValue::Text(reason.as_str())))
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for RelationWitness {
+    purrdf_hash::error_visit! {
+        @record self { entries } => "sparql-relation-witness" {
+            "iris" => List(self.iter().map(|(iri, _)| purrdf_hash::error::ErrorValue::Text(iri))),
+            "attestations" => List(self.iter().map(|(_, value)| purrdf_hash::error::ErrorValue::Record(value)))
+        }
+    }
+}
+
 impl RelationWitness {
     /// The witness of a query that attested nothing, constructible in a `const` context
     /// so a receipt carrying it can keep its own `EMPTY` constant.
@@ -182,7 +201,7 @@ impl RelationWitness {
     /// renders this into a receipt, a log line, or a hash must get the same sequence on
     /// every machine and every run, or the artifact it produces stops being comparable
     /// with the one produced beside it.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &RelationAttestations)> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &RelationAttestations)> {
         self.entries
             .as_deref()
             .map_or(&[][..], |entries| &entries[..])

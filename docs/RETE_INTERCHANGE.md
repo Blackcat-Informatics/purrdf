@@ -10,14 +10,24 @@ not claim, and which upstream reader it is qualified against.
 
 ## Scope
 
-This document and `purrdf_rdf::rete_export` define and qualify the export: the
-mapping, the graph selection, the loss policy and report, and the publication
-metadata. The qualification serves the `.rete` file from a range host local to
-the test. Publishing a `.rete` file through the range host of the snapshot
-endpoint, and running the reader against that published URL, belong to the
-snapshot endpoint and are not delivered here. Nothing in this repository
-publishes a `.rete` file, and no caller outside the qualification calls the
-export yet.
+The export in `purrdf_rdf::rete_export` defines the mapping, graph selection,
+loss policy, loss report and publication metadata. The reader qualification
+below uses a test-local loopback host. Its measurements cover that fixture
+and host only.
+
+The [site host](../crates/cli/README.md#query-exports) calls the exporter
+through `purrdf_validate::site::Release::publish`. It reconstructs the
+lossless dump of the entire approved projection and checks both the dump
+and the external builder output against the approved receipt. It serves
+`/published/<output_digest>.rete` under the same origin and grant as the
+native publication. Each read passes through `HttpObject::reply`. Remove
+the export from the policy and reload to withdraw its routes.
+
+The [live site example](../crates/cli/examples/serve_sites/export.rs)
+uses the qualified reader with an empty cache for each query. It records
+requests through a loopback proxy that supplies the site's virtual host,
+compares the answers with the selected fold and exercises withheld ranges
+and withdrawal. Run it separately from the reader qualification.
 
 ## Contract
 
@@ -44,6 +54,21 @@ export yet.
 - `ReteDump::metadata` states, for a built `.rete` file, the digest of the GTS
   snapshot, the audience, the mapping version, the selection, the digest of
   the dump and the digest of the `.rete` bytes.
+
+## Serving an export
+
+Compute `ReteBinding::gts_digest` over the original GTS bytes with BLAKE3.
+Keep the binding and loss report under the same grant as their source.
+Build the dump with the qualified reader and retain `dump.metadata(&rete)`
+with the resulting bytes. Assign an immutable URL such as
+`/public/release-a/graph.rete` only when every byte is public.
+Serve it as `application/octet-stream` with the quoted output digest as
+its strong ETag. Bind `HttpObject::new(&rete, &metadata.audience)`.
+Check the URL and the current grant for that audience on every request.
+Use `Cache-Control: private, no-store` for a restricted audience.
+Never mount a source archive, working directory or private dump under
+the public export path. Publish new versions at distinct URLs because
+the reader can issue multiple requests without a validator.
 
 ## Mapping
 
@@ -134,6 +159,5 @@ A host that serves every range gets the right count from the same file.
   proof of the snapshot.
 - Any reader other than the one in the table, and any other upstream format
   version.
-- The range host of the snapshot publication. The qualification serves the
-  file from its own host; the file served is the exported `.rete` only, and no
-  GTS working file is reachable from it.
+- Deployment at a public endpoint. The qualification exposes only the
+  selected `.rete` bytes on a local URL.

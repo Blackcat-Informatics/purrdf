@@ -342,6 +342,13 @@ The passive observed-defect controls use the unchanged
 The native whole, forward and sparse observations use the
 [comparison protocol](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md)
 and [fixture input definitions](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/README.md).
+Site admission and route selection follow
+[the application guide, sections 5.11 and 7.5](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/GUIDE-applications.md).
+The native host example reads the
+[site releases and trust inputs](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/examples/INDEX.md#site-release)
+from a separate checkout.
+Host isolation follows the AT Protocol
+[domain guidance for production](https://atproto.com/guides/going-to-production#domain-names).
 The recovery scanner follows
 [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P1.md).
 The structural closing index fixtures `P7/idx-structural-index.index.bin`,
@@ -395,6 +402,12 @@ The depth bound and its refusal follow
 at the same revision.
 The native publication fixtures in `crates/gts/tests/fixtures/v2/proposals/snapshot-publication`
 come verbatim from the [publication corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/837b112b33694dae8951dab5ef367c5ae27a321e/vectors/v2/proposals/snapshot-publication).
+The HTTP replay uses the public registry 3 source and publication from
+`crates/gts/tests/golden/snapshot/publication.bin`. The dictionary, quad
+pages and manifest match the standalone layout in the
+[publication vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P10/snapshot-publication).
+The source state, catalog and publication use the local registry 3 pins.
+The detached derivation uses the registry 3 fixture and a public test key.
 Publication, catalog selection, P4 ranges and signed assertion segments follow
 [P10 sections 5 and 10](https://github.com/Blackcat-Informatics/gmeow-gts/blob/e26896aa92a2af7aa695caacd9260687e9bc2b5b/docs/v2/P10.md).
 The full-span parity writer uses the field, matrix and shard geometry of P5

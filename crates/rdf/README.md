@@ -334,6 +334,15 @@ SELECT ?file ?digest ?offset WHERE {
 } ORDER BY ?file ?offset
 ```
 
+Use `gts::query_gts_attachments_governed` with an additional
+`QueryGovernors` argument to meter SPARQL execution. Read limits
+still cover preparation and the search for each distinct digest.
+The outer evidence describes the file scan. The governed result
+includes consumption, registered predicates and a separate record
+for each relation invoked. A trip preserves its cause and the
+partial answer bound. A missing body for a requested search
+prevents evaluation.
+
 The binding relation pairs each visible named term with its lowercase
 hexadecimal blob digest as a simple literal. The search relation pairs
 each distinct digest with its overlapping zero-based byte offsets as
@@ -424,6 +433,9 @@ compare against full body, statement and relation scans under identical visibili
 
 ## Querying public GTS snapshot shards
 
+Shard evidence records `public` as the audience of this access path.
+The host authorizes every input and subsequent range read independently.
+
 For complete byte buffers, call `gts::ShardArchive::certify`. Supply
 the authorized history identifier, the visible or whole projection,
 the set file and every member. Each `ShardFile` pairs a publication
@@ -455,7 +467,117 @@ certificate must verify before the handle becomes available. Choose
 contains the complete SPARQL answer and the evidence described below.
 An operational failure publishes no rows.
 
+`ShardQueries::query_governed` runs the same strict query in any of
+the three page modes. Supply `QueryGovernors` to account for evaluator
+work alongside the range workspace and transport limits. A complete
+result or resource trip carries both receipts. A trip also records the
+partial answer and its bound. A deadline, cancellation or missing
+required input returns an error with the original cause.
+
+### SPARQL witnesses
+
+Use `purrdf_validate::shard_query::ShardPlan::prepare` for a basic graph
+pattern under SELECT, SELECT DISTINCT, ASK or ungrouped COUNT(*).
+The pattern can have one GRAPH scope and an outer FILTER with one
+single-triple EXISTS or NOT EXISTS. It can join one VALUES table if all
+columns appear together in a triple, including its graph position.
+Each duplicate input contributes its own witnesses. UNDEF leaves the
+variable free for that scan. Slots accept variables, IRIs and
+literals, including directional strings. Variables can bind triple terms.
+Other algebra, including explicit triple patterns inside terms, returns
+`gts-shard-algebra`. Use the ordinary query method for that algebra.
+
+Call `ShardQueries::query_evidence` with the plan, mode and range
+workspace, or pass a fresh view and compound limits to
+`ShardPlan::evaluate`. Choose `core` to scan the core indexes alone.
+Each primitive is a pattern scan, including scans under ASK, EXISTS and
+COUNT. Required descriptor discovery uses the pattern query class for those
+scans. The composition derives existence and counts from their witnesses.
+It does not invoke a count, existence or text descriptor directly.
+In `accelerator` mode the fixed plan skips statistics at setup.
+Use `ShardPageMode::FixedPlan` for the same behavior on a fresh view.
+An unavailable optional domain page leaves
+the core scan in charge. In `required` mode, discovery runs even on a
+dictionary miss. Withheld required blocks leave the probe incomplete.
+An unsupported required claim returns a typed error. A verified domain
+exclusion can avoid a quad scan only for the selected graph, predicate
+and bound role. Workspace covers range caches.
+The row ceiling covers the VALUES table, each scan, intermediate bag
+and undecided bag.
+The work ceiling bounds scan consultations and candidate pairs separately.
+The transcript and solution storage are outside the cache account.
+This composition uses these limits directly. It does not charge the
+SPARQL evaluator's governor schedule.
+
+The result binds the exact UTF-8 query text by its BLAKE3 digest.
+The step list includes skipped operations, even when an empty VALUES
+table decides the answer without a probe. The result includes the
+selection and traffic receipt and the observed bag. Each solution pairs variable names with global ranks and lists the
+zero-based consultation indices supporting it. Each index selects a
+request in `requests` and an answer in `scans`. The request names the
+step, substituted slots and each member interval with its publication
+and manifest. A dictionary miss can decide a request without starting
+a quad scan. The request counts complete reuse and shared incomplete
+probes separately. The ordered `reads` list associates each range
+attempt with a consultation, publication, offset, length and physical
+request count. The request limit bounds logical attempts including cache
+hits and separately bounds physical callbacks. Direct inputs use the
+logical interval. Declared objects list nested carrier and external
+callbacks in `objects`, including unsuccessful attempts.
+A served range can still fail verification. Inspect
+`expected` for its parent pin and `verified` for the frame check.
+The locator and close have no parent pin. A failed evidence query retains
+attempted reads on the diagnostic cause, including when a later step
+reaches the scan ceiling. In Python and JavaScript, an exception from
+the range callback is chained to that diagnostic.
+Each answer records verified digests,
+missing extents and rows in subject, predicate, object, graph rank order.
+Graph zero is the default graph. Keep the selection with every rank.
+Distinct witnesses can have identical projected bindings. Consult
+`complete` before treating a bag as exhaustive. An undecided correlation
+remains separate. A positive ASK carries one witness proof. An empty partial
+bag leaves ASK undecided and its count supplies only a lower bound.
+
+After certification, `release_member` frees a member publication for
+every state it serves. It returns false if those bytes are unavailable.
+Restore resident bytes by certifying a fresh handle. The ordinary query method
+fails if it needs that member. A core evidence query records its missing
+interval. A range provider can withhold a block by returning `Ok(None)`.
+Its authenticated location then identifies the missing block. A failed
+read, invalid proof or exhausted resource limit returns a diagnostic.
+
 ### Range-backed views
+
+Use `ShardArchive::receipt` after local certification to persist the strict
+RDF result. Pin the exact bytes through an independent authority. Supply
+that authority, the receipt, the authorized set identity and the set file
+to `ShardArchive::reopen`. The authority must attest the complete strict
+RDF result. A signature over a member or publication alone is insufficient.
+The record starts with the [public reconstruction](../gts/README.md)
+prefix. The strict extension contains ASCII `RDF12`, version byte 1,
+the eight-byte big-endian set length, its 32-byte BLAKE3 digest, a
+triple-term flag (0 or 1) and the distinct datatype IRIs in increasing
+UTF-8 byte order, each terminated by a zero byte.
+
+Reopening checks the exact file, resolves the datatype ranks and retains
+core access only. Authorize currentness separately. Supply member ranges
+as needed. Missing deciding blocks still prevent complete answers.
+
+For Python and JavaScript, provide the approval as UTF-8 JSON bytes
+from a trusted authority. The object contains `history`, `publication`,
+`state`, `dataset`, `manifest` and `receipt_sha256` as lowercase hex
+strings of 64 digits each. Supply `projection` as `visible` or `whole`.
+The publication and manifest identify the set. The SHA-256 digest
+covers the complete receipt including the strict extension. Never
+derive the approval from untrusted download metadata. The encoded
+input limit covers the set, receipt and approval together.
+
+Call `ShardArchive::view_with_members` to reuse the local set and proof
+while fetching every member through your resolver. Authorize the requested
+publication for each operation. For HTTP, pass its pinned extent, strong
+entity tag and conditional GET callback to `HttpSnapshot::bind`. The view
+uses one transport budget across the local set and all member reads.
+An unavailable member stays unavailable even when local bytes remain.
 
 Call `gts::StrictShardProjection::certify` with the reconstructed native shard
 set, its certificate, the selected P3 projection and a dictionary reader.

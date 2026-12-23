@@ -390,6 +390,8 @@ impl SnapshotSelection {
     /// inspection callback. Check the grammar, selected binding and
     /// the law for the original query. Report an unavailable payload or detail
     /// with its location. An assertion alone never establishes coverage.
+    /// Descriptor coverage requires the public audience (code 1). A matching
+    /// query and assertion cannot select another audience for a public manifest.
     /// The observation callback receives each consulted claim and its effect.
     /// Failures of class discovery are reported without an entry.
     ///
@@ -432,7 +434,11 @@ impl SnapshotSelection {
                     let block = descriptor.read_payload(reader)?;
                     inspect(reader, descriptor, &block)
                 },
-                |scope| scope.covers(self.binding(), self.dataset(), query.audience, descriptor),
+                |scope| {
+                    !self.manifest().is_private()
+                        && query.audience == 1
+                        && scope.covers(self.binding(), self.dataset(), query.audience, descriptor)
+                },
             )?;
             observe(Some(descriptor), effect);
             Ok::<_, SnapshotError>(())

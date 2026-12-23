@@ -378,8 +378,10 @@
  * Adds `purrdf_secure_profiles` and `purrdf_secure_profile_admit`, which read the
  * four versioned secure profiles and admit lowered budgets. No existing signature
  * changes, and no profile applies unless a caller selects one.
+ *
+ * ABI 0.24.0 exposes `purrdf_gts_shard_query_v1` for public P10 evidence queries.
  */
-#define PURRDF_ABI_MINOR 23
+#define PURRDF_ABI_MINOR 24
 
 /**
  * ABI patch version. Reset to `0` by the MINOR bump documented above.
@@ -1387,6 +1389,29 @@ typedef struct {
      */
     size_t trusted_keys_supplied;
 } PurrdfGtsAuthenticationEvidenceV1;
+
+/**
+ * Borrowed input for a certified shard query. The name is an exact UTF-8
+ * identifier without a terminator. The library performs no path lookup.
+ */
+typedef struct {
+    /**
+     * Name in the authorized request document.
+     */
+    const uint8_t *name;
+    /**
+     * Name byte length.
+     */
+    size_t name_len;
+    /**
+     * Immutable publication or source.
+     */
+    const uint8_t *bytes;
+    /**
+     * File byte length.
+     */
+    size_t len;
+} PurrdfGtsShardInputV1;
 
 /**
  * A fixed projection of the kernel's eight currently named resource dimensions.
@@ -2964,6 +2989,30 @@ int32_t purrdf_from_gts_authenticated_v1(const uint8_t *bytes,
                                          PurrdfDataset **out_dataset,
                                          PurrdfGtsAuthenticationEvidenceV1 *out_evidence,
                                          PurrdfError **out_error);
+
+/**
+ * Certify a public shard set and evaluate a SPARQL evidence request.
+ *
+ * Supply trusted request JSON and a table of files in request order,
+ * publication followed by source for each pair, beginning with the set.
+ * The request carries the history, projection, file pins, query, page mode,
+ * page parameters, workspace and output ceilings. Successful output is the
+ * structured witness JSON, including incomplete coverage and count bounds.
+ * Release it with `purrdf_buffer_free`. An invalid request, untrusted file,
+ * unsupported query or storage refusal leaves the output unchanged.
+ *
+ * # Safety
+ * Supply aligned initialized inputs readable for their stated lengths,
+ * including every nested byte range, throughout this call. Output locations
+ * must be writable, disjoint from all input and distinct from one another.
+ */
+int32_t purrdf_gts_shard_query_v1(const uint8_t *request,
+                                  size_t request_len,
+                                  const PurrdfGtsShardInputV1 *files,
+                                  size_t file_count,
+                                  const PurrdfGtsReadLimits *limits,
+                                  PurrdfBuffer **out_buffer,
+                                  PurrdfError **out_error);
 
 /**
  * Write a frozen dataset to canonical GTS v1 bytes under `profile`

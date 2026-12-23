@@ -106,13 +106,21 @@ pub(super) fn evaluate(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+/// Classification used by the Files profile to validate an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    /// Regular file with a content binding.
     RegularFile,
+    /// Directory, including the root.
     Directory,
+    /// Symbolic link with a link target.
     SymbolicLink,
+    /// Hard link to a regular entry.
     HardLink,
+    /// Character or block device.
     Device,
+    /// FIFO or socket.
     Other,
 }
 

@@ -13,6 +13,7 @@ pub use archive::{ShardArchive, ShardFile};
 pub use terms::ShardTermGuard;
 
 use core::{fmt, num::NonZeroU64};
+use purrdf_gts::v2::snapshot::native::compound;
 use std::sync::Mutex;
 
 use purrdf_core::{
@@ -33,7 +34,7 @@ use purrdf_lex::allocation::{Memory, Resident, Shared, StorageError};
 use super::dataset_from_gts_v2_snapshot;
 use crate::{RdfDiagnostic, TermValue};
 use account::{Account, Grant};
-use pages::{AccessPlan, PageAccess, PageProbe};
+use pages::{AccessPlan, PageAccess, PageOutcome, PageProbe};
 pub use pages::{ShardPageEvidence, ShardPageMode};
 pub use probes::ShardScanEvidence;
 use probes::{Active, Probes, Rows, SubjectCursor};
@@ -79,6 +80,7 @@ pub struct ShardQueryEvidence {
 impl purrdf_hash::error::StructuredError for ShardQueryEvidence {
     purrdf_hash::error_visit! {
         @record self { selection, traffic, pages, scans, live_bytes, peak_bytes } => "gts-shard-query-evidence" {
+            "audience" => Code("public"),
             "history" => Bytes(&self.selection.history),
             "publication" => Bytes(&self.selection.publication),
             "state" => Bytes(&self.selection.state),
@@ -105,6 +107,8 @@ impl purrdf_hash::error::StructuredError for ShardQueryEvidence {
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum ShardQueryError {
+    /// Authentication of a previous complete reconstruction failed.
+    Receipt(purrdf_core::SegmentedError),
     /// The certificate, source and requested publication disagree.
     Selection,
     /// A required descriptor lacks a supported coverage law or payload.
@@ -120,6 +124,8 @@ pub enum ShardQueryError {
     Normalization,
     /// A range, framing or authentication operation failed.
     Native(Shared<SnapshotError>),
+    /// A compound query could not establish its scan or respect its limits.
+    Compound(Shared<compound::Refusal>),
     /// Required member intervals or authenticated blocks could not be obtained.
     Incomplete(Shared<Vec<MissingShard>>),
     /// Required dictionary, graph or descriptor pages could not be obtained.
@@ -139,8 +145,10 @@ pub enum ShardQueryError {
 impl fmt::Display for ShardQueryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Receipt(e) => e.fmt(f),
             Self::Rdf(e) => e.fmt(f),
             Self::Native(e) => e.fmt(f),
+            Self::Compound(e) => e.fmt(f),
             Self::Incomplete(v) => write!(f, "{} deciding shard interval(s) unavailable", v.len()),
             Self::Missing(v) => write!(f, "{} deciding snapshot block(s) unavailable", v.len()),
             Self::Capacity => f.write_str("snapshot query capacity exceeded"),
@@ -163,7 +171,9 @@ impl fmt::Display for ShardQueryError {
 impl std::error::Error for ShardQueryError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Receipt(e) => Some(e),
             Self::Native(e) => Some(&**e),
+            Self::Compound(e) => Some(&**e),
             Self::Rdf(e) => Some(&**e),
             Self::Storage(e) => Some(e),
             _ => None,
@@ -178,10 +188,11 @@ impl From<SnapshotError> for ShardQueryError {
         }
     }
 }
-purrdf_lex::variant_from!(ShardQueryError { Storage(StorageError) });
+purrdf_lex::variant_from!(ShardQueryError { Storage(StorageError), Receipt(purrdf_core::SegmentedError) });
 
 impl purrdf_hash::error::StructuredError for ShardQueryError {
     purrdf_hash::error_visit! {
+        Receipt(e) => "gts-shard-query-receipt" { "cause" => Cause(e) },
         Selection => "gts-shard-query-selection" {},
         UnsupportedDescriptor { finding, missing } => "gts-shard-query-unsupported-descriptor" {
             "finding" => Text(finding.code()),
@@ -190,6 +201,7 @@ impl purrdf_hash::error::StructuredError for ShardQueryError {
         Normalization => "gts-shard-query-normalization" {},
         Rdf(e) => "gts-shard-query-rdf" { "cause" => Cause(&**e) },
         Native(e) => "gts-shard-query-native" { "cause" => Cause(&**e) },
+        Compound(e) => "gts-shard-query-compound" { "cause" => Cause(&**e) },
         Incomplete(m) => "gts-shard-query-incomplete" {
             "missing_intervals" => Unsigned(m.len() as u128),
             "entries" => List(m.iter().map(|e| purrdf_hash::error::ErrorValue::Record(e)))
@@ -298,6 +310,19 @@ impl StrictShardProjection {
         memory.reserve(&mut sorted, names.len())?;
         sorted.extend(names.into_keys());
         sorted.sort_unstable();
+        Self::bind(set, trust, reader, sorted, triples)
+    }
+
+    fn bind<R: SnapshotRangeInput>(
+        set: &NativeShardSet,
+        trust: CertifiedShardSet,
+        reader: &mut SnapshotReader<R>,
+        sorted: Vec<&str>,
+        triples: bool,
+    ) -> Result<Self, ShardQueryError> {
+        let id = trust.identity();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
         let dictionary = set.dictionary(&trust)?;
         let mut datatypes = Vec::new();
         memory.reserve(&mut datatypes, sorted.len())?;
@@ -352,8 +377,10 @@ pub struct ShardQueryLimits {
     pub transport: SnapshotBounds,
     /// Maximum materialized rows of a single probe.
     pub rows: usize,
-    /// Maximum charge for caches, terms, result rows, retained missing-data evidence and evaluator workspace.
-    /// Native per-scan block, translation and evidence scratch are outside this account.
+    /// Maximum charge for range caches and member transports. Strict SPARQL
+    /// also charges terms, result rows, missing-data evidence and evaluator workspace.
+    /// Native block and translation scratch, compound scans and their solution
+    /// bags use separate transport and composition limits.
     pub workspace: u64,
 }
 
@@ -531,11 +558,15 @@ where
                 return Ok(rows);
             }
             let plan = match &self.pages {
-                Some(pages) => pages.plan(
-                    op,
-                    PageProbe::Pattern(pattern, range),
-                    self.limits.rows,
-                    &mut grant,
+                Some(pages) => PageOutcome::strict(
+                    pages.plan(
+                        &mut op.reader,
+                        &mut op.pages,
+                        PageProbe::Pattern(pattern, range),
+                        self.limits.rows,
+                        &mut grant,
+                    ),
+                    &grant,
                 )?,
                 None => AccessPlan::Core,
             };
@@ -764,8 +795,18 @@ where
             to: o.get(),
         };
         self.read(|op| {
+            let mut grant = self.account.grant();
             Ok(matches!(
-                pages.plan(op, probe, self.limits.rows, &mut self.account.grant())?,
+                PageOutcome::strict(
+                    pages.plan(
+                        &mut op.reader,
+                        &mut op.pages,
+                        probe,
+                        self.limits.rows,
+                        &mut grant
+                    ),
+                    &grant
+                )?,
                 AccessPlan::Absent
             ))
         })
@@ -898,5 +939,95 @@ where
                 evidence,
             },
         }
+    }
+}
+
+/// Proof-bearing core scans of one strictly certified public projection.
+/// Use a fresh view for each operation. Only a certified exclusion can
+/// decide absence before the corresponding core scan.
+pub trait ShardScans:
+    FallibleDatasetView<Id = ShardTermId, Error = ShardQueryError, Evidence = ShardQueryEvidence>
+{
+    /// Return the binding of the global dictionary used for every step.
+    fn scan_source(&self) -> compound::ScanSource;
+
+    /// Compose the actual range scans and retain global rank witnesses.
+    /// The transport cache uses the view's workspace. Separate row, scan
+    /// and pair limits bound the returned proof and intermediate bags.
+    ///
+    /// # Errors
+    /// Refuses an unsupported descriptor, a mismatched binding, a resource limit,
+    /// or a failed read. A withheld extent yields incomplete evidence.
+    fn compose<'q>(
+        &self,
+        first: compound::Driver<'q, '_>,
+        steps: &[compound::Step<'q>],
+        limits: compound::Limits,
+    ) -> Result<compound::Solutions<'q>, ShardQueryError>;
+}
+
+impl<R: SnapshotRangeInput, F, T: SnapshotRangeInput> ShardScans for ShardDatasetView<'_, R, F, T>
+where
+    F: FnMut(&ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
+{
+    fn scan_source(&self) -> compound::ScanSource {
+        self.proof.trust.into()
+    }
+
+    fn compose<'q>(
+        &self,
+        first: compound::Driver<'q, '_>,
+        steps: &[compound::Step<'q>],
+        mut limits: compound::Limits,
+    ) -> Result<compound::Solutions<'q>, ShardQueryError> {
+        limits.rows = limits.rows.min(self.limits.rows);
+        self.read(|op| {
+            let bag = compound::evaluate_shards(
+                first,
+                steps,
+                limits,
+                self.set,
+                &self.proof.trust,
+                &mut op.reader,
+                |reader, pattern| {
+                    let Some(pages) = &self.pages else {
+                        return Ok(compound::Probe::Core);
+                    };
+                    let probe = pattern.map_or(PageProbe::Discovery, |pattern| {
+                        PageProbe::Pattern(pattern, None)
+                    });
+                    match pages.plan(
+                        reader,
+                        &mut op.pages,
+                        probe,
+                        limits.rows,
+                        &mut self.account.grant(),
+                    )? {
+                        PageOutcome::Ready(AccessPlan::Core) => Ok(compound::Probe::Core),
+                        PageOutcome::Ready(_) => Err(SnapshotError::Selector),
+                        PageOutcome::Excluded(exclusion, entry) => {
+                            Ok(compound::Probe::Excluded(exclusion, entry))
+                        }
+                        PageOutcome::Missing(blocks) => Ok(compound::Probe::Missing(blocks)),
+                    }
+                },
+                |member| op.members.resolve(member),
+            )
+            .map_err(|cause| {
+                Shared::try_new(cause)
+                    .map_or(ShardQueryError::Allocation, ShardQueryError::Compound)
+            })?;
+            let counters = &mut op.probes.evidence;
+            for (scan, request) in bag.scans().iter().zip(bag.requests()) {
+                // A global dictionary miss decides the request before
+                // any quad scan starts, including on a reused request.
+                if let compound::Scan::Shards(answer) = scan {
+                    counters.started = counters.started.saturating_add(1);
+                    counters.reused = counters.reused.saturating_add(request.reused);
+                    counters.rows = counters.rows.saturating_add(answer.rows.len() as u64);
+                }
+            }
+            Ok(bag)
+        })
     }
 }

@@ -9,8 +9,12 @@ use super::{
     ShardAnswer,
 };
 use crate::v2::fields::push;
-use crate::v2::snapshot::{AcceptedSnapshot, ProjectionVariant, SnapshotError};
+use crate::v2::snapshot::{
+    AcceptedSnapshot, CertifiedPages, DescriptorRef, DescriptorScope, ProjectionVariant,
+    SnapshotError, SnapshotLocation, SnapshotRangeInput, SnapshotRead, SnapshotReader,
+};
 use core::num::NonZeroU64;
+use purrdf_hash::error::{ErrorValue, StructuredError};
 
 /// A public projection under the P3 law and BLAKE3 state names.
 /// Different physical layouts can serve the same projection.
@@ -51,6 +55,8 @@ impl From<CertifiedShardSet> for ScanSource {
 pub enum Slot<'a> {
     /// One global dictionary rank.
     Term(NonZeroU64),
+    /// Resolve a dictionary constant when its certified shard scan runs.
+    Key(super::NativeTermKey<'a>),
     /// A repeated name requires exact rank equality. A graph variable excludes the default graph.
     Variable(&'a str),
     /// The default graph. Only permitted in the fourth position.
@@ -64,6 +70,20 @@ pub struct Pattern<'a> {
     pub source: ScanSource,
     /// Constants and shared variables in global rank space.
     pub slots: [Slot<'a>; 4],
+}
+
+/// One VALUES row aligned to the four positions of its driving pattern.
+/// A missing key leaves that slot unchanged, including UNDEF cells.
+pub type Restrictions<'a> = [Option<super::NativeTermKey<'a>>; 4];
+
+/// The initial scan with optional input mappings. Every bound cell
+/// restricts a variable position. Keep all duplicates in input order.
+#[derive(Debug, Clone, Copy)]
+pub struct Driver<'a, 'v> {
+    /// The source and variable names retained in the output.
+    pub pattern: Pattern<'a>,
+    /// No table means one unconstrained scan. An empty table yields no rows.
+    pub values: Option<&'v [Restrictions<'a>]>,
 }
 
 /// A left-to-right step over verified solution mappings.
@@ -86,6 +106,140 @@ pub enum Step<'a> {
     },
 }
 
+/// The input to one proof index, after applying the driver restriction
+/// or outer substitution and before looking up dictionary keys.
+#[derive(Debug)]
+pub struct Request<'a> {
+    /// Zero denotes the driver. Later steps follow plan order.
+    pub step: usize,
+    /// Subject, predicate, object and graph in the certified global space.
+    pub slots: [Slot<'a>; 4],
+    /// Members requested by [evaluate_shards], including withheld members.
+    pub members: Vec<Partition>,
+    /// Additional exact probes served by this consultation.
+    pub reused: u64,
+    /// Additional mappings sharing this incomplete consultation.
+    pub shared_incomplete: u64,
+}
+
+/// One physical member in the set's partition order.
+#[derive(Debug)]
+pub struct Partition {
+    /// Global fences in the set's declared order.
+    pub interval: super::ShardInterval,
+    /// Immutable member publication.
+    pub publication: [u8; 32],
+    /// Local manifest selected in the publication.
+    pub manifest: [u8; 32],
+}
+
+impl StructuredError for Partition {
+    purrdf_hash::error_visit! {
+        @record self { interval, publication, manifest } => "gts-partition" {
+            "interval" => Record(&self.interval),
+            "publication" => Bytes(&self.publication),
+            "manifest" => Bytes(&self.manifest)
+        }
+    }
+}
+
+impl StructuredError for super::NativeTermKey<'_> {
+    purrdf_hash::error_visit! {
+        Iri(text) => "gts-key-iri" { "iri" => Text(text) },
+        Literal(text, form, qualifier) => "gts-key-literal" {
+            "lexical" => Text(text), "form" => Unsigned(*form as u128), "qualifier" => Text(qualifier)
+        },
+        Blank(index) => "gts-key-blank" { "position" => Unsigned(u128::from(*index)) },
+        Triple(depth, ranks) => "gts-key-triple" {
+            "depth" => Unsigned(u128::from(depth.get())),
+            "ranks" => List(ranks.iter().map(|rank| ErrorValue::Unsigned(u128::from(rank.get()))))
+        }
+    }
+}
+
+impl StructuredError for Slot<'_> {
+    purrdf_hash::error_visit! {
+        Term(rank) => "gts-slot-rank" { "rank" => Unsigned(u128::from(rank.get())) },
+        Key(key) => "gts-slot-key" { "key" => Record(key) },
+        Variable(name) => "gts-slot-variable" { "name" => Text(name) },
+        DefaultGraph => "gts-slot-default" {}
+    }
+}
+
+impl StructuredError for Request<'_> {
+    purrdf_hash::error_visit! {
+        @record self { step, slots, members, reused, shared_incomplete } => "gts-consultation-request" {
+            "step" => Unsigned(self.step as u128),
+            "slots" => List(self.slots.iter().map(|s| ErrorValue::Record(s))),
+            "members" => List(self.members.iter().map(|m| ErrorValue::Record(m))),
+            "reused" => Unsigned(u128::from(self.reused)),
+            "shared_incomplete" => Unsigned(u128::from(self.shared_incomplete))
+        }
+    }
+}
+
+/// Result of consulting the selected descriptor policy before a quad scan.
+#[derive(Debug)]
+pub enum Probe<'a> {
+    /// Use the unmodified core result.
+    Core,
+    /// A certified domain excluded a bound role after all required checks.
+    Excluded(DomainExclusion<'a>, DescriptorRef),
+    /// Required discovery could not read these deciding blocks.
+    Missing(Vec<super::MissingSnapshotBlock>),
+}
+
+/// A bound rank absent from an independently certified domain.
+#[derive(Clone, Copy, Debug)]
+pub struct DomainExclusion<'a> {
+    proof: &'a CertifiedPages,
+    role: u64,
+    rank: u64,
+}
+
+impl<'a> DomainExclusion<'a> {
+    /// Check a subject (1) or object (2) against the complete domain.
+    /// A present rank returns no exclusion.
+    ///
+    /// # Errors
+    /// Returns a domain, transport or resource error if inspection fails.
+    pub fn check(
+        proof: &'a CertifiedPages,
+        io: &mut SnapshotReader<impl SnapshotRangeInput>,
+        root: &crate::v2::snapshot::DescriptorBlock,
+        role: u64,
+        rank: NonZeroU64,
+        limit: usize,
+    ) -> Result<Option<Self>, SnapshotError> {
+        use crate::v2::snapshot::{PageFamily, PageFilter};
+        if !matches!(proof.family(), PageFamily::Domains(..)) || !matches!(role, 1 | 2) {
+            return Err(SnapshotError::Selector);
+        }
+        let rank = rank.get();
+        let mut present = false;
+        proof.visit(io, root, PageFilter::Domain(role, rank), limit, |_| {
+            present = true;
+            Ok(())
+        })?;
+        Ok((!present).then_some(Self { proof, role, rank }))
+    }
+}
+
+/// A certified role-domain exclusion for one consultation.
+#[derive(Debug)]
+pub struct DomainProof {
+    /// Scope of the authorized descriptor.
+    pub scope: DescriptorScope,
+    /// Actual descriptor location in this invocation.
+    pub entry: DescriptorRef,
+    /// Domain role, one for subject and two for object.
+    pub role: u64,
+    /// Absent global rank.
+    pub rank: u64,
+    /// Dictionary proofs for the resolved constants.
+    pub verified: Vec<[u8; 32]>,
+}
+
 /// One primitive answer, retained with all deciding and missing block identities.
 #[derive(Debug)]
 pub enum Scan {
@@ -93,6 +247,8 @@ pub enum Scan {
     Native(NativeAnswer<[u64; 4]>),
     /// One shard set after translation to global ranks.
     Shards(ShardAnswer),
+    /// Certified negative with page pins in the consultation's reads.
+    Domain(Box<DomainProof>),
 }
 
 impl Scan {
@@ -101,6 +257,16 @@ impl Scan {
         source: ScanSource,
     ) -> Result<(NativeAnswerGrade, &[[u64; 4]]), SnapshotError> {
         let (grade, rows, manifest, missing) = match self {
+            Self::Domain(proof) => {
+                if proof.scope.manifest != source.manifest
+                    || proof.scope.state != source.state
+                    || proof.scope.dataset != source.dataset
+                    || proof.scope.variant != source.variant
+                {
+                    return Err(SnapshotError::Selector);
+                }
+                return Ok((NativeAnswerGrade::Absent, &[]));
+            }
             Self::Native(a) => (
                 a.grade,
                 &a.rows,
@@ -211,7 +377,7 @@ impl<'a> Pattern<'a> {
 
     fn native(self) -> Result<NativePattern, SnapshotError> {
         let [s, p, o, g] = self.slots;
-        if [s, p, o].contains(&Slot::DefaultGraph) {
+        if self.slots[..3].iter().any(|v| matches!(v, Slot::Key(_))) {
             return Err(SnapshotError::Structure);
         }
         Ok(NativePattern {
@@ -224,6 +390,7 @@ impl<'a> Pattern<'a> {
             }),
             graph: match g {
                 Slot::DefaultGraph => NativeGraphScope::Default,
+                Slot::Key(_) => return Err(SnapshotError::Structure),
                 Slot::Term(id) => NativeGraphScope::Named(id),
                 Slot::Variable(_) => NativeGraphScope::NamedOnly,
             },
@@ -278,11 +445,25 @@ pub enum Refusal {
     Unsupported(usize),
     /// This consultation failed. No result survives a consulted failure.
     Failed(usize, SnapshotError),
+    /// A shard operation failed after range access began.
+    Physical(Box<Self>, Vec<SnapshotRead>),
     /// The operation exceeded its bounds or encountered an invalid pattern.
     Evaluation(SnapshotError),
 }
 
 purrdf_lex::variant_from!(Refusal { Evaluation(SnapshotError) });
+
+impl Refusal {
+    fn with_reads(self, reads: Vec<SnapshotRead>) -> Self {
+        if reads.is_empty() {
+            return self;
+        }
+        match purrdf_lex::allocation::try_boxed(self) {
+            Ok(cause) => Self::Physical(cause, reads),
+            Err(error) => Self::Evaluation(SnapshotError::Allocation(error)),
+        }
+    }
+}
 
 impl core::fmt::Display for Refusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -292,7 +473,10 @@ impl core::fmt::Display for Refusal {
                 f,
                 "snapshot scan {index} does not support the requested order"
             ),
-            Self::Failed(index, cause) => write!(f, "snapshot scan {index} failed: {cause}"),
+            Self::Physical(cause, _) => cause.fmt(f),
+            Self::Failed(index, cause) => {
+                write!(f, "snapshot scan {index} failed: {cause}")
+            }
             Self::Evaluation(cause) => cause.fmt(f),
         }
     }
@@ -300,14 +484,19 @@ impl core::fmt::Display for Refusal {
 
 purrdf_lex::error_source!(Refusal => {
     Self::Failed(_, cause) | Self::Evaluation(cause) => cause,
+    Self::Physical(cause, _) => cause.as_ref(),
 });
 
-impl purrdf_hash::error::StructuredError for Refusal {
+impl StructuredError for Refusal {
     purrdf_hash::error_visit! {
         Binding => "gts-snapshot-query-binding" {},
         Unsupported(index) => "gts-snapshot-query-order" { "scan" => Unsigned(*index as u128) },
         Failed(index, cause) => "gts-snapshot-query-scan" {
             "scan" => Unsigned(*index as u128), "cause" => Cause(cause)
+        },
+        Physical(cause, reads) => "gts-snapshot-query-physical" {
+            "cause" => Cause(cause.as_ref()),
+            "reads" => List(reads.iter().map(|read| ErrorValue::Record(read)))
         },
         Evaluation(cause) => "gts-snapshot-query-evaluation" { "cause" => Cause(cause) },
     }
@@ -321,6 +510,9 @@ pub struct Solutions<'a> {
     complete: bool,
     deciding: Vec<usize>,
     scans: Vec<Scan>,
+    requests: Vec<Request<'a>>,
+    reads: Vec<SnapshotRead>,
+    manifest: Option<SnapshotLocation>,
     candidate_pairs: usize,
 }
 
@@ -340,6 +532,30 @@ impl<'a> Solutions<'a> {
     #[must_use]
     pub fn scans(&self) -> &[Scan] {
         &self.scans
+    }
+    /// Requests in scan order. Proof indices select both a request and its answer.
+    #[must_use]
+    pub fn requests(&self) -> &[Request<'a>] {
+        &self.requests
+    }
+    /// Ordered range attempts from [evaluate_shards], keyed by proof index.
+    #[must_use]
+    pub fn reads(&self) -> &[SnapshotRead] {
+        &self.reads
+    }
+
+    /// Discard unpublished rows on a result construction error and attach
+    /// the attempted ranges to the refusal. A failure to allocate the
+    /// diagnostic itself returns the allocation error.
+    #[must_use]
+    pub fn refuse(self, cause: SnapshotError) -> Refusal {
+        Refusal::Evaluation(cause).with_reads(self.reads)
+    }
+
+    /// Previously verified global manifest used by [evaluate_shards].
+    #[must_use]
+    pub const fn manifest(&self) -> Option<SnapshotLocation> {
+        self.manifest
     }
     /// Pairs checked for full compatibility across all independent joins.
     /// Rank comparisons that skip disjoint runs consume no pair allowance.
@@ -394,13 +610,24 @@ struct Operator<'a, F> {
 
 impl<'a, F> Operator<'a, F>
 where
-    F: FnMut(usize, NativePattern) -> Result<Scan, SnapshotError>,
+    F: FnMut(usize, Pattern<'a>, &mut Vec<Partition>) -> Result<Scan, SnapshotError>,
 {
+    fn reuse(&mut self, index: usize, complete: bool) {
+        let request = &mut self.output.requests[index];
+        let counter = if complete {
+            &mut request.reused
+        } else {
+            &mut request.shared_incomplete
+        };
+        *counter = counter.saturating_add(1);
+    }
+
     fn scan(
         &mut self,
         step: usize,
-        pattern: Pattern<'a>,
+        pattern: &Pattern<'a>,
         existence_only: bool,
+        restrictions: Option<&Restrictions<'a>>,
     ) -> Result<(bool, Vec<Witness<'a>>), Refusal> {
         let source = pattern.source;
         if self.source.state != source.state
@@ -413,8 +640,23 @@ where
         if index == self.limits.scans {
             return Err(SnapshotError::Capacity.into());
         }
-        let request = pattern.native()?;
-        let answer = (self.read)(step, request).map_err(|e| Refusal::Failed(index, e))?;
+        if pattern.slots[..3].contains(&Slot::DefaultGraph) {
+            return Err(SnapshotError::Structure.into());
+        }
+        let mut request = *pattern;
+        if let Some(keys) = restrictions {
+            for (slot, key) in request.slots.iter_mut().zip(keys) {
+                if let Some(key) = key {
+                    if !matches!(slot, Slot::Variable(_)) {
+                        return Err(SnapshotError::Structure.into());
+                    }
+                    *slot = Slot::Key(*key);
+                }
+            }
+        }
+        let mut members = Vec::new();
+        let answer =
+            (self.read)(step, request, &mut members).map_err(|e| Refusal::Failed(index, e))?;
         let (grade, rows) = answer
             .checked(source)
             .map_err(|e| Refusal::Failed(index, e))?;
@@ -433,9 +675,63 @@ where
                 }
             }
         }
+        push(
+            &mut self.output.requests,
+            Request {
+                step,
+                slots: request.slots,
+                members,
+                reused: 0,
+                shared_incomplete: 0,
+            },
+        )
+        .map_err(SnapshotError::from)?;
         push(&mut self.output.scans, answer).map_err(SnapshotError::from)?;
         push(&mut self.output.deciding, index).map_err(SnapshotError::from)?;
         Ok((grade != NativeAnswerGrade::Incomplete, observed))
+    }
+
+    fn drive(&mut self, driver: &Driver<'a, '_>) -> Result<(), Refusal> {
+        let Some(values) = driver.values else {
+            (self.output.complete, self.output.rows) =
+                self.scan(0, &driver.pattern, false, None)?;
+            return Ok(());
+        };
+        if values.len() > self.limits.rows {
+            return Err(SnapshotError::Capacity.into());
+        }
+        self.output.complete = true;
+        let mut runs = crate::FastMap::<_, (core::ops::Range<usize>, usize, bool)>::default();
+        for keys in values {
+            if let Some((run, index, complete)) = runs.get(keys) {
+                self.reuse(*index, *complete);
+                for index in run.clone() {
+                    let row = &self.output.rows[index];
+                    let mut values = Vec::new();
+                    values
+                        .try_reserve_exact(row.values.len())
+                        .map_err(SnapshotError::from)?;
+                    values.extend_from_slice(&row.values);
+                    let mut proof = Vec::new();
+                    proof
+                        .try_reserve_exact(row.proof.len())
+                        .map_err(SnapshotError::from)?;
+                    proof.extend_from_slice(&row.proof);
+                    self.emit(Witness { values, proof })?;
+                }
+            } else {
+                let start = self.output.rows.len();
+                let index = self.output.scans.len();
+                let (complete, rows) = self.scan(0, &driver.pattern, false, Some(keys))?;
+                self.output.complete &= complete;
+                for row in rows {
+                    self.emit(row)?;
+                }
+                runs.try_reserve(1).map_err(SnapshotError::from)?;
+                runs.insert(*keys, (start..self.output.rows.len(), index, complete));
+            }
+        }
+        Ok(())
     }
 
     fn emit(&mut self, row: Witness<'a>) -> Result<(), SnapshotError> {
@@ -445,8 +741,8 @@ where
         Ok(push(&mut self.output.rows, row)?)
     }
 
-    fn join(&mut self, step: usize, right: Pattern<'a>) -> Result<(), Refusal> {
-        let (complete, rows) = self.scan(step, right, false)?;
+    fn join(&mut self, step: usize, right: &Pattern<'a>) -> Result<(), Refusal> {
+        let (complete, rows) = self.scan(step, right, false, None)?;
         let left = core::mem::take(&mut self.output.rows);
         if complete && rows.is_empty() {
             self.output.complete = true;
@@ -491,8 +787,8 @@ where
     fn correlate(
         &mut self,
         step: usize,
-        mode: Step<'a>,
-        inner: Pattern<'a>,
+        mode: &Step<'a>,
+        inner: &Pattern<'a>,
     ) -> Result<(), Refusal> {
         // QS-17. One step fixes the source, manifest and variable names.
         // Only substituted ranks can change, including the graph rank.
@@ -501,12 +797,17 @@ where
         let mut probes = crate::FastMap::default();
         for mut outer in core::mem::take(&mut self.output.rows) {
             let pattern = inner.substitute(&outer);
-            let key = pattern.native()?.ranks();
+            let key = pattern.slots.map(|slot| match slot {
+                Slot::Term(t) => Some(t),
+                _ => None,
+            });
             let (index, complete, rows) = if let Some(probe) = probes.get(&key) {
+                let (index, complete, _) = probe;
+                self.reuse(*index, *complete);
                 probe
             } else {
                 let index = self.output.scans.len();
-                let (complete, rows) = self.scan(step, pattern, !binding)?;
+                let (complete, rows) = self.scan(step, &pattern, !binding, None)?;
                 probes.try_reserve(1).map_err(SnapshotError::from)?;
                 probes.entry(key).or_insert((index, complete, rows))
             };
@@ -534,18 +835,25 @@ where
 }
 
 impl Solutions<'_> {
-    fn project(&mut self, vars: &[&str], distinct: bool) -> Result<(), SnapshotError> {
+    /// Keep the requested bindings and each retained witness proof.
+    ///
+    /// # Errors
+    /// Returns an allocation refusal before changing the bag if the
+    /// distinct projection cannot reserve its scratch storage.
+    pub fn project(&mut self, vars: &[&str], distinct: bool) -> Result<(), SnapshotError> {
+        let mut seen = crate::FastSet::default();
+        let mut keep = Vec::new();
+        if distinct {
+            seen.try_reserve(self.rows.len())?;
+            keep.try_reserve_exact(self.rows.len())?;
+        }
         for row in &mut self.rows {
             row.values.retain(|(key, _)| vars.contains(key));
-        }
-        if distinct {
-            let mut seen = crate::FastSet::default();
-            seen.try_reserve(self.rows.len())?;
-            let mut keep = Vec::new();
-            keep.try_reserve_exact(self.rows.len())?;
-            for row in &self.rows {
+            if distinct {
                 keep.push(seen.insert(&row.values));
             }
+        }
+        if distinct {
             drop(seen);
             let mut flags = keep.into_iter();
             self.rows.retain(|_| flags.next() == Some(true));
@@ -554,6 +862,7 @@ impl Solutions<'_> {
     }
 }
 
+/// Use global ranks for constants. [`Slot::Key`] requires [`evaluate_shards`].
 /// Evaluate a public snapshot query in plan order. The first scan is step
 /// zero. Later steps are numbered from one, including projections. Supply
 /// a certified native scan or global shard scan for the requested pattern
@@ -572,23 +881,43 @@ pub fn evaluate<'a>(
     first: Pattern<'a>,
     steps: &[Step<'a>],
     limits: Limits,
-    read: impl FnMut(usize, NativePattern) -> Result<Scan, SnapshotError>,
+    mut read: impl FnMut(usize, NativePattern) -> Result<Scan, SnapshotError>,
+) -> Result<Solutions<'a>, Refusal> {
+    compose(
+        &Driver {
+            pattern: first,
+            values: None,
+        },
+        steps,
+        limits,
+        |step, p, _| read(step, p.native()?),
+    )
+}
+
+fn compose<'a>(
+    first: &Driver<'a, '_>,
+    steps: &[Step<'a>],
+    limits: Limits,
+    read: impl FnMut(usize, Pattern<'a>, &mut Vec<Partition>) -> Result<Scan, SnapshotError>,
 ) -> Result<Solutions<'a>, Refusal> {
     let mut op = Operator {
-        source: first.source,
+        source: first.pattern.source,
         limits,
         read,
         output: Solutions {
             rows: Vec::new(),
             scans: Vec::new(),
             candidate_pairs: 0,
+            requests: Vec::new(),
+            reads: Vec::new(),
+            manifest: None,
             undecided: Vec::new(),
             deciding: Vec::new(),
             complete: false,
         },
     };
-    (op.output.complete, op.output.rows) = op.scan(0, first, false)?;
-    for (index, &step) in steps.iter().enumerate() {
+    op.drive(first)?;
+    for (index, step) in steps.iter().enumerate() {
         if op.output.complete && op.output.rows.is_empty() {
             break;
         }
@@ -600,8 +929,253 @@ pub fn evaluate<'a>(
             Step::Project {
                 variables,
                 distinct,
-            } => op.output.project(variables, distinct)?,
+            } => op.output.project(variables, *distinct)?,
         }
     }
     Ok(op.output)
+}
+
+fn domain_proof(
+    native: NativePattern,
+    exclusion: DomainExclusion<'_>,
+    entry: DescriptorRef,
+    verified: Vec<[u8; 32]>,
+    reads: &[SnapshotRead],
+) -> Result<Scan, SnapshotError> {
+    let DomainExclusion { proof, role, rank } = exclusion;
+    let scope = proof.scope();
+    let graph = match native.graph {
+        NativeGraphScope::Default => 0,
+        NativeGraphScope::Named(rank) => rank.get(),
+        _ => return Err(SnapshotError::Selector),
+    };
+    let predicate = native.slots[1].ok_or(SnapshotError::Selector)?.get();
+    let bound = match role {
+        1 => native.slots[0],
+        2 => native.slots[2],
+        _ => return Err(SnapshotError::Selector),
+    };
+    if bound.map(NonZeroU64::get) != Some(rank)
+        || proof.family() != crate::v2::snapshot::PageFamily::Domains(graph, predicate)
+        || !proof.entry().descriptor.same_claim(entry)
+        || scope.audience != 1
+        || !reads
+            .iter()
+            .any(|read| read.verified && read.expected == Some(entry.payload))
+    {
+        return Err(SnapshotError::Selector);
+    }
+    Ok(Scan::Domain(purrdf_lex::allocation::try_boxed(
+        DomainProof {
+            scope,
+            entry,
+            role,
+            rank,
+            verified,
+        },
+    )?))
+}
+
+/// Compose certified shard scans with dictionary constants. Each consultation
+/// resolves only its own keys, retaining the deciding dictionary blocks in
+/// the scan proof. Use the supplied reader for the set and all its members.
+/// The reader request ceiling separately bounds recorded logical ranges,
+/// including cache hits, and physical callbacks. Only report a domain
+/// exclusion after certified inspection and the final descriptor decision.
+/// Run the selected descriptor policy on the resolved pattern. A missing
+/// dictionary rank still requires mandatory discovery with no pattern.
+///
+/// # Errors
+/// Returns a selection, order, resource, or consulted read failure. Missing
+/// blocks and missing members retain their separate evidence in the transcript.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "member resolution and descriptor discovery share one reader"
+)]
+pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
+    first: Driver<'a, '_>,
+    steps: &[Step<'a>],
+    limits: Limits,
+    set: &super::NativeShardSet,
+    trust: &CertifiedShardSet,
+    reader: &mut SnapshotReader<R>,
+    mut plan: impl FnMut(
+        &mut SnapshotReader<R>,
+        Option<NativePattern>,
+    ) -> Result<Probe<'p>, SnapshotError>,
+    mut resolve: impl FnMut(&super::ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
+) -> Result<Solutions<'a>, Refusal> {
+    use super::{QuadOrder, ScanEvidence};
+    let dictionary = set.dictionary(trust)?;
+    if first.pattern.source != ScanSource::from(*trust) {
+        return Err(Refusal::Binding);
+    }
+    reader.transcript = Some(crate::v2::snapshot::transport::Transcript {
+        publication: set.identity().publication,
+        max_ranges: reader.limits.requests,
+        consultation: 0,
+        reads: Vec::new(),
+    });
+    let mut next = 0;
+    let answer = compose(&first, steps, limits, |_, mut pattern, members| {
+        reader
+            .transcript
+            .as_mut()
+            .ok_or(SnapshotError::Structure)?
+            .consultation = next;
+        next += 1;
+        if pattern.source != ScanSource::from(*trust) {
+            return Err(SnapshotError::Selector);
+        }
+        let mut keys = ScanEvidence::default();
+        let mut unresolved = None;
+        for slot in &mut pattern.slots {
+            let Slot::Key(key) = *slot else { continue };
+            let answer = dictionary.term_rank(reader, key)?;
+            keys.append(answer.evidence)?;
+            if keys.output_limited {
+                return Err(SnapshotError::Capacity);
+            }
+            let Some(&rank) = answer.rows.first().filter(|_| keys.missing.is_empty()) else {
+                unresolved = Some(answer.grade);
+                break;
+            };
+            *slot = Slot::Term(NonZeroU64::new(rank).ok_or(SnapshotError::Structure)?);
+        }
+        let resolved = if unresolved.is_none() {
+            Some(pattern.native()?)
+        } else {
+            None
+        };
+        let before_pages = reader
+            .transcript
+            .as_ref()
+            .ok_or(SnapshotError::Structure)?
+            .reads
+            .len();
+        match plan(reader, resolved)? {
+            Probe::Core => {}
+            Probe::Missing(missing) => {
+                if missing.is_empty() {
+                    return Err(SnapshotError::Structure);
+                }
+                if keys.verified.is_empty() {
+                    push(&mut keys.verified, set.identity().manifest)?;
+                }
+                keys.missing.try_reserve(missing.len())?;
+                keys.missing.extend(missing);
+                unresolved = Some(NativeAnswerGrade::Incomplete);
+            }
+            Probe::Excluded(exclusion, entry) => {
+                let trace = reader.transcript.as_ref().ok_or(SnapshotError::Structure)?;
+                return domain_proof(
+                    resolved.ok_or(SnapshotError::Selector)?,
+                    exclusion,
+                    entry,
+                    keys.verified,
+                    &trace.reads[before_pages..],
+                );
+            }
+        }
+        if let Some(grade) = unresolved {
+            return Ok(Scan::Native(NativeAnswer {
+                grade,
+                rows: Vec::new(),
+                evidence: keys,
+            }));
+        }
+        let mut answer = set.scan(
+            reader,
+            trust,
+            resolved.ok_or(SnapshotError::Structure)?,
+            QuadOrder::Spog,
+            limits.rows,
+            |member| {
+                push(
+                    members,
+                    Partition {
+                        interval: member.interval,
+                        publication: member.publication,
+                        manifest: member.manifest,
+                    },
+                )?;
+                resolve(member)
+            },
+        )?;
+        if answer.output_limited {
+            return Err(SnapshotError::Capacity);
+        }
+        answer
+            .verified
+            .try_reserve(keys.verified.len().saturating_sub(1))?;
+        answer.verified.extend(keys.verified.into_iter().skip(1));
+        Ok(Scan::Shards(answer))
+    });
+    let trace = reader.transcript.take().ok_or(SnapshotError::Structure)?;
+    match answer {
+        Ok(mut output) => {
+            output.reads = trace.reads;
+            output.manifest = Some(set.manifest);
+            Ok(output)
+        }
+        Err(error) => Err(error.with_reads(trace.reads)),
+    }
+}
+
+impl StructuredError for Witness<'_> {
+    purrdf_hash::error_visit! {
+        @record self { values, proof } => "gts-solution" {
+            "variables" => List(self.values.iter().map(|(name, _)| ErrorValue::Text(name))),
+            "ranks" => List(self.values.iter().map(|(_, rank)| ErrorValue::Unsigned(u128::from(rank.get())))),
+            "proof" => List(self.proof.iter().map(|&index| ErrorValue::Unsigned(index as u128)))
+        }
+    }
+}
+
+impl StructuredError for Scan {
+    purrdf_hash::error_visit! {
+        Domain(proof) => "gts-domain-exclusion" {
+            "complete" => Boolean(true),
+            "kind" => Unsigned(u128::from(proof.entry.kind)),
+            "revision" => Unsigned(u128::from(proof.entry.revision)),
+            "coverage" => Unsigned(u128::from(proof.entry.coverage)),
+            "payload" => Record(&proof.entry.payload),
+            "audience" => Unsigned(u128::from(proof.scope.audience)),
+            "state" => Bytes(&proof.scope.state),
+            "projection" => Code(match proof.scope.variant {ProjectionVariant::Visible => "visible", ProjectionVariant::Whole => "whole"}),
+            "dataset" => Bytes(&proof.scope.dataset),
+            "manifest" => Bytes(&proof.scope.manifest),
+            "role" => Unsigned(u128::from(proof.role)),
+            "rank" => Unsigned(u128::from(proof.rank)),
+            "verified" => List(proof.verified.iter().map(|digest| ErrorValue::Bytes(digest)))
+        },
+        Native(a) => "gts-native-consultation" {
+            "complete" => Boolean(a.grade != NativeAnswerGrade::Incomplete),
+            "verified" => List(a.evidence.verified.iter().map(|digest| ErrorValue::Bytes(digest))),
+            "missing" => List(a.evidence.missing.iter().map(|m| ErrorValue::Record(m))),
+            "rows" => List(a.rows.as_flattened().iter().map(|&rank| ErrorValue::Unsigned(u128::from(rank))))
+        },
+        Shards(a) => "gts-shard-consultation" {
+            "complete" => Boolean(a.grade != NativeAnswerGrade::Incomplete),
+            "verified" => List(a.verified.iter().map(|digest| ErrorValue::Bytes(digest))),
+            "missing" => List(a.missing.iter().map(|m| ErrorValue::Record(m))),
+            "rows" => List(a.rows.as_flattened().iter().map(|&rank| ErrorValue::Unsigned(u128::from(rank))))
+        }
+    }
+}
+
+impl StructuredError for Solutions<'_> {
+    purrdf_hash::error_visit! {
+        @record self { rows, undecided, complete, deciding, scans, candidate_pairs, requests, reads, manifest } => "gts-solution-bag" {
+            "complete" => Boolean(self.complete),
+            "rows" => List(self.rows.iter().map(|r| ErrorValue::Record(r))),
+            "undecided" => List(self.undecided.iter().map(|r| ErrorValue::Record(r))),
+            "deciding" => List(self.deciding().unwrap_or_default().iter().map(|&index| ErrorValue::Unsigned(index as u128))),
+            "manifest" => Value(self.manifest.as_ref().map_or(ErrorValue::Absent, |pin| ErrorValue::Record(pin))),
+            "reads" => List(self.reads.iter().map(|r| ErrorValue::Record(r))),
+            "requests" => List(self.requests.iter().map(|r| ErrorValue::Record(r))),
+            "scans" => List(self.scans.iter().map(|s| ErrorValue::Record(s))),
+            "candidate_pairs" => Unsigned(self.candidate_pairs as u128)
+        }
+    }
 }

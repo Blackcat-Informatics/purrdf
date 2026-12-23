@@ -7,6 +7,10 @@
 
 ## Automatic
 
+- `serve` verifies the archive at activation and retains one body per
+  distinct site pin. A request holds a reference to the selected release
+  through its response, so a concurrent activation can retain two releases.
+  Each listener handles one connection at a time.
 - **Pack inputs are zero-copy.** A pack file on disk is opened read-only and
   memory-mapped, verified end to end (`verify_pack`, fail-closed) and handed to the
   engine without materializing a dataset, for `convert` passthroughs, `query` and

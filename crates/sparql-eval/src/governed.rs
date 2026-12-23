@@ -76,6 +76,20 @@ pub enum GovernedOutcome {
     BudgetExhausted(BudgetExhausted),
 }
 
+impl purrdf_hash::error::StructuredError for GovernedOutcome {
+    purrdf_hash::error_visit! {
+        Complete { result, evidence, relations, coordinates } => "sparql-governed-complete" {
+            "result" => Record(result), "governors" => Record(evidence),
+            "relations" => Record(relations), "coordinates" => Record(coordinates)
+        },
+        BudgetExhausted(stop) => "sparql-governed-exhausted" {
+            "tripped" => Record(&stop.tripped), "partial" => Record(&stop.partial),
+            "governors" => Record(&stop.evidence), "relations" => Record(&stop.relations),
+            "coordinates" => Record(&stop.coordinates)
+        }
+    }
+}
+
 impl GovernedOutcome {
     /// Supplied coordinates, or a refusal before context construction.
     #[must_use]
@@ -345,6 +359,16 @@ pub struct RelationIdentity {
     /// This is the per-run half of this receipt, riding beside the per-registry half,
     /// exactly as [`GovernorEvidence`] rides beside the ceilings that produced it.
     pub witness: RelationWitness,
+}
+
+impl purrdf_hash::error::StructuredError for RelationIdentity {
+    purrdf_hash::error_visit! {
+        @record self { fingerprint, iris, witness } => "sparql-relation-identity" {
+            "fingerprint" => Text(&self.fingerprint),
+            "iris" => List(self.iris.iter().map(|iri| purrdf_hash::error::ErrorValue::Text(iri))),
+            "witness" => Record(&self.witness)
+        }
+    }
 }
 
 impl RelationIdentity {

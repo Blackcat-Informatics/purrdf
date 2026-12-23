@@ -122,6 +122,7 @@ mod query;
 mod rdf_imports;
 mod reason;
 mod report;
+mod serve;
 mod shacl;
 mod shape;
 mod shape_suppress;
@@ -129,6 +130,7 @@ mod shapes_source;
 mod shapes_tools;
 mod shex;
 mod sink;
+mod snapshot_query;
 mod source;
 mod update;
 mod validate;
@@ -1004,6 +1006,8 @@ fn dispatch_with_request(
             jsonld_options.as_ref(),
             canonical,
         ),
+        Command::Serve(args) => serve::run(args).map(|()| CliOutcome::Complete),
+        Command::SnapshotQuery(query) => query.execute().map(|()| CliOutcome::Complete),
         Command::Validate(ValidateArgs {
             yamlld_input_options,
             shapes_yamlld_input_options,

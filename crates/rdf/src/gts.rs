@@ -30,7 +30,7 @@ pub use generation_two::{
     GtsV2DatasetError, StatementCoverage, StatementRelations, StatementWitness,
     dataset_from_gts_v2_fold, dataset_from_gts_v2_fold_with_language_tag_forms,
     dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener, query_gts_attachments,
-    read_gts_dataset, read_gts_v2_dataset, read_gts_v2_rdf_dataset,
+    query_gts_attachments_governed, read_gts_dataset, read_gts_v2_dataset, read_gts_v2_rdf_dataset,
 };
 
 mod segment_set;
@@ -41,8 +41,8 @@ mod snapshot;
 mod substrings;
 pub use shard_view::{
     ShardArchive, ShardDatasetView, ShardFile, ShardPageEvidence, ShardPageMode, ShardQueryError,
-    ShardQueryEvidence, ShardQueryLimits, ShardScanEvidence, ShardTermGuard, ShardTermId,
-    StrictShardProjection,
+    ShardQueryEvidence, ShardQueryLimits, ShardScanEvidence, ShardScans, ShardTermGuard,
+    ShardTermId, StrictShardProjection,
 };
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
 pub use substrings::{

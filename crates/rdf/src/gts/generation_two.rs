@@ -26,7 +26,7 @@ mod attachments;
 pub use attachments::{
     AttachmentAnswer, AttachmentCoverage, AttachmentEvidence, AttachmentRelations,
     AttachmentSearch, AttachmentView, StatementCoverage, StatementRelations, StatementWitness,
-    query_gts_attachments,
+    query_gts_attachments, query_gts_attachments_governed,
 };
 
 /// A native RDF dataset and the transport graph that supplied its lines.

@@ -3909,7 +3909,13 @@ export class GtsShardInputs {
 /** A certified public set with independent transport accounting per query. */
 export class GtsShardSet {
   private constructor();
+  static reopen(set: Uint8Array, receipt: Uint8Array, approval: Uint8Array, limits: GtsReadLimits): GtsShardSet;
+  receipt(): Uint8Array;
   free(): void;
+  releaseMember(publication: Uint8Array): boolean;
+  queryEvidenceJson(query: string, workspace: bigint, mode?: "core" | "accelerator" | "required",
+    read?: ((pin: Uint8Array, start: bigint, length: bigint) => Uint8Array | null) | null): string;
+  queryGovernedJson(query: string, mode: "core" | "accelerator" | "required", workspace: bigint, options?: GovernorOptions): string;
   queryJson(query: string, mode: "core" | "accelerator" | "required", workspace: bigint): string;
 }
 
@@ -4277,7 +4283,8 @@ export function probeGtsSubstrings(
  * three component handles and annotation predicate and object handles.
  * A 32-byte binding digest selects one blob for both bindings and hits.
  * The dictionary tuple selects a term by handle. The value tuple selects
- * an inclusive stored range with equal endpoints for octets. */
+ * an inclusive stored range with equal endpoints for octets.
+ * Pass governors for a governed outcome with execution and relation receipts. */
 export function queryGtsAttachments(
   bytes: Uint8Array,
   audience: Uint8Array,
@@ -4304,6 +4311,7 @@ export function queryGtsAttachments(
     | readonly [string, "octets", Uint8Array, Uint8Array]
     | readonly [string, "time", readonly [bigint, bigint], readonly [bigint, bigint]]
     | null,
+  governors?: GovernorOptions | null,
 ): string;
 
 /** An owned search result for one ordered stream of exact GTS occurrences. */

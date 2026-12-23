@@ -41,6 +41,17 @@ const JOIN: &str = "PREFIX e: <https://example.org/> SELECT ?x WHERE { ?s e:p ?x
 const EMPTY: &str = "PREFIX e: <https://example.org/> SELECT ?g WHERE { GRAPH ?g {} } ORDER BY ?g";
 type Requests = Mutex<Vec<(u8, u64, usize)>>;
 
+struct PinnedReconstruction<'a>(&'a [u8]);
+impl purrdf_core::SegmentedReceiptAuthority for PinnedReconstruction<'_> {
+    fn authenticate(&self, bytes: &[u8]) -> Result<(), purrdf_core::SegmentedError> {
+        if bytes == self.0 {
+            Ok(())
+        } else {
+            Err(purrdf_core::SegmentedError::SnapshotMismatch)
+        }
+    }
+}
+
 fn object<'a>(bytes: &'a [u8], tag: u8, log: &'a Requests) -> (u64, impl SnapshotRangeInput + 'a) {
     object_withheld(bytes, tag, log, [])
 }
@@ -262,6 +273,40 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
     assert_eq!(answer.evidence.selection, checked.identity());
     assert!(answer.evidence.traffic.requests > 0);
     assert!(checked.certification_traffic().requests > 0);
+    // The same blank joins across externally resolved members with no
+    // resident sources. Neither a member pin nor a different history works.
+    let receipt = checked.receipt(4096).unwrap();
+    let reopen = |identity, bytes: &[u8]| {
+        purrdf_rdf::gts::ShardArchive::reopen(
+            combined.clone(),
+            identity,
+            bytes,
+            &PinnedReconstruction(&receipt),
+            combined.len() + receipt.len(),
+            LIMITS.transport,
+        )
+    };
+    let mut other = checked.identity();
+    other.history[0] ^= 1;
+    assert!(matches!(
+        reopen(other, &receipt),
+        Err(ShardQueryError::Receipt(_))
+    ));
+    assert!(matches!(
+        reopen(checked.identity(), &checked.identity().publication),
+        Err(ShardQueryError::Receipt(_))
+    ));
+    let reopened = reopen(checked.identity(), &receipt).unwrap();
+    assert_eq!(reopened.receipt(receipt.len()).unwrap(), receipt);
+    let remote = reopened
+        .view_with_members(LIMITS, None, |_| {
+            Ok(Some(object(&shared, 1, &certification)))
+        })
+        .unwrap();
+    let resolved = engine
+        .query_fallible_view(&remote, request(repeated), &QueryOptions::EMPTY)
+        .unwrap();
+    assert_eq!(resolved.result.solutions(), answer.result.solutions());
     assert!(matches!(
         archive(&|files| files[0].publication[0] ^= 1),
         Err(ShardQueryError::Native(e)) if matches!(&*e, SnapshotError::Withheld)
@@ -374,6 +419,128 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
         };
         Ok(Some(object(bytes, tag, &query_log)))
     };
+    // A missing blank-map block leaves one verified witness and names the
+    // deciding extent. A transport failure invalidates the operation.
+    {
+        use purrdf_gts::v2::snapshot::native::{
+            NativeTermKey,
+            compound::{Count, Driver, Limits, Pattern, Refusal, Scan, Slot, Step},
+        };
+        use purrdf_rdf::gts::ShardScans;
+        let view = ShardDatasetView::new(
+            &set,
+            &proof,
+            object_withheld(wire, 0, &query_log, [528]),
+            both,
+            LIMITS,
+        )
+        .unwrap();
+        let pattern = Pattern {
+            source: view.scan_source(),
+            slots: [
+                Slot::Variable("s"),
+                Slot::Key(NativeTermKey::Iri("https://example.org/p")),
+                Slot::Variable("x"),
+                Slot::DefaultGraph,
+            ],
+        };
+        let probe = Driver {
+            pattern,
+            values: None,
+        };
+        let limits = Limits {
+            rows: 8,
+            scans: 1,
+            pairs: 0,
+        };
+        let partial = view.compose(probe, &[], limits).unwrap();
+        assert_eq!(partial.count(), Count::LowerBound(1));
+        assert_eq!(partial.ask(), Some((true, &[0][..])));
+        assert!(
+            matches!(partial.scans(), [Scan::Shards(a)] if a.missing[0].block.unwrap().start==528)
+        );
+        let reads = partial.reads();
+        assert!(
+            reads
+                .iter()
+                .any(|read| read.publication == set.identity().publication
+                    && read.start == 528
+                    && !read.served
+                    && !read.verified)
+        );
+        let [Scan::Shards(scan)] = partial.scans() else {
+            panic!("expected one global scan")
+        };
+        let manifest = partial.manifest().unwrap();
+        assert!(scan.verified.iter().all(|digest| digest == &manifest.digest
+            || reads.iter().any(|read| {
+                read.served
+                    && read.verified
+                    && read.expected.is_some_and(|pin| {
+                        pin.digest == *digest
+                            && pin.start == read.start
+                            && pin.encoded == read.length
+                    })
+            })));
+        // One less deciding block preserves a positive ASK witness and
+        // the count lower bound. A composition ceiling still refuses.
+        let bounded = |blocks| {
+            let budget = ShardQueryLimits {
+                transport: SnapshotBounds {
+                    blocks,
+                    ..LIMITS.transport
+                },
+                ..LIMITS
+            };
+            ShardDatasetView::new(&set, &proof, object(wire, 0, &query_log), both, budget)
+                .unwrap()
+                .compose(probe, &[], limits)
+                .unwrap()
+        };
+        query_log.lock().unwrap().clear();
+        let complete = bounded(LIMITS.transport.blocks);
+        assert_eq!(complete.count(), Count::Exact(2));
+        let blocks = query_log
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|r| is_role_two(*r))
+            .count() as u64;
+        assert_eq!(bounded(blocks).count(), Count::Exact(2));
+        let short = bounded(blocks - 1);
+        assert_eq!(short.count(), Count::LowerBound(1));
+        assert_eq!(short.ask(), Some((true, &[0][..])));
+        assert!(
+            matches!(short.scans(), [Scan::Shards(a)] if a.missing.iter().any(|m|m.capacity && m.block.is_some_and(|pin| complete.reads().iter().any(|r|r.verified && r.expected==Some(pin)))))
+        );
+        let capped =
+            ShardDatasetView::new(&set, &proof, object(wire, 0, &query_log), both, LIMITS).unwrap();
+        let mut second = pattern;
+        second.slots[1] = Slot::Key(NativeTermKey::Iri("https://example.org/q"));
+        assert!(matches!(
+            capped.compose(probe, &[Step::Join(second)], limits),
+            Err(ShardQueryError::Compound(failure))
+                if matches!(&*failure,Refusal::Physical(cause, reads)
+                    if matches!(**cause, Refusal::Evaluation(SnapshotError::Capacity))
+                    && reads.iter().any(|read| read.verified)
+                    && reads.iter().all(|read|read.consultation==0))
+        ));
+        let broken = ShardDatasetView::new(
+            &set,
+            &proof,
+            (wire.len() as u64, |_: u64, _: &mut [u8]| {
+                Err(std::io::ErrorKind::UnexpectedEof.into())
+            }),
+            both,
+            LIMITS,
+        )
+        .unwrap();
+        assert!(matches!(
+            broken.compose(probe, &[], limits),
+            Err(ShardQueryError::Compound(failure)) if matches!(&*failure,Refusal::Physical(cause, failed) if matches!(**cause,Refusal::Failed(0,SnapshotError::Io(_))) && failed.len()==1 && !failed[0].served && !failed[0].verified && failed[0].expected.is_some())
+        ));
+    }
     for blocks in [join_blocks, join_blocks - 1] {
         let limits = ShardQueryLimits {
             transport: SnapshotBounds {
@@ -1094,6 +1261,121 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
         ));
         let at = pages[0].entry().descriptor.payload.start;
         let denied = [at, pages[1].entry().descriptor.payload.start];
+        {
+            use purrdf_core::{FallibleDatasetView, ViewOperationStatus};
+            use purrdf_gts::v2::snapshot::native::{
+                NativeTermKey,
+                compound::{
+                    Count, DomainExclusion, Driver, Limits, Pattern, Probe, Refusal, Scan, Slot,
+                    evaluate_shards,
+                },
+            };
+            use purrdf_rdf::gts::ShardScans;
+
+            let pattern = |subject| Driver {
+                pattern: Pattern {
+                    source: trust.into(),
+                    slots: [
+                        Slot::Key(NativeTermKey::Iri(subject)),
+                        Slot::Key(NativeTermKey::Iri("urn:p")),
+                        Slot::Variable("o"),
+                        Slot::DefaultGraph,
+                    ],
+                },
+                values: None,
+            };
+            let limits = Limits {
+                rows: LIMITS.rows,
+                pairs: 0,
+                scans: 1,
+            };
+            let absent = pattern("urn:c");
+            // A verified root and an absent rank cannot exclude another rank.
+            let forged = evaluate_shards(
+                pattern("urn:a"),
+                &[],
+                limits,
+                &set,
+                &trust,
+                &mut reader,
+                |io, resolved| {
+                    let descriptor = pages[1].entry().descriptor;
+                    let root = descriptor.read_payload(io)?;
+                    let present = resolved.unwrap().slots[0].unwrap();
+                    assert!(
+                        DomainExclusion::check(&pages[1], io, &root, 1, present, limits.rows)?
+                            .is_none()
+                    );
+                    let absent = DomainExclusion::check(
+                        &pages[1],
+                        io,
+                        &root,
+                        1,
+                        std::num::NonZeroU64::new(3).unwrap(),
+                        limits.rows,
+                    )?
+                    .unwrap();
+                    Ok(Probe::Excluded(absent, descriptor))
+                },
+                |_| Ok(Some(object(&member, 1, &log))),
+            );
+            assert!(
+                matches!(forged,Err(Refusal::Physical(cause,_)) if matches!(*cause,Refusal::Failed(0,SnapshotError::Selector)))
+            );
+            let baseline = view(&[], true).compose(absent, &[], limits).unwrap();
+            assert_eq!(baseline.count(), Count::Exact(0));
+            let fixed = if required {
+                mode
+            } else {
+                ShardPageMode::FixedPlan
+            };
+            let indexed = view(&[], false)
+                .with_query_pages(&selection, &pages, fixed)
+                .unwrap();
+            let proof = indexed.compose(absent, &[], limits).unwrap();
+            assert_eq!(proof.count(), baseline.count());
+            let [Scan::Domain(domain)] = proof.scans() else {
+                panic!("expected a certified domain exclusion")
+            };
+            assert_eq!(domain.role, 1);
+            assert_eq!(domain.scope, pages[1].scope());
+            assert!(
+                proof
+                    .reads()
+                    .iter()
+                    .any(|read| read.verified && read.expected == Some(domain.entry.payload))
+            );
+            let ViewOperationStatus::Ready { evidence } = indexed.operation_status() else {
+                panic!("unexpected read failure")
+            };
+            assert_eq!(evidence.scans.started, 0);
+            assert_eq!(
+                evidence.traffic.requests,
+                proof.reads().iter().map(|read| read.requests).sum::<u64>()
+            );
+            let held = accelerated(&denied, true)
+                .compose(absent, &[], limits)
+                .unwrap();
+            let miss = accelerated(&denied, true)
+                .compose(pattern("urn:absent"), &[], limits)
+                .unwrap();
+            if required {
+                for result in [held, miss] {
+                    assert_eq!(result.count(), Count::LowerBound(0));
+                    assert_eq!(result.ask(), None);
+                    assert!(
+                        result
+                            .reads()
+                            .iter()
+                            .any(|read| !read.served && read.start == denied[1])
+                    );
+                }
+            } else {
+                assert_eq!(held.count(), baseline.count());
+                assert!(matches!(held.scans(), [Scan::Shards(_)]));
+                assert_eq!(miss.count(), Count::Exact(0));
+            }
+        }
         let held = engine.query_fallible_view(
             &accelerated(&denied, true),
             request(negative),

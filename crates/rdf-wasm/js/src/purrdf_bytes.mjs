@@ -64,3 +64,7 @@ export function ownedBytes(source) {
   apply(set, output, [source]);
   return output;
 }
+
+export function readGtsRange(read, pin, start, length) {
+  return read(ownedBytes(pin), start, length);
+}

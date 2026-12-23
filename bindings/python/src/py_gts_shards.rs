@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use purrdf_validate::shard_query::{ShardInputs, ShardQueries};
+use crate::py_store::{GovernorArgs, PyCancellationToken, run_governed};
+use purrdf_validate::shard_query::{ShardInputs, ShardPlan, ShardQueries};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PySequence};
@@ -17,7 +18,7 @@ type File<'py> = (
 );
 
 /// A certified public GTS shard set with a fresh account for every query.
-#[pyclass(name = "GtsShardSet", frozen)]
+#[pyclass(name = "GtsShardSet")]
 pub(crate) struct PyGtsShardSet(ShardQueries);
 
 #[pymethods]
@@ -64,6 +65,150 @@ impl PyGtsShardSet {
         py.detach(move || inputs.certify(history, projection, &words[..count]))
             .map(Self)
             .map_err(|e| native_error(py, &e))
+    }
+
+    /// Export the strict public reconstruction for independent authentication.
+    fn receipt<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = py
+            .detach(|| self.0.receipt())
+            .map_err(|e| native_error(py, &e))?;
+        PyBytes::new_with(py, bytes.len(), |target| {
+            target.copy_from_slice(&bytes);
+            Ok(())
+        })
+    }
+
+    /// Authenticate the set and receipt using a trusted JSON approval.
+    #[staticmethod]
+    fn reopen(
+        py: Python<'_>,
+        set: &[u8],
+        receipt: &[u8],
+        approval: &[u8],
+        read_limits: &PyGtsReadLimits,
+    ) -> PyResult<Self> {
+        let limits = read_limits.inner;
+        py.detach(|| {
+            let mut bytes = Vec::new();
+            if set.len() <= limits.encoded_input_bytes {
+                purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .reserve(&mut bytes, set.len())?;
+                bytes.extend_from_slice(set);
+            } else {
+                return Err(purrdf_core::RdfDiagnostic::error(
+                    "gts-shard-file",
+                    "set exceeds the encoded input limit",
+                ));
+            }
+            ShardQueries::reopen(bytes, receipt, approval, limits)
+        })
+        .map(Self)
+        .map_err(|e| native_error(py, &e))
+    }
+
+    /// Release all retained states of a member publication for this handle.
+    /// Return false if it is unknown or already released.
+    fn release_member(&mut self, publication: &[u8]) -> PyResult<bool> {
+        Ok(self.0.release_member(&digest(publication, "publication")?))
+    }
+
+    /// Return rank witnesses, undecided correlations and scan evidence.
+    #[pyo3(signature = (query, workspace, mode="core", *, read=None))]
+    fn query_evidence<'py>(
+        &self,
+        py: Python<'py>,
+        query: &str,
+        workspace: u64,
+        mode: &str,
+        read: Option<Py<PyAny>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let plan = py
+            .detach(|| ShardPlan::prepare(query))
+            .map_err(|e| native_error(py, &e))?;
+        let answer = if let Some(read) = read {
+            py.detach(|| {
+                self.0.query_evidence_ranges(
+                    &plan,
+                    mode,
+                    workspace,
+                    |pin, start, target| {
+                        Python::attach(|py| {
+                            let data = read.bind(py).call1((
+                                PyBytes::new(py, pin),
+                                start,
+                                target.len(),
+                            ))?;
+                            if data.is_none() {
+                                return Ok(None);
+                            }
+                            let bytes = data.cast::<PyBytes>()?.as_bytes();
+                            if bytes.len() == target.len() {
+                                target.copy_from_slice(bytes);
+                            }
+                            Ok(Some(bytes.len()))
+                        })
+                    },
+                    |e, cause| {
+                        Python::attach(|py| {
+                            let error = native_error(py, &e);
+                            if cause.is_some() {
+                                error.set_cause(py, cause);
+                            }
+                            error
+                        })
+                    },
+                )
+            })?
+        } else {
+            py.detach(|| self.0.query_evidence(&plan, mode, workspace))
+                .map_err(|e| native_error(py, &e))?
+        };
+        crate::py_native_fields::inspect(py, &answer)
+    }
+
+    /// Govern strict SPARQL and return the answer bound and paired receipts.
+    #[pyo3(signature = (query, mode, workspace, *, fuel=None, deadline_ms=None, max_answers=None,
+        max_intermediate_cells=None, max_scratch_bytes=None, max_remote_requests=None,
+        max_live_bytes=None, max_udf_depth=None, unlimited_udf_depth=false, no_ceiling=false, cancel=None))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Python names each governor as a keyword argument"
+    )]
+    fn query_governed<'py>(
+        &self,
+        py: Python<'py>,
+        query: &str,
+        mode: &str,
+        workspace: u64,
+        fuel: Option<u64>,
+        deadline_ms: Option<u64>,
+        max_answers: Option<u64>,
+        max_intermediate_cells: Option<u64>,
+        max_scratch_bytes: Option<u64>,
+        max_remote_requests: Option<u64>,
+        max_live_bytes: Option<u64>,
+        max_udf_depth: Option<u64>,
+        unlimited_udf_depth: bool,
+        no_ceiling: bool,
+        cancel: Option<&PyCancellationToken>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let args = GovernorArgs {
+            fuel,
+            deadline_ms,
+            max_answers,
+            max_intermediate_cells,
+            max_scratch_bytes,
+            max_remote_requests,
+            max_live_bytes,
+            max_udf_depth,
+            unlimited_udf_depth,
+            no_ceiling,
+        };
+        let answer = run_governed(py, args, cancel, |governors| {
+            Ok(self.0.query_governed(query, mode, workspace, governors))
+        })?
+        .map_err(|e| native_error(py, &e))?;
+        crate::py_native_fields::inspect(py, &answer)
     }
 
     /// Return the complete result and its query evidence as native records.

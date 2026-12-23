@@ -5,9 +5,10 @@
 
 use purrdf_gts::v2::ValueName;
 use purrdf_gts::v2::snapshot::{
-    BootstrapRead, DeclaredSnapshot, ProjectionVariant, SnapshotBounds, SnapshotError,
-    SnapshotLocation, SnapshotMember, SnapshotOccurrence, SnapshotOffer, SnapshotReader,
-    SnapshotRole, SnapshotSelector, SnapshotStorage, SnapshotTraffic, SnapshotWriter,
+    BootstrapRead, DeclaredSnapshot, ObjectRead, ProjectionVariant, SnapshotBounds, SnapshotError,
+    SnapshotLocation, SnapshotMember, SnapshotOccurrence, SnapshotOffer, SnapshotRangeInput,
+    SnapshotReader, SnapshotRole, SnapshotSelector, SnapshotStorage, SnapshotTraffic,
+    SnapshotWriter,
 };
 use std::io;
 
@@ -35,6 +36,125 @@ fn transport(file: &[u8], offset: u64, buffer: &mut [u8]) -> io::Result<Option<u
     } else {
         Ok(Some(0))
     }
+}
+
+#[test]
+fn range_replies_authorize_each_read_and_pin_the_physical_bytes() {
+    use purrdf_gts::v2::snapshot::{HttpContentRange, HttpObject, HttpRead};
+    let export = HttpObject::new(FILE, "reader");
+    let granted = |audience: &str| audience == "reader";
+    let metadata = export.reply(
+        HttpRead {
+            head: true,
+            ..HttpRead::default()
+        },
+        0,
+        granted,
+    );
+    assert_eq!(
+        (metadata.status, metadata.length, metadata.body.len()),
+        (200, FILE.len(), 0)
+    );
+    let reader = HttpRead {
+        range: Some("bytes=255-344"),
+        if_match: metadata.etag,
+        ..HttpRead::default()
+    };
+    let hit = export.reply(reader, 90, granted);
+    assert_eq!(hit.status, 206);
+    assert_eq!(
+        hit.content_range,
+        Some(HttpContentRange::Slice(255, 344, FILE.len()))
+    );
+    assert_eq!(hit.body, &FILE[255..345]);
+    assert_eq!(export.reply(reader, 89, granted).status, 503);
+    let replacement = HttpObject::new(&FILE[..345], "reader");
+    let stale = replacement.reply(reader, 90, granted);
+    assert_eq!(stale.status, 412);
+    assert_ne!(metadata.etag, stale.etag);
+    assert_eq!(export.reply(reader, 90, granted).body, hit.body);
+    let private = HttpObject::new(&FILE[..345], "private");
+    let undeclared = HttpObject::new(FILE, "");
+    let head = HttpRead {
+        head: true,
+        ..HttpRead::default()
+    };
+    for denied in [
+        undeclared.reply(head, 0, |_| true),
+        undeclared.reply(reader, 90, |_| true),
+        private.reply(head, 0, granted),
+        private.reply(reader, 90, granted),
+        export.reply(reader, 90, |_| false),
+        export.reply(head, 0, |_| false),
+    ] {
+        assert_eq!(
+            (
+                denied.status,
+                denied.etag,
+                denied.content_range,
+                denied.length,
+                denied.body.len()
+            ),
+            (404, None, None, 0, 0)
+        );
+    }
+    let suffix = HttpRead {
+        range: Some("bytes=-11"),
+        if_range: metadata.etag,
+        ..HttpRead::default()
+    };
+    assert_eq!(export.reply(suffix, 11, granted).body, &FILE[1800..]);
+    let full = replacement.reply(suffix, 345, granted);
+    assert_eq!(full.status, 200);
+    assert_eq!(full.body, &FILE[..345]);
+    assert_eq!(
+        export
+            .reply(
+                HttpRead {
+                    range: Some("bytes"),
+                    ..reader
+                },
+                FILE.len(),
+                granted
+            )
+            .status,
+        416
+    );
+    assert_eq!(
+        export
+            .conditional_reply(reader, metadata.etag, 0, granted)
+            .status,
+        304
+    );
+    assert_eq!(
+        export
+            .conditional_reply(reader, metadata.etag, 0, |_| false)
+            .status,
+        404
+    );
+    let past = HttpRead {
+        range: Some("bytes=1811-"),
+        ..reader
+    };
+    let unsatisfied = export.reply(past, 90, granted);
+    assert_eq!(unsatisfied.status, 416);
+    assert_eq!(
+        unsatisfied.content_range,
+        Some(HttpContentRange::Unsatisfied(FILE.len()))
+    );
+    assert_eq!(
+        export
+            .reply(
+                HttpRead {
+                    range: Some("bytes=1810-"),
+                    ..reader
+                },
+                1,
+                granted
+            )
+            .body,
+        &FILE[1810..]
+    );
 }
 
 #[test]
@@ -511,6 +631,40 @@ fn occurrence(
     }
 }
 
+fn assert_object_reads<R: SnapshotRangeInput>(
+    source: impl Fn(bool) -> R,
+    row: SnapshotLocation,
+    declaration: SnapshotMember,
+    nested: Option<ObjectRead>,
+) {
+    let mut trace = Vec::new();
+    let mut traffic = SnapshotTraffic::default();
+    let result = source(true).range_recorded(
+        row.start,
+        row.encoded,
+        BOUNDS,
+        &mut traffic,
+        Some(&mut trace),
+    );
+    assert!(matches!(result, Err(SnapshotError::Withheld)));
+    assert_eq!(trace, [ObjectRead::Carrier(declaration, false)]);
+
+    trace.clear();
+    let bytes = source(false)
+        .range_recorded(
+            row.start,
+            row.encoded,
+            BOUNDS,
+            &mut traffic,
+            Some(&mut trace),
+        )
+        .unwrap();
+    assert_eq!(bytes, FILE[255..345]);
+    let mut expected = vec![ObjectRead::Carrier(declaration, true)];
+    expected.extend(nested);
+    assert_eq!(trace, expected);
+}
+
 #[test]
 fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
     let object = ValueName::of(FILE);
@@ -544,7 +698,7 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
         encoded: 90,
         decoded: 11,
     };
-    for (carrier, declaration, per_request, requests, physical, decoded) in [
+    for (carrier, declaration, per_request, requests, physical, decoded, nested) in [
         (
             include_bytes!("golden/snapshot/object-inline.bin").as_slice(),
             occurrence(
@@ -559,6 +713,7 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
             1,
             1930,
             2254,
+            None,
         ),
         (
             include_bytes!("golden/snapshot/object-recipe.bin").as_slice(),
@@ -574,6 +729,7 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
             5,
             4288,
             4142,
+            Some(ObjectRead::Carrier(units[0].1, true)),
         ),
         (
             include_bytes!("golden/snapshot/object-external.bin").as_slice(),
@@ -589,34 +745,39 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
             5,
             942,
             443,
+            Some(ObjectRead::External(object, 255, 90, true)),
         ),
     ] {
-        let source = DeclaredSnapshot::new(
-            object,
-            declaration,
-            carrier.len() as u64,
-            Some(object.length),
-            |storage, at, out: &mut [u8]| match storage {
-                SnapshotStorage::Carrier => transport(carrier, at, out),
-                SnapshotStorage::External(name) => {
-                    assert_eq!(name, object);
-                    transport(FILE, at, out)
-                }
-            },
-            |unit| {
-                units
-                    .iter()
-                    .find(|(d, _)| *d == unit.digest)
-                    .map(|(_, m)| *m)
-            },
-        );
+        let source = |withhold: bool| {
+            DeclaredSnapshot::new(
+                object,
+                declaration,
+                carrier.len() as u64,
+                Some(object.length),
+                move |storage, at, out: &mut [u8]| match storage {
+                    _ if withhold => Ok(None),
+                    SnapshotStorage::Carrier => transport(carrier, at, out),
+                    SnapshotStorage::External(name) => {
+                        assert_eq!(name, object);
+                        transport(FILE, at, out)
+                    }
+                },
+                |unit| {
+                    units
+                        .iter()
+                        .find(|(d, _)| *d == unit.digest)
+                        .map(|(_, m)| *m)
+                },
+            )
+        };
+        assert_object_reads(source, row, declaration, nested);
         let mut reader = SnapshotReader::new(
             object.length,
             SnapshotBounds {
                 per_request,
                 ..BOUNDS
             },
-            source,
+            source(false),
         );
         let catalog = reader
             .open(BootstrapRead::Prefetch, Some(digest(PIN)))

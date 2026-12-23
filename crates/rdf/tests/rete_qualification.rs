@@ -32,6 +32,7 @@ mod rete_snapshot;
 mod snapshot_fidelity;
 
 use purrdf_core::{RdfDataset, SparqlResult, TermValue};
+use purrdf_gts::v2::snapshot::{HttpContentRange, HttpObject, HttpRead};
 use purrdf_lex::json::record::ToJson;
 use purrdf_lex::json::{self, Value};
 use purrdf_rdf::gts::{dataset_from_gts_v2_fold, dataset_from_gts_v2_snapshot};
@@ -53,6 +54,8 @@ struct Seen {
     range: Option<String>,
     conditional: Vec<String>,
     status: u16,
+    etag: Option<String>,
+    content_range: Option<HttpContentRange>,
     body: usize,
 }
 
@@ -81,24 +84,22 @@ struct Host {
 }
 
 impl Host {
-    fn start(file: Vec<u8>, mode: Mode) -> Self {
+    fn start(file: Vec<u8>, audience: &str, mode: Mode) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (log, flag) = (seen.clone(), stop.clone());
-        let etag = format!(
-            "\"{}\"",
-            purrdf_hash::hex::encode(purrdf_hash::blake3::hash(&file).as_bytes())
-        );
         let served = AtomicBool::new(false);
+        let audience = audience.to_owned();
         std::thread::spawn(move || {
+            let object = HttpObject::new(&file, &audience);
             for stream in listener.incoming() {
                 if flag.load(Ordering::SeqCst) {
                     return;
                 }
                 let Ok(stream) = stream else { continue };
-                serve(stream, &file, &etag, mode, &served, &log);
+                serve(stream, &object, mode, &served, &log);
             }
         });
         Self {
@@ -133,8 +134,7 @@ macro_rules! put {
 
 fn serve(
     mut stream: TcpStream,
-    file: &[u8],
-    etag: &str,
+    object: &HttpObject<'_>,
     mode: Mode,
     served: &AtomicBool,
     log: &Mutex<Vec<Seen>>,
@@ -142,7 +142,7 @@ fn serve(
     let mut head = Vec::new();
     let mut byte = [0_u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
-        if stream.read_exact(&mut byte).is_err() {
+        if head.len() >= 16384 || stream.read_exact(&mut byte).is_err() {
             return;
         }
         head.push(byte[0]);
@@ -153,6 +153,10 @@ fn serve(
     let (method, path) = (request.next().unwrap(), request.next().unwrap());
     let mut range = None;
     let mut conditional = Vec::new();
+    let mut read = HttpRead {
+        head: method == "HEAD",
+        ..HttpRead::default()
+    };
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -160,6 +164,12 @@ fn serve(
         match name.to_ascii_lowercase().as_str() {
             "range" => range = Some(value.trim().to_owned()),
             "if-range" | "if-match" | "if-none-match" | "if-modified-since" => {
+                if name.eq_ignore_ascii_case("if-match") {
+                    read.if_match = Some(value.trim());
+                }
+                if name.eq_ignore_ascii_case("if-range") {
+                    read.if_range = Some(value.trim());
+                }
                 conditional.push(format!("{}: {}", name.to_ascii_lowercase(), value.trim()));
             }
             _ => {}
@@ -167,38 +177,32 @@ fn serve(
     }
     let ranged = range.is_some() && mode != Mode::Ignore;
     let first_range = ranged && !served.swap(true, Ordering::SeqCst);
-    let (status, body, content_range) = if path != PATH {
-        (404, &file[..0], None)
-    } else if ranged && mode == Mode::Unsatisfiable {
-        (416, &file[..0], Some(format!("bytes */{}", file.len())))
-    } else if ranged && mode == Mode::Withhold && !first_range {
-        (404, &file[..0], None)
-    } else if let (true, Some(spec)) = (ranged, range.as_deref()) {
-        let (first, last) = spec
-            .strip_prefix("bytes=")
-            .and_then(|spec| spec.split_once('-'))
-            .unwrap();
-        let first: usize = first.parse().unwrap();
-        let last = last
-            .parse::<usize>()
-            .map_or(file.len() - 1, |last| last.min(file.len() - 1));
-        (
-            206,
-            &file[first..=last],
-            Some(format!("bytes {first}-{last}/{}", file.len())),
-        )
-    } else {
-        (200, file, None)
-    };
+    if ranged {
+        read.range = if mode == Mode::Unsatisfiable {
+            Some("bytes=-0")
+        } else {
+            range.as_deref()
+        };
+    }
+    let reply = object.reply(read, 1 << 24, |audience| {
+        audience == "reader" && path == PATH && !(ranged && mode == Mode::Withhold && !first_range)
+    });
+    let (status, body, content_range) = (reply.status, reply.body, reply.content_range);
     let mut response = format!(
-        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nETag: {etag}\r\nAccept-Ranges: {}\r\nConnection: close\r\n",
-        body.len(),
+        "HTTP/1.1 {status} X\r\nCache-Control: private, no-store\r\nContent-Length: {}\r\nAccept-Ranges: {}\r\nConnection: close\r\n",
+        reply.length,
         if mode == Mode::Ignore {
             "none"
         } else {
             "bytes"
         }
     );
+    if let Some(tag) = reply.etag {
+        put!(
+            response,
+            "ETag: {tag}\r\nContent-Type: application/octet-stream\r\n"
+        );
+    }
     // A short response promises the whole slice and sends half of it.
     let body = if mode == Mode::Short && status == 206 {
         &body[..body.len() / 2]
@@ -209,17 +213,19 @@ fn serve(
         put!(response, "Content-Range: {content_range}\r\n");
     }
     response.push_str("\r\n");
-    let sent = if method == "HEAD" { 0 } else { body.len() };
-    let _ = stream.write_all(response.as_bytes());
-    if method != "HEAD" {
-        let _ = stream.write_all(body);
-    }
-    log.lock().unwrap().push(Seen {
+    // Hold the log through the final write so the reader's exit cannot race
+    // the request receipt. Count only bytes successfully written.
+    let mut log = log.lock().unwrap();
+    stream.write_all(response.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    log.push(Seen {
         method: method.to_owned(),
         range,
         conditional,
         status,
-        body: sent,
+        body: body.len(),
+        etag: reply.etag.map(str::to_owned),
+        content_range,
     });
 }
 
@@ -297,6 +303,24 @@ struct Run {
     rows: Result<Vec<Vec<String>>, String>,
     stderr: String,
     seen: Vec<Seen>,
+}
+
+fn report_requests(report: &mut String, seen: &[Seen]) {
+    assert!(!seen.is_empty(), "the reader must contact the host");
+    for item in seen {
+        put!(
+            report,
+            "  {} {PATH} range={:?} conditional={:?} -> {} content-range={:?} etag={:?} ({} bytes)\n",
+            item.method,
+            item.range,
+            item.conditional,
+            item.status,
+            item.content_range,
+            item.etag,
+            item.body
+        );
+        assert_eq!(item.etag.is_some(), item.status != 404);
+    }
 }
 
 fn rete_query(cli: &Path, work: &Path, host: &Host, whole_mb: &str, query: &str) -> Run {
@@ -414,7 +438,7 @@ fn env_path(name: &str) -> PathBuf {
 fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graphs() {
     let cli = env_path("PURRDF_RETE_CLI");
     let work = env_path("PURRDF_RETE_WORK");
-    let projection = rete_snapshot::published("blank-nodes/source.bin");
+    let (projection, gts_digest) = rete_snapshot::published("blank-nodes/source.bin");
     let published = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let oracle = dataset_from_gts_v2_fold(published.import()).unwrap();
 
@@ -430,7 +454,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
             selection,
             policy: ReteLossPolicy::projecting([ReteLossClass::EmptyNamedGraph]),
             binding: ReteBinding {
-                gts_digest: *projection.dataset_digest(),
+                gts_digest,
                 audience: "reader".to_owned(),
             },
             max_dump_bytes: 1 << 20,
@@ -460,9 +484,11 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
             "the private neighbour reached the .rete bytes"
         );
     }
+    let metadata = dump.metadata(&rete);
+    let validator = format!("\"{}\"", metadata.output_digest);
     std::fs::write(
         work.join("metadata.json"),
-        json::write_compact(&dump.metadata(&rete).to_json()),
+        json::write_compact(&metadata.to_json()),
     )
     .unwrap();
 
@@ -508,10 +534,16 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     let mut report = String::new();
     let mut ranged_answers = Vec::new();
     for (mode, whole) in [("ranged", "0"), ("small file fetched whole", "8")] {
-        let host = Host::start(rete.clone(), Mode::Honour);
+        let host = Host::start(rete.clone(), &metadata.audience, Mode::Honour);
         put!(report, "== {mode} (RETE_HTTP_WHOLE_MB={whole})\n");
         for (name, query, same_as_published) in queries {
             let run = rete_query(&cli, &work, &host, whole, query);
+            assert!(!run.seen.is_empty());
+            assert!(
+                run.seen
+                    .iter()
+                    .all(|seen| seen.etag.as_deref() == Some(validator.as_str()))
+            );
             let rows = run.rows.clone().unwrap_or_else(|failure| {
                 panic!("{name}: the reader failed: {failure}\n{}", run.stderr)
             });
@@ -541,17 +573,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
                 run.seen.len(),
                 rete.len()
             );
-            for seen in &run.seen {
-                put!(
-                    report,
-                    "  {} range={:?} conditional={:?} -> {} ({} bytes)\n",
-                    seen.method,
-                    seen.range,
-                    seen.conditional,
-                    seen.status,
-                    seen.body
-                );
-            }
+            report_requests(&mut report, &run.seen);
             for line in run.stderr.lines() {
                 put!(report, "  stderr: {line}\n");
             }
@@ -568,21 +590,12 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     // pin the reader keeps that body and answers each query exactly as it does
     // from a host that honours ranges, in one request that carries the file.
     let file_len = rete.len();
-    let host = Host::start(rete, Mode::Ignore);
+    let host = Host::start(rete, &metadata.audience, Mode::Ignore);
     report.push_str("== a host that ignores Range\n");
     for ((name, query, _), honoured) in queries.iter().zip(&ranged_answers) {
         let run = rete_query(&cli, &work, &host, "0", query);
         put!(report, "{name}: {:?}\n", run.rows.as_ref().map(Vec::len));
-        for seen in &run.seen {
-            put!(
-                report,
-                "  {} range={:?} -> {} ({} bytes)\n",
-                seen.method,
-                seen.range,
-                seen.status,
-                seen.body
-            );
-        }
+        report_requests(&mut report, &run.seen);
         for line in run.stderr.lines() {
             put!(report, "  stderr: {line}\n");
         }
@@ -599,7 +612,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     let chain_rete = chain_rete(&cli, &work);
     let lookup = "SELECT ?o WHERE { e:n31337 e:next ?o }";
     let expected = [["<https://example.org/n31338>".to_owned()]];
-    let host = Host::start(chain_rete.clone(), Mode::Honour);
+    let host = Host::start(chain_rete.clone(), "reader", Mode::Honour);
     let run = rete_query(&cli, &work, &host, "0", lookup);
     assert_eq!(run.rows.as_ref().unwrap(), &expected);
     let bytes: usize = run.seen.iter().map(|seen| seen.body).sum();
@@ -614,35 +627,16 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
         chain_rete.len(),
         run.seen.len()
     );
-    for seen in &run.seen {
-        put!(
-            report,
-            "  {} range={:?} conditional={:?} -> {} ({} bytes)\n",
-            seen.method,
-            seen.range,
-            seen.conditional,
-            seen.status,
-            seen.body
-        );
-    }
+    report_requests(&mut report, &run.seen);
     let chain_len = chain_rete.len();
-    let host = Host::start(chain_rete, Mode::Ignore);
+    let host = Host::start(chain_rete, "reader", Mode::Ignore);
     let run = rete_query(&cli, &work, &host, "0", lookup);
     put!(
         report,
         "== the same lookup on a host that ignores Range: {:?}\n",
         run.rows
     );
-    for seen in &run.seen {
-        put!(
-            report,
-            "  {} range={:?} -> {} ({} bytes)\n",
-            seen.method,
-            seen.range,
-            seen.status,
-            seen.body
-        );
-    }
+    report_requests(&mut report, &run.seen);
     for line in run.stderr.lines() {
         put!(report, "  stderr: {line}\n");
     }
@@ -677,7 +671,7 @@ fn the_unmodified_upstream_reader_answers_each_advertised_shape_as_purrdf_does()
     let mut report = String::new();
     let mut dumps = String::new();
     for (index, file) in fixtures.iter().enumerate() {
-        let projection = rete_snapshot::published(file);
+        let (projection, gts_digest) = rete_snapshot::published(file);
         let published = dataset_from_gts_v2_snapshot(&projection).unwrap();
         let oracle = dataset_from_gts_v2_fold(published.import()).unwrap();
         let dump = export_rete_dump(
@@ -686,7 +680,7 @@ fn the_unmodified_upstream_reader_answers_each_advertised_shape_as_purrdf_does()
                 selection: GraphSelection::All,
                 policy: ReteLossPolicy::projecting([ReteLossClass::EmptyNamedGraph]),
                 binding: ReteBinding {
-                    gts_digest: *projection.dataset_digest(),
+                    gts_digest,
                     audience: "reader".to_owned(),
                 },
                 max_dump_bytes: 1 << 20,
@@ -697,7 +691,8 @@ fn the_unmodified_upstream_reader_answers_each_advertised_shape_as_purrdf_does()
         std::fs::write(&dump_path, dump.nquads()).unwrap();
         dumps.push_str(dump.nquads());
         let rete = build_rete(&cli, &dump_path, &work.join(format!("shape-{index}.rete")));
-        let host = Host::start(rete, Mode::Honour);
+        let metadata = dump.metadata(&rete);
+        let host = Host::start(rete, &metadata.audience, Mode::Honour);
         put!(report, "== {file}\n{}", dump.nquads());
         for query in queries {
             let run = rete_query(&cli, &work, &host, "0", query);
@@ -706,6 +701,7 @@ fn the_unmodified_upstream_reader_answers_each_advertised_shape_as_purrdf_does()
                 .unwrap_or_else(|failure| panic!("{file}: {query}: {failure}\n{}", run.stderr));
             assert_eq!(rows, purrdf_query(&oracle, query), "{file}: {query}");
             put!(report, "{query}: {} row(s)\n", rows.len());
+            report_requests(&mut report, &run.seen);
         }
     }
     for (shape, needle) in [
@@ -727,9 +723,10 @@ fn the_unmodified_upstream_reader_answers_each_advertised_shape_as_purrdf_does()
     let raw = work.join("tag-case.nq");
     std::fs::write(&raw, "<urn:s> <urn:p> \"x\"@EN-us .\n").unwrap();
     let rete = build_rete(&cli, &raw, &work.join("tag-case.rete"));
-    let host = Host::start(rete, Mode::Honour);
+    let host = Host::start(rete, "reader", Mode::Honour);
     let run = rete_query(&cli, &work, &host, "0", "SELECT ?o WHERE { ?s ?p ?o }");
     put!(report, "== a tag written EN-us: {:?}\n", run.rows);
+    report_requests(&mut report, &run.seen);
     assert_eq!(run.rows.unwrap(), [["\"x\"@EN-us".to_owned()]]);
     std::fs::write(work.join("report-shapes.txt"), report).unwrap();
 }
@@ -766,21 +763,17 @@ fn the_unmodified_upstream_reader_fails_clearly_when_a_range_is_missing() {
         (Mode::Short, count, &[], "closed before all bytes were read"),
     ];
     for (mode, query, answer, refusal) in cases {
-        let host = Host::start(rete.clone(), mode);
+        let host = Host::start(rete.clone(), "reader", mode);
         let run = rete_query(&cli, &work, &host, "0", query);
         put!(report, "== {mode:?}: {query}\n{:?}\n", run.rows);
-        for seen in &run.seen {
-            put!(
-                report,
-                "  {} range={:?} -> {} ({} bytes)\n",
-                seen.method,
-                seen.range,
-                seen.status,
-                seen.body
-            );
-        }
+        report_requests(&mut report, &run.seen);
         for line in run.stderr.lines() {
             put!(report, "  stderr: {line}\n");
+        }
+        if mode == Mode::Withhold && !refusal.is_empty() {
+            assert!(run.seen.iter().any(|request| request.status == 404
+                && request.body == 0
+                && request.range.is_some()));
         }
         if refusal.is_empty() {
             assert_eq!(run.rows.unwrap(), answer, "{mode:?}: {query}");

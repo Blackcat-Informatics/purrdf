@@ -70,9 +70,9 @@ pub use payload::{
 };
 pub use profile::files::{extraction, publication};
 pub use profile::{
-    ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, FilePermission, FilesCheck,
-    FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, RollSetCheck, StreamCheck,
-    WHOLE_PROFILE_CAPABILITIES,
+    ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, FileKind, FilePermission,
+    FilesCheck, FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, RollSetCheck,
+    StreamCheck, WHOLE_PROFILE_CAPABILITIES,
 };
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};
 pub use rdf::{
@@ -111,8 +111,8 @@ pub use read::{
     SubstringTarget, SubstringVisit, UncommittedTail, UnopenedFile, UnprotectedTail,
     UnreferencedUnit, VerifiedBlob, Visibility, WholeFileRead, WholeSubstringRead,
     detect_generation_with_capacity, read, read_core_with_dispatch, read_core_with_file_outcome,
-    read_profile_with_dispatch, read_second_only_with_file_outcome, read_v2_with_failed_source,
-    read_with_file_outcome, read_with_inputs, read_with_limits,
+    read_profile_with_dispatch, read_second_only_with_file_outcome, read_second_profile,
+    read_v2_with_failed_source, read_with_file_outcome, read_with_inputs, read_with_limits,
     read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 pub(crate) use read::{ConversionRead, ReportError, observe as observe_work};

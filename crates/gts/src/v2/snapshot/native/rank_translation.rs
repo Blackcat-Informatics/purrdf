@@ -70,11 +70,11 @@ impl<R: SnapshotRangeInput> Paths<'_, '_, R> {
                 &mut |_, i, r| visit(i, r),
             ),
             Side::Set => {
-                self.set.usage = local.usage;
+                self.set.continue_from(local);
                 let result = tree.read(self.set, Some(self.set_cache), target, &mut |_, i, r| {
                     visit(i, r)
                 });
-                local.usage = self.set.usage;
+                local.continue_from(self.set);
                 result
             }
         }

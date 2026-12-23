@@ -50,6 +50,7 @@ pub fn query_gts_attachments(
     definition: Option<crate::gts_sources::GtsSourceProbe>,
     values_iri: Option<String>,
     range: Option<crate::gts_sources::GtsSourceProbe>,
+    governors: Option<crate::query::GtsQueryGovernors>,
 ) -> Result<String, JsValue> {
     use crate::gts_sources::{bigint, capture_error};
     use crate::host::{ByteCaptureError, CapturedBytes};
@@ -137,6 +138,19 @@ pub fn query_gts_attachments(
         values,
         indexed,
     };
+    if let Some(crate::query::GtsQueryGovernors(governors)) = governors {
+        let answer = purrdf::gts::query_gts_attachments_governed(
+            &input.bytes,
+            audience,
+            limits,
+            &signatures,
+            relations,
+            query,
+            &governors,
+        )
+        .map_err(native_diagnostic_to_js)?;
+        return crate::operation::native_json(&answer).map_err(gts_error_to_js);
+    }
     let answer = purrdf::gts::query_gts_attachments(
         &input.bytes,
         audience,

@@ -1356,6 +1356,32 @@ class GtsShardSet:
         mode: TypingLiteral["core", "accelerator", "required"],
         workspace: int,
     ) -> dict[str, Any]: ...
+    def receipt(self) -> bytes: ...
+    @staticmethod
+    def reopen(set: bytes, receipt: bytes, approval: bytes, read_limits: GtsReadLimits) -> GtsShardSet: ...
+    def release_member(self, publication: bytes) -> bool: ...
+    def query_evidence(
+        self, query: str, workspace: int, mode: TypingLiteral["core", "accelerator", "required"] = ...,
+        *, read: Callable[[bytes, int, int], bytes | None] | None = ...,
+    ) -> dict[str, Any]: ...
+    def query_governed(
+        self,
+        query: str,
+        mode: TypingLiteral["core", "accelerator", "required"],
+        workspace: int,
+        *,
+        fuel: int | None = ...,
+        deadline_ms: int | None = ...,
+        max_answers: int | None = ...,
+        max_intermediate_cells: int | None = ...,
+        max_scratch_bytes: int | None = ...,
+        max_remote_requests: int | None = ...,
+        max_live_bytes: int | None = ...,
+        max_udf_depth: int | None = ...,
+        unlimited_udf_depth: bool = ...,
+        no_ceiling: bool = ...,
+        cancel: CancellationToken | None = ...,
+    ) -> dict[str, Any]: ...
 
 class GtsSourceTerms:
     """Arena of exact GTS source terms. Text arguments are UTF-8 bytes."""
@@ -1535,6 +1561,18 @@ def query_gts_attachments(
     values: tuple[str, _GtsSourceEndpoint, _GtsSourceEndpoint] | None = ...,
     held_keys: Sequence[tuple[bytes, int, bytes]] | None = ...,
     trusted_keys: Sequence[bytes] | None = ...,
+    metered: bool = ...,
+    fuel: int | None = ...,
+    deadline_ms: int | None = ...,
+    max_answers: int | None = ...,
+    max_intermediate_cells: int | None = ...,
+    max_scratch_bytes: int | None = ...,
+    max_remote_requests: int | None = ...,
+    max_live_bytes: int | None = ...,
+    max_udf_depth: int | None = ...,
+    unlimited_udf_depth: bool = ...,
+    no_ceiling: bool = ...,
+    cancel: CancellationToken | None = ...,
 ) -> dict[str, Any]: ...
 
 def probe_gts_substrings(

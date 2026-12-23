@@ -2,6 +2,8 @@
 
 //! Local certification of an immutable public shard set for byte-buffer hosts.
 
+mod receipt;
+
 use core::cell::Cell;
 use std::io;
 
@@ -18,8 +20,8 @@ use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::Shared;
 
 use super::{
-    FallibleDatasetView, ShardDatasetView, ShardPageMode, ShardQueryError, ShardQueryEvidence,
-    ShardQueryLimits, StrictShardProjection,
+    ShardDatasetView, ShardPageMode, ShardQueryError, ShardQueryLimits, ShardScans,
+    StrictShardProjection,
 };
 use crate::gts::generation_two::{GtsV2DatasetError, read_diagnostic};
 
@@ -38,8 +40,9 @@ pub struct ShardFile {
 
 purrdf_hash::debug_non_exhaustive!(ShardFile {});
 
-/// A locally reconstructed public snapshot. It owns the publication files
-/// and the strict RDF certificate. No source folds survive certification.
+/// A public snapshot with a locally reconstructed or authenticated strict
+/// RDF certificate. No source folds survive certification. Reopened sets
+/// use [Self::view_with_members] for access to member bytes.
 pub struct ShardArchive {
     set: NativeShardSet,
     selection: SnapshotSelection,
@@ -219,6 +222,14 @@ impl ShardArchive {
         self.traffic
     }
 
+    /// Free a member's publication bytes for the lifetime of this archive.
+    /// All states sharing that publication become unavailable to [`Self::view`].
+    /// The set's certificate remains valid for [`Self::view_with_members`].
+    /// Return false for an unknown or already released publication.
+    pub fn release_member(&mut self, publication: &[u8; 32]) -> bool {
+        self.members.remove(publication).is_some()
+    }
+
     /// Start one SPARQL operation with fresh transport and workspace limits.
     /// Pass no page mode to use core scans alone.
     ///
@@ -228,17 +239,28 @@ impl ShardArchive {
         &'a self,
         limits: ShardQueryLimits,
         mode: Option<ShardPageMode<'a>>,
-    ) -> Result<
-        impl FallibleDatasetView<Error = ShardQueryError, Evidence = ShardQueryEvidence> + Sync + 'a,
-        ShardQueryError,
-    > {
-        let view = ShardDatasetView::new(
-            &self.set,
-            &self.proof,
-            ranges(&self.bytes),
-            |m: &ShardMember| Ok(self.members.get(&m.publication).map(|bytes| ranges(bytes))),
-            limits,
-        )?;
+    ) -> Result<impl ShardScans + Sync + 'a, ShardQueryError> {
+        self.view_with_members(limits, mode, move |m| {
+            Ok(self.members.get(&m.publication).map(|bytes| ranges(bytes)))
+        })
+    }
+
+    /// Start an operation using the certified set and caller-supplied members.
+    /// Authorize each requested publication and return its immutable extent
+    /// and input, or `Ok(None)` for an unavailable member. The resolver replaces
+    /// all resident member access. Set and member reads share the operation budget.
+    ///
+    /// # Errors
+    /// Returns an allocation failure or a refusal to prepare descriptor access.
+    /// Resolver errors surface when a scan reaches the member.
+    pub fn view_with_members<'a, T: SnapshotRangeInput + 'a>(
+        &'a self,
+        limits: ShardQueryLimits,
+        mode: Option<ShardPageMode<'a>>,
+        resolve: impl FnMut(&ShardMember) -> Result<Option<(u64, T)>, SnapshotError> + 'a,
+    ) -> Result<impl ShardScans + 'a, ShardQueryError> {
+        let view =
+            ShardDatasetView::new(&self.set, &self.proof, ranges(&self.bytes), resolve, limits)?;
         if let Some(mode) = mode {
             view.with_query_pages(&self.selection, &self.pages, mode)
         } else {

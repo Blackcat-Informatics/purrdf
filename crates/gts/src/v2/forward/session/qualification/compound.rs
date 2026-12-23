@@ -56,6 +56,7 @@ fn matches(slots: [Slot<'_>; 4], request: NativePattern) -> bool {
     let graph = match g {
         Slot::Variable(_) => NativeGraphScope::NamedOnly,
         Slot::DefaultGraph => NativeGraphScope::Default,
+        Slot::Key(_) => return false,
         Slot::Term(t) => NativeGraphScope::Named(t),
     };
     graph == request.graph

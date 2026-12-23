@@ -326,6 +326,16 @@ impl PreparedRdflibQuery {
 }
 
 impl PreparedQuery {
+    /// Apply the evaluator's VERSION and language profile checks before
+    /// executing this plan through another query backend.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for an unknown version or an excluded construct.
+    pub fn admit_version(&self) -> Result<(), RdfDiagnostic> {
+        crate::eval::admit_version(crate::eval::AdmittedRequest::Query(self.query()))
+            .map_err(|error| EvaluationFailure::from(error).into_diagnostic())
+    }
+
     /// The laws, binding identity and execution policy this plan was prepared under.
     #[must_use]
     pub const fn geo_identity(&self) -> purrdf_geo_kernel::GeoQueryIdentity {

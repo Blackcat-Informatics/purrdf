@@ -12,7 +12,14 @@ The contract is in the [README](README.md).
 - **Public GTS shards.** `ShardInputs` checks the combined encoded
   size of the set, members and sources before allocating each pair.
   `ShardQueries` reuses the certified archive with fresh range and
-  workspace accounts per operation.
+  workspace accounts per operation. A prepared `ShardPlan` retains
+  query terms across executions. Its scans keep witnesses and
+  consulted blocks so a caller can inspect incomplete coverage.
+  A VALUES table selects a driving triple that binds every column.
+  Equal restrictions share one consultation, preserving input order
+  and multiplicity before the remaining joins.
+  Supply member ranges through `query_evidence_ranges` after certification
+  to release resident publications at the cost of per-query reads.
 - **Byte-deterministic reports.** The same inputs always produce the same SARIF
   JSON; the crate samples no clock (invocation times are caller-supplied).
 - **One implementation for every host.** Python, WebAssembly, C and the command

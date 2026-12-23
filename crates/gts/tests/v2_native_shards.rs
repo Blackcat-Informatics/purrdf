@@ -19,6 +19,9 @@ use purrdf_gts::v2::{RdfFold, ReadCapacity, ReadGraph, SegmentWriter, read};
 use purrdf_lex::cbor::{self, Value};
 use std::io;
 
+#[path = "support/http_reply.rs"]
+mod http_reply;
+
 macro_rules! bytes {
     ($name:literal) => {
         include_bytes!(concat!("golden/snapshot/", $name, ".bin")).as_slice()
@@ -397,7 +400,8 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
     // The right member uses local blank 1 for global blank 0. The second
     // [0, 1] leaf is the inverse. A nested triple needs that same leaf.
     let log = Requests::default();
-    let cold = |deny| SnapshotReader::new(split.len() as u64, BOUNDS, traced(&split, &log, deny));
+    let export = purrdf_gts::v2::snapshot::HttpObject::new(&split, "public");
+    let cold = |deny| page_transport(&export, &log, deny);
     let mut all = cold(None);
     let paged = set(&mut all);
     let selected = selection(&split);
@@ -1185,6 +1189,55 @@ fn paged_descriptors_match_the_complete_supplier_prefix_and_keep_value_residuals
     ));
 }
 
+fn page_transport<'a>(
+    export: &'a purrdf_gts::v2::snapshot::HttpObject<'_>,
+    log: &'a Requests,
+    deny: Option<u64>,
+) -> SnapshotReader<impl SnapshotRangeInput + 'a> {
+    use purrdf_gts::v2::snapshot::{HttpRead, HttpSnapshot};
+    let metadata = export.reply(
+        HttpRead {
+            head: true,
+            ..HttpRead::default()
+        },
+        0,
+        |audience| audience == "public",
+    );
+    let tag = metadata.etag.unwrap();
+    HttpSnapshot::reader(
+        metadata.length as u64,
+        tag.as_bytes(),
+        BOUNDS,
+        move |request| {
+            let (first, last) = (request.first, request.last);
+            let length = usize::try_from(last - first + 1).unwrap();
+            log.borrow_mut().push((first, length));
+            let reply = export.reply(
+                HttpRead {
+                    range: Some(&format!("bytes={first}-{last}")),
+                    if_match: Some(str::from_utf8(request.if_match).unwrap()),
+                    ..HttpRead::default()
+                },
+                length,
+                |audience| audience == "public" && deny != Some(first),
+            );
+            let mut fields = vec![("Content-Length", reply.length.to_string())];
+            if let Some(etag) = reply.etag {
+                fields.push(("ETag", etag.into()));
+            }
+            if let Some(range) = reply.content_range {
+                fields.push(("Content-Range", range.to_string()));
+            }
+            Ok(http_reply::Reply {
+                status: reply.status,
+                fields,
+                body: (reply.status == 206).then_some(reply.body),
+            })
+        },
+    )
+    .unwrap()
+}
+
 #[test]
 fn split_token_coverage_obeys_each_invocation_when_the_last_leaf_is_withheld() {
     use purrdf_gts::v2::snapshot::{
@@ -1242,7 +1295,8 @@ fn split_token_coverage_obeys_each_invocation_when_the_last_leaf_is_withheld() {
         let entries = [proof.entry()];
         let root = entries[0].descriptor.read_payload(&mut full).unwrap();
         let log = Requests::default();
-        let cold = |deny| SnapshotReader::new(wire.len() as u64, BOUNDS, traced(&wire, &log, deny));
+        let export = purrdf_gts::v2::snapshot::HttpObject::new(&wire, "public");
+        let cold = |deny| page_transport(&export, &log, deny);
         let results = proof
             .scan(&mut cold(None), &root, PageFilter::Token("yak"), 2)
             .unwrap();
@@ -1254,7 +1308,7 @@ fn split_token_coverage_obeys_each_invocation_when_the_last_leaf_is_withheld() {
             ]
         );
         assert_eq!(log.borrow().len(), 3, "one index and both deciding leaves");
-        let deciding = log.borrow()[2].0;
+        let (deciding, length) = log.borrow()[2];
         let invocation = if required {
             DescriptorInvocation::Required {
                 limits: DescriptorLimits {
@@ -1290,9 +1344,14 @@ fn split_token_coverage_obeys_each_invocation_when_the_last_leaf_is_withheld() {
                 assert_eq!(effects, [] as [DescriptorEffect; 0]);
                 assert_eq!(decision.outcome, DescriptorOutcome::Exact);
             } else {
-                assert!(
-                    matches!(effects.as_slice(),[DescriptorEffect::Finding(DescriptorFinding::Withheld(at))] if at.start==deciding)
-                );
+                let [DescriptorEffect::Finding(DescriptorFinding::Withheld(at))] =
+                    effects.as_slice()
+                else {
+                    panic!("expected the withheld token leaf, got {effects:?}");
+                };
+                assert_eq!((at.start, at.encoded), (deciding, length as u64));
+                assert_eq!(log.borrow().last(), Some(&(deciding, length)));
+                cold(None).read_block(*at, SnapshotRole::Block).unwrap();
                 assert_eq!(
                     decision.outcome,
                     if required {

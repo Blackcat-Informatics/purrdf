@@ -153,6 +153,7 @@ import init, {
   selectGtsSummaries,
   GtsSummaryPlan,
   GtsShardInputs as WasmGtsShardInputs,
+  GtsQueryGovernors,
   GtsShardSet,
   selectGtsSourceIndex as wasmSelectGtsSourceIndex,
   accessGtsState as wasmAccessGtsState,
@@ -240,6 +241,44 @@ class GtsShardInputs extends WasmGtsShardInputs {
     return super.certify(shardPin(history), projection, view);
   }
 }
+
+const reopenShard = GtsShardSet.reopen;
+GtsShardSet.reopen = function (set, receipt, approval, limits) {
+  assertNotPoisoned();
+  return reopenShard(set, receipt, approval, limits);
+};
+const shardReceipt = GtsShardSet.prototype.receipt;
+GtsShardSet.prototype.receipt = function () {
+  assertNotPoisoned();
+  return shardReceipt.call(this);
+};
+
+const releaseShard = GtsShardSet.prototype.releaseMember;
+GtsShardSet.prototype.releaseMember = function (publication) {
+  assertNotPoisoned();
+  return releaseShard.call(this, shardPin(publication));
+};
+
+const shardEvidence = GtsShardSet.prototype.queryEvidenceJson;
+GtsShardSet.prototype.queryEvidenceJson = function (query, workspace, mode = "core", read = null) {
+  assertNotPoisoned();
+  return shardEvidence.call(this, query, workspace, mode, read);
+};
+
+function gtsGovernors(options) {
+  const o = normalizeGovernedOptions(options);
+  return new GtsQueryGovernors(
+    o.fuel, o.deadlineMs, o.maxAnswers,
+    o.maxIntermediateCells, o.maxScratchBytes, o.maxRemoteRequests,
+    o.maxLiveBytes, o.maxUdfDepth, o.unlimitedUdfDepth, o.noCeiling, o.cancel,
+  );
+}
+
+const governedShards = GtsShardSet.prototype.queryGovernedJson;
+GtsShardSet.prototype.queryGovernedJson = function (query, mode, workspace, options) {
+  assertNotPoisoned();
+  return governedShards.call(this, query, mode, workspace, gtsGovernors(options));
+};
 
 const queryShards = GtsShardSet.prototype.queryJson;
 GtsShardSet.prototype.queryJson = function (...args) {
@@ -1834,6 +1873,7 @@ export function queryGtsAttachments(
   bindingDigest = null,
   dictionary = null,
   values = null,
+  governors = null,
 ) {
   assertNotPoisoned();
   if (typeof indexed !== "boolean") throw new TypeError("indexed must be a boolean");
@@ -1892,6 +1932,7 @@ export function queryGtsAttachments(
   return queryGtsAttachmentsNative(
     image, scope, query, bindingIri, indexed, readLimits, iri, needle, limit, ...keys,
     occurrence, count, pattern, digest, dictionaryIri, definition, valuesIri, range,
+    governors === null ? undefined : gtsGovernors(governors),
   );
 }
 

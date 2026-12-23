@@ -20,8 +20,7 @@ text/XML/JSON codecs, the pack container, the SPARQL 1.2 evaluator, and the
 entailment closures — so anything the CLI does, it does with byte-for-byte the
 same behavior as the Rust, Python, WebAssembly, and C surfaces.
 
-Every invocation is one `Source → [transform] → Sink` pipeline, exposed as
-subcommands:
+The command runs file pipelines and hosts a signed release.
 
 | Subcommand | Pipeline |
 |---|---|
@@ -29,6 +28,8 @@ subcommands:
 | [`convert`](#convert) | transcode RDF between syntaxes and the native pack container |
 | [`yaml-source`](#yaml-source) | export YAML presentation as RDF and reconstruct its exact source bytes |
 | [`query`](#query) | evaluate a SPARQL query over an RDF or pack data source |
+| [`serve`](#serve) | serve selected site assets from an independently authorized release |
+| [`snapshot-query`](#snapshot-query) | certify public shards and return SPARQL evidence |
 | `update` | atomically apply a SPARQL UPDATE to an RDF source |
 | [`reason`](#reason) | materialize an entailment regime's closure over a source graph |
 | [`entails`](#entails) | decide whether a premise entails a conclusion, or answer a pattern's certain answers |
@@ -174,6 +175,142 @@ purrdf --canonical-search unlimited --canonicalization-receipts canonicalization
 purrdf convert --base http://example.org/ data.ttl data.nt
 ```
 
+## `snapshot-query`
+
+Run `purrdf snapshot-query request.json` to certify public P10 files and
+return the [SPARQL witnesses](../rdf/README.md#sparql-witnesses) on standard
+output. Supply a trusted JSON request. This command reads every named file
+and certifies every publication from its source. Relative paths resolve
+in the working directory. The C interface takes the same request with
+caller-owned buffers.
+
+- `history` is the authorized 32-byte history identifier in lowercase hex.
+  `projection` selects `visible` or `whole`.
+- `files` lists the set first and its members next. Each record names the
+  publication `file` and its original `source`. Pin the publication commit
+  with `publication` and the source commit with `state`, both in lowercase hex.
+- `query` holds the SPARQL text. `mode` selects `core`, `accelerator` or
+  `required`. Use an empty `pages` array for core reads. For descriptors
+  list consecutive groups of kind, graph rank, predicate rank and parameter
+  as integers. Use kind 3 for statistics, 5 for domains, 6 for ordered
+  values and 7 for paths. Graph zero selects the default graph. The
+  parameter gives the frequency limit for statistics and the value kind
+  for ordered values. Set it to zero for domains and paths.
+- `workspace` bounds the range cache in bytes and `max_output` bounds
+  the JSON result in bytes. The command uses finite GTS read defaults.
+  Tagged integers in the response use decimal strings. Bytes use hex.
+
+## `serve`
+
+```text
+purrdf serve yoursocial.gts --policy host.json --port 8080
+```
+
+The listener binds IPv4 loopback. Port zero selects an available port.
+Supply an independent policy and a single signed registry 3 Files segment.
+The command checks every mount, including disabled ones, before accepting
+traffic. It extracts no files and invokes no guest code.
+
+### Origin and trust boundary
+
+Terminate TLS at a trusted reverse proxy. Validate the authority against
+the TLS origin and pass the exact lowercase host and original path. Use a
+distinct registrable domain for each application and another for the personal
+data server. Sibling subdomains can share cookies. Check public suffixes
+in deployment policy. The listener only checks exact names and rejects
+parent and child pairs. Give each browser application its own client ID and
+host-only secure cookies. Keep identity, consent and signing services on
+separate host-owned domains. Strip cookies, authorization and
+forwarding headers. Disable shared caching, URL rewriting and compression.
+Each public request uses the `public` grant. Private requests require Unix
+domain sockets. Give each grant a fresh socket path in an absolute, trusted
+directory accessible only to the service account. Authenticate each request
+before proxying it to that socket. Access to the socket grants the role.
+No forwarded header chooses a role. Remove stale socket names only after
+the previous listener has stopped.
+
+The server accepts one HTTP/1.1 GET or HEAD per connection. Use exactly one
+Host field and at most one of each conditional or range field. Send no
+request body. The server refuses service worker installation and denies
+unknown host, path and audience combinations without a validator. It sets
+a same-origin content policy and never emits a cookie.
+
+### Host configuration
+
+Supply a closed JSON record of at most 1 MiB. All hex fields use lowercase.
+
+- `public_key` holds the trusted composite public key in hex. `shapes` holds
+  the Turtle SHACL contract. `max_body` bounds one response in bytes.
+- `channels` lists records with `grant` and `socket`. Use an empty list for
+  public-only operation.
+- `policy` names `sha256` of the complete archive, `publisher` as the P6 key
+  identifier, `commit` as the final commit identifier, `release` as the
+  manifest IRI, `max_archive` and `max_staged` in bytes, `vocabulary` and
+  `mounts`. The staged limit counts distinct site and client bodies.
+- `vocabulary` maps `mount`, `origin`, `request`, `root`, `entry`, `client`,
+  `file`, `media`, `algorithm`, `length` and `digest` to distinct predicate IRIs.
+- Each mount gives its `iri`, logical `origin`, requested role `request`,
+  DNS `authority` or null for a disabled mount, `root` and `entry` IRIs,
+  `default_document` and `static_only` as booleans, a `client` pin and
+  a `files` list. Only public sites with `static_only` set to true
+  may share a client. Their content policy disables scripts.
+  Each file gives one ASCII `leaf` and a `pin`. A pin contains `iri`,
+  `media`, P4 `digest` and byte `length`. Only a declared default document
+  exposes the entry at `/`.
+
+For a sealed segment set `segment_id` to its hex key identifier. Pipe the
+32 raw key bytes from protected storage to standard input at startup. Omit
+`segment_id` for unsealed operation. Send one ASCII `r` byte on that pipe
+after replacing the archive and policy, followed by the next 32 key bytes
+for a keyed listener. A rejected candidate leaves the current routes active.
+Restart for a change of listener, key mode or response limit. End of input
+disables control while HTTP service continues.
+
+### Query exports
+
+Use the optional `exports` array to grant read access to complete projected
+datasets. Select a source containing only the approved graph scope. Each
+record supplies the following fields.
+
+- `authority` and `audience` must match an enabled mount and role.
+- `source` names a registry 3 file. Pin the file with `source_sha256`,
+  its selected commit with `state` and the projected graph scope with
+  `dataset`. Set `variant` to `visible` or `whole`. The latter includes
+  suppressed lines and requires independent approval of those lines.
+- `descriptors` lists required page families in the four-integer groups
+  used by [snapshot queries](#snapshot-query). Publications also accept
+  `[1, 0, 0, 0]` for labels and `[2, 0, 0, 0]` for token postings.
+  Use one group per kind or an empty array for the core layout.
+- `max_bytes` caps the source read and separately caps the combined
+  output representations including discovery. Each decoded frame has
+  a 1 MiB ceiling.
+- To include Rete, supply `rete` with a local builder output `path` and
+  the qualified builder's `mapping_version`, `dump_digest` and
+  `output_digest`. Both digests use BLAKE3. The host reproduces the
+  lossless dump and checks the bytes against the approved receipt.
+
+Retrieve `/published/<state>.<variant>.current.json` on the authorized
+origin. It names the `publication` pin and the `gts` digest. Fetch
+`/published/<gts>.gts` with that digest. When `metadata` is present,
+fetch `/published/<metadata>.json` and use its `output_digest` for
+`/published/<output_digest>.rete`. Each digest identifies the exact
+representation bytes. Pin the quoted digest with If-Match on every GET.
+The current record can change on reload. Omit an export to revoke its
+routes for new requests. An admitted request finishes on the release
+it selected.
+
+Run the [site example](examples/serve_sites.rs) separately with Chromium on
+PATH. Build the cold range reader with
+`cargo build --locked -p purrdf-validate --example gts_snapshot_http`.
+Set `PURRDF_GTS_READER` to that executable,
+`PURRDF_RETE_CLI` to the [qualified reader](../../docs/RETE_INTERCHANGE.md),
+`PURRDF_BIN` to the absolute path of the built command and
+`PURRDF_SITE_EXAMPLES` to a private scratch directory containing
+`sites-r1.gts`, `sites-r2.gts`, `sites-conflict.gts`, `sites.json` and
+`validator.bin` from the
+[pinned application inputs](../../PROVENANCE.md). Run
+`cargo run --locked -p purrdf-cli --example serve_sites`.
+
 ## `query`
 
 ```text
@@ -204,9 +341,8 @@ relative IRIs against `--base`.
   inside the query. `SPEC` is semicolon-separated `key=value` pairs —
   `iri=IRI;forward=IRI;inverse=IRI;min-hops=N;max-hops=N;max-paths-per-seed=N;max-expansions=N;mode=walk|shortest`
   — where `forward`/`inverse` may each repeat (at least one must appear) and
-  every other key is mandatory with no default: PurRDF mints no relation IRI,
-  and a traversal envelope the binary invented would be a limit the operator
-  never read. `mode=walk` enumerates every simple-prefix witness;
+  every other key is mandatory. Supply both the relation IRI and the traversal
+  bounds explicitly. `mode=walk` enumerates every simple-prefix witness and
   `mode=shortest` yields one shortest witness per reachable pair. Write `\;`
   for a literal semicolon inside an IRI. The flag is repeatable, is accepted
   by `update` too (snapshotted from the pre-update dataset, the state a
@@ -296,9 +432,8 @@ The partial status is never marked in-band, because a marker would corrupt the
 SPARQL-Results stream (or require inventing a non-W3C extension to four
 serializations). `answers certain` licenses the rows as answers; `answers at-most`
 licenses only the negative reading; `answers withheld` means no bound survived the
-plan, so *no row is printed at all* and a `barrier` line names the operator that
-withheld them — printing an empty result there would be an "there are no answers"
-claim the run cannot make.
+plan, so the command prints no rows. A `barrier` line identifies the algebra
+operation that prevented a bound. The result may still contain answers.
 
 `--entailment` accepts the same six flags. Every numeric ceiling bounds the SPARQL
 evaluation over the completed closure. `--deadline` additionally reaches closure
@@ -479,8 +614,8 @@ The per-rule table is generated from the library's own API and drift-guarded:
 the *caller's* rule set, which PurRDF does not declare, so it requires a normative
 RIF-in-XML rule document; every other regime's rule table is the specification's,
 so passing `--rules` to one is a **usage error** (exit 2) rather than a silently
-discarded argument. An `Import` directive inside the document is refused by name:
-this pipeline fetches nothing the operator did not name.
+discarded argument. The pipeline refuses `Import` directives inside the
+document and reads only explicitly supplied files.
 
 `owl-direct` needs no flag, and that is a statement rather than an omission. Its
 extra input is a *query's* class expressions; `reason` and `convert` transform a
@@ -678,12 +813,9 @@ a different ontology and the verdict would be about that one.
 consistency true | false | unknown
 ```
 
-— followed immediately by the full DL certificate: `completeness`, the reverse mapping's
-boundary list, and eight search-cost counters. Unlike `--report` on the four materializing
-subcommands, the certificate here is **not optional and not redirectable**: this command
-answers exactly one question, and the certificate is the *second half* of that answer, not
-secondary evidence about a document sitting beside it — hiding it behind a flag would
-restore the "the reasoner says no" ambiguity the certificate exists to remove.
+The full DL certificate follows the verdict on the same output stream.
+It includes `completeness`, the reverse mapping's boundary list and eight
+search-cost counters. The certificate always accompanies the verdict.
 
 | Certificate line | What it counts |
 |---|---|
@@ -1188,8 +1320,8 @@ clean true
   `owl:Ontology` header, every `sh:ShapesGraph` (a `sh:RulesGraph`, or a class the
   document declares `rdfs:subClassOf sh:ShapesGraph`, included), and a node that
   names one of those as its `owl:versionIRI`. A node whose only graph role is
-  `sh:DataGraph` is not one: SHACL 1.2 Core says "owl:imports in the data graph
-  is not enacted". Such a triple is data, so no document was looked for; each is
+  `sh:DataGraph` cannot anchor an import. SHACL 1.2 Core treats such a triple
+  as data. The loader skips document lookup and reports each triple on
   an `unanchored SUBJECT OBJECT document D` line, where `D` is `-` for the shapes
   document itself and the import IRI for an imported one. These lines are never
   findings: the triple may well be meant as data. They are listed so that an
@@ -1583,11 +1715,9 @@ the process exit code; nothing is swallowed.
 
 **A decided "no" is not an exit code.** A `false` ASK, a `not-entailed`
 conclusion, an inconsistent ontology, a non-conforming SHACL data graph and a
-nonconformant ShEx node all exit `0` and put the answer on stdout. The run did
-exactly what it was asked to do, and mapping "the answer is no" onto a failure
-code would put it in the same bucket as a corrupt pack — the flattening the
-governor code exists to prevent, in the other direction. The certify verbs are
-the exception, and it is deliberate: `shacl verify`, `shacl diff` and
+nonconformant ShEx node all exit `0` and put the answer on stdout. This
+distinguishes a decided negative result from a failure to read the input.
+The certify verbs are an exception. `shacl verify`, `shacl diff` and
 `shapes lint` judge an ARTIFACT the rest of the pipeline depends on, so a
 finding there is a refusal of that artifact and exits `1`. Because
 [`validate`](#validate) and [`shex`](#shex) must keep stdout a well-formed RDF

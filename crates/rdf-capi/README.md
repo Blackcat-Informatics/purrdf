@@ -51,6 +51,20 @@ or install the library under your application's normal runtime search path.
 The bundle gate then links and runs the C smoke test from a fresh extraction of
 the actual tarball, including the frozen entailment and import fixtures.
 
+## Public GTS shard queries
+
+`purrdf_gts_shard_query_v1` accepts the
+[snapshot query document](../cli/README.md#snapshot-query) and one
+`PurrdfGtsShardInputV1` per named file in order. Supply the publication
+then its source for each pair. Names identify caller-owned buffers.
+The library never opens a path. Supply explicit `PurrdfGtsReadLimits`
+and retain all buffers through the call.
+
+Read the returned evidence JSON even on success. An incomplete scan can
+prove a positive ASK or a count lower bound. Release successful output
+with `purrdf_buffer_free` and failure details with `purrdf_error_free`.
+Failure leaves the buffer output unchanged.
+
 ## Configured JSON-LD and YAML-LD
 
 `purrdf_jsonld_context_compile` decodes the shared versioned options document
@@ -198,7 +212,7 @@ the IRI failure without parsing English. The error message and the record's
   When an error out-pointer is supplied, a failure stores an owned `PurrdfError`
   there.
 - **SemVer-frozen ABI.** The status enum is append-only; new fields/functions are
-  additive. The current ABI is **0.23.0 (beta)** — the freeze *discipline* is in
+  additive. The current ABI is **0.24.0 (beta)** — the freeze *discipline* is in
   place, but the version stays pre-1.0 until a real C consumer and the rdflib
   shim exercise it. `purrdf_abi_version` reports it.
 - **An incompatible change is declared, not smuggled.** Pre-1.0 the project
@@ -428,8 +442,8 @@ does. Each takes the shapes graph as Turtle and the data graph as N-Triples.
   import_documents, import_count, out_report, out_clean, out_findings, out_error)`
   certifies a shapes graph — its whole `owl:imports` closure: the loader's verdict, the
   W3C `shacl-shacl.ttl` results, which implementation every function call binds to, and
-  every validator declared for a built-in component (superseded by the native
-  implementation, never run).
+  every validator declared for a built-in component. Built-in components
+  always run their native implementations.
   It writes the same deterministic report text as `purrdf shapes lint`. A malformed
   shapes graph is a report with findings and `*out_clean == 0`, not an error; a
   closure that is not in hand is `PURRDF_STATUS_SHAPES_IMPORT_ERROR` and no report.

@@ -40,30 +40,13 @@ fn source() -> SnapshotProjection {
     )
 }
 
+#[path = "support/http_reply.rs"]
+mod http_reply;
+
 #[test]
 fn http_discovery_checks_the_immutable_extent_and_tag_before_reading_each_body() {
-    use purrdf_gts::v2::snapshot::{HttpRangeResponse, HttpSnapshot};
-
-    struct Reply<'a> {
-        status: u16,
-        fields: Vec<(&'static str, String)>,
-        body: Option<&'a [u8]>,
-    }
-    impl io::Read for Reply<'_> {
-        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-            self.body.as_mut().expect("unadmitted HTTP body").read(out)
-        }
-    }
-    impl HttpRangeResponse for Reply<'_> {
-        fn status(&self) -> u16 {
-            self.status
-        }
-        fn headers(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
-            self.fields
-                .iter()
-                .map(|(k, v)| (k.as_bytes(), v.as_bytes()))
-        }
-    }
+    use http_reply::Reply;
+    use purrdf_gts::v2::snapshot::HttpSnapshot;
 
     let (bytes, pin) = SnapshotWriter::new(Vec::new(), 0, 4096)
         .unwrap()
@@ -442,10 +425,11 @@ fn check_limited_scan(
         coverage: descriptor.coverage,
     };
     // A bound incompatible with verified rows fails only under its own binding.
-    for (audience, upper, outcome) in [
-        (1, minimum, DescriptorOutcome::Incomplete),
-        (1, minimum - 1, DescriptorOutcome::Failed),
-        (2, minimum - 1, DescriptorOutcome::Incomplete),
+    for (audience, claimed, upper, outcome) in [
+        (1, 1, minimum, DescriptorOutcome::Incomplete),
+        (1, 1, minimum - 1, DescriptorOutcome::Failed),
+        (2, 1, minimum - 1, DescriptorOutcome::Incomplete),
+        (2, 2, minimum - 1, DescriptorOutcome::Incomplete),
     ] {
         let query = DescriptorQuery {
             class: QueryClass::Count,
@@ -457,7 +441,16 @@ fn check_limited_scan(
                 &mut available,
                 result,
                 query,
-                |_, _, _| Ok(DescriptorInspection::CountInterval(scope, 0, upper)),
+                |_, _, _| {
+                    Ok(DescriptorInspection::CountInterval(
+                        DescriptorScope {
+                            audience: claimed,
+                            ..scope
+                        },
+                        0,
+                        upper,
+                    ))
+                },
                 |_, effect| {
                     assert_eq!(
                         effect,

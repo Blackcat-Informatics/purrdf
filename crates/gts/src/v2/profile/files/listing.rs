@@ -20,6 +20,8 @@ pub struct FilesEntry<'graph> {
     pub term: TermId,
     /// One uninterpreted byte string per level. Empty denotes the root path.
     pub path: Vec<&'graph [u8]>,
+    /// Classification when the kind is unique and valid for this path.
+    pub kind: Option<super::Kind>,
     /// Recognized permissions, in profile order.
     pub permissions: Vec<FilePermission>,
     /// Attribute record terms in name order, with term place breaking ties.
@@ -60,6 +62,7 @@ pub(in crate::v2) fn entries<'graph>(
         let entry = FilesEntry {
             term,
             path,
+            kind: subject.kind,
             permissions: permissions(&facts, subject)?,
             extended_attributes: records(&facts, subject, order, RecordKind::Attribute)?,
             archive_records: records(&facts, subject, order, RecordKind::Archive)?,

@@ -388,7 +388,10 @@ ownership, and all limits. Complete examples are in
   its digest as a 32-byte `Uint8Array` after the statement tuple.
   After the digest, pass `["urn:def", terms, s]` to join definitions
   of a term and `["urn:stored", "integer", 6n, 8n]` to join stored
-  integers from 6 through 8. Pass `null` for omitted arguments. See the
+  integers from 6 through 8. Pass `null` for omitted arguments.
+  Supply a final governor object such as `{ maxAnswers: 10n }` for a
+  governed result with costs and relation invocations. A trip carries
+  the cause and partial answer bound. See the
   [visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
 - `new GtsShardInputs(limits)` collects public files under `GtsReadLimits`.
   Call `add(publicationPin, statePin, bytes, source)` with four
@@ -398,7 +401,32 @@ ownership, and all limits. Complete examples are in
   and obtain a `GtsShardSet`. See the [projection and page contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-public-gts-snapshot-shards).
   `queryJson("ASK { ?s ?p ?o }", "core", 16000000n)` takes the workspace
   limit in bytes and returns a native result and evidence record as JSON.
-  Integers use decimal strings. Release the set with `free()`.
+  Integers use decimal strings.
+  `queryGovernedJson(query, "core", 16000000n, { maxAnswers: 10n })`
+  accepts governor options in all three strict modes. A resource trip
+  carries the partial answer, bound and paired governor and shard receipts.
+  Missing coverage, a deadline or cancellation throws. Use
+  `queryEvidenceJson("ASK { ?s ?p ?o }", 16000000n)` for core scans
+  with witnesses. Pass `"accelerator"` or `"required"` after the
+  workspace to select a descriptor mode. An empty partial scan leaves
+  the Boolean absent.
+  `releaseMember(publicationPin)` frees all states of that publication
+  for the life of this handle. An exact query that needs them throws.
+  Pass a synchronous callback as the fourth argument to `queryEvidenceJson`
+  to supply all member ranges after local certification. It receives
+  a fresh `Uint8Array` publication pin and two `bigint` values for the
+  start offset and length. Authorize each immutable read. Return exactly
+  that many bytes as a `Uint8Array` or `null` for a withheld range.
+  Exceptions and length errors abort the operation. A promise is invalid.
+  Inspect the native diagnostic for the attempted reads. A callback
+  exception is the error's `cause`.
+  Export `receipt()` for independent authentication. To start a new
+  worker without member files, call
+  `GtsShardSet.reopen(set, receipt, approval, limits)` with three
+  `Uint8Array` inputs and the read limits. Follow the
+  [approval contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#range-backed-views).
+  Use core mode and supply the member range callback to `queryEvidenceJson`.
+  Release the set with `free()`.
 - `selectGtsSummaries(bytes, test, text, annotation, form, low, high, octets, segment,
   heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds)` — for
   one range, term or blank-node test, the covered frames of every admitted GTS segment
@@ -599,6 +627,43 @@ Compact mode keeps ordinary asserted RDF as directed predicate-labelled edges an
 promotes statements only when they need identity. Incidence mode exposes exact
 subject/predicate/object ports. Table mode scales statement inspection without
 discarding the same underlying model.
+
+## Public GTS ranges in a browser worker
+
+Use the source checkout's [range reader](examples/gts-range-reader.mjs)
+and [fetch worker](examples/gts-range-fetch.mjs) together. Serve both
+modules and the public objects from one secure origin. Set
+`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp` on the page. Serve the worker
+modules with the same embedder policy. The query runs in a dedicated
+worker with a locally certified or reopened `GtsShardSet`. The set and proof remain
+local. Supply a distinct immutable URL and quoted strong ETag for each
+public member. Authenticate this metadata independently. Keep private
+working files outside the static root.
+
+For `purrdf serve`, use a public application mount with its own client
+and `static_only` set to false. Include the page, both JavaScript modules
+and the query worker as pinned assets. Grant the same authority access
+to the published objects. A static-only mount disables workers.
+
+```js
+import { withGtsRanges } from "./examples/gts-range-reader.mjs";
+
+// Each member supplies a 32-byte publication, url, bigint extent and etag.
+for (const { publication } of members) set.releaseMember(publication);
+const answer = await withGtsRanges(members, read =>
+  set.queryEvidenceJson("ASK { ?s ?p ?o }", 16000000n, "core", read)
+);
+```
+
+The example allows one request at a time, up to 256 requests, 1 MiB per
+request and 16 MiB requested in total. Each fetch has a 10 second timeout.
+The query worker waits up to 15 seconds for startup and each response.
+The fetch worker uses no credentials, redirects or HTTP cache. Require
+an unencoded single range with exact Content-Range, Content-Length and
+ETag. A 404 or 503 withholds the range. Any other status except 206
+aborts the query. The limits bound requested bytes and copies into the
+shared buffer. A browser may receive data before exposing the headers.
 
 ## Execution receipt migration
 
