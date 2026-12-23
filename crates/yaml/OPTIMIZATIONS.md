@@ -84,7 +84,9 @@ target.
 ## Typed source edits
 
 `Document::edit` resolves changes against the original YAML occurrences.
-An empty batch lends the original text. A changed batch checks for overlap
+An empty batch lends the original text. Extending a compact pair in a flow
+sequence adds two insertions around the original pair. Its value remains
+available for a simultaneous edit. A changed batch checks for overlap
 before streaming replacements and untouched runs into one bounded buffer. The revised source is
 analyzed under the same profile and decoded into the requested type before
 it is returned. Use fresh encoding when presentation does not matter.
