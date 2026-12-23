@@ -140,6 +140,10 @@ impl<'a> Document<'a> {
                     }
                     let at = mapping_start(arena, node);
                     if *style == CollectionStyle::Flow {
+                        // A single pair in a flow sequence can omit the braces.
+                        if source.as_bytes().get(at) != Some(&b'{') {
+                            return Ok(Location::FlowPair(at..span.end));
+                        }
                         let at = at + 1;
                         let suffix = if entries.is_empty() { "" } else { ", " };
                         Ok(Location::Member {

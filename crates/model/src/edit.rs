@@ -77,6 +77,8 @@ pub fn conflict(at: usize, other: usize, expected: &'static str) -> ModelError {
 pub enum Location<'a> {
     /// Complete byte range, including any string delimiters.
     Token(Range<usize>),
+    /// An unbraced flow pair that needs braces around both fields.
+    FlowPair(Range<usize>),
     /// An insertion and its carrier-specific punctuation.
     Member {
         /// Byte position of the new entry.
@@ -219,6 +221,19 @@ pub fn child_pointer(steps: &[PathStep<'_>], key: Option<&str>) -> Result<String
     Ok(address)
 }
 
+enum Replacement<'a> {
+    Scalar(&'a Scalar<'a>),
+    Member {
+        prefix: Cow<'a, str>,
+        name: &'a str,
+        separator: &'static str,
+        value: &'a Scalar<'a>,
+        suffix: &'static str,
+        indent: Cow<'a, str>,
+    },
+    CloseBrace,
+}
+
 /// Apply changes to immutable byte ranges, copying untouched runs once.
 /// The carrier resolves paths in the original document and validates the result.
 /// # Errors
@@ -234,8 +249,27 @@ pub fn apply<'a>(
     }
     let mut changes = Vec::new();
     for edit in edits {
-        let (span, value, member) = match (locate(edit)?, edit) {
-            (Location::Token(range), Edit::Set(_, value)) => (range, value, None),
+        let (span, replacement) = match (locate(edit)?, edit) {
+            (Location::Token(range), Edit::Set(_, value)) => (range, Replacement::Scalar(value)),
+            (Location::FlowPair(pair), Edit::Insert(_, name, value)) => {
+                if pair.is_empty() || source.get(pair.clone()).is_none() {
+                    return Err(conflict(pair.start, pair.end, "flow pair"));
+                }
+                // Leave the original pair available for disjoint scalar edits.
+                Resident::push(&mut changes, (pair.end..pair.end, Replacement::CloseBrace))
+                    .map_err(storage)?;
+                (
+                    pair.start..pair.start,
+                    Replacement::Member {
+                        prefix: Cow::Borrowed("{"),
+                        name,
+                        separator: ": ",
+                        value,
+                        suffix: ", ",
+                        indent: Cow::Borrowed(""),
+                    },
+                )
+            }
             (
                 Location::Member {
                     at,
@@ -247,15 +281,21 @@ pub fn apply<'a>(
                 Edit::Insert(_, name, value),
             ) => (
                 at..at,
-                value,
-                Some((prefix, *name, separator, suffix, indent)),
+                Replacement::Member {
+                    prefix,
+                    name,
+                    separator,
+                    value,
+                    suffix,
+                    indent,
+                },
             ),
             _ => return Err(conflict(0, 0, "matching source location")),
         };
         if source.get(span.clone()).is_none() {
             return Err(conflict(span.start, span.end, "source token"));
         }
-        Resident::push(&mut changes, (span, value, member)).map_err(storage)?;
+        Resident::push(&mut changes, (span, replacement)).map_err(storage)?;
     }
     changes.sort_unstable_by_key(|(span, ..)| span.start);
     for pair in changes.windows(2) {
@@ -270,19 +310,28 @@ pub fn apply<'a>(
     };
     let sink = |cause| ModelError::sink(&ModelPath::root(), cause);
     let mut previous = 0;
-    for (span, value, member) in changes {
+    for (span, replacement) in changes {
         output
             .append(&source.as_bytes()[previous..span.start])
             .map_err(sink)?;
-        if let Some((prefix, name, separator, suffix, indent)) = member {
-            output.append(prefix.as_bytes()).map_err(sink)?;
-            output.scalar(&Scalar::Text(Cow::Borrowed(name)))?;
-            output.append(separator.as_bytes()).map_err(sink)?;
-            output.scalar(value)?;
-            output.append(suffix.as_bytes()).map_err(sink)?;
-            output.append(indent.as_bytes()).map_err(sink)?;
-        } else {
-            output.scalar(value)?;
+        match replacement {
+            Replacement::CloseBrace => output.append(b"}").map_err(sink)?,
+            Replacement::Scalar(value) => output.scalar(value)?,
+            Replacement::Member {
+                prefix,
+                name,
+                separator,
+                value,
+                suffix,
+                indent,
+            } => {
+                output.append(prefix.as_bytes()).map_err(sink)?;
+                output.quoted(name)?;
+                output.append(separator.as_bytes()).map_err(sink)?;
+                output.scalar(value)?;
+                output.append(suffix.as_bytes()).map_err(sink)?;
+                output.append(indent.as_bytes()).map_err(sink)?;
+            }
         }
         previous = span.end;
     }
