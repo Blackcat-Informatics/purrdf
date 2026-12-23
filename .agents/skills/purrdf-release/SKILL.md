@@ -47,16 +47,17 @@ not tag.
 
 - `python3 scripts/check-versions.py` passes, and `VERSION` matches the tree.
 - `python3 scripts/check-release-notes.py` passes.
-- Once the release commit is on `main`, `make release-advisory-evidence` shows
-  that a dependency-advisories run audited that exact commit and lock state. A
-  failure means the audit is missing, stale or from other locks: fix the cause,
-  do not edit the evidence. Report the run it names in the handoff.
+- `make release-advisory-evidence` verifies a completed dependency-advisories
+  run against the exact release checkout when evidence is available. Report
+  the run it names. Every tag-triggered release workflow audits its source
+  before publication.
 - The working tree is clean and the release commit is ready. Commit through
   the normal hooks, with the repository's commit message style and no agent
   credits.
-- Run the focused checks the changed files need. The full release gate is
-  `make release-tags`, which the owner runs. Do not run it as a preparation
-  step, and do not run it at all unless the owner asks.
+- Run the focused checks the changed files need. The owner runs `make release-tags`
+  to start hosted qualification at the release commit. Supply its full hash
+  with `RELEASE_COMMIT` to select it explicitly. Otherwise the command captures
+  the fetched tip of `origin/main`.
 
 ## Handoff
 

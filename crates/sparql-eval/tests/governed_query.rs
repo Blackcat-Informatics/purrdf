@@ -1951,6 +1951,7 @@ fn fallible_cell_governor_preserves_the_admitted_union_prefix() {
     assert_eq!(prefix.result().solutions().unwrap(), (columns, &rows[..2]));
 
     let prepared = engine.prepare_query(query, None).unwrap();
+    let governors = QueryGovernors::UNBOUNDED.with_max_intermediate_cells(4);
     let open = || {
         engine
             .open_select_cursor_governed_fallible_view(
@@ -1958,7 +1959,7 @@ fn fallible_cell_governor_preserves_the_admitted_union_prefix() {
                 &prepared,
                 &[],
                 &QueryOptions::EMPTY,
-                &QueryGovernors::UNBOUNDED.with_max_intermediate_cells(4),
+                &governors,
             )
             .unwrap()
     };
@@ -2111,13 +2112,14 @@ fn governed_union_counts_only_the_hidden_columns_each_arm_emits() {
             };
             *inner = Child::new(GraphPattern::union(dedup, values("second", hidden)));
             let prepared = engine.prepare_algebra(query, &QueryOptions::EMPTY).unwrap();
+            let governors = QueryGovernors::UNBOUNDED.with_max_intermediate_cells(limit);
             let mut cursor = engine
                 .open_select_cursor_governed_fallible_view(
                     dataset.as_ref(),
                     &prepared,
                     &[],
                     &QueryOptions::EMPTY,
-                    &QueryGovernors::UNBOUNDED.with_max_intermediate_cells(limit),
+                    &governors,
                 )
                 .unwrap();
             let mut count = 0;

@@ -42,8 +42,8 @@ CARGO_TARGET_DIR_QUERY := cargo metadata --no-deps --locked --format-version 1 2
 # Match Cargo's effective target directory, including `build.target-dir` from
 # host/workspace configuration. An explicit environment or command-line value
 # bypasses discovery.
-# The stand-alone source policy lane has no build outputs and sets its own Cargo home.
-ifneq ($(MAKECMDGOALS),cargo-source-policy)
+# Stand-alone source policy and release tagging need no Cargo build directory.
+ifneq ($(filter-out cargo-source-policy release-tags,$(or $(MAKECMDGOALS),help)),)
 ifeq ($(origin CARGO_TARGET_DIR), undefined)
 CARGO_TARGET_DIR := $(shell $(CARGO_TARGET_DIR_QUERY))
 endif
@@ -250,53 +250,10 @@ bump: ## Set the crates.io/PyPI/npm version in lockstep (make bump VERSION=x.y.z
 	python3 scripts/set-version.py "$(VERSION)"
 	@$(MAKE) --no-print-directory capi-header  # PURRDF_MAJOR/MINOR/PATCH come from the crate version; a bump without this fails capi-check
 
-release-tags: AUDITED_HEAD := $(shell git rev-parse HEAD)
-release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence checks (make release-tags VERSION=x.y.z).
-	@test -n "$(VERSION)" || { echo "usage: make release-tags VERSION=x.y.z"; exit 1; }
-	@test -z "$$(git status --porcelain)" || { echo "ERROR: working tree is dirty — commit the release bump + changelog first"; exit 1; }
-	@branch=$$(git branch --show-current); test "$$branch" = "main" || { echo "ERROR: release tags must be cut from main (currently on $$branch)"; exit 1; }
-	@python3 scripts/check-versions.py
-	@python3 scripts/check-release-notes.py --version "$(VERSION)"
-	@bash scripts/check-crates-io-records.sh --require-all
-	@tree_version=$$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])"); \
-		test "$$tree_version" = "$(VERSION)" || { echo "ERROR: VERSION=$(VERSION) does not match the tree version $$tree_version — run 'make bump VERSION=$(VERSION)' first"; exit 1; }
-	@# Preserve the full versioned history alongside the reviewed short summary.
-	@# Both must exist before the irreversible rust-v tag is pushed.
-	@notes=$$(awk -v v="$(VERSION)" ' \
-		$$0 == "## [" v "]" || index($$0, "## [" v "] ") == 1 { flag = 1; next } \
-		/^## \[/ { flag = 0 } \
-		flag { print } \
-	' CHANGELOG.md); \
-		test -n "$$(printf '%s' "$$notes" | tr -d '[:space:]')" || { echo "ERROR: CHANGELOG.md has no release-notes section for [$(VERSION)] — complete and commit the release notes before tagging"; exit 1; }
-	@git fetch --quiet origin main
-	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse refs/remotes/origin/main)" || { echo "ERROR: main is not synchronized with origin/main"; exit 1; }
-	@for tag in "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"; do \
-		! git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null || { echo "ERROR: local tag $$tag already exists"; exit 1; }; \
-		! git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null 2>&1 || { echo "ERROR: remote tag $$tag already exists"; exit 1; }; \
-	done
-	@$(MAKE) release-advisory-evidence
-	@echo "Running the complete release preflight before creating any tags..."
-	@$(MAKE) check
-	@$(MAKE) capi-check
-	@$(MAKE) pytest
-	@$(MAKE) python-release-check
-	@$(MAKE) wasm-pkg-test
-	@$(MAKE) capi-bundle
-	@$(MAKE) w3c-earl
-	@test -z "$$(git status --porcelain)" || { echo "ERROR: full release preflight changed the working tree"; exit 1; }
-	@branch=$$(git branch --show-current); test "$$branch" = "main" || { echo "ERROR: branch changed during release preflight (currently on $$branch)"; exit 1; }
-	@test "$$(git rev-parse HEAD)" = "$(AUDITED_HEAD)" || { echo "ERROR: HEAD moved from the audited $(AUDITED_HEAD) during release preflight; rerun"; exit 1; }
-	@git fetch --quiet origin main
-	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse refs/remotes/origin/main)" || { echo "ERROR: main moved during release preflight; update main and rerun"; exit 1; }
-	@for tag in "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"; do \
-		! git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null || { echo "ERROR: local tag $$tag appeared during release preflight"; exit 1; }; \
-		! git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null 2>&1 || { echo "ERROR: remote tag $$tag appeared during release preflight"; exit 1; }; \
-	done
-	git tag -a "rust-v$(VERSION)" -m "rust-v$(VERSION)" "$(AUDITED_HEAD)"
-	git tag -a "py-v$(VERSION)" -m "py-v$(VERSION)" "$(AUDITED_HEAD)"
-	git tag -a "npm-v$(VERSION)" -m "npm-v$(VERSION)" "$(AUDITED_HEAD)"
-	git push --atomic origin "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"
-	@echo "OK: pushed rust-v$(VERSION), py-v$(VERSION), npm-v$(VERSION)"
+release-tags: export VERSION := $(VERSION)
+release-tags: export RELEASE_COMMIT := $(RELEASE_COMMIT)
+release-tags: ## Push three annotated release tags from RELEASE_COMMIT or the fetched main tip.
+	bash scripts/release-tags.sh "$$VERSION" "$$RELEASE_COMMIT"
 
 release-advisory-evidence: ## Require a successful dependency-advisory audit of HEAD whose lock state equals this tree's.
 	@head=$$(git rev-parse HEAD); \
