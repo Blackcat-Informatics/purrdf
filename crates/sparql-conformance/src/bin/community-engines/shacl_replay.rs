@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use purrdf_lex::json::{self, Value};
 use purrdf_shacl_conformance::{
     W3C_SUBSET_CASES, W3C_SUITE_COMMIT, W3cCase, file_iri, named, parse_turtle_file,
-    report_grading::{grade, grade_rec_report_graph, parse_rec_entry},
+    report_grading::{RecGradingError, grade, grade_rec_report_graph, parse_rec_entry},
 };
 use purrdf_sparql_conformance::engines::{self, Adapter, Engine, EngineError, Engines};
 use purrdf_testkit::cases::{
@@ -91,8 +91,8 @@ impl<'a> Fixtures<'a> {
         self.check(manifest)?;
         let dataset = parse_turtle_file(manifest).map_err(EngineError::Pins)?;
         let entry = named(&format!("{}/{}", file_iri(&self.root), record.id));
-        let case =
-            parse_rec_entry(&dataset, &entry, manifest, &self.root).map_err(EngineError::Pins)?;
+        let case = parse_rec_entry(&dataset, &entry, manifest, &self.root)
+            .map_err(EngineError::ShaclManifest)?;
         self.check(&case.data_path)?;
         self.check(&case.shapes_path)?;
         Ok(case)
@@ -173,7 +173,7 @@ enum Attempt {
 #[derive(Debug)]
 enum Disagreement {
     Malformed(Box<purrdf::RdfDiagnostic>),
-    Mismatch(String),
+    Mismatch(RecGradingError),
     Refused(String),
     Failed { kind: String, exception: String },
 }
@@ -182,7 +182,7 @@ impl std::fmt::Display for Disagreement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Malformed(error) => write!(f, "malformed report: {error}"),
-            Self::Mismatch(reason) => f.write_str(reason),
+            Self::Mismatch(error) => error.fmt(f),
             Self::Refused(reason) => write!(f, "validation refused: {reason}"),
             Self::Failed { kind, exception } => {
                 write!(f, "the engine returned {kind} ({exception})")
@@ -195,6 +195,7 @@ impl std::error::Error for Disagreement {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Malformed(error) => Some(error.as_ref()),
+            Self::Mismatch(error) => Some(error),
             _ => None,
         }
     }

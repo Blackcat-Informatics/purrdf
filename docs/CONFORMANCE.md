@@ -821,6 +821,12 @@ Blank node labels have no effect on this comparison. The native inventory
 uses the existing SHACL harness, which compares blank result paths as
 `_:`. Only the peer grades check the structure of those paths.
 
+Before building path trees, the runner admits up to 4,096 path term
+occurrences and 1 MiB of combined IRI and blank node label bytes across a
+peer report. Each path root, operand and alternative list head counts once
+per use, including every expansion of a shared subpath. Exceeding either
+limit fails that case and leaves the remaining cases eligible to run.
+
 Acquire the independent engines using the
 [pinned acquisition commands](../corpora/community/engines/README.md), then
 run the replay from the workspace root with a fresh output directory.

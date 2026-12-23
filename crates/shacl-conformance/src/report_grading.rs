@@ -84,6 +84,51 @@ use purrdf_shapes::term::Term;
 
 use super::{Expected, ExpectedResult, Multiset, Tuple, W3cCase, file_iri, norm};
 
+/// Failure to prepare a Recommendation expectation or grade a peer graph.
+#[derive(Debug)]
+pub enum RecGradingError {
+    /// An invalid manifest, malformed report or difference from the expectation.
+    Diagnostic(String),
+    /// The original SHACL path parser failure, including native resource refusals.
+    Path(Box<purrdf_shapes::ShapesError>),
+    /// The strict RDF collection walk stopped at a malformed path cell.
+    List(purrdf_core::collections::ListFault<purrdf_core::TermId>),
+    /// The peer report exceeds the runner's path expansion allowance.
+    PathLimit {
+        /// Maximum occurrences of path terms and alternative list heads.
+        terms: usize,
+        /// Maximum cumulative bytes of IRI strings and blank node labels.
+        bytes: usize,
+    },
+}
+
+impl std::fmt::Display for RecGradingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Diagnostic(reason) => f.write_str(reason),
+            Self::Path(error) => error.fmt(f),
+            Self::List(fault) => write!(
+                f,
+                "invalid result path list after {} members ({:?})",
+                fault.members, fault.kind
+            ),
+            Self::PathLimit { terms, bytes } => write!(
+                f,
+                "peer result path expansion exceeds {terms} term occurrences or {bytes} label bytes"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RecGradingError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Path(error) => Some(error.as_ref()),
+            Self::Diagnostic(_) | Self::List(_) | Self::PathLimit { .. } => None,
+        }
+    }
+}
+
 /// The shapes graph a case loads: its dataset, and the shapes the loader built from
 /// it — or the loader's TYPED error. The outer `Err` is a file that cannot be read or
 /// Turtle that does not parse.
@@ -277,12 +322,14 @@ pub fn parse_rec_entry(
     entry: &Term,
     manifest: &std::path::Path,
     root: &std::path::Path,
-) -> Result<W3cCase, String> {
-    let mut case = super::parse_entry(graph, entry, manifest, root)
-        .ok_or("the pinned manifest has no such sht:Validate entry")?;
+) -> Result<W3cCase, RecGradingError> {
+    let mut case = super::parse_entry(graph, entry, manifest, root).ok_or_else(|| {
+        RecGradingError::Diagnostic("the pinned manifest has no such sht:Validate entry".to_owned())
+    })?;
     if let Expected::Report { results, .. } = &mut case.expected {
-        let report = super::object(graph, entry, super::mf::RESULT)
-            .ok_or("validation entry lacks an expected report")?;
+        let report = super::object(graph, entry, super::mf::RESULT).ok_or_else(|| {
+            RecGradingError::Diagnostic("validation entry lacks an expected report".to_owned())
+        })?;
         (*results, case.expected_messages) = rec_results(graph, &report)?;
     }
     Ok(case)
@@ -322,14 +369,14 @@ fn mapped_path(mut path: purrdf_shapes::shapes::Path) -> String {
 fn rec_results(
     graph: &Arc<purrdf_rdf::RdfDataset>,
     report: &Term,
-) -> Result<(Multiset, ResultMessages), String> {
+) -> Result<(Multiset, ResultMessages), RecGradingError> {
     let mut counts = Multiset::new();
     let mut messages = Vec::new();
     for result in super::objects(graph, report, sh::RESULT) {
         let mut tuple = super::expected_tuple(graph, &result);
         if let Some(path) = super::object(graph, &result, sh::RESULT_PATH) {
             let parsed = purrdf_shapes::shapes::parse_rec_path(graph, &path)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| RecGradingError::Path(Box::new(error)))?;
             tuple.1 = Some(mapped_path(parsed));
         }
         let carried = super::result_messages(graph, &result);
@@ -350,25 +397,134 @@ fn rec_results(
 /// # Errors
 /// Refuses a malformed report, a mismatch, or a manifest requiring report
 /// annotations, nested details or conformance-disallow parameters.
+/// Refuses expansion beyond 4096 path term occurrences or 1 MiB of path
+/// labels across the report. Each use of a shared path counts separately.
 pub fn grade_rec_report_graph(
     case: &W3cCase,
     report: &Arc<purrdf_rdf::RdfDataset>,
     observed_conforms: bool,
-) -> Result<(), String> {
+) -> Result<(), RecGradingError> {
     if !case.conformance_disallows.is_empty()
         || !case.expected_annotations.is_empty()
         || !case.expected_details.is_empty()
     {
-        return Err("the manifest requires report fields outside this grader's profile".to_owned());
+        return Err(RecGradingError::Diagnostic(
+            "the manifest requires report fields outside this grader's profile".to_owned(),
+        ));
     }
-    let (root, conforms) = super::report_graph_root(report)?;
+    let (root, conforms) = super::report_graph_root(report).map_err(RecGradingError::Diagnostic)?;
     if conforms != observed_conforms {
-        return Err("the report graph and the reply disagree on conformance".to_owned());
+        return Err(RecGradingError::Diagnostic(
+            "the report graph and the reply disagree on conformance".to_owned(),
+        ));
     }
-    check_rec_result_fields(report, &root)?;
+    PathAllowance::PEER.admit(report, &root)?;
+    check_rec_result_fields(report, &root).map_err(RecGradingError::Diagnostic)?;
     let (results, carried) = rec_results(report, &root)?;
-    grade(&case.expected, Ok((conforms, results)))?;
-    grade_messages(&case.expected_messages, carried)
+    grade(&case.expected, Ok((conforms, results))).map_err(RecGradingError::Diagnostic)?;
+    grade_messages(&case.expected_messages, carried).map_err(RecGradingError::Diagnostic)
+}
+
+/// Bound expansion in ID space before the parser builds any owned paths.
+/// A shared subpath costs its full expansion on every incoming edge.
+#[derive(Clone, Copy)]
+struct PathAllowance {
+    terms: usize,
+    bytes: usize,
+}
+
+impl PathAllowance {
+    const PEER: Self = Self {
+        terms: 4096,
+        bytes: 1 << 20,
+    };
+
+    fn admit(self, graph: &purrdf_rdf::RdfDataset, root: &Term) -> Result<(), RecGradingError> {
+        use purrdf_core::collections::{RdfListWalk, SoleObject};
+        use purrdf_core::{DatasetView as _, GraphMatch, TermRef};
+        use purrdf_shapes::model::rdf;
+
+        let root = purrdf_shapes::data::resolve_id(graph, root).ok_or_else(|| {
+            RecGradingError::Diagnostic("unresolved validation report".to_owned())
+        })?;
+        let (Some(result), Some(path)) = (
+            graph.term_id_by_iri(sh::RESULT),
+            graph.term_id_by_iri(sh::RESULT_PATH),
+        ) else {
+            return Ok(());
+        };
+        let first = graph.term_id_by_iri(rdf::FIRST);
+        let rest = graph.term_id_by_iri(rdf::REST);
+        let nil = graph.term_id_by_iri(rdf::NIL);
+        let alternative = graph.term_id_by_iri(sh::ALTERNATIVE_PATH);
+        let mut remaining = self;
+        let mut pending = Vec::new();
+        let mut schedule = |pending: &mut Vec<_>, id, list| {
+            let (bytes, expand) = match graph.resolve(id) {
+                TermRef::Iri(iri) => (iri.len(), list),
+                TermRef::Blank { label, .. } => (label.len(), true),
+                _ => {
+                    return Err(RecGradingError::Diagnostic(
+                        "a result path must be an IRI or blank node".to_owned(),
+                    ));
+                }
+            };
+            if remaining.terms == 0 || remaining.bytes < bytes {
+                return Err(RecGradingError::PathLimit {
+                    terms: self.terms,
+                    bytes: self.bytes,
+                });
+            }
+            remaining.terms -= 1;
+            remaining.bytes -= bytes;
+            if expand {
+                pending.push((id, list));
+            }
+            Ok(())
+        };
+
+        for id in graph.objects(root, result, GraphMatch::Any) {
+            match graph.sole_object(id, Some(path), GraphMatch::Any) {
+                SoleObject::None => continue,
+                SoleObject::Many => {
+                    return Err(RecGradingError::Diagnostic(format!(
+                        "a validation result may carry at most one <{}>",
+                        sh::RESULT_PATH
+                    )));
+                }
+                SoleObject::One(id) => schedule(&mut pending, id, false)?,
+            }
+            while let Some((node, list)) = pending.pop() {
+                let head = graph.sole_object(node, first, GraphMatch::Any);
+                if list || head != SoleObject::None {
+                    let members = RdfListWalk::new(
+                        node,
+                        nil,
+                        |cell| graph.sole_object(cell, first, GraphMatch::Any),
+                        |cell| graph.sole_object(cell, rest, GraphMatch::Any),
+                    );
+                    for member in members {
+                        let member = member.map_err(RecGradingError::List)?;
+                        schedule(&mut pending, member, false)?;
+                    }
+                } else {
+                    let mut edges =
+                        graph.quads_for_pattern(Some(node), None, None, GraphMatch::Any);
+                    let Some(edge) = edges.next() else {
+                        // The path parser diagnoses an undefined blank node.
+                        continue;
+                    };
+                    if edges.any(|other| (other.p, other.o) != (edge.p, edge.o)) {
+                        return Err(RecGradingError::Diagnostic(
+                            "a non-list path node must carry one distinct statement".to_owned(),
+                        ));
+                    }
+                    schedule(&mut pending, edge.o, Some(edge.p) == alternative)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Check the single-valued fields of SHACL Recommendation §3.6.2 before
@@ -394,7 +550,7 @@ fn check_rec_result_fields(report: &purrdf_rdf::RdfDataset, root: &Term) -> Resu
                 ));
             }
         }
-        for predicate in [sh::RESULT_PATH, sh::SOURCE_SHAPE, sh::VALUE] {
+        for predicate in [sh::SOURCE_SHAPE, sh::VALUE] {
             if super::objects(report, &result, predicate).len() > 1 {
                 return Err(format!(
                     "a validation result may carry at most one <{predicate}>"
@@ -704,11 +860,16 @@ fn multiset_diff(expected: &Multiset, produced: &Multiset) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Expected, Guarded, grade, grade_rec_report_graph, guarded, parse_rec_entry};
+    use super::{
+        Expected, Guarded, PathAllowance, RecGradingError, grade, grade_rec_report_graph, guarded,
+        parse_rec_entry,
+    };
     use crate::{file_iri, named, w3c_root};
 
     #[test]
     fn peer_result_paths_compare_their_steps_without_blank_labels() {
+        use std::fmt::Write as _;
+
         let root = w3c_root();
         let path = root.join("core/path/path-sequence-002.ttl");
         let source = std::fs::read_to_string(&path).expect("sequence fixture");
@@ -727,7 +888,58 @@ mod tests {
         assert!(check("(ex:property1 (ex:property2 ex:property3))").is_ok());
         assert!(check("((ex:property1 ex:property2) ex:property3)").is_err());
         assert!(check("(ex:property2 ex:property1 ex:property3)").is_err());
-        assert!(check("[]").is_err());
+        let malformed = check("[]").expect_err("the path lacks a definition");
+        assert!(matches!(
+            std::error::Error::source(&malformed)
+                .and_then(|cause| cause.downcast_ref::<purrdf_shapes::ShapesError>()),
+            Some(purrdf_shapes::ShapesError::Invalid(_))
+        ));
+
+        // Each pair reuses the previous list twice. The report stays small
+        // while its tree grows past the replay allowance.
+        let mut shared = format!("{before}sh:resultPath _:p12{after}");
+        for index in 1..=12 {
+            let prior = index - 1;
+            writeln!(
+                shared,
+                "_:p{index} rdf:first _:p{prior} ; rdf:rest (_:p{prior}) ."
+            )
+            .unwrap();
+        }
+        shared.push_str("_:p0 sh:inversePath ex:property1 .");
+        assert!(matches!(
+            grade_rec_report_graph(&case, &graph(&shared), false),
+            Err(RecGradingError::PathLimit { .. })
+        ));
+    }
+
+    #[test]
+    fn repeated_result_paths_share_the_report_allowance() {
+        let check = |path: &str, terms, bytes| {
+            let text = format!(
+                "@prefix sh: <{}> . @prefix ex: <https://example.org/> .
+                ex:report sh:result _:a, _:b .
+                _:a sh:resultPath {path} . _:b sh:resultPath {path} .
+                _:p sh:alternativePath (_:q _:q) . _:q sh:inversePath ex:n .
+                ex:other {{ ex:report sh:result _:a . _:q sh:inversePath ex:n . }}",
+                purrdf_shapes::model::sh::NS
+            );
+            let graph = purrdf_rdf::parse_dataset(text.as_bytes(), "application/trig", None)
+                .expect("valid TriG");
+            PathAllowance { terms, bytes }.admit(&graph, &named("https://example.org/report"))
+        };
+        // One alternative, its list head and two inverse/predicate pairs per use.
+        assert!(check("_:p", 12, 1024).is_ok());
+        assert!(matches!(
+            check("_:p", 11, 1024),
+            Err(RecGradingError::PathLimit { .. })
+        ));
+        let bytes = "https://example.org/n".len() * 2;
+        assert!(check("ex:n", 2, bytes).is_ok());
+        assert!(matches!(
+            check("ex:n", 2, bytes - 1),
+            Err(RecGradingError::PathLimit { .. })
+        ));
     }
 
     #[test]
@@ -797,7 +1009,7 @@ mod tests {
             let malformed = graph(&source.replacen(authored, replacement, 1));
             let error = grade_rec_report_graph(&case, &malformed, false)
                 .expect_err("malformed required field fails");
-            assert!(error.contains(diagnosis), "{error}");
+            assert!(error.to_string().contains(diagnosis), "{error}");
         }
     }
 
