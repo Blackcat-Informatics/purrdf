@@ -308,6 +308,10 @@ where
                     shape: std::marker::PhantomData,
                     index,
                     now,
+                    base_iri: element_rule
+                        .base_iri
+                        .as_ref()
+                        .map(purrdf_sparql_algebra::NamedNode::as_str),
                     guards: Vec::new(),
                     impls: &mut lowered.guards,
                     generated: 0,
@@ -358,6 +362,8 @@ struct ClauseBuilder<'m, 'r, 'a, const N: usize> {
     index: usize,
     /// The `NOW()` replacement, if any.
     now: Option<&'m purrdf_sparql_algebra::Literal>,
+    /// The base for relative IRI and URI function arguments.
+    base_iri: Option<&'m str>,
     /// The body guards, in order.
     guards: Vec<Guard>,
     /// The guard implementation table.
@@ -476,7 +482,10 @@ where
         } else {
             rewritten
         };
-        let query = pattern_query(expression);
+        let mut query = pattern_query(expression);
+        if let Some(base) = self.base_iri {
+            query.insert_str(0, &format!("BASE <{base}>\n"));
+        }
         (
             query,
             canonical,
@@ -678,7 +687,7 @@ where
             _ => unreachable!("sequence guards implement grouping and subsequent probes"),
         };
         authored.extend(outputs.iter().cloned());
-        let name = super::identity::guard(element, base, self.now)?;
+        let name = super::identity::guard(element, base, self.base_iri, self.now)?;
         let site = GuardSite::Body(self.guards.len());
         self.impls.insert(
             (self.index, site),

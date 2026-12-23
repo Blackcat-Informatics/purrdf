@@ -30,9 +30,10 @@ fn typed_value(lexical: &str, datatype: &str) -> Result<XsdValue, PurrdfError> {
             PurrdfStatus::InvalidArgument,
             format!("<{datatype}> is not an XSD datatype the engine maps"),
         )),
-        Err(error) => Err(PurrdfError::new(
+        Err(error) => Err(PurrdfError::native(
             PurrdfStatus::ParseError,
-            error.to_string(),
+            "xsd-parse",
+            error,
         )),
     }
 }

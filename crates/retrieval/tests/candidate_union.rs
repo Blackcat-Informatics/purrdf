@@ -259,6 +259,32 @@ fn shared_rank_columns_validate_integer_values_without_renumbering() {
 }
 
 #[test]
+fn invalid_candidate_kind_keeps_the_original_read_name() {
+    let registry = mocks();
+    let depths = CandidateDepths::new([(iri("lexical"), 3), (iri("vector"), 1)]).unwrap();
+    let plan = plan_candidates(&[lexical_term()], &depths, &registry, &NoDepthStatistics).unwrap();
+    let mut bytes = plan.canonical_bytes();
+    assert_eq!(CandidatePlan::from_canonical_bytes(&bytes).unwrap(), plan);
+    let kind = b"candidate-union";
+    let offset = bytes
+        .windows(kind.len())
+        .position(|value| value == kind)
+        .unwrap();
+    bytes[offset] = b'X';
+    let error = CandidatePlan::from_canonical_bytes(&bytes).unwrap_err();
+    let reason = purrdf_testkit::error_capture::Capture::read(&error).child("reason");
+    assert_eq!(reason.code, "candidate-read-kind");
+    assert!(matches!(
+        reason.field("actual"),
+        purrdf_hash::error::ErrorValue::Text("Xandidate-union")
+    ));
+    assert!(matches!(
+        reason.field("expected"),
+        purrdf_hash::error::ErrorValue::Code("candidate-union")
+    ));
+}
+
+#[test]
 fn independent_depths_compile_and_run_identical_prefixes_under_both_schedules() {
     let registry = mocks();
     let depths = CandidateDepths::new([(iri("lexical"), 3), (iri("vector"), 1)]).unwrap();

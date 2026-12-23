@@ -62,6 +62,17 @@ impl Error {
         Self { kind, offset }
     }
 
+    /// Original allocation or admission refusal, including escaped string storage.
+    #[must_use]
+    pub const fn storage_error(&self) -> Option<crate::allocation::StorageError> {
+        match self.kind {
+            ErrorKind::Storage(cause) | ErrorKind::Escape(JsonEscapeErrorKind::Storage(cause)) => {
+                Some(cause)
+            }
+            _ => None,
+        }
+    }
+
     /// What is wrong.
     pub const fn kind(&self) -> ErrorKind {
         self.kind

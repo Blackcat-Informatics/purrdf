@@ -72,7 +72,9 @@ use crate::source::{self, TransportPolicy, ViewOp};
 /// rule document, an unsatisfiable tableau — with no report to write, so nothing is
 /// surfaced and nothing is implied about a closure that was never assembled. A passed
 /// stored-fact or join-step limit names the flag that raises it.
-pub(crate) fn materialize_reported<D: DatasetView>(
+pub(crate) fn materialize_reported<
+    D: DatasetView<ReadError: purrdf_hash::error::StructuredError>,
+>(
     dataset: &D,
     plan: Materialization<'_>,
     limits: &MaterializeLimits,
@@ -118,7 +120,7 @@ pub(crate) fn materialize_reported_with_imports(
 /// The usage error for `--import` pairs the premise's `owl:imports` closure never reaches:
 /// `iris`, of which `unanchored` are named by an `owl:imports` on a node that anchors
 /// nothing. Every entailment subcommand refuses an unused pair with this one message.
-pub(crate) fn unreached_import_refusal(iris: &[String], unanchored: &[String]) -> CliError {
+fn unreached_import_advice(iris: &[String], unanchored: &[String]) -> String {
     let named = |iris: &[String]| {
         iris.iter()
             .map(|iri| format!("<{iri}>"))
@@ -147,12 +149,26 @@ pub(crate) fn unreached_import_refusal(iris: &[String], unanchored: &[String]) -
             named(unanchored)
         );
     }
-    CliError::Usage(message)
+    message
+}
+
+fn advised<E: purrdf_hash::error::NativeError + 'static>(
+    message: String,
+    error: EntailError<E>,
+) -> CliError {
+    let usage = matches!(error, EntailError::UnreachedImport { .. });
+    CliError::retain(|m| {
+        Ok(CliError::Entailment {
+            message,
+            usage,
+            cause: m.boxed(error)?,
+        })
+    })
 }
 
 /// Surface the report of a materialization run and hand back its closure, or render its
 /// refusal. See [`materialize_reported`].
-fn reported<E: std::fmt::Display>(
+fn reported<E: purrdf_hash::error::NativeError + 'static>(
     regime: &str,
     outcome: Result<(Arc<RdfDataset>, ReasoningReport), EntailError<E>>,
     limits: &MaterializeLimits,
@@ -167,7 +183,7 @@ fn reported<E: std::fmt::Display>(
         Err(EntailError::Inconsistent(run)) => {
             surface(target, run.report(), canonical)?;
             let error: EntailError<E> = EntailError::Inconsistent(run);
-            Err(CliError::Runtime(error.to_string()))
+            Err(CliError::native(error))
         }
         Err(
             error @ (EntailError::Evaluate(
@@ -176,11 +192,10 @@ fn reported<E: std::fmt::Display>(
             | EntailError::Chase(purrdf::datalog::chase::ChaseError::BudgetExhausted {
                 ..
             })),
-        ) => Err(CliError::Runtime(render_entail_error_for(
-            regime,
-            &error,
-            limits.host,
-        ))),
+        ) => Err(advised(
+            render_entail_error_for(regime, &error, limits.host),
+            error,
+        )),
         Err(error) => Err(import_refusal(error)),
     }
 }
@@ -188,7 +203,7 @@ fn reported<E: std::fmt::Display>(
 /// The CLI's rendering of an entailment refusal from `service`: a passed evaluation limit
 /// names the command line's own flag (`--max-stored-facts`, `--max-join-steps`) through the
 /// shared boundary renderer, and every other refusal is [`import_refusal`]'s.
-pub(crate) fn entailment_refusal<E: std::fmt::Display>(
+pub(crate) fn entailment_refusal<E: purrdf_hash::error::NativeError + 'static>(
     regime: &str,
     error: EntailError<E>,
     service: RegimeService,
@@ -199,12 +214,10 @@ pub(crate) fn entailment_refusal<E: std::fmt::Display>(
         )
         | EntailError::Chase(purrdf::datalog::chase::ChaseError::BudgetExhausted {
             ..
-        })) => CliError::Runtime(render_entail_error_in(
-            regime,
-            &error,
-            RegimeHost::Cli,
-            service,
-        )),
+        })) => advised(
+            render_entail_error_in(regime, &error, RegimeHost::Cli, service),
+            error,
+        ),
         other => import_refusal(other),
     }
 }
@@ -213,21 +226,24 @@ pub(crate) fn entailment_refusal<E: std::fmt::Display>(
 /// an import no `--import` pair resolves (exit 1, naming the pair that resolves it), a pair
 /// the premise's closure never reaches (a usage error, exit 2), and every other variant as
 /// its own diagnostic. Every entailment subcommand renders these through this one function.
-pub(crate) fn import_refusal<E: std::fmt::Display>(error: EntailError<E>) -> CliError {
-    match error {
-        EntailError::UnresolvedImport(iri) => CliError::Runtime(format!(
+pub(crate) fn import_refusal<E: purrdf_hash::error::NativeError + 'static>(
+    error: EntailError<E>,
+) -> CliError {
+    let message = match &error {
+        EntailError::UnresolvedImport(iri) => format!(
             "unresolved-import: the premise owl:imports <{iri}>, which no --import pair \
              resolves and the premise does not contain. PurRDF fetches nothing the operator \
              did not name, and closing over the premise without an imported ontology would \
              close a different, smaller ontology than the one named. Pass `--import \
              {iri}=FILE` to fold it in, or merge the imported ontology into the premise. If \
              the premise IS <{iri}>, read it under that IRI with `--base {iri}`"
-        )),
+        ),
         EntailError::UnreachedImport { iris, unanchored } => {
-            unreached_import_refusal(&iris, &unanchored)
+            unreached_import_advice(iris, unanchored)
         }
-        other => other.into(),
-    }
+        _ => return error.into(),
+    };
+    advised(message, error)
 }
 
 /// Materialize `plan`'s closure over the input at `path` (text or pack), surfacing the

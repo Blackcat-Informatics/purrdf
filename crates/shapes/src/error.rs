@@ -619,10 +619,12 @@ pub enum ProcessorFailure {
         /// The engine's diagnostic.
         what: String,
     },
+    /// The evaluator diagnostic could not acquire shared ownership.
+    RuleCoordinateStorage(purrdf_lex::allocation::SharedAllocError),
     /// Rule coordinate recording failed during program binding or publication.
     RuleCoordinates {
         /// The original evaluator invariant failure.
-        cause: std::sync::Arc<purrdf_sparql_eval::EvalError>,
+        cause: purrdf_lex::allocation::Shared<purrdf_sparql_eval::EvalError>,
     },
     /// The dated query law refused a query. The refusal is also recorded on the request's
     /// law runtime, which the dated entry re-reports as the typed cause; the call that met it
@@ -701,6 +703,7 @@ impl purrdf_hash::error::StructuredError for ProcessorFailure {
             "shape" => Term(shape), "focus" => Term(focus.as_ref()),
         },
         Internal { what } => "shapes-processor-internal" { "what" => Text(what) },
+        RuleCoordinateStorage(cause)=>"shapes-processor-rule-coordinate-storage"{"cause"=>Cause(cause)},
         RuleCoordinates { cause } => "shapes-processor-rule-coordinates" { "cause" => Cause(cause.as_ref()) },
         Admission { cause } => "shapes-processor-admission" { "cause" => Cause(cause.as_ref()) },
         Query { cause } => "shapes-processor-query" { "cause" => Cause(cause.as_ref()) },
@@ -778,6 +781,7 @@ impl fmt::Display for ProcessorFailure {
             Self::NowDatatype(cause) => {
                 write!(f, "NOW() returned an invalid datatype IRI: {cause}")
             }
+            Self::RuleCoordinateStorage(cause) => cause.fmt(f),
             Self::RuleCoordinates { cause } => cause.fmt(f),
             Self::Admission { cause } => cause.fmt(f),
             Self::Query { cause } => write!(f, "query evaluation error: {cause}"),
@@ -789,6 +793,7 @@ impl std::error::Error for ProcessorFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::UnknownStackFloor { cause, .. } => Some(cause),
+            Self::RuleCoordinateStorage(cause) => Some(cause),
             Self::RuleCoordinates { cause } => Some(cause.as_ref()),
             Self::NowDatatype(cause) => Some(cause.as_ref()),
             Self::Admission { cause } => Some(cause.as_ref()),

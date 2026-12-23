@@ -336,9 +336,9 @@ these:
 
 On any other node it is data: it stays in the shapes graph as written, and no
 document is looked for. A node that is only a `sh:DataGraph` is such a node.
-SHACL 1.2 Core §6.2 says "owl:imports in the data graph is not enacted", and
-its note asks a data graph that means an import to be typed `owl:Ontology` as
-well. The data graph's own `owl:imports` are never read at all. `purrdf shapes
+Under SHACL 1.2 Core §6.2, a data graph needs an additional
+`owl:Ontology` role to anchor imports. PurRDF does not follow
+`owl:imports` in the input data graph. `purrdf shapes
 lint` lists every `owl:imports` that is data under `unanchored-imports`. The
 same rule decides entailment's imports. Import anchors and the implicit SPARQL
 prefix sources below share one graph-role classifier, with different selections:
@@ -386,7 +386,7 @@ a shapes graph ill-formed when its import closure holds two graphs that "are
 different versions of the same series (i.e., they share the same shapes graph IRI
 but have different owl:versionIRI values), or one contains an owl:incompatibleWith
 annotation whose value is equal to either the shapes graph IRI or the
-owl:versionIRI of the other", and §6.1 says the closure "SHOULD NOT" hold them.
+owl:versionIRI of the other". Section 6.1 discourages such a closure.
 PurRDF reads that as a MUST NOT. Such a closure is refused with the typed import
 error, kind `incompatible-import-versions`, naming both graphs, on every host.
 Entailment refuses the same closure (OWL 2 §3.4 states the same two conditions).
@@ -645,9 +645,7 @@ registration or to a host extension, and lists every validator declared for a
 built-in component as `superseded-by-native`. Those lines are never findings.
 
 A SHACL-SPARQL or SHACL-AF declaration that violates a syntax rule fails the
-load whether or not any shape reaches it. SHACL 1.2 Core says "A SHACL processor
-SHOULD produce a failure in this case" and does not limit that to what a shape
-uses. The rules are those of SHACL 1.2 SPARQL Extensions and SHACL Advanced
+load whether or not any shape reaches it. SHACL 1.2 Core recommends reporting this failure for every declaration. The rules come from SHACL 1.2 SPARQL Extensions and SHACL Advanced
 Features, and the refusal names each one by its id. A value of
 `sh:nodeValidator` or `sh:propertyValidator` must be a SELECT validator and a
 value of `sh:validator` an ASK validator (`nodeValidator-class`,
@@ -656,10 +654,7 @@ named `this`, `path`, `PATH` or `value` (`parameter-name-not-in`). A
 `sh:SPARQLFunction` parameter must not have one of those names, nor
 `shapesGraph` or `currentShape`. A `sh:SPARQLFunction` needs exactly one
 `sh:ask` or `sh:select` (`SPARQLFunction-query`). A `sh:select` body returns the
-binding of its one result variable, and SHACL Advanced Features says "such SELECT
-queries should only return at most one solution"; PurRDF reads that as a must, so a
-call whose body returns a second solution fails the validation rather than answering
-with whichever row came first. The refusal is
+binding of its one result variable, and SHACL Advanced Features recommends at most one solution. PurRDF fails validation when a second solution appears. The refusal is
 `ShapesError::IllFormed` and lists every violation in the graph, so a shapes
 graph that imports a library with ill-formed declarations, as DASH has, fails
 with all of them named.
@@ -692,8 +687,7 @@ an optional one. A validator of a built-in component never runs, and neither doe
 validator no use selects, a function nothing calls or a target type no shape
 instantiates. Those load, and `purrdf shapes lint` lists each one as a finding.
 
-The same appendix says "SPARQL queries SHOULD not contain a federated query
-(SERVICE)", and "Implementations that do not permit SERVICE MUST report a failure".
+The appendix discourages federated queries and requires a failure when the processor rejects `SERVICE`.
 PurRDF permits `SERVICE` in no SHACL-SPARQL query, including a `sh:SPARQLTarget`
 and a function with no parameters, which pre-bind nothing. A verdict that
 depended on what a remote endpoint answered would not be a verdict about the data
@@ -704,17 +698,14 @@ inside a string literal is not a `SERVICE`.
 A shape whose `sh:target` is a custom target PurRDF cannot compute is refused
 with `ShapesError::UnsupportedTarget`, naming the shape and the target. PurRDF
 computes a `sh:SPARQLTarget` and an instance of a declared `sh:SPARQLTargetType`.
-SHACL Advanced Features says an engine that "cannot handle a given custom target
-SHOULD at least report a warning". A warning beside a report about focus nodes
-nobody computed would still be that report, so PurRDF refuses, which is stronger.
+SHACL Advanced Features recommends at least a warning for unsupported
+custom targets. PurRDF requires a complete set of focus nodes before it
+issues a report.
 A SHACL-JS target is refused as `ShapesError::ShaclJs`.
 
-A `sh:SPARQLTarget` may also carry one `sh:ask`. SHACL Advanced Features §3.1
-says "SPARQL-based targets have at most one value for the property sh:ask", for
-a SELECT that cannot be turned into an equivalent ASK: "A SHACL engine can then
-determine whether a given shape applies to a given node by executing the ASK
-query with the variable this pre-bound to the node." PurRDF does exactly that
-wherever it checks given nodes instead of enumerating the target:
+A `sh:SPARQLTarget` may also carry one `sh:ask` under SHACL Advanced
+Features §3.1. When a SELECT has no equivalent ASK, supply the ASK
+explicitly. PurRDF pre-binds `this` to each given node to test membership in
 `PreparedValidator::validate_focus_nodes` and its id-native twin. (A change-path
 validation over a shapes graph with a SPARQL target has no bounded footprint, so
 it validates the whole graph.) The candidate is pre-bound to `$this`, so the ASK
@@ -735,7 +726,8 @@ candidate by looking it up in its SELECT's results.
 The pinned W3C `shacl12-test-suite` is vendored byte-exact under
 `vectors/shacl12/` and run through the library API: 815 tests, covering 287
 `sht:Validate`, 276 `sht:EvalNodeExpr` and 43 `sht:Infer` tests, and 209
-SPARQL 1.2 RL syntax, well-formedness, stratification and evaluation tests.
+SPARQL 1.2 RL syntax, well-formedness, stratification and evaluation tests
+for the September Working Draft.
 The approved and Rules lanes grade 801 cases and 801 pass with no ledgered
 failures. The 13 proposed cases are reported separately. The remaining 1 entry
 belongs to a vendored file that no manifest includes and is reported separately.
@@ -796,13 +788,9 @@ the triple is data, not an import (see
 [`owl:imports` in a shapes graph](#owlimports-in-a-shapes-graph)). The harness
 loads the case with an empty import table.
 
-SPARQL 1.2 RL grammar rule [2],
-`RuleOrDataBlock ::= Prologue ( RuleOrData+ ( Prologue1 RuleOrData? )* )?`, is
-implemented as its evident intent: after the initial prologue, declarations and
-rule or data blocks interleave freely, so any number of rule or data blocks may
-follow each declaration. Read literally, the rule would refuse
-`RULE … PREFIX … RULE … RULE …` while accepting the same rules with one more
-declaration between the last two.
+The December Working Draft defines grammar production [2] as
+`RuleOrDataBlock ::= Prologue ( RuleOrData+ ( Prologue1 RuleOrData* )* )?`.
+Each declaration can precede any number of rules or data blocks.
 
 ## JSON-LD instance projection and JSON Schema
 
@@ -1456,18 +1444,18 @@ passes through the same check first. The imports resolve from the same import
 table a run takes. No data graph is read and no rule runs. A rule set that passes
 returns its rules, data-block triple count, imported rule sets, `VERSION` labels
 and strata, and a one-line summary every host prints alike. A refused rule set
-fails with the error of the stage that refused it. The W3C SPARQL 1.2 RL suite's
+fails with the error of the stage that refused it. The frozen September SPARQL 1.2 RL suite's
 syntax, well-formedness and stratification tests are graded through this check.
 A positive syntax test is valid "regardless of well-formedness and
 stratification", so it is graded at `syntax`. Fifteen of them fail the full
 check, by a later stage.
 
-The `syntax` stage also holds a rule set to where it announces its version.
-SPARQL 1.2 RL §7.1 says "The version announcement SHOULD be made early in the
-document", and PurRDF reads that as a must. A rule set whose first `VERSION`
-directive follows a `RULE` or `DATA` block is refused at `syntax`, naming the
-sentence. A rule set may announce no version, and a later `VERSION` after an early
-one is still a directive for the part of the document that follows it.
+The default December Working Draft treats `VERSION` as a hint. Each
+directive applies to the following part of the document until the next
+directive or the end. The first directive can follow a `RULE` or `DATA` block.
+The frozen September profile rejects that position during syntax checking.
+Select it with `--srl-draft 2026-09-19` or `Draft::September2026`. Both
+profiles accept documents that omit `VERSION`.
 
 ```sh
 purrdf rules --srl closure.srl --check              # every static check
@@ -1552,8 +1540,8 @@ once, on request, and reports seven sections:
    graph that merges the W3C SHACL 1.2 vocabularies, a `sh:sparqlExpr` call
    binds `native` even though the graph declares `sh:SPARQLExprExpression`.
 4. `validators`: every validator the shapes graph declares for a built-in
-   constraint component, which the native implementation supersedes and never
-   runs. These lines are never findings.
+   constraint component. PurRDF runs the native implementation and skips these
+   validators. These lines are never findings.
 5. `unexecuted`: every query that violates a pre-binding restriction and that
    nothing runs: a validator of a built-in component, a validator no use of its
    component selects, a `sh:SPARQLFunction` nothing calls, or a
@@ -1709,11 +1697,9 @@ nodes the report *mints* (the report node, one per result, and the interior
 nodes of a complex `sh:path`) are distinct from both label spaces.
 
 Every report a validation produces also states `sh:shapesGraphWellFormed`. SHACL
-1.2 Core §6.7.1.4 says a processor that checks the shapes graph "SHOULD use the
-property sh:shapesGraphWellFormed to inform the consumer of the validation report
-about this fact", and that `true` means "the processor was certain that the shapes
-graph that was used for the validation process is well-formed". PurRDF refuses an
-ill-formed shapes graph before validating, so the value is always `true`. An empty
+1.2 Core §6.7.1.4 recommends that processors use this property to indicate
+whether the shapes graph is well formed. PurRDF rejects an ill-formed shapes
+graph before validation, so the value is always `true`. An empty
 `sh:in` or `sh:xone` list does not change that. Appendix A's `in-minListLength`
 and `xone-minListLength` say "Each such list SHOULD have at least one member", and
 PurRDF applies them as a mandatory diagnostic: the shapes graph is well-formed,

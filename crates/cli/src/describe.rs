@@ -298,8 +298,10 @@ fn resolve_subjects(
                 .map(|iri| iri.as_str().to_owned())
                 .map_err(|error| {
                     argv_iri_refusal(
+                        "--iri",
+                        raw,
                         &format!("--iri `{raw}`"),
-                        &error,
+                        error,
                         "iri-relative-no-base",
                         "a relative IRI reference has no base in scope, so it denotes no \
                          resource to describe. Pass --base <IRI> — `--iri` resolves against \

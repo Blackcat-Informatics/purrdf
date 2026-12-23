@@ -4570,36 +4570,81 @@ fn is_header_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
 }
 
-/// Refuse a header a host `fetch` would throw on, with the reason, before any request.
-fn check_header(name: &str, value: &str) -> Result<(), String> {
+#[derive(Debug)]
+enum ProfileError {
+    Json(json::Error),
+    Record(DecodeError),
+    Capability(String),
+    Headers,
+    Pair(usize),
+    HeaderName { context: &'static str, name: String },
+    HeaderValue { context: &'static str, name: String },
+    Timeout(u64),
+}
+
+impl purrdf_hash::error::StructuredError for ProfileError {
+    purrdf_hash::error_visit! {
+        Json(cause)=>"service-profile-json"{"cause"=>Cause(cause)},
+        Record(cause)=>"service-profile-record"{"cause"=>Cause(cause)},
+        Capability(name)=>"service-profile-unknown-capability"{"name"=>Text(name)},
+        Headers=>"service-profile-headers"{},
+        Pair(index)=>"service-profile-header-pair"{"index"=>Unsigned(*index as u128)},
+        HeaderName{context,name}=>"service-profile-header-name"{"context"=>Code(context),"name"=>Text(name)},
+        HeaderValue{context,name}=>"service-profile-header-value"{"context"=>Code(context),"name"=>Text(name)},
+        Timeout(ms)=>"service-profile-timeout"{"milliseconds"=>Unsigned(u128::from(*ms)),"minimum"=>Unsigned(1),"maximum"=>Unsigned(u128::from(MAX_TIMEOUT_MS))},
+    }
+}
+
+impl fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("service profile")?;
+        if let Self::HeaderName { context, .. } | Self::HeaderValue { context, .. } = self
+            && *context != "headers"
+        {
+            write!(f, " {context}")?;
+        }
+        match self {
+            Self::Json(error)=>write!(f,": {error}"),
+            Self::Record(error)=>write!(f,": {error}"),
+            Self::Capability(name)=>write!(f,": unknown capability {name:?} (expected query, network or credentials)"),
+            Self::Headers=>f.write_str(": headers must be an array of [name, value] pairs (order and repeated names are significant, which an object cannot express)"),
+            Self::Pair(index)=>write!(f,": every header must be a [name, value] pair of strings, invalid entry at index {index}"),
+            Self::HeaderName{name,..}=>write!(f,": header name {name:?} is not an HTTP token"),
+            Self::HeaderValue{name,..}=>write!(f,": the value of header {name:?} contains a line break or NUL"),
+            Self::Timeout(ms)=>write!(f,": timeoutMs must be an integer from 1 to {MAX_TIMEOUT_MS} (the longest delay a JavaScript timer honours), got {ms}"),
+        }
+    }
+}
+purrdf_hash::error_sources!(ProfileError,patterns Self::Json(cause)=>cause,Self::Record(cause)=>cause,);
+
+/// Retain the header name and location only. Its value may be a credential.
+fn check_header(context: &'static str, name: &str, value: &str) -> Result<(), ProfileError> {
     if !is_header_name(name) {
-        return Err(format!("header name {name:?} is not an HTTP token"));
+        return Err(ProfileError::HeaderName {
+            context,
+            name: name.to_owned(),
+        });
     }
     if value.contains(['\r', '\n', '\0']) {
-        return Err(format!(
-            "the value of header {name:?} contains a line break or NUL"
-        ));
+        return Err(ProfileError::HeaderValue {
+            context,
+            name: name.to_owned(),
+        });
     }
     Ok(())
 }
 
 /// Parse one service profile document.
-fn parse_profile(json: &str) -> Result<ServiceProfile, String> {
-    let document = json::read(json).map_err(|error| format!("service profile: {error}"))?;
-    let profile =
-        ProfileJson::from_json(&document).map_err(|error| format!("service profile: {error}"))?;
+fn parse_profile(json: &str) -> Result<ServiceProfile, ProfileError> {
+    let document = json::read(json).map_err(ProfileError::Json)?;
+    let profile = ProfileJson::from_json(&document).map_err(ProfileError::Record)?;
     let mut capabilities = ServiceCapabilities::NONE;
-    for name in &profile.capabilities {
+    for name in profile.capabilities {
         let capability = match name.as_str() {
             "query" => ServiceCapability::Query,
             "network" => ServiceCapability::Network,
             "credentials" => ServiceCapability::Credentials,
-            other => {
-                return Err(format!(
-                    "service profile: unknown capability {other:?} (expected query, network \
-                     or credentials)"
-                ));
-            }
+            _ => return Err(ProfileError::Capability(name)),
         };
         capabilities = capabilities.grant(capability);
     }
@@ -4607,49 +4652,32 @@ fn parse_profile(json: &str) -> Result<ServiceProfile, String> {
     match &profile.headers {
         None => {}
         Some(Value::Array(pairs)) => {
-            for pair in pairs {
-                let (name, value) = match pair.as_array().map(Vec::as_slice) {
-                    Some([Value::String(name), Value::String(value)]) => {
-                        (name.clone(), value.clone())
-                    }
-                    _ => {
-                        return Err(format!(
-                            "service profile: every header must be a [name, value] pair of \
-                             strings, got {pair}"
-                        ));
-                    }
+            for (index, pair) in pairs.iter().enumerate() {
+                let Some([Value::String(name), Value::String(value)]) =
+                    pair.as_array().map(Vec::as_slice)
+                else {
+                    return Err(ProfileError::Pair(index));
                 };
-                check_header(&name, &value).map_err(|error| format!("service profile: {error}"))?;
-                out = out.with_header(name, value);
+                check_header("headers", name, value)?;
+                out = out.with_header(name.clone(), value.clone());
             }
         }
-        Some(_) => {
-            return Err(
-                "service profile: headers must be an array of [name, value] pairs (order and \
-                 repeated names are significant, which an object cannot express)"
-                    .to_owned(),
-            );
-        }
+        Some(_) => return Err(ProfileError::Headers),
     }
     if let Some(credential) = profile.credential {
-        check_header(&credential.header, &credential.value)
-            .map_err(|error| format!("service profile credential: {error}"))?;
+        check_header("credential", &credential.header, &credential.value)?;
         out = out.with_credential(ServiceCredential::Header {
             name: credential.header,
             value: credential.value,
         });
     }
     if let Some(user_agent) = profile.user_agent {
-        check_header("User-Agent", &user_agent)
-            .map_err(|error| format!("service profile userAgent: {error}"))?;
+        check_header("userAgent", "User-Agent", &user_agent)?;
         out = out.with_user_agent(user_agent);
     }
     if let Some(ms) = profile.timeout_ms {
         if ms == 0 || ms > MAX_TIMEOUT_MS {
-            return Err(format!(
-                "service profile: timeoutMs must be an integer from 1 to {MAX_TIMEOUT_MS} (the \
-                 longest delay a JavaScript timer honours), got {ms}"
-            ));
+            return Err(ProfileError::Timeout(ms));
         }
         out = out.with_timeout(Duration::from_millis(ms));
     }
@@ -4674,15 +4702,18 @@ impl ServiceCatalog {
     #[wasm_bindgen(js_name = addService)]
     pub fn add_service(&mut self, endpoint: String, profile_json: &str) -> Result<(), JsValue> {
         self.add_service_message(endpoint, profile_json)
-            .map_err(|message| coded_error(&message, OPTIONS_CODE))
+            .map_err(|cause| {
+                crate::operation::coded_native_error(&cause.to_string(), OPTIONS_CODE, &cause)
+            })
     }
 
     /// Apply the profile `profileJson` to every service with no entry of its own — the
     /// explicit opt-out of deny-by-default.
     #[wasm_bindgen(js_name = setFallback)]
     pub fn set_fallback(&mut self, profile_json: &str) -> Result<(), JsValue> {
-        self.set_fallback_message(profile_json)
-            .map_err(|message| coded_error(&message, OPTIONS_CODE))
+        self.set_fallback_message(profile_json).map_err(|cause| {
+            crate::operation::coded_native_error(&cause.to_string(), OPTIONS_CODE, &cause)
+        })
     }
 
     /// Apply `profileJson` to every service with no entry of its own. This is the
@@ -4702,13 +4733,17 @@ impl ServiceCatalog {
 }
 
 impl ServiceCatalog {
-    fn add_service_message(&mut self, endpoint: String, profile_json: &str) -> Result<(), String> {
+    fn add_service_message(
+        &mut self,
+        endpoint: String,
+        profile_json: &str,
+    ) -> Result<(), ProfileError> {
         let profile = parse_profile(profile_json)?;
         self.inner = std::mem::take(&mut self.inner).with_service(endpoint, profile);
         Ok(())
     }
 
-    fn set_fallback_message(&mut self, profile_json: &str) -> Result<(), String> {
+    fn set_fallback_message(&mut self, profile_json: &str) -> Result<(), ProfileError> {
         let profile = parse_profile(profile_json)?;
         self.inner = std::mem::take(&mut self.inner).with_fallback(profile);
         Ok(())
@@ -4718,6 +4753,16 @@ impl ServiceCatalog {
 // ---------------------------------------------------------------------------
 // Starting a job
 // ---------------------------------------------------------------------------
+
+fn coordinate_input_failure(cause: purrdf_validate::query::CoordinateInputError) -> JobError {
+    let diagnostic = purrdf_core::RdfDiagnostic::from_native_error(
+        OPTIONS_CODE,
+        format!("query option now: {cause}"),
+        cause,
+    )
+    .unwrap_or_else(Into::into);
+    JobError::diagnostic_message(diagnostic)
+}
 
 /// Freeze `dataset`, build the operation and register the job. An update claims the
 /// dataset first: a second asynchronous update of it cannot begin while this one is in
@@ -4738,12 +4783,17 @@ fn begin_job(
         options.now.as_deref(),
         options.entropy_seed,
     )
-    .map_err(|error| JobError::message(OPTIONS_CODE, format!("query option now: {error}")))?;
+    .map_err(coordinate_input_failure)?;
     let provenance = match &options.provenance {
         None => None,
         Some((prefix, iri)) => Some(
-            ProvenanceNamespace::new(prefix.clone(), iri.clone())
-                .map_err(|error| JobError::message(OPTIONS_CODE, error.to_string()))?,
+            ProvenanceNamespace::new(prefix.clone(), iri.clone()).map_err(|error| {
+                JobError::diagnostic_message(purrdf_validate::native_error::diagnostic(
+                    OPTIONS_CODE,
+                    error,
+                    None,
+                ))
+            })?,
         ),
     };
     let update_claim = match kind {
@@ -4891,7 +4941,7 @@ fn begin_shacl_job(
         options.now.as_deref(),
         options.entropy_seed,
     )
-    .map_err(|error| JobError::message(OPTIONS_CODE, format!("query option now: {error}")))?;
+    .map_err(coordinate_input_failure)?;
     request
         .select_coordinates(coordinates)
         .map_err(|message| JobError::message(OPTIONS_CODE, message))?;
@@ -5669,11 +5719,25 @@ mod tests {
     fn a_profile_with_an_unknown_key_is_refused() {
         let error =
             parse_profile(r#"{"capabilities":["query"],"retries":3}"#).expect_err("unknown key");
-        assert!(error.contains("retries"), "{error}");
+        assert_eq!(
+            purrdf_testkit::error_capture::Capture::read(&error)
+                .child("cause")
+                .code,
+            "json-record-decode"
+        );
+        let invalid = parse_profile("{").unwrap_err();
+        assert_eq!(
+            purrdf_testkit::error_capture::Capture::read(&invalid)
+                .child("cause")
+                .code,
+            "json-document"
+        );
+        assert!(error.to_string().contains("retries"), "{error}");
         assert!(parse_profile(r#"{"capabilities":["query"],"timeoutMs":3}"#).is_ok());
         assert!(
             parse_profile("{}")
                 .expect_err("capabilities are required")
+                .to_string()
                 .contains("capabilities")
         );
     }
@@ -5684,13 +5748,19 @@ mod tests {
     fn a_profile_is_a_closed_record_at_every_level() {
         let error = parse_profile(r#"{"capabilities":["query"],"userAgent":"a","userAgent":"b"}"#)
             .expect_err("a repeated member");
-        assert!(error.contains("duplicate field `userAgent`"), "{error}");
+        assert!(
+            error.to_string().contains("duplicate field `userAgent`"),
+            "{error}"
+        );
         assert!(parse_profile(r#"{"capabilities":["query"],"userAgent":"a"}"#).is_ok());
         let error = parse_profile(
             r#"{"capabilities":["credentials"],"credential":{"header":"X-K","value":"v","scheme":"s"}}"#,
         )
         .expect_err("an undeclared credential member");
-        assert!(error.contains("unknown field `scheme`"), "{error}");
+        assert!(
+            error.to_string().contains("unknown field `scheme`"),
+            "{error}"
+        );
         assert!(
             parse_profile(
                 r#"{"capabilities":["credentials"],"credential":{"header":"X-K","value":"v"}}"#
@@ -5698,11 +5768,11 @@ mod tests {
             .is_ok()
         );
         let error = parse_profile(r#"{"capabilities":null}"#).expect_err("null capabilities");
-        assert!(error.contains("capabilities"), "{error}");
+        assert!(error.to_string().contains("capabilities"), "{error}");
         assert!(parse_profile(r#"{"capabilities":[]}"#).is_ok());
         let error = parse_profile(r#"{"capabilities":["query"],"timeoutMs":1.5}"#)
             .expect_err("a fractional timeout");
-        assert!(error.contains("timeoutMs"), "{error}");
+        assert!(error.to_string().contains("timeoutMs"), "{error}");
     }
 
     /// A timeout the host's timer could not honour is refused; the longest one it can is
@@ -5714,7 +5784,10 @@ mod tests {
                 r#"{{"capabilities":["query"],"timeoutMs":{refused}}}"#
             ))
             .expect_err("out of range");
-            assert!(error.contains("timeoutMs"), "{refused}: {error}");
+            assert!(
+                error.to_string().contains("timeoutMs"),
+                "{refused}: {error}"
+            );
         }
         for accepted in [1_u64, MAX_TIMEOUT_MS] {
             let profile = parse_profile(&format!(
@@ -5729,7 +5802,7 @@ mod tests {
     fn a_profile_with_an_unknown_capability_is_refused() {
         let error =
             parse_profile(r#"{"capabilities":["query","teleport"]}"#).expect_err("unknown name");
-        assert!(error.contains("teleport"), "{error}");
+        assert!(error.to_string().contains("teleport"), "{error}");
         let profile = parse_profile(r#"{"capabilities":["query","network","credentials"]}"#)
             .expect("known names");
         for capability in [
@@ -5746,6 +5819,7 @@ mod tests {
         assert!(
             parse_profile(r#"{"capabilities":["query"],"headers":{"X-A":"1"}}"#)
                 .expect_err("an object loses order")
+                .to_string()
                 .contains("pairs")
         );
         assert!(
@@ -5755,6 +5829,12 @@ mod tests {
             parse_profile(r#"{"capabilities":["query"],"headers":[["X-A","1\r\nX-B: 2"]]}"#)
                 .is_err()
         );
+        let invalid=parse_profile(r#"{"capabilities":["credentials"],"credential":{"header":"X-Key","value":"hidden\ntext"}}"#).unwrap_err();
+        assert_eq!(
+            purrdf_testkit::error_capture::Capture::read(&invalid).code,
+            "service-profile-header-value"
+        );
+        assert!(!invalid.to_string().contains("hidden"));
         let profile = parse_profile(
             r#"{"capabilities":["query","network","credentials"],
                 "headers":[["X-B","2"],["X-A","1"],["X-B","3"]],

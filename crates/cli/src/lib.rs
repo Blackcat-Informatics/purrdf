@@ -703,12 +703,12 @@ fn dispatch_with_request(
                     profile,
                     purrdf::geo::ExecutionPolicy::geometry(),
                 )
-                .map_err(|error| CliError::Runtime(format!("geographic profile: {error}")))?,
+                .map_err(|error| CliError::native_in("geographic profile: ", error))?,
                 None => purrdf_validate::geo::GeoSession::default(),
             };
             let (response, success) = session
                 .try_response(&text)
-                .map_err(|error| CliError::Runtime(format!("geographic operation: {error}")))?;
+                .map_err(|error| CliError::native_in("geographic operation: ", error))?;
             sink::write_out(output, response.as_bytes())?;
             if success {
                 Ok(CliOutcome::Complete)

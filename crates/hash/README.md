@@ -707,7 +707,8 @@ source on every run.
 | `b"purrdf-shapes/data-view-snapshot/v1"` | `(inline)` | `crates/shapes/src/data_view.rs` |
 | `b"purrdf-shapes/product/class-catalog"` | `CLASS_CATALOG_DOMAIN` | `crates/shapes/src/product/identity.rs` |
 | `b"purrdf-shapes/rule-execution/v2"` | `(inline)` | `crates/shapes/src/sparql/coordinates.rs` |
-| `b"purrdf-shapes/rule-program/v1"` | `(inline)` | `crates/shapes/src/srl/identity.rs` |
+| `b"purrdf-shapes/rule-guard/v2"` | `(inline)` | `crates/shapes/src/srl/identity.rs` |
+| `b"purrdf-shapes/rule-program/v2"` | `(inline)` | `crates/shapes/src/srl/identity.rs` |
 | `b"purrdf-shapes/schema-compilation-key/v1"` | `SCHEMA_KEY_SALT` | `crates/shapes/src/json_schema.rs` |
 | `b"purrdf-sparql-algebra/node-identity/v1"` | `NODE` | `crates/sparql-algebra/src/identity.rs` |
 | `b"purrdf-sparql-algebra/query-identity/v1"` | `QUERY` | `crates/sparql-algebra/src/identity.rs` |

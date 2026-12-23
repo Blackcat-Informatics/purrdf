@@ -333,21 +333,24 @@ pub(crate) fn diag_to_err(diag: &RdfDiagnostic) -> JsValue {
     if diag.storage_error().is_some() {
         crate::operation::diagnostic_to_js(diag.clone())
     } else {
-        JsError::new(&diag.to_string()).into()
+        crate::operation::attach_native_fields(JsError::new(&diag.to_string()).into(), diag)
     }
 }
 
 /// Render an IRI failure as a thrown JS error, leading with the workspace's shared
 /// [`purrdf_iri::IriError::diagnostic_code`] so JS callers can switch on the same
 /// stable string every other surface reports.
-pub(crate) fn iri_to_err(err: &purrdf::IriError) -> JsError {
-    JsError::new(&format!("{}: {err}", err.diagnostic_code()))
+fn iri_to_err(err: &purrdf::IriError) -> JsValue {
+    crate::operation::attach_native_fields(
+        JsError::new(&format!("{}: {err}", err.diagnostic_code())).into(),
+        err,
+    )
 }
 
 /// Keep physical IRI ingress refusal distinct from invalid lexical input.
 fn iri_read_to_err(error: &purrdf::iri::IriReadError) -> JsValue {
     match error {
-        purrdf::iri::IriReadError::Lexical(error) => iri_to_err(error).into(),
+        purrdf::iri::IriReadError::Lexical(error) => iri_to_err(error),
         purrdf::iri::IriReadError::Storage(error) => diag_to_err(&(*error).into()),
     }
 }
@@ -1114,8 +1117,12 @@ impl Dataset {
             empty_named_graphs_dropped(&*frozen, fmt, SerializeGraph::Dataset)
                 .map_err(|e| diag_to_err(&e))?
                 .len();
-        let text = String::from_utf8(outcome.bytes)
-            .map_err(|e| JsError::new(&format!("serialization produced non-UTF-8 bytes: {e}")))?;
+        let text = String::from_utf8(outcome.bytes).map_err(|e| {
+            crate::operation::attach_native_fields(
+                JsError::new(&format!("serialization produced non-UTF-8 bytes: {e}")).into(),
+                &e.utf8_error(),
+            )
+        })?;
         Ok(SerializeLoss {
             text,
             statement_rows_dropped: outcome.statement_rows_dropped,
@@ -1160,7 +1167,7 @@ impl Dataset {
         if let Some(url) = yaml_schema_url {
             options = options
                 .with_yaml_schema_url(&url)
-                .map_err(|error| JsError::new(&error.to_string()))?;
+                .map_err(|error| diag_to_err(&error))?;
         }
         self.serialize_with_options(format, &options, base.as_deref())
     }

@@ -38,6 +38,18 @@ use crate::rules::{OrderKey, Rule as ShaclRule};
 use crate::shapes::Shape;
 use crate::term::{NamedNode, Term};
 
+/// The first invalid subject in a ground object's chain of nested triple terms.
+/// A ground triple already has a named predicate.
+pub(super) fn invalid_nested_subject(mut object: &Term) -> Option<&Term> {
+    while let Term::Triple(inner) = object {
+        if !inner.subject.is_subject() {
+            return Some(&inner.subject);
+        }
+        object = &inner.object;
+    }
+    None
+}
+
 /// A rule set: rules, and the triples of its data blocks.
 #[derive(Debug, Clone)]
 pub struct RuleSet<'a> {
@@ -153,6 +165,8 @@ pub enum IrRuleBody<'a> {
 pub struct ElementRule {
     /// The grammar and scope law of this rule.
     pub draft: super::Draft,
+    /// The absolute base in scope for expressions in this rule.
+    pub base_iri: Option<purrdf_sparql_algebra::NamedNode>,
     /// The head: "A rule head is a sequence of triple templates." A blank node in a
     /// template is fresh per solution: "Blank nodes can be used in the rule head, and
     /// each generates a fresh blank node each time rule evaluation generates triples."
@@ -667,6 +681,7 @@ mod tests {
     fn rule(head: Vec<TriplePattern>, body: Vec<Element>) -> ElementRule {
         ElementRule {
             draft: super::super::Draft::default(),
+            base_iri: None,
             head,
             body,
             data: false,

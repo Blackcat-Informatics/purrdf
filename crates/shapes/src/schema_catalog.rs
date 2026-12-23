@@ -124,6 +124,9 @@ impl std::fmt::Display for SchemaCatalogError {
             ),
             Self::NodeBound(_) => f.write_str("JSON node bound cannot be represented"),
             Self::Json(error) => {
+                if error.storage_error().is_some() {
+                    return error.fmt(f);
+                }
                 let at = error.offset();
                 match error.kind() {
                     ErrorKind::Depth { limit } => write!(
@@ -953,6 +956,7 @@ mod tests {
             .read_value_with_memory(&mut Memory::new(&mut Ceiling(0)))
             .expect_err("the object needs storage");
         let error = SchemaCatalogError::from(refused);
+        assert_eq!(error.to_string(), refused.to_string());
         let json = Capture::read(&error).child("cause");
         assert!(
             matches!(json.field("offset"), ErrorValue::ByteCount(at) if at == refused.offset() as u128)

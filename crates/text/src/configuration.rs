@@ -245,7 +245,7 @@ impl purrdf_hash::error::StructuredError for ConfigurationRefusal {
             "expected_generation" => Value(expected_generation.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Bytes(value))),
             "actual_generation" => Value(actual_generation.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Bytes(value))),
         },
-        CallerMessage(message) => "text-config-caller-message" { "message" => Text(message) },
+        CallerMessage(message) => "text-config-caller-message" { "message" => Message(message) },
         DictionaryEntries { entries } => "text-dictionary-entry-limit" { "entries" => Unsigned(*entries as u128), "maximum" => Unsigned(crate::segment::MAX_ENTRIES as u128) },
         DictionarySize { current, added } => "text-dictionary-size-overflow" { "current" => Unsigned(*current as u128), "added" => Unsigned(*added as u128) },
         DictionaryArena { bytes } => "text-dictionary-arena-limit" { "bytes" => Unsigned(*bytes as u128), "maximum" => Unsigned(crate::segment::MAX_ARENA_BYTES as u128) },

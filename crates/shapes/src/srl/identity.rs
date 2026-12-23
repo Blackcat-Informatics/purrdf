@@ -7,7 +7,8 @@ use super::ir::{Aggregate, Element, IrRuleBody, PatternTerm, RuleSet, Scheduling
 use purrdf_hash::{blake3::Hasher, hex::Digest32};
 use purrdf_lex::allocation::{Memory, Resident};
 
-const PROGRAM: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-program/v1");
+const GUARD: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-guard/v2");
+const PROGRAM: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-program/v2");
 
 struct Encoder(Hasher);
 impl Encoder {
@@ -111,10 +112,12 @@ impl Encoder {
 pub(super) fn guard(
     element: &Element,
     base: bool,
+    base_iri: Option<&str>,
     now: Option<&purrdf_sparql_algebra::Literal>,
 ) -> Result<String, crate::error::ShapesError> {
     let mut encoder = Encoder(Hasher::new());
-    encoder.field(b"purrdf-shapes/rule-guard/v1");
+    encoder.field(GUARD.as_bytes());
+    encoder.field(base_iri.unwrap_or_default().as_bytes());
     encoder.field(&[u8::from(base)]);
     if let Some(value) = now {
         encoder.field(value.value().as_bytes());
@@ -203,6 +206,12 @@ pub(super) fn program(
             IrRuleBody::Shacl(_) => encoder.field(b"shacl"),
             IrRuleBody::Elements(rule) => {
                 encoder.field(b"elements");
+                encoder.field(
+                    rule.base_iri
+                        .as_ref()
+                        .map_or("", purrdf_sparql_algebra::NamedNode::as_str)
+                        .as_bytes(),
+                );
                 encoder.field(&[u8::from(rule.data)]);
                 encoder.count(rule.head.len());
                 for pattern in &rule.head {

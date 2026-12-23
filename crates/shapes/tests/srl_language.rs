@@ -689,6 +689,43 @@ fn ordered_patterns_retain_premises() {
     }
 }
 
+/// Each rule resolves scalar IRI arguments against its own base, even in a group.
+fn expression_bases_follow_the_rule_and_its_document() {
+    for input in ["item", "http://example.org/item"] {
+        let rule = format!(
+            r#"BASE <{EX}> RULE {{ <s> <p> ?n }} WHERE {{ GROUP {{ SET(?x := IRI("{input}")) }} [ ?n := COUNT(*) ] }}"#
+        );
+        assert_eq!(infer(&rule, "").unwrap(), [[iri("s"), iri("p"), int(1)]]);
+    }
+    let negative = r#"BASE <http://example.org/> RULE { :s :q :absent } WHERE { NOT { :s :p ?item FILTER(?item = IRI("item")) } }"#;
+    assert_eq!(
+        infer(negative, ":s :p :item .").unwrap(),
+        [] as [[Term; 3]; 0]
+    );
+    assert_eq!(infer(negative, ":s :p :another .").unwrap().len(), 1);
+    let grouped =
+        r#"RULE { :s :p ?k } WHERE { GROUP BY ?k { FILTER(TrUe) SET(?k := IRI("item")) } [] }"#;
+    let rows = infer(&format!("BASE <{EX}> {grouped} BASE <dir/> {grouped}"), "").unwrap();
+    assert_eq!(rows.len(), 2);
+    for value in ["item", "dir/item"] {
+        assert!(rows.contains(&[iri("s"), iri("p"), iri(value)]));
+    }
+    assert_eq!(infer(grouped, "").unwrap(), [] as [[Term; 3]; 0]);
+    let absolute = infer(
+        r#"RULE { :s :p ?k } WHERE { SET(?k := URI("http://example.org/item")) FILTER(!FaLsE) }"#,
+        "",
+    )
+    .unwrap();
+    assert_eq!(absolute, [[iri("s"), iri("p"), iri("item")]]);
+    assert!(srl::parse(&rules("DATA { :s A :t }"), None).is_err());
+    let root = srl::parse_and_check(&rules("IMPORTS <lib/source>"), Some(EX)).unwrap();
+    let resolved = root
+        .resolve_imports(&mut |_: &str| -> Result<String, String> { Ok(rules(grouped)) })
+        .unwrap();
+    let result = srl::infer(&resolved, &data(""), &InferOptions::default()).unwrap();
+    assert_eq!(result.inferred(), &[[iri("s"), iri("p"), iri("lib/item")]]);
+}
+
 /// A bound key seeds the pattern. The second key and results join later patterns.
 fn group_keys_and_results_join_in_sequence() {
     let rows = infer(
@@ -935,6 +972,31 @@ fn a_non_rdf_head_instantiation_is_refused() {
 /// Dependencies unify through triple terms: a negation over a triple term the head can
 /// never build is no dependency, and the neighbour that can build it is refused.
 fn triple_term_dependencies_are_exact() {
+    // A folded ground triple term obeys the same position constraints
+    // whether it is part of the head or the read pattern.
+    for (term, valid) in [
+        (r#"<<( "bad" :q :o )>>"#, false),
+        ("<<( :good :q :o )>>", true),
+    ] {
+        for (head, read) in [(term, "?x"), ("?x", term)] {
+            let seed = if head == "?x" { ":other :q ?x" } else { "" };
+            let rule =
+                format!("RULE {{ :s :p {head} }} WHERE {{ {seed} GROUP {{ :s :p {read} }} [] }}");
+            let result = srl::check(&rules(&rule), None, &[], srl::CheckLevel::Stratified);
+            if valid {
+                assert!(matches!(result, Err(SrlError::Stratification { .. })));
+            } else {
+                result.expect("invalid embedded subject precludes a dependency");
+            }
+        }
+        let result = infer(&format!("RULE {{ :s :p {term} }} WHERE {{}}"), "");
+        if valid {
+            assert_eq!(result.unwrap().len(), 1);
+        } else {
+            assert!(matches!(result, Err(SrlError::Execution(_))));
+        }
+    }
+
     let head = "RULE { ?x :p <<( ?a :b :c )>> } WHERE { ?x :q ?a . ";
     let inferred = infer(
         &format!("{head} NOT {{ ?x :p <<( :x :y :z )>> }} }}"),
@@ -1281,6 +1343,7 @@ purrdf_testkit::harness_main!(
     lang_dir_and_version,
     version_directives_apply_to_the_following_blocks,
     a_negation_sees_only_earlier_variables,
+    expression_bases_follow_the_rule_and_its_document,
     group_keys_and_results_join_in_sequence,
     empty_groups_and_aggregate_errors,
     december_scope_and_grammar,

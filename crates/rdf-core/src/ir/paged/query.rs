@@ -9,6 +9,9 @@
 //! publish any internally-computed rows as a complete result.
 
 use crate::dataset_view::lock_read_state;
+use purrdf_lex::allocation::{
+    NativeCause, Shared, SharedAllocError, StorageError, retain_native_cause,
+};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 
 use crate::RdfStoreCapabilities;
@@ -19,8 +22,8 @@ use crate::ir::{GlobalTermId, QuadIds, RdfDataset, TermValue};
 use super::admission::{self, PageAdmission};
 use super::summary::{PageStream, PageSummary};
 use super::{
-    PageFault, PageFaultKind, PageGeneration, PageId, PageMaterialization, PagedDataset,
-    summary_drift_message,
+    PageDataError, PageFault, PageFaultKind, PageGeneration, PageId, PageMaterialization,
+    PagedDataset, summary_drift,
 };
 
 /// Exact resource ceilings for one [`PagedQueryView`].
@@ -146,7 +149,7 @@ impl PagedQueryEvidence {
 #[non_exhaustive]
 pub enum PagedQueryError {
     /// Physical storage refusal while comparing certified value endpoints.
-    RangeStorage(purrdf_lex::allocation::StorageError),
+    RangeStorage(StorageError),
     /// The provider changed its dense page layout at a checkpoint.
     PageCountMismatch {
         /// Pinned page count.
@@ -159,8 +162,17 @@ pub enum PagedQueryError {
         /// Chronological source ordinal, independent of its page ordinals.
         source: u64,
         /// The original typed checkpoint failure.
-        error: Box<Self>,
+        error: Shared<Self>,
     },
+    /// Retaining a source checkpoint failure exhausted storage.
+    SourceStorage {
+        /// Chronological source ordinal.
+        source: u64,
+        /// The refusal to retain the original cause.
+        cause: SharedAllocError,
+    },
+    /// A physical stack page failed with the original source fault.
+    SourcePage(PageFault),
     /// The provider failed for an implementation-specific operational reason.
     Provider {
         /// The requested page.
@@ -236,38 +248,61 @@ pub enum PagedQueryError {
     InvalidData {
         /// The requested page.
         page: PageId,
-        /// Validation diagnostic detail.
-        message: String,
+        /// Native comparison or original provider diagnostic.
+        cause: PageDataError,
     },
 }
 
 /// A shareable cause of an operation-scoped page read failure.
 ///
-/// Equality means two references name the same original failure, not that
-/// distinct errors happened to render the same diagnostic.
+/// Shared failures compare by owner identity. Inline storage refusals compare by value.
 #[derive(Debug, Clone)]
 pub struct PageReadCause(PageReadError);
 
 #[derive(Debug, Clone)]
 enum PageReadError {
-    Opaque(Arc<dyn std::error::Error + Send + Sync>),
-    Native(Arc<dyn purrdf_hash::error::NativeError>),
+    Opaque(Shared<Box<dyn std::error::Error + Send + Sync>>),
+    Native(NativeCause),
+    Shared(SharedAllocError),
+    Storage(StorageError),
 }
 
 impl PageReadCause {
-    fn error(&self) -> &(dyn std::error::Error + 'static) {
+    pub(super) fn boxed(cause: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        Self(match Shared::try_new(cause) {
+            Ok(error) => PageReadError::Opaque(error),
+            Err(error) => PageReadError::Shared(error),
+        })
+    }
+
+    pub(super) fn native(cause: impl purrdf_hash::error::NativeError + 'static) -> Self {
+        Self(match retain_native_cause(cause) {
+            Ok(error) => PageReadError::Native(error),
+            Err(error) => PageReadError::Storage(error),
+        })
+    }
+
+    pub(super) const fn storage_refused(&self) -> bool {
+        matches!(self.0, PageReadError::Storage(_) | PageReadError::Shared(_))
+    }
+
+    pub(super) fn error(&self) -> &(dyn std::error::Error + 'static) {
         match &self.0 {
-            PageReadError::Opaque(cause) => cause.as_ref(),
-            PageReadError::Native(cause) => cause.as_ref(),
+            PageReadError::Opaque(cause) => &***cause,
+            PageReadError::Native(cause) => &***cause,
+            PageReadError::Shared(cause) => cause,
+            PageReadError::Storage(cause) => cause,
         }
     }
 
-    fn structured(&self) -> Option<&dyn purrdf_hash::error::StructuredError> {
+    pub(super) fn structured(&self) -> Option<&dyn purrdf_hash::error::StructuredError> {
         match &self.0 {
             PageReadError::Opaque(cause) => cause
                 .downcast_ref::<std::io::Error>()
                 .map(|error| error as &dyn purrdf_hash::error::StructuredError),
-            PageReadError::Native(cause) => Some(cause.as_ref()),
+            PageReadError::Native(cause) => Some(&***cause),
+            PageReadError::Shared(cause) => Some(cause),
+            PageReadError::Storage(cause) => Some(cause),
         }
     }
 }
@@ -275,8 +310,14 @@ impl PageReadCause {
 impl PartialEq for PageReadCause {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (PageReadError::Opaque(left), PageReadError::Opaque(right)) => Arc::ptr_eq(left, right),
-            (PageReadError::Native(left), PageReadError::Native(right)) => Arc::ptr_eq(left, right),
+            (PageReadError::Opaque(left), PageReadError::Opaque(right)) => {
+                Shared::ptr_eq(left, right)
+            }
+            (PageReadError::Native(left), PageReadError::Native(right)) => {
+                core::ptr::eq(left.as_ref(), right.as_ref())
+            }
+            (PageReadError::Shared(left), PageReadError::Shared(right)) => left == right,
+            (PageReadError::Storage(left), PageReadError::Storage(right)) => left == right,
             _ => false,
         }
     }
@@ -285,27 +326,11 @@ impl PartialEq for PageReadCause {
 impl Eq for PageReadCause {}
 
 impl PagedQueryError {
-    /// Preserve a provider's original materialization error at the query boundary.
-    #[must_use]
-    pub fn provider_read(
-        page: PageId,
-        cause: impl Into<Arc<dyn std::error::Error + Send + Sync>>,
-    ) -> Self {
-        Self::ProviderRead {
-            page,
-            cause: PageReadCause(PageReadError::Opaque(cause.into())),
-        }
-    }
-
-    /// Preserve a page read failure that supports structured inspection.
-    #[must_use]
-    pub fn provider_native(
-        page: PageId,
-        cause: impl purrdf_hash::error::NativeError + 'static,
-    ) -> Self {
-        Self::ProviderRead {
-            page,
-            cause: PageReadCause(PageReadError::Native(Arc::new(cause))),
+    pub(super) fn source_snapshot(source: usize, error: Self) -> Self {
+        let source = source as u64;
+        match Shared::try_new(error) {
+            Ok(error) => Self::SourceSnapshot { source, error },
+            Err(cause) => Self::SourceStorage { source, cause },
         }
     }
 }
@@ -317,11 +342,15 @@ impl purrdf_hash::error::StructuredError for PagedQueryError {
         PageCountMismatch { expected, actual } => "paged-query-page-count-mismatch" {
             "expected" => Unsigned(u128::from(*expected)), "actual" => Unsigned(u128::from(*actual)),
         },
+        SourcePage(cause)=>"paged-query-source-page" { "cause"=>Cause(cause) },
+        SourceStorage{source,cause}=>"paged-query-source-storage" {
+            "source"=>Unsigned(u128::from(*source)),"cause"=>Cause(cause),
+        },
         SourceSnapshot { source, error } => "paged-query-source-snapshot" {
             "source" => Unsigned(u128::from(*source)), "cause" => Cause(&**error),
         },
         Provider { page, message } => "paged-query-provider" {
-            "page" => Unsigned(u128::from(page.0)), "message" => Text(message),
+            "page" => Unsigned(u128::from(page.0)), "message" => Message(message),
         },
         ProviderRead { page, cause } => "paged-query-provider-read" {
             "page" => Unsigned(u128::from(page.0)),
@@ -342,13 +371,13 @@ impl purrdf_hash::error::StructuredError for PagedQueryError {
             "consumed" => ByteCount(u128::from(*consumed)), "page_bytes" => ByteCount(u128::from(*page_bytes)),
         },
         Stopped { page, cause, message } => "paged-query-stopped" {
-            "page" => Unsigned(u128::from(page.0)), "cause" => Record(cause), "message" => Text(message),
+            "page" => Unsigned(u128::from(page.0)), "cause" => Record(cause), "message" => Message(message),
         },
         Summary{page,cause}=>"paged-query-summary"{
             "page"=>Unsigned(u128::from(page.0)),"cause"=>Cause(cause),
         },
-        InvalidData { page, message } => "paged-query-invalid-data" {
-            "page" => Unsigned(u128::from(page.0)), "message" => Text(message),
+        InvalidData { page, cause } => "paged-query-invalid-data" {
+            "page" => Unsigned(u128::from(page.0)), "cause" => Cause(cause),
         },
     }
 }
@@ -356,10 +385,19 @@ impl purrdf_hash::error::StructuredError for PagedQueryError {
 impl From<PageFault> for PagedQueryError {
     fn from(fault: PageFault) -> Self {
         match fault.kind {
+            PageFaultKind::SourcePage { .. } => Self::SourcePage(fault),
             PageFaultKind::OutOfRange { .. } => Self::OutOfRange(fault),
+            PageFaultKind::ProviderRead(cause) => Self::ProviderRead {
+                page: fault.page,
+                cause,
+            },
+            PageFaultKind::InvalidNative(cause) => Self::InvalidData {
+                page: fault.page,
+                cause: PageDataError::Native(cause),
+            },
             PageFaultKind::Provider => Self::Provider {
                 page: fault.page,
-                message: fault.message,
+                message: fault.message.into_string(),
             },
             PageFaultKind::StaleGeneration { expected, actual } => Self::StaleGeneration {
                 page: Some(fault.page),
@@ -369,18 +407,20 @@ impl From<PageFault> for PagedQueryError {
             PageFaultKind::Stopped(cause) => Self::Stopped {
                 page: fault.page,
                 cause,
-                message: fault.message,
+                message: fault.message.into_string(),
             },
-            PageFaultKind::Summary(super::PageSummaryError::Storage(cause)) => {
-                Self::RangeStorage(cause)
-            }
+
             PageFaultKind::Summary(cause) => Self::Summary {
                 page: fault.page,
                 cause,
             },
+            PageFaultKind::Drift(cause) => Self::InvalidData {
+                page: fault.page,
+                cause: PageDataError::Drift(cause),
+            },
             PageFaultKind::InvalidData => Self::InvalidData {
                 page: fault.page,
-                message: fault.message,
+                cause: PageDataError::Provider(fault.message.into_string()),
             },
         }
     }
@@ -390,12 +430,17 @@ impl std::fmt::Display for PagedQueryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RangeStorage(error) => error.fmt(f),
-            Self::OutOfRange(error) => error.fmt(f),
+            Self::SourcePage(error) | Self::OutOfRange(error) => error.fmt(f),
+            Self::SourceStorage { source, cause } => {
+                write!(f, "retaining source {source} checkpoint: {cause}")
+            }
             Self::PageCountMismatch { expected, actual } => write!(
                 f,
                 "provider page count changed: expected {expected}, got {actual}"
             ),
-            Self::SourceSnapshot { source, error } => write!(f, "source {source}: {error}"),
+            Self::SourceSnapshot { source, error } => {
+                write!(f, "source {source}: {}", error.as_ref())
+            }
             Self::Provider { page, message } => {
                 write!(
                     f,
@@ -457,11 +502,17 @@ impl std::fmt::Display for PagedQueryError {
                     page.0
                 )
             }
+            Self::Summary {
+                page,
+                cause:
+                    cause @ (super::PageSummaryError::Storage(_)
+                    | super::PageSummaryError::IdentityStorage(_)),
+            } => write!(f, "storage refusal materializing page {}: {cause}", page.0),
             Self::Summary { page, cause } => {
                 write!(f, "invalid data materializing page {}: {cause}", page.0)
             }
-            Self::InvalidData { page, message } => {
-                write!(f, "invalid data materializing page {}: {message}", page.0)
+            Self::InvalidData { page, cause } => {
+                write!(f, "invalid data materializing page {}: {cause}", page.0)
             }
         }
     }
@@ -471,8 +522,14 @@ impl std::error::Error for PagedQueryError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::RangeStorage(error) => Some(error),
-            Self::OutOfRange(error) => Some(error),
+            Self::SourcePage(error) | Self::OutOfRange(error) => Some(error),
+            Self::SourceStorage { cause, .. } => Some(cause),
             Self::Summary { cause, .. } => Some(cause),
+            Self::InvalidData {
+                cause: PageDataError::Native(cause),
+                ..
+            } => Some(cause.error()),
+            Self::InvalidData { cause, .. } => Some(cause),
             Self::SourceSnapshot { error, .. } => Some(error.as_ref()),
             Self::ProviderRead { cause, .. } => Some(cause.error()),
             _ => None,
@@ -829,9 +886,9 @@ impl<'dataset> PagedQueryView<'dataset> {
             );
         }
 
-        let materialization = match self.dataset.provider.materialize_fallible(id) {
+        let materialization = match self.dataset.provider.materialize(id) {
             Ok(materialization) => materialization,
-            Err(error) => return fail(&mut state, error),
+            Err(error) => return fail(&mut state, error.into()),
         };
         if let Err(error) = self.validate_materialization(id, &materialization) {
             return fail(&mut state, error);
@@ -864,8 +921,11 @@ impl<'dataset> PagedQueryView<'dataset> {
                 actual: materialization.generation,
             });
         }
-        if let Some(message) = slot.metadata_mismatch(materialization, &self.dataset.dictionary) {
-            return Err(PagedQueryError::InvalidData { page: id, message });
+        if let Some(cause) = slot.metadata_mismatch(materialization, &self.dataset.dictionary) {
+            return Err(PagedQueryError::InvalidData {
+                page: id,
+                cause: PageDataError::Drift(cause),
+            });
         }
         // UNCONDITIONAL certification, in every build profile: recompute the page's
         // O(1) summary digest from the freshly materialized content and compare it to
@@ -881,16 +941,17 @@ impl<'dataset> PagedQueryView<'dataset> {
         // it (clause G10). Typed, and latched sticky by the caller, exactly like every
         // other refusal above: the content is provider-supplied and must never abort
         // the process.
-        let digest =
-            PageSummary::digest_of(&materialization.dataset).map_err(|error| match error {
-                super::PageSummaryError::Storage(error) => PagedQueryError::RangeStorage(error),
-                cause => PagedQueryError::Summary { page: id, cause },
-            })?;
+        let digest = PageSummary::digest_of(&materialization.dataset)
+            .map_err(|cause| PagedQueryError::Summary { page: id, cause })?;
         let sealed = slot.translation.summary();
         if digest != sealed.digest() {
             return Err(PagedQueryError::InvalidData {
                 page: id,
-                message: summary_drift_message(sealed, digest, &materialization.dataset),
+                cause: PageDataError::Drift(summary_drift(
+                    sealed,
+                    digest,
+                    &materialization.dataset,
+                )),
             });
         }
         // Preserve the specific summary-drift diagnostic before checking the
@@ -898,17 +959,9 @@ impl<'dataset> PagedQueryView<'dataset> {
         // The identity is recomputed from the returned rows and is BLAKE3 over
         // their sorted digests, so a provider choosing rows cannot match it with
         // other rows: this check certifies the page against a hostile provider.
-        if materialization
-            .dataset
-            .frozen_snapshot_identity()
-            .map_err(PagedQueryError::RangeStorage)?
-            != sealed.snapshot_identity
-        {
-            return Err(PagedQueryError::InvalidData {
-                page: id,
-                message: "page content identity changed after sealing".to_owned(),
-            });
-        }
+        sealed
+            .verify_identity(&materialization.dataset)
+            .map_err(|cause| PagedQueryError::Summary { page: id, cause })?;
         Ok(())
     }
 }
@@ -1602,6 +1655,23 @@ mod tests {
     }
 
     #[test]
+    fn page_storage_refusals_retain_the_page_and_operation() {
+        use super::super::PageSummaryError;
+        use purrdf_lex::allocation::StorageError;
+        for cause in [
+            PageSummaryError::Storage(StorageError::AdmissionFailed),
+            PageSummaryError::IdentityStorage(StorageError::AllocationFailed),
+        ] {
+            let page = PageId(37);
+            let fault = PageFault::summary(page, cause);
+            assert_eq!(fault.kind.label(), "storage refusal");
+            let error = PagedQueryError::from(fault);
+            assert!(
+                matches!(error, PagedQueryError::Summary { page: id, cause: original } if id == page && original == cause)
+            );
+        }
+    }
+    #[test]
     fn paged_reads_distinguish_colliding_accounting_with_matching_counts() {
         use crate::source::{SourceRowRef, additive_collision, with_asserted_record_fixture};
         use purrdf_lex::allocation::{Memory, Resident};
@@ -1663,20 +1733,30 @@ mod tests {
                 super::super::InMemoryPageProvider::with_generation(vec![substituted], generation);
             let warm = PagedDataset::from_parts(dictionary, Arc::new(provider), generation, parts)
                 .unwrap();
-            assert!(matches!(
-                warm.verify_parts(),
-                Err(crate::PagedFreezeError::SummaryDrift {
-                    page: PageId(0),
-                    ..
-                })
-            ));
+            // The cold pass compares full statistics, including source row
+            // addresses. Query admission compares the accounting fingerprint
+            // before checking the separate content identity.
+            let verification = warm.verify_parts().expect_err("different content");
+            assert!(
+                matches!(
+                    &verification,
+                    crate::PagedFreezeError::SummaryDrift {
+                        page: PageId(0),
+                        cause: crate::PageDrift::Field(crate::PageSummaryField::Statistics),
+                    }
+                ),
+                "{verification:?}"
+            );
             let view = warm.query_view(PagedQueryLimits::UNBOUNDED);
             assert_eq!(view.quads().count(), 0);
             assert!(matches!(
                 view.operation_status(),
                 ViewOperationStatus::Failed {
-                    error: PagedQueryError::InvalidData { page: PageId(0), message }, ..
-                } if message == "page content identity changed after sealing"
+                    error: PagedQueryError::Summary {
+                        page: PageId(0),
+                        cause: super::super::PageSummaryError::IdentityMismatch { expected, actual },
+                    }, ..
+                } if expected != actual
             ));
         });
     }

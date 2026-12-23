@@ -309,7 +309,7 @@ impl fmt::Display for SrlError {
                 write!(
                     f,
                     "the SPARQL 1.2 RL rule set is not stratifiable: {rule} depends on {depends_on} \
-                 through a negation or as a run-once rule, inside the cycle "
+                 through negation, grouping or a run-once rule, inside the cycle "
                 )?;
                 for member in cycle {
                     write!(f, "{member} -> ")?;

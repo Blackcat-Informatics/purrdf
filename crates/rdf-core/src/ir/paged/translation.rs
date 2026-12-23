@@ -30,16 +30,7 @@ pub(crate) enum TranslationError {
     Storage(StorageError),
     Summary(PageSummaryError),
 }
-purrdf_lex::variant_from!(TranslationError { Storage(StorageError) });
-
-impl From<PageSummaryError> for TranslationError {
-    fn from(error: PageSummaryError) -> Self {
-        match error {
-            PageSummaryError::Storage(storage) => Self::Storage(storage),
-            defect => Self::Summary(defect),
-        }
-    }
-}
+purrdf_lex::variant_from!(TranslationError { Storage(StorageError), Summary(PageSummaryError) });
 
 /// The local↔global term-id map for a single page of a
 /// [`PagedDataset`](super::PagedDataset).
@@ -85,6 +76,9 @@ impl PageTranslation {
     /// makes the paged view's value lookups correct for terms on not-yet-requeried
     /// pages.
     ///
+    /// # Errors
+    /// Returns the original storage refusal for the dictionary, summary or identity.
+    ///
     /// # Panics
     ///
     /// Panics if `page`'s own rows name a term or a named graph absent from its own
@@ -95,7 +89,12 @@ impl PageTranslation {
     pub fn build(page: &RdfDataset, dict: &mut GlobalDictionary) -> Result<Self, StorageError> {
         match Self::try_build(page, dict) {
             Ok(translation) => Ok(translation),
-            Err(TranslationError::Storage(error)) => Err(error),
+            Err(
+                TranslationError::Storage(error)
+                | TranslationError::Summary(
+                    PageSummaryError::Storage(error) | PageSummaryError::IdentityStorage(error),
+                ),
+            ) => Err(error),
             Err(TranslationError::Summary(defect)) => panic!("page_translation: {defect}"),
         }
     }

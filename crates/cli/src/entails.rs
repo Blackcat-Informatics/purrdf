@@ -380,7 +380,7 @@ fn question<'a>(options: &EntailsOptions<'a>) -> Result<Question<'a>, CliError> 
 
 /// Refuse `--import` pairs the premise's `owl:imports` closure never reaches, as a USAGE
 /// error (exit 2) — the message every entailment subcommand gives
-/// ([`report::unreached_import_refusal`]), and the exit status `validate` gives an unused
+/// ([`report::import_refusal`]), and the exit status `validate` gives an unused
 /// shapes-graph pair. The boundary refuses the same pairs; deciding them here first is what
 /// lets the refusal blame the command line rather than surface as a runtime failure.
 ///
@@ -420,7 +420,9 @@ pub(crate) fn refuse_unreached_pairs(
             })
             .cloned()
             .collect();
-        return Err(report::unreached_import_refusal(&iris, &unanchored));
+        let refusal: purrdf_entail::EntailError =
+            purrdf_entail::EntailError::UnreachedImport { iris, unanchored };
+        return Err(report::import_refusal(refusal));
     }
     Ok(())
 }

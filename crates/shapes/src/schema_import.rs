@@ -35,9 +35,15 @@ use crate::term::{Literal, NamedNode, Term};
 
 const JSON_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
-/// A property schema split into its per-value schema, `minItems`, `maxItems`,
-/// and the `sh:hasValue` constants an array form states under `contains`.
-type CardinalitySplit = (Value, Option<u64>, Option<u64>, Vec<Value>);
+/// The array arm of a property, retaining the source of each projected term.
+struct ArrayCardinality<'s> {
+    path: Cow<'s, SchemaPath>,
+    items: &'s Value,
+    min_count: Option<u64>,
+    max_count: Option<u64>,
+    has_values: Vec<&'s Value>,
+    grouped: bool,
+}
 const JSON_SCHEMA_SOURCE: &str = "json-schema";
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 
@@ -196,8 +202,10 @@ pub struct ImportedShapes {
 }
 
 mod error;
+mod keyword;
 pub use error::SchemaImportError;
 use error::{SchemaImportCause, SchemaLimit};
+use keyword::validate_json_keyword_value;
 
 /// Import one JSON Schema draft 2020-12 document as SHACL shapes.
 ///
@@ -283,13 +291,18 @@ pub(crate) fn import_schema_value_with_fields(
 ) -> Result<ImportedShapes, SchemaImportError> {
     let mut nodes = 0;
     validate_value_limits(document, 0, &mut nodes, &SchemaPath::root())?;
-    let root = document
-        .as_object()
-        .ok_or_else(|| SchemaImportError::new("JSON Schema document root must be an object"))?;
+    let root = document.as_object().ok_or_else(|| {
+        SchemaImportError::input(
+            &"#",
+            "object",
+            Some(document),
+            format_args!("JSON Schema document root must be an object"),
+        )
+    })?;
     if let Some(dialect) = root.get("$schema") {
-        let dialect = dialect
-            .as_str()
-            .ok_or_else(|| SchemaImportError::new("#/$schema must be a string"))?;
+        let dialect = dialect.as_str().ok_or_else(|| {
+            SchemaImportError::expected(&"#/$schema", dialect, "string", "a string")
+        })?;
         if dialect != JSON_SCHEMA_DIALECT {
             return Err(SchemaImportError::dialect(dialect));
         }
@@ -297,7 +310,14 @@ pub(crate) fn import_schema_value_with_fields(
     let definitions = root
         .get("$defs")
         .and_then(Value::as_object)
-        .ok_or_else(|| SchemaImportError::new("JSON Schema must contain object-valued #/$defs"))?;
+        .ok_or_else(|| {
+            SchemaImportError::input(
+                &"#/$defs",
+                "definitions-object",
+                root.get("$defs"),
+                format_args!("JSON Schema must contain object-valued #/$defs"),
+            )
+        })?;
     // No fixed definition count is set: each definition is a node of the
     // in-memory document, walked once and resolved by an index, so the
     // document's own size bounds them (QUDT's LinkML pivot has 90,765).
@@ -341,7 +361,12 @@ pub(crate) fn import_schema_value_with_fields(
                 context.import_value_shape(id, schema, &path)?
             } else {
                 let object = schema.as_object().ok_or_else(|| {
-                    SchemaImportError::new(format!("{path} catalog body must be an object"))
+                    SchemaImportError::input(
+                        &path,
+                        "catalog-object",
+                        Some(schema),
+                        format_args!("{path} catalog body must be an object"),
+                    )
                 })?;
                 context.import_object_shape(object, &path, id, Vec::new())?
             };
@@ -385,6 +410,8 @@ struct ImportContext<'a> {
     contract: LossLedger,
     losses: LossLedger,
     nested_shape_counter: usize,
+    /// Document prefix and property prefix for the current projection.
+    projection: Option<(SchemaPath, SchemaPath)>,
     generated_envelope: bool,
     catalog: BTreeMap<String, Term>,
     /// Generated shared property definitions. A property schema that names one
@@ -411,6 +438,7 @@ impl<'a> ImportContext<'a> {
             contract: schema_to_shacl_loss_ledger(source),
             losses: LossLedger::new(),
             nested_shape_counter: 0,
+            projection: None,
             generated_envelope,
             catalog: BTreeMap::new(),
             fields: BTreeMap::new(),
@@ -424,7 +452,15 @@ impl<'a> ImportContext<'a> {
     fn set_fields(&mut self, keys: BTreeSet<String>) -> Result<(), SchemaImportError> {
         for key in keys {
             let body = self.definitions.get(key.as_str()).ok_or_else(|| {
-                SchemaImportError::new(format!("shared definition {key:?} is not in #/$defs"))
+                SchemaImportError::retain(|memory| {
+                    Ok((
+                        memory
+                            .format(&format_args!("shared definition {key:?} is not in #/$defs"))?,
+                        SchemaImportCause::MissingShared {
+                            key: memory.string(&key)?,
+                        },
+                    ))
+                })
             })?;
             let mut nodes = 0;
             validate_value_limits(body, 0, &mut nodes, &definition_path(&key))?;
@@ -453,6 +489,33 @@ impl<'a> ImportContext<'a> {
         })
     }
 
+    /// Errors address the source document. Shape labels and reverse losses
+    /// belong to the property that uses the projected schema.
+    fn projected<T>(
+        &mut self,
+        source: &SchemaPath,
+        property: &SchemaPath,
+        read: impl FnOnce(&mut Self, &SchemaPath) -> Result<T, SchemaImportError>,
+    ) -> Result<T, SchemaImportError> {
+        let use_path = self.use_path(property).into_owned();
+        let outer = self.projection.replace((source.clone(), use_path));
+        let result = read(self, source);
+        self.projection = outer;
+        result
+    }
+
+    fn use_path<'p>(&self, path: &'p SchemaPath) -> Cow<'p, SchemaPath> {
+        if let Some((source, property)) = &self.projection
+            && let Some(tail) = path.tokens().strip_prefix(source.tokens())
+        {
+            return Cow::Owned(
+                tail.iter()
+                    .fold(property.clone(), |prefix, key| prefix.child(key)),
+            );
+        }
+        Cow::Borrowed(path)
+    }
+
     fn record(&mut self, code: &str, path: &SchemaPath) {
         let contract = self
             .contract
@@ -468,7 +531,7 @@ impl<'a> ImportContext<'a> {
             site: purrdf_core::LossSite::Stage {
                 name: "schema-importer".to_owned(),
             },
-            subject: path.to_loss_subject(),
+            subject: self.use_path(path).to_loss_subject(),
             detail: Vec::new(),
         });
     }
@@ -478,7 +541,7 @@ impl<'a> ImportContext<'a> {
         self.nested_shape_counter += 1;
         Term::blank(format!(
             "schema-import-{id:08x}-{}",
-            fnv1a64(path.to_string().as_bytes())
+            fnv1a64(self.use_path(path).to_string().as_bytes())
         ))
     }
 }
@@ -557,7 +620,7 @@ impl<'a> ImportContext<'a> {
             return Ok(None);
         }
         let object = schema.as_object().ok_or_else(|| {
-            SchemaImportError::new(format!("{path} must be an object or boolean schema"))
+            SchemaImportError::expected(path, schema, "schema", "an object or boolean schema")
         })?;
         // A definition that is the projection of one literal or list (an
         // inherited restriction's fragment over a single literal, say), which
@@ -570,7 +633,13 @@ impl<'a> ImportContext<'a> {
                 .namespaces
                 .class_iri_for_def_key(key)
                 .map_err(|error| {
-                    SchemaImportError::with_namespace(format_args!("{path}"), error)
+                    SchemaImportError::with_namespace(
+                        path,
+                        "definition",
+                        key,
+                        format_args!("{path}"),
+                        error,
+                    )
                 })?;
             let id = Term::NamedNode(NamedNode::new_unchecked(iri));
             return self.import_value_shape(id, schema, path).map(Some);
@@ -584,7 +653,15 @@ impl<'a> ImportContext<'a> {
             .config
             .namespaces
             .class_iri_for_def_key(key)
-            .map_err(|error| SchemaImportError::with_namespace(format_args!("{path}"), error))?;
+            .map_err(|error| {
+                SchemaImportError::with_namespace(
+                    path,
+                    "definition",
+                    key,
+                    format_args!("{path}"),
+                    error,
+                )
+            })?;
         let id = Term::NamedNode(NamedNode::new_unchecked(class_iri));
         let target = Target::ImplicitClass(id.clone());
         self.import_object_shape(object, path, id, vec![target])
@@ -654,7 +731,13 @@ impl<'a> ImportContext<'a> {
             imported_property_names.insert(key.clone());
             let property_path = path.child("properties").child(key);
             let predicate_iri = self.config.namespaces.expand_iri(key).map_err(|error| {
-                SchemaImportError::with_namespace(format_args!("{property_path}"), error)
+                SchemaImportError::with_namespace(
+                    &property_path,
+                    "property",
+                    key,
+                    format_args!("{property_path}"),
+                    error,
+                )
             })?;
             if let Some(previous) =
                 property_identities.insert(predicate_iri.clone(), property_path.clone())
@@ -668,11 +751,21 @@ impl<'a> ImportContext<'a> {
                 ));
             }
             let predicate = NamedNode::new_unchecked(predicate_iri);
-            if schema == &Value::Bool(true) && !required.contains(key) {
+            // Charge the use before interpreting the complete body, including
+            // Boolean schemas and the property's cardinality wrapper.
+            let shared = self.shared_field(schema, &property_path)?;
+            let body = shared.as_ref().map_or(schema, |(body, _)| *body);
+            if body == &Value::Bool(true) && !required.contains(key) {
                 closed_ignored.push(predicate);
                 continue;
             }
-            let mut constraints = self.import_property_schema(schema, &property_path)?;
+            let mut constraints = if let Some((_, source)) = shared {
+                self.projected(&source, &property_path, |context, location| {
+                    context.import_property_body(body, location)
+                })?
+            } else {
+                self.import_property_body(body, &property_path)?
+            };
             if required.contains(key)
                 && !constraints.iter().any(
                     |constraint| matches!(constraint, Constraint::MinCount(value) if *value >= 1),
@@ -705,7 +798,13 @@ impl<'a> ImportContext<'a> {
                 continue;
             }
             let predicate_iri = self.config.namespaces.expand_iri(key).map_err(|error| {
-                SchemaImportError::with_namespace(format_args!("{path}/required"), error)
+                SchemaImportError::with_namespace(
+                    &format_args!("{path}/required"),
+                    "required",
+                    key,
+                    format_args!("{path}/required"),
+                    error,
+                )
             })?;
             let required_path = path.child("required");
             if let Some(previous) =
@@ -742,7 +841,7 @@ impl<'a> ImportContext<'a> {
         });
 
         let mut constraints = Vec::new();
-        if let Some(class) = type_discriminator_class(object, &self.config.namespaces)? {
+        if let Some(class) = type_discriminator_class(object, &self.config.namespaces, path)? {
             constraints.push(Constraint::Class(vec![class]));
         }
         if let Some(additional) = object.get("additionalProperties") {
@@ -764,9 +863,12 @@ impl<'a> ImportContext<'a> {
                     &path.child("additionalProperties"),
                 ),
                 _ => {
-                    return Err(SchemaImportError::new(format!(
-                        "{path}/additionalProperties must be a boolean or schema"
-                    )));
+                    return Err(SchemaImportError::expected(
+                        &format_args!("{path}/additionalProperties"),
+                        additional,
+                        "schema",
+                        "a boolean or schema",
+                    ));
                 }
             }
         }
@@ -795,9 +897,14 @@ impl<'a> ImportContext<'a> {
         constraints: &mut Vec<Constraint>,
     ) -> Result<(), SchemaImportError> {
         if let Some(branches) = object.get("allOf") {
-            let branches = branches
-                .as_array()
-                .ok_or_else(|| SchemaImportError::new(format!("{path}/allOf must be an array")))?;
+            let branches = branches.as_array().ok_or_else(|| {
+                SchemaImportError::expected(
+                    &format_args!("{path}/allOf"),
+                    branches,
+                    "array",
+                    "an array",
+                )
+            })?;
             let mut members = Vec::new();
             for (index, branch) in branches.iter().enumerate() {
                 let branch_path = path.child("allOf").child_index(index);
@@ -833,7 +940,12 @@ impl<'a> ImportContext<'a> {
                 continue;
             };
             let branches = branches.as_array().ok_or_else(|| {
-                SchemaImportError::new(format!("{path}/{keyword} must be an array"))
+                SchemaImportError::expected(
+                    &format_args!("{path}/{keyword}"),
+                    branches,
+                    "array",
+                    "an array",
+                )
             })?;
             let mut members = Vec::new();
             for (index, branch) in branches.iter().enumerate() {
@@ -999,7 +1111,7 @@ impl<'a> ImportContext<'a> {
         Ok(())
     }
 
-    fn import_property_schema(
+    fn import_property_body(
         &mut self,
         schema: &Value,
         path: &SchemaPath,
@@ -1010,25 +1122,39 @@ impl<'a> ImportContext<'a> {
         if schema == &Value::Bool(true) {
             return Ok(Vec::new());
         }
-        // A shared field stands for the whole property schema, cardinality
-        // wrapper included, so its body is read where it is used.
-        let schema = self.shared_field(schema, path)?.unwrap_or(schema);
-        let (scalar, min_count, max_count, has_values) = self.split_cardinality(schema, path)?;
         let mut constraints = Vec::new();
-        if let Some(minimum) = min_count {
+        let Some(array) = self.split_cardinality(schema, path)? else {
+            constraints.push(Constraint::MaxCount(1));
+            self.import_scalar_schema(schema, path, &mut constraints)?;
+            return Ok(constraints);
+        };
+        if let Some(minimum) = array.min_count {
             constraints.push(Constraint::MinCount(minimum));
         }
-        if let Some(maximum) = max_count {
+        if let Some(maximum) = array.max_count {
             constraints.push(Constraint::MaxCount(maximum));
         }
-        for (index, value) in has_values.iter().enumerate() {
-            if let Some(term) =
-                self.import_term(value, &path.child("contains").child_index(index))?
-            {
+        for (index, value) in array.has_values.into_iter().enumerate() {
+            let contains = if array.grouped {
+                array
+                    .path
+                    .child("allOf")
+                    .child_index(index)
+                    .child("contains")
+            } else {
+                array.path.child("contains")
+            };
+            if let Some(term) = self.projected(
+                &contains.child("const"),
+                &path.child("contains").child_index(index),
+                |context, location| context.import_term(value, location),
+            )? {
                 constraints.push(Constraint::HasValue(term));
             }
         }
-        self.import_scalar_schema(&scalar, path, &mut constraints)?;
+        self.projected(&array.path.child("items"), path, |context, location| {
+            context.import_scalar_schema(array.items, location, &mut constraints)
+        })?;
         Ok(constraints)
     }
 
@@ -1038,7 +1164,7 @@ impl<'a> ImportContext<'a> {
         &mut self,
         schema: &Value,
         path: &SchemaPath,
-    ) -> Result<Option<&'a Value>, SchemaImportError> {
+    ) -> Result<Option<(&'a Value, SchemaPath)>, SchemaImportError> {
         let Some(object) = schema.as_object().filter(|object| object.len() == 1) else {
             return Ok(None);
         };
@@ -1065,23 +1191,28 @@ impl<'a> ImportContext<'a> {
                 }))
             })
         })?;
-        Ok(self.definitions.get(key.as_str()).copied())
+        Ok(self
+            .definitions
+            .get(key.as_str())
+            .map(|body| (*body, definition_path(&key))))
     }
 
     /// Split a property schema into its per-value schema, its cardinality, and
     /// the `sh:hasValue` terms an array form states as `contains` (a lone value
     /// then states each as `const`, which the per-value schema returned here
     /// omits, since it constrains every value).
-    fn split_cardinality(
+    fn split_cardinality<'s>(
         &mut self,
-        schema: &Value,
-        path: &SchemaPath,
-    ) -> Result<CardinalitySplit, SchemaImportError> {
+        schema: &'s Value,
+        path: &'s SchemaPath,
+    ) -> Result<Option<ArrayCardinality<'s>>, SchemaImportError> {
         let object = schema.as_object().ok_or_else(|| {
-            SchemaImportError::new(format!("{path} must be a boolean or object schema"))
+            SchemaImportError::expected(path, schema, "schema", "a boolean or object schema")
         })?;
         if is_array_schema(object) {
-            return self.array_cardinality(object, path);
+            return self
+                .array_cardinality(object, Cow::Borrowed(path))
+                .map(Some);
         }
         if let Some(branches) = object.get("anyOf").and_then(Value::as_array)
             && branches.len() == 2
@@ -1095,28 +1226,35 @@ impl<'a> ImportContext<'a> {
             let (single, array, array_path) = match (left_array, right_array) {
                 (Some(array), None) => (&branches[1], array, path.child("anyOf").child("0")),
                 (None, Some(array)) => (&branches[0], array, path.child("anyOf").child("1")),
-                _ => return Ok((schema.clone(), None, Some(1), Vec::new())),
+                _ => return Ok(None),
             };
-            let (items, min_count, max_count, has_values) =
-                self.array_cardinality(array, &array_path)?;
-            if &with_has_values(&items, &has_values) != single {
-                return Err(SchemaImportError::new(format!(
-                    "{path}/anyOf single-value branch must equal the array items schema"
-                )));
+            let array = self.array_cardinality(array, Cow::Owned(array_path))?;
+            let projected = with_has_values(array.items, &array.has_values);
+            if &projected != single {
+                return Err(SchemaImportError::disagreement(
+                    &format_args!("{path}/anyOf"),
+                    "single-and-items",
+                    single,
+                    &projected,
+                    format_args!(
+                        "{path}/anyOf single-value branch must equal the array items schema"
+                    ),
+                ));
             }
-            return Ok((items, min_count, max_count, has_values));
+            return Ok(Some(array));
         }
-        Ok((schema.clone(), None, Some(1), Vec::new()))
+        Ok(None)
     }
 
-    fn array_cardinality(
+    fn array_cardinality<'s>(
         &mut self,
-        object: &Object,
-        path: &SchemaPath,
-    ) -> Result<CardinalitySplit, SchemaImportError> {
+        object: &'s Object,
+        path: Cow<'s, SchemaPath>,
+    ) -> Result<ArrayCardinality<'s>, SchemaImportError> {
         // Omitting `items` is the draft-2020-12 identity schema. Keep the
         // cardinality carrier without inventing an item constraint.
-        let items = object.get("items").cloned().unwrap_or(Value::Bool(true));
+        static ANY: Value = Value::Bool(true);
+        let items = object.get("items").unwrap_or(&ANY);
         // `contains: {const: v}` — alone, or one per term under `allOf` — is how
         // the emitter states `sh:hasValue v` over several values.
         let has_values = contained_constants(object);
@@ -1160,7 +1298,14 @@ impl<'a> ImportContext<'a> {
                 }
             }
         }
-        Ok((items, min_count, max_count, has_values))
+        Ok(ArrayCardinality {
+            path,
+            items,
+            min_count,
+            max_count,
+            has_values,
+            grouped: !object.contains_key("contains"),
+        })
     }
 
     fn import_scalar_schema(
@@ -1177,9 +1322,12 @@ impl<'a> ImportContext<'a> {
             }
             Value::Object(_) => {}
             _ => {
-                return Err(SchemaImportError::new(format!(
-                    "{path} must be an object or boolean schema"
-                )));
+                return Err(SchemaImportError::expected(
+                    path,
+                    schema,
+                    "schema",
+                    "an object or boolean schema",
+                ));
             }
         }
         let object = schema.as_object().expect("matched object");
@@ -1215,7 +1363,7 @@ impl<'a> ImportContext<'a> {
             return Ok(());
         }
         if is_node_ref_schema(schema) {
-            if let Some(class) = node_ref_class(object, &self.config.namespaces)? {
+            if let Some(class) = node_ref_class(object, &self.config.namespaces, path)? {
                 constraints.push(Constraint::Class(vec![class]));
             } else {
                 if object.contains_key("$comment") {
@@ -1227,17 +1375,27 @@ impl<'a> ImportContext<'a> {
         }
 
         if let Some(reference) = object.get("$ref") {
-            let reference = reference
-                .as_str()
-                .ok_or_else(|| SchemaImportError::new(format!("{path}/$ref must be a string")))?;
+            let reference = reference.as_str().ok_or_else(|| {
+                SchemaImportError::expected(
+                    &format_args!("{path}/$ref"),
+                    reference,
+                    "string",
+                    "a string",
+                )
+            })?;
             self.import_reference(reference, &path.child("$ref"), constraints)?;
             handled.insert("$ref");
         }
 
         if let Some(branches) = object.get("allOf") {
-            let branches = branches
-                .as_array()
-                .ok_or_else(|| SchemaImportError::new(format!("{path}/allOf must be an array")))?;
+            let branches = branches.as_array().ok_or_else(|| {
+                SchemaImportError::expected(
+                    &format_args!("{path}/allOf"),
+                    branches,
+                    "array",
+                    "an array",
+                )
+            })?;
             for (index, branch) in branches.iter().enumerate() {
                 self.import_scalar_schema(
                     branch,
@@ -1249,17 +1407,27 @@ impl<'a> ImportContext<'a> {
         }
 
         if let Some(branches) = object.get("anyOf") {
-            let branches = branches
-                .as_array()
-                .ok_or_else(|| SchemaImportError::new(format!("{path}/anyOf must be an array")))?;
+            let branches = branches.as_array().ok_or_else(|| {
+                SchemaImportError::expected(
+                    &format_args!("{path}/anyOf"),
+                    branches,
+                    "array",
+                    "an array",
+                )
+            })?;
             self.import_scalar_alternatives(branches, &path.child("anyOf"), constraints)?;
             handled.insert("anyOf");
         }
 
         if let Some(enum_values) = object.get("enum") {
-            let enum_values = enum_values
-                .as_array()
-                .ok_or_else(|| SchemaImportError::new(format!("{path}/enum must be an array")))?;
+            let enum_values = enum_values.as_array().ok_or_else(|| {
+                SchemaImportError::expected(
+                    &format_args!("{path}/enum"),
+                    enum_values,
+                    "array",
+                    "an array",
+                )
+            })?;
             let mut terms = Vec::new();
             for (index, value) in enum_values.iter().enumerate() {
                 if let Some(term) =
@@ -1293,7 +1461,12 @@ impl<'a> ImportContext<'a> {
 
         if let Some(pattern) = object.get("pattern") {
             let regex = pattern.as_str().ok_or_else(|| {
-                SchemaImportError::new(format!("{path}/pattern must be a string"))
+                SchemaImportError::expected(
+                    &format_args!("{path}/pattern"),
+                    pattern,
+                    "string",
+                    "a string",
+                )
             })?;
             constraints.push(Constraint::Pattern {
                 regex: purrdf_core::xsd_regex::from_ecma_262(regex).map_err(|error| {
@@ -1427,7 +1600,13 @@ impl<'a> ImportContext<'a> {
             .expand_iri(curie)
             .map(NamedNode::new_unchecked)
             .map_err(|error| {
-                SchemaImportError::with_namespace(format_args!("{path} datatype {curie:?}"), error)
+                SchemaImportError::with_namespace(
+                    path,
+                    "datatype",
+                    curie,
+                    format_args!("{path} datatype {curie:?}"),
+                    error,
+                )
             })
     }
 
@@ -1721,7 +1900,13 @@ impl<'a> ImportContext<'a> {
                 .namespaces
                 .class_iri_for_def_key(&key)
                 .map_err(|error| {
-                    SchemaImportError::with_namespace(format_args!("{path}"), error)
+                    SchemaImportError::with_namespace(
+                        path,
+                        "reference",
+                        &key,
+                        format_args!("{path}"),
+                        error,
+                    )
                 })?;
             constraints.push(Constraint::Class(vec![NamedNode::new_unchecked(iri)]));
             return Ok(());
@@ -1861,7 +2046,8 @@ impl<'a> ImportContext<'a> {
             if is_node_ref_schema(branch) {
                 node_branches += 1;
                 let object = branch.as_object().expect("node carrier is an object");
-                if let Some(class) = node_ref_class(object, &self.config.namespaces)? {
+                if let Some(class) = node_ref_class(object, &self.config.namespaces, &branch_path)?
+                {
                     node_constraints.push(Constraint::Class(vec![class]));
                 } else {
                     if object.contains_key("$comment") {
@@ -2183,7 +2369,12 @@ impl<'a> ImportContext<'a> {
         let format = format
             .map(|value| {
                 value.as_str().ok_or_else(|| {
-                    SchemaImportError::new(format!("{path}/format must be a string"))
+                    SchemaImportError::expected(
+                        &format_args!("{path}/format"),
+                        value,
+                        "string",
+                        "a string",
+                    )
                 })
             })
             .transpose()?;
@@ -2245,26 +2436,38 @@ impl<'a> ImportContext<'a> {
     ) -> Result<Option<Term>, SchemaImportError> {
         if let Some(id) = object.get("@id") {
             if object.len() != 1 {
-                return Err(SchemaImportError::new(format!(
-                    "{path} @id value object cannot contain additional members"
-                )));
+                return Err(SchemaImportError::members(
+                    path,
+                    "id-members",
+                    object,
+                    format_args!("{path} @id value object cannot contain additional members"),
+                ));
             }
             if let Some(embedded) = id.as_object() {
                 return self.import_triple_term(embedded, &path.child("@id"));
             }
-            let id = id
-                .as_str()
-                .ok_or_else(|| SchemaImportError::new(format!("{path}/@id must be a string")))?;
+            let id = id.as_str().ok_or_else(|| {
+                SchemaImportError::expected(&format_args!("{path}/@id"), id, "string", "a string")
+            })?;
             if let Some(label) = id.strip_prefix("_:") {
                 if label.is_empty() {
-                    return Err(SchemaImportError::new(format!(
-                        "{path}/@id blank-node label cannot be empty"
-                    )));
+                    return Err(SchemaImportError::input(
+                        &format_args!("{path}/@id"),
+                        "blank-node-label",
+                        object.get("@id"),
+                        format_args!("{path}/@id blank-node label cannot be empty"),
+                    ));
                 }
                 return Ok(Some(Term::blank(label)));
             }
             let iri = self.config.namespaces.expand_iri(id).map_err(|error| {
-                SchemaImportError::with_namespace(format_args!("{path}/@id"), error)
+                SchemaImportError::with_namespace(
+                    &format_args!("{path}/@id"),
+                    "id",
+                    id,
+                    format_args!("{path}/@id"),
+                    error,
+                )
             })?;
             return Ok(Some(Term::NamedNode(NamedNode::new_unchecked(iri))));
         }
@@ -2274,42 +2477,77 @@ impl<'a> ImportContext<'a> {
         };
         if let Some(language) = object.get("@language") {
             if object.len() != 2 {
-                return Err(SchemaImportError::new(format!(
-                    "{path} language value object has unexpected members"
-                )));
+                return Err(SchemaImportError::members(
+                    path,
+                    "language-members",
+                    object,
+                    format_args!("{path} language value object has unexpected members"),
+                ));
             }
             let lexical = raw.as_str().ok_or_else(|| {
-                SchemaImportError::new(format!("{path}/@value must be a string with @language"))
+                SchemaImportError::expected(
+                    &format_args!("{path}/@value"),
+                    raw,
+                    "language-string",
+                    "a string with @language",
+                )
             })?;
             let language = language.as_str().ok_or_else(|| {
-                SchemaImportError::new(format!("{path}/@language must be a string"))
+                SchemaImportError::expected(
+                    &format_args!("{path}/@language"),
+                    language,
+                    "string",
+                    "a string",
+                )
             })?;
             return Ok(Some(Term::Literal(
                 Literal::new_language_tagged_literal_unchecked(lexical, language),
             )));
         }
         let datatype = object.get("@type").ok_or_else(|| {
-            SchemaImportError::new(format!(
-                "{path} typed value object must contain @type or @language"
-            ))
+            SchemaImportError::members(
+                path,
+                "value-type",
+                object,
+                format_args!("{path} typed value object must contain @type or @language"),
+            )
         })?;
         if object.len() != 2 {
-            return Err(SchemaImportError::new(format!(
-                "{path} typed value object has unexpected members"
-            )));
+            return Err(SchemaImportError::members(
+                path,
+                "typed-members",
+                object,
+                format_args!("{path} typed value object has unexpected members"),
+            ));
         }
-        let datatype = datatype
-            .as_str()
-            .ok_or_else(|| SchemaImportError::new(format!("{path}/@type must be a string")))?;
+        let datatype = datatype.as_str().ok_or_else(|| {
+            SchemaImportError::expected(
+                &format_args!("{path}/@type"),
+                datatype,
+                "string",
+                "a string",
+            )
+        })?;
         let datatype = self
             .config
             .namespaces
             .expand_iri(datatype)
             .map_err(|error| {
-                SchemaImportError::with_namespace(format_args!("{path}/@type"), error)
+                SchemaImportError::with_namespace(
+                    &format_args!("{path}/@type"),
+                    "type",
+                    datatype,
+                    format_args!("{path}/@type"),
+                    error,
+                )
             })?;
         let lexical = json_scalar_lexical(raw).ok_or_else(|| {
-            SchemaImportError::new(format!("{path}/@value must be a JSON scalar"))
+            SchemaImportError::expected(
+                &format_args!("{path}/@value"),
+                raw,
+                "scalar",
+                "a JSON scalar",
+            )
         })?;
         Ok(Some(Term::Literal(Literal::new_typed_literal(
             lexical,
@@ -2329,31 +2567,44 @@ impl<'a> ImportContext<'a> {
             .collect::<Vec<_>>()
             .try_into()
             .map_err(|_| {
-                SchemaImportError::new(format!(
-                    "{path} embedded triple must state @id and exactly one predicate"
-                ))
+                SchemaImportError::members(
+                    path,
+                    "triple-members",
+                    embedded,
+                    format_args!("{path} embedded triple must state @id and exactly one predicate"),
+                )
             })?;
         let ((_, subject), (predicate, object)) = if first_key == "@id" {
             ((first_key, first), (second_key, second))
         } else if second_key == "@id" {
             ((second_key, second), (first_key, first))
         } else {
-            return Err(SchemaImportError::new(format!(
-                "{path} embedded triple must state its subject as @id"
-            )));
+            return Err(SchemaImportError::members(
+                path,
+                "triple-subject",
+                embedded,
+                format_args!("{path} embedded triple must state its subject as @id"),
+            ));
         };
         let reference = Object::new().with("@id", subject.clone());
-        let Some(subject) = self.import_term_object(&reference, &path.child("@id"))? else {
+        let Some(subject) = self.import_term_object(&reference, path)? else {
             return Ok(None);
         };
+        let object_path = path.child(predicate);
         let predicate = self
             .config
             .namespaces
             .expand_iri(predicate)
             .map_err(|error| {
-                SchemaImportError::with_namespace(format_args!("{path} predicate"), error)
+                SchemaImportError::with_namespace(
+                    &object_path,
+                    "predicate",
+                    predicate,
+                    format_args!("{path} predicate"),
+                    error,
+                )
             })?;
-        let object_path = path.child(predicate.as_str());
+
         let Some(object) = self.import_term(object, &object_path)? else {
             return Ok(None);
         };
@@ -2366,7 +2617,7 @@ impl<'a> ImportContext<'a> {
 
     fn numeric_term(&self, value: &Value, path: &SchemaPath) -> Result<Term, SchemaImportError> {
         let number = value.as_number().ok_or_else(|| {
-            SchemaImportError::new(format!("{path} must be a finite JSON number"))
+            SchemaImportError::expected(path, value, "finite-number", "a finite JSON number")
         })?;
         Ok(self.number_term(number))
     }
@@ -2477,9 +2728,12 @@ fn validate_references(
         return if value.is_boolean() {
             Ok(())
         } else {
-            Err(SchemaImportError::new(format!(
-                "{path} must be an object or boolean schema"
-            )))
+            Err(SchemaImportError::expected(
+                path,
+                value,
+                "schema",
+                "an object or boolean schema",
+            ))
         };
     };
     for (keyword, value) in object {
@@ -2487,25 +2741,39 @@ fn validate_references(
     }
     for keyword in ["$dynamicRef", "$recursiveRef"] {
         if object.contains_key(keyword) {
-            return Err(SchemaImportError::new(format!(
-                "{path}/{keyword} is not a closed direct reference"
-            )));
+            return Err(SchemaImportError::input(
+                &format_args!("{path}/{keyword}"),
+                "closed-reference",
+                object.get(keyword),
+                format_args!("{path}/{keyword} is not a closed direct reference"),
+            ));
         }
     }
     if *path != SchemaPath::root() && object.contains_key("$id") {
-        return Err(SchemaImportError::new(format!(
-            "{path}/$id cannot rebase a closed schema import"
-        )));
+        return Err(SchemaImportError::input(
+            &format_args!("{path}/$id"),
+            "closed-base",
+            object.get("$id"),
+            format_args!("{path}/$id cannot rebase a closed schema import"),
+        ));
     }
     if *path != SchemaPath::root() && object.contains_key("$schema") {
-        return Err(SchemaImportError::new(format!(
-            "{path}/$schema cannot change the fixed draft-2020-12 dialect"
-        )));
+        return Err(SchemaImportError::input(
+            &format_args!("{path}/$schema"),
+            "closed-dialect",
+            object.get("$schema"),
+            format_args!("{path}/$schema cannot change the fixed draft-2020-12 dialect"),
+        ));
     }
     if let Some(reference) = object.get("$ref") {
-        let reference = reference
-            .as_str()
-            .ok_or_else(|| SchemaImportError::new(format!("{path}/$ref must be a string")))?;
+        let reference = reference.as_str().ok_or_else(|| {
+            SchemaImportError::expected(
+                &format_args!("{path}/$ref"),
+                reference,
+                "string",
+                "a string",
+            )
+        })?;
         let key = reference_key(reference).ok_or_else(|| {
             SchemaImportError::reference(
                 &format_args!("{path}/$ref"),
@@ -2533,7 +2801,12 @@ fn validate_references(
     ] {
         if let Some(children) = object.get(keyword) {
             let children = children.as_object().ok_or_else(|| {
-                SchemaImportError::new(format!("{path}/{keyword} must be an object"))
+                SchemaImportError::expected(
+                    &format_args!("{path}/{keyword}"),
+                    children,
+                    "object",
+                    "an object",
+                )
             })?;
             for (key, child) in children {
                 validate_references(
@@ -2548,7 +2821,12 @@ fn validate_references(
     for keyword in ["allOf", "anyOf", "oneOf", "prefixItems"] {
         if let Some(children) = object.get(keyword) {
             let children = children.as_array().ok_or_else(|| {
-                SchemaImportError::new(format!("{path}/{keyword} must be an array"))
+                SchemaImportError::expected(
+                    &format_args!("{path}/{keyword}"),
+                    children,
+                    "array",
+                    "an array",
+                )
             })?;
             for (index, child) in children.iter().enumerate() {
                 validate_references(
@@ -2743,7 +3021,12 @@ fn optional_object<'a>(
         .get(keyword)
         .map(|value| {
             value.as_object().ok_or_else(|| {
-                SchemaImportError::new(format!("{path}/{keyword} must be an object"))
+                SchemaImportError::expected(
+                    &format_args!("{path}/{keyword}"),
+                    value,
+                    "object",
+                    "an object",
+                )
             })
         })
         .transpose()
@@ -2758,18 +3041,31 @@ fn required_names(
     let Some(required) = object.get("required") else {
         return Ok(BTreeSet::new());
     };
-    let required = required
-        .as_array()
-        .ok_or_else(|| SchemaImportError::new(format!("{path}/required must be an array")))?;
+    let required = required.as_array().ok_or_else(|| {
+        SchemaImportError::expected(
+            &format_args!("{path}/required"),
+            required,
+            "array",
+            "an array",
+        )
+    })?;
     let mut names = BTreeSet::new();
     for (index, name) in required.iter().enumerate() {
         let name = name.as_str().ok_or_else(|| {
-            SchemaImportError::new(format!("{path}/required/{index} must be a string"))
+            SchemaImportError::expected(
+                &format_args!("{path}/required/{index}"),
+                name,
+                "string",
+                "a string",
+            )
         })?;
         if !names.insert(name.to_owned()) {
-            return Err(SchemaImportError::new(format!(
-                "{path}/required contains duplicate property {name:?}"
-            )));
+            return Err(SchemaImportError::duplicate(
+                &path.child("required"),
+                required,
+                index,
+                format_args!("{path}/required contains duplicate property {name:?}"),
+            ));
         }
     }
     Ok(names)
@@ -2781,9 +3077,12 @@ fn validate_object_type(value: Option<&Value>, path: &SchemaPath) -> Result<(), 
     };
     let kinds = schema_types(value, &path.child("type"))?;
     if !kinds.iter().any(|kind| kind == "object") {
-        return Err(SchemaImportError::new(format!(
-            "{path}/type must include object for an object definition"
-        )));
+        return Err(SchemaImportError::input(
+            &format_args!("{path}/type"),
+            "object-type",
+            Some(value),
+            format_args!("{path}/type must include object for an object definition"),
+        ));
     }
     Ok(())
 }
@@ -2796,39 +3095,48 @@ fn schema_types(value: &Value, path: &SchemaPath) -> Result<Vec<String>, SchemaI
             .enumerate()
             .map(|(index, value)| {
                 value.as_str().map(str::to_owned).ok_or_else(|| {
-                    SchemaImportError::new(format!("{path}/{index} must be a string"))
+                    SchemaImportError::expected(
+                        &format_args!("{path}/{index}"),
+                        value,
+                        "string",
+                        "a string",
+                    )
                 })
             })
             .collect::<Result<Vec<_>, _>>()?,
         _ => {
-            return Err(SchemaImportError::new(format!(
-                "{path} must be a string or array of strings"
-            )));
+            return Err(SchemaImportError::expected(
+                path,
+                value,
+                "type-list",
+                "a string or array of strings",
+            ));
         }
     };
     kinds.sort();
     if kinds.is_empty() || kinds.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(SchemaImportError::new(format!(
-            "{path} must contain unique schema primitive names"
-        )));
+        return Err(SchemaImportError::input(
+            path,
+            "unique-types",
+            Some(value),
+            format_args!("{path} must contain unique schema primitive names"),
+        ));
     }
     for kind in &kinds {
         if !matches!(
             kind.as_str(),
             "null" | "boolean" | "object" | "array" | "number" | "string" | "integer"
         ) {
-            return Err(SchemaImportError::new(format!(
-                "{path} contains unknown JSON Schema type {kind:?}"
-            )));
+            return Err(SchemaImportError::unknown_type(path, kind));
         }
     }
     Ok(kinds)
 }
 
 fn nonnegative_integer(value: &Value, path: &SchemaPath) -> Result<u64, SchemaImportError> {
-    value
-        .as_u64()
-        .ok_or_else(|| SchemaImportError::new(format!("{path} must be a non-negative integer")))
+    value.as_u64().ok_or_else(|| {
+        SchemaImportError::expected(path, value, "nonnegative-integer", "a non-negative integer")
+    })
 }
 
 fn validate_nonnegative_integer(value: &Value, path: &SchemaPath) -> Result<(), SchemaImportError> {
@@ -3371,14 +3679,13 @@ fn json_any_of(branches: &[Value]) -> Value {
 /// The `sh:hasValue` constants an array schema states: `contains: {const: v}`,
 /// or one such `contains` per term under `allOf`. `None` when the array states
 /// none that way.
-fn contained_constants(object: &Object) -> Option<Vec<Value>> {
-    let constant = |contains: &Value| {
+fn contained_constants(object: &Object) -> Option<Vec<&Value>> {
+    fn constant(contains: &Value) -> Option<&Value> {
         contains
             .as_object()
             .filter(|object| object.len() == 1)
             .and_then(|object| object.get("const"))
-            .cloned()
-    };
+    }
     if let Some(contains) = object.get("contains") {
         return constant(contains).map(|value| vec![value]);
     }
@@ -3398,7 +3705,7 @@ fn contained_constants(object: &Object) -> Option<Vec<Value>> {
 /// The single-value schema the emitter pairs with an array whose items are
 /// `items` and whose `sh:hasValue` terms are `has_values`: a lone value is the
 /// term (`const`), or each of several (`allOf` of `const`s).
-fn with_has_values(items: &Value, has_values: &[Value]) -> Value {
+fn with_has_values(items: &Value, has_values: &[&Value]) -> Value {
     let mut single = items.clone();
     let Some(object) = single.as_object_mut() else {
         return single;
@@ -3406,7 +3713,7 @@ fn with_has_values(items: &Value, has_values: &[Value]) -> Value {
     match has_values {
         [] => {}
         [only] => {
-            crate::json_model::insert_sorted(object, "const".to_owned(), only.clone());
+            crate::json_model::insert_sorted(object, "const".to_owned(), (**only).clone());
         }
         several => {
             let mut all = object
@@ -3416,7 +3723,7 @@ fn with_has_values(items: &Value, has_values: &[Value]) -> Value {
                 .unwrap_or_default();
             all.extend(several.iter().map(|value| {
                 let mut constant = Map::new();
-                constant.insert("const".to_owned(), value.clone());
+                constant.insert("const".to_owned(), (**value).clone());
                 crate::json_model::object(constant)
             }));
             crate::json_model::insert_sorted(object, "allOf".to_owned(), Value::Array(all));
@@ -3514,6 +3821,7 @@ fn is_exact_required(value: Option<&Value>, expected: &[&str]) -> bool {
 fn node_ref_class(
     object: &Object,
     namespaces: &Namespaces,
+    path: &SchemaPath,
 ) -> Result<Option<NamedNode>, SchemaImportError> {
     let Some(comment) = object.get("$comment").and_then(Value::as_str) else {
         return Ok(None);
@@ -3525,7 +3833,13 @@ fn node_ref_class(
         return Ok(None);
     };
     let iri = namespaces.expand_iri(identity).map_err(|error| {
-        SchemaImportError::with_namespace(format_args!("node-reference class {identity:?}"), error)
+        SchemaImportError::with_namespace(
+            &format_args!("{path}/$comment"),
+            "node-reference",
+            identity,
+            format_args!("node-reference class {identity:?}"),
+            error,
+        )
     })?;
     Ok(Some(NamedNode::new_unchecked(iri)))
 }
@@ -3533,6 +3847,7 @@ fn node_ref_class(
 fn type_discriminator_class(
     object: &Object,
     namespaces: &Namespaces,
+    path: &SchemaPath,
 ) -> Result<Option<NamedNode>, SchemaImportError> {
     let required = object.get("required").and_then(Value::as_array);
     if !required.is_some_and(|required| required.iter().any(|value| value == "@type")) {
@@ -3556,15 +3871,30 @@ fn type_discriminator_class(
         return Ok(None);
     };
     if direct != contained {
-        return Err(SchemaImportError::new(
-            "@type discriminator direct and array-member constants disagree",
+        return Err(SchemaImportError::disagreement(
+            &format_args!("{path}/properties/@type/anyOf"),
+            "type-discriminator",
+            direct,
+            contained,
+            format_args!("@type discriminator direct and array-member constants disagree"),
         ));
     }
-    let identity = direct
-        .as_str()
-        .ok_or_else(|| SchemaImportError::new("@type discriminator constant must be a string"))?;
+    let identity = direct.as_str().ok_or_else(|| {
+        SchemaImportError::input(
+            &format_args!("{path}/properties/@type/anyOf"),
+            "string",
+            Some(direct),
+            format_args!("@type discriminator constant must be a string"),
+        )
+    })?;
     let iri = namespaces.expand_iri(identity).map_err(|error| {
-        SchemaImportError::with_namespace(format_args!("@type discriminator {identity:?}"), error)
+        SchemaImportError::with_namespace(
+            &format_args!("{path}/properties/@type/anyOf"),
+            "discriminator",
+            identity,
+            format_args!("@type discriminator {identity:?}"),
+            error,
+        )
     })?;
     Ok(Some(NamedNode::new_unchecked(iri)))
 }
@@ -3764,154 +4094,6 @@ fn root_loss_code(keyword: &str) -> &'static str {
         "allOf" | "anyOf" | "oneOf" | "not" => "schema-applicator-dropped",
         _ => "unknown-keyword-dropped",
     }
-}
-
-fn validate_json_keyword_value(
-    keyword: &str,
-    value: &Value,
-    path: &SchemaPath,
-) -> Result<(), SchemaImportError> {
-    let invalid =
-        |expected: &str| Err(SchemaImportError::new(format!("{path} must be {expected}")));
-    match keyword {
-        "$schema" | "$id" | "$anchor" | "$dynamicAnchor" | "$ref" | "$dynamicRef"
-        | "$recursiveRef" | "title" | "description" | "$comment" | "pattern" | "format"
-        | "contentEncoding" | "contentMediaType" => {
-            if value.is_string() {
-                Ok(())
-            } else {
-                invalid("a string")
-            }
-        }
-        "$recursiveAnchor" | "deprecated" | "readOnly" | "writeOnly" | "uniqueItems" => {
-            if value.is_boolean() {
-                Ok(())
-            } else {
-                invalid("a boolean")
-            }
-        }
-        "$vocabulary" => {
-            let Some(entries) = value.as_object() else {
-                return invalid("an object of IRI-to-boolean entries");
-            };
-            if entries.values().all(Value::is_boolean) {
-                Ok(())
-            } else {
-                invalid("an object of IRI-to-boolean entries")
-            }
-        }
-        "$defs" | "properties" | "patternProperties" | "dependentSchemas" => {
-            if value.is_object() {
-                Ok(())
-            } else {
-                invalid("an object of schemas")
-            }
-        }
-        "type" => schema_types(value, path).map(|_| ()),
-        "enum" => validate_array(value, path, true, true),
-        "examples" => {
-            if value.is_array() {
-                Ok(())
-            } else {
-                invalid("an array")
-            }
-        }
-        "required" => validate_unique_string_array(value, path),
-        "dependentRequired" => {
-            let Some(entries) = value.as_object() else {
-                return invalid("an object of unique string arrays");
-            };
-            for (name, names) in entries {
-                validate_unique_string_array(names, &path.child(name))?;
-            }
-            Ok(())
-        }
-        "allOf" | "anyOf" | "oneOf" | "prefixItems" => validate_array(value, path, true, false),
-        "multipleOf" => {
-            if value.as_finite_f64().is_some_and(|number| number > 0.0) {
-                Ok(())
-            } else {
-                invalid("a positive JSON number")
-            }
-        }
-        "maximum" | "exclusiveMaximum" | "minimum" | "exclusiveMinimum" => {
-            if value.is_number() {
-                Ok(())
-            } else {
-                invalid("a JSON number")
-            }
-        }
-        "maxLength" | "minLength" | "maxItems" | "minItems" | "maxContains" | "minContains"
-        | "maxProperties" | "minProperties" => validate_nonnegative_integer(value, path),
-        "additionalProperties"
-        | "propertyNames"
-        | "items"
-        | "additionalItems"
-        | "contains"
-        | "not"
-        | "if"
-        | "then"
-        | "else"
-        | "unevaluatedProperties"
-        | "unevaluatedItems"
-        | "contentSchema" => {
-            if value.is_object() || value.is_boolean() {
-                Ok(())
-            } else {
-                invalid("an object or boolean schema")
-            }
-        }
-        // `const`, `default`, and unknown extension keywords accept any JSON
-        // value. Unknown keywords remain valid annotations under 2020-12 and
-        // are ledgered by the importer rather than rejected.
-        _ => Ok(()),
-    }
-}
-
-fn validate_array(
-    value: &Value,
-    path: &SchemaPath,
-    require_nonempty: bool,
-    require_unique: bool,
-) -> Result<(), SchemaImportError> {
-    let values = value
-        .as_array()
-        .ok_or_else(|| SchemaImportError::new(format!("{path} must be an array")))?;
-    if require_nonempty && values.is_empty() {
-        return Err(SchemaImportError::new(format!(
-            "{path} must contain at least one schema"
-        )));
-    }
-    if require_unique {
-        let mut seen = BTreeSet::new();
-        for item in values {
-            let canonical = crate::json_model::write_compact(item);
-            if !seen.insert(canonical) {
-                return Err(SchemaImportError::new(format!(
-                    "{path} must not contain duplicate values"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_unique_string_array(value: &Value, path: &SchemaPath) -> Result<(), SchemaImportError> {
-    let values = value
-        .as_array()
-        .ok_or_else(|| SchemaImportError::new(format!("{path} must be an array of strings")))?;
-    let mut seen = BTreeSet::new();
-    for (index, value) in values.iter().enumerate() {
-        let value = value
-            .as_str()
-            .ok_or_else(|| SchemaImportError::new(format!("{path}/{index} must be a string")))?;
-        if !seen.insert(value) {
-            return Err(SchemaImportError::new(format!(
-                "{path} must not contain duplicate strings"
-            )));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -4302,6 +4484,8 @@ mod tests {
             .expect("runtime ledger stays in the closed profile");
     }
 
+    mod paths;
+
     #[test]
     fn malformed_dialect_references_and_identities_fail_closed() {
         use purrdf_hash::error::ErrorValue;
@@ -4353,7 +4537,20 @@ mod tests {
                         ErrorValue::Text("#/$defs/Record/$ref")
                     ));
                 }
-                _ => assert!(std::error::Error::source(&error).is_some()),
+                _ => {
+                    assert!(std::error::Error::source(&error).is_some());
+                    assert_eq!(refusal.code, "schema-import-namespace");
+                    assert!(matches!(
+                        refusal.field("path"),
+                        ErrorValue::Text("#/$defs/Record/properties/ex:")
+                    ));
+                    assert!(matches!(
+                        refusal.field("role"),
+                        ErrorValue::Code("property")
+                    ));
+                    assert!(matches!(refusal.field("identity"), ErrorValue::Text("ex:")));
+                    assert_eq!(refusal.child("cause").code, "namespace-empty-local");
+                }
             }
         }
     }
@@ -4413,12 +4610,33 @@ mod tests {
         ] {
             let error = import_json_schema(&schema.to_string(), &config())
                 .expect_err("invalid or ambiguous schema must fail");
-            if let Some(role) = expected
+            use purrdf_hash::error::ErrorValue;
+            let refusal = purrdf_testkit::error_capture::Capture::read(&error);
+            if expected == "positive JSON number" {
+                assert_eq!(refusal.code, "schema-import-input");
+                assert!(matches!(
+                    refusal.field("path"),
+                    ErrorValue::Text("#/$defs/Record/properties/ex:value/multipleOf")
+                ));
+                assert!(matches!(
+                    refusal.field("rule"),
+                    ErrorValue::Code("positive-number")
+                ));
+                assert!(matches!(
+                    refusal.child("actual").field("lexeme"),
+                    ErrorValue::Text("0")
+                ));
+            } else if expected == "duplicate strings" {
+                assert_eq!(refusal.code, "schema-import-duplicate");
+                assert!(matches!(refusal.field("index"), ErrorValue::Unsigned(1)));
+                assert!(matches!(
+                    refusal.child("value").field("value"),
+                    ErrorValue::Text("ex:value")
+                ));
+            } else if let Some(role) = expected
                 .strip_prefix("same ")
                 .and_then(|rest| rest.strip_suffix(" IRI"))
             {
-                use purrdf_hash::error::ErrorValue;
-                let refusal = purrdf_testkit::error_capture::Capture::read(&error);
                 assert_eq!(refusal.code, "schema-import-identity-collision");
                 assert!(matches!(refusal.field("role"),ErrorValue::Code(actual) if actual==role));
                 assert!(matches!(

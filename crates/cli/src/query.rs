@@ -738,7 +738,7 @@ fn refuse_uncarriable_named_graphs<D: DatasetView>(
               target); bundling them into a struct would not shrink the call sites, which \
               already name every field"
 )]
-fn entailed_query<D: DatasetView>(
+fn entailed_query<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
     engine: &NativeSparqlEngine,
     dataset: &D,
     query: &str,
@@ -772,7 +772,7 @@ fn entailed_query<D: DatasetView>(
         Err(purrdf::ReasoningError::Entailment(EntailError::Inconsistent(run))) => {
             report::surface(report_target, run.report(), canonical)?;
             let error: EntailError = EntailError::Inconsistent(run);
-            Err(CliError::Runtime(error.to_string()))
+            Err(CliError::native(error))
         }
         Err(purrdf::ReasoningError::Entailment(other)) => Err(report::entailment_refusal(
             regime,

@@ -876,6 +876,9 @@ impl<'t> SrlParser<'t> {
                 body,
                 data,
                 draft: self.draft,
+                base_iri: self.base.current().map(|scope| {
+                    purrdf_sparql_algebra::NamedNode::new_unchecked(scope.iri().as_str())
+                }),
             },
             offset,
         })
@@ -1087,7 +1090,7 @@ impl<'t> SrlParser<'t> {
                 | Token::LBracket
                 | Token::TripleOpen,
             ) => true,
-            Some(Token::Word(w)) => *w == "true" || *w == "false",
+            Some(Token::Word(_)) => self.at_word_literal(),
             _ => false,
         }
     }
@@ -1615,8 +1618,8 @@ impl<'t> SrlParser<'t> {
             Some(Token::Integer(lexical)) => number(lexical, xsd::INTEGER),
             Some(Token::Decimal(lexical)) => number(lexical, xsd::DECIMAL),
             Some(Token::Double(lexical)) => number(lexical, xsd::DOUBLE),
-            Some(Token::Word(w)) if w == "true" || w == "false" => Lit {
-                lexical: w.to_owned(),
+            Some(Token::Word(w)) if self.at_word_literal() => Lit {
+                lexical: w.to_ascii_lowercase(),
                 datatype: Some(xsd::BOOLEAN.to_owned()),
                 language: None,
             },
@@ -1710,7 +1713,7 @@ impl<'t> SrlParser<'t> {
     }
 
     fn at_word_literal(&self) -> bool {
-        matches!(self.peek(), Some(Token::Word(w)) if *w == "true" || *w == "false")
+        self.at_kw("true") || self.at_kw("false")
     }
 
     /// `[125] BrackettedExpression ::= '(' Expression ')'`.

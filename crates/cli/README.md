@@ -204,8 +204,8 @@ relative IRIs against `--base`.
   inside the query. `SPEC` is semicolon-separated `key=value` pairs —
   `iri=IRI;forward=IRI;inverse=IRI;min-hops=N;max-hops=N;max-paths-per-seed=N;max-expansions=N;mode=walk|shortest`
   — where `forward`/`inverse` may each repeat (at least one must appear) and
-  every other key is mandatory. Supply the relation IRI and traversal
-  limits explicitly. `mode=walk` enumerates every simple-prefix witness;
+  every other key is mandatory. Supply both the relation IRI and the traversal
+  bounds explicitly. `mode=walk` enumerates every simple-prefix witness and
   `mode=shortest` yields one shortest witness per reachable pair. Write `\;`
   for a literal semicolon inside an IRI. The flag is repeatable, is accepted
   by `update` too (snapshotted from the pre-update dataset, the state a
@@ -295,9 +295,8 @@ The partial status is never marked in-band, because a marker would corrupt the
 SPARQL-Results stream (or require inventing a non-W3C extension to four
 serializations). `answers certain` licenses the rows as answers; `answers at-most`
 licenses only the negative reading; `answers withheld` means no bound survived the
-plan. The command prints no rows and uses a `barrier` line to identify the
-operation that prevented a conclusion. An empty result would incorrectly
-claim that no answers exist.
+plan, so the command prints no rows. A `barrier` line identifies the algebra
+operation that prevented a bound. The result may still contain answers.
 
 `--entailment` accepts the same six flags. Every numeric ceiling bounds the SPARQL
 evaluation over the completed closure. `--deadline` additionally reaches closure
@@ -478,8 +477,8 @@ The per-rule table is generated from the library's own API and drift-guarded:
 the *caller's* rule set, which PurRDF does not declare, so it requires a normative
 RIF-in-XML rule document; every other regime's rule table is the specification's,
 so passing `--rules` to one is a **usage error** (exit 2) rather than a silently
-discarded argument. An `Import` directive inside the document is refused by name:
-the pipeline reads only explicitly named documents.
+discarded argument. The pipeline refuses `Import` directives inside the
+document and reads only explicitly supplied files.
 
 `owl-direct` needs no flag, and that is a statement rather than an omission. Its
 extra input is a *query's* class expressions; `reason` and `convert` transform a
@@ -671,16 +670,15 @@ codecs, and re-serialized into N-Quads. That crossing is lossless by constructio
 **realized** drop is refused rather than recorded, because a lossily transcoded ontology is
 a different ontology and the verdict would be about that one.
 
-**Two things go to stdout, always.** The one-line verdict —
+The command writes the one-line verdict to standard output.
 
 ```text
 consistency true | false | unknown
 ```
 
-— followed immediately by the full DL certificate: `completeness`, the reverse mapping's
-boundary list, and eight search-cost counters. The command always prints the
-certificate alongside the answer. The certificate states the search limits
-that determine which conclusions the answer supports.
+The full DL certificate follows the verdict on the same output stream.
+It includes `completeness`, the reverse mapping's boundary list and eight
+search-cost counters. The certificate always accompanies the verdict.
 
 | Certificate line | What it counts |
 |---|---|
@@ -1189,8 +1187,8 @@ clean true
   `owl:Ontology` header, every `sh:ShapesGraph` (a `sh:RulesGraph`, or a class the
   document declares `rdfs:subClassOf sh:ShapesGraph`, included), and a node that
   names one of those as its `owl:versionIRI`. A node whose only graph role is
-  `sh:DataGraph` is excluded. Under SHACL 1.2 Core, `owl:imports` in a data graph
-  is ordinary data. The command skips document lookup and reports each triple on
+  `sh:DataGraph` cannot anchor an import. SHACL 1.2 Core treats such a triple
+  as data. The loader skips document lookup and reports each triple on
   an `unanchored SUBJECT OBJECT document D` line, where `D` is `-` for the shapes
   document itself and the import IRI for an imported one. These lines are never
   findings: the triple may well be meant as data. They are listed so that an
@@ -1584,9 +1582,9 @@ the process exit code; nothing is swallowed.
 
 **A decided "no" is not an exit code.** A `false` ASK, a `not-entailed`
 conclusion, an inconsistent ontology, a non-conforming SHACL data graph and a
-nonconformant ShEx node all exit `0` and put the answer on stdout. This keeps
-negative answers distinct from failures such as corrupt packs. The commands
-`shacl verify`, `shacl diff` and
+nonconformant ShEx node all exit `0` and put the answer on stdout. This
+distinguishes a decided negative result from a failure to read the input.
+The certify verbs are an exception. `shacl verify`, `shacl diff` and
 `shapes lint` judge an ARTIFACT the rest of the pipeline depends on, so a
 finding there is a refusal of that artifact and exits `1`. Because
 [`validate`](#validate) and [`shex`](#shex) must keep stdout a well-formed RDF

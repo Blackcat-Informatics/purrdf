@@ -96,6 +96,50 @@ mod tests {
     }
 
     #[test]
+    fn metadata_resolution_keeps_the_native_reference_error() {
+        use std::error::Error;
+
+        let config = config(CsvwMode::Standard);
+        let metadata = "http://example.org/metadata.json";
+        let read = |base: &str, url: &str| {
+            let document = format!(
+                r#"{{"@context":["http://www.w3.org/ns/csvw",{{"@base":"{base}"}}],"url":"{url}"}}"#
+            );
+            let input = CsvwInput::new(
+                CsvwAction::Metadata {
+                    metadata_iri: metadata.to_owned(),
+                },
+                BTreeMap::from([
+                    (metadata.to_owned(), document.into_bytes()),
+                    (
+                        "http://example.org/data%20dir/a%20b.csv".to_owned(),
+                        b"name\nAlice\n".to_vec(),
+                    ),
+                ]),
+                config.limits(),
+            )
+            .unwrap();
+            read_csvw(&input, &config)
+        };
+        let base = "data%20dir/";
+        let url = "a%20b.csv";
+        read(base, url).expect("valid relative base and table URL");
+        for (base, url, path) in [("data%2/", url, Some(metadata)), (base, "a%2.csv", None)] {
+            let error = read(base, url).expect_err("incomplete percent escape");
+            assert_eq!(error.kind(), crate::ProjectionErrorKind::Syntax);
+            assert_eq!(error.path(), path);
+            assert!(
+                error
+                    .source()
+                    .unwrap()
+                    .source()
+                    .unwrap()
+                    .is::<purrdf_iri::IriError>()
+            );
+        }
+    }
+
+    #[test]
     fn embedded_table_matches_the_normative_standard_mapping() {
         let table = "http://example.org/test.csv";
         let input = CsvwInput::new(

@@ -38,6 +38,7 @@ use std::fmt;
 use purrdf_hash::mix::{GOLDEN_GAMMA, splitmix64_finalize};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
+use super::PageSummaryField;
 use crate::ir::pack::bits::IntVector;
 
 use crate::ir::{RdfDataset, TermId};
@@ -77,20 +78,33 @@ pub enum PageSummaryError {
         /// Local graph identifier.
         graph: TermId,
     },
+    /// Storage for the content identity was refused.
+    IdentityStorage(StorageError),
+    /// The provider supplied different content with the same summary.
+    IdentityMismatch {
+        /// Content identity at sealing.
+        expected: purrdf_hash::hex::Digest32,
+        /// Identity of the materialized page.
+        actual: purrdf_hash::hex::Digest32,
+    },
     /// The summary could not reserve its storage.
     Storage(StorageError),
 }
 
 purrdf_lex::variant_from!(PageSummaryError { Storage(StorageError) });
-purrdf_hash::error_sources!(PageSummaryError, patterns Self::Storage(cause)=>cause,);
+purrdf_hash::error_sources!(PageSummaryError, patterns Self::Storage(cause)|Self::IdentityStorage(cause)=>cause,);
 
 impl purrdf_hash::error::StructuredError for PageSummaryError {
     purrdf_hash::error_visit! {
-        Term{position,index,terms}=>"page-summary-term"{
-            "position"=>Code(position),"index"=>Unsigned(*index as u128),"terms"=>Unsigned(*terms as u128),
+        Term { position, index, terms } => "page-summary-term" {
+            "position" => Code(position), "index" => Unsigned(*index as u128), "terms" => Unsigned(*terms as u128),
         },
-        Graph{graph}=>"page-summary-graph"{"graph"=>Unsigned(graph.index() as u128)},
-        Storage(cause)=>"page-summary-storage"{"cause"=>Cause(cause)},
+        Graph { graph } => "page-summary-graph" { "graph" => Unsigned(graph.index() as u128) },
+        IdentityMismatch { expected, actual } => "page-summary-identity-mismatch" {
+            "expected" => Record(expected), "actual" => Record(actual),
+        },
+        IdentityStorage(cause) => "page-summary-identity-storage" { "cause" => Cause(cause) },
+        Storage(cause) => "page-summary-storage" { "cause" => Cause(cause) },
     }
 }
 
@@ -112,6 +126,10 @@ impl fmt::Display for PageSummaryError {
              RdfDataset::named_graphs() list — a frozen dataset's graph slots must all be known \
              graphs"
             ),
+            Self::IdentityMismatch { .. } => {
+                f.write_str("page content identity changed after sealing")
+            }
+            Self::IdentityStorage(error) => write!(f, "page content identity: {error}"),
             Self::Storage(error) => error.fmt(f),
         }
     }
@@ -516,6 +534,25 @@ fn count_at(vector: &IntVector, term: TermId) -> u64 {
 }
 
 impl PageSummary {
+    pub(super) fn verify_identity(&self, page: &RdfDataset) -> Result<(), PageSummaryError> {
+        let actual = page
+            .frozen_snapshot_identity()
+            .map_err(PageSummaryError::IdentityStorage)?;
+        self.check_identity(actual)
+    }
+    pub(super) fn check_identity(
+        &self,
+        actual: purrdf_hash::hex::Digest32,
+    ) -> Result<(), PageSummaryError> {
+        if actual != self.snapshot_identity {
+            return Err(PageSummaryError::IdentityMismatch {
+                expected: self.snapshot_identity,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
     /// Seal `page`'s exact per-term and per-graph row counts — the ONLY producer of
     /// a `PageSummary`.
     ///
@@ -548,7 +585,9 @@ impl PageSummary {
             std::borrow::Cow::Owned(source) => source,
         };
         Ok(Self {
-            snapshot_identity: page.frozen_snapshot_identity()?,
+            snapshot_identity: page
+                .frozen_snapshot_identity()
+                .map_err(PageSummaryError::IdentityStorage)?,
             intervals: [
                 crate::annotation_range::seal_intervals(page, page.quads())?,
                 crate::annotation_range::seal_intervals(page, page.annotation_quads())?,
@@ -600,7 +639,7 @@ impl PageSummary {
     }
 
     /// The name of the first field on which this summary disagrees with `other`, in
-    /// the summary's own declaration order, or `None` when every field agrees.
+    /// the summary's structural fields. Content identity is checked separately.
     ///
     /// This is the diagnostic half of certification: the digest says THAT a page
     /// drifted, and this says WHERE. Used by the explicitly-paid
@@ -608,48 +647,53 @@ impl PageSummary {
     /// has already re-derived the whole summary and can afford the field-by-field
     /// walk.
     #[must_use]
-    pub(crate) fn first_disagreeing_field(&self, other: &Self) -> Option<&'static str> {
+    pub(crate) fn first_disagreeing_field(&self, other: &Self) -> Option<PageSummaryField> {
         // Report the specific structural drift before the encompassing identity:
         // any content change also changes that identity, obscuring useful fields.
-        let checks: [(&'static str, bool); 15] = [
-            ("graphs", self.graphs == other.graphs),
-            ("subject", self.subject == other.subject),
-            ("predicate", self.predicate == other.predicate),
-            ("object", self.object == other.object),
-            ("reifier", self.reifier == other.reifier),
-            ("annotation", self.annotation == other.annotation),
+        let checks: [(PageSummaryField, bool); 14] = [
+            (PageSummaryField::Graphs, self.graphs == other.graphs),
+            (PageSummaryField::Subject, self.subject == other.subject),
             (
-                "graph_base_rows",
+                PageSummaryField::Predicate,
+                self.predicate == other.predicate,
+            ),
+            (PageSummaryField::Object, self.object == other.object),
+            (PageSummaryField::Reifier, self.reifier == other.reifier),
+            (
+                PageSummaryField::Annotation,
+                self.annotation == other.annotation,
+            ),
+            (
+                PageSummaryField::GraphBaseRows,
                 self.graph_base_rows == other.graph_base_rows,
             ),
             (
-                "graph_reifier_rows",
+                PageSummaryField::GraphReifierRows,
                 self.graph_reifier_rows == other.graph_reifier_rows,
             ),
             (
-                "graph_annotation_rows",
+                PageSummaryField::GraphAnnotationRows,
                 self.graph_annotation_rows == other.graph_annotation_rows,
             ),
             (
-                "default_base_rows",
+                PageSummaryField::DefaultBaseRows,
                 self.default_base_rows == other.default_base_rows,
             ),
             (
-                "default_reifier_rows",
+                PageSummaryField::DefaultReifierRows,
                 self.default_reifier_rows == other.default_reifier_rows,
             ),
             (
-                "default_annotation_rows",
+                PageSummaryField::DefaultAnnotationRows,
                 self.default_annotation_rows == other.default_annotation_rows,
             ),
-            ("statistics", self.statistics == other.statistics),
             (
-                "annotation value intervals",
-                self.intervals == other.intervals,
+                PageSummaryField::Statistics,
+                self.statistics == other.statistics,
             ),
             (
-                "snapshot content identity",
-                self.snapshot_identity == other.snapshot_identity,
+                PageSummaryField::AnnotationValueIntervals,
+                self.intervals == other.intervals,
             ),
         ];
         checks
@@ -748,7 +792,7 @@ mod tests {
     use purrdf_lex::allocation::{Memory, Resident};
     use std::sync::Arc;
 
-    use super::{PageCounts, PageStream, PageSummary};
+    use super::{PageCounts, PageStream, PageSummary, PageSummaryField};
     use crate::ir::{RdfDataset, RdfDatasetBuilder, TermId};
 
     #[test]
@@ -963,7 +1007,7 @@ mod tests {
         );
         assert_eq!(
             honest.first_disagreeing_field(&drifted),
-            Some("graph_base_rows"),
+            Some(PageSummaryField::GraphBaseRows),
             "and the paid pass names the field that moved"
         );
     }
@@ -995,7 +1039,10 @@ mod tests {
         let changed = build(true);
         let sealed = PageSummary::seal(&original).unwrap();
         let drifted = PageSummary::seal(&changed).unwrap();
-        assert_eq!(sealed.first_disagreeing_field(&drifted), Some("statistics"));
+        assert_eq!(
+            sealed.first_disagreeing_field(&drifted),
+            Some(PageSummaryField::Statistics)
+        );
         assert_ne!(sealed.digest(), drifted.digest());
         assert_eq!(sealed.digest(), PageSummary::digest_of(&original).unwrap());
         assert_eq!(drifted.digest(), PageSummary::digest_of(&changed).unwrap());

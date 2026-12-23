@@ -381,11 +381,14 @@ pub fn provenance_from_json(
     json: &str,
     prefix: &str,
     iri: &str,
-) -> Result<ProvenanceInfo, JsError> {
-    let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+) -> Result<ProvenanceInfo, JsValue> {
+    let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri).map_err(|e| {
+        crate::operation::attach_native_fields(JsError::new(&e.to_string()).into(), &e)
+    })?;
     let provenance = purrdf_sparql_results::provenance_from_json(json.as_bytes(), &namespace)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+        .map_err(|e| {
+            crate::operation::attach_native_fields(JsError::new(&e.to_string()).into(), &e)
+        })?;
     Ok(provenance.into())
 }
 
@@ -396,11 +399,14 @@ pub fn provenance_from_json(
 ///
 /// An invalid `prefix`/`iri`, malformed XML, or a non-`<sparql>` root.
 #[wasm_bindgen(js_name = provenanceFromXml)]
-pub fn provenance_from_xml(xml: &str, prefix: &str, iri: &str) -> Result<ProvenanceInfo, JsError> {
-    let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+pub fn provenance_from_xml(xml: &str, prefix: &str, iri: &str) -> Result<ProvenanceInfo, JsValue> {
+    let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri).map_err(|e| {
+        crate::operation::attach_native_fields(JsError::new(&e.to_string()).into(), &e)
+    })?;
     let provenance = purrdf_sparql_results::provenance_from_xml(xml.as_bytes(), &namespace)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+        .map_err(|e| {
+            crate::operation::attach_native_fields(JsError::new(&e.to_string()).into(), &e)
+        })?;
     Ok(provenance.into())
 }
 
@@ -1446,7 +1452,7 @@ impl QueryEngine {
     #[wasm_bindgen(js_name = setGeoProfile)]
     pub fn set_geo_profile(&self, profile: &str) -> Result<(), JsValue> {
         let session = purrdf_validate::geo::GeoSession::from_profile_str(profile)
-            .map_err(|error| coded_error(&error.to_string(), OPTIONS_CODE))?;
+            .map_err(|error| crate::geo::geo_error(&error))?;
         *self.geo.borrow_mut() = session.profile_snapshot();
         Ok(())
     }

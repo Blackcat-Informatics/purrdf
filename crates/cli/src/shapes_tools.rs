@@ -368,10 +368,12 @@ fn rules_run(
 ) -> Result<Inference, CliError> {
     let refusal = |error| {
         emit_rule_failure(&error);
-        CliError::RuleEvaluation {
-            context: context.to_owned(),
-            cause: Box::new(error),
-        }
+        CliError::retain(|m| {
+            Ok(CliError::RuleEvaluation {
+                context: m.string(context)?,
+                cause: m.boxed(error)?,
+            })
+        })
     };
     let Some(profile) = xpath_regex else {
         return purrdf::shapes::run_rules_with_options(source, data, options).map_err(refusal);
@@ -387,10 +389,7 @@ fn rules_run(
                     purrdf_validate::query::rule_execution_receipt_json(coordinates)
                 );
             }
-            CliError::RuleEvaluation {
-                context: format!("--xpath-regex {}", profile.name()),
-                cause: Box::new(error),
-            }
+            xpath_regex_error(profile, error)
         })
 }
 
@@ -406,8 +405,13 @@ fn emit_rule_failure(error: &purrdf::shapes::ShapesError) {
 /// A refusal only the `--xpath-regex` law raises, as the runtime failure (exit 1) it
 /// reports: the law's stable name, then the engine's own typed cause — the spelling
 /// `validate --xpath-regex` gives the same refusal.
-fn xpath_regex_error(profile: Profile, error: &XPathValidationError) -> CliError {
-    CliError::Runtime(format!("--xpath-regex {}: {error}", profile.name()))
+fn xpath_regex_error(profile: Profile, error: XPathValidationError) -> CliError {
+    CliError::retain(|m| {
+        Ok(CliError::RuleEvaluation {
+            context: format!("--xpath-regex {}", profile.name()),
+            cause: m.boxed(error)?,
+        })
+    })
 }
 
 /// The rule-evaluation limits' knobs, as this command spells them.
@@ -524,11 +528,13 @@ fn check_srl(
             ),
             other => format!("--srl {path}: {other}"),
         };
-        CliError::RuleCheck {
-            path: path.to_owned(),
-            message,
-            cause: Box::new(error),
-        }
+        CliError::retain(|m| {
+            Ok(CliError::RuleCheck {
+                path: m.string(path)?,
+                message,
+                cause: m.boxed(error)?,
+            })
+        })
     })
 }
 
@@ -745,7 +751,7 @@ pub(crate) fn run_node_expr(
             purrdf::shapes::xpath::evaluate_free_expression(&expression, profile, Limits::new())
                 .map_err(|error| match error {
                     XPathValidationError::Shapes(error) => refused(error),
-                    other => xpath_regex_error(profile, &other),
+                    other => xpath_regex_error(profile, other),
                 })?
         }
     };

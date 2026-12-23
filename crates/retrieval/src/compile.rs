@@ -1957,11 +1957,11 @@ pub fn compile(
     if env
         .fusion_profile
         .is_some_and(|profile| profile.ordering().is_some())
-        && matches!(plan.read_bound, ReadBound::Bounded(_))
+        && let ReadBound::Bounded(limit) = plan.read_bound
     {
-        return Err(AdmissionError::MalformedPlan {
-            reason: "caller-key fusion cannot use a score-prefix bounded plan; replan with ReadBound::CallerOrdered or Complete".to_owned(),
-        });
+        return Err(AdmissionError::malformed(
+            crate::PlanDefect::CallerOrdering { limit: limit.get() },
+        ));
     }
     let admitted = admit_plan(plan, env)?;
 
@@ -2080,16 +2080,20 @@ pub(crate) fn emit_units(
         // stratum without one never reaches here, because the lookup above already
         // skipped it.
         let Some(invocation) = admitted.stratum_invocations.get(stratum) else {
-            return Err(malformed(
-                binding,
-                "was admitted without a placement, so there is no invocation to emit",
-            ));
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::NoPlacement {
+                    producer: m.string(&binding.producer)?,
+                })
+            }));
         };
         let query = emit_query(binding, declaration, &admitted.descriptors, invocation)?;
-        let descriptor = admitted
-            .descriptors
-            .get(&binding.producer)
-            .ok_or_else(|| malformed(binding, "has no registry declaration to compile against"))?;
+        let descriptor = admitted.descriptors.get(&binding.producer).ok_or_else(|| {
+            AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::NoDeclaration {
+                    producer: m.string(&binding.producer)?,
+                })
+            })
+        })?;
         let contract = rendered_contract(declaration, &query, descriptor);
         units.push(StratumUnit::emitted(
             stratum.clone(),
@@ -2140,10 +2144,22 @@ fn ranked_declaration<'a>(
 ) -> Result<&'a RankedDeclaration, AdmissionError> {
     descriptors
         .get(&binding.producer)
-        .ok_or_else(|| malformed(binding, "has no registry declaration to compile against"))?
+        .ok_or_else(|| {
+            AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::NoDeclaration {
+                    producer: m.string(&binding.producer)?,
+                })
+            })
+        })?
         .ranked
         .as_deref()
-        .ok_or_else(|| malformed(binding, "declares no ranked capability to compile against"))
+        .ok_or_else(|| {
+            AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::NoRank {
+                    producer: m.string(&binding.producer)?,
+                })
+            })
+        })
 }
 
 /// The row bound the emitted text actually carries for a stratum planned at
@@ -3149,16 +3165,21 @@ fn emit_query(
     descriptors: &BTreeMap<String, PfDescriptor>,
     invocation: &Invocation,
 ) -> Result<RenderedQuery, AdmissionError> {
-    let descriptor = descriptors
-        .get(&binding.producer)
-        .ok_or_else(|| malformed(binding, "has no registry declaration to compile against"))?;
+    let descriptor = descriptors.get(&binding.producer).ok_or_else(|| {
+        AdmissionError::build_defect(|m| {
+            Ok(crate::PlanDefect::NoDeclaration {
+                producer: m.string(&binding.producer)?,
+            })
+        })
+    })?;
     let subject = descriptor.subject_arity;
     let total = subject + descriptor.object_arity;
     if total == 0 {
-        return Err(malformed(
-            binding,
-            "declares zero arguments, so a call cannot name a candidate",
-        ));
+        return Err(AdmissionError::build_defect(|m| {
+            Ok(crate::PlanDefect::NoArguments {
+                producer: m.string(&binding.producer)?,
+            })
+        }));
     }
 
     let candidate = declaration.candidate_position;
@@ -3176,10 +3197,14 @@ fn emit_query(
         // registration is the narrower one and stays narrower — it forbids the
         // candidate position as a *placement* target, which is a statement about
         // the declaration rather than about any one invocation.
-        return Err(malformed(
-            binding,
-            "projects a candidate from a position that is not a free argument",
-        ));
+        return Err(AdmissionError::build_defect(|m| {
+            Ok(crate::PlanDefect::CandidatePosition {
+                producer: m.string(&binding.producer)?,
+                position: candidate,
+                arity: total,
+                bound: candidate < total && invocation.mode.is_bound(candidate),
+            })
+        }));
     }
 
     // The block column is the candidate column's sibling: a position the unit
@@ -3190,11 +3215,15 @@ fn emit_query(
     let block = match declaration.block_position {
         None => None,
         Some(position) if position < total && !invocation.mode.is_bound(position) => Some(position),
-        Some(_) => {
-            return Err(malformed(
-                binding,
-                "projects each row's block from a position that is not a free argument",
-            ));
+        Some(position) => {
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::BlockPosition {
+                    producer: m.string(&binding.producer)?,
+                    position,
+                    arity: total,
+                    bound: position < total && invocation.mode.is_bound(position),
+                })
+            }));
         }
     };
 
@@ -3213,11 +3242,15 @@ fn emit_query(
             {
                 Some(position)
             }
-            purrdf_sparql_eval::RankSource::Shared { .. } => {
-                return Err(malformed(
-                    binding,
-                    "projects its shared rank from a position that is not a free argument",
-                ));
+            purrdf_sparql_eval::RankSource::Shared { position } => {
+                return Err(AdmissionError::build_defect(|m| {
+                    Ok(crate::PlanDefect::RankPosition {
+                        producer: m.string(&binding.producer)?,
+                        position,
+                        arity: total,
+                        bound: position < total && invocation.mode.is_bound(position),
+                    })
+                }));
             }
         },
         producer: binding.producer.clone(),
@@ -3228,27 +3261,18 @@ fn emit_query(
     })
 }
 
-/// A structural defect in the plan-plus-registry pair, named by producer.
-fn malformed(binding: &ProducerBinding, what: &str) -> AdmissionError {
-    AdmissionError::MalformedPlan {
-        reason: format!("producer {} {what}", binding.producer),
-    }
-}
-
 /// A placed value that has no SPARQL constant form.
 ///
 /// [`place`](crate::matching::place) proves every slot it fills renders, so reaching
 /// this means the registry moved between the two calls; it is reported on the same
 /// dimension because it is the same claim.
 fn unrenderable(binding: &ProducerBinding, error: RenderError) -> AdmissionError {
-    match Iri::parse(&binding.producer) {
+    match crate::admission::producer_iri(&binding.producer) {
         Ok(producer) => AdmissionError::Rendering {
-            producer: Box::new(producer),
+            producer,
             cause: error,
         },
-        Err(invalid) => AdmissionError::MalformedPlan {
-            reason: format!("plan binds invalid producer IRI {invalid}"),
-        },
+        Err(refusal) => refusal,
     }
 }
 

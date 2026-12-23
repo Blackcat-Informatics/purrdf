@@ -10,7 +10,11 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 
 - **Schema import failures.** The JSON reader's refusal stays inline, with
   its original byte offset and allocation cause. Only the first `detail()`
-  call retains a formatted string. Inspection borrows the native payload.
+  call retains a formatted string. Property import borrows the array items
+  and contained constants while it lowers cardinality. It retains the
+  original JSON pointer through array alternatives and embedded triples.
+  A refusal copies the rejected operands into admitted storage so inspection
+  can borrow them after the source document is released.
 
 - **Rule grouping.** The group guard probes Datalog partitions with the
   available predicate, subject and object bindings. Each input solution
@@ -20,6 +24,9 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   vectors give equal solutions a common hash and admit growth and term
   copies through the storage interface. Explanations retain contributing
   row identifiers in pattern order when proof recording is active.
+  Scalar queries inherit the base IRI in scope for each rule. Guard and
+  program identities use version 2 to include that base because a relative
+  IRI can resolve differently in each imported document.
 
 - **Pattern validation.** Short regular expressions share an immutable
   program across parallel workers. Boolean bitset searches use no per-worker

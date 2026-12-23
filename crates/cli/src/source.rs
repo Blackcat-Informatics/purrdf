@@ -235,7 +235,7 @@ pub(crate) fn read_bytes_with_transport(
     match encoding {
         None => Ok(raw),
         Some(encoding) => decode_transport(&raw, encoding)
-            .map_err(|error| CliError::Runtime(format!("{}: {error}", display_path(path)))),
+            .map_err(|error| CliError::native_in(&format!("{}: ", display_path(path)), error)),
     }
 }
 
@@ -534,7 +534,7 @@ fn open_native_line_stream(path: &str, policy: TransportPolicy) -> Result<impl R
         }
     };
     transport_reader(stream, encoding)
-        .map_err(|error| CliError::Runtime(format!("{}: {error}", display_path(path))))
+        .map_err(|error| CliError::native_in(&format!("{}: ", display_path(path)), error))
 }
 
 /// Read an RDF text source at `path` WHOLE and report everything its one parse learned:
@@ -1419,11 +1419,11 @@ pub(crate) fn read_yamlld_input_options(
         ));
     }
     let file = std::fs::File::open(path)
-        .map_err(|error| CliError::Runtime(format!("{}: {error}", path.display())))?;
+        .map_err(|error| CliError::native_in(&format!("{}: ", path.display()), error))?;
     let mut bytes = Vec::new();
     file.take((purrdf_validate::rdf_input::MAX_OPTIONS_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|error| CliError::Runtime(format!("{}: {error}", path.display())))?;
+        .map_err(|error| CliError::native_in(&format!("{}: ", path.display()), error))?;
     purrdf_validate::rdf_input::options(&bytes).map_err(CliError::native)?;
     Ok(bytes)
 }

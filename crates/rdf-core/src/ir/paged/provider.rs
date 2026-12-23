@@ -47,11 +47,27 @@ impl std::fmt::Display for PageGeneration {
 }
 
 /// The typed reason a provider could not produce a valid page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageFaultKind {
     /// The provider failed to materialize the page for an implementation-specific
     /// reason such as I/O, authentication, or a missing object.
     Provider,
+    /// A stack source failed to supply its original page.
+    SourcePage {
+        /// Chronological layer ordinal.
+        source: u64,
+        /// Requested page in the source before remapping.
+        original: PageId,
+        /// Original failure or the storage refusal while retaining it.
+        cause: Result<
+            purrdf_lex::allocation::Shared<PageFault>,
+            purrdf_lex::allocation::SharedAllocError,
+        >,
+    },
+    /// Original provider read or decoding failure.
+    ProviderRead(super::PageReadCause),
+    /// Invalid provider data with a native cause.
+    InvalidNative(super::PageReadCause),
     /// The materialized page belongs to a different immutable snapshot.
     StaleGeneration {
         /// The generation captured for the paged dataset or query operation.
@@ -66,6 +82,8 @@ pub enum PageFaultKind {
     /// The provider returned data or metadata that violates the sealed page
     /// contract.
     InvalidData,
+    /// The materialized data differs from its seal.
+    Drift(super::PageDrift),
     /// The requested ordinal lies outside this provider's table.
     OutOfRange {
         /// Original local index, before a stack or subset remaps the page.
@@ -82,12 +100,23 @@ pub enum PageFaultKind {
 impl PageFaultKind {
     /// A stable diagnostic label for this fault category.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
-            Self::Provider | Self::OutOfRange { .. } => "provider failure",
+            Self::SourcePage {
+                cause: Ok(fault), ..
+            } => fault.kind.label(),
+            Self::SourcePage { cause: Err(_), .. } => "storage refusal",
+            Self::ProviderRead(cause) | Self::InvalidNative(cause) if cause.storage_refused() => {
+                "storage refusal"
+            }
+            Self::Provider | Self::ProviderRead(_) | Self::OutOfRange { .. } => "provider failure",
+            Self::InvalidNative(_) => "invalid page data",
             Self::StaleGeneration { .. } => "stale generation",
             Self::Stopped(cause) => cause.label(),
-            Self::InvalidData | Self::Summary(_) => "invalid page data",
+            Self::Summary(
+                super::PageSummaryError::Storage(_) | super::PageSummaryError::IdentityStorage(_),
+            ) => "storage refusal",
+            Self::InvalidData | Self::Drift(_) | Self::Summary(_) => "invalid page data",
         }
     }
 }
@@ -99,14 +128,25 @@ pub struct PageFault {
     pub page: PageId,
     /// The typed failure category.
     pub kind: PageFaultKind,
-    /// Provider-supplied or contract-supplied detail. A summary storage
-    /// refusal carries its detail in the native cause alone.
-    pub message: String,
+    /// Original external detail. Native failures carry their evidence in the kind.
+    pub message: Box<str>,
 }
 
 impl PageFault {
+    pub(super) fn source_page(page: PageId, source: u64, original: PageId, fault: Self) -> Self {
+        let cause = purrdf_lex::allocation::Shared::try_new(fault);
+        Self {
+            page,
+            kind: PageFaultKind::SourcePage {
+                source,
+                original,
+                cause,
+            },
+            message: Box::default(),
+        }
+    }
+
     fn out_of_range(page: PageId, index: usize, count: usize, subset: bool) -> Self {
-        let prefix = if subset { "subset " } else { "" };
         Self {
             page,
             kind: PageFaultKind::OutOfRange {
@@ -114,7 +154,51 @@ impl PageFault {
                 count,
                 subset,
             },
-            message: format!("{prefix}page index {index} out of range 0..{count}"),
+            message: Box::default(),
+        }
+    }
+
+    /// Preserve a boxed provider failure or the refusal to retain its ownership.
+    #[must_use]
+    pub fn provider_read(page: PageId, cause: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        Self {
+            page,
+            kind: PageFaultKind::ProviderRead(super::PageReadCause::boxed(cause)),
+            message: Box::default(),
+        }
+    }
+
+    /// Preserve a native decoding failure or its storage refusal.
+    #[must_use]
+    pub fn provider_native(
+        page: PageId,
+        cause: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        Self {
+            page,
+            kind: PageFaultKind::ProviderRead(super::PageReadCause::native(cause)),
+            message: Box::default(),
+        }
+    }
+
+    /// Report a typed semantic refusal from a provider's own data checks.
+    #[must_use]
+    pub fn invalid_native(
+        page: PageId,
+        cause: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        Self {
+            page,
+            kind: PageFaultKind::InvalidNative(super::PageReadCause::native(cause)),
+            message: Box::default(),
+        }
+    }
+
+    pub(super) fn drift(page: PageId, cause: super::PageDrift) -> Self {
+        Self {
+            page,
+            kind: PageFaultKind::Drift(cause),
+            message: Box::default(),
         }
     }
 
@@ -122,15 +206,12 @@ impl PageFault {
         Self {
             page,
             kind: PageFaultKind::Summary(error),
-            message: match error {
-                super::PageSummaryError::Storage(_) => String::new(),
-                other => other.to_string(),
-            },
+            message: Box::default(),
         }
     }
 
     /// Construct a provider/materialization failure.
-    pub fn provider(page: PageId, message: impl Into<String>) -> Self {
+    pub fn provider(page: PageId, message: impl Into<Box<str>>) -> Self {
         Self {
             page,
             kind: PageFaultKind::Provider,
@@ -148,14 +229,12 @@ impl PageFault {
         Self {
             page,
             kind: PageFaultKind::StaleGeneration { expected, actual },
-            message: format!(
-                "page belongs to generation {actual}, but generation {expected} was requested"
-            ),
+            message: Box::default(),
         }
     }
 
     /// Construct a host-reported cancellation.
-    pub fn cancelled(page: PageId, message: impl Into<String>) -> Self {
+    pub fn cancelled(page: PageId, message: impl Into<Box<str>>) -> Self {
         Self {
             page,
             kind: PageFaultKind::Stopped(StopCause::Cancelled),
@@ -164,7 +243,7 @@ impl PageFault {
     }
 
     /// Construct a host-reported deadline failure.
-    pub fn deadline_exceeded(page: PageId, message: impl Into<String>) -> Self {
+    pub fn deadline_exceeded(page: PageId, message: impl Into<Box<str>>) -> Self {
         Self {
             page,
             kind: PageFaultKind::Stopped(StopCause::Deadline),
@@ -173,7 +252,7 @@ impl PageFault {
     }
 
     /// Construct an invalid/corrupt page-data failure.
-    pub fn invalid_data(page: PageId, message: impl Into<String>) -> Self {
+    pub fn invalid_data(page: PageId, message: impl Into<Box<str>>) -> Self {
         Self {
             page,
             kind: PageFaultKind::InvalidData,
@@ -190,23 +269,79 @@ impl std::fmt::Display for PageFault {
             self.kind.label(),
             self.page.0,
         )?;
-        match self.kind {
-            PageFaultKind::Summary(cause @ super::PageSummaryError::Storage(_)) => cause.fmt(f),
+        match &self.kind {
+            PageFaultKind::SourcePage {
+                source,
+                original,
+                cause,
+            } => {
+                write!(f, "source {source}, original page {}: ", original.0)?;
+                match cause {
+                    Ok(fault) => std::fmt::Display::fmt(fault.as_ref(), f),
+                    Err(error) => error.fmt(f),
+                }
+            }
+            PageFaultKind::OutOfRange {
+                index,
+                count,
+                subset,
+            } => {
+                let prefix = if *subset { "subset " } else { "" };
+                write!(f, "{prefix}page index {index} out of range 0..{count}")
+            }
+            PageFaultKind::StaleGeneration { expected, actual } => write!(
+                f,
+                "page belongs to generation {actual}, but generation {expected} was requested"
+            ),
+            PageFaultKind::ProviderRead(cause) | PageFaultKind::InvalidNative(cause) => {
+                std::fmt::Display::fmt(cause.error(), f)
+            }
+            PageFaultKind::Summary(cause) => cause.fmt(f),
+            PageFaultKind::Drift(cause) => cause.fmt(f),
             _ => f.write_str(&self.message),
         }
     }
 }
 
-purrdf_hash::error_sources!(PageFault,patterns Self{kind:PageFaultKind::Summary(cause),..}=>cause,);
+impl std::error::Error for PageFault {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.kind {
+            PageFaultKind::ProviderRead(cause) | PageFaultKind::InvalidNative(cause) => {
+                Some(cause.error())
+            }
+            PageFaultKind::SourcePage { cause, .. } => match cause {
+                Ok(fault) => Some(fault.as_ref()),
+                Err(error) => Some(error),
+            },
+            PageFaultKind::Summary(cause) => Some(cause),
+            PageFaultKind::Drift(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
 
 impl purrdf_hash::error::StructuredError for PageFaultKind {
     purrdf_hash::error_visit! {
+        SourcePage{source,original,cause}=>"page-source"{
+            "source"=>Unsigned(u128::from(*source)), "original"=>Unsigned(u128::from(original.0)),
+            "cause"=>Value(match cause{
+                Ok(fault)=>purrdf_hash::error::ErrorValue::Cause(fault.as_ref()),
+                Err(error)=>purrdf_hash::error::ErrorValue::Cause(error),
+            }),
+        },
         Provider => "page-provider" {},
+        ProviderRead(cause) => "page-provider-read" {
+            "cause" => Value(cause.structured().map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Cause)),
+        },
+        InvalidNative(cause) => "page-invalid-native" {
+            "cause" => Value(cause.structured().map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Cause)),
+        },
         OutOfRange { index, count, subset } => "page-out-of-range" {
             "index" => Unsigned(*index as u128), "count" => Unsigned(*count as u128),
             "subset" => Boolean(*subset),
         },
         InvalidData => "page-invalid-data" {},
+        Drift(cause) => "page-drift" { "cause" => Cause(cause) },
         Summary(cause)=>"page-summary"{"cause"=>Cause(cause)},
         StaleGeneration { expected, actual } => "page-stale-generation" {
             "expected" => Unsigned(u128::from(expected.0)), "actual" => Unsigned(u128::from(actual.0)),
@@ -219,7 +354,7 @@ impl purrdf_hash::error::StructuredError for PageFault {
     purrdf_hash::error_visit! {
         @record self { page, kind, message } => "page-fault" {
             "page" => Unsigned(u128::from(self.page.0)),
-            "kind" => Record(&self.kind), "message" => Text(&self.message),
+            "kind" => Record(&self.kind), "message" => Message(&self.message),
         }
     }
 }
@@ -314,22 +449,13 @@ pub trait PageProvider: Send + Sync {
         Ok(())
     }
 
-    /// Materialize one page or return a typed operational failure.
-    fn materialize(&self, page: PageId) -> Result<PageMaterialization, PageFault>;
-
-    /// Materialize one page for an operation-scoped view.
-    ///
-    /// Implementations with native read errors can override this method to
-    /// retain their original causes.
+    /// Supply one page to sealing, cold verification, and direct or stacked queries.
     ///
     /// # Errors
-    /// Returns the original operational fault if the page cannot be read.
-    fn materialize_fallible(
-        &self,
-        page: PageId,
-    ) -> Result<PageMaterialization, super::PagedQueryError> {
-        Ok(self.materialize(page)?)
-    }
+    /// Return a [`PageFault`] with the original provider cause on failure.
+    /// Use [`PageFault::provider_read`] for boxed errors, [`PageFault::provider_native`]
+    /// for native causes and [`PageFault::invalid_native`] for invalid page data.
+    fn materialize(&self, page: PageId) -> Result<PageMaterialization, PageFault>;
 }
 
 /// The trivial reference provider: every page is already resident in memory.

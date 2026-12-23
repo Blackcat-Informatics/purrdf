@@ -114,6 +114,11 @@ pub(crate) fn native_error_with_message(
     with_native_cause(py, refused, diagnostic)
 }
 
+/// Present a native refusal directly as a Python value error with its typed fields.
+pub(crate) fn native_refusal(py: Python<'_>, cause: &impl purrdf_lex::error::NativeError) -> PyErr {
+    with_native_error(py, PyValueError::new_err(cause.to_string()), Some(cause))
+}
+
 /// Attach the shared native fields to an existing specialized exception.
 pub(crate) fn with_native_cause(
     py: Python<'_>,

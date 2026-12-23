@@ -458,11 +458,15 @@ where
     let mut coordinates = crate::sparql::coordinates::snapshot();
     let recording = crate::sparql::coordinates::RecordingScope::enter();
     let coordinate_failure = |error| {
-        rules::RulesError::Shapes(crate::error::ShapesError::Processor(
-            crate::error::ProcessorFailure::RuleCoordinates {
-                cause: Arc::new(error),
-            },
-        ))
+        let failure = match purrdf_lex::allocation::Shared::try_new(error) {
+            Ok(cause) => crate::error::ShapesError::Processor(
+                crate::error::ProcessorFailure::RuleCoordinates { cause },
+            ),
+            Err(cause) => crate::error::ShapesError::Processor(
+                crate::error::ProcessorFailure::RuleCoordinateStorage(cause),
+            ),
+        };
+        rules::RulesError::Shapes(failure)
     };
     let outcome = (|| {
         let dataset_law = options.dataset_law_for(shapes);
@@ -671,11 +675,15 @@ where
         for triple in &inferred {
             check_stop(stop, &usage)?;
             if let Err(why) = rdf_triple_check(triple) {
-                let origin = explanations
-                    .get(triple)
-                    .map_or(Origin::Data, |explanation| {
-                        Origin::Rule(explanation.rule.clone())
-                    });
+                let origin = match explanations.get(triple) {
+                    Some(explanation) => Origin::Rule(
+                        explanation
+                            .rule
+                            .try_clone()
+                            .map_err(crate::error::ShapesError::Storage)?,
+                    ),
+                    None => Origin::Data,
+                };
                 return Err(InvalidTriple::refusal(origin, triple, why).into());
             }
         }
@@ -730,11 +738,23 @@ where
             inference
         })
         .map_err(|cause| {
-            rules::RulesError::Execution(Box::new(rules::RuleExecutionError {
-                cause: Box::new(cause),
-                coordinates,
-            }))
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            memory
+                .boxed(cause)
+                .and_then(|cause| memory.boxed(rules::RuleExecutionError { cause, coordinates }))
+                .map_or_else(
+                    |error| crate::error::ShapesError::Storage(error).into(),
+                    rules::RulesError::Execution,
+                )
         })
+}
+
+fn stopped(error: EvalError) -> rules::RulesError {
+    Memory::new(&mut Resident).boxed(error).map_or_else(
+        |error| crate::error::ShapesError::Storage(error).into(),
+        |cause| rules::RulesError::Stopped { cause },
+    )
 }
 
 /// Keep publication cancellation on the same native stopped-error path.
@@ -743,9 +763,7 @@ fn check_stop(
     usage: &purrdf_datalog::seminaive::BudgetReport,
 ) -> Result<(), rules::RulesError> {
     if purrdf_core::governor::is_stopped(stop) {
-        return Err(rules::RulesError::Stopped {
-            cause: Box::new(EvalError::Stopped { report: *usage }),
-        });
+        return Err(stopped(EvalError::Stopped { report: *usage }));
     }
     Ok(())
 }
@@ -839,9 +857,7 @@ fn register_constants(codec: &Codec, rule: &super::ir::ElementRule) {
 /// limit) and the host's knob, or the described error.
 fn refusal(error: EvalError, set: &RuleSet<'_>, knobs: &rules::LimitKnobs) -> rules::RulesError {
     match &error {
-        EvalError::Stopped { .. } => rules::RulesError::Stopped {
-            cause: Box::new(error),
-        },
+        EvalError::Stopped { .. } => stopped(error),
         EvalError::Storage(error) => crate::error::ShapesError::Storage(*error).into(),
         EvalError::BudgetExhausted {
             resource: resource @ (BudgetResource::StoredFacts | BudgetResource::JoinSteps),
@@ -908,7 +924,7 @@ fn describe(error: &EvalError, set: &RuleSet<'_>) -> String {
         } => {
             let path: Vec<String> = cycle.iter().map(|&index| name(index)).collect();
             format!(
-                "the rule set is not stratifiable: {} depends on {} through a negation or a \
+                "the rule set is not stratifiable: {} depends on {} through negation, grouping or a \
                  run-once rule, inside the cycle {} -> {} (SPARQL 1.2 RL: \"there is no \
                  recursive dependency involving a closed dependency\")",
                 name(*rule),
@@ -1737,10 +1753,10 @@ enum Origin {
     Template(usize),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum InvalidPosition {
-    Subject(Term),
-    Predicate(Term),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InvalidPosition<T = Term> {
+    Subject(T),
+    Predicate(T),
 }
 
 impl purrdf_hash::error::StructuredError for Origin {
@@ -1772,17 +1788,23 @@ impl InvalidTriple {
     fn refusal(
         origin: Origin,
         terms: &[Term; 3],
-        why: InvalidPosition,
+        why: InvalidPosition<&Term>,
     ) -> crate::error::ShapesError {
         use crate::error::ShapesError;
 
-        Memory::new(&mut Resident)
-            .boxed(Self {
+        let retain = || {
+            let why = match why {
+                InvalidPosition::Subject(value) => InvalidPosition::Subject(value.try_clone()?),
+                InvalidPosition::Predicate(value) => InvalidPosition::Predicate(value.try_clone()?),
+            };
+            let [s, p, o] = terms;
+            Memory::new(&mut Resident).boxed(Self {
                 origin,
-                terms: terms.clone(),
+                terms: [s.try_clone()?, p.try_clone()?, o.try_clone()?],
                 why,
             })
-            .map_or_else(ShapesError::Storage, ShapesError::RuleTriple)
+        };
+        retain().map_or_else(ShapesError::Storage, ShapesError::RuleTriple)
     }
 }
 
@@ -1821,19 +1843,16 @@ impl std::fmt::Display for InvalidTriple {
 }
 
 /// RDF 1.2 Concepts §3.1 also constrains the subject of every nested triple term.
-fn rdf_triple_check(triple: &[Term; 3]) -> Result<(), InvalidPosition> {
-    let [subject, predicate, mut object] = triple.each_ref();
+fn rdf_triple_check(triple: &[Term; 3]) -> Result<(), InvalidPosition<&Term>> {
+    let [subject, predicate, object] = triple.each_ref();
     if !matches!(subject, Term::NamedNode(_) | Term::BlankNode(_)) {
-        return Err(InvalidPosition::Subject(subject.clone()));
+        return Err(InvalidPosition::Subject(subject));
     }
     if !matches!(predicate, Term::NamedNode(_)) {
-        return Err(InvalidPosition::Predicate(predicate.clone()));
+        return Err(InvalidPosition::Predicate(predicate));
     }
-    while let Term::Triple(inner) = object {
-        if !matches!(inner.subject, Term::NamedNode(_) | Term::BlankNode(_)) {
-            return Err(InvalidPosition::Subject(inner.subject.clone()));
-        }
-        object = &inner.object;
+    if let Some(subject) = super::ir::invalid_nested_subject(object) {
+        return Err(InvalidPosition::Subject(subject));
     }
     Ok(())
 }

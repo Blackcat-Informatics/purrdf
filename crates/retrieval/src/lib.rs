@@ -461,10 +461,10 @@ pub mod producer_contract {}
 #[doc(hidden)]
 pub mod fixture;
 
-pub use admission::{AdmissionEnvironment, AdmissionError, BoundMode};
+pub use admission::{AdmissionEnvironment, AdmissionError, BoundMode, PlanDefect};
 pub use candidate::{
-    CandidateDepths, CandidatePlan, CandidatePlanError, CompiledCandidates, compile_candidates,
-    plan_candidates,
+    CandidateDepths, CandidateEncodingError, CandidatePlan, CandidatePlanError, CompiledCandidates,
+    compile_candidates, plan_candidates,
 };
 pub use compile::{
     CompiledRead, CompiledRetrieval, PlannedResolution, ReadSchedule, StratumUnit, UnitError,
@@ -490,7 +490,7 @@ pub use id::{
     PLAN_ID_DOMAIN, PLAN_VERSION, PlanId,
 };
 pub use iri::{Iri, Term};
-pub use matching::PlacementError;
+pub use matching::{PlacementError, PlacementReason};
 pub use plan::{
     DepthCause, DepthInputs, Plan, PlanOrigin, ProducerBinding, ProducerDecision, RejectionReason,
     StatisticsEntries, StatisticsEntry, StatisticsSnapshot, UnservedReason, UnservedTerm,

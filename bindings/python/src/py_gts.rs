@@ -332,7 +332,12 @@ fn to_json_ld(
             base.as_deref(),
             &options,
         )
-        .map_err(|e| PyValueError::new_err(format!("json-ld-star serialization error: {e}")))?;
+        .map_err(|e| {
+            crate::py_store::presentation::native_value_error(
+                format!("json-ld-star serialization error: {e}"),
+                &e,
+            )
+        })?;
         String::from_utf8(outcome.bytes).map_err(|e| {
             PyValueError::new_err(format!("json-ld-star serialization produced non-utf8: {e}"))
         })
@@ -407,17 +412,30 @@ fn from_json_ld(
                 Some(&vocab),
             )
             .map(String::into_bytes)
-            .map_err(|e| PyValueError::new_err(format!("json-ld-star downcast error: {e}")));
+            .map_err(|e| {
+                crate::py_store::presentation::native_value_error(
+                    format!("json-ld-star downcast error: {e}"),
+                    &e,
+                )
+            });
         }
         let dataset = crate::native_codecs::jsonld::parse_jsonld(text.as_bytes(), base.as_deref())
-            .map_err(|e| PyValueError::new_err(format!("json-ld-star parse error: {e}")))?;
+            .map_err(|e| {
+                crate::py_store::presentation::native_value_error(
+                    format!("json-ld-star parse error: {e}"),
+                    &e,
+                )
+            })?;
         crate::serialize_dataset(
             &dataset,
             NativeRdfFormat::NQuads.media_type(),
             crate::SerializeGraph::Dataset,
         )
         .map_err(|e| {
-            PyValueError::new_err(format!("json-ld-star→n-quads serialization error: {e}"))
+            crate::py_store::presentation::native_value_error(
+                format!("json-ld-star→n-quads serialization error: {e}"),
+                &e,
+            )
         })
     })?;
     Ok(PyBytes::new(py, &nquads).unbind())
@@ -458,7 +476,12 @@ fn to_rdf_xml(
                 jsonld_options: None,
             },
         )
-        .map_err(|e| PyValueError::new_err(format!("rdf/xml serialization error: {e}")))?;
+        .map_err(|e| {
+            crate::py_store::presentation::native_value_error(
+                format!("rdf/xml serialization error: {e}"),
+                &e,
+            )
+        })?;
         String::from_utf8(outcome.bytes).map_err(|e| {
             PyValueError::new_err(format!("rdf/xml serialization produced non-utf8: {e}"))
         })
@@ -482,13 +505,23 @@ fn from_rdf_xml(py: Python<'_>, text: &str, base: Option<String>) -> PyResult<Py
             NativeRdfFormat::RdfXml.media_type(),
             base.as_deref(),
         )
-        .map_err(|e| PyValueError::new_err(format!("rdf/xml parse error: {e}")))?;
+        .map_err(|e| {
+            crate::py_store::presentation::native_value_error(
+                format!("rdf/xml parse error: {e}"),
+                &e,
+            )
+        })?;
         crate::serialize_dataset(
             &dataset,
             NativeRdfFormat::NQuads.media_type(),
             crate::SerializeGraph::Dataset,
         )
-        .map_err(|e| PyValueError::new_err(format!("rdf/xml→n-quads serialization error: {e}")))
+        .map_err(|e| {
+            crate::py_store::presentation::native_value_error(
+                format!("rdf/xml→n-quads serialization error: {e}"),
+                &e,
+            )
+        })
     })?;
     Ok(PyBytes::new(py, &nquads).unbind())
 }

@@ -205,21 +205,28 @@ impl Unifier {
     /// A later binding can restrict an earlier position through an alias.
     /// Check the common triple after unification. Every free variable can
     /// take an IRI, which is legal in each RDF position.
-    fn is_rdf_triple(&self, [subject, predicate, object]: &[Node; 3]) -> bool {
-        let subject_ok = match self.walk(subject) {
-            Node::Const(term) => term.is_subject(),
-            Node::Var(_) | Node::Fresh(_) => true,
-            Node::Triple(_) => false,
-        };
-        subject_ok
-            && matches!(
-                self.walk(predicate),
-                Node::Var(_) | Node::Const(Term::NamedNode(_))
-            )
-            && match self.walk(object) {
-                Node::Triple(parts) => self.is_rdf_triple(parts),
-                _ => true,
+    fn is_rdf_triple<'a>(&'a self, mut triple: &'a [Node; 3]) -> bool {
+        loop {
+            let [subject, predicate, object] = triple;
+            let subject_ok = match self.walk(subject) {
+                Node::Const(term) => term.is_subject(),
+                Node::Var(_) | Node::Fresh(_) => true,
+                Node::Triple(_) => false,
+            };
+            if !subject_ok
+                || !matches!(
+                    self.walk(predicate),
+                    Node::Var(_) | Node::Const(Term::NamedNode(_))
+                )
+            {
+                return false;
             }
+            match self.walk(object) {
+                Node::Triple(parts) => triple = parts,
+                Node::Const(term) => return super::ir::invalid_nested_subject(term).is_none(),
+                Node::Var(_) | Node::Fresh(_) => return true,
+            }
+        }
     }
 
     /// Whether variable `index` occurs in `node`.

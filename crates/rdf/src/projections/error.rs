@@ -89,6 +89,12 @@ enum InvalidInput {
         value: String,
         cause: purrdf_iri::IriError,
     },
+    Resolution {
+        field: &'static str,
+        base: String,
+        reference: String,
+        cause: purrdf_iri::IriError,
+    },
     Language {
         tag: String,
         cause: purrdf_iri::langtag::LanguageTagError,
@@ -117,6 +123,7 @@ impl fmt::Display for InvalidInput {
                     cause.fmt(f)
                 }
             }
+            Self::Resolution { field, cause, .. } => write!(f, "invalid {field}: {cause}"),
             Self::Language { tag, cause } => write!(f, "invalid language tag {tag:?}: {cause}"),
             Self::Xml { format, cause } => match cause {
                 crate::nesting::XmlReadError::TooDeep { depth, .. } => write!(
@@ -135,7 +142,7 @@ impl fmt::Display for InvalidInput {
 impl std::error::Error for InvalidInput {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Iri { cause, .. } => Some(cause),
+            Self::Iri { cause, .. } | Self::Resolution { cause, .. } => Some(cause),
             Self::Language { cause, .. } => Some(cause),
             Self::Xml { cause, .. } => Some(cause),
         }
@@ -149,6 +156,10 @@ impl purrdf_hash::error::StructuredError for InvalidInput {
         },
         Iri { field, value, cause } => "projection-invalid-iri" {
             "field" => Text(field), "value" => Text(value), "cause" => Cause(cause)
+        },
+        Resolution { field, base, reference, cause } => "projection-iri-resolution" {
+            "field" => Code(field), "base" => Text(base),
+            "reference" => Text(reference), "cause" => Cause(cause)
         },
         Language { tag, cause } => "projection-invalid-language" {
             "tag" => Text(tag), "cause" => Cause(cause)
@@ -286,6 +297,28 @@ impl ProjectionError {
         )
     }
 
+    pub(super) fn resolution(
+        kind: ProjectionErrorKind,
+        field: &'static str,
+        base: &str,
+        reference: &str,
+        cause: purrdf_iri::IriError,
+    ) -> Self {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        Self::invalid_input(
+            kind,
+            memory.string(base).and_then(|base| {
+                Ok(InvalidInput::Resolution {
+                    field,
+                    base,
+                    reference: memory.string(reference)?,
+                    cause,
+                })
+            }),
+        )
+    }
+
     pub(crate) fn invalid_language(
         tag: &str,
         cause: purrdf_iri::langtag::LanguageTagError,
@@ -406,6 +439,7 @@ impl ProjectionError {
             Some(ProjectionCause::Diagnostic(_)) => "RDF diagnostic",
             Some(ProjectionCause::Input(input)) => match &**input {
                 InvalidInput::Iri { field, .. } => field,
+                InvalidInput::Resolution { field, .. } => field,
                 InvalidInput::Language { .. } => "language",
                 InvalidInput::Xml { format, .. } => format,
             },

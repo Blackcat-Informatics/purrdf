@@ -468,6 +468,12 @@ fn an_index_that_moves_under_the_read_is_refused_when_the_read_settles() {
     assert_eq!(stratum, strata()[0].as_str(), "the moving stratum is named");
     let witness = purrdf_testkit::error_capture::Capture::read(&error).child("reason");
     assert_eq!(witness.code, "retrieval-witness-generations");
+    let entries = witness.child("witness").records("attestations");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].records("generations").len(), 2);
+    assert!(
+        matches!(entries[0].field("invocations"),purrdf_hash::error::ErrorValue::Unsigned(n) if n>=2)
+    );
     assert!(matches!(
         witness.field("count"),
         purrdf_hash::error::ErrorValue::Unsigned(2)

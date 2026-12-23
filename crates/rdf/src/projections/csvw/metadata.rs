@@ -14,7 +14,7 @@ use purrdf_core::RdfTextDirection;
 use purrdf_iri::BaseIri;
 use purrdf_iri::langtag::identity_fold;
 
-use super::super::{ProjectionError, validate_absolute_iri};
+use super::super::{ProjectionError, ProjectionErrorKind, validate_absolute_iri};
 use super::config::{CsvwConfig, CsvwContext};
 use super::input::{CsvwAction, CsvwInput, CsvwWarning, CsvwWarningKind};
 use super::model::{
@@ -1463,8 +1463,14 @@ fn parse_context_object(
                 // resolves against the base already in force, so this REBINDS rather than
                 // replaces — and the rebound value is still a checked `BaseIri`.
                 *base_iri = base_iri.rebind(reference).map_err(|error| {
-                    ProjectionError::syntax(format!("invalid CSVW context base: {error}"))
-                        .at_path(resource)
+                    ProjectionError::resolution(
+                        ProjectionErrorKind::Syntax,
+                        "CSVW context base",
+                        base_iri.as_str(),
+                        reference,
+                        error,
+                    )
+                    .at_path(resource)
                 })?;
             }
             "@language" => {
@@ -1544,12 +1550,22 @@ fn parse_context_object(
 /// The output check stays, because it is a DIFFERENT check: [`validate_absolute_iri`]
 /// runs the RFC-3987 term-position grammar the IR interns under, which resolution alone
 /// does not guarantee.
-fn resolve_iri(base: &BaseIri, reference: &str, role: &str) -> Result<String, ProjectionError> {
-    let resolved = base
-        .resolve(reference)
-        .map_err(|error| ProjectionError::syntax(format!("invalid {role}: {error}")))?;
+fn resolve_iri(
+    base: &BaseIri,
+    reference: &str,
+    role: &'static str,
+) -> Result<String, ProjectionError> {
+    let resolved = base.resolve(reference).map_err(|error| {
+        ProjectionError::resolution(
+            ProjectionErrorKind::Syntax,
+            role,
+            base.as_str(),
+            reference,
+            error,
+        )
+    })?;
     validate_absolute_iri(resolved.as_str(), role)?;
-    Ok(resolved.as_str().to_owned())
+    Ok(resolved.into_text())
 }
 
 /// The document's own retrieval IRI as a checked base.
@@ -1559,11 +1575,8 @@ fn resolve_iri(base: &BaseIri, reference: &str, role: &str) -> Result<String, Pr
 /// configuration error naming the resource rather than a resolution failure blamed on
 /// some reference further down the document.
 fn document_base(resource: &str) -> Result<BaseIri, ProjectionError> {
-    BaseIri::parse(resource).map_err(|error| {
-        ProjectionError::configuration(format!(
-            "CSVW resource `{resource}` is not a usable document base: {error}"
-        ))
-    })
+    BaseIri::parse(resource)
+        .map_err(|error| ProjectionError::invalid_iri("CSVW resource", resource, error))
 }
 
 fn parse_optional_id(

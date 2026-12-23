@@ -1085,7 +1085,8 @@ fn verify_parts_rejects_a_summary_that_disagrees_with_page_content() {
         .expect_err("drifted content must not certify");
     match error {
         PagedFreezeError::SummaryDrift {
-            page: PageId(0), ..
+            page: PageId(0),
+            cause: purrdf_core::PageDrift::Field(purrdf_core::PageSummaryField::GraphBaseRows),
         } => {}
         other => panic!("expected a typed summary-drift error naming page 0, got: {other}"),
     }
@@ -1204,11 +1205,24 @@ fn a_query_over_a_drifted_warm_restart_refuses_with_typed_sticky_invalid_data() 
     match &error {
         PagedQueryError::InvalidData {
             page: PageId(0),
-            message,
-        } => assert!(
-            message.contains("no longer matches the summary it was sealed with"),
-            "the refusal must say what drifted, got: {message}"
-        ),
+            cause:
+                purrdf_core::PageDataError::Drift(purrdf_core::PageDrift::Digest {
+                    expected,
+                    actual,
+                    field,
+                }),
+        } => {
+            assert_ne!(expected, actual);
+            assert_eq!(
+                *field,
+                Ok(cfg!(debug_assertions).then_some(purrdf_core::PageSummaryField::GraphBaseRows))
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("no longer matches the summary it was sealed with")
+            );
+        }
         other => panic!("expected a typed invalid-data refusal naming page 0, got: {other}"),
     }
     assert_eq!(evidence.requested_pages, vec![PageId(0)]);
@@ -1296,15 +1310,16 @@ fn the_same_query_over_an_honest_warm_restart_still_completes() {
         .expect("and the explicitly-paid pass agrees");
 }
 
-struct MismatchedGenerationProvider {
+struct DescriptorProvider {
     page: Arc<RdfDataset>,
     current: PageGeneration,
     materialized: PageGeneration,
+    pages: u64,
 }
 
-impl PageProvider for MismatchedGenerationProvider {
+impl PageProvider for DescriptorProvider {
     fn page_count(&self) -> u64 {
-        1
+        self.pages
     }
 
     fn generation(&self) -> PageGeneration {
@@ -1324,11 +1339,34 @@ impl PageProvider for MismatchedGenerationProvider {
 }
 
 #[test]
+fn seal_admits_the_page_table_before_materializing() {
+    let provider = |pages| {
+        Arc::new(DescriptorProvider {
+            page: build_page(&[(iri("s"), iri("p"), iri("o"))]).unwrap(),
+            current: PageGeneration(7),
+            materialized: PageGeneration(7),
+            pages,
+        })
+    };
+    PagedDataset::from_provider(provider(1))
+        .unwrap()
+        .verify_parts()
+        .unwrap();
+    assert!(matches!(
+        PagedDataset::from_provider(provider(u64::MAX)),
+        Err(PagedFreezeError::Storage(
+            purrdf_lex::allocation::StorageError::SizeOverflow
+        ))
+    ));
+}
+
+#[test]
 fn seal_rejects_a_typed_generation_mismatch() {
-    let provider = Arc::new(MismatchedGenerationProvider {
+    let provider = Arc::new(DescriptorProvider {
         page: build_page(&[(iri("s"), iri("p"), iri("o"))]).expect("authored fixture"),
         current: PageGeneration(7),
         materialized: PageGeneration(8),
+        pages: 1,
     });
     let error = PagedDataset::from_provider(provider).expect_err("stale page must not seal");
     match error {

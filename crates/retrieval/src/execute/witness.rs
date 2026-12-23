@@ -61,11 +61,7 @@ impl purrdf_hash::error::StructuredError for WitnessError {
             Problem::Relations(witness) => {
                 visitor.variant("retrieval-witness-relations");
                 visitor.value(Some("count"), ErrorValue::Unsigned(witness.len() as u128));
-                visitor.begin_list(Some("relations"), witness.len());
-                for (name, _) in witness.iter() {
-                    visitor.value(None, ErrorValue::Iri(name));
-                }
-                visitor.end_list();
+                visitor.value(Some("witness"), ErrorValue::Record(witness));
             }
             Problem::Generations(witness, count) | Problem::Incompleteness(witness, count) => {
                 visitor.variant(if matches!(self.0, Problem::Generations(..)) {
@@ -74,18 +70,9 @@ impl purrdf_hash::error::StructuredError for WitnessError {
                     "retrieval-witness-incompleteness"
                 });
                 visitor.value(Some("count"), ErrorValue::Unsigned(*count as u128));
-                for (name, attested) in witness.iter() {
+                visitor.value(Some("witness"), ErrorValue::Record(witness));
+                if let Some((name, _)) = witness.iter().next() {
                     visitor.value(Some("relation"), ErrorValue::Iri(name));
-                    let generations = attested
-                        .generations
-                        .iter()
-                        .map(|generation| ErrorValue::Record(generation));
-                    purrdf_hash::error::visit_list(visitor, Some("generations"), generations);
-                    let reasons = attested
-                        .incompleteness
-                        .iter()
-                        .map(|reason| ErrorValue::Message(reason.as_str()));
-                    purrdf_hash::error::visit_list(visitor, Some("incompleteness"), reasons);
                 }
             }
             Problem::Governor(tripped) => {

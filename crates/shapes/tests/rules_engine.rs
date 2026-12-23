@@ -1631,6 +1631,7 @@ fn element_rule(id: &str, head: Vec<TriplePattern>, body: Vec<Element>) -> IrRul
         id: iri(id),
         body: IrRuleBody::Elements(ElementRule {
             draft: srl::Draft::default(),
+            base_iri: None,
             head,
             body,
             data: false,

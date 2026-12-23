@@ -47,10 +47,392 @@ const RESERVED_PROFILE_KEYS: &[&str] = &[
     "path",
 ];
 
-purrdf_lex::message_error! {
-    /// A typed hard failure from OKF configuration, parsing, lifting, or writing.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct OkfError, detail;
+/// A typed failure from OKF configuration, parsing, lifting or writing.
+#[derive(Clone, Debug)]
+pub struct OkfError {
+    detail: String,
+    reason: OkfReason,
+}
+
+#[derive(Clone, Debug)]
+enum LimitResource {
+    Bytes(&'static str),
+    Count(&'static str),
+}
+#[derive(Clone, Debug)]
+enum OkfReason {
+    Message,
+    Term {
+        index: usize,
+        role: &'static str,
+    },
+    Native(Box<OkfNative>),
+    DuplicateResource {
+        path: String,
+        first_path: String,
+        iri: String,
+    },
+    DanglingLink {
+        path: String,
+        target: String,
+        resolved: String,
+        ordinal: usize,
+    },
+    Link {
+        code: &'static str,
+        path: String,
+        target: String,
+        offset: Option<usize>,
+    },
+    Path {
+        code: &'static str,
+        path: String,
+    },
+    Field {
+        code: &'static str,
+        path: String,
+        key: String,
+    },
+    Limit {
+        resource: LimitResource,
+        path: String,
+        actual: usize,
+        maximum: usize,
+    },
+    Number {
+        code: &'static str,
+        lexical: String,
+        replacement: Option<String>,
+    },
+    Storage(purrdf_lex::allocation::StorageError),
+}
+
+#[derive(Clone, Debug)]
+struct OkfNative {
+    context: Context,
+    cause: purrdf_lex::allocation::NativeCause,
+}
+
+#[derive(Clone, Debug)]
+enum Context {
+    Iri { label: String, value: String },
+    Frontmatter { path: String },
+    Timestamp { path: String, text: String },
+    Literal { datatype: String, lexical: String },
+    Decimal { lexical: String },
+    Json { lexical: String },
+    Number,
+    Sink,
+}
+
+impl OkfError {
+    /// An error whose whole message is `detail`.
+    pub fn new(detail: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            reason: OkfReason::Message,
+        }
+    }
+
+    /// The human-readable message, verbatim.
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    fn retain(
+        detail: String,
+        payload: impl FnOnce(
+            &mut purrdf_lex::allocation::Memory<'_, purrdf_lex::allocation::Resident>,
+        ) -> Result<OkfReason, purrdf_lex::allocation::StorageError>,
+    ) -> Self {
+        match payload(&mut purrdf_lex::allocation::Memory::new(
+            &mut purrdf_lex::allocation::Resident,
+        )) {
+            Ok(reason) => Self { detail, reason },
+            Err(storage) => Self {
+                detail: storage.to_string(),
+                reason: OkfReason::Storage(storage),
+            },
+        }
+    }
+
+    fn limit(
+        detail: String,
+        resource: LimitResource,
+        path: &str,
+        actual: usize,
+        maximum: usize,
+    ) -> Self {
+        Self::retain(detail, |m| {
+            Ok(OkfReason::Limit {
+                resource,
+                path: m.string(path)?,
+                actual,
+                maximum,
+            })
+        })
+    }
+
+    fn path(detail: String, code: &'static str, path: &str) -> Self {
+        Self::retain(detail, |m| {
+            Ok(OkfReason::Path {
+                code,
+                path: m.string(path)?,
+            })
+        })
+    }
+    fn field(detail: String, code: &'static str, path: &str, key: &str) -> Self {
+        Self::retain(detail, |m| {
+            Ok(OkfReason::Field {
+                code,
+                path: m.string(path)?,
+                key: m.string(key)?,
+            })
+        })
+    }
+    fn number(
+        detail: String,
+        code: &'static str,
+        lexical: &str,
+        replacement: Option<String>,
+    ) -> Self {
+        Self::retain(detail, |m| {
+            Ok(OkfReason::Number {
+                code,
+                lexical: m.string(lexical)?,
+                replacement,
+            })
+        })
+    }
+
+    fn link(
+        detail: String,
+        code: &'static str,
+        path: &str,
+        target: &str,
+        offset: Option<usize>,
+    ) -> Self {
+        Self::retain(detail, |m| {
+            Ok(OkfReason::Link {
+                code,
+                path: m.string(path)?,
+                target: m.string(target)?,
+                offset,
+            })
+        })
+    }
+
+    fn term(detail: String, index: usize, role: &'static str) -> Self {
+        Self {
+            detail,
+            reason: OkfReason::Term { index, role },
+        }
+    }
+
+    fn native(
+        detail: String,
+        error: impl purrdf_hash::error::NativeError + 'static,
+        context: impl FnOnce(
+            &mut purrdf_lex::allocation::Memory<'_, purrdf_lex::allocation::Resident>,
+        ) -> Result<Context, purrdf_lex::allocation::StorageError>,
+    ) -> Self {
+        Self::retain(detail, |memory| {
+            let context = context(memory)?;
+            let cause = purrdf_lex::allocation::retain_native_cause(error)?;
+            memory
+                .boxed(OkfNative { context, cause })
+                .map(OkfReason::Native)
+        })
+    }
+
+    fn decimal(
+        detail: String,
+        lexical: &str,
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        Self::native(detail, error, |memory| {
+            Ok(Context::Decimal {
+                lexical: memory.string(lexical)?,
+            })
+        })
+    }
+    fn literal(
+        detail: String,
+        datatype: &str,
+        lexical: &str,
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        Self::native(detail, error, |memory| {
+            Ok(Context::Literal {
+                datatype: memory.string(datatype)?,
+                lexical: memory.string(lexical)?,
+            })
+        })
+    }
+
+    fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+        match &self.reason {
+            OkfReason::Native(native) => Some(&**native.cause),
+            OkfReason::Storage(storage) => Some(storage),
+            OkfReason::Message
+            | OkfReason::Term { .. }
+            | OkfReason::DuplicateResource { .. }
+            | OkfReason::DanglingLink { .. }
+            | OkfReason::Link { .. }
+            | OkfReason::Field { .. }
+            | OkfReason::Number { .. }
+            | OkfReason::Limit { .. }
+            | OkfReason::Path { .. } => None,
+        }
+    }
+}
+
+impl PartialEq for OkfError {
+    fn eq(&self, other: &Self) -> bool {
+        self.detail == other.detail
+    }
+}
+impl Eq for OkfError {}
+
+impl std::fmt::Display for OkfError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.detail())
+    }
+}
+
+purrdf_hash::error_sources!(OkfError,native native_cause);
+
+impl purrdf_hash::error::StructuredError for OkfError {
+    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+        use purrdf_hash::error::ErrorValue;
+        match &self.reason {
+            OkfReason::Message => {
+                visitor.variant("message-OkfError");
+                visitor.value(Some("detail"), ErrorValue::Message(self.detail()));
+            }
+            OkfReason::Term { index, role } => {
+                visitor.variant("okf-writer-term");
+                visitor.value(Some("index"), ErrorValue::Unsigned(*index as u128));
+                visitor.value(Some("role"), ErrorValue::Code(role));
+            }
+            OkfReason::DuplicateResource {
+                path,
+                first_path,
+                iri,
+            } => {
+                visitor.variant("okf-duplicate-resource");
+                visitor.value(Some("path"), ErrorValue::Text(path));
+                visitor.value(Some("first_path"), ErrorValue::Text(first_path));
+                visitor.value(Some("iri"), ErrorValue::Iri(iri));
+            }
+            OkfReason::DanglingLink {
+                path,
+                target,
+                resolved,
+                ordinal,
+            } => {
+                visitor.variant("okf-dangling-link");
+                visitor.value(Some("path"), ErrorValue::Text(path));
+                visitor.value(Some("target"), ErrorValue::Text(target));
+                visitor.value(Some("resolved"), ErrorValue::Text(resolved));
+                visitor.value(Some("ordinal"), ErrorValue::Unsigned(*ordinal as u128));
+            }
+            OkfReason::Link {
+                code,
+                path,
+                target,
+                offset,
+            } => {
+                visitor.variant(code);
+                visitor.value(Some("path"), ErrorValue::Text(path));
+                visitor.value(Some("target"), ErrorValue::Text(target));
+                visitor.value(
+                    Some("offset"),
+                    offset.map_or(ErrorValue::Absent, |n| ErrorValue::ByteCount(n as u128)),
+                );
+            }
+            OkfReason::Path { code, path } => {
+                visitor.variant(code);
+                visitor.value(Some("path"), ErrorValue::Text(path));
+            }
+            OkfReason::Field { code, path, key } => {
+                visitor.variant(code);
+                visitor.value(Some("path"), ErrorValue::Text(path));
+                visitor.value(Some("key"), ErrorValue::Text(key));
+            }
+            OkfReason::Number {
+                code,
+                lexical,
+                replacement,
+            } => {
+                visitor.variant(code);
+                visitor.value(Some("lexical"), ErrorValue::Text(lexical));
+                visitor.value(
+                    Some("replacement"),
+                    replacement
+                        .as_deref()
+                        .map_or(ErrorValue::Absent, ErrorValue::Text),
+                );
+            }
+            OkfReason::Limit {
+                resource,
+                path,
+                actual,
+                maximum,
+            } => {
+                visitor.variant("okf-limit");
+                let (resource, bytes) = match resource {
+                    LimitResource::Bytes(code) => (*code, true),
+                    LimitResource::Count(code) => (*code, false),
+                };
+                visitor.value(Some("resource"), ErrorValue::Code(resource));
+                visitor.value(Some("path"), ErrorValue::Text(path));
+                let quantity = if bytes {
+                    ErrorValue::ByteCount
+                } else {
+                    ErrorValue::Unsigned
+                };
+                visitor.value(Some("actual"), quantity(*actual as u128));
+                visitor.value(Some("maximum"), quantity(*maximum as u128));
+            }
+            OkfReason::Storage(_) => visitor.variant("okf-storage"),
+            OkfReason::Native(native) => match &native.context {
+                Context::Iri { label, value } => {
+                    visitor.variant("okf-iri");
+                    visitor.value(Some("label"), ErrorValue::Text(label));
+                    visitor.value(Some("value"), ErrorValue::Iri(value));
+                }
+                Context::Frontmatter { path } => {
+                    visitor.variant("okf-frontmatter");
+                    visitor.value(Some("path"), ErrorValue::Text(path));
+                }
+                Context::Timestamp { path, text } => {
+                    visitor.variant("okf-timestamp");
+                    visitor.value(Some("path"), ErrorValue::Text(path));
+                    visitor.value(Some("lexical"), ErrorValue::Text(text));
+                }
+                Context::Literal { datatype, lexical } => {
+                    visitor.variant("okf-literal");
+                    visitor.value(Some("datatype"), ErrorValue::Iri(datatype));
+                    visitor.value(Some("lexical"), ErrorValue::Text(lexical));
+                }
+                Context::Decimal { lexical } => {
+                    visitor.variant("okf-decimal");
+                    visitor.value(Some("lexical"), ErrorValue::Text(lexical));
+                }
+                Context::Json { lexical } => {
+                    visitor.variant("okf-json");
+                    visitor.value(Some("lexical"), ErrorValue::Text(lexical));
+                }
+                Context::Number => visitor.variant("okf-number"),
+                Context::Sink => visitor.variant("okf-event-sink"),
+            },
+        }
+        if let Some(cause) = self.native_cause() {
+            visitor.value(Some("cause"), ErrorValue::Cause(cause));
+        }
+    }
 }
 
 pub(super) fn decimal_lexical_from_f64(value: f64) -> Result<String, OkfError> {
@@ -68,9 +450,11 @@ fn expand_decimal_exponent(lexical: &str) -> Result<String, OkfError> {
     };
     let (mantissa, exponent) = lexical.split_at(exponent_offset);
     let exponent = exponent[1..].parse::<i32>().map_err(|error| {
-        OkfError::new(format!(
-            "invalid internal OKF decimal exponent `{lexical}`: {error}"
-        ))
+        OkfError::decimal(
+            format!("invalid internal OKF decimal exponent `{lexical}`: {error}"),
+            lexical,
+            error,
+        )
     })?;
     let (sign, unsigned) = if let Some(unsigned) = mantissa.strip_prefix('-') {
         ("-", unsigned)
@@ -326,29 +710,45 @@ impl OkfBundle {
         let document = document.into();
         validate_relative_markdown_path(&path)?;
         if self.documents.contains_key(&path) {
-            return Err(OkfError::new(format!(
-                "duplicate OKF document path `{path}`"
-            )));
+            return Err(OkfError::path(
+                format!("duplicate OKF document path `{path}`"),
+                "okf-duplicate-path",
+                &path,
+            ));
         }
         if self.documents.len() >= MAX_OKF_DOCUMENTS {
-            return Err(OkfError::new(format!(
-                "OKF bundle exceeds the {MAX_OKF_DOCUMENTS}-document limit"
-            )));
+            return Err(OkfError::limit(
+                format!("OKF bundle exceeds the {MAX_OKF_DOCUMENTS}-document limit"),
+                LimitResource::Count("documents"),
+                &path,
+                self.documents.len() + 1,
+                MAX_OKF_DOCUMENTS,
+            ));
         }
         if document.len() > MAX_OKF_DOCUMENT_BYTES {
-            return Err(OkfError::new(format!(
-                "OKF document `{path}` is {} bytes; limit is {MAX_OKF_DOCUMENT_BYTES}",
-                document.len()
-            )));
+            return Err(OkfError::limit(
+                format!(
+                    "OKF document `{path}` is {} bytes; limit is {MAX_OKF_DOCUMENT_BYTES}",
+                    document.len()
+                ),
+                LimitResource::Bytes("document-bytes"),
+                &path,
+                document.len(),
+                MAX_OKF_DOCUMENT_BYTES,
+            ));
         }
         let total = self
             .total_bytes
             .checked_add(document.len())
             .ok_or_else(|| OkfError::new("OKF bundle byte count overflow"))?;
         if total > MAX_OKF_BUNDLE_BYTES {
-            return Err(OkfError::new(format!(
-                "OKF bundle is {total} bytes; limit is {MAX_OKF_BUNDLE_BYTES}"
-            )));
+            return Err(OkfError::limit(
+                format!("OKF bundle is {total} bytes; limit is {MAX_OKF_BUNDLE_BYTES}"),
+                LimitResource::Bytes("bundle-bytes"),
+                &path,
+                total,
+                MAX_OKF_BUNDLE_BYTES,
+            ));
         }
         self.total_bytes = total;
         self.documents.insert(path, document);
@@ -399,13 +799,23 @@ pub struct OkfReadOutcome {
 
 pub(super) fn validate_relative_markdown_path(path: &str) -> Result<(), OkfError> {
     if path.is_empty() {
-        return Err(OkfError::new("OKF document path must not be empty"));
+        return Err(OkfError::path(
+            "OKF document path must not be empty".to_owned(),
+            "okf-path-empty",
+            path,
+        ));
     }
     if path.len() > MAX_OKF_PATH_BYTES {
-        return Err(OkfError::new(format!(
-            "OKF document path is {} bytes; limit is {MAX_OKF_PATH_BYTES}",
-            path.len()
-        )));
+        return Err(OkfError::limit(
+            format!(
+                "OKF document path is {} bytes; limit is {MAX_OKF_PATH_BYTES}",
+                path.len()
+            ),
+            LimitResource::Bytes("path-bytes"),
+            path,
+            path.len(),
+            MAX_OKF_PATH_BYTES,
+        ));
     }
     if path.starts_with('/')
         || path.contains('\\')
@@ -414,16 +824,22 @@ pub(super) fn validate_relative_markdown_path(path: &str) -> Result<(), OkfError
             .split('/')
             .any(|component| component.is_empty() || component == "." || component == "..")
     {
-        return Err(OkfError::new(format!("unsafe OKF relative path `{path}`")));
+        return Err(OkfError::path(
+            format!("unsafe OKF relative path `{path}`"),
+            "okf-path-unsafe",
+            path,
+        ));
     }
     if std::path::Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
         != Some("md")
     {
-        return Err(OkfError::new(format!(
-            "OKF document path `{path}` must end in `.md`"
-        )));
+        return Err(OkfError::path(
+            format!("OKF document path `{path}` must end in `.md`"),
+            "okf-path-extension",
+            path,
+        ));
     }
     Ok(())
 }
@@ -439,10 +855,19 @@ pub(super) fn validate_absolute_iri(label: &str, value: &str) -> Result<(), OkfE
     purrdf_iri::BaseIri::parse(value)
         .map(|_| ())
         .map_err(|error| {
-            OkfError::new(format!(
-                "{label} `{value}` must be an absolute IRI: {}: {error}",
-                error.diagnostic_code()
-            ))
+            OkfError::native(
+                format!(
+                    "{label} `{value}` must be an absolute IRI: {}: {error}",
+                    error.diagnostic_code()
+                ),
+                error,
+                |memory| {
+                    Ok(Context::Iri {
+                        label: memory.string(label)?,
+                        value: memory.string(value)?,
+                    })
+                },
+            )
         })
 }
 

@@ -17,11 +17,99 @@ use crate::plan::{PlanOrigin, PlanParts, ProducerBinding, ProducerDecision, Unse
 use crate::request::RequestTerm;
 use crate::statistics::Statistics;
 use purrdf_core::{FastHasher, FastMap};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_sparql_eval::{PropertyFunctionRegistry, RegistryId};
 use std::collections::BTreeMap;
 
+/// A contradiction in a decoded candidate plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CandidateEncodingError {
+    /// The plan names a different kind of read.
+    ReadKind {
+        /// Kind supplied by the encoded plan.
+        actual: String,
+    },
+    /// Row declarations must be strictly increasing in stratum order.
+    RowOrder {
+        /// Preceding stratum IRI.
+        previous: String,
+        /// Current stratum IRI.
+        current: String,
+        /// Zero-based declaration number.
+        index: u64,
+    },
+    /// A single stratum selects two producers.
+    DuplicateBinding {
+        /// Repeated stratum IRI.
+        stratum: String,
+        /// First producer IRI.
+        first: String,
+        /// Second producer IRI.
+        second: String,
+    },
+    /// A binding has no matching row declaration.
+    MissingRows {
+        /// Stratum IRI.
+        stratum: String,
+        /// Producer IRI.
+        producer: String,
+    },
+    /// The declarations cover more strata than the plan selects.
+    ExtraRows {
+        /// First unselected stratum in canonical order.
+        stratum: String,
+        /// Row count attributed to that stratum.
+        rows: u64,
+        /// Number of row declarations.
+        declared: usize,
+        /// Number of strata in the selected bindings.
+        selected: usize,
+    },
+    /// The plan derives an independent work depth from statistics.
+    Statistics {
+        /// Number of derived depths.
+        derivations: usize,
+        /// Number of statistics entries.
+        entries: usize,
+    },
+}
+impl purrdf_hash::error::StructuredError for CandidateEncodingError {
+    purrdf_hash::error_visit! {
+        ReadKind{actual}=>"candidate-read-kind"{"actual"=>Text(actual),"expected"=>Code(CANDIDATE_KIND)},
+        RowOrder{previous,current,index}=>"candidate-row-order"{"previous"=>Iri(previous),"current"=>Iri(current),"index"=>Unsigned(u128::from(*index))},
+        DuplicateBinding{stratum,first,second}=>"candidate-duplicate-binding"{"stratum"=>Iri(stratum),"first"=>Iri(first),"second"=>Iri(second)},
+        MissingRows{stratum,producer}=>"candidate-missing-rows"{"stratum"=>Iri(stratum),"producer"=>Iri(producer)},
+        ExtraRows{stratum,rows,declared,selected}=>"candidate-extra-rows"{"stratum"=>Iri(stratum),"rows"=>Unsigned(u128::from(*rows)),"declared"=>Unsigned(*declared as u128),"selected"=>Unsigned(*selected as u128)},
+        Statistics{derivations,entries}=>"candidate-statistics"{"derivations"=>Unsigned(*derivations as u128),"entries"=>Unsigned(*entries as u128)},
+    }
+}
+impl std::error::Error for CandidateEncodingError {}
+impl std::fmt::Display for CandidateEncodingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadKind { .. } => f.write_str("the encoding names another read kind"),
+            Self::RowOrder { .. } => {
+                f.write_str("declared row-bound strata are not strictly ascending")
+            }
+            Self::DuplicateBinding { stratum, .. } => {
+                write!(f, "stratum {stratum} has two producer bindings")
+            }
+            Self::MissingRows { stratum, .. } => {
+                write!(f, "stratum {stratum} has no invocation row declaration")
+            }
+            Self::ExtraRows { .. } => f.write_str("row declarations name unselected strata"),
+            Self::Statistics { .. } => {
+                f.write_str("independent work depths record no statistical depth derivation")
+            }
+        }
+    }
+}
+
+const CANDIDATE_KIND: &str = "candidate-union";
+
 /// A refusal of caller-supplied per-stratum work depths or candidate planning.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CandidatePlanError {
     /// The original matching, placement or canonical reader refused.
     Plan(PlanError),
@@ -52,8 +140,10 @@ pub enum CandidatePlanError {
     /// A decoded candidate plan contradicts its own production records.
     InvalidEncoding {
         /// The precise contradiction.
-        reason: String,
+        reason: CandidateEncodingError,
     },
+    /// Diagnostic storage was refused before the plan could be reported.
+    Storage(StorageError),
 }
 
 impl purrdf_hash::error::StructuredError for CandidatePlanError {
@@ -63,7 +153,8 @@ impl purrdf_hash::error::StructuredError for CandidatePlanError {
         DuplicateDepth { stratum } => "candidate-duplicate-depth" { "stratum" => Iri(stratum.as_str()) },
         MissingDepth { stratum } => "candidate-missing-depth" { "stratum" => Iri(stratum.as_str()) },
         UnexpectedDepth { stratum } => "candidate-unexpected-depth" { "stratum" => Iri(stratum.as_str()) },
-        InvalidEncoding { reason } => "candidate-invalid-encoding" { "reason" => Text(reason) },
+        InvalidEncoding { reason } => "candidate-invalid-encoding" { "reason" => Cause(reason) },
+        Storage(cause)=>"candidate-storage"{"cause"=>Cause(cause)},
     }
 }
 
@@ -71,6 +162,7 @@ impl std::fmt::Display for CandidatePlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Plan(error) => error.fmt(f),
+            Self::Storage(error) => error.fmt(f),
             Self::DepthWithoutProbe {
                 stratum,
                 requested,
@@ -98,11 +190,28 @@ impl std::error::Error for CandidatePlanError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Plan(error) => Some(error),
+            Self::InvalidEncoding { reason } => Some(reason),
+            Self::Storage(error) => Some(error),
             _ => None,
         }
     }
 }
-purrdf_lex::variant_from!(CandidatePlanError { Plan(PlanError) });
+purrdf_lex::variant_from!(CandidatePlanError { Plan(PlanError),Storage(StorageError) });
+impl CandidatePlanError {
+    fn invalid(
+        build: impl FnOnce(&mut Memory<'_, Resident>) -> Result<CandidateEncodingError, StorageError>,
+    ) -> Self {
+        build(&mut Memory::new(&mut Resident))
+            .map_or_else(Self::Storage, |reason| Self::InvalidEncoding { reason })
+    }
+}
+
+fn retained_stratum(stratum: &Iri) -> Result<Box<Iri>, StorageError> {
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let iri = stratum.as_kernel_iri().clone_with_memory(&mut memory)?;
+    memory.boxed(Iri::from(iri))
+}
 
 /// Independently chosen candidate work depths, keyed by the caller's strata.
 ///
@@ -126,14 +235,14 @@ impl CandidateDepths {
         for (stratum, depth) in depths {
             if ProbedDepth::checked_work(depth) == Err(Unprobeable::PastCeiling) {
                 return Err(CandidatePlanError::DepthWithoutProbe {
-                    stratum: Box::new(stratum),
+                    stratum: Memory::new(&mut Resident).boxed(stratum)?,
                     requested: depth,
                     ceiling: crate::admission::MAX_READ_DEPTH,
                 });
             }
             if values.insert(stratum.clone(), depth).is_some() {
                 return Err(CandidatePlanError::DuplicateDepth {
-                    stratum: Box::new(stratum),
+                    stratum: Memory::new(&mut Resident).boxed(stratum)?,
                 });
             }
         }
@@ -289,7 +398,7 @@ impl CandidatePlan {
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut writer = Writer::new();
         writer.u16(Self::VERSION);
-        writer.string("candidate-union");
+        writer.string(CANDIDATE_KIND);
         crate::plan::write_request_terms(&mut writer, &self.parts.request_terms);
         crate::plan::write_bindings(&mut writer, &self.parts.producer_bindings);
         crate::plan::write_decisions(&mut writer, &self.parts.producer_decisions);
@@ -321,9 +430,10 @@ impl CandidatePlan {
             }
             .into());
         }
-        if reader.string("candidate plan kind")? != "candidate-union" {
+        let actual = reader.string("candidate plan kind")?;
+        if actual != CANDIDATE_KIND {
             return Err(CandidatePlanError::InvalidEncoding {
-                reason: "the encoding names another read kind".to_owned(),
+                reason: CandidateEncodingError::ReadKind { actual },
             });
         }
         let request_terms = crate::plan::read_request_terms(&mut reader)?;
@@ -333,12 +443,18 @@ impl CandidatePlan {
         let count = reader.u64()?;
         let mut declared_rows = BTreeMap::new();
         let mut previous: Option<Iri> = None;
-        for _ in 0..count {
+        for index in 0..count {
             let stratum = crate::plan::read_iri(&mut reader, "candidate row-bound stratum")?;
-            if previous.as_ref().is_some_and(|key| key >= &stratum) {
-                return Err(CandidatePlanError::InvalidEncoding {
-                    reason: "declared row-bound strata are not strictly ascending".to_owned(),
-                });
+            if let Some(key) = &previous
+                && key >= &stratum
+            {
+                return Err(CandidatePlanError::invalid(|m| {
+                    Ok(CandidateEncodingError::RowOrder {
+                        previous: m.string(key.as_str())?,
+                        current: m.string(stratum.as_str())?,
+                        index,
+                    })
+                }));
             }
             previous = Some(stratum.clone());
             declared_rows.insert(stratum, reader.u64()?);
@@ -385,41 +501,67 @@ impl CandidatePlan {
         let mut selected = std::collections::BTreeSet::new();
         for binding in &self.parts.producer_bindings {
             if !selected.insert(&binding.stratum) {
-                return Err(CandidatePlanError::InvalidEncoding {
-                    reason: format!("stratum {} has two producer bindings", binding.stratum),
-                });
+                // The set contains a previous binding for this stratum.
+                let first = self
+                    .parts
+                    .producer_bindings
+                    .iter()
+                    .find(|other| other.stratum == binding.stratum)
+                    .expect("a selected stratum has a binding");
+                return Err(CandidatePlanError::invalid(|m| {
+                    Ok(CandidateEncodingError::DuplicateBinding {
+                        stratum: m.string(binding.stratum.as_str())?,
+                        first: m.string(&first.producer)?,
+                        second: m.string(&binding.producer)?,
+                    })
+                }));
             }
             if !self.parts.stratum_depths.contains_key(&binding.stratum) {
                 return Err(CandidatePlanError::MissingDepth {
-                    stratum: Box::new(binding.stratum.clone()),
+                    stratum: retained_stratum(&binding.stratum)?,
                 });
             }
             if !self.parts.declared_rows.contains_key(&binding.stratum) {
-                return Err(CandidatePlanError::InvalidEncoding {
-                    reason: format!(
-                        "stratum {} has no invocation row declaration",
-                        binding.stratum
-                    ),
-                });
+                return Err(CandidatePlanError::invalid(|m| {
+                    Ok(CandidateEncodingError::MissingRows {
+                        stratum: m.string(binding.stratum.as_str())?,
+                        producer: m.string(&binding.producer)?,
+                    })
+                }));
             }
         }
         for stratum in self.parts.stratum_depths.keys() {
             if !selected.contains(stratum) {
                 return Err(CandidatePlanError::UnexpectedDepth {
-                    stratum: Box::new(stratum.clone()),
+                    stratum: retained_stratum(stratum)?,
                 });
             }
         }
         if self.parts.declared_rows.len() != selected.len() {
-            return Err(CandidatePlanError::InvalidEncoding {
-                reason: "row declarations name unselected strata".to_owned(),
-            });
+            // Every selected stratum has a declaration, so the excess is unselected.
+            let (stratum, &rows) = self
+                .parts
+                .declared_rows
+                .iter()
+                .find(|(key, _)| !selected.contains(*key))
+                .expect("excess declaration");
+            return Err(CandidatePlanError::invalid(|m| {
+                Ok(CandidateEncodingError::ExtraRows {
+                    stratum: m.string(stratum.as_str())?,
+                    rows,
+                    declared: self.parts.declared_rows.len(),
+                    selected: selected.len(),
+                })
+            }));
         }
         if !self.parts.stratum_derivations.is_empty()
             || !self.parts.statistics_snapshot.entries.is_empty()
         {
             return Err(CandidatePlanError::InvalidEncoding {
-                reason: "independent work depths record no statistical depth derivation".to_owned(),
+                reason: CandidateEncodingError::Statistics {
+                    derivations: self.parts.stratum_derivations.len(),
+                    entries: self.parts.statistics_snapshot.entries.len(),
+                },
             });
         }
         Ok(())
@@ -494,9 +636,7 @@ pub fn compile_candidates(
     env: &AdmissionEnvironment<'_>,
 ) -> Result<CompiledCandidates, AdmissionError> {
     plan.certify()
-        .map_err(|error| AdmissionError::MalformedPlan {
-            reason: error.to_string(),
-        })?;
+        .map_err(|cause| AdmissionError::malformed(crate::PlanDefect::Candidate { cause }))?;
     let admitted = crate::admission::admit_candidates(plan, env)?;
     let units = emit_units(&admitted)?;
     Ok(CompiledCandidates {

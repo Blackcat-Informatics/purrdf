@@ -8,6 +8,7 @@
 //! the set: opening reads no segment, and a query decodes only the segments whose
 //! summaries admit its patterns.
 
+use std::error::Error;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,8 +20,8 @@ use purrdf_gts::v2::{
     TermId as WireId,
 };
 use purrdf_rdf::gts::{
-    GtsV2DatasetError, PersistedSegmentSet, SegmentSetError, SegmentSetIndex, SegmentSource,
-    read_gts_dataset, read_gts_v2_rdf_dataset,
+    GtsV2DatasetError, PersistedSegmentSet, SegmentMismatch, SegmentSetError, SegmentSetIndex,
+    SegmentSource, read_gts_dataset, read_gts_v2_rdf_dataset,
 };
 use purrdf_sparql_eval::{FallibleSparqlError, NativeSparqlEngine, QueryOptions};
 
@@ -122,7 +123,7 @@ impl SegmentSource for Recording {
     fn segment(
         &self,
         ordinal: u64,
-    ) -> Result<std::borrow::Cow<'_, [u8]>, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<std::borrow::Cow<'_, [u8]>, Box<dyn Error + Send + Sync>> {
         self.fetched.lock().unwrap().push(ordinal);
         self.segments.segment(ordinal)
     }
@@ -296,41 +297,75 @@ fn opening_reads_no_segment_and_a_bound_query_decodes_only_its_segment() {
 #[test]
 fn a_changed_segment_is_refused_and_unrelated_segments_still_answer() {
     let segments: Vec<Vec<u8>> = (0..SEGMENTS).map(segment).collect();
-    let mut altered = segments.clone();
-    let last = altered[1].len() - 1;
-    altered[1][last] ^= 1;
-    let paged = open(Arc::new(altered), &segments);
-    assert!(paged.verify_parts().is_err());
     let engine = NativeSparqlEngine::new();
-    let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
     let refused = request("SELECT ?o WHERE { ex:s1 ex:p ?o }");
-    assert!(
-        engine
-            .query_fallible_view(
-                &view,
-                SparqlRequest {
-                    query: &refused,
-                    base_iri: None,
-                    substitutions: &[]
-                },
-                &QueryOptions::EMPTY,
-            )
-            .is_err()
-    );
-    let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
-    let neighbour = request("SELECT ?o WHERE { ex:s0 ex:p ?o }");
-    let answer = engine
-        .query_fallible_view(
+    for shortened in [false, true] {
+        let mut altered = segments.clone();
+        let last = altered[1].len() - 1;
+        let expected = if shortened {
+            altered[1].truncate(last);
+            SegmentMismatch::Length {
+                expected: segments[1].len() as u64,
+                actual: last as u64,
+            }
+        } else {
+            altered[1][last] ^= 1;
+            let digest = |bytes: &[u8]| {
+                purrdf_hash::hex::Digest32::new(*purrdf_hash::blake3::hash(bytes).as_bytes())
+            };
+            SegmentMismatch::Digest {
+                expected: digest(&segments[1]),
+                actual: digest(&altered[1]),
+            }
+        };
+        let paged = open(Arc::new(altered), &segments);
+        let failure = paged.verify_parts().unwrap_err();
+        let SegmentSetError::Seal(purrdf_core::PagedFreezeError::Page(fault)) = &*failure else {
+            panic!("{failure}")
+        };
+        assert_eq!(fault.page, PageId(1));
+        assert_eq!(
+            fault.source().unwrap().downcast_ref::<SegmentMismatch>(),
+            Some(&expected)
+        );
+        let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
+        let Err(FallibleSparqlError::Operational { error, .. }) = engine.query_fallible_view(
             &view,
             SparqlRequest {
-                query: &neighbour,
+                query: &refused,
                 base_iri: None,
                 substitutions: &[],
             },
             &QueryOptions::EMPTY,
-        )
-        .unwrap();
-    assert_eq!(answer.result.solutions().unwrap().1.len(), 1);
+        ) else {
+            panic!("changed segment must fail the operation")
+        };
+        assert!(matches!(
+            error,
+            purrdf_core::PagedQueryError::InvalidData {
+                page: PageId(1),
+                ..
+            }
+        ));
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<SegmentMismatch>(),
+            Some(&expected)
+        );
+        let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
+        let neighbour = request("SELECT ?o WHERE { ex:s0 ex:p ?o }");
+        let answer = engine
+            .query_fallible_view(
+                &view,
+                SparqlRequest {
+                    query: &neighbour,
+                    base_iri: None,
+                    substitutions: &[],
+                },
+                &QueryOptions::EMPTY,
+            )
+            .unwrap();
+        assert_eq!(answer.result.solutions().unwrap().1.len(), 1);
+    }
 }
 
 struct MissingSegment(Vec<Vec<u8>>);
@@ -339,7 +374,7 @@ impl SegmentSource for MissingSegment {
     fn segment(
         &self,
         ordinal: u64,
-    ) -> Result<std::borrow::Cow<'_, [u8]>, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<std::borrow::Cow<'_, [u8]>, Box<dyn Error + Send + Sync>> {
         if ordinal == 1 {
             return Err(io::Error::from(io::ErrorKind::NotFound).into());
         }
@@ -349,10 +384,21 @@ impl SegmentSource for MissingSegment {
 
 #[test]
 fn a_segment_read_failure_keeps_its_native_cause() {
-    use std::error::Error;
-
     let segments: Vec<Vec<u8>> = (0..SEGMENTS).map(segment).collect();
     let paged = open(Arc::new(MissingSegment(segments.clone())), &segments);
+    let failure = paged.verify_parts().unwrap_err();
+    let SegmentSetError::Seal(purrdf_core::PagedFreezeError::Page(fault)) = &*failure else {
+        panic!("{failure}")
+    };
+    assert_eq!(fault.page, PageId(1));
+    assert_eq!(
+        fault
+            .source()
+            .unwrap()
+            .downcast_ref::<io::Error>()
+            .map(io::Error::kind),
+        Some(io::ErrorKind::NotFound)
+    );
     let engine = NativeSparqlEngine::new();
     for (subject, missing) in [("s0", false), ("s1", true)] {
         let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
@@ -494,7 +540,7 @@ fn cold_verification_checks_the_segment_blank_scope_count() {
         &*set.verify_parts().unwrap_err(),
         SegmentSetError::Seal(purrdf_core::PagedFreezeError::Page(fault))
             if fault.page == PageId((SEGMENTS - 1) as u64)
-                && fault.message.contains("scope count")
+                && matches!(fault.source().and_then(|cause|cause.downcast_ref::<SegmentMismatch>()),Some(SegmentMismatch::BlankScopes{expected,actual}) if *expected==*actual+1)
     ));
 }
 
