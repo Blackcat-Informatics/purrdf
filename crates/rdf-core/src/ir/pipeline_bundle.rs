@@ -2076,6 +2076,48 @@ fn try_graph_digest_view<D: DatasetView>(
     graph_digest32(view, graph, control).map(|digest| ContentDigest::from_raw(digest.into_bytes()))
 }
 
+impl purrdf_hash::error::StructuredError for GraphLayer {
+    purrdf_hash::error_visit! {
+        Quad => "pipeline-layer-quad" {},
+        Reifier => "pipeline-layer-reifier" {},
+        Annotation => "pipeline-layer-annotation" {},
+        Declaration => "pipeline-layer-declaration" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for CanonScopeName {
+    purrdf_hash::error_visit! {
+        Carrier => "pipeline-scope-carrier" {},
+        Graph(graph) => "pipeline-scope-graph" { "graph" => Text(graph) },
+        Residue => "pipeline-scope-residue" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for PipelineBundleError {
+    purrdf_hash::error_visit! {
+        HandleDigestMismatch { graph, pinned, actual } => "pipeline-handle-digest-mismatch" {
+            "graph" => Text(graph),
+            "pinned" => Record(pinned),
+            "actual" => Record(actual),
+        },
+        GraphContainment { graph, layer, found } => "pipeline-graph-containment" {
+            "graph" => Text(graph),
+            "layer" => Record(layer),
+            "found" => Value(found.as_ref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |term| purrdf_hash::error::ErrorValue::Term(term),
+            )),
+        },
+        Canonicalization { scope, source } => "pipeline-canonicalization" {
+            "scope" => Record(scope),
+            "source" => Cause(source.as_ref()),
+        },
+        AdmissionBreach(cause) => "pipeline-admission-breach" { "cause" => Cause(cause) },
+        Materialization(cause) => "pipeline-materialization" { "cause" => Cause(cause) },
+        ViewMaterialization(cause) => "pipeline-view-materialization" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,6 +9,7 @@ use super::shards::{NativeShardSet, ShardSetIdentity};
 use super::source::SourceIndex;
 use super::tree::{Family, Record, Target};
 use super::{NativeManifest, NativePattern, NativeTermKey, ScanEvidence};
+use crate::v2::fields::push;
 use crate::v2::snapshot::{
     BootstrapRead, ProjectionVariant, SnapshotError, SnapshotProjection, SnapshotRangeInput,
     SnapshotReader, SnapshotSelector,
@@ -76,7 +77,7 @@ pub(super) fn complete(evidence: &ScanEvidence) -> Result<(), SnapshotError> {
     }
 }
 
-pub(super) fn translate_key<'a>(
+pub(in crate::v2) fn translate_key<'a>(
     key: NativeTermKey<'a>,
     blanks: &[(u64, u64)],
     previous: &[NonZeroU64],
@@ -155,6 +156,43 @@ pub(super) fn compare_partition(
 }
 
 impl NativeShardSet {
+    fn certified_blanks<R: SnapshotRangeInput>(
+        &self,
+        reader: &mut SnapshotReader<R>,
+        member: &ShardMember,
+    ) -> Result<Option<Vec<(u64, u64)>>, SnapshotError> {
+        let mut rows = Vec::new();
+        let Some(map) = member.mapping else {
+            return Ok(Some(rows));
+        };
+        let tree = |root| self.family(Family::BlankMap, root, map.count);
+        let forward = tree(map.forward).walk(reader, Target::All, &mut |_, record| {
+            let Record::BlankMapping(local, global) = record else {
+                return Err(SnapshotError::Structure);
+            };
+            push(&mut rows, (local, global))?;
+            Ok(ControlFlow::Continue(()))
+        })?;
+        complete(&forward)?;
+        if let Some(root) = map.inverse {
+            // Both trees have the same count and strictly increasing keys. Matching
+            // every inverse record to a forward pair therefore proves equality.
+            let mut agrees = true;
+            let inverse = tree(root).walk(reader, Target::All, &mut |_, record| {
+                let Record::BlankMapping(global, local) = record else {
+                    return Err(SnapshotError::Structure);
+                };
+                agrees &= rows.binary_search(&(local, global)).is_ok();
+                Ok(ControlFlow::Continue(()))
+            })?;
+            complete(&inverse)?;
+            if !agrees {
+                return Ok(None);
+            }
+        }
+        Ok(Some(rows))
+    }
+
     /// Compare the complete pinned set, every member, and all blank mappings with
     /// independently selected P3 projections. The resolver supplies each publication's
     /// actual byte extent and its local source. The returned token retains no rank table.
@@ -226,8 +264,9 @@ impl NativeShardSet {
             if *part.state() != member.state || part.variant() != self.identity.variant {
                 return Err(SnapshotError::Selector);
             }
-            let (mapping, checked) = self.blanks(reader, &member)?;
-            complete(&checked)?;
+            let Some(mapping) = self.certified_blanks(reader, &member)? else {
+                return Ok(None);
+            };
             let agrees = with_member(
                 reader,
                 &member,

@@ -841,7 +841,7 @@ pub fn detached_signature_pairs(
                 frame_id: signature.frame_id.clone(),
             });
         };
-        crate::cose::parse_sign1(cose).map_err(CompactRefusedError::FrameCose)?;
+        crate::cose::parse_sign1_v1(cose).map_err(CompactRefusedError::FrameCose)?;
     }
     let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = g
         .signatures
@@ -860,7 +860,7 @@ pub fn detached_signature_pairs(
                 actual: frame_id.len(),
             });
         }
-        crate::cose::parse_sign1(cose).map_err(CompactRefusedError::DetachedCose)?;
+        crate::cose::parse_sign1_v1(cose).map_err(CompactRefusedError::DetachedCose)?;
     }
     pairs.sort_unstable();
     pairs.dedup();
@@ -1255,7 +1255,7 @@ impl<P: writer::RandomnessProvider> PackagingSigner for CompositePackaging<P> {
         &self.kid
     }
     fn finish(self, writer: Writer) -> Result<Vec<u8>, writer::WriterError> {
-        let mut writer = writer.with_composite_signer(self.key, self.kid.as_bytes(), self.provider);
+        let mut writer = writer.with_composite_signer(self.key, &self.kid, self.provider);
         writer.add_index()?;
         Ok(writer.into_bytes())
     }

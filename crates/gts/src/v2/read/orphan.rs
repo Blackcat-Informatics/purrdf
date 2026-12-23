@@ -48,7 +48,7 @@ pub(in crate::v2) struct ClosingPrefix {
 )]
 pub(in crate::v2) fn read_for_orphan_close(
     bytes: &[u8],
-    limits: ReadLimits,
+    mut limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&SealingInputs>,
 ) -> Result<Option<(Box<ClosingPrefix>, CompactContent)>, ReadError> {
@@ -57,6 +57,7 @@ pub(in crate::v2) fn read_for_orphan_close(
         closing_read: ClosingRead::Observe,
         ..InitialReadEvidence::default()
     };
+    super::charge_key_inputs(&mut limits, signatures, sealing, &mut evidence)?;
     let graph = read_whole_graph(bytes, limits, signatures, sealing, &mut evidence, None);
     let mut graph = match graph {
         Ok(ReadGraph::Second(graph)) => graph,
@@ -71,8 +72,12 @@ pub(in crate::v2) fn read_for_orphan_close(
     let Some(prefix) = graph.orphan_close.take() else {
         return Ok(None);
     };
+    let remaining = graph.finish_bundle(limits, signatures, sealing, evidence.readers)?;
+    if graph.require_current_registry().is_err() {
+        return Ok(None);
+    }
     let Some(labelled) =
-        graph.label_closing_prefix(&prefix, limits, signatures.stop(), bytes.len())?
+        graph.label_closing_prefix(&prefix, remaining, signatures.stop(), bytes.len())?
     else {
         return Ok(None);
     };
@@ -114,15 +119,7 @@ impl RdfGraph<'_> {
         {
             return Ok(None);
         }
-        let credit = self
-            .whole_read_charge
-            .deduct_from(limits)
-            .map_err(|failure| ReadError {
-                offset: input_length,
-                failure,
-            })?
-            .work
-            .labelling_units;
+        let credit = limits.work.labelling_units;
         let labelling = limits.labelling.unwrap_or_default();
         let mut capacity =
             LabellingCapacity::new(labelling.lines_per_fold, labelling.bytes_per_read)
@@ -158,7 +155,10 @@ impl RdfGraph<'_> {
         segment: &mut Segment<'_>,
         offset: usize,
     ) -> Result<(), ReadError> {
-        if segment.seal_layout.sealed || segment.index_storage.has_hints() {
+        if segment.registry.get() != crate::v2::REGISTRY_VERSION
+            || segment.seal_layout.sealed
+            || segment.index_storage.has_hints()
+        {
             return Ok(());
         }
         let Some(lengths) = segment.parity.closing_lengths(offset) else {

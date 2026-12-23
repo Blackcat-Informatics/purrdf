@@ -521,12 +521,9 @@ mod tests {
         Strings, predecessor,
     };
 
-    /// A unit head admits a `stored_reference` only where the segment's
-    /// registry holds one: registry three admits the repeat's reference
-    /// and the direct first occurrence; registry two refuses the reference
-    /// and still admits the direct frame.
+    /// Sparse access accepts both the direct unit and its stored reference.
     #[test]
-    fn a_unit_head_admits_a_reference_only_under_a_registry_that_holds_it() {
+    fn a_unit_head_admits_a_direct_frame_and_its_reference() {
         let mut writer =
             SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(4, 1 << 12)).unwrap();
         let payload = [0x5a; 128];
@@ -541,7 +538,7 @@ mod tests {
             .bytes()
             .len();
         let frames = [&bytes[opener..opener + direct], &bytes[opener + direct..]];
-        let unit_head = |frame: &[u8], registry: u64| {
+        let unit_head = |frame: &[u8]| {
             let mut input = Input::new(
                 |at, output: &mut [u8]| {
                     let at = at as usize;
@@ -563,19 +560,13 @@ mod tests {
                 &mut input,
                 &mut item,
                 FrameType::Blob,
-                NonZeroU64::new(registry).unwrap(),
+                NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap(),
             )
         };
         let [first, reference] = frames;
         assert!(reference.windows(2).any(|pair| pair == [0x82, 3]));
-        for registry in [2, 3] {
-            assert!(unit_head(first, registry).is_ok(), "{registry}");
-        }
-        assert!(unit_head(reference, 3).is_ok());
-        assert!(matches!(
-            unit_head(reference, 2),
-            Err(Stop::Unknown(RangeReason::Payload))
-        ));
+        assert!(unit_head(first).is_ok());
+        assert!(unit_head(reference).is_ok());
     }
 
     /// P7 section 3.9 reference lookup: the target of a reference is read as
@@ -694,7 +685,12 @@ mod tests {
             )
             .unwrap();
             assert!(matches!(
-                head.check_unit_head(&mut input, &mut item, FrameType::Blob, NonZeroU64::MIN),
+                head.check_unit_head(
+                    &mut input,
+                    &mut item,
+                    FrameType::Blob,
+                    NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap()
+                ),
                 Err(Stop::Unknown(RangeReason::Payload))
             ));
         }

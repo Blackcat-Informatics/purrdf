@@ -19,7 +19,8 @@ pub struct CheckpointGrant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Freshness {
-    /// The selected release names the requested state.
+    /// Eligible registry 3 evidence selects the requested state at the
+    /// independently supplied release. This does not establish the latest release.
     Current,
     /// An unambiguous earlier release selected this state.
     Historical,
@@ -39,6 +40,12 @@ pub enum Freshness {
 
 /// Check currentness of a state in a public history. Unknown, invalid or off-role records
 /// supply no selection. Individual frame evidence is available through [`AuthorityFrame::verify`].
+///
+/// Obtain the current release independently from a rollback-resistant channel.
+/// Use each carrier's actual opener. Only valid registry 3 checkpoints can
+/// confirm or supersede the selector. If an unsupported carrier could affect
+/// the current release, resolve it independently before relying on
+/// [`Freshness::Current`].
 ///
 /// # Errors
 /// Returns a native resource or cryptographic backend failure.

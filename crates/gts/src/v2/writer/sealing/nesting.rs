@@ -6,31 +6,13 @@
 
 use super::*;
 use crate::v2::sealing::{InnerKind, SealingInputs, SegmentInput, SegmentKey};
-use crate::v2::{
-    Audience, FrameField, Item, ReadGraph, ReadLimits, SignatureInputs, read_with_inputs,
-};
+use crate::v2::{Audience, ReadGraph, ReadLimits, SignatureInputs, read_with_inputs};
 use purrdf_lex::cbor;
 
 const REFUSED: &[u8] =
     include_bytes!("../../../../tests/fixtures/v2/P1/nesting-payload.plain-1025-refused.bin");
 const ACCEPTED: &[u8] =
     include_bytes!("../../../../tests/fixtures/v2/P1/nesting-payload.plain-1024-accepted.bin");
-
-/// The content record and decoded payload of the one frame of a vector.
-fn record(file: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let start = Item::first(file).unwrap().unwrap().bytes().len();
-    let frame = Item::first(&file[start..])
-        .unwrap()
-        .unwrap()
-        .frame()
-        .unwrap()
-        .unwrap();
-    let mut payload = frame.field(FrameField::Payload);
-    (
-        frame.field(FrameField::Content).to_vec(),
-        head::read_bytes(&mut payload).unwrap().to_vec(),
-    )
-}
 
 const ID: [u8; 32] = [0x11; 32];
 
@@ -189,21 +171,6 @@ fn a_sealed_snapshot_reads_folded_and_contributes_nothing() {
         content: &[0x80],
         payload: &pair,
     };
-    // The registry 2 writer refuses it.
-    let mut older = RecipientWriter::open(Vec::new(), 2).unwrap();
-    older
-        .add_audience(Audience {
-            id: ID,
-            key: &key,
-            recipients: &[],
-            context: b"snapshot",
-        })
-        .unwrap();
-    assert!(matches!(
-        older.add_sealed(&ID, inner, || Ok(0)),
-        Err(SealedWriteError::Registry)
-    ));
-    // The public constructor opens registry 3, so it writes one.
     let mut writer = RecipientWriter::new(Vec::new()).unwrap();
     writer
         .add_audience(Audience {

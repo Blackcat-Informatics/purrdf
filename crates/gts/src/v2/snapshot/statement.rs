@@ -27,6 +27,15 @@ pub struct PublicCheckpoint {
     pub state: Digest,
 }
 
+/// A public assertion that can be signed under the current segment opener.
+#[derive(Clone, Copy, Debug)]
+pub enum SnapshotAssertion<'a> {
+    /// The selected layout matches its independently reconstructed projection.
+    Derivation(CertifiedDerivation<'a>),
+    /// This release selects the named state in a public history.
+    Checkpoint(PublicCheckpoint),
+}
+
 #[derive(Debug)]
 pub(super) enum Statement<'a> {
     Derivation(SelectedSnapshot<'a>),
@@ -47,13 +56,22 @@ fn state_name(fields: &mut Fields<'_>) -> Result<Digest, WireError> {
 fn read_derivation<'a>(
     fields: &mut Fields<'a>,
     history: Digest,
+    audience: Option<&Digest>,
 ) -> Result<SelectedSnapshot<'a>, AuthorityRejection> {
     let state = state_name(fields)?;
     fields.record(2)?;
     fields.fixed_uint(1, MalformedReason::UnregisteredValue)?;
     let projection =
         ProjectionVariant::from_code(fields.uint()?).ok_or(AuthorityRejection::Binding)?;
-    singleton(fields)?; // Public audience.
+    if let Some(expected) = audience {
+        fields.record(2)?;
+        fields.fixed_uint(2, MalformedReason::UnregisteredValue)?;
+        if fields.fixed_bytes::<32>()? != expected {
+            return Err(AuthorityRejection::Binding);
+        }
+    } else {
+        singleton(fields)?;
+    }
     singleton(fields)?; // Complete projection.
     fields.record(3)?;
     fields.fixed_uint(1, MalformedReason::UnregisteredValue)?;
@@ -88,16 +106,21 @@ fn read_derivation<'a>(
     })
 }
 
-pub(super) fn parse_body(body: &[u8]) -> Result<(Digest, Statement<'_>), AuthorityRejection> {
+pub(super) fn parse_body<'a>(
+    body: &'a [u8],
+    audience: Option<&Digest>,
+) -> Result<(Digest, Statement<'a>), AuthorityRejection> {
     let mut fields = Fields::new(body);
     let count = fields.array()?;
     let purpose = fields.text()?;
     fields.fixed_uint(1, MalformedReason::UnregisteredValue)?;
     let signer = *fields.fixed_bytes()?;
     let history = *fields.fixed_bytes()?;
-    let statement = match (purpose, count) {
-        (DERIVATION, 11) => Statement::Derivation(read_derivation(&mut fields, history)?),
-        (CHECKPOINT, 7) => {
+    let statement = match (purpose, count, audience) {
+        (DERIVATION, 11, None) | ("gts2 recipient snapshot derivation", 11, Some(_)) => {
+            Statement::Derivation(read_derivation(&mut fields, history, audience)?)
+        }
+        (CHECKPOINT, 7, None) => {
             let release = fields.uint()?;
             singleton(&mut fields)?;
             Statement::Checkpoint(PublicCheckpoint {
@@ -121,7 +144,7 @@ pub fn authority_statement_issuer(body: &[u8]) -> Result<[u8; 32], AuthorityReje
     if body.len() > super::authority::MAX_AUTHORITY_FRAME {
         return Err(AuthorityRejection::FrameSize(body.len()));
     }
-    parse_body(body).map(|(issuer, _)| issuer)
+    parse_body(body, None).map(|(issuer, _)| issuer)
 }
 
 fn write_prefix(

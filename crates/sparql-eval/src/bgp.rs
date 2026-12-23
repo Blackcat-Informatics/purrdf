@@ -503,13 +503,13 @@ fn compile_bgp<D: DatasetView + Sync>(
 fn eval_compiled_bgp<D: DatasetView + Sync>(
     program: &CompiledBgp<D::Id>,
     input: Option<crate::eval::PositiveInput<'_, D::Id>>,
-    selected_order: Option<BgpOrder>,
+    mut selected_order: Option<BgpOrder>,
     window: Option<&crate::shapes::window::WindowSpec>,
     ctx: &EvalCtx<'_, D>,
 ) -> Result<SolutionSeq<D::Id>, EvalError> {
     if input.is_none()
         && window.is_none()
-        && let Some(rows) = subject_merge::evaluate(program, ctx)?
+        && let Some(rows) = subject_merge::evaluate(program, ctx, &mut selected_order)?
     {
         return Ok(rows);
     }
@@ -665,7 +665,7 @@ pub(crate) enum BgpStart<'a, I: ViewTermId, P> {
 pub(crate) fn start_bgp_cursor<'a, D: DatasetView + Sync>(
     patterns: &[TriplePattern],
     input: Option<crate::eval::PositiveInput<'_, D::Id>>,
-    selected_order: Option<BgpOrder>,
+    mut selected_order: Option<BgpOrder>,
     ctx: &EvalCtx<'a, D>,
 ) -> Result<BgpStart<'a, D::Id, D::ProbePlan>, EvalError> {
     if patterns.is_empty() {
@@ -686,9 +686,12 @@ pub(crate) fn start_bgp_cursor<'a, D: DatasetView + Sync>(
         .map(|(_, spec)| spec);
     if input.is_none()
         && window.is_none()
-        && let Some(cursor) = subject_merge::start(&program, ctx)?
+        && let Some((cursor, projection)) =
+            subject_merge::start_with(&program, ctx, &mut selected_order, || {
+                BgpProjection::new_admitted(&program.working, &ctx.growth)
+            })?
     {
-        program.projection = Some(BgpProjection::new_admitted(&program.working, &ctx.growth)?);
+        program.projection = Some(projection);
         return Ok(BgpStart::Cursor(BgpCursor {
             kind: BgpCursorKind::Subject {
                 program,
@@ -1256,6 +1259,29 @@ fn prepare_compiled_bgp<D: DatasetView + Sync>(
                         bounds: [s, p, o],
                         graph,
                     } => {
+                        if let Some(range) = annotation_range {
+                            let memory = crate::expr::AnnotationRangeMemory::new(ctx);
+                            let mut stop = false;
+                            for quad in ctx.dataset.quads_for_value_range(
+                                &plan,
+                                [s, p, o],
+                                graph,
+                                range.range(&ctx.now, &memory),
+                            ) {
+                                if expansion.emit(&input, quad, ctx, acc).is_break() {
+                                    stop = true;
+                                    break;
+                                }
+                            }
+                            if let Some(error) = memory.take_failure() {
+                                acc.fail(error);
+                                break 'sources;
+                            }
+                            if stop {
+                                break 'sources;
+                            }
+                            continue;
+                        }
                         for quad in ctx
                             .dataset
                             .quads_for_pattern_with_plan(&plan, s, p, o, graph)
@@ -1695,7 +1721,7 @@ fn hash_pos_admitted<I: ViewTermId, H: std::hash::Hasher>(
 /// Cardinality advances the prefix through the original uniform-independence
 /// model. The next read's host work scales by the same running cardinality and
 /// join-domain divisor; accumulated read work ranks the order. When host work is
-/// the default cardinality, the exact original Binary64 computations are reused.
+/// the default cardinality, the estimate uses the same `Binary64` operations.
 /// The connectivity rule is preserved — a pattern is only scheduled once it shares a
 /// bound variable with the prefix (no accidental Cartesian product) unless no
 /// connected pattern remains.
@@ -2083,6 +2109,20 @@ fn cost_base_captured<D: DatasetView>(
                     .expect("physically representable graph work sum fits u128");
             },
         );
+        // Star estimates affect join order alone. Keep the independent
+        // bounds for workspace admission and all physical scan decisions.
+        if cardinality_only
+            && let (GraphScope::One(graph), Pos::Slot(subject), Some(predicate)) =
+                (scope, &pattern.s, p)
+        {
+            let peers = compiled.iter().filter_map(|peer| match &peer.s {
+                Pos::Slot(column) if column == subject => constant_of(&peer.p),
+                _ => None,
+            });
+            if let Some(estimate) = dataset.star_estimate(*graph, predicate, o, peers) {
+                rows = estimate;
+            }
+        }
         base.push_reserved(PatternCost {
             rows: rows as f64,
             cardinality_only,
@@ -2389,9 +2429,9 @@ fn join_positions_admitted<I: ViewTermId>(
 /// The running intermediate-size estimate after appending a pattern: scale by its
 /// base size, divide by `T` for each already-bound join axis.
 ///
-/// Every operation is correctly rounded binary64 through `ops`, so the estimate -- and
-/// with it the join order a query's unordered rows come out in, and the peak a governed
-/// query is refused at -- is the same on every target, the x87 included.
+/// The `ops` implementation rounds each operation to IEEE 754 double precision.
+/// This keeps the estimate, join order and refusal threshold identical across
+/// targets, including the x87.
 fn step_size(ops: Binary64<'_>, running: f64, base_p: f64, joins: usize, t: f64) -> f64 {
     step_size_by_divisor(ops, running, base_p, power(ops, t, joins))
 }
@@ -6105,9 +6145,9 @@ mod tests {
         assert_eq!(r_cost.len(), 20 * 10 * 5, "full cross-on-hub join");
     }
 
-    /// The cost model's power and step are correctly rounded binary64 in a defined
-    /// order: the software reference's square-and-multiply, bit for bit on every target,
-    /// and -- where the unit is IEEE -- exactly what `f64::powi` gave before.
+    /// The cost model rounds each operation to IEEE 754 double precision.
+    /// Its power and step match the software reference's square-and-multiply
+    /// order bit for bit on every target.
     #[test]
     fn the_cost_model_is_correctly_rounded_binary64_in_a_defined_order() {
         use purrdf_xsd::ieee::reference as soft;

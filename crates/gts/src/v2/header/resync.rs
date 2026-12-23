@@ -23,19 +23,32 @@ const PATTERN: &[u8; 20] = &[
     0x9b, 0xff, 0x87, 0x92,
 ];
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(in crate::v2) struct ResyncMarker {
     matched: usize,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static MARKER_STEPS: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
 impl ResyncMarker {
+    #[cfg(test)]
+    pub(in crate::v2) fn steps() -> (usize, usize, usize) {
+        MARKER_STEPS.get()
+    }
+
     pub(in crate::v2) const BYTES: &'static [u8; 20] = PATTERN;
 
-    pub(in crate::v2) const fn prefix_len(&self) -> usize {
+    pub(in crate::v2) const fn prefix_len(self) -> usize {
         self.matched
     }
 
     pub(in crate::v2) fn advance(&mut self, byte: u8) -> bool {
+        #[cfg(test)]
+        MARKER_STEPS
+            .with(|counts| counts.update(|(steps, places, tails)| (steps + 1, places, tails)));
         if byte != PATTERN[self.matched] {
             // The initial byte does not occur within the pattern.
             debug_assert!(!PATTERN[1..].contains(&PATTERN[0]));
@@ -52,10 +65,17 @@ impl ResyncMarker {
 }
 
 pub(in crate::v2) fn forward_place(bytes: &[u8], at: u64) -> bool {
+    #[cfg(test)]
+    MARKER_STEPS.with(|counts| counts.update(|(steps, places, tails)| (steps, places + 1, tails)));
     ResyncPrefix::read(bytes, true).is_ok_and(|prefix| prefix.place == at)
 }
 
+/// Maximum prefix size through the declared offset (P1 §6.7).
+pub(in crate::v2) const RESYNC_PLACE_BYTES: usize = 104;
+
 pub(in crate::v2) fn forward_tail(bytes: &[u8]) -> bool {
+    #[cfg(test)]
+    MARKER_STEPS.with(|counts| counts.update(|(steps, places, tails)| (steps, places, tails + 1)));
     ResyncPrefix::read(bytes, true)
         .and_then(|prefix| prefix.read_tail(bytes, &mut None))
         .is_ok_and(|(header, stored, length)| {
@@ -210,12 +230,7 @@ impl<'a> ResyncScan<'a> {
     /// Start scanning runs in the original file.
     #[must_use]
     pub const fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            next: 0,
-            max_depth: bytes.len(),
-            depth_refusal: None,
-        }
+        Self::with_depth(bytes, crate::v2::NESTING_LIMIT)
     }
 
     /// Start scanning runs under a caller-owned structural depth ceiling.
@@ -223,11 +238,14 @@ impl<'a> ResyncScan<'a> {
         Self {
             bytes,
             next: 0,
-            max_depth,
+            max_depth: if max_depth < crate::v2::NESTING_LIMIT {
+                max_depth
+            } else {
+                crate::v2::NESTING_LIMIT
+            },
             depth_refusal: None,
         }
     }
-
     /// First prefix byte not yet examined by this scanner.
     pub(in crate::v2) const fn next_offset(&self) -> usize {
         self.next
@@ -275,7 +293,8 @@ impl<'a> ResyncScan<'a> {
                 ..offset
                     .saturating_add(RESYNC_MAX_BYTES)
                     .min(self.bytes.len())];
-            let Ok(prefix) = ResyncPrefix::read(bytes, true) else {
+            let place_bytes = &bytes[..bytes.len().min(RESYNC_PLACE_BYTES)];
+            let Ok(mut prefix) = ResyncPrefix::read(place_bytes, true) else {
                 continue;
             };
             if prefix.place != offset as u64 {
@@ -290,14 +309,18 @@ impl<'a> ResyncScan<'a> {
             let item = match Item::first_with_depth(bytes, self.max_depth) {
                 Ok(Some(item)) => item,
                 Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
-                    if self.depth_refusal.is_none() {
-                        self.depth_refusal = Some((offset, self.max_depth, error));
-                    }
-                    continue;
+                    self.depth_refusal = Some((offset, self.max_depth, error));
+                    self.next = self.bytes.len();
+                    return Ok(None);
                 }
                 Ok(None) | Err(_) => continue,
             };
             let bytes = item.bytes();
+            let tail_start = prefix.fields.offset();
+            let Some(tail) = bytes.get(tail_start..) else {
+                continue;
+            };
+            prefix.fields = Fields::at(tail, tail_start);
             if let Ok((header, stored, len)) = prefix.read_tail(bytes, &mut None)
                 && header.identifier.as_ref().is_some_and(|id| stored == id)
             {
@@ -600,12 +623,12 @@ fn applicable_mark(mark: &[u8], declared_offset: u64) -> Option<ApplicableMark> 
             ApplicableMark::Hostile
         }
         (2, 5, MarkTarget::Bytes { offset, length }) => {
-            // P2 and P8 assign contiguous finding and reason ranges for
-            // the registry this reader reports, regardless of the opener's.
+            // P1-96 judges advice against the reader's registry, including
+            // P2's registry 3 reasons even on older segment openers.
             let finding = fields.uint().ok()?;
             let reason = fields.option(Fields::uint).ok()?;
             if !(1..=53).contains(&finding)
-                || reason.is_some_and(|reason| !(1..=98).contains(&reason))
+                || reason.is_some_and(|reason| !(1..=105).contains(&reason))
             {
                 return None;
             }
@@ -671,6 +694,17 @@ fn mark_shape(mut fields: Fields<'_>, index: u64) -> Result<(), WireError> {
 mod tests {
     use super::ResyncScan;
     use crate::v2::{Item, PayloadBudget, PayloadCapacity, RESYNC_MAX_BYTES, ReadCapacity};
+
+    /// Registry 3 extends the reasons a reader recognizes on a byte target.
+    /// The first unknown code still leaves the advice inapplicable.
+    #[test]
+    fn observed_defect_advice_accepts_registry_three_reasons() {
+        for reason in 99..=106 {
+            // [observed_defect, [bytes, 0, 1], index_claim_failed, present(reason), 1].
+            let mark = [0x85, 2, 0x83, 2, 0, 1, 18, 0x82, 2, 0x18, reason, 1];
+            assert_eq!(super::applicable_mark(&mark, 1).is_some(), reason <= 105);
+        }
+    }
 
     #[test]
     fn a_wrong_place_is_rejected_before_structural_depth_admission() {

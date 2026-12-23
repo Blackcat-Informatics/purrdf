@@ -8,7 +8,10 @@ use purrdf_lex::cbor::{self, Integer, Value};
 
 use super::{
     composite,
-    headers::{HeaderLabel, critical_labels, header_labels, header_value},
+    headers::{
+        HeaderLabel, HeaderProfile, V1_MAX_CONTAINERS, critical_labels, header_labels,
+        header_value, valid_v1_protected,
+    },
 };
 use crate::{model, wire};
 
@@ -274,9 +277,10 @@ pub fn sign_id(frame_id: &[u8], signing_key: &SigningKey, kid: &str) -> Vec<u8> 
 fn validate_headers(
     protected: &[(Value, Value)],
     unprotected: &[(Value, Value)],
+    profile: HeaderProfile,
 ) -> Result<Option<Algorithm>, Sign1Error> {
-    let protected_labels = header_labels(protected).ok_or(Sign1Error::Malformed)?;
-    let unprotected_labels = header_labels(unprotected).ok_or(Sign1Error::Malformed)?;
+    let protected_labels = header_labels(protected, profile).ok_or(Sign1Error::Malformed)?;
+    let unprotected_labels = header_labels(unprotected, profile).ok_or(Sign1Error::Malformed)?;
     // RFC 9052 §3 recommends rejecting cross-bucket ambiguity. GTS does so.
     if !protected_labels.is_disjoint(&unprotected_labels)
         || header_value(unprotected, ALG).is_some()
@@ -312,16 +316,25 @@ fn validate_headers(
 /// Specification section 4: the protected header is a hashed and signed byte
 /// string, so it uses Deterministic Encoding (RFC 8949 section 4.2): shortest-form
 /// integers and lengths, definite-length items and map keys in bytewise order.
-/// Neither the specification nor RFC 9052 bounds a header integer further, so
-/// any integer CBOR can encode is admitted.
-fn decode_protected_header(protected: &[u8]) -> Result<Value, Sign1Error> {
-    let decoded = cbor::decode_deterministic(protected, cbor::Limits::DEFAULT).map_err(
-        |error| match error.kind() {
+/// The first-generation profile restricts the CBOR grammar further.
+fn decode_protected_header(protected: &[u8], profile: HeaderProfile) -> Result<Value, Sign1Error> {
+    let limits = match profile {
+        HeaderProfile::GtsV1 => cbor::Limits {
+            // A scalar may stand one item deeper than the final container.
+            max_depth: V1_MAX_CONTAINERS + 1,
+        },
+        HeaderProfile::Generic => cbor::Limits::DEFAULT,
+    };
+    let decoded =
+        cbor::decode_deterministic(protected, limits).map_err(|error| match error.kind() {
             cbor::DecodeErrorKind::NotDeterministic(_) => Sign1Error::NonCanonicalProtectedHeader,
             _ => Sign1Error::Malformed,
-        },
-    )?;
-    decoded.as_map().ok_or(Sign1Error::Malformed)?;
+        })?;
+    if !matches!(decoded, Value::Map(_))
+        || (profile == HeaderProfile::GtsV1 && !valid_v1_protected(&decoded, V1_MAX_CONTAINERS))
+    {
+        return Err(Sign1Error::Malformed);
+    }
     Ok(decoded)
 }
 
@@ -339,15 +352,20 @@ impl Envelope {
     /// The supported envelope, or [`Sign1Error::UnsupportedAlgorithm`], after the
     /// exact signature-encoding check of the declared algorithm.
     fn into_sign1(self) -> Result<Sign1, Sign1Error> {
-        let algorithm = self.algorithm.ok_or(Sign1Error::UnsupportedAlgorithm)?;
-        if self.signature.len() != algorithm.signature_length() {
+        let parsed = self.into_verifier()?;
+        if parsed.signature.len() != parsed.algorithm.signature_length() {
             return Err(Sign1Error::Malformed);
         }
-        if algorithm == Algorithm::CompositeMlDsa65Ed25519 {
-            composite::Signature::from_bytes(&self.signature).map_err(|_| Sign1Error::Malformed)?;
+        if parsed.algorithm == Algorithm::CompositeMlDsa65Ed25519 {
+            composite::Signature::from_bytes(&parsed.signature)
+                .map_err(|_| Sign1Error::Malformed)?;
         }
+        Ok(parsed)
+    }
+
+    fn into_verifier(self) -> Result<Sign1, Sign1Error> {
         Ok(Sign1 {
-            algorithm,
+            algorithm: self.algorithm.ok_or(Sign1Error::UnsupportedAlgorithm)?,
             kid: self.kid,
             protected: self.protected,
             signature: self.signature,
@@ -355,7 +373,7 @@ impl Envelope {
     }
 }
 
-fn parse_envelope(bytes: &[u8]) -> Result<Envelope, Sign1Error> {
+fn parse_envelope(bytes: &[u8], profile: HeaderProfile) -> Result<Envelope, Sign1Error> {
     let mut value =
         cbor::decode(bytes, cbor::Limits::DEFAULT).map_err(|_| Sign1Error::Malformed)?;
     let body = match &mut value {
@@ -372,17 +390,24 @@ fn parse_envelope(bytes: &[u8]) -> Result<Envelope, Sign1Error> {
         return Err(Sign1Error::Malformed);
     }
     let protected = protected.into_bytes().map_err(|_| Sign1Error::Malformed)?;
-    let decoded = decode_protected_header(&protected)?;
+    let decoded = decode_protected_header(&protected, profile)?;
     let protected_map = decoded.as_map().ok_or(Sign1Error::Malformed)?;
     let unprotected = unprotected.into_map().map_err(|_| Sign1Error::Malformed)?;
-    let algorithm = validate_headers(protected_map, &unprotected)?;
+    let algorithm = validate_headers(protected_map, &unprotected, profile)?;
     // RFC 9052 §3.1 makes kid optional. Header validation already establishes
     // the bstr type when present; no absent-to-empty or text encoding fallback.
-    let kid = header_value(protected_map, KID)
-        .or_else(|| header_value(&unprotected, KID))
-        .map(|value| value.as_bytes().ok_or(Sign1Error::Malformed))
-        .transpose()?
-        .map(<[u8]>::to_vec);
+    let unprotected_kid = header_value(&unprotected, KID).and_then(Value::as_bytes);
+    let kid = match profile {
+        HeaderProfile::Generic => header_value(protected_map, KID)
+            .and_then(Value::as_bytes)
+            .or(unprotected_kid),
+        HeaderProfile::GtsV1 => Some(
+            unprotected_kid
+                .filter(|kid| core::str::from_utf8(kid).is_ok())
+                .ok_or(Sign1Error::Malformed)?,
+        ),
+    }
+    .map(<[u8]>::to_vec);
     let signature = signature.into_bytes().map_err(|_| Sign1Error::Malformed)?;
     Ok(Envelope {
         algorithm,
@@ -404,7 +429,18 @@ fn parse_envelope(bytes: &[u8]) -> Result<Envelope, Sign1Error> {
 /// engine does not implement, named by an integer or a text string, is
 /// [`Sign1Error::UnsupportedAlgorithm`].
 pub fn parse_sign1(bytes: &[u8]) -> Result<Sign1, Sign1Error> {
-    parse_envelope(bytes)?.into_sign1()
+    parse_envelope(bytes, HeaderProfile::Generic)?.into_sign1()
+}
+
+/// Parse a detached first-generation GTS signature for authentication.
+///
+/// The protected header follows S1 §9.2 and the unprotected header carries a
+/// UTF-8 key identifier. The returned envelope retains the original bytes.
+/// # Errors
+/// Returns a typed refusal for malformed headers or signature encoding,
+/// noncanonical protected bytes, or an unsupported signing algorithm.
+pub fn parse_sign1_v1(bytes: &[u8]) -> Result<Sign1, Sign1Error> {
+    parse_envelope(bytes, HeaderProfile::GtsV1)?.into_sign1()
 }
 
 /// Why a retained COSE_Sign1 is not a signature the format admits, or `None`
@@ -416,7 +452,7 @@ pub fn parse_sign1(bytes: &[u8]) -> Result<Sign1, Sign1Error> {
 /// declares an unsupported algorithm is structurally sound.
 #[must_use]
 pub fn signature_refusal(cose: &[u8]) -> Option<Sign1Error> {
-    match parse_envelope(cose).and_then(Envelope::into_sign1) {
+    match parse_sign1(cose) {
         Ok(_) | Err(Sign1Error::UnsupportedAlgorithm) => None,
         Err(error) => Some(error),
     }
@@ -470,7 +506,7 @@ pub fn verify_signatures(
     signatures: &mut [model::Signature],
     resolve: impl Fn(&str) -> Option<VerifyingKey>,
 ) {
-    verify_resolved(signatures, |parsed, frame_id| {
+    verify_resolved(signatures, HeaderProfile::Generic, |parsed, frame_id| {
         parsed
             .kid_text()
             .and_then(&resolve)
@@ -487,20 +523,45 @@ pub fn verify_signatures_with_resolver<'a>(
     signatures: &mut [model::Signature],
     resolve: impl Fn(Option<&[u8]>, Algorithm) -> Option<VerifyingKeyRef<'a>>,
 ) {
-    verify_resolved(signatures, |parsed, frame_id| {
+    verify_resolved(signatures, HeaderProfile::Generic, |parsed, frame_id| {
         resolve(parsed.kid(), parsed.algorithm()).map(|key| parsed.verify(frame_id, key))
     });
 }
 
+/// Verify folded first-generation GTS signatures under S1 §9.2.
+///
+/// A malformed header reports an invalid status without an identifier and
+/// never reaches the resolver. The resolver receives the UTF-8 identifier
+/// bytes for a supported algorithm. A sound header with an
+/// unsupported algorithm or unavailable key reports unverified with its
+/// identifier. Verification with a resolved key uses the original protected
+/// bytes. Returns the number of noncanonical protected headers refused.
+pub fn verify_v1_signatures<'a>(
+    signatures: &mut [model::Signature],
+    resolve: impl Fn(&[u8], Algorithm) -> Option<VerifyingKeyRef<'a>>,
+) -> usize {
+    verify_resolved(signatures, HeaderProfile::GtsV1, |parsed, frame_id| {
+        let Some(kid) = parsed.kid() else {
+            return Some(SigStatus::Invalid);
+        };
+        resolve(kid, parsed.algorithm()).map(|key| parsed.verify(frame_id, key))
+    })
+}
+
 fn verify_resolved(
     signatures: &mut [model::Signature],
+    profile: HeaderProfile,
     verify: impl Fn(&Sign1, &[u8]) -> Option<SigStatus>,
-) {
+) -> usize {
+    let mut noncanonical = 0;
     for sig in signatures {
         let Some(cose) = &sig.cose else {
             continue;
         };
-        let envelope = parse_envelope(cose);
+        let envelope = parse_envelope(cose, profile);
+        if matches!(envelope, Err(Sign1Error::NonCanonicalProtectedHeader)) {
+            noncanonical += 1;
+        }
         // An envelope that declares an algorithm this engine does not implement
         // is structurally sound, so its kid is reported as for any other
         // (RFC 9052 section 3.1: `kid` is independent of `alg`). A malformed
@@ -512,7 +573,10 @@ fn verify_resolved(
             .and_then(|envelope| envelope.kid.as_deref())
             .and_then(|kid| core::str::from_utf8(kid).ok())
             .map(str::to_string);
-        let parsed = envelope.and_then(Envelope::into_sign1);
+        let parsed = match profile {
+            HeaderProfile::Generic => envelope.and_then(Envelope::into_sign1),
+            HeaderProfile::GtsV1 => envelope.and_then(Envelope::into_verifier),
+        };
         sig.kid = parsed
             .as_ref()
             .ok()
@@ -529,4 +593,5 @@ fn verify_resolved(
         }
         .to_string();
     }
+    noncanonical
 }

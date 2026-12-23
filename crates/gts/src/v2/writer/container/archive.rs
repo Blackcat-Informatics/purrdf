@@ -319,6 +319,9 @@ fn read_archive(archive: &[u8], limits: ReadLimits) -> Result<RdfGraph<'_>, Cont
     else {
         return Err(ContainerWriteError::FirstGeneration);
     };
+    graph
+        .require_current_registry()
+        .map_err(ContainerWriteError::Read)?;
     if graph.profile_suppressions != 0 {
         return Err(ContainerWriteError::Suppression);
     }

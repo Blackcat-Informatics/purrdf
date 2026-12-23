@@ -152,6 +152,7 @@ where
         &mut self,
         placed: &mut PlacedIndex,
         target: Option<&str>,
+        pruning: Option<&super::SummaryPruning<'_>>,
     ) -> Result<RangeGraph, Stop> {
         let mut dictionary = Dictionary::new(self.capacity.formed_bytes);
         for index in 0..placed.covered.len() {
@@ -169,6 +170,10 @@ where
         for ordinal in 0..placed.covered.len() {
             let covered = placed.covered[ordinal];
             if !claims.selects(ordinal, covered.kind)? {
+                continue;
+            }
+            if let Some(count) = pruning.and_then(|pruning| pruning.skipped_rows(ordinal as u64)) {
+                claims.rows(ordinal, covered.kind, count)?;
                 continue;
             }
             let fetched = self.fetch(placed, covered)?;
@@ -399,4 +404,8 @@ fn slot(kind: FrameType) -> Option<usize> {
         FrameType::EmptyGraphs => 3,
         _ => return None,
     })
+}
+
+pub(super) fn is_row(kind: FrameType) -> bool {
+    slot(kind).is_some()
 }

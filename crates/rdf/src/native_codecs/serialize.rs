@@ -231,7 +231,7 @@ pub fn serialize_dataset_with<D: DatasetView>(
     let report = serialize_dataset_into_sink(dataset, format, base_iri, options, &mut out)?;
     let finished = out
         .finish()
-        .map_err(|error| RdfDiagnostic::error("native-codec-write", error.to_string()))?;
+        .map_err(|error| RdfDiagnostic::from_native_cause("native-codec-write", error))?;
     Ok(SerializeOutcome {
         bytes: finished.bytes,
         statement_rows_dropped: report.statement_rows_dropped,
@@ -275,7 +275,7 @@ pub fn serialize_dataset_to_writer_with<D: DatasetView>(
     let report = serialize_dataset_into_sink(dataset, format, base_iri, options, &mut out)?;
     let finished = out
         .finish()
-        .map_err(|error| RdfDiagnostic::error("native-codec-write", error.to_string()))?;
+        .map_err(|error| RdfDiagnostic::from_native_cause("native-codec-write", error))?;
     Ok(SerializeReport {
         bytes_written: finished.written,
         ..report

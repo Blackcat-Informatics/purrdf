@@ -12,6 +12,9 @@ use crate::v2::forward::result::PointChange;
 use crate::v2::forward::rows::{RowValue, TypedRow};
 use crate::v2::{ReadLabellingLimits, SegmentWriter};
 
+#[path = "recovery_equivalence_tests.rs"]
+mod recovery_equivalence;
+
 #[test]
 fn forward_frame_tail_counts_stopped_frames_but_not_an_index_or_parity() {
     let original = include_bytes!("../../../../tests/fixtures/v2/P7/stream-frame-items.bin");
@@ -767,6 +770,41 @@ fn a_healed_frame_charges_each_subject_of_its_signature_record_once() {
         .unwrap();
     assert!(forward(whole + 68).is_ok());
     assert!(forward(whole + 67).is_err());
+
+    // A complete loss holds both the pending commit and its healer.
+    // One feed across both boundaries must still pay for both subjects.
+    let header = Item::first(&bytes).unwrap().unwrap().bytes().len();
+    bytes.insert(header, 0);
+    for width in [bytes.len(), 1] {
+        for credit in [whole + 67, whole + 68] {
+            let mut stream = Stream::with_work(
+                ReadCapacity::default(),
+                ReadWork {
+                    cryptographic_units: credit,
+                    ..ReadWork::default()
+                },
+                inputs(),
+                None,
+            );
+            let result = bytes
+                .chunks(width)
+                .try_for_each(|chunk| stream.feed(chunk, |_| {}));
+            if credit == whole + 67 {
+                assert!(matches!(result, Err(ReadFailure::Stopped(stop))
+                    if stop == crate::v2::ReadStop::budget(crate::v2::StageTag::SignatureVerification)));
+            } else {
+                result.unwrap();
+                assert_eq!(stream.context.work.credit().remaining(), 0);
+                let mut healed = false;
+                stream
+                    .observe_end(&mut |frame| {
+                        healed |= frame.position == 3 && frame.checks.link == LinkState::Healed;
+                    })
+                    .unwrap();
+                assert!(healed);
+            }
+        }
+    }
 }
 
 /// A frame with a damaged stored identifier is held until the next frame
@@ -1254,20 +1292,21 @@ fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
     assert_eq!(stream.context.payload.charged(), charged);
 }
 
-fn rebased_resync(offset: u64) -> Vec<u8> {
+pub(super) fn rebased_resync(offset: u64) -> Vec<u8> {
     use crate::v2::header::HEADER_CONTEXT;
     use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
 
     let pinned = include_bytes!("../../../../tests/fixtures/v2/P7/resync-stream-end-declared.bin");
     let template = decode_deterministic(&pinned[206..271], Limits::DEFAULT).unwrap();
     let mut fields = template.into_array().unwrap();
+    fields[3] = crate::v2::REGISTRY_VERSION.into();
     fields[7] = offset.into();
     let material = encode(&Value::Array(fields[..10].to_vec()));
     fields[10] = Value::Bytes(purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material).to_vec());
     encode(&Value::Array(fields))
 }
 
-fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
+pub(super) fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
     use crate::v2::forward::OpenerChange;
 
     stream
@@ -1493,7 +1532,7 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
     assert!(matches!(
         stream.end_recovery().unwrap(),
         Some(EndRecovery {
-            finding: RecoveryFinding::Recovered {
+            finding: Some(RecoveryFinding::Recovered {
                 opener: 199,
                 damage: Some(Tail::Torn {
                     offset: 114,
@@ -1504,7 +1543,7 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
                     reach: ResyncReach::Scanned,
                     ..
                 },
-            },
+            }),
             ..
         })
     ));
@@ -1600,7 +1639,7 @@ fn a_refused_scan_in_the_first_unreadable_opener_belongs_to_segment_zero() {
     );
     // A complete generation 2 opener whose canonical field is a byte string
     // instead of an option. Its bytes contain a resync candidate at 199.
-    let mut bytes = vec![0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
+    let mut bytes = vec![0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
     let candidate = 199;
     let prefix_len = bytes.len();
     let string_len = u16::try_from(source.len() - prefix_len).unwrap();
@@ -1661,7 +1700,7 @@ fn a_partial_witness_does_not_project_a_capacity_refusal_until_the_read_fails() 
         .unwrap()
         + 2;
     let end = candidate as usize + offset_byte;
-    let mut bytes = vec![0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
+    let mut bytes = vec![0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
     let prefix_len = bytes.len();
     bytes[10..prefix_len].copy_from_slice(&u16::try_from(end - prefix_len).unwrap().to_be_bytes());
     bytes.resize(candidate as usize, 0);
@@ -1748,7 +1787,7 @@ fn observing_end_uses_the_held_witness_bytes_without_committing_the_scan() {
             assert!(matches!(
                 first,
                 Some(EndRecovery {
-                    finding: RecoveryFinding::Recovered { opener: 370, .. },
+                    finding: Some(RecoveryFinding::Recovered { opener: 370, .. }),
                     ..
                 })
             ));
@@ -1756,10 +1795,10 @@ fn observing_end_uses_the_held_witness_bytes_without_committing_the_scan() {
             assert_eq!(
                 first,
                 Some(EndRecovery {
-                    finding: RecoveryFinding::Capacity {
+                    finding: Some(RecoveryFinding::Capacity {
                         offset: 370,
                         count: 4114
-                    },
+                    }),
                     projection: None
                 })
             );
@@ -2067,7 +2106,7 @@ fn complete_non_frame_failures_can_hold_a_resync_opener() {
     let opener = Item::first(source).unwrap().unwrap().bytes();
     let offset = 199;
     let resync = Item::first(&source[offset..]).unwrap().unwrap().bytes();
-    let prefixes: [&[u8]; 3] = [&[], &[0x82, 4], &[0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1]];
+    let prefixes: [&[u8]; 3] = [&[], &[0x82, 4], &[0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1]];
     for prefix in prefixes {
         let mut bytes = opener.to_vec();
         bytes.extend_from_slice(prefix);
@@ -2110,7 +2149,7 @@ fn unreadable_opener_is_retained_without_inheriting_the_previous_segment() {
     let opener = SegmentWriter::new(Vec::new()).unwrap().into_inner();
     let mut bytes = opener.clone();
     let unreadable = bytes.len() as u64;
-    bytes.extend_from_slice(&[0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0]);
+    bytes.extend_from_slice(&[0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0]);
     let decision = bytes.len() + crate::v2::RESYNC_MAX_BYTES;
     let mut hints = 0;
     while bytes.len() < decision {
@@ -2845,8 +2884,7 @@ fn oversized_signature_lists_preserve_order() {
             assert_eq!(bounded.field_length(FrameField::Signatures), length);
             assert_eq!(bounded.start(FrameField::Signatures), signatures);
             for registry in [
-                NonZeroU64::MIN,
-                NonZeroU64::new(2).unwrap(),
+                NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap(),
                 NonZeroU64::new(4).unwrap(),
             ] {
                 let check = |frame: &FrameEnvelope<'_>| {
@@ -2993,7 +3031,10 @@ fn elided_signature_order_is_independent_of_capacity() {
                 }
                 let envelope = input.frame().unwrap().envelope().unwrap();
                 assert_eq!(envelope.start(FrameField::Signatures), signatures);
-                for registry in [NonZeroU64::MIN, NonZeroU64::new(2).unwrap()] {
+                for registry in [
+                    NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap(),
+                    NonZeroU64::new(4).unwrap(),
+                ] {
                     let inspect = |frame: &FrameEnvelope<'_>| {
                         let checked = frame.check_wire(&predecessor, None, registry);
                         assert_eq!(checked.link.state, LinkState::Linked);
@@ -4062,7 +4103,7 @@ fn visibility_distinguishes_unfolded_and_unauthenticated_suppressions() {
 
     let mut unreadable = Stream::new(ReadCapacity::default());
     unreadable
-        .feed(&[0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0], |_| {})
+        .feed(&[0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0], |_| {})
         .unwrap();
     unreadable.feed(&bytes[opener_end..end], |_| {}).unwrap();
     assert_eq!(
@@ -4932,4 +4973,10 @@ fn a_frame_decided_before_a_stop_takes_the_verdict_it_would_take_after_it() {
         }
     }
     assert_eq!(checked, 6 * 3 * 4 * 2 * 4 * 2);
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and a comparison job list"]
+fn registry_three_forward_prefix_observations() {
+    qualification::run_jobs(qualification::PREFIX_JOBS);
 }

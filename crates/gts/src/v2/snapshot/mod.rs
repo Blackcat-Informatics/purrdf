@@ -4,8 +4,30 @@
 //! Bytewise state projections, signed assertions and bounded native snapshot publication.
 
 mod catalog;
+pub(super) use catalog::opener;
+mod descriptor;
+#[cfg(test)]
+pub(in crate::v2) use descriptor::pages::witnesses;
+#[cfg(test)]
+pub(in crate::v2) use descriptor::{prefix_count, shapes};
+
+pub use descriptor::pages::{
+    CertifiedPages, PageFamily, PageFilter, PageKey, PageRecord, PageRequest,
+};
+#[cfg(test)]
+pub(in crate::v2) use descriptor::query::Decision;
+pub use descriptor::query::{
+    DescriptorCore, DescriptorDecision, DescriptorEffect, DescriptorFinding, DescriptorInspection,
+    DescriptorInvocation, DescriptorOutcome, DescriptorQuery, QueryClass,
+};
+pub use descriptor::{
+    CatalogCertificate, CatalogProblem, DescriptorBlock, DescriptorDiscovery, DescriptorEntry,
+    DescriptorLimits, DescriptorRef, DescriptorScope,
+};
+mod http;
 pub mod native;
 pub(in crate::v2) use catalog::{LOCATOR_POSITION, ObservedClose, linked_payload};
+pub use http::{HttpRangeRequest, HttpRangeResponse, HttpSnapshot};
 mod object;
 pub use object::{DeclaredSnapshot, SnapshotMember, SnapshotOccurrence, SnapshotStorage};
 pub use transport::SnapshotRangeInput;
@@ -22,19 +44,24 @@ pub use writer::{SnapshotOffer, SnapshotWriter};
 
 mod authority;
 mod freshness;
+mod private;
+mod recipient;
 mod statement;
 mod trust;
 
+pub(super) use authority::MAX_AUTHORITY_FRAME;
 pub use authority::{AuthorityFrame, AuthorityProof, AuthorityRejection};
 pub use freshness::{CheckpointGrant, Freshness, check_freshness};
-pub use statement::{PublicCheckpoint, authority_statement_issuer};
+pub use private::{RecipientGrant, RecipientSession};
+pub use recipient::{RecipientScope, RecipientVisibility, may_disclose_to};
+pub use statement::{PublicCheckpoint, SnapshotAssertion, authority_statement_issuer};
 pub use trust::{
     AcceptedSnapshot, CertifiedDerivation, Derivation, DerivationEvidence, DerivationGrant,
     DerivationScope, ManifestIntegrity, NativeReconstruction, SelectedSnapshot, check_derivation,
 };
 
 #[cfg(test)]
-mod authority_tests;
+pub(in crate::v2) mod authority_tests;
 
 use core::fmt;
 use std::io;
@@ -155,7 +182,7 @@ impl SnapshotProjection {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ProjectionError {
-    /// Replaying the named run failed.
+    /// The file registry check or replay of the named run failed.
     Read(ReadError),
     /// The read could not establish the state named by this selector.
     UnavailableState([u8; 32]),
@@ -194,10 +221,12 @@ impl purrdf_hash::error::StructuredError for ProjectionError {
 impl RdfGraph<'_> {
     /// Construct the bytewise projection of the run through the selected commit.
     ///
-    /// Each call consumes its import's labelled weight from the caller's shared account.
+    /// Every observed segment must declare registry 3, including segments after
+    /// the selected commit. Check this before replay or charging the import's
+    /// labelled weight to the caller's shared account.
     ///
     /// # Errors
-    /// Returns the replay, admission, storage or labelling failure.
+    /// Returns the registry, replay, admission, storage or labelling failure.
     #[expect(
         clippy::result_large_err,
         reason = "preserve the native read cause without allocating on failure"
@@ -209,6 +238,7 @@ impl RdfGraph<'_> {
         limit: Limit,
         capacity: &mut LabellingCapacity<'_>,
     ) -> Result<SnapshotProjection, ProjectionError> {
+        self.require_current_registry()?;
         let selected = self
             .read_state(&state)?
             .ok_or(ProjectionError::UnavailableState(state))?;

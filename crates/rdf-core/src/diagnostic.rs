@@ -499,6 +499,34 @@ impl RdfDiagnostic {
         Self::error(error.diagnostic_code(), "").with_presentation(error.presentation())
     }
 
+    /// Like [`Self::from_iri`], keeping the owned IRI failure as the diagnostic's
+    /// native cause, so a consumer inspects its typed fields through
+    /// [`native_cause`](Self::native_cause) and [`Error::source`](std::error::Error::source).
+    ///
+    /// # Fallback
+    /// When the cause cannot be attached, the diagnostic is the storage refusal
+    /// ([`From<StorageError>`]) and the IRI failure is not carried.
+    #[must_use]
+    pub fn from_iri_cause(error: purrdf_iri::IriError) -> Self {
+        use purrdf_lex::allocation::{Memory, Resident, StorageError};
+
+        let diagnostic = (|| {
+            let mut resident = Resident;
+            let presentation =
+                error.try_presentation_with_memory(&mut Memory::new(&mut resident))?;
+            let diagnostic = Self::from_native_error(error.diagnostic_code(), "", error)?;
+            let admitted = diagnostic
+                .retained_bytes()
+                .and_then(|bytes| bytes.checked_add(presentation.retained_bytes()?))
+                .ok_or(StorageError::SizeOverflow)?;
+            diagnostic.with_presentation_with_memory(
+                presentation,
+                &mut Memory::resume(&mut resident, admitted),
+            )
+        })();
+        diagnostic.unwrap_or_else(Self::from)
+    }
+
     /// The exact original capacity or physical refusal, when this diagnostic
     /// transports a native storage failure through a codec's reporting API.
     #[must_use]
@@ -517,6 +545,56 @@ impl RdfDiagnostic {
             .cause
             .as_ref()
             .map(|cause| &***cause)
+    }
+
+    /// An error diagnostic with `message` whose original native cause is
+    /// attached, so a consumer reads its typed fields
+    /// instead of recovering them from the message.
+    ///
+    /// The diagnostic and cause are resident allocations.
+    ///
+    /// # Errors
+    /// Returns a storage refusal if diagnostic text, the cause or its
+    /// attachment cannot be allocated.
+    pub fn from_native_error<'text>(
+        code: impl Into<std::borrow::Cow<'text, str>>,
+        message: impl Into<std::borrow::Cow<'text, str>>,
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Result<Self, purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{Memory, Resident};
+        use std::borrow::Cow;
+
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut into_text = |text: Cow<'_, str>| match text {
+            Cow::Borrowed(text) => memory.string(text),
+            Cow::Owned(text) => {
+                memory.add_bytes(text.capacity())?;
+                Ok(text)
+            }
+        };
+        let diagnostic = Self::error(into_text(code.into())?, into_text(message.into())?);
+        let boxed: Box<dyn purrdf_hash::error::NativeError> = memory.boxed(error)?;
+        let cause = purrdf_lex::allocation::SharedOwned::try_from_admitted(boxed, Resident)
+            .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
+        diagnostic.with_native_cause(cause, &mut memory)
+    }
+
+    /// Like [`Self::from_native_error`], with the cause's own rendering as the
+    /// message.
+    ///
+    /// # Fallback
+    /// When the cause cannot be rendered or attached, the diagnostic reports
+    /// the refusal through [`From<StorageError>`].
+    pub fn from_native_cause<'text>(
+        code: impl Into<std::borrow::Cow<'text, str>>,
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        let message = purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .format(&error);
+        message
+            .and_then(|message| Self::from_native_error(code, message, error))
+            .unwrap_or_else(Self::from)
     }
 
     /// Attach an already admitted native cause through this diagnostic's owner.

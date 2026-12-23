@@ -9,7 +9,7 @@ use purrdf_lex::cbor::{DecodeErrorKind, Limits, StructuralRange};
 
 pub(super) struct Input<R> {
     reader: R,
-    remaining: u64,
+    pub(super) remaining: u64,
 }
 
 impl<R> Input<R>

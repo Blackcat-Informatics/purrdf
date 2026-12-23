@@ -408,6 +408,22 @@ impl<'a> Languages<'a> {
     }
 }
 
+#[cfg(test)]
+pub(in crate::v2) fn iri_payload(iri: &str) -> Vec<u8> {
+    let mut output = Buffer::default();
+    array(&mut output, 2).unwrap();
+    array(&mut output, 1).unwrap();
+    write_block(
+        &mut output,
+        &[Definition::Iri(iri)],
+        64,
+        &mut Languages::default(),
+    )
+    .unwrap();
+    array(&mut output, 0).unwrap();
+    output.0
+}
+
 fn write_block<'a>(
     output: &mut Buffer,
     terms: &[Definition<'a>],
@@ -563,7 +579,7 @@ fn write_literal_forms<'a>(
     list(output, &indexes, |output, &index| uint(output, index))
 }
 
-pub(super) fn write_value(output: &mut impl Write, value: &LiteralValue) -> io::Result<()> {
+pub(in crate::v2) fn write_value(output: &mut impl Write, value: &LiteralValue) -> io::Result<()> {
     array(
         output,
         if matches!(value, LiteralValue::Time(..)) {

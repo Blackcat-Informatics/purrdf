@@ -71,12 +71,14 @@ impl PendingReferences {
                 opaque_term: false,
             };
             match frame.entries {
-                Entries::Bindings(entries) => settle(entries, committed, &mut report, |binding| {
-                    fold.binding(at, binding)
-                })?,
+                Entries::Bindings(entries) => {
+                    settle(entries, committed, &mut report, |ordinal, binding| {
+                        fold.binding(at, ordinal, binding)
+                    })?;
+                }
                 Entries::Suppressions(entries) => {
-                    settle(entries, committed, &mut report, |entry| {
-                        fold.suppression(at, entry)
+                    settle(entries, committed, &mut report, |ordinal, entry| {
+                        fold.suppression(at, ordinal, entry)
                     })?;
                 }
             }
@@ -104,12 +106,12 @@ fn settle<T>(
     entries: Vec<EntryAdmission<T>>,
     committed: bool,
     report: &mut ReferenceFindings,
-    mut include: impl FnMut(T) -> Result<(), FoldError>,
+    mut include: impl FnMut(usize, T) -> Result<(), FoldError>,
 ) -> Result<(), FoldError> {
-    for entry in entries {
+    for (ordinal, entry) in entries.into_iter().enumerate() {
         match entry {
-            EntryAdmission::Accepted(entry) => include(entry)?,
-            EntryAdmission::HeldUntilCommit(entry) if committed => include(entry)?,
+            EntryAdmission::Accepted(entry) => include(ordinal, entry)?,
+            EntryAdmission::HeldUntilCommit(entry) if committed => include(ordinal, entry)?,
             EntryAdmission::ForwardReference => report.forward_reference = true,
             EntryAdmission::HeldUntilCommit(_) | EntryAdmission::OpaqueTerm => {
                 report.opaque_term = true;
@@ -175,6 +177,7 @@ mod tests {
                     &FrameOwners::default(),
                     &[],
                     &StateCatalog::default(),
+                    None,
                 )
                 .unwrap();
             if committed {

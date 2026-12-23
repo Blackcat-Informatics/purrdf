@@ -150,6 +150,12 @@ pub struct OpenedInner<'a> {
     pub payload: Cow<'a, [u8]>,
 }
 
+impl Drop for OpenedInner<'_> {
+    fn drop(&mut self) {
+        crate::v2::read::Plaintext::wipe_owned(&mut self.payload);
+    }
+}
+
 impl<'a> OpenedInner<'a> {
     /// Validate through P8 step nine. Report a resolved inner type before step ten can refuse it.
     ///
@@ -270,9 +276,13 @@ impl<'a> OpenedInner<'a> {
             PayloadState::Damaged(cause) => return Err(ReadFailure::PayloadDamage(cause)),
             PayloadState::Unchecked(cause) => return Err(ReadFailure::PayloadRefusal(cause)),
         };
-        let kind = kind.ok_or(ReadFailure::UnknownFrame(
-            crate::v2::UnknownFrameType::Critical(18),
-        ))?;
+        let Some(kind) = kind else {
+            let mut discarded = payload;
+            crate::v2::read::Plaintext::wipe_owned(&mut discarded);
+            return Err(ReadFailure::UnknownFrame(
+                crate::v2::UnknownFrameType::Critical(18),
+            ));
+        };
         Ok(Self {
             kind,
             content,
@@ -345,7 +355,7 @@ purrdf_hash::debug_non_exhaustive!(InnerFrame<'_> {});
 purrdf_hash::debug_non_exhaustive!(OpenedInner<'_> {});
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::v2::ReadCapacity;
 
@@ -365,7 +375,7 @@ mod tests {
                 &mut PayloadBudget::new(capacity),
                 |_| {},
             )
-            .map(|inner| inner.payload.into_owned())
+            .map(|inner| inner.payload.to_vec())
         };
         assert_eq!(open(&[0x81, 1], 2, 1).unwrap(), [0x80]);
         assert!(matches!(
@@ -470,7 +480,7 @@ mod tests {
                 &mut PayloadBudget::new(ReadCapacity::default().payload),
                 |_| {},
             )
-            .map(|inner| inner.payload.into_owned())
+            .map(|inner| inner.payload.to_vec())
         };
         assert!(matches!(
             open(1023),
@@ -507,7 +517,12 @@ mod tests {
     }
 
     /// The plaintext of a sealed inner record, padded as the cipher would.
-    fn plain(code: u8, content: &[u8], payload: &[u8], storage: &[u8]) -> Vec<u8> {
+    pub(in crate::v2) fn plain(
+        code: u8,
+        content: &[u8],
+        payload: &[u8],
+        storage: &[u8],
+    ) -> Vec<u8> {
         let mut plain = vec![0x86, code];
         plain.extend_from_slice(content);
         head::write_head(&mut plain, head::UNSIGNED, payload.len() as u64).unwrap();
@@ -525,7 +540,7 @@ mod tests {
             &mut PayloadBudget::new(ReadCapacity::default().payload),
             |_| {},
         )
-        .map(|inner| inner.payload.into_owned())
+        .map(|inner| inner.payload.to_vec())
     }
 
     fn reason(failure: ReadFailure) -> (MalformedReason, usize) {
@@ -620,7 +635,7 @@ mod tests {
                 &mut PayloadBudget::new(ReadCapacity::default().payload),
                 |kind| resolved = Some(kind),
             );
-            (resolved, result.map(|inner| inner.payload.into_owned()))
+            (resolved, result.map(|inner| inner.payload.to_vec()))
         };
         let (resolved, result) = resolved_by(&[0x82, 9, 0x40]);
         assert_eq!(resolved, Some(Some(InnerKind::Snapshot)));
@@ -634,7 +649,7 @@ mod tests {
     }
 
     /// The sealed snapshot of P8-66: empty content, stored plain, one pair
-    /// with a registered role, and the code unassigned below registry 3.
+    /// with a registered role.
     #[test]
     fn a_sealed_snapshot_is_judged_by_its_storage_then_its_pair() {
         const PLAIN: &[u8] = &[0x81, 1];
@@ -643,16 +658,6 @@ mod tests {
             open(&plain(11, &[0x80], &pair, PLAIN), 3).unwrap(),
             pair,
             "a role 1 pair is admitted"
-        );
-        // P2-57: a reader of registry 2 holds the code in a later version.
-        assert_eq!(
-            reason(open(&plain(11, &[0x80], &pair, PLAIN), 2).unwrap_err()).0,
-            MalformedReason::ForbiddenCombination
-        );
-        assert_eq!(
-            reason(open(&plain(12, &[0x80], &pair, PLAIN), 2).unwrap_err()).0,
-            MalformedReason::UnregisteredValue,
-            "the neighbouring unassigned code is unregistered"
         );
         // Step 8: compressed storage is refused, never decompressed.
         let compressed = [0x82, 2, payload::ZSTD as u8];

@@ -702,11 +702,12 @@ fn pack_paged(
         &QueryOptions::EMPTY,
         &QueryGovernors::METERED,
     );
-    if let Err(diagnostic) = result {
-        return Err(format!(
-            "bounded paged scan failed under the profile budget: {diagnostic}"
-        ));
-    }
+    result
+        .map_err(|diagnostic| {
+            format!("bounded paged scan failed under the profile budget: {diagnostic}")
+        })?
+        .into_complete()
+        .map_err(|outcome| format!("bounded paged scan ended early: {outcome:?}"))?;
     match bounded.operation_status() {
         ViewOperationStatus::Ready { evidence } => {
             metrics.push(("paged_consumed_pages", evidence.consumed_pages));
@@ -748,7 +749,9 @@ fn pack_paged(
             &QueryOptions::EMPTY,
             &QueryGovernors::METERED,
         )
-        .map_err(|diagnostic| format!("the single-graph query failed unbounded: {diagnostic}"))?;
+        .map_err(|diagnostic| format!("the single-graph query failed unbounded: {diagnostic}"))?
+        .into_complete()
+        .map_err(|outcome| format!("the unbounded single-graph query ended early: {outcome:?}"))?;
     let (answer, _) = first.into_parts();
     let answers = solution_set(&answer, "the unbounded single-graph query")?;
     let ViewOperationStatus::Ready { evidence } = measured.operation_status() else {
@@ -817,6 +820,10 @@ fn pack_paged(
         )
         .map_err(|diagnostic| {
             format!("the single-graph query failed after graph-scoped eviction: {diagnostic}")
+        })?
+        .into_complete()
+        .map_err(|outcome| {
+            format!("the single-graph query ended early after eviction: {outcome:?}")
         })?;
     let (retained_answer, _) = retained_answer.into_parts();
     let retained_answers = solution_set(&retained_answer, "the single-graph query after eviction")?;
@@ -877,6 +884,10 @@ fn pack_paged(
                 "the single-graph query was refused at its own measured {touched}-page budget: \
                  over-refusal ({diagnostic})"
             )
+        })?
+        .into_complete()
+        .map_err(|outcome| {
+            format!("the exact-budget single-graph query ended early: {outcome:?}")
         })?;
     // Narrowing is allowed to change how many pages a query touches. It is not allowed to
     // change the answer, so the exact-budget re-run is compared row for row against the

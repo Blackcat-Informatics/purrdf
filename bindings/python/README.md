@@ -12,9 +12,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 PurRDF is a from-scratch, dependency-light [RDF 1.2](https://www.w3.org/TR/rdf12-concepts/)
 engine — parsers and serializers, SPARQL, SHACL, ShEx, canonicalization, and the
-GTS graph-transport container — written in Rust and carried verbatim into Python, JavaScript,
-and C (the GTS container reaches Python and C; the JavaScript package does not expose
-it). The `purrdf` package is the Python surface of that one engine: the same
+GTS graph-transport container — written in Rust with Python, JavaScript
+and C bindings. The `purrdf` package gives Python applications the same
 byte-identical semantics in every language, including triple terms, reifiers, and
 base-direction literals that most incumbent libraries do not carry.
 
@@ -915,6 +914,48 @@ name and must never be installed alongside the genuine
 environment. It is a separate distribution (never bundled into the main `purrdf`
 wheel) precisely so environments that need the real rdflib simply omit it.
 
+## Query visible GTS attachments
+
+Pass the binding predicate and an optional tuple containing the search
+predicate, exact literal bytes and probe credit per blob. The result
+dictionary includes the SPARQL answer and coverage of each target.
+
+```python
+answer = purrdf.gts.query_gts_attachments(
+    data, audience, "SELECT * { ?file <urn:bind> ?d . ?d <urn:hit> ?at }",
+    "urn:bind", search=("urn:hit", b"aba", 100),
+    read_limits=purrdf.GtsReadLimits(), indexed=True,
+)
+```
+
+Omit `search` to inspect bindings with missing bodies. Supply
+`binding_digest` as 32 bytes to select one blob before searching. Pass
+`statements=("urn:occurrence", "urn:count", terms, (s, p, o), ap, ao)`
+to join physical statement rows. Supply a `GtsSourceTerms` arena and
+handles for the three target components, annotation predicate and
+annotation object. Use `None` for each unconstrained position.
+Pass `dictionary=("urn:def", terms, s)` to join definitions of one
+term and `values=("urn:stored", ("integer", 6), ("integer", 8))` to
+join stored integers from 6 through 8. See the
+[visible attachment contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-visible-gts-attachments).
+
+## Query a public GTS shard set
+
+Pass the set and each member as a tuple of publication pin, source
+state pin, publication bytes and source bytes. Use `bytes` for all
+four fields and for the history identifier. Authorize the 32-byte
+identifiers independently. See the [projection and page contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#querying-public-gts-snapshot-shards).
+
+```python
+archive = purrdf.gts.GtsShardSet(history, "visible", public_set, members, [], limits)
+answer = archive.query("ASK { ?s ?p ?o }", "core", 16_000_000)
+```
+
+The last argument bounds query workspace in bytes. The native record
+dictionary contains both the complete result and its evidence.
+Use `purrdf.GtsReadLimits` for the combined encoded input allowance
+and the per-file limits.
+
 ## GTS graph transport and relational rows
 
 GTS is PurRDF's single-file, content-addressed, append-only container for RDF 1.2
@@ -974,6 +1015,43 @@ Parquet writing uses the native codec; `purrdf[parquet]` supplies PyArrow for
 reading the resulting files.
 
 The same entry points are grouped under `purrdf.gts` for discoverability.
+
+### Read a field at a verified working decision
+
+Use the [working state host contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/gts/STATE.md#host-callbacks)
+to supply trusted pins and synchronous range and custody callbacks.
+For example, this reads element seven of field one with separate proofs
+for the value and its presence bit.
+
+```python
+result = purrdf.gts.access_gts_state(
+    prefix, trusted, host, "field", 1, index=7,
+    proof=value_proof, presence=presence_proof,
+    read_limits=purrdf.GtsReadLimits(), limits=ceilings,
+)
+value = result["value"]
+```
+
+The result distinguishes an absent value (`None`) from a present zero.
+Check `charges` on the result or native refusal.
+
+### Verify a committed request
+
+Use the [receipt input contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/gts/STATE.md#receipt-inputs-for-python-and-javascript)
+to supply the original bytes, independent authority and witnesses.
+Each held key is a tuple of key identifier, algorithm and public bytes.
+Supply the trusted identifiers separately.
+
+```python
+report = purrdf.gts.verify_gts_receipt(
+    prefix, carrier, request, image, manifest, trusted, "publish",
+    read_limits=purrdf.GtsReadLimits(), limits=ceilings,
+    held_keys=held, trusted_keys=trusted_ids,
+)
+```
+
+Check all six judgments. A current manifest alone cannot identify a
+transaction when two requests produce the same image.
 
 ## Learn more
 

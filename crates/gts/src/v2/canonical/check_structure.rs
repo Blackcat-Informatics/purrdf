@@ -310,7 +310,8 @@ pub(super) fn check_structure<'a>(
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("a readable canonical segment has an opener"))?;
     let header = Header::decode(opener).map_err(io::Error::other)?;
-    if header.registry_version().get() != 1 || header.lineage().is_some() {
+    if header.registry_version().get() != crate::v2::REGISTRY_VERSION || header.lineage().is_some()
+    {
         return Ok(Check::Failed {
             offset,
             position: 0,

@@ -736,6 +736,35 @@ fn check_padding(bytes: &[u8], from: usize, to: usize) -> Result<(), ArtifactErr
 // Tests
 // ---------------------------------------------------------------------------
 
+impl purrdf_hash::error::StructuredError for ArtifactError {
+    purrdf_hash::error_visit! {
+        BadMagic => "artifact-bad-magic" {},
+        UnsupportedVersion(version) => "artifact-unsupported-version" {
+            "version" => Unsigned(u128::from(*version)),
+        },
+        Truncated => "artifact-truncated" {},
+        Malformed(reason) => "artifact-malformed" { "reason" => Code(reason) },
+        SectionDigestMismatch { kind } => "artifact-section-digest-mismatch" {
+            "kind" => Unsigned(u128::from(*kind)),
+        },
+        ContainerDigestMismatch { expected, computed } => "artifact-container-digest-mismatch" {
+            "expected" => Bytes(expected),
+            "computed" => Bytes(computed),
+        },
+        TrailerMismatch => "artifact-trailer-mismatch" {},
+        DuplicateSection { kind } => "artifact-duplicate-section" {
+            "kind" => Unsigned(u128::from(*kind)),
+        },
+        MissingSection { kind } => "artifact-missing-section" {
+            "kind" => Unsigned(u128::from(*kind)),
+        },
+        SectionCountMismatch { expected, found } => "artifact-section-count-mismatch" {
+            "expected" => Unsigned(*expected as u128),
+            "found" => Unsigned(*found as u128),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

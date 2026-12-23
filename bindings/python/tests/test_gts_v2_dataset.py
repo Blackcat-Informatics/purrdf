@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from purrdf import GtsReadLimits, GtsTrustedKeyV1, RdfDataset, RdfFormat
 
-FIXTURE = Path(__file__).resolve().parents[3] / "crates/gts/tests/fixtures/v2/P6/composite-honest"
+FIXTURE = Path(__file__).resolve().parents[3] / "crates/gts/tests/golden/registry-three"
 SIGNED = FIXTURE.with_suffix(".bin").read_bytes()
 head_hex, pinned_key = FIXTURE.with_suffix(".host.txt").read_text().splitlines()
 kid, _, public = pinned_key.split(":")

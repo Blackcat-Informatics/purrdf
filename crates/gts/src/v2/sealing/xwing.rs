@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! X-Wing draft 11, the hybrid KEM of the registry 2 key wrap.
+//! X-Wing draft 11, the hybrid KEM for P8 recipient key wrapping.
 
 use crate::mlkem::{MlKem, check_public_coefficients};
 use purrdf_ed25519::x25519;
@@ -45,9 +45,56 @@ impl purrdf_hash::error::StructuredError for RecipientKeyError {
     }
 }
 
+/// A recipient key refused before the writer can produce a P8 entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RecipientInputError {
+    /// The supplied byte length differs from the P8-60 width.
+    Length(usize),
+    /// The encapsulation key is invalid.
+    Key(RecipientKeyError),
+}
+
+impl std::fmt::Display for RecipientInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Length(length) => write!(f, "expected 1216 recipient key bytes, got {length}"),
+            Self::Key(cause) => cause.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RecipientInputError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Key(cause) => Some(cause),
+            Self::Length(_) => None,
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for RecipientInputError {
+    purrdf_hash::error_visit! {
+        Length(length) => "gts-recipient-key-length" { "length" => Unsigned(*length as u128) },
+        Key(cause) => "gts-recipient-key-invalid" { "cause" => Cause(cause) },
+    }
+}
+
 /// A checked X-Wing encapsulation key for HPKE base mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecipientPublicKey([u8; 1216]);
+
+impl TryFrom<&[u8]> for RecipientPublicKey {
+    type Error = RecipientInputError;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        let raw = bytes
+            .try_into()
+            .map_err(|_| RecipientInputError::Length(bytes.len()))?;
+        Self::from_bytes(raw).map_err(RecipientInputError::Key)
+    }
+}
+
 impl RecipientPublicKey {
     /// Check the FIPS 203 encapsulation key modulus before admitting the recipient.
     ///

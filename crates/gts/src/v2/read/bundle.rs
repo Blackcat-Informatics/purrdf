@@ -16,6 +16,7 @@ use crate::v2::{
 };
 use crate::{FastMap, FastSet};
 
+use super::Plaintext;
 use super::file_findings::write_legacy_result;
 use super::report_file::RetainedFileReport;
 use super::report_header::ReaderClaim;
@@ -153,8 +154,7 @@ pub(in crate::v2) fn validate_authoring(
     source: &RdfGraph<'_>,
 ) -> Result<(), crate::v2::SegmentWriteError> {
     use crate::v2::SegmentWriteError;
-    let claims =
-        collect_claims(graph).map_err(|error| SegmentWriteError::Io(io::Error::other(error)))?;
+    let claims = collect_claims(graph)?;
     if let Some((check, count)) = CHECKS
         .into_iter()
         .zip(claims.early)
@@ -170,55 +170,52 @@ pub(in crate::v2) fn validate_authoring(
             claims.unchecked_terms,
         )));
     }
-    let signatures = SignatureInputs::default();
-    for target in claims.targets {
-        let read = shallow_file_outcome(
-            &graph.blobs[target.verified].bytes,
-            source.whole_read_limits,
-            &signatures,
-            None,
-            None,
-            ReaderClaim::SecondOnly,
-            true,
-        )
-        .map_err(|error| match super::try_boxed(error) {
-            Ok(cause) => SegmentWriteError::Bundle(BundleWriteProblem::Read {
-                digest: target.digest,
-                cause,
-            }),
-            Err(error) => SegmentWriteError::Io(io::Error::other(error)),
-        })?;
-        let file = match read {
-            WholeFileRead::Opened(file) => file,
-            WholeFileRead::Unopened(file) => {
-                let problem = if unopened_capacity(file) {
-                    BundleWriteProblem::Capacity(target.digest)
-                } else {
-                    BundleWriteProblem::NestedFile(target.digest)
-                };
-                return Err(SegmentWriteError::Bundle(problem));
-            }
+    let mut allowance = source.whole_read_limits;
+    allowance.labelling.get_or_insert_with(Default::default);
+    let (reports, [_, deep]) = traverse(
+        graph,
+        &claims.targets,
+        &mut allowance,
+        &SignatureInputs::default(),
+        None,
+        ReaderClaim::SecondOnly,
+    )
+    .map_err(SegmentWriteError::source_read)?;
+    for report in reports {
+        let digest = report.digest;
+        let issue = match report.admission {
+            Admission::Current | Admission::Depth => continue,
+            Admission::Capacity => BundleWriteProblem::Capacity(digest),
+            Admission::NotFile => BundleWriteProblem::NestedFile(digest),
+            Admission::Registry(cause) => BundleWriteProblem::Read { digest, cause },
+            Admission::Unchecked => BundleWriteProblem::Read {
+                digest,
+                cause: super::try_boxed(ReadError {
+                    offset: 0,
+                    failure: ReadFailure::UncheckedBundle,
+                })?,
+            },
         };
-        let ReadGraph::Second(nested) = file.graph else {
-            return Err(SegmentWriteError::Bundle(BundleWriteProblem::NestedFile(
-                target.digest,
-            )));
-        };
-        let verdict = nested
-            .write_file_read_result_checked(&mut io::sink())
-            .map_err(SegmentWriteError::Io)?;
-        if verdict.capacity_limited {
-            return Err(SegmentWriteError::Bundle(BundleWriteProblem::Capacity(
-                target.digest,
-            )));
-        }
-        if verdict.not_a_file {
-            return Err(SegmentWriteError::Bundle(BundleWriteProblem::NestedFile(
-                target.digest,
-            )));
-        }
+        return Err(SegmentWriteError::Bundle(issue));
+    }
+    if deep != 0 {
+        return Err(SegmentWriteError::Bundle(BundleWriteProblem::Check {
+            check: BundleCheck::Depth,
+            count: deep,
+        }));
     }
     Ok(())
+}
+
+// Keep eligibility independent of the PF-bundle framing verdict.
+#[derive(Debug)]
+enum Admission {
+    Current,
+    Unchecked,
+    Capacity,
+    Depth,
+    NotFile,
+    Registry(Box<ReadError>),
 }
 
 #[derive(Debug)]
@@ -236,11 +233,39 @@ pub struct NestedBundleRead {
     pub digest: Digest,
     /// Depth relative to the outer file, starting at one.
     pub depth: u8,
+    admission: Admission,
+    complete_view: bool,
     prefix: Vec<u8>,
     body: ReportBody,
 }
 
 impl NestedBundleRead {
+    pub(super) fn registry_failure(&self) -> Option<ReadError> {
+        let digest = self.digest;
+        let (offset, failure) = match &self.admission {
+            Admission::Current => return None,
+            Admission::Unchecked => (0, ReadFailure::UncheckedBundle),
+            Admission::Registry(error) => {
+                let failure = match error.failure {
+                    ReadFailure::Wire(cause) => ReadFailure::NestedWire { digest, cause },
+                    ReadFailure::Registry(version) => ReadFailure::NestedRegistry {
+                        digest,
+                        version: Some(version),
+                    },
+                    _ => ReadFailure::NestedRegistry {
+                        digest,
+                        version: None,
+                    },
+                };
+                (error.offset, failure)
+            }
+            Admission::Capacity => (0, ReadFailure::NestedCapacity(digest)),
+            Admission::Depth => (0, ReadFailure::NestedDepth(digest)),
+            Admission::NotFile => (0, ReadFailure::NestedFile(digest)),
+        };
+        Some(ReadError { offset, failure })
+    }
+
     /// Write the P7 nested-result record, without the envelope of the outer read.
     /// The legacy encoder receives reader diagnostics only, never the nested fold.
     ///
@@ -270,7 +295,46 @@ impl NestedBundleRead {
     }
 }
 
+pub(super) fn own_folds<'a>(
+    bytes: &'a [u8],
+    mut limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a crate::v2::sealing::SealingInputs>,
+    mut evidence: super::InitialReadEvidence<'a>,
+) -> Result<ReadGraph<'a>, ReadError> {
+    super::charge_key_inputs(&mut limits, signatures, sealing, &mut evidence)?;
+    super::read_and_label(bytes, limits, signatures, sealing, &mut evidence, None)
+}
+
+// Defer the Bundle traversal until the enclosing audience and the
+// complete member have passed their independent checks.
+pub(in crate::v2) fn read_carrier<'a>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a crate::v2::sealing::SealingInputs>,
+) -> Result<ReadGraph<'a>, ReadError> {
+    own_folds(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        super::InitialReadEvidence::default(),
+    )
+}
+
 impl RdfGraph<'_> {
+    // Co-signing requires a complete view even for an ordinary leaf.
+    // This policy is independent of the PF-bundle framing verdict.
+    pub(in crate::v2) fn complete_signing_view(&self) -> bool {
+        self.left_out == 0
+            && matches!(self.visibility, crate::v2::Visibility::Complete { .. })
+            && self
+                .nested_bundle_reads
+                .iter()
+                .all(|read| read.complete_view)
+    }
+
     /// The separate nested read results, in breadth-first order.
     #[must_use]
     pub fn nested_bundle_reads(&self) -> &[NestedBundleRead] {
@@ -327,6 +391,17 @@ struct Claims {
     unchecked_terms: u64,
 }
 
+impl Claims {
+    fn complete(&self, graph: &RdfGraph<'_>) -> bool {
+        // A term without a unique blob binding has no nested file.
+        // An oversized or unavailable bound blob has an unread one.
+        self.early[1..] == [0, 0]
+            && self.unchecked_terms == 0
+            && graph.item_refusal.is_none()
+            && matches!(graph.visibility, crate::v2::Visibility::Complete { .. })
+    }
+}
+
 struct Target {
     digest: Digest,
     terms: u64,
@@ -349,7 +424,7 @@ enum Body {
 
 enum ChildBody {
     Reused(Body),
-    Decoded(Vec<u8>),
+    Decoded(Plaintext),
 }
 
 impl Body {
@@ -360,13 +435,13 @@ impl Body {
         }
     }
 
-    fn bytes<'a>(&self, outer: &'a RdfGraph<'_>, decoded: &'a [Vec<u8>]) -> &'a [u8] {
+    fn bytes<'a>(&self, outer: &'a RdfGraph<'_>, decoded: &'a [Plaintext]) -> &'a [u8] {
         match self {
             Self::Empty => &[],
             Self::Slice { owner, extent } => {
                 let bytes: &[u8] = match *owner {
                     BodyOwner::OuterBlob(index) => &outer.blobs[index].bytes,
-                    BodyOwner::Decoded(index) => &decoded[index],
+                    BodyOwner::Decoded(index) => decoded[index].as_slice(),
                 };
                 &bytes[extent.clone()]
             }
@@ -378,7 +453,7 @@ impl Body {
             return Ok(ChildBody::Reused(Self::Empty));
         }
         match child {
-            Cow::Owned(bytes) => Ok(ChildBody::Decoded(bytes)),
+            Cow::Owned(bytes) => Ok(ChildBody::Decoded(Plaintext(bytes))),
             Cow::Borrowed(bytes) => {
                 let Self::Slice { owner, extent } = self else {
                     return Err(ReadFailure::BundleBlobRange);
@@ -403,11 +478,11 @@ impl Body {
 }
 
 impl ChildBody {
-    fn retain(self, decoded: &mut Vec<Vec<u8>>) -> Result<Body, TryReserveError> {
+    fn retain(self, decoded: &mut Vec<Plaintext>) -> Result<Body, TryReserveError> {
         match self {
             Self::Reused(body) => Ok(body),
             Self::Decoded(bytes) => {
-                let extent = 0..bytes.len();
+                let extent = 0..bytes.as_slice().len();
                 let index = decoded.len();
                 push(decoded, bytes)?;
                 Ok(Body::Slice {
@@ -607,10 +682,24 @@ fn io_failure(error: io::Error) -> ReadError {
     }
 }
 
-fn storage(error: TryReserveError) -> ReadError {
-    ReadError {
-        offset: 0,
-        failure: error.into(),
+impl RdfGraph<'_> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native nested read failure"
+    )]
+    pub(in crate::v2) fn finish_bundle(
+        &mut self,
+        mut limits: ReadLimits,
+        signatures: &SignatureInputs<'_>,
+        sealing: Option<&crate::v2::sealing::SealingInputs>,
+        readers: ReaderClaim,
+    ) -> Result<ReadLimits, ReadError> {
+        if reporting_segment(self).is_some() {
+            self.nested_bundle_reads = evaluate(self, &mut limits, signatures, sealing, readers)?;
+        } else {
+            apply_charge(self.whole_read_charge, &mut limits)?;
+        }
+        Ok(limits)
     }
 }
 
@@ -678,10 +767,15 @@ fn visit(
     let mut segment = None;
     let mut early = [0; 3];
     let mut outgoing = Vec::new();
+    let mut admission = Admission::NotFile;
+    let mut complete_view = false;
     let payload = match read {
         WholeFileRead::Unopened(file) => {
             apply_charge(file.charge, allowance)?;
             tree.consequences.capacity_limited = unopened_capacity(file);
+            if tree.consequences.capacity_limited {
+                admission = Admission::Capacity;
+            }
             file.write_read_result(&mut prefix).map_err(io_failure)?;
             ReportBody::Unopened
         }
@@ -707,15 +801,29 @@ fn visit(
                     let report = graph.retain_file_read_result(segment).map_err(io_failure)?;
                     tree.not_a_file = report.verdict.not_a_file;
                     tree.consequences.capacity_limited = report.verdict.capacity_limited;
+                    admission = if let Err(error) = graph.current_openers() {
+                        Admission::Registry(
+                            super::try_boxed(error).map_err(ReadError::fold_allocation)?,
+                        )
+                    } else if tree.consequences.capacity_limited {
+                        Admission::Capacity
+                    } else if tree.not_a_file {
+                        Admission::NotFile
+                    } else {
+                        Admission::Current
+                    };
                     if segment.is_some() {
-                        let claims = collect_claims(&graph).map_err(storage)?;
+                        let claims = collect_claims(&graph).map_err(ReadError::fold_allocation)?;
+                        if matches!(admission, Admission::Current) && !claims.complete(&graph) {
+                            admission = Admission::Unchecked;
+                        }
                         early = claims.early;
                         if !tree.not_a_file {
                             tree.children = claims.targets;
                             if depth < MAX_DEPTH {
                                 outgoing
                                     .try_reserve_exact(tree.children.len())
-                                    .map_err(storage)?;
+                                    .map_err(ReadError::fold_allocation)?;
                                 for target in &tree.children {
                                     let bytes =
                                         std::mem::take(&mut graph.blobs[target.verified].bytes);
@@ -728,6 +836,8 @@ fn visit(
                             }
                         }
                     }
+                    complete_view =
+                        graph.complete_signing_view() && graph.require_outer_content().is_ok();
                     ReportBody::Second(report)
                 }
             }
@@ -737,6 +847,8 @@ fn visit(
         report: NestedBundleRead {
             digest,
             depth,
+            admission,
+            complete_view,
             prefix: prefix.into_inner(),
             body: payload,
         },
@@ -753,7 +865,7 @@ fn visit(
 )]
 pub(super) fn evaluate(
     graph: &mut RdfGraph<'_>,
-    mut allowance: ReadLimits,
+    allowance: &mut ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&super::super::sealing::SealingInputs>,
     readers: ReaderClaim,
@@ -762,19 +874,51 @@ pub(super) fn evaluate(
         return Ok(Vec::new());
     };
     allowance.labelling.get_or_insert_with(Default::default);
-    apply_charge(graph.whole_read_charge, &mut allowance)?;
-    let root = collect_claims(graph).map_err(storage)?;
+    apply_charge(graph.whole_read_charge, allowance)?;
+    let root = collect_claims(graph).map_err(ReadError::fold_allocation)?;
+    graph.bundle_checked = root.complete(graph);
+    let (reports, late) = traverse(
+        graph,
+        &root.targets,
+        allowance,
+        signatures,
+        sealing,
+        readers,
+    )?;
+    for finding in violations(segment, root.early, late) {
+        push(&mut graph.profile_violations, finding).map_err(ReadError::fold_allocation)?;
+    }
+    graph
+        .profile_violations
+        .sort_unstable_by_key(|finding| finding.key());
+    Ok(reports)
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the native nested read failure"
+)]
+fn traverse(
+    graph: &RdfGraph<'_>,
+    targets: &[Target],
+    allowance: &mut ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&super::super::sealing::SealingInputs>,
+    readers: ReaderClaim,
+) -> Result<(Vec<NestedBundleRead>, [u64; 2]), ReadError> {
     let mut frontier = Vec::new();
     frontier
-        .try_reserve_exact(root.targets.len())
-        .map_err(storage)?;
+        .try_reserve_exact(targets.len())
+        .map_err(ReadError::fold_allocation)?;
     frontier.extend(
-        root.targets
+        targets
             .iter()
             .map(|target| (target.digest, Body::outer_blob(target.verified, graph))),
     );
     let mut scheduled = FastSet::default();
-    scheduled.try_reserve(frontier.len()).map_err(storage)?;
+    scheduled
+        .try_reserve(frontier.len())
+        .map_err(ReadError::fold_allocation)?;
     scheduled.extend(frontier.iter().map(|(digest, _)| *digest));
     let mut decoded = Vec::new();
     let mut reports = Vec::new();
@@ -792,7 +936,7 @@ pub(super) fn evaluate(
                 body.bytes(graph, &decoded),
                 (digest, depth),
                 &body,
-                &mut allowance,
+                allowance,
                 signatures,
                 sealing,
                 readers,
@@ -808,25 +952,36 @@ pub(super) fn evaluate(
                 }
                 error
             })?;
-            by_name.try_reserve(1).map_err(storage)?;
+            by_name.try_reserve(1).map_err(ReadError::fold_allocation)?;
             by_name.insert(digest, tree.len());
-            push(&mut tree, visited.tree).map_err(storage)?;
-            push(&mut result_segments, (visited.segment, visited.early)).map_err(storage)?;
-            push(&mut reports, visited.report).map_err(storage)?;
+            push(&mut tree, visited.tree).map_err(ReadError::fold_allocation)?;
+            push(&mut result_segments, (visited.segment, visited.early))
+                .map_err(ReadError::fold_allocation)?;
+            push(&mut reports, visited.report).map_err(ReadError::fold_allocation)?;
             for (child, bytes) in visited.outgoing {
                 if !scheduled.contains(&child) {
-                    scheduled.try_reserve(1).map_err(storage)?;
+                    scheduled
+                        .try_reserve(1)
+                        .map_err(ReadError::fold_allocation)?;
                     scheduled.insert(child);
-                    let body = bytes.retain(&mut decoded).map_err(storage)?;
-                    push(&mut next, (child, body)).map_err(storage)?;
+                    let body = bytes
+                        .retain(&mut decoded)
+                        .map_err(ReadError::fold_allocation)?;
+                    push(&mut next, (child, body)).map_err(ReadError::fold_allocation)?;
                 }
             }
         }
         frontier = next;
     }
 
-    settle_tree(&mut tree, &by_name).map_err(storage)?;
+    settle_tree(&mut tree, &by_name).map_err(ReadError::fold_allocation)?;
     for ((report, (segment, early)), node) in reports.iter_mut().zip(result_segments).zip(&tree) {
+        if report.depth == MAX_DEPTH
+            && node.consequences.too_deep
+            && matches!(report.admission, Admission::Current)
+        {
+            report.admission = Admission::Depth;
+        }
         if let (Some(segment), ReportBody::Second(report)) = (segment, &mut report.body) {
             for finding in violations(segment, early, late_counts(&node.children, &tree, &by_name))
             {
@@ -834,17 +989,7 @@ pub(super) fn evaluate(
             }
         }
     }
-    for finding in violations(
-        segment,
-        root.early,
-        late_counts(&root.targets, &tree, &by_name),
-    ) {
-        push(&mut graph.profile_violations, finding).map_err(storage)?;
-    }
-    graph
-        .profile_violations
-        .sort_unstable_by_key(|finding| finding.key());
-    Ok(reports)
+    Ok((reports, late_counts(targets, &tree, &by_name)))
 }
 
 #[cfg(test)]

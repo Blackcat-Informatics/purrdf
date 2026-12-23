@@ -5,12 +5,10 @@
 //! preserve the image, pinned identities and epochs. The byte fixtures are
 //! published as hex goldens under `tests/golden/`.
 
-use std::sync::Arc;
-
 use purrdf_model::layout::{
     AccessError, DictionarySpec, EntrySpec, Epoch, FieldSpec, InstanceId, KindSpec, Layout,
     LayoutError, LayoutSpec, Occupant, PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec,
-    SchemaSpec, Span, StateImage, TableSpec, Value,
+    SchemaSpec, SharedLayout, Span, StateImage, TableSpec, Value,
 };
 
 use purrdf_testkit::text::hex_dump;
@@ -114,8 +112,8 @@ fn status_spec() -> LayoutSpec {
     }
 }
 
-fn compile(spec: LayoutSpec) -> Arc<Layout> {
-    Arc::new(Layout::compile(spec).expect("the declaration compiles"))
+fn compile(spec: LayoutSpec) -> SharedLayout {
+    Layout::compile_shared(spec).expect("the declaration compiles")
 }
 
 /// The pair fixture is exactly 132 bytes. Changing slot 7's exposure from
@@ -137,7 +135,7 @@ fn pairs_pack_into_132_bytes_and_slot_seven_changes_only_its_exposure() {
     );
     assert_eq!(span.byte_range(), 30..32);
 
-    let mut image = StateImage::new(Arc::clone(&layout), INSTANCE).expect("allocated");
+    let mut image = StateImage::new(SharedLayout::clone(&layout), INSTANCE).expect("allocated");
     for slot in 0..32_u64 {
         let reading = i64::try_from(slot).expect("small") * 10 - 150;
         image
@@ -163,8 +161,8 @@ fn pairs_pack_into_132_bytes_and_slot_seven_changes_only_its_exposure() {
     let changed: Vec<usize> = (0..132).filter(|at| before[*at] != after[*at]).collect();
     assert_eq!(changed, [30]);
 
-    let reopened =
-        StateImage::open(Arc::clone(&layout), image.epoch(), after.to_vec()).expect("canonical");
+    let reopened = StateImage::open(SharedLayout::clone(&layout), image.epoch(), after.to_vec())
+        .expect("canonical");
     assert_eq!(
         reopened.read(temperature, 3).expect("readable"),
         Some(Value::Signed(0))
@@ -194,7 +192,7 @@ fn an_absent_element_with_value_bits_is_not_canonical() {
         instance: INSTANCE,
         sequence: 0,
     };
-    let refused = StateImage::open(Arc::clone(&layout), epoch, bytes.clone());
+    let refused = StateImage::open(SharedLayout::clone(&layout), epoch, bytes.clone());
     assert!(matches!(
         refused,
         Err(AccessError::Noncanonical { bit: 128 })
@@ -223,7 +221,8 @@ fn a_two_bit_status_write_masks_one_byte() {
         instance: INSTANCE,
         sequence: 0,
     };
-    let mut image = StateImage::open(Arc::clone(&layout), epoch, bytes).expect("canonical");
+    let mut image =
+        StateImage::open(SharedLayout::clone(&layout), epoch, bytes).expect("canonical");
     purrdf_testkit::assert_golden!("layout_status_256.hex", &hex_dump(image.as_bytes()));
     assert_eq!(
         image.read(status, 257).expect("readable"),
@@ -365,7 +364,7 @@ fn kinds() -> LayoutSpec {
 #[test]
 fn typed_scalar_and_bulk_writes_round_trip() {
     let layout = compile(kinds());
-    let mut image = StateImage::new(Arc::clone(&layout), INSTANCE).expect("allocated");
+    let mut image = StateImage::new(SharedLayout::clone(&layout), INSTANCE).expect("allocated");
     let get = |id| layout.field(id).expect("declared");
     let values = [
         (1, Value::Enum(4)),
@@ -474,7 +473,7 @@ fn dense_columns_agree_with_individual_elements() {
 fn refused_writes_preserve_every_byte() {
     let layout = compile(kinds());
     let other = compile(pairs_spec(32));
-    let mut image = StateImage::new(Arc::clone(&layout), INSTANCE).expect("allocated");
+    let mut image = StateImage::new(SharedLayout::clone(&layout), INSTANCE).expect("allocated");
     let get = |id| layout.field(id).expect("declared");
     image.write_unsigned(get(7), 0, &[5; 6]).expect("in domain");
     let snapshot = image.as_bytes().to_vec();
@@ -580,8 +579,8 @@ fn refused_writes_preserve_every_byte() {
 fn patches_are_bound_to_their_epoch_and_layout() {
     let layout = compile(pairs_spec(32));
     let exposure = layout.field(2).expect("declared");
-    let image = StateImage::new(Arc::clone(&layout), INSTANCE).expect("allocated");
-    let mut patch = image.patch();
+    let image = StateImage::new(SharedLayout::clone(&layout), INSTANCE).expect("allocated");
+    let mut patch = image.patch().expect("retain layout");
     patch
         .set(exposure, 7, Some(Value::Unsigned(46)))
         .expect("in domain");
@@ -601,7 +600,7 @@ fn patches_are_bound_to_their_epoch_and_layout() {
         })
     ));
     assert_eq!(next.as_bytes(), before.as_slice());
-    let mut fresh = next.patch();
+    let mut fresh = next.patch().expect("retain layout");
     fresh
         .set(exposure, 7, Some(Value::Unsigned(46)))
         .expect("in domain");
@@ -615,7 +614,7 @@ fn patches_are_bound_to_their_epoch_and_layout() {
 #[test]
 fn a_layout_change_creates_the_next_epoch() {
     let layout = compile(pairs_spec(32));
-    let mut image = StateImage::new(Arc::clone(&layout), INSTANCE).expect("allocated");
+    let mut image = StateImage::new(SharedLayout::clone(&layout), INSTANCE).expect("allocated");
     let temperature = layout.field(1).expect("declared");
     image
         .write(temperature, 31, Some(Value::Signed(-7)))
@@ -661,7 +660,7 @@ fn a_layout_change_creates_the_next_epoch() {
 fn records_write_all_members_or_none() {
     let layout = compile(pairs_spec(32));
     let record = layout.record(10).expect("declared");
-    let mut image = StateImage::new(Arc::clone(&layout), INSTANCE).expect("allocated");
+    let mut image = StateImage::new(SharedLayout::clone(&layout), INSTANCE).expect("allocated");
     image
         .write_record(
             record,
@@ -915,7 +914,7 @@ fn a_dense_array_compiles_without_visiting_its_elements() {
 #[test]
 fn a_relayout_that_changes_a_scaled_unit_is_refused() {
     let source = compile(kinds());
-    let image = StateImage::new(Arc::clone(&source), INSTANCE).expect("allocated");
+    let image = StateImage::new(SharedLayout::clone(&source), INSTANCE).expect("allocated");
     let (_, report) = image
         .relayout(&compile(kinds()))
         .expect("the same unit carries");

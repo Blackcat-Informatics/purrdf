@@ -170,14 +170,14 @@ pub(crate) trait ViewOp {
 /// Nothing computes that identity unless asked.
 pub(crate) trait InputView:
     DatasetView<ReadError = std::convert::Infallible>
-    + purrdf_core::ContentIdentified<IdentityError: std::error::Error + Send + Sync + 'static>
+    + purrdf_core::ContentIdentified<IdentityError: purrdf_hash::error::NativeError + 'static>
     + Sync
 {
 }
 
 impl<
     D: DatasetView<ReadError = std::convert::Infallible>
-        + purrdf_core::ContentIdentified<IdentityError: std::error::Error + Send + Sync + 'static>
+        + purrdf_core::ContentIdentified<IdentityError: purrdf_hash::error::NativeError + 'static>
         + Sync,
 > InputView for D
 {
@@ -1465,6 +1465,14 @@ pub(crate) fn serialize_input_to_nquads(
     }
 
     run_over_input(path, format, base, input_options, NQuadsOp, canonical)
+}
+
+impl purrdf_hash::error::StructuredError for GtsTransportInputLimit {
+    purrdf_hash::error_visit! {
+        @record self { maximum } => "gts-transport-input-limit" {
+            "maximum" => ByteCount(self.maximum as u128),
+        }
+    }
 }
 
 #[cfg(test)]

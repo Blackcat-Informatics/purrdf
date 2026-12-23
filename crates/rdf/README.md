@@ -318,7 +318,144 @@ the original blob digest and native codec cause; no partial rows are returned.
 These public errors are non-exhaustive. Python keeps its existing `ValueError`
 messages and attaches the native fields as `native_cause` and `native_cause_json`.
 
+## Querying visible GTS attachments
+
+Use `gts::query_gts_attachments` with the complete generation 2 file,
+audience, read limits, signature inputs, declared relations and SPARQL.
+The caller supplies distinct predicate IRIs. For example, declare
+`urn:bind` for bindings and `urn:hit` for a search for the bytes
+`aba`. This query finds the offsets for each selected attachment.
+
+```sparql
+SELECT ?file ?digest ?offset WHERE {
+  ?document <urn:has> ?file .
+  ?file <urn:bind> ?digest .
+  ?digest <urn:hit> ?offset
+} ORDER BY ?file ?offset
+```
+
+The binding relation pairs each visible named term with its lowercase
+hexadecimal blob digest as a simple literal. The search relation pairs
+each distinct digest with its overlapping zero-based byte offsets as
+integers. The same relations support starting with hits and joining
+back to metadata. They add no quads. Their scope is the complete file,
+including a readable uncommitted suffix. A graph clause scopes the RDF
+patterns. It does not select a different file or a historical commit.
+
+Set `AttachmentRelations::binding` to a `v2::BindingQuery` to select
+one blob digest before building the binding and hit relations. Omit
+the selection to include every visible binding. A selection leaves
+the RDF dataset and statement relations unchanged. The inventory
+counts only the selected bindings. Inspect `evidence.selection` for
+the digest, examined binding count and authenticated restrictions.
+The optional `suppression_offset` identifies the first frame carrying
+an exact blob suppression even when there is no declaration to hide.
+This selector leaves the bindings intact. The fields
+`suppressions_examined` and `suppression_restrictions` describe that
+lookup separately. Each restriction covers one source interval.
+A low probe limit keeps that interval in the scan.
+
+Set `AttachmentRelations::dictionary` to a predicate IRI, an operand
+fold and a term handle for an exact source term. Set
+`AttachmentRelations::values` to a predicate IRI and two inclusive
+endpoints of the same stored kind. Use equal endpoints for octets.
+Each predicate relates a visible term to the zero-based position of
+its definition in `evidence.dictionary.rows` or `evidence.values.rows`.
+Each row gives the original segment, frame position, ordinal and
+sealing flag. Multiple definitions of one term keep separate rows.
+
+A visible line or selected named binding supplies a use, including
+inside a triple term. A datatype by itself supplies no separate use.
+The value relation matches only typed storage forms. A lexical
+definition can compare equal in a SPARQL filter without contributing
+a stored value. Invalid endpoints fail the query. Insufficient probe
+credit leaves the full interval in the scan.
+
+Set `AttachmentRelations::statements` to a `StatementRelations` value
+to join visible source occurrences from the same file. Choose the exact
+binding components and annotation tests in one source term arena. The
+first predicate relates a reifier to each matched physical row. The
+second relates an annotation row to its original count. A binding row
+has no count. With `urn:occurrence` and `urn:count` as these predicates,
+this query returns each matching annotation and its attachment hits.
+
+```sparql
+SELECT ?row ?count ?offset WHERE {
+  ?reifier <urn:occurrence> ?row .
+  ?row <urn:count> ?count .
+  ?reifier <urn:bind> ?digest .
+  ?digest <urn:hit> ?offset
+} ORDER BY ?row ?offset
+```
+
+Use `?row` as a zero-based index into `evidence.statements.rows` for
+this answer. The record gives the segment, frame position, row ordinal,
+sealing flag and optional annotation count. Occurrences remain separate
+when the same RDF triple appears in several frames. The table precedes
+SPARQL filtering and pagination. `evidence.statements.examined` counts
+physical candidates inspected after any signed exclusions.
+Inspect `evidence.statements.restrictions` for the index identifier,
+signer, family, source interval, test and candidate count of each
+exclusion. An empty posting covers only its own test and interval.
+Other segments and sealed rows still participate in the join.
+
+Omit the search to inspect unresolved bindings. The inventory reports
+each target as verified, unavailable or undeclared. Suppression can
+hide a declaration independently of a binding. Ground leaves with no
+RDF term have a separate count. Declaring a search requires a verified
+visible body for every selected named target before query execution. A missing
+body stops the operation, including for negation and exact counts.
+The byte-buffer API checks the row limit independently on visible
+RDF lines, named bindings, each definition table, matched statement
+occurrences and offsets.
+The limit applies before SPARQL evaluation. The reader can examine
+more physical rows than the query retains.
+The record includes complete negative searches, the applicable index
+and signer, scanned bytes, hit counts and the number of unauthenticated
+suppression frames. The caller authenticates the audience. An index
+signature alone does not authenticate the file.
+
+For repeated execution, prepare `gts::AttachmentView` from
+`gts::v2::AttachmentRead` in the umbrella crate. Use `read_indexed` when
+declaring statement, dictionary or value predicates. Pair the view's `dataset()`
+and `options()` for both preparation and governed execution. Inspect
+`losses()` for language tag normalization. Use `indexed: false` to
+compare against full body, statement and relation scans under identical visibility.
+
 ## Querying public GTS snapshot shards
+
+For complete byte buffers, call `gts::ShardArchive::certify`. Supply
+the authorized history identifier, the visible or whole projection,
+the set file and every member. Each `ShardFile` pairs a publication
+with its original source. Supply identical publication bytes for
+states that share a publication. Authorize the 32-byte publication
+commit and source state independently of the supplied bytes. Only registry 3
+files qualify. Certification checks each whole file, reconstructs the
+selected state and verifies the partition and requested descriptors.
+It establishes derivation. The application controls freshness.
+Call `view` for each new request and pass it to the fallible evaluator.
+The archive reports certification traffic separately from query reads.
+Both counters exclude whole-file admission.
+
+Python and JavaScript accept the same four integers per page family.
+Use global ranks for the graph and predicate. Graph zero selects the
+default graph. Supply at most one group per kind. An empty list
+requests no page certificates.
+
+| Kind | Family | Fourth integer |
+| --- | --- | --- |
+| 3 | Statistics | Frequent object limit from 1 through 64 |
+| 5 | Domains | 0 |
+| 6 | Ordered values | Value kind from 1 through 4 |
+| 7 | Directed paths | 0 |
+
+The field order is kind, graph, predicate, parameter. A requested
+certificate must verify before the handle becomes available. Choose
+`core`, `accelerator` or `required` for each query. The result record
+contains the complete SPARQL answer and the evidence described below.
+An operational failure publishes no rows.
+
+### Range-backed views
 
 Call `gts::StrictShardProjection::certify` with the reconstructed native shard
 set, its certificate, the selected P3 projection and a dictionary reader.
@@ -336,6 +473,48 @@ block and evidence scratch are outside this workspace counter. A withheld
 deciding member yields an operational error identifying the missing partition.
 If the remaining workspace cannot hold that evidence, the query reports a
 capacity refusal.
+
+For an indexed query, call `with_query_pages` on a fresh view. Supply
+the same publication selection and the results of `certify_pages` for
+the selected families. `ShardPageMode::Accelerator` uses optional pages.
+`ShardPageMode::Required` verifies catalog discovery for each probe
+class. A supported payload without a coverage certificate requires
+a core scan. Missing deciding pages return their block identities
+and distinguish capacity limits from withheld data. A view
+opened without this call reads only the core. Inspect `evidence.pages`
+for the first finding, descriptor work, negative probes and ordered
+value candidates. Supplying a certified optional statistics page in
+accelerator mode loads the frequent objects and characteristic sets
+for join ordering. A characteristic set lists all predicates of a
+subject in one graph. Withheld statistics leave the ordinary estimates
+in place. Every candidate still requires the same source evidence.
+
+Accelerator mode shares complete quad probes within one query. Each
+input mapping retains its own results, including duplicate rows in
+`VALUES`. An unbound position and a bound position use distinct probes.
+Patterns with one shared subject can use the evaluator's ordered join
+over two or more predicates. Dependent arms use the exact subject
+from a cached probe or the selected members. A lookup in a wider
+result shares a live batch or copies one subject from an idle batch. If the
+cache cannot fit, the cursor keeps its own rows. Required workspace
+can reclaim idle results. A query with a small row limit keeps ordinary
+probes if the manifest cannot bound the entire arm within that limit.
+The planner also keeps ordinary probes when the available workspace
+cannot cover the estimated row buffers, cursors and bindings. A real
+allocation failure during execution still stops the query.
+
+Inspect `evidence.scans` alongside the transport counters. `started`
+counts core quad scans and `rows` counts the rows they supplied before
+SPARQL evaluation. `ordered` counts subject cursors including replays.
+`reused` counts complete results served again without a new scan.
+Value ranges and required descriptor checks always run independently.
+
+The evaluator uses one graph at a time for a bound predicate path.
+A path hit requires ordinary traversal. Domain checks cover bound
+subjects and objects in the same graph. A direct conjunctive value
+filter can select ordered object candidates and their lexical residuals.
+The source supplies each quad, and the original expression decides the
+filter before grouping, ordering or slicing.
 
 ## Selected GTS payloads
 

@@ -18,9 +18,9 @@ use purrdf_core::{
     TermFactory, TermValue,
 };
 use purrdf_sparql_eval::{
-    CancellationFlag, FallibleSparqlError, FallibleSparqlResult, GovernedEvidence, GovernorState,
-    NativeSparqlEngine, NodeCharges, PreparedQuery, QueryGovernors, QueryOptions,
-    ResourceDimension,
+    CancellationFlag, FallibleSparqlError, GovernedEvidence, GovernedFallibleOutcome,
+    GovernedFallibleSparqlResult, GovernorState, NativeSparqlEngine, NodeCharges, PreparedQuery,
+    QueryGovernors, QueryOptions, ResourceDimension,
 };
 
 #[global_allocator]
@@ -1072,7 +1072,7 @@ impl GovernedEntry<'_> {
         substitutions: &[(String, TermValue)],
         options: &QueryOptions<'d, 'd>,
         governors: &QueryGovernors,
-    ) -> FallibleSparqlResult<SegmentedError, GovernedEvidence<SegmentedEvidence>> {
+    ) -> GovernedFallibleSparqlResult<SegmentedError, GovernedEvidence<SegmentedEvidence>> {
         match self {
             Self::Text(query) => engine.query_governed_fallible_view(
                 source,
@@ -1709,6 +1709,8 @@ fn bounded_select_algebra_matches_resident_bags_across_public_entries() {
                             &QueryGovernors::METERED,
                         )
                         .unwrap_or_else(|error| panic!("{name}: governed: {error:?}"))
+                        .into_complete()
+                        .unwrap()
                         .result
                 }
             };
@@ -1848,6 +1850,8 @@ fn bounded_ask_construct_describe_match_resident_across_public_entries() {
                             &QueryGovernors::METERED,
                         )
                         .expect("governed bounded form")
+                        .into_complete()
+                        .unwrap()
                         .result
                 }
             };
@@ -2042,6 +2046,8 @@ fn bounded_virtual_streams_and_empty_graph_declarations_match_resident() {
                             &QueryGovernors::METERED,
                         )
                         .expect("governed graph scope")
+                        .into_complete()
+                        .unwrap()
                         .result
                 }
             };
@@ -2435,7 +2441,9 @@ fn live_byte_ceiling_on_a_non_select_keeps_its_configuration_refusal_on_a_bounde
             &QueryOptions::EMPTY,
             &QueryGovernors::METERED,
         )
-        .expect("the same ASK without a live-byte ceiling is admitted");
+        .expect("the same ASK without a live-byte ceiling is admitted")
+        .into_complete()
+        .unwrap();
     assert_eq!(admitted.result.boolean(), Some(true));
 }
 
@@ -2552,6 +2560,8 @@ fn request_metadata_and_prefix_match_resident_and_refuse_tight_capacity() {
                     &options,
                     &QueryGovernors::METERED,
                 )
+                .unwrap()
+                .into_complete()
                 .unwrap();
             let measured = window.close();
             assert_eq!(
@@ -2812,12 +2822,12 @@ fn prepared_governed_cold_sessions_match_text_receipts_and_release_reporting() {
             );
             let measured = window.close();
             let (rows, evidence) = match &outcome {
-                Ok(answer) => {
+                Ok(GovernedFallibleOutcome::Complete(answer)) => {
                     let rows = answer.result.solutions().expect("SELECT").1;
                     assert_eq!(rows.len(), 1);
                     (rows.to_vec(), (*answer.evidence).clone())
                 }
-                Err(FallibleSparqlError::BudgetExhausted {
+                Ok(GovernedFallibleOutcome::Incomplete {
                     partial, evidence, ..
                 }) => {
                     let rows = partial

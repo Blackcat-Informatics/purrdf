@@ -119,7 +119,7 @@ mod tests {
     use super::*;
     use core::num::NonZeroU64;
 
-    const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+    const REGISTRY: NonZeroU64 = NonZeroU64::new(crate::v2::REGISTRY_VERSION).unwrap();
 
     #[test]
     fn forward_only_reports_failed_observed_prefix_claims() {

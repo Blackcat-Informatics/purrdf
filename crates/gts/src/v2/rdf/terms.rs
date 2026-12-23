@@ -69,6 +69,31 @@ pub enum Term<'a> {
 }
 
 impl Term<'_> {
+    pub(in crate::v2) fn try_copy(&self) -> Result<Term<'static>, FoldError> {
+        let borrowed = match self {
+            Self::Iri(text) => Term::Iri(Cow::Borrowed(text.as_ref())),
+            Self::Blank { segment, label } => Term::Blank {
+                segment: *segment,
+                label: Cow::Borrowed(label.as_ref()),
+            },
+            Self::Typed { lexical, datatype } => Term::Typed {
+                lexical: Cow::Borrowed(lexical.as_ref()),
+                datatype: *datatype,
+            },
+            Self::Language {
+                lexical,
+                language,
+                direction,
+            } => Term::Language {
+                lexical: Cow::Borrowed(lexical.as_ref()),
+                language: Cow::Borrowed(language.as_ref()),
+                direction: *direction,
+            },
+            Self::Triple(terms) => Term::Triple(*terms),
+        };
+        borrowed.into_owned()
+    }
+
     fn into_owned(self) -> Result<Term<'static>, FoldError> {
         Ok(match self {
             Self::Iri(text) => Term::Iri(own_text(text)?),
@@ -126,6 +151,18 @@ pub enum LiteralValue {
 }
 
 impl LiteralValue {
+    pub(in crate::v2) fn as_typed(&self) -> TypedValue<'_> {
+        match self {
+            Self::Boolean(value) => TypedValue::Boolean(*value),
+            Self::Unsigned(value) => TypedValue::Unsigned(*value),
+            Self::Integer(value) => TypedValue::Integer(*value),
+            Self::Time(seconds, nanoseconds) => TypedValue::Time {
+                seconds: *seconds,
+                nanoseconds: *nanoseconds,
+            },
+            Self::Octets(bytes) => TypedValue::Octets(bytes),
+        }
+    }
     pub(super) fn copy(value: TypedValue<'_>) -> Result<Self, FoldError> {
         Ok(match value {
             TypedValue::Boolean(value) => Self::Boolean(value),

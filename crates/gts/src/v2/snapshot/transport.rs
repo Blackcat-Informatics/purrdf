@@ -145,12 +145,24 @@ pub enum SnapshotError {
     NotPublished,
     /// The manifest declares a layout revision the reader does not implement.
     UnsupportedLayout(u64),
+    /// Unknown descriptor requirement prevents deciding which projections are mandatory.
+    UnsupportedRequirement(u64),
+    /// The descriptor catalog contradicts its routing, coverage or manifest.
+    Catalog(super::CatalogProblem),
+    /// A descriptor page or payload was withheld at this location.
+    DescriptorWithheld(SnapshotLocation),
+    /// The caller's limits prevent certification or use of this descriptor block.
+    DescriptorCapacity(SnapshotLocation),
     /// A range is outside its object, overlaps a parent or exceeds a wire bound.
     Extent,
     /// Caller resource limits refused the next range or decode.
     Capacity,
     /// The holder withheld the range.
     Withheld,
+    /// The HTTP server declined an exact partial response.
+    HttpStatus(u16),
+    /// The response fields do not identify one exact, unencoded byte range.
+    HttpHeaders,
     /// The holder returned a different number of bytes than requested.
     ResponseLength {
         /// Number of bytes requested.
@@ -164,6 +176,17 @@ pub enum SnapshotError {
     Structure,
     /// The recovered manifest disagrees with the selected binding.
     Selector,
+    /// A delegated authority block failed its independent verification.
+    Authority(super::AuthorityRejection),
+    /// Private pages or catalogs require a reader that supports sealed child references.
+    UnsupportedPrivateLayout,
+    /// The expected private block and the reason verification could not finish.
+    PrivateBlock {
+        /// Expected setup identifier or inner payload location.
+        location: SnapshotLocation,
+        /// Underlying read or validation failure.
+        cause: Box<Self>,
+    },
     /// Frame emission or signing failed.
     Write(crate::v2::SegmentWriteError),
     /// P4 declaration or pack member content could not be decoded.
@@ -198,15 +221,42 @@ impl fmt::Display for SnapshotError {
             Self::UnsupportedLayout(revision) => {
                 write!(f, "unsupported snapshot layout revision {revision}")
             }
+            Self::UnsupportedRequirement(code) => {
+                write!(f, "unknown descriptor requirement {code}")
+            }
+            Self::Catalog(problem) => write!(
+                f,
+                "snapshot descriptor catalog failed the {problem:?} check"
+            ),
+            Self::DescriptorWithheld(loc) => {
+                write!(f, "descriptor block withheld at byte {}", loc.start)
+            }
+            Self::DescriptorCapacity(loc) => write!(
+                f,
+                "insufficient capacity for the descriptor block at byte {}",
+                loc.start
+            ),
             Self::Extent => f.write_str("snapshot frame extent is invalid"),
             Self::Capacity => f.write_str("snapshot operation exceeded the caller's capacity"),
             Self::Withheld => f.write_str("the requested snapshot range was withheld"),
+            Self::HttpStatus(status) => write!(
+                f,
+                "expected HTTP 206 for a snapshot range, received {status}"
+            ),
+            Self::HttpHeaders => f.write_str(
+                "expected an unencoded snapshot range with exact Content-Range and Content-Length",
+            ),
             Self::ResponseLength { expected, received } => {
                 write!(f, "expected {expected} snapshot bytes, received {received}")
             }
             Self::Identity => f.write_str("snapshot identity check failed"),
             Self::Structure => f.write_str("invalid snapshot structure"),
             Self::Selector => f.write_str("snapshot binding differs from its selector"),
+            Self::Authority(_) => f.write_str("the snapshot authority record was rejected"),
+            Self::UnsupportedPrivateLayout => {
+                f.write_str("private snapshot requires paged layout support")
+            }
+            Self::PrivateBlock { cause, .. } => cause.fmt(f),
             Self::Write(e) => e.fmt(f),
             Self::TransportContent(e) => e.fmt(f),
             Self::NoLocation => f.write_str("no authorized location for external snapshot object"),
@@ -225,6 +275,9 @@ purrdf_lex::error_source!(SnapshotError => {
     Self::Write(e) => e,
     Self::Storage(e) => e,
     Self::TransportContent(e) => e.as_ref(),
+    Self::Authority(super::AuthorityRejection::Framing(e)) => e,
+    Self::Authority(super::AuthorityRejection::Wire(e)) => e,
+    Self::PrivateBlock { cause, .. } => cause.as_ref(),
     Self::Damaged(PayloadDamage::DecodeFailed(e)) => e,
     Self::Io(e) => e,
     Self::Wire(e) => e,
@@ -238,15 +291,26 @@ impl purrdf_hash::error::StructuredError for SnapshotError {
         Storage(e) => "gts-snapshot-storage" { "cause" => Cause(e) },
         NotPublished => "gts-snapshot-not-published" {},
         UnsupportedLayout(revision) => "gts-snapshot-unsupported-layout" { "revision" => Unsigned(u128::from(*revision)) },
+        UnsupportedRequirement(code) => "gts-snapshot-requirement" { "code" => Unsigned(u128::from(*code)) },
+        Catalog(problem) => "gts-snapshot-catalog" { "problem" => Record(problem) },
+        DescriptorWithheld(block) => "gts-descriptor-withheld" { "block" => Record(block) },
+        DescriptorCapacity(block) => "gts-descriptor-capacity" { "block" => Record(block) },
         Extent => "gts-snapshot-extent" {},
         Capacity => "gts-snapshot-capacity" {},
         Withheld => "gts-snapshot-withheld" {},
+        HttpStatus(status) => "gts-snapshot-http-status" { "status" => Unsigned(u128::from(*status)) },
+        HttpHeaders => "gts-snapshot-http-headers" {},
         ResponseLength { expected, received } => "gts-snapshot-response-length" {
             "expected" => ByteCount(*expected as u128), "received" => ByteCount(*received as u128),
         },
         Identity => "gts-snapshot-identity" {},
         Structure => "gts-snapshot-structure" {},
         Selector => "gts-snapshot-selector" {},
+        Authority(cause) => "gts-snapshot-authority" { "rejection" => Record(cause) },
+        UnsupportedPrivateLayout => "gts-private-layout-unsupported" {},
+        PrivateBlock { location, cause } => "gts-private-snapshot-block" {
+            "block" => Record(location), "cause" => Cause(cause.as_ref()),
+        },
         Write(cause) => "gts-snapshot-write" { "cause" => Cause(cause) },
         TransportContent(cause) => "gts-snapshot-transport-content" { "cause" => Cause(cause.as_ref()) },
         NoLocation => "gts-snapshot-no-location" {},
@@ -268,11 +332,28 @@ purrdf_lex::variant_from!(SnapshotError { Write(crate::v2::SegmentWriteError), I
 #[derive(Debug)]
 pub struct SnapshotBlock {
     encoded: Vec<u8>,
-    decompressed: Option<Vec<u8>>,
-    payload: Range<usize>,
+    payload: BlockPayload,
+}
+
+#[derive(Debug)]
+enum BlockPayload {
+    Stored(Range<usize>),
+    Decompressed(Vec<u8>),
+    Private(crate::v2::read::Plaintext),
 }
 
 impl SnapshotBlock {
+    pub(super) const fn is_private(&self) -> bool {
+        matches!(self.payload, BlockPayload::Private(_))
+    }
+
+    pub(super) const fn private(encoded: Vec<u8>, inner: crate::v2::read::Plaintext) -> Self {
+        Self {
+            encoded,
+            payload: BlockPayload::Private(inner),
+        }
+    }
+
     /// Exact envelope bytes, including P6 signature entries.
     #[must_use]
     pub fn encoded(&self) -> &[u8] {
@@ -281,9 +362,11 @@ impl SnapshotBlock {
     /// Complete decoded metadata or page including its role.
     #[must_use]
     pub fn payload(&self) -> &[u8] {
-        self.decompressed
-            .as_deref()
-            .unwrap_or_else(|| &self.encoded[self.payload.clone()])
+        match &self.payload {
+            BlockPayload::Stored(range) => &self.encoded[range.clone()],
+            BlockPayload::Decompressed(bytes) => bytes,
+            BlockPayload::Private(bytes) => bytes.as_slice(),
+        }
     }
     /// One deterministic CBOR value following the authenticated role tag.
     #[must_use]
@@ -388,23 +471,19 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             return Err(SnapshotError::Identity);
         }
         let decoded = checked_native(&frame, role, location.encoded, location.decoded)?;
-        let (payload, decompressed) = match decoded {
+        let payload = match decoded {
             Cow::Borrowed(bytes) => {
                 let end = frame.start(FrameField::Identifier);
-                (end - bytes.len()..end, None)
+                BlockPayload::Stored(end - bytes.len()..end)
             }
-            Cow::Owned(bytes) => (0..bytes.len(), Some(bytes)),
+            Cow::Owned(bytes) => BlockPayload::Decompressed(bytes),
         };
         if new_block {
             self.reader
                 .retain_verified_block(VerifiedBlockLocation(location));
         }
         self.usage.verified_frames += 1;
-        Ok(SnapshotBlock {
-            encoded,
-            decompressed,
-            payload,
-        })
+        Ok(SnapshotBlock { encoded, payload })
     }
 }
 
@@ -548,28 +627,39 @@ impl<R: FnMut(u64, &mut [u8]) -> io::Result<Option<usize>>> SnapshotRangeInput f
         limits: SnapshotBounds,
         usage: &mut SnapshotTraffic,
     ) -> Result<Vec<u8>, SnapshotError> {
-        let physical = usage
+        let mut bytes = usage.request_buffer(length, limits)?;
+        let got = self(start, &mut bytes)?.ok_or(SnapshotError::Withheld)?;
+        if got != bytes.len() {
+            return Err(SnapshotError::ResponseLength {
+                expected: bytes.len(),
+                received: got,
+            });
+        }
+        Ok(bytes)
+    }
+}
+
+impl SnapshotTraffic {
+    pub(super) fn request_buffer(
+        &mut self,
+        length: u64,
+        limits: SnapshotBounds,
+    ) -> Result<Vec<u8>, SnapshotError> {
+        let physical = self
             .physical
             .checked_add(length)
             .filter(|&n| {
                 n <= limits.physical
                     && length <= limits.per_request
-                    && usage.requests < limits.requests
+                    && self.requests < limits.requests
             })
             .ok_or(SnapshotError::Capacity)?;
         let count = usize::try_from(length).map_err(|_| SnapshotError::Capacity)?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(count)?;
         bytes.resize(count, 0);
-        usage.physical = physical;
-        usage.requests += 1;
-        let got = self(start, &mut bytes)?.ok_or(SnapshotError::Withheld)?;
-        if got != count {
-            return Err(SnapshotError::ResponseLength {
-                expected: count,
-                received: got,
-            });
-        }
+        self.physical = physical;
+        self.requests += 1;
         Ok(bytes)
     }
 }

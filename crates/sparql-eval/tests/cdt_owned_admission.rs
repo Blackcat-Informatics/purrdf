@@ -336,6 +336,8 @@ fn complete_bounded_text_prepared_and_governed_entries_preserve_bag_and_ties() {
                         &QueryGovernors::METERED,
                     )
                     .unwrap()
+                    .into_complete()
+                    .unwrap()
                     .result
             }
             _ => {
@@ -347,6 +349,8 @@ fn complete_bounded_text_prepared_and_governed_entries_preserve_bag_and_ties() {
                         &QueryOptions::EMPTY,
                         &QueryGovernors::METERED,
                     )
+                    .unwrap()
+                    .into_complete()
                     .unwrap()
                     .result
             }

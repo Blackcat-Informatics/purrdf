@@ -647,10 +647,10 @@ fn an_unknown_frame_type_is_refused() {
     let frame = offsets_of(&bytes)[0];
     let (mut edited, field) = locate(&bytes, frame.offset, FrameField::FrameType);
     assert_eq!(edited[field], FrameType::Blob as u8);
-    edited[field] = 23;
+    edited.splice(field..=field, [0x18, 27]);
     let error = walk(&edited).1.unwrap_err();
     assert!(
-        matches!(error, WalkError::UnknownFrameType { code: 23, offset, .. } if offset == frame.offset),
+        matches!(error, WalkError::UnknownFrameType { code: 27, offset, .. } if offset == frame.offset),
         "{error:?}"
     );
 }

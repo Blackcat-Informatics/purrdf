@@ -3,10 +3,10 @@
 
 //! Explicit synchronous canonical-search requests and immutable receipt envelopes.
 
-use crate::host::reflect_set as set_property;
+use crate::operation::{CodedError, native_json};
 use purrdf_core::CanonicalizationControl;
 use purrdf_validate::canonical::{execute, native_canonical_cause, parse_policy, receipts_json};
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::{JsCast, prelude::*};
 
 /// An original native cause that retains its immutable payload and admission owner.
 #[wasm_bindgen]
@@ -20,9 +20,7 @@ impl CanonicalCause {
     /// Exact fields read from the original owned native cause.
     #[wasm_bindgen(getter)]
     pub fn json(&self) -> Result<String, JsError> {
-        purrdf_validate::native_error::to_json(&self.cause)
-            .map(|value| value.to_string())
-            .map_err(|error| JsError::new(&error.to_string()))
+        native_json(&self.cause).map_err(|error| JsError::new(&error.to_string()))
     }
 }
 
@@ -115,42 +113,35 @@ pub(crate) fn attach_evidence(
     receipts: &str,
     cause: Option<&purrdf_core::CanonError>,
 ) -> JsValue {
-    let attach = || -> Result<(), JsValue> {
-        if !set_property(
-            &refused,
-            &JsValue::from_str("canonicalizationJson"),
-            &JsValue::from_str(receipts),
-        )? {
-            return Err(JsError::new("cannot attach canonicalization execution evidence").into());
-        }
-        if let Some(cause) = cause
-            && crate::host::reflect_get(&refused, "nativeCauseJson")?.is_undefined()
-        {
-            let fields = purrdf_validate::native_error::to_json(cause)
-                .map_err(|failure| JsError::new(&failure.to_string()))?;
-            if !set_property(
-                &refused,
-                &JsValue::from_str("nativeCauseJson"),
-                &JsValue::from_str(&fields.to_string()),
-            )? {
-                return Err(JsError::new("cannot attach native canonicalization cause").into());
-            }
-            let original: JsValue = CanonicalCause {
-                cause: cause.clone(),
-            }
-            .into();
-            if !set_property(&refused, &JsValue::from_str("nativeCause"), &original)? {
-                return Err(
-                    JsError::new("cannot retain original native canonicalization cause").into(),
-                );
-            }
-        }
-        Ok(())
+    let error = refused.unchecked_ref::<CodedError>();
+    error.attach(
+        "canonicalizationJson",
+        "canonicalizationJsonError",
+        Ok(JsValue::from_str(receipts)),
+    );
+    let Some(cause) = cause else {
+        return refused;
     };
-    match attach() {
-        Ok(()) => refused,
-        Err(failure) => failure,
+    // A specialized rejection can already own a native cause. Never
+    // replace it or retry a rendering that the first adapter refused.
+    for key in ["nativeCauseJsonError", "nativeCauseJson"] {
+        match crate::host::reflect_get(&refused, key) {
+            Ok(existing) if existing.is_undefined() => {}
+            Ok(_) => return refused,
+            Err(failure) => {
+                error.set_failure("nativeCauseJsonError", &failure);
+                return refused;
+            }
+        }
     }
+    let owner = CanonicalCause::from(cause.clone());
+    error.attach(
+        "nativeCauseJson",
+        "nativeCauseJsonError",
+        owner.json().map(JsValue::from).map_err(JsValue::from),
+    );
+    error.attach("nativeCause", "nativeCauseError", Ok(owner.into()));
+    refused
 }
 
 #[cfg(test)]

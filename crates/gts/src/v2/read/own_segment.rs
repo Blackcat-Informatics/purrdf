@@ -180,6 +180,60 @@ impl<'a> OwnSegment<'a> {
 }
 
 impl RdfGraph<'_> {
+    /// Compare storage on a labelled whole read using the P7 §4.4 reference encoder.
+    ///
+    /// Use the original unmodified read. The caller must supply the x86-64
+    /// libzstd 1.5.7 one-shot encoder with level 12 and window log 26.
+    /// Every other parameter stays at its default. Leave this method uncalled
+    /// on hosts without that encoder. A byte difference changes only the
+    /// storage level. Access, read and capacity refusals keep precedence.
+    /// Each comparison is local to one segment. Check file eligibility
+    /// separately with [`Self::require_current_registry`].
+    ///
+    /// # Errors
+    /// Returns an opener error if a pending claim lacks a registry 3
+    /// header. A missing report, resource failure or encoder error also
+    /// leaves every segment result unchanged.
+    pub fn check_reference_storage(
+        &mut self,
+        mut encode: impl FnMut(&[u8]) -> std::io::Result<Vec<u8>>,
+    ) -> Result<(), crate::v2::ReadLabellingError> {
+        use crate::v2::writer::storage::{Comparison, reconstruct};
+        use crate::v2::{CanonicalStorageCheck as Check, ReadLabellingError as Error};
+
+        let labels = self.read_labelling().ok_or(Error::MissingFold)?;
+        let pending = labels
+            .segments
+            .iter()
+            .enumerate()
+            .filter(|(_, label)| label.canonical.storage == Check::EncoderNotHeld);
+        let mut results = Vec::new();
+        let mut segments = self.own_segments.iter();
+        for (index, label) in pending {
+            let segment = segments
+                .find(|s| s.ordinal == label.segment)
+                .ok_or(Error::MissingFold)?;
+            let source = segment.input(self).ok_or(Error::MissingFold)?;
+            let frames = self
+                .frame_wire
+                .get(segment.wire.clone())
+                .ok_or(Error::MissingFold)?;
+            let mut comparison = Comparison(Some(source.1));
+            let complete = reconstruct(source, frames, &mut encode, &mut comparison)?;
+            let verdict = if complete && comparison.0 == Some(&[]) {
+                Check::Verified
+            } else {
+                Check::Differs
+            };
+            push(&mut results, (index, verdict)).map_err(Error::Resource)?;
+        }
+        let labels = self.read_labelling.as_mut().ok_or(Error::MissingFold)?;
+        for (index, verdict) in results {
+            labels.segments[index].canonical.storage = verdict;
+        }
+        Ok(())
+    }
+
     /// The only walked segment covers the complete original file fold.
     pub(in crate::v2) fn has_single_unreplayed_fold(&self) -> bool {
         let [segment] = self.own_segments.0.as_slice() else {
@@ -200,6 +254,7 @@ impl RdfGraph<'_> {
             && self.skipped_segments.is_empty()
             && self.left_out == 0
             && self.first_content_omission.is_none()
+            && self.first_incomplete_blob.is_none()
             && self.annotation_width_offset.is_none()
             && self.item_refusal.is_none()
             && self.source_read_failure().is_none()

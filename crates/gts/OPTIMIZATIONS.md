@@ -8,6 +8,31 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 
 ## Automatic
 
+- `v2::AttachmentRead` retains visible file lines, reference evidence,
+  verified blobs and clear unit indexes together. It maps a declaration
+  to its first verified body. Only an index for that exact occurrence
+  can exclude a scan. Search a recipe over the verified reconstruction
+  so a match can cross a chunk boundary. `read_indexed` also retains
+  physical statement occurrences and all six source families. This
+  shares one file read and term arena across attachment and statement
+  probes. It retains the file offset of each clear binding and
+  suppression frame with its ordinary position and segment. Distinct
+  folded entries keep their first offset and encoded ordinal.
+  Exact blob selection searches the binding and suppression intervals
+  independently. Use the shared galloping search to skip runs omitted
+  by authenticated postings. Check every residual, uncovered row and
+  opened seal. An unmatched suppression keeps its own frame offset.
+  Keep one slot per decoded definition for dictionary and typed value
+  probes. Slots share the resolved terms and stored values of the fold.
+  A temporary map from term handles to value positions lasts for the
+  read. Authenticated postings skip nonmatching slots in clear frames.
+  Compare candidate octets in full. Use `read` to omit these extra tables.
+
+- A Files extraction plan borrows verified blob bytes and retains the
+  mapped components and operation indices. Preflight holds seven name
+  comparisons per sibling and releases those sets before construction.
+  Hard links share one content digest per inode in each full traversal.
+
 - **Parallel verification in the generation 1 reader.** `reader::read` and
   `read_with_options` recompute every frame's BLAKE3 content id in parallel
   across frames, and fold independent segments in parallel when no content-key
@@ -26,16 +51,257 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 - **Shared recovery lookahead.** A failed item in `v2::forward::Stream` is
   decided once its 4 KiB resynchronization lookahead is held. When the item
   after it fails as well, its run takes over the walked lookahead and its
-  buffer instead of walking, copying and replaying the same bytes again, and
-  the candidate scan stops once every marker that could start inside the
-  failed item has been seen. Adjacent failed items that hold no marker
-  candidate therefore cost their own bytes plus one lookahead, not one
-  lookahead each; a failed item that holds a candidate still scans up to the
-  lookahead for its decision. The charge for the held items of a loss reads
-  the opaque items of the held bytes once: a later loss continues the run of
-  opaque items its predecessor read instead of reading them again. Every
-  decision is made at the same input position, so events and results are
-  unchanged.
+  buffer. The matcher stops at the end of the failed item unless a
+  partial marker starts inside it. Only an unresolved candidate needs
+  further bytes after the marker decision. Adjacent failures without
+  candidates cost their own bytes plus one lookahead. When framing stays
+  fixed, only a new frame can add cryptographic work at a later boundary.
+  The live credit check processes each complete item boundary even
+  when one feed crosses several. The window records the last possible
+  frame start and the absolute offsets of complete resync markers.
+  Each retained occurrence keeps its placement boundary and verdict.
+  A partial candidate also keeps a framing cursor and up to 4 KiB of
+  input. The window releases entries that precede the next run.
+  Concurrent observations share a lock per occurrence. They reuse
+  the place and identifier checks, apply their own byte boundary and
+  pay the charge from their own remaining credit. A marker can expose
+  a frame in the preceding passing item or the unfinished suffix.
+  The last projection supplies the start of that range. A recovered
+  suffix borrows the same marker index and spends credit only for
+  the source boundary being observed. The whole reader and the
+  forward projection can hold one passing frame until the next
+  framing decision. An item no longer than the depth limit cannot
+  contain a refusal inside an embedded candidate. For a longer
+  frame the delay keeps its link out of the result if the scan stops
+  inside it. A reference can borrow its checked payload during the
+  decision without writing another copy to the target store.
+  A live observation scans eligible complete items and undelimitable
+  regions as it retains each item. It carries the current segment, links
+  and decoded charges through intervening headers and frames. A subsequent
+  loss includes the preceding item's interior unless the item healed or
+  its interior has already been scanned. The framing rule for later
+  item kinds depends on the opener and is independent of the finding
+  the current reader reports. Only a declared end adds
+  the trailing partial item to the search. Each scan uses the result's
+  decoded budget and checks at most 104 prefix bytes before verifying the
+  declared offset. Only a correctly placed candidate incurs a decoded
+  charge. The structural walk then counts depth from the candidate root
+  and stops at the first over-depth byte.
+  The `gts_v2_forward_recovery` group in the `v2_streaming`
+  benchmark measures a fresh reader at default capacity with 4 KiB feeds.
+  It covers repeated one-byte items, repeated initial bytes of longer items,
+  a committed segment before repeated zero bytes, and deterministic noise.
+- **Paged query descriptors.** The writer shares the layout's ranked
+  projection. It derives and sorts one family's rows at a time. The
+  label family admits NFC scratch for both display and lowercase keys.
+  The reachability family uses the core iterative component algorithm on
+  the incident ranks. The writer holds at most 4,096 leaf addresses and
+  64 index addresses. Each frame fits the encoded and decoded page limits.
+  Certification compares every record with the independent projection.
+  A certified token, label, domain or value lookup fetches only intersecting
+  paths. Ordered value searches also visit the residual interval. A path
+  check reads the complete component graph under the caller's row limit.
+  Each visited component releases its outgoing edges during traversal.
+- **Shard blank maps.** A single leaf already covers both directions.
+  For a split map the writer sorts one member's transposed pairs at a
+  time and writes a second tree when the frame limit admits a member
+  with both roots at maximum width. This costs an additional pair per
+  blank during construction and additional blocks on disk. Certification
+  checks the inverse against the retained forward pairs by binary search.
+  A certified global blank lookup visits just its inverse path. Without
+  an inverse, a miss requires the complete forward map.
+- **Snapshot descriptor discovery.** A primary lookup visits one page
+  at each level. Local certification visits every catalog page once and
+  retains one record per required primary entry, clearing its served bits
+  as matching secondary entries arrive. `DescriptorLimits` bounds these
+  records separately from the returned matches. The traversal stack holds at most
+  15 pending siblings per level across at most 64 levels. With a matching
+  local certificate, a clear class bit costs no catalog requests. A set
+  bit visits the pages whose fences overlap that class, including the page
+  immediately below its first key when the prefix crosses that fence.
+  A 64-bit mask in the certificate records required classes affected by
+  unsupported policy codes. A prefix scan therefore needs no primary
+  reread to recover this information. Descriptor decisions borrow the
+  native rows and report each finding without accumulating a second row set.
+- **Summary comparison from retained facts.** A registry 3 whole or forward
+  read keeps one fact per ordinary frame of a segment, recording its kind and
+  whether the frame folded. The read retains the decoded rows of clear row
+  frames. A segment summary is judged against those facts in one read. The cost is the retained rows of one segment,
+  released with the segment. Inline values are retained by wire definition
+  so a range check visits only its covered quads. The membership comparison
+  reuses term and annotation digests across intervals. A single recorded
+  position tells whether an earlier opaque frame prevents comparison.
+  Only a complete read with a readable registry 3 opener in every segment
+  authorizes summary, substring and source index selection. The whole reader
+  checks its retained openers before granting access. The forward reader
+  records any ineligible opener as it arrives, including at end of input.
+  A verified prefix alone cannot authorize skipping data.
+  For substring selection, discard all filters if an opener is ineligible
+  or a total budget runs out. After final framing, exact scans remain
+  available for verified clear units in readable registry 3 segments.
+  These scans establish no claim about the rest of the file.
+- **String index comparison without a second read.** A registry 3 whole read
+  records, for each blob, chunk and pack member, its name and length, and tests
+  every key of the unit it names against the filter in place, with no key set
+  allocated. The forward read records the position and type of the direct
+  payload and the checked range of each verified unit, including pack members
+  and units reached through stored references. String-index comparison
+  resolves those ranges through the same direct payload store as stored
+  references. After comparing an admitted index, the forward read drops
+  occurrence metadata through the index's target in position and member order.
+  It retains later pack members and keeps direct payloads available through
+  segment end. Substring selection copies the clear units it captures for the
+  completed result. The read's decoded byte limit bounds the direct payload
+  backing. A refused allocation returns an error.
+- **Source index comparison from retained records.** In a registry 3 forward
+  read, each admitted row frame records its column and run boundaries and
+  original dictionary scope. Summary and source-index comparisons walk the
+  verified payload from the direct store without retaining a second row
+  buffer. The forward store keeps at most one comparison record for each
+  admitted binding, suppression, term definition or blob declaration.
+  The item and decoded-byte limits bound the number of records. Unavailable
+  comparison records leave the corresponding claims unverified. The reader
+  releases these records at segment end. A frame decided at the end of the
+  input can resolve its terms through the settled prefix.
+- **Source selection from settled reads.** The binding, statement, suppression,
+  adjacency, dictionary and typed value selectors retain at most one
+  directory entry per admitted index of the selected family.
+  `SourceIndexRead` retains all six families in one directory for mixed
+  probes. This keeps more postings live than a single family lookup.
+  It shares the file read, signer checks and dictionary parent budget.
+  Whole reads
+  borrow verified posting payloads from the immutable image. Forward reads
+  own the payloads used in verified comparisons, including after link healing
+  or replay. The item and decoded-byte limits bound this retained evidence.
+  Incomplete forward framing or a read-wide decoded or formed capacity
+  refusal withholds the directory. A caller nesting limit below the wire
+  limit is a typed read failure. Probes use retained evidence without
+  reading source frame bodies or checking signatures again. Each entry
+  keeps its comparison verdict so a scan can report a contradiction
+  without a second read or a copy of the postings.
+  External term probes admit each reachable definition once against the
+  decoded size limit. Cached subtree heights check the nesting limit at
+  each occurrence, including terms shared across query fields. The digest walk
+  reuses component digests and borrows literal annotations from the query. Posting
+  comparison and selection share tuple encoders. Suppression tuples stream
+  into the digest and the same encoder measures their decoded charge.
+  A prepared statement read retains admitted reifier and annotation
+  occurrences and their suppression verdicts. Each selection walks the
+  retained directory once, reads signed postings in physical row order and
+  intersects only the covered ranges. It computes each statement probe
+  key once per segment, where blank-node operands are scoped. A combined
+  read checks the graph of each clear annotation once at preparation.
+  It retains one graph handle per usable adjacency interval. A fixed
+  predicate can then use the graph key, including the incoming edge
+  key when the object resolves. Selection caches that key for each
+  distinct graph in the current segment. Each interval still has its
+  own payload and location limits. A mixed interval keeps the ordinary
+  statement plan. The result retains the signer and size of each
+  restriction and releases its posting list after intersection.
+  The exact matcher visits the remaining occurrences, including gaps in
+  coverage, and joins by resolved reifier. Visible selection discards
+  suppressed rows before the join. Whole selection keeps their original
+  counts and verdicts.
+  Dictionary probes retain every physical alias of a definition and the
+  locations of immediate parents and residual definitions. Selection retains
+  matching and residual locations within the caller's location limit.
+  For ancestor selection, each read keeps only verified physical triple
+  mappings and the terms reachable from them. The decoded read limit caps
+  the logical size of retained parent evidence. In a forward read, one
+  candidate can use an additional allowance of that size while its final
+  frame verdict is pending. When the verdict replaces an earlier record,
+  its earlier charge is released before admitting the candidate. If the
+  candidate does not fit, ancestor lookup scans and direct lookup can still
+  use the verified postings. An allocator refusal while preparing a
+  candidate returns an error. Both readers charge each index separately
+  for its parent mappings and reachable terms. They copy these terms
+  from the comparison arena, including terms from an earlier dictionary
+  prefix. Repeated terms in separate indexes consume separate space.
+  A later refusal leaves earlier evidence available.
+  The walk visits each parent identity once, keeps its physical aliases, and
+  charges each posting lookup against the shared payload limit.
+  Typed value probes admit the encoded range before deriving ordered keys.
+  Typed value comparison hashes each covered octet value once per index and
+  retains a posting for every physical definition of that value.
+  Selection includes residual definitions and keeps octet digests as candidates
+  for exact byte comparison.
+  A verified claim with no qualifying signature can prioritize those
+  locations. A sealed,
+  unverified or unavailable comparison leaves the full interval eligible for
+  scanning.
+- **Unit filters built once.** A unit's membership filter is built by peeling
+  from the keys of the unit with a fixed seed and integer-only geometry, so
+  the same unit gives the same filter bytes on every target.
+- **Summary selection skips row bodies.** `SummaryRead` retains one record
+  per verified row frame when requested by a whole read or a final forward
+  observation. A completed read attaches the first qualifying signer to
+  each summary in one pass through its signature checks. The filtered
+  graph scan binds the summary to the original immutable image and checks
+  row placement against the closing index. The stored row counts advance
+  the graph directory without fetching excluded row bodies. A remaining
+  reference into the excluded interval requires a full scan. Membership
+  evidence borrows the stored payload and records the filter's extent.
+  A comparison releases its decoded compressed payload before the next
+  summary. Probing a verified, trusted compressed membership candidate
+  decodes at most 65,536 bytes into temporary storage.
+
+- **Private delivery.** The writer borrows the release while preparing
+  the pack directory and stages a complete pack for sealing. A metered
+  whole read retains an index and key identifier per opened blob member.
+  Ordinary reads omit that table. The authenticated original supplies
+  the inner input directly. The host must admit both reads and protect
+  the retained plaintext. See [private delivery](STATE.md#deliver-an-intact-release).
+- **Page membership.** A pinned lookup reads the opener, one decision
+  and one page. Full directory verification fetches the other selected
+  identifiers without their payloads. A compact proof trades those
+  requests for at most two directory chunks and sixteen sibling values.
+  The verifier retains one offset per coordinate in a single bank.
+  A field with a separate presence page requires a second page check.
+  See [page access](STATE.md#verify-one-page-or-field) for the trust
+  and disclosure limits.
+- **Observation evidence.** A release replay retains the selected
+  segment's inert descriptors, binding positions and suppressed
+  frame and IRI pairs for operation inspection. A generic graph read
+  retains no extra program bytes. Each named commit stores its run's
+  replay charge so a verifier can refuse work before reconstructing
+  the selected state.
+  Each verified blob and external declaration keeps one frame offset.
+  The observation verifier indexes these positions by digest for the
+  duration of the read and prefers the first committed occurrence.
+  Pack members retain their original order.
+  Verification walks the ordered frame, signature and durability
+  records together. Repeated assertions keep their individual
+  signatures even when the decoded P4 payload is shared. Retaining
+  the complete carrier permits repeated independent judgments.
+- **Guest execution.** Each invocation compiles a fresh program with a
+  bounded operand stack and private storage. Wasm validation records
+  branch destinations and the maximum operand depth of each function.
+  Each call reserves space for its locals and operands in a shared
+  vector. No compiled objects survive the invocation.
+  A bitmap uses one bit per logical image byte to charge
+  overlapping packed writes only once. The transaction retains the output
+  and ordered intents until it verifies the durable decision. See the
+  [invocation limits](STATE.md#invoke-a-released-operation).
+- **Two banks for working state.** Each logical page has two physical
+  slots. A transaction replaces only changed pages in their opposite
+  banks and publishes one decision. Even a one-bit edit binds the
+  whole image and the full directory digest. Independent recovery
+  reads a stable file and authenticates both decisions and the winning
+  pages. The host retains the previous selection across publication.
+  See [working state](STATE.md) for resource accounting and limits.
+  The `v2_state` benchmark reports in-memory reads, writes, hashes and
+  allocation for aligned counters and packed status codes. Submission
+  includes resetting the file to its initial bytes. The append comparison
+  starts with verified immutable objects. The direct edit measures only
+  the raw field store. No measurement includes durable storage latency.
+- **Repeated publication.** With [continuous protection](STATE.md#reuse-verification-under-an-exclusive-fence),
+  a writer can retain a verified file, image and directory in private
+  memory. It reads both decisions and changed slots and hashes changed
+  chunks and their ancestors. Budget the entire retained set. The first
+  edit builds both trees and short images can cost more to retain than
+  to verify again. The `v2_state` repeated edit cases compare full reads,
+  establishment and continued use with simulated storage version checks.
+  The simulation excludes the cost of providing storage protection.
 
 ## Opt-in
 
@@ -49,17 +315,26 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
+| Close a direct blob with selected content indexes | `v2::write_indexed_blob_segment` accepts blob compression and parity choices and derives the requested substring and declaration indexes. The index frames use plain storage. |
+| Author indexes for packed units | `SegmentWriter::add_pack` returns the ordinary frame position and the member digests in input order. Use these with `UnitFilter::for_unit` for blob and chunk members, and with `blob_declaration_key` for blob members. A structural writer retains one entry per packed unit, including identical digests, and allocates a temporary list to sort the entries at close. |
+| Build a substring filter for a repeated payload | `UnitFilter::for_unit` retains distinct keys and sorts them before construction. Probing still charges every gram occurrence. |
+| Plan a batch of substring probes on one completed read | `WholeSubstringRead::probe_plans` reuses the verified occurrence evidence. It charges each decision's encoded byte length without serializing the record or scanning the occurrence body. |
+| Search verified clear units in one immutable image | `v2::WholeSubstringRead` retains the decoded blob and chunk bodies for standalone, compressed, referenced and packed occurrences. It borrows the admitted plain filters, shares a verified chunk body with recipe rebuilding, and can reuse equal packed chunk bytes across occurrences. An authenticated exclusion skips body access during a query. |
+| Search after fragmented input | `WholeSubstringRead::read_forward` captures verified clear unit bodies and admitted filters during the normal forward pass and settles them at end of input. It retains an additional copy of a captured body while the forward reader can still use that body to compare an index. |
+| Scan joins across verified clear units | `WholeSubstringRead::search_joined` accepts exact targets in the caller's logical order, including repeats. It resolves all targets before emitting results and carries one exact matcher across the unit bodies without concatenating them. `search_joined_visiting` allows a caller to refuse the scan before bytes are inspected or stop at the first offset beyond an output ceiling. |
 | Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
+| Skip attested row intervals in a closed segment | Complete `SummaryRead::read` or `SummaryRead::read_forward` with the original image and signature inputs, then call `scan` with a `SummaryGraphQuery`. |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
-| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener); `.with_filter(bytes)` adds a blocked Bloom filter within a byte budget of at least 64 bytes; `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames |
+| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame). `.with_filter(budget)` reserves space within `bytes` for a blocked Bloom filter. `.with_filter_reservation(budget)` keeps the same insertion limit with filter lookups disabled. `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames. |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Larger `zstd-rsyncable` units or window | `Writer::set_rsyncable_layout(RsyncableLayout::default().with_unit(n)?.with_window_log(w)?)` (also on `StreamWriter`; `codec::encode_chain_with_layout`; `MediumPlan::rsyncable_layout` in `purrdf-rdf`) |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
 | Write a canonical segment from a fold | `v2::write_canonical_segment(&fold, &references, &[v2::CanonicalBlob::stored(bytes, media)], v2::FrameCompression::level(12)?, limit, &mut capacity, sink)` (one labelling pass; no read) |
 | Compact a read at a chosen zstd level | `v2::compact_with(&graph, profile, v2::FrameCompression::level(n)?, limit, &mut capacity, sink)`; `v2::compact` is the level-12 form |
+| Catalogue and reconcile sealed rolls | `v2::roll_set::CatalogueWriter::append_sealed` and `rebuild_catalogue` derive the receipt and event bounds from each unit's checked whole fold. The writer stages one catalogue segment before each append. The holder procedure requests whole-fold labelling for content bindings. |
 
 ```rust,ignore
 use purrdf_gts::reader::{GtsReadLimits, ReadOptions, read_with_limits};
@@ -101,11 +376,12 @@ explicit trusted-input choice.
   each payload of at least 64 bytes that saves more than 16 bytes as one
   independent zstd frame; parity frames and empty payloads stay plain, and the
   segment reads to the same fold and the same frame identifiers as its plain
-  equivalent. One compressor and its output buffer live as long as the writer,
-  so a frame costs its compression work, not a rebuilt match finder. On the
-  `gts_v2_live_compression` bench (4,000 log lines of about 150 bytes, 592 KB of
-  payload, about 117 bytes of envelope and parity per frame) the whole segment
-  is 1,062,373 bytes plain, 858,192 at level 1 and 3, 858,065 at level 6 and 12,
+  equivalent. One compressor and its output buffer live as long as the writer.
+  A writer with a `Send` sink can move between threads with that workspace
+  intact. The `gts_v2_live_compression` bench uses 4,000 log lines of about
+  150 bytes, with 592 KB of payload and about 117 bytes of envelope and parity
+  per frame. The whole segment is 1,062,373 bytes plain, 858,192 at levels 1
+  and 3, 858,065 at levels 6 and 12,
   and 852,883 at level 19, so short records leave a level choice little to gain;
   larger records gain more. Writer time on a loaded host (report-only): plain
   11 ms, level 1 32 ms, level 3 34 ms, level 6 36 ms, level 12 42 ms, level 19
@@ -222,6 +498,20 @@ explicit trusted-input choice.
   work). `v2::ReadLimits` adds generation 2 capacity and nesting depth.
 - **Write to a sink.** `v2::SegmentWriter<W>` writes to a caller-owned `Write`
   rather than building a `Vec`.
+- **Reuse checked key identities.** Signature inputs retain one consistency
+  result per distinct held key. Each read still pays the P7 key schedule.
+  Repeated signatures reuse the result without hashing the public key again.
+- **Reuse private snapshot setup.** An authorized `RecipientSession` retains
+  its key table and checked first use for one immutable representation.
+  When the manifest is the first seal, the cold read uses four requests
+  and a warm read uses three. Both open the root, manifest and authority
+  under the session's remaining credit. A changed grant prevents reuse.
+- **Compare canonical storage on demand.** `RdfGraph::check_reference_storage`
+  decodes admitted frames again and runs the caller's P7 reference encoder
+  on payloads of at least 64 bytes. It streams reconstructed bytes into a
+  comparison with the original segment. The comparison retains a frame,
+  the parity recorder, item lengths and a verdict per checked segment.
+  Reads without the encoder incur none of this work.
 - **Write canonical output from the fold.** `v2::write_canonical_segment` labels
   and writes one fold with no intermediate segment or read. Direct writing and
   compaction hash the canonical order without retaining an expanded encoding
@@ -276,54 +566,87 @@ explicit trusted-input choice.
   writer also holds the open span, up to four MiB, until close. `close_indexed`
   writes held-back definitions, a commit unless the last frame is one, then the
   index, the final span's parity frame, `offsets` and the locator, in that
-  order. Only RDF frames, whole-blob frames, external blob declarations and commits
-  are accepted; other frame types are refused before they are written. A writer
-  that does not need a closing index uses `new`, `new_with_parity` or `new_live`
-  and keeps no mirror.
+  order. The full writer accepts RDF frames, whole blobs, external blob
+  declarations, summaries, string and source indexes, and commits. A
+  structural closing writer also accepts packs and writes no fold claim.
+  Both refuse uncovered content before writing it. A writer that does not
+  need a closing index uses `new`, `new_with_parity` or `new_live` and keeps
+  no mirror.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
   without concatenating its chunks.
+- **HTTP range reads.** The direct and HTTP transports share one request
+  budget and reserve one exact output buffer per admitted range. A fixed
+  length and strong validator let the host reject a changed representation
+  before consuming a response body. The HTTP reader retains no response
+  cache. Use the existing exact or suffix bootstrap according to the byte
+  and request limits.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
   workspace, physical requests, decoded bytes and output allocations across page
   sizes and quad orders; use it to pick a page size for your access pattern.
+- **Compound scans.** `snapshot::native::compound::evaluate` retains each
+  consulted answer and one proof per observed mapping. An independent
+  join bounds pair comparisons separately from output rows. It checks
+  actual rank order on shared variables before merging. For ordered
+  inputs the join advances through the right side by rank and replays
+  each equal run for duplicate left bindings. This costs an order check
+  on the input mappings and needs no second table. Unordered inputs
+  retain the full pair charge. A correlated
+  step keeps a table of the distinct substituted patterns and their
+  witnesses until the step ends. A bind join retains all matching rows.
+  Existence filters retain at most the first matching witness per pattern.
+  A repeated substitution reuses even an incomplete result. Set the scan
+  limit for the entire plan and keep the physical reader budget cumulative.
+  Use the `repeated` cases in `benches/v2_native_snapshot.rs` to compare
+  an independent join with a bind join over the same named graph.
+  The `subject` case reports the pairs checked in an ordered self join.
+  A distinct projection uses a set of borrowed mappings during reduction.
 
 ## Payload reuse
 
-Payload reuse is off unless the writer elects it with a `PayloadReuse` before
-its opener: `SegmentWriter::new_reusing`, `new_with_parity_reusing` and
-`new_live_reusing` open a registry 3 segment that may store a reference, and
-`reusing_payloads` elects it on a registry 3 writer that has written no frame.
+Payload reuse is off by default. The constructors `SegmentWriter::new_reusing`,
+`new_with_parity_reusing` and `new_live_reusing` reserve the index before
+writing the opener. Alternatively, call `reusing_payloads` on a fresh writer
+before the first frame. The opener is identical for both choices and for
+direct storage.
 An elected writer indexes each eligible single-payload frame of at least 64
 bytes (the compression threshold; a shorter payload is never smaller as a
 reference) by frame type and the first 8 bytes of its payload digest. It
 compares the full bytes before it writes a reference in place of the payload,
 and writes the frame in full on any key collision.
 
-The index is bounded by `PayloadReuse::new(entries, bytes)`: at most `entries`
-distinct payloads whose copies hold at most `bytes` bytes. Past either bound a
-frame is written directly and counted as not indexed, never refused; a frame
-written between a payload's preparation and its insertion, such as a cadence
-commit, can fill the bound, and the payload is then not indexed. The table
-also reserves one slot per entry, and the filter holds its own bytes. Neither
-is charged against `bytes`, so neither changes which payloads are indexed.
-`reuse_retained` reports the copies with the table slots as `index_bytes`
-and the filter as `filter_bytes`; the whole retained cost is their sum.
+The index admits at most `entries` distinct payloads under
+`PayloadReuse::new(entries, bytes)`. The copy limit is `bytes` minus any
+filter reservation. The writer stores a frame in full and counts it as not
+indexed if either limit is reached during preparation or at insertion, when
+an intervening frame such as a cadence commit may have taken room. The
+table's slots are outside the copy and filter budget. `reuse_retained`
+reports the copies and table slots as `index_bytes` and the actual filter
+allocation as `filter_bytes`. Their sum is the full retained cost.
 
-`with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
-lookup of a repeat. Each payload sets its bits inside one 64-byte block, so a test
-reads one cache line. The filter takes the smallest power-of-two block count
-whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
-bound, capped by the budget and the byte bound; `filter_layout` reports the
+`with_filter(budget)` adds a blocked Bloom filter consulted before the
+index lookup for each eligible payload. A negative answer skips that
+lookup. The writer checks the table before inserting a written frame, to
+preserve the first candidate for its key. The filter mixes the frame type and
+digest prefix used by the index and probes one aligned 64-byte block. It takes
+the smallest power-of-two block count whose best hash count meets
+`FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry bound, capped by the filter
+budget and the byte bound. `filter_layout` reports the
 chosen bytes, hash count and expected false-positive rate. A positive answer
 for an absent payload costs one index probe and is counted as
-`filter_false_positives`. Because the filter's bytes are held beside the
-copies rather than charged against their bound, enabling it never changes
-which payloads are indexed or any output byte. The filter is off by default
-because it only pays when most payloads are unique.
+`filter_false_positives`. Use `with_filter_reservation(budget)` to charge the
+same planned bytes against the copy limit with zero filter allocation and
+unchanged output. The default has zero reservation. Keep filter lookups
+disabled for mostly repeated input, where the writer spends more time
+consulting the filter than it saves in index probes.
 
 The report-only bench `v2_payload_reuse` writes a log of 20,000 records
-(2,400,467 payload bytes; three in four repeat one of 231 status lines) on a
-live writer. Measured on an AMD Ryzen AI MAX+ 395 (32 threads), `bench`
-profile; write times are the central estimate over 100 samples:
+(2,400,467 payload bytes, with three in four drawn from 231 repeated status
+lines) on a live writer. It gives both compressed reuse variants the same
+64 KiB reservation within a 64 MiB bound, for a copy limit of 63.9375 MiB.
+The earlier measurements below used a separate filter allowance outside the
+64 MiB copy budget. They were collected on an AMD Ryzen AI MAX+ 395
+(32 threads) using the `bench` profile. Write times are the central
+estimates over 100 samples.
 
 | Writer | Stored bytes | Reused | Index bytes | Peak working bytes | Write time |
 |---|---|---|---|---|---|
@@ -333,19 +656,20 @@ profile; write times are the central estimate over 100 samples:
 | reuse and zstd | 3,026,363 | 14,769 | 734,994 | 5,298,259 | 92.4 ms |
 | reuse, zstd and a 64 KiB filter | 3,026,363 | 14,769 | 734,994 | 5,363,795 | 106.5 ms |
 
-Reuse sends 448,274 bytes through the compressor in place of 2,400,467. The
-filter, capped at 64 KiB with five hashes, plans an expected false-positive
-rate of 2.31% at its entry bound of 65,536. It answered all 5,231 unique
-payloads without the lookup of a repeat, with no false positive (the
-probes that guard indexing each written frame are still counted), but did not shorten the
-write on this mostly repeated input.
+The bench in test mode on x86-64 reports 25,231 index probes with only the
+reservation and 20,000 with the filter. Both variants send 448,274 bytes
+through the compressor and retain 734,994 index bytes. The active filter
+retains 65,536 bytes and reports zero false positives on the fixture. Its
+five-hash layout has an expected false-positive rate of 2.31% at the
+65,536-entry bound. The timing above shows the cost of consulting the
+filter on this mostly repeated input.
 
 Reading costs more allocation: the reader keeps direct payload
 bytes until the end of their segment so a reference can resolve (borrowed for a
 plain payload in the whole read, copied for a compressed payload and in the
-forward reader). The forward reader keeps these copies for every registry 3
-segment, whether or not it holds a reference, and the writer's reuse bounds do
-not limit them. Their size is at most the segment's charged decoded bytes, so
+forward reader). The general forward reader keeps these copies for every
+registry 3 segment, whether or not it holds a reference. The writer's
+reuse bounds do not limit them. Their size is at most the segment's charged decoded bytes, so
 `PayloadCapacity::decoded_bytes_per_read`, 64 GiB by default, is their only
 ceiling; a host with less memory lowers that limit. An allocation the
 allocator refuses is returned as a typed payload resource error. In the bench
@@ -354,13 +678,17 @@ the direct one. The sparse reader caches the verified eligible frames of a
 registry 3 segment, held by value in fallibly reserved query storage, so no
 frame is decoded or charged twice.
 
-Electing reuse or the structural closing index is a format commitment for the
-artifact's lifetime. A reader of an earlier registry cannot answer graph or
-member queries from a structurally indexed segment and cannot verify a
-referring payload even when its target is present; these are separate
-capabilities. Writing the earlier format again changes only future output.
-Where rollback must keep these operations on bytes already written, keep a
-reader that supports registry 3 or an earlier-format copy.
+For single-segment extraction, `read_committed_blob` writes direct chunk
+and blob targets to the caller's seekable spool. The reader keeps their
+offsets and lengths and reuses those extents for recipe units. A reference
+pays for a seek, a read and a digest check after its decoded length passes
+the capacity checks. Other eligible payloads, including packs, still use
+the forward reader's in-memory store. The spool trades scratch I/O for
+a smaller heap requirement on large chunked blobs.
+
+Generation 2 always uses registry 3. Readers need support for references
+to verify reused payloads and support for the structural closing index
+to answer indexed graph and member queries.
 
 ## Trade-offs
 
@@ -427,6 +755,13 @@ allocation across source read sizes), `benches/v2_native_snapshot.rs` and
 `benches/rfc3339.rs` (RFC 3339 `modified` stamps). All are report-only, and the
 repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- A Bundle read keeps the first rejected opener offset and registry, when
+  known, alongside each nested report. Registry checks can inspect these
+  records without retaining the nested graphs. Bundle authoring shares
+  the source read limits across the tree and visits each distinct member
+  once, even when the source itself declares no profile. Co-signing
+  adds a whole read only when an opener declares a Bundle. A header
+  walk alone cannot establish the registry of a nested file.
 - A whole read holds two credits, `labelling_units` and `cryptographic_units` of
   `ReadLimits::work`, each a single remaining value shared by the outer file and
   every nested file it reads, so a nested file starts with what the files before
@@ -437,6 +772,12 @@ repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
   offered, so a list with repeated entries pays for every repetition. The
   canonical check of a segment that claims the canonical form pays the labelling
   of its own fold a second time, as one debit and without a second run.
+- P9 conversion charges a single labelling credit across the mapped
+  source, compaction and all three runs of the result read. It keeps
+  the size and weight limits of each read separate. The caller can
+  cancel with `reader::convert_with_stop` at stage boundaries and
+  before debits. A proof holder reads the result independently with
+  the ordinary P7 stages.
 - A forward read (`forward::Stream::with_work`) holds the cryptographic credit
   only, because it runs no labelling. It debits the key-input schedule when the
   stream is created, and the key resolutions, openings and signature checks of

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use super::shards::NativeShardSet;
-use super::tree::{Family, Key, Record, Target};
-use super::{NativePattern, QuadOrder, ScanEvidence, SnapshotError, SnapshotLocation};
+use super::tree::{Key, Target};
+use super::{NativePattern, QuadOrder, SnapshotError, SnapshotLocation};
 use crate::v2::fields::{Fields, push};
 use crate::v2::snapshot::{SnapshotRangeInput, SnapshotReader, SnapshotRole};
 use purrdf_hash::error::{ErrorValue, StructuredError};
@@ -67,7 +67,8 @@ impl StructuredError for ShardInterval {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BlankMap {
     pub(super) count: u64,
-    pub(super) root: SnapshotLocation,
+    pub(super) forward: SnapshotLocation,
+    pub(super) inverse: Option<SnapshotLocation>,
 }
 
 /// A selected interval and the publication that must cover it.
@@ -105,14 +106,17 @@ impl ShardMember {
         let count = f.uint()?;
         let mapping = match (f.array()?, f.uint()?) {
             (1, 1) => None,
-            (3, 2) => {
+            (3, form @ 2) | (4, form @ 3) => {
                 let count = f.uint()?;
                 if count == 0 {
                     return Err(SnapshotError::Structure);
                 }
                 Some(BlankMap {
                     count,
-                    root: SnapshotLocation::parse(f, parent)?,
+                    forward: SnapshotLocation::parse(f, parent)?,
+                    inverse: (form == 3)
+                        .then(|| SnapshotLocation::parse(f, parent))
+                        .transpose()?,
                 })
             }
             _ => return Err(SnapshotError::Structure),
@@ -269,27 +273,5 @@ impl NativeShardSet {
             push(&mut out.verified, loc.digest)?;
         }
         Ok(out)
-    }
-
-    pub(super) fn blanks<R: SnapshotRangeInput>(
-        &self,
-        reader: &mut SnapshotReader<R>,
-        member: &ShardMember,
-    ) -> Result<(Vec<(u64, u64)>, ScanEvidence), SnapshotError> {
-        use core::ops::ControlFlow;
-        let mut rows = Vec::new();
-        let evidence = if let Some(mapping) = member.mapping {
-            self.family(Family::BlankMap, mapping.root, mapping.count)
-                .walk(reader, Target::All, &mut |_, record| {
-                    let Record::BlankMapping(local, global) = record else {
-                        return Err(SnapshotError::Structure);
-                    };
-                    push(&mut rows, (local, global))?;
-                    Ok(ControlFlow::Continue(()))
-                })?
-        } else {
-            ScanEvidence::default()
-        };
-        Ok((rows, evidence))
     }
 }

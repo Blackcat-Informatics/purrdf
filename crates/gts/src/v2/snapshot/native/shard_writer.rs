@@ -5,6 +5,7 @@ use purrdf_lex::cbor::head::{self, ARRAY, UNSIGNED};
 use std::io::{self, Write};
 
 use super::certify_set::compare_partition;
+use super::directory::BlankMap;
 use super::packing::directories::{Directories, DirectoryChild, distance_savings};
 use super::packing::{PageEntry, Storage, frame_error};
 use super::source::SourceIndex;
@@ -36,7 +37,7 @@ struct Partition<T> {
     target: T,
 }
 
-type Member<'a> = Partition<(&'a SnapshotSelection, Option<(u64, SnapshotLocation)>)>;
+type Member<'a> = Partition<(&'a SnapshotSelection, Option<BlankMap>)>;
 
 impl ShardBound {
     fn write(self, out: &mut impl Write) -> io::Result<()> {
@@ -78,10 +79,17 @@ impl Member<'_> {
         }
         head::write_head(out, UNSIGNED, selected.extent())?;
         head::write_head(out, UNSIGNED, selected.counts()[1])?;
-        if let Some((count, loc)) = map {
-            out.write_all(&[0x83, 2])?;
-            head::write_head(out, UNSIGNED, count)?;
-            loc.write_relative(out, parent)?;
+        if let Some(map) = map {
+            out.write_all(if map.inverse.is_some() {
+                &[0x84, 3]
+            } else {
+                &[0x83, 2]
+            })?;
+            head::write_head(out, UNSIGNED, map.count)?;
+            map.forward.write_relative(out, parent)?;
+            if let Some(inverse) = map.inverse {
+                inverse.write_relative(out, parent)?;
+            }
         } else {
             out.write_all(&[0x81, 1])?;
         }
@@ -172,9 +180,14 @@ impl<'a> MemberLeaf<'a> {
                 length: Some(&mut size),
             },
         )?;
-        let map_start = member.target.1.map(|(_, loc)| loc.start);
-        let maximum =
-            u128::from(size) + map_start.map_or(0, |at| 9 - head::head_len(parent - at) as u128);
+        // Maps are appended in member order, forward root before inverse root.
+        // Keep both starts in that order for the distance width calculation.
+        let starts = member.target.1.into_iter().flat_map(|map| {
+            core::iter::once(map.forward.start).chain(map.inverse.map(|loc| loc.start))
+        });
+        let maximum = starts.clone().fold(u128::from(size), |total, at| {
+            total + 9 - head::head_len(parent - at) as u128
+        });
         let header = Self::header(self.entries.len() + 1);
         let target = packing.target_bytes.min(hard) as u128;
         if !self.entries.is_empty() && header + self.maximum + maximum > target {
@@ -187,7 +200,7 @@ impl<'a> MemberLeaf<'a> {
             }
         }
         push(&mut self.entries, member)?;
-        if let Some(at) = map_start {
+        for at in starts {
             push(&mut self.map_starts, at)?;
         }
         self.maximum += maximum;
@@ -206,6 +219,8 @@ impl<W: Write> SnapshotWriter<W> {
     /// Emit an immutable public shard set to a forward-only output. Each input supplies
     /// the actual opened member and its independent source projection. Check its blank map
     /// and its exact partition of the global projection before emitting the directory.
+    /// Multi-page blank maps include a global-to-local index when the frame limit
+    /// can accommodate both roots in a member record.
     ///
     /// # Errors
     /// Rejects divergent sources, invalid or overlapping intervals, false mappings,
@@ -215,7 +230,24 @@ impl<W: Write> SnapshotWriter<W> {
         source: &SnapshotProjection,
         order: QuadOrder,
         members: &[ShardInput<'_>],
+        packing: NativePacking,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        self.write_shard_set_with_pages(source, order, members, packing, &[])
+    }
+
+    /// Append a shard set and complete paged descriptors in global ranks.
+    /// Each family occurs at most once in the publication.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::write_shard_set`], invalid parameters,
+    /// duplicate families or insufficient space for a complete descriptor.
+    pub fn write_shard_set_with_pages(
+        &mut self,
+        source: &SnapshotProjection,
+        order: QuadOrder,
+        members: &[ShardInput<'_>],
         mut packing: NativePacking,
+        requests: &[crate::v2::snapshot::PageRequest],
     ) -> Result<SnapshotLocation, SnapshotError> {
         if packing.fanout < 2 || packing.page_records == 0 || packing.target_bytes == 0 {
             return Err(SnapshotError::Capacity);
@@ -270,6 +302,7 @@ impl<W: Write> SnapshotWriter<W> {
         if covered != global.quads.len() || (!members.is_empty() && lo != ShardBound::End) {
             return Err(SnapshotError::Structure);
         }
+        let catalog = self.page_catalog(&global, requests, packing.page_records)?;
         let dictionary = self.set_family(
             0,
             global.terms.len(),
@@ -292,24 +325,7 @@ impl<W: Write> SnapshotWriter<W> {
         let mut leaf = MemberLeaf::default();
         lo = ShardBound::First;
         for member in members {
-            let pairs = member.blank_map;
-            let map = if pairs.is_empty() {
-                None
-            } else {
-                Some((
-                    pairs.len() as u64,
-                    self.set_family(
-                        0,
-                        pairs.len(),
-                        |i| {
-                            let (a, b) = pairs[i];
-                            PageEntry::Graph(a, b)
-                        },
-                        packing,
-                        hard,
-                    )?,
-                ))
-            };
+            let map = self.write_blank_map(member.blank_map, packing, hard)?;
             leaf.add(
                 self,
                 &mut page,
@@ -339,7 +355,45 @@ impl<W: Write> SnapshotWriter<W> {
         for loc in [dictionary, graphs, directory] {
             loc.write_relative(&mut body, self.position())?;
         }
+        crate::v2::snapshot::descriptor::pages::attach(&mut body, catalog, self.position())
+            .map_err(frame_error)?;
         self.append_block(&body.0)
+    }
+
+    fn write_blank_map(
+        &mut self,
+        pairs: &[(u64, u64)],
+        packing: NativePacking,
+        hard: usize,
+    ) -> Result<Option<BlankMap>, SnapshotError> {
+        if pairs.is_empty() {
+            return Ok(None);
+        }
+        // Upper bound for a one-member leaf with two finite fences, four
+        // digests, two locations and every unsigned integer at full width.
+        const DUAL_ROOT_LEAF: usize = 12 + 1 + 2 * 38 + 1 + 4 * 34 + 2 * 9 + 11 + 2 * 62;
+        let start = self.position();
+        let mut emit = |rows: &[(u64, u64)]| {
+            self.set_family(
+                0,
+                rows.len(),
+                |i| PageEntry::Graph(rows[i].0, rows[i].1),
+                packing,
+                hard,
+            )
+        };
+        let forward = emit(pairs)?;
+        let inverse = if forward.start != start && hard >= DUAL_ROOT_LEAF {
+            let reversed = inverse_blank_map(pairs)?;
+            Some(emit(&reversed)?)
+        } else {
+            None
+        };
+        Ok(Some(BlankMap {
+            count: pairs.len() as u64,
+            forward,
+            inverse,
+        }))
     }
 
     fn set_family<'a>(
@@ -355,4 +409,14 @@ impl<W: Write> SnapshotWriter<W> {
             Storage::Inline(_) => Err(SnapshotError::Structure),
         }
     }
+}
+
+pub(in crate::v2) fn inverse_blank_map(
+    pairs: &[(u64, u64)],
+) -> Result<Vec<(u64, u64)>, SnapshotError> {
+    let mut reversed = Vec::new();
+    reversed.try_reserve_exact(pairs.len())?;
+    reversed.extend(pairs.iter().map(|&(local, global)| (global, local)));
+    reversed.sort_unstable();
+    Ok(reversed)
 }

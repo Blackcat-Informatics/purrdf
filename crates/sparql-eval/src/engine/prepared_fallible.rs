@@ -4,8 +4,8 @@
 //! Prepared execution composing caller governors and fallible view checkpoints.
 
 use super::{
-    AdmittedSubstitutions, Arc, FallibleDatasetView, FallibleSparqlError, FallibleSparqlResult,
-    GovernedEvidence, GovernorState, NativeSparqlEngine, PreparedQuery, QueryGovernors,
+    AdmittedSubstitutions, Arc, FallibleDatasetView, FallibleSparqlError, GovernedEvidence,
+    GovernedFallibleSparqlResult, GovernorState, NativeSparqlEngine, PreparedQuery, QueryGovernors,
     QueryOptions, TermValue, ViewOperationStatus, finish_governed_fallible_query,
 };
 use crate::remote::ServiceResolver;
@@ -23,10 +23,11 @@ impl NativeSparqlEngine {
     /// operational reads retain deterministic sequential execution, and a result
     /// is published only after its final ready checkpoint.
     ///
+    /// A resource trip returns an incomplete answer with its typed trip and both receipts.
+    ///
     /// # Errors
-    /// Operational failures outrank evaluator diagnostics and governor trips,
-    /// discarding partial answers. A ready view returns a typed query diagnostic
-    /// or budget exhaustion with certified partial answers and both receipts.
+    /// Operational failures discard partial answers and outrank evaluator diagnostics
+    /// and governor trips. Host stops return a typed cancellation or deadline.
     #[allow(
         clippy::result_large_err,
         reason = "the error carries both operation receipts and certified partial answers"
@@ -38,7 +39,7 @@ impl NativeSparqlEngine {
         substitutions: &[(String, TermValue)],
         options: &QueryOptions<'d, 'd>,
         governors: &QueryGovernors,
-    ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
+    ) -> GovernedFallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
         let entry_error = |failure| {
             let zero = GovernorState::new(governors).evidence();
             super::fallible_admission_failure(dataset, failure)
@@ -74,10 +75,11 @@ impl NativeSparqlEngine {
     /// for deterministic lazy-read order and publishes only after a final ready
     /// checkpoint. The shared governor is neither reset nor multiplied.
     ///
+    /// A resource trip returns its answer bound and the combined view and governor receipts.
+    ///
     /// # Errors
-    /// Operational failures outrank query errors and exhausted budgets, with all
-    /// internal partial answers discarded. Query errors and budget exhaustion keep
-    /// their typed outcomes and the combined view/governor evidence.
+    /// Operational failures discard partial answers and outrank evaluator diagnostics
+    /// and governor trips. Host stops return a typed cancellation or deadline.
     #[allow(
         clippy::result_large_err,
         reason = "the error carries both operation receipts and certified partial answers"
@@ -89,7 +91,7 @@ impl NativeSparqlEngine {
         substitutions: &[(String, TermValue)],
         options: &QueryOptions<'d, 'd>,
         state: &Arc<GovernorState>,
-    ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
+    ) -> GovernedFallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
         preflight_governed_fallible_view(dataset, state)?;
         if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
             return Err(super::fallible_admission_failure(
@@ -125,7 +127,7 @@ impl NativeSparqlEngine {
         options: &QueryOptions<'d, 'd>,
         state: &crate::workspace::SharedWorkspace<GovernorState>,
         workspace: &crate::workspace::QueryWorkspace<D::ReadError>,
-    ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
+    ) -> GovernedFallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
         let execution =
             super::reserve_fallible_execution(dataset, workspace.clone()).map_err(|error| {
                 error.map_evidence(|view| GovernedEvidence::new(view, state.evidence()))
@@ -178,7 +180,7 @@ impl NativeSparqlEngine {
         source: &'d (dyn ServiceResolver + Sync),
         options: &QueryOptions<'d, 'd>,
         governors: &QueryGovernors,
-    ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
+    ) -> GovernedFallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
         self.query_prepared_governed_fallible_view(
             dataset,
             prepared,
@@ -217,7 +219,7 @@ impl NativeSparqlEngine {
         source: &'d (dyn ServiceResolver + Sync),
         options: &QueryOptions<'d, 'd>,
         state: &Arc<GovernorState>,
-    ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
+    ) -> GovernedFallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
         self.query_prepared_governed_fallible_in_operation(
             dataset,
             prepared,

@@ -23,6 +23,8 @@ workspace = true
 [dependencies]
 # The shared L1 canonical labeller for the generation 2 file fold.
 purrdf-core = { workspace = true }
+# P12 physical fields use the shared compiled spans and masked image writes.
+purrdf-model = { workspace = true }
 # The zero-dependency, wasm-clean RDF 1.2 ingestion protocol: the
 # neutral `RdfEventSink` seam the GTS event bridge (`event_stream`) folds into.
 # This edge is acyclic — `purrdf-events` depends on nothing — so it never risks
@@ -107,6 +109,10 @@ harness = false
 
 [[bench]]
 name = "v2_native_snapshot"
+harness = false
+
+[[bench]]
+name = "v2_state"
 harness = false
 
 [[bench]]

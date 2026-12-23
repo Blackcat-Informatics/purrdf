@@ -108,10 +108,12 @@ Use the driver’s verification clock of 1798761600 Unix seconds (January 1, 202
 00:00 UTC). Apply it to aligned certificate and CRL checks and as the upper bound on
 archival generation times. Individual recipes can override that clock.
 Check the four carrier files, exact head extents and digests, signer roles, infrastructure
-OIDs, fragmented reads and byte-for-byte re-emission. Apply all 40 [shared recipes](tests/fixtures/v2/P11/negative.json)
+OIDs and fragmented reads. Each archive has a noncurrent source opener.
+Keep the verified carrier evidence and reject the complete file. Apply all 40 [shared recipes](tests/fixtures/v2/P11/negative.json)
 to their named source, including carrier replacements, byte edits, grant and infrastructure
 overrides. Verify the recipe’s SHA-256 before calling the reader. Compare the status, retained
-head and checkpoint relationship with the expected values. For the independent digest and
+head and checkpoint relationship with the recorded values. The two recorded checkpoint successes also
+fail whole-file acceptance because of the source opener. For the independent digest and
 signature edits, check the affected component separately from the surviving component.
 
 The generation 2 reader reports false canonical term and row order
@@ -128,11 +130,77 @@ on the returned same-session observation and native read result. The whole-input
 entry point returns the same pair directly. Supply the expected checkpoint issued
 by the external authority. Pass `None` to judge the object consumed by the reader, or supply
 separate candidate bytes to verify their length and digest against that
-observation. The result retains all six dimensions and their ordered findings.
+observation. Both access modes require a readable registry 3 opener in
+every segment. An earlier opener fails integrity even if the signature
+and checkpoint match. The result retains all six dimensions and their
+ordered findings. The checkpoint covers nested files as blobs. It grants
+no acceptance of their contents. Use a whole read to check each member
+before relying on a Bundle. Forward access cannot establish that claim.
+
+Every generation 2 writer declares registry 3, including a resync opener
+after a torn tail. The opener contributes to every subsequent frame
+identifier, commit and signature. Only files with registry 3 in every
+segment qualify as current output. The diagnostic reader preserves the
+original fields and findings. Use `RdfGraph::require_current_registry`
+to check all observed registry declarations, including those in nested
+Bundle files. Complete RDF projection, snapshot projection, co-signing,
+orphan closure and compaction require registry 3 throughout. A bound
+member with unavailable bytes prevents this check from succeeding.
+Co-signing performs the P6 boundary walk first. For a Bundle it also
+requires a complete view of the outer file and every nested member,
+including ordinary files with sealed content. The default calls use the default read limits
+without opening keys. Use `append_cosigned_commit_with_inputs` to supply
+read limits, signature inputs and authorized opening keys for this check.
+Orphan closure uses the supplied keys and shares its read budget
+across the Bundle before labelling the closing segment. Certification
+checks the openers in the certified byte stream. Check nested files
+independently before using their contents.
+Compacting a single segment checks the original file before writing.
+Bundle authoring also checks the members when the source declares no
+profile. The PF-bundle framing findings remain independent.
+`read_core_with_dispatch` and `forward::Stream::core_with_dispatch`
+read either generation without checking generation 2 profiles. A
+declared Bundle needs a profile-enabled read
+to establish the registry of its members. Use `read_with_file_outcome`
+for that check even when the core read reports no nested files.
+`read_state` describes the selected run alone.
+Use `snapshot_projection` to check the source before replay and labelling.
+An earlier opener also fails the canonical header check. A sparse
+answer describes only the requested range and cannot validate a file.
+Before publishing a canonical file, ensure that both the active and
+recovery validators accept registry 3. Keep the original bytes and trust
+evidence until the replacement passes validation. Verify its own root
+and any signatures and checkpoint required by the acceptance policy.
 
 `v2::write_indexed_rdf_segment` writes a committed RDF segment in arrival
 order with a closing index, parity, item offsets, and a locator. It labels
 the fold under a caller-supplied capacity before writing the opener.
+
+Use `v2::select_source_index` for a single binding, statement, suppression,
+adjacency, dictionary or typed value lookup. For repeated probes across
+families, open one `v2::SourceIndexRead` with `prepare` or
+`prepare_forward`. Choose entries from `indexes` and call `select_index`
+with the same audience. Only an entry of the requested family at the
+specified segment and position can narrow a scan. Python exposes
+`select_gts_source_index` and JavaScript exposes `selectGtsSourceIndex`.
+Build term operands in one `GtsSourceTerms` arena. Use `binding-term`
+in Python or `bindingTerm` in JavaScript for a literal or triple term.
+A missing handle requires a scan and preserves the read findings. An index that contradicts the covered records also
+requires a scan and reports finding 18 with reason 105. A valid signature
+cannot repair the omission.
+
+An order plan prioritizes occurrences. A restrict plan can exclude
+occurrences only for the selected family, test, interval and authenticated
+audience in the same immutable image. Scan uncovered intervals and
+check residuals. Dictionary hits identify definitions. Verify row use
+and visibility before returning a match or count.
+
+Use `StatementMatches::restrictions` to inspect the signed postings
+that narrowed a statement scan. Each entry identifies its interval,
+test, signer and number of candidate locations. Zero locations rule
+out the test only in that interval. In an indexed attachment read,
+an adjacency entry can narrow an annotation test when all covered
+clear annotations share one graph. Check sealed rows independently.
 
 Use `v2::SegmentWriter::new_live` for the live stream profile. The writer
 emits parity after each item that completes a full span and commits after
@@ -178,11 +246,12 @@ same pack. Supply scratch for one unit and accept output only after the
 recipe digest and the required frame and commit checks pass.
 
 Use `v2::forward::read_committed_blob` to extract one inline blob from a
-single committed generation 2 segment. It accepts plain and GTS-conforming
-Zstandard payloads. Supply an independent seekable spool, a unit-index cap,
-frame and stream capacities, and scratch for one unit. The spool holds
-each distinct verified unit once, within the read's total decoded byte
-limit. Each recipe for the requested name consumes its declared length
+single committed generation 2 segment with registry 3. It accepts plain
+and GTS-conforming Zstandard payloads and follows same-segment references.
+Supply independent scratch storage implementing `Read + Write + Seek + Send`,
+a unit-index cap, frame and stream capacities, and a buffer for one unit.
+Direct chunk and blob targets share spool space with verified recipe units.
+Other eligible targets remain in memory within the decoded byte limit. Each recipe for the requested name consumes its declared length
 from the rebuild budget. A successful return confirms those recipes,
 the blob digest and the final commit. Forward parity checks follow P7.
 A span ending within an item larger than `stored_bytes_per_frame` receives
@@ -220,6 +289,12 @@ payload bytes, and the opener states no segment length, so a segment ends at
 the next opener or the end of the input. Read the one segment you need fully
 afterwards when payload integrity matters.
 
+Use [working state](STATE.md) for an explicit generation 2 field edit.
+`v2::state::Release` checks the immutable release and the field layout.
+The host supplies fenced storage, a trusted head and any private epoch key.
+Keep the working segment terminal. Export a verified image and manifest
+to a separate immutable file before appending observations.
+
 Use `v2::snapshot::SnapshotWriter` to append native layout blocks and publish a
 catalog to a non-seekable sink. The caller supplies the immutable source's
 current length and certified offers with their first eligible source positions.
@@ -230,6 +305,20 @@ immutable extent and pin addressable until the new publication is complete and
 durable.
 Use `append_derivation` or `append_checkpoint` to issue a complete signed
 assertion segment that can also be distributed independently.
+Use `SegmentWriter::add_snapshot_assertion` for a checkpoint or
+certified derivation within an ordinary segment. The signature binds
+the actual opener and the frame identifier binds the current predecessor.
+An embedded assertion follows the segment's ordinary lineage and commit
+cadence. Commit the range before claiming inclusion. Moving an assertion
+to a different opener or predecessor requires a new signature.
+
+For `check_freshness`, obtain the current release from an independent
+channel that prevents rollback. Supply the actual opener for each
+checkpoint. Only valid registry 3 checkpoints with the appropriate
+grant can confirm or contradict that release. Resolve any unsupported
+carrier that could change the selection before relying on
+`Freshness::Current`. Inspect individual records with `AuthorityFrame::verify`.
+
 `SnapshotReader::open` checks the publication at an immutable extent's end.
 `BootstrapRead::Exact` fetches the locator and then its bounded segment.
 `BootstrapRead::Prefetch` can fetch both in one logical suffix of up to 429
@@ -240,15 +329,61 @@ catalog pages for a named state, dataset or manifest. Supply a trusted
 publication pin to authenticate the inventory. Derivation and freshness each
 require their own evidence. A missing range or exhausted budget returns an error.
 
+For a private inline publication, use `RecipientVisibility::admit` on a
+complete source read with the principal's own keys. Supply the history,
+state, projection, audience and authorization generations independently.
+Use `may_disclose_to` with every output key holder and every contributing
+source grant, including the grants for hidden suppressions.
+
+Bind `RecipientSession` to a confidential bootstrap, authenticated
+registry 3 opener, immutable transport pin and delegated signer. Supply
+the current grant to each `read_inline` call. Pass `None` on revocation
+and discard the session when access changes. Keep request traces, errors
+and results within the authorized audience. The reader checks a revision
+one inline manifest without a descriptor catalog against the reconstructed
+source and the signed derivation. Verify the complete file and outer
+commitment separately before making either claim.
+
+Use `SnapshotSelection::lookup_descriptor` for one kind and revision.
+It returns a located claim. Use `DescriptorRef::read_payload` for the root
+and `DescriptorBlock::read_child` for up to two nested references. Check
+the grammar, policy codes and coverage of each supported descriptor before
+using its data. For required discovery call `required_descriptors` with
+the query class and `DescriptorLimits`. Bound the number of retained
+required primaries and returned matches separately. The first traversal
+verifies the full catalog and returns the matches and a certificate
+for the manifest and catalog pins. Reuse it
+for a class prefix or a certified clear bit. A withheld page or exhausted
+budget leaves discovery incomplete. A failed request identifies the
+deciding page. A capacity refusal during local certification identifies
+the root. Core scans read no descriptor pages.
+A catalog certificate verifies the routing and projection of required
+entries. Before pruning, verify the payload and its refinement law under
+the exact binding or authenticate an attestation of that law. Use
+`DescriptorScope::covers` to check the scope of the attestation.
+
+Use `SnapshotSelection::judge_descriptors` with the native answer for
+the same query. Core-only mode reads no descriptors. Accelerator mode
+skips required entries. Required mode discovers deciding entries for
+the selected class and preserves missing evidence. The reader checks
+the root payload pin. Supply the grammar and coverage checks for the
+query through the inspection callback. A certified exclusion can prove
+absence across the entire extent. A verified core match proves
+existence even on a partial scan. A descriptor witness alone cannot.
+The count includes the first verified row beyond the output limit in
+its lower bound, even when discovery is incomplete. Keep that bound
+separate from any certified interval. Contradictory evidence fails the
+decision. The findings distinguish a withheld payload from a refusal
+under the caller's limits.
+
 A whole generation-two read records each verified catalog and its immutable
 prefix length in `RdfGraph::snapshot_publications`. An incremental read emits
 `forward::Event::SnapshotPublication` for the verified prefix when its closing
 item arrives. Further items can invalidate the locator at a later extent. The native
 metadata frames advance the ordinary P1 chain and P5 ranges. The RDF fold
 retains the source data and its independently named earlier state. A misplaced
-or false locator produces a storage finding. Registry-three snapshot support is
-an extension to the registry-one implementation. The registry coverage diagnostic
-identifies later segment registries.
+or false locator produces a storage finding. The registry coverage diagnostic
+identifies segment registries above version 3.
 
 The direct callback supplies exact immutable byte ranges. For a P4 blob,
 `DeclaredSnapshot` takes its certified declaration and a resolver for the
@@ -261,6 +396,21 @@ bytes assembled for one range across physical units. The per-frame encoded limit
 located native frame, and each enclosing P4 frame. Each requested role-2 block consumes one
 additional block allowance. Read the actual counters through
 `SnapshotReader::traffic`.
+
+Use `HttpSnapshot::reader` for a static resource with an independently
+known length and strong HTTP entity tag. Pass a host callback that sends
+one conditional GET per `HttpRangeRequest` and returns an `HttpRangeResponse`
+after bounded header parsing. Keep offsets as unsigned 64-bit integers.
+Disable redirects, retries, decompression and body prefetch. Record each
+range, validator, status and body transfer, including failed attempts.
+The reader admits the requested bytes before calling the host. It
+requires HTTP 206, the pinned tag, one exact Content-Range and the
+matching Content-Length before reading any body. Use a fixed-length
+single-range response without content or transfer coding. The host enforces HTTP
+message framing. A changed validator or HTTP 412 fails identity.
+HTTP 404 and 503 withhold the requested range. Withholding a required
+leaf leaves the scan incomplete. Authenticate the publication pin,
+manifest and derivation independently of the HTTP validator.
 
 Use `SnapshotWriter::write_native_layout` with a named P10 bytewise
 `SnapshotProjection` to write deterministic dictionary ranks, a named graph
@@ -275,6 +425,14 @@ or an authorized certification to `check_derivation`. With the accepted binding,
 including empty ones. For a quad pattern, `preferred_order` chooses an index
 and `scan` returns the matching ranks and their completeness evidence.
 
+Closing an indexed segment establishes neither a public projection nor a
+shard member. To publish a closed segment, select the authorized commit
+with `snapshot_projection`, then call `SnapshotWriter::write_native_layout`
+and `publish`. Retain the publication pin, manifest, source state and
+immutable extent. Reopen the member with `SnapshotReader::open` and
+`select`. A private source needs independent authorization before any
+public projection can be disclosed.
+
 Use `SnapshotWriter::write_shard_set` to publish independently pinned members
 in global rank intervals. The inventory writer retains one pending page per height
 besides the member inputs and source indexes. `NativeShardSet::reconstruct` checks their source
@@ -282,9 +440,84 @@ projections, partition boundaries and blank mappings against the selected set.
 The certified set exposes its global `dictionary` and `scan`. Missing deciding
 members or blocks leave an incomplete result with its verified rows. A point scan
 translates bound global terms through the deciding dictionary pages. Returned
-rows need additional translations only for free slots. Blank maps are ordered
-by local position. A global blank can be found by its first verified mapping,
-but proving it absent from a member can require every blank-map page.
+rows need additional translations only for free slots. A forward blank map
+orders pairs by local position. A form 3 map also indexes global positions.
+Certification checks every inverse pair against the complete forward tree.
+A bound blank, including one inside a triple term, uses the inverse when
+present. Its absence excludes only that member. A missing deciding page
+leaves the interval incomplete. Without an inverse, proving absence can
+require every forward page.
+
+Open the published set with `NativeShardSet::open` and call `inventory`
+for the pattern. Its `ShardInventory` carries the selected `ShardMember`
+records and any missing intervals. For SPARQL, pass the reconstructed
+set proof to the RDF adapter's `StrictShardProjection::certify`.
+
+A PF-rollset catalogue describes files and their ordering bounds.
+Use `v2::roll_set::CatalogueWriter::append_sealed` to derive each entry
+from a closed unit. The whole reader checks the catalogue's member
+records, ordinals, predecessors, declared digests and ordering datatype.
+Use `read_catalogue` to obtain the checked entries. Supply member files
+to `Catalogue::reconcile` to compare their actual identities with the
+chosen bindings and check adjacent order.
+Missing and inconclusive members remain distinct. A roll-set entry
+alone supplies no P10 routing or query coverage.
+
+Use `snapshot::native::compound::evaluate` to combine verified public
+scans. Bind each pattern to an accepted layout or a certified shard set.
+Answer each request with the matching native scan in the requested
+graph, using the same transport limits throughout. Both layouts rank the
+same projection in semantic term order. Use global shard ranks only.
+The evaluator checks the binding before requesting the next scan and
+checks the returned manifest before using a row.
+
+An independent join reads its right side once. When both sides bind
+a shared variable in ascending rank order, the join pairs equal runs.
+It tests the remaining variables for each candidate and preserves the
+input order and proof of each pair. Otherwise it tests the full product.
+Use `candidate_pairs` to inspect the cumulative charge against `Limits::pairs`.
+A bind join or existence
+filter substitutes each outer solution into the inner pattern. Within
+that step, equal substitutions in the same graph share a consultation.
+Every outer mapping retains its own multiplicity and the index of the
+shared evidence. Inspect `undecided` for mappings whose inner scan
+could neither supply a witness nor establish absence. These mappings
+survive later steps until a complete empty operand decides the join.
+A missing range can leave a positive witness intact. Use `ask` for that
+proof and `count` to distinguish a lower bound from an exact count.
+Proof indices refer to the primitive answers in `scans`. Keep the
+request and its certified selection alongside each answer for replay.
+
+Both shard writers can emit form 3 for a split blank map, independently
+of paged descriptor requests. P10 section 9 assigns that form to layout
+revision 2. Verify that every reader can reconstruct the new set before
+switching the publication pin. Keep the corresponding reader and member
+pins available for as long as the publication is served. A reader that
+lacks form 3 cannot use the forward root of such a member.
+
+Use `write_native_with_pages` or `write_shard_set_with_pages` to include
+one or more `PageRequest` values. A catalog holds at most one instance
+of each family. The requests select label prefixes, token postings,
+graph and predicate statistics, distinct subject and object domains,
+ordered values or directed reachability. Select a graph and predicate
+in the global dictionary for the last four families. Supply a complete
+public projection to `SnapshotSelection::certify_pages`. The reader checks
+every fence, parameter and row before issuing `CertifiedPages`. Check
+the returned scope against the selection and public audience code 1 at use time.
+Establish core derivation and freshness separately.
+
+Pass the authenticated root to `CertifiedPages::scan` inside
+`judge_descriptors`. A token or label prefix can span several leaves.
+A domain miss excludes a bound term only for its exact role and scope.
+Keep all residuals in a range and recheck the comparison before sorting
+or slicing. Use the unfiltered records when the comparison promotes values.
+Statistics guide planning only. `positive_path_candidate` checks the
+component graph for one positive-length step or path. Verify candidates
+against the source edges and handle zero-length alternatives separately.
+A missing deciding page leaves a required invocation incomplete.
+In accelerator mode the core scan can still decide the answer. Its
+remaining budget reflects all attempted page requests, including
+withheld pages. A fresh core-only query needs its own grant.
 
 Use `v2::compact` to write canonical form 1 from a whole-file fold. It
 preserves hidden content and blob declarations, reports typed refusals
@@ -303,6 +536,34 @@ link. A rejected append leaves the original bytes intact. Pass
 `Some(Profile::Files)` to `v2::compact` to validate and write the Files profile
 in canonical form.
 
+For extraction, call `v2::extraction::Archive::read` and then `plan`
+before opening a destination. Every generation 2 segment must use
+registry 3. The plan requires a complete visible Files tree, all eleven
+checks and verified bytes for each regular file. Choose exact UTF-8 or
+reversible hexadecimal names for the entire tree. Supply any additional
+reserved names up front. Only exact mapping admits explicitly enabled
+symbolic links to confined, existing targets. The plan refuses special
+objects, ownership changes, set-ID bits, extended attributes, archive
+records and symbolic link metadata. An empty permission set means mode
+zero. An implicit root uses mode 0700. Missing times use the Unix epoch.
+
+`Plan::entries` keeps the path correspondence. `Plan::operations` orders
+creation and metadata updates. `TreeDigest` defines the canonical encoding
+for the expected tree and an independent walk of the host tree. A match
+establishes construction fidelity. Decide authentication, currency and
+deployment authority separately.
+
+`v2::publication::publish` requires independent authority over the original
+destination. It checks both trees before and after the atomic exchange.
+A failed verification permits one reversal only after a fresh check of
+both exchanged identities. A proved restoration is a refusal. On
+`Indeterminate`, keep both names, handles, journal and observations.
+Withhold dependent effects. Use `Replacement::recover` with independent
+authority for the intended orientation. Accepting the new tree also
+requires the replacement grant. Keep the displaced tree until explicit
+commit. The [Linux adapter](../cli/FILES.md)
+provides handle-relative construction and recovery.
+
 The whole reader checks Bundle declarations in the visible default graph.
 Nested files share the outer read's total allowances and are read once, by
 depth and then by encoded blob name. Use `WholeFileRead::write_nested_results`
@@ -311,10 +572,10 @@ With both generations enabled, a legacy dispatch charges the delimited
 opener to the shared item allowance. The delegated legacy read uses its
 own per-file limits and returns diagnostics without its fold.
 Pass `Some(Profile::Bundle)` to `v2::compact` to write the canonical file
-with a Bundle declaration. Compaction checks each direct declaration and
-validates its bound bytes with the source reader's limits. It reports
-insufficient capacity separately from an invalid file. The whole reader
-checks the depth of the complete nested tree.
+with a Bundle declaration. Compaction checks the declared members in
+breadth-first order with one allowance from the source reader. Both
+reader and writer count depth from the outer file. Authoring reports
+insufficient capacity separately from an invalid file.
 
 Call `v2::RdfGraph::label_content` on the original read result to obtain the
 canonical lines, placements, statistics, and content digest of the file fold.
@@ -330,8 +591,20 @@ charging their folds. Its file labelling and segment digests are absent.
 For a claimed canonical form, the segment report compares ordinary
 frames and item placement against the canonical construction. It checks
 the stored labels as a renaming of its own fold, compares the eligible
-index digest, and reports the first difference. The storage level reports
-whether capacity or the unavailable reference encoder prevents comparison.
+index digest, and reports the first difference.
+
+The portable reader reports `EncoderNotHeld` when the storage comparison
+would otherwise run. A host with the exact
+[P7 reference encoder](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md#44-the-reference-encoder-and-the-bytes-claim)
+can call `RdfGraph::check_reference_storage` on the original labelled
+read. The host supplies the encoder for each eligible decoded payload.
+The comparison covers the segment's own frames, parity, offsets and
+locator. A storage difference leaves the fold and findings unchanged.
+An encoder error leaves every segment result unchanged.
+
+Use `v2::read_profile_with_dispatch` to select a single generation 2
+profile while retaining first generation dispatch. The reader reports
+other declared profiles as unchecked.
 
 The crate owns the wire-format machinery:
 
@@ -431,9 +704,11 @@ calls `private.decapsulate(&ciphertext)`. The caller supplies cryptographic
 entropy and clears its own seeds, randomizers and exported private bytes.
 The primitive adds no transport envelope or hybrid-recipient policy.
 
-The registry 2 sealing primitives live in `v2::sealing`. A recipient derives
+The P8 sealing primitives live in `v2::sealing`. A recipient derives
 its X-Wing key pair with `RecipientSecretKey::from_seed`. Publish the
-encapsulation key and keep the 32-byte seed private. The sender calls
+encapsulation key and keep the 32-byte seed private. Use
+`RecipientPublicKey::try_from` on a byte slice to reject a length
+other than 1216 before checking the key. The sender calls
 `RecipientPublicKey::wrap` with the segment opener, independently assigned
 segment key identifier, uniform segment key and fresh encapsulation randomness.
 The recipient recovers the key with `RecipientSecretKey::unwrap_key` using
@@ -451,7 +726,7 @@ checks the inner grammar, padding, type-specific fields and payload in that orde
 before calling the consumer. The enclosing reader supplies the decoded-byte
 budget and enforces the failed-opening allowance across the read.
 
-`v2::RecipientWriter` writes a registry 2 segment. Register an `Audience`
+`v2::RecipientWriter` writes a registry 3 segment. Register an `Audience`
 with its key and wrap recipients, write public RDF with `add_public_rdf` and
 seal inventory rows with `add_private_rdf`. Each audience declaration appears
 at its first use. Write public rows before private dictionary entries when
@@ -524,19 +799,25 @@ encoding is ML-DSA seed followed by Ed25519 seed (64 bytes), public encoding
 is 1984 bytes and signature encoding 3373 bytes. These portable APIs obtain
 no ambient entropy and never silently replace failed signing with an output.
 
-`parse_sign1` is the one strict signing-envelope parser. It preserves exact
-received protected bytes for authentication, requires a supported protected alg
-and detached null payload, and rejects wrong/nested tags, trailing items,
-duplicate or ambiguous headers and unsupported critical instructions. Only alg and kid are processed
-as critical headers in this GTS signing contract; counter-signature headers
-are unsupported. Unknown noncritical metadata remains allowed. Typed keys and
-`verify_sig_with_key` dispatch the algorithm and require both composite halves.
-Kids are optional opaque byte strings per RFC 9052; typed APIs preserve absence
-distinctly from an explicit empty identifier, without an implicit encoding
-fallback. Supplied-key verification requires no kid. Existing String
-conveniences remain text-only and absent IDs never enter empty-ID lookup.
-Malformed/unsupported envelopes are invalid before lookup; supported envelopes
-without a resolved key remain unverified.
+Both detached Sign1 parsers preserve the original protected bytes for
+authentication. They require a supported protected algorithm, a null payload
+and unambiguous header labels. They reject nested or wrong tags, trailing
+items and unsupported critical instructions. The critical list can name
+only supported labels present in the protected map. These are `alg` and,
+for generic COSE, `kid`. Typed keys and `verify_sig_with_key` require
+both composite halves.
+
+For generic COSE, `parse_sign1` accepts an optional opaque byte string as
+`kid` and rejects countersignature headers. Supplied-key verification
+requires no identifier. The typed APIs distinguish absence from an empty
+identifier. String conveniences accept text only.
+
+For first-generation GTS, `parse_sign1_v1` requires a UTF-8 byte string as
+`kid` in the unprotected header. It admits registered countersignature
+structures as metadata. Their presence conveys no additional authentication.
+`verify_v1_signatures` rejects malformed headers before key lookup. A sound
+header with an unsupported algorithm or an unavailable key reports
+`unverified` with its identifier.
 
 ### A note on `vectors/manifest*.json`'s `generated_by` field
 

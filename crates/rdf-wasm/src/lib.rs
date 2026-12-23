@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! # purrdf — a wasm32, in-memory RDF 1.2 engine with an idiomatic RDF/JS API
+//! # PurRDF for `wasm32` — an in-memory RDF 1.2 engine with an RDF/JS API
 //!
-//! Parcel **P10** of the purrdf program (`docs/design/PurRDF-PLAN.md`).
 //! This crate compiles the PyO3-free [`purrdf`] kernel to
 //! `wasm32-unknown-unknown` and exposes it to JavaScript/TypeScript through the
 //! [RDF/JS](https://rdf.js.org/) community spec — `DataFactory`, `DatasetCore`, and
@@ -33,7 +32,7 @@
 //! ## The RDF-1.2 wedge
 //!
 //! No incumbent RDF/JS library carries RDF-1.2 quoted-triple terms or directional
-//! literals. purrdf's `DataFactory` accepts a quoted triple anywhere a term is
+//! literals. PurRDF's `DataFactory` accepts a quoted triple anywhere a term is
 //! expected (`termType: "Quad"` as subject/object) and round-trips base direction on
 //! literals — the deliberate "overcome, don't inherit" extension to stock RDF/JS
 //! (`.goals`: SUBSUME, EXTEND, ENHANCE).
@@ -100,7 +99,24 @@ mod dataset;
 pub mod entail;
 mod factory;
 mod fixed_state;
+mod gts_shards;
+mod gts_sources;
+mod gts_state;
+mod gts_substrings;
+mod gts_summary;
 pub use fixed_state::FixedState;
+pub use gts_sources::{
+    GtsSourceIndexPlan, GtsSourceProbe, GtsSourceTerms, GtsStatementPattern, GtsStatementSelection,
+    select_gts_source_index, select_gts_statements,
+};
+pub use gts_state::{access_gts_state, verify_gts_receipt};
+pub use gts_substrings::{
+    GtsJoinedSubstringResult, GtsSubstringDecision, GtsSubstringPlan,
+    admit_gts_joined_substring_requests, admit_gts_substring_plan_requests,
+    admit_gts_substring_requests, probe_gts_substring_plans, probe_gts_substrings,
+    query_gts_attachments, search_gts_joined_substrings,
+};
+pub use gts_summary::{GtsSummaryPlan, select_gts_summaries};
 pub mod geo;
 #[doc(hidden)]
 pub mod host;
@@ -214,7 +230,7 @@ pub extern "C" fn __purrdf_test_trap() -> u32 {
     0
 }
 
-/// The purrdf engine version (the crate's SemVer), exposed to JS as `version()`.
+/// The PurRDF engine version (the crate's SemVer), exposed to JS as `version()`.
 ///
 /// A liveness probe for the wasm build + the npm package: importing `purrdf` and
 /// calling `version()` proves the module instantiated and the engine linked.

@@ -41,10 +41,20 @@ impl Source for Root {
     }
 }
 
-fn open_directory(
+pub(crate) fn open_directory(
     anchor: libc::c_int,
     path: &[u8],
     flags: libc::c_int,
+    resolve: u64,
+) -> io::Result<OwnedFd> {
+    open_at(anchor, path, flags | libc::O_DIRECTORY, 0, resolve)
+}
+
+pub(crate) fn open_at(
+    anchor: libc::c_int,
+    path: &[u8],
+    flags: libc::c_int,
+    mode: u64,
     resolve: u64,
 ) -> io::Result<OwnedFd> {
     let mut terminated = [0; libc::PATH_MAX as usize];
@@ -60,9 +70,8 @@ fn open_directory(
         .map_err(|cause| io::Error::new(io::ErrorKind::InvalidInput, cause))?;
     // SAFETY: The kernel ABI structure contains only unsigned integer fields.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (flags | libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .cast_unsigned()
-        .into();
+    how.flags = (flags | libc::O_CLOEXEC).cast_unsigned().into();
+    how.mode = mode;
     how.resolve = resolve;
     // SAFETY: The anchor is AT_FDCWD or a live descriptor. Both pointers
     // address initialized data and remain live for the call.
@@ -87,7 +96,7 @@ fn open_directory(
 pub(crate) struct Cursor(NonNull<libc::DIR>);
 
 impl Cursor {
-    fn open(fd: OwnedFd) -> io::Result<Self> {
+    pub(crate) fn open(fd: OwnedFd) -> io::Result<Self> {
         // SAFETY: fd is an open directory. On failure fdopendir does not own it.
         let dir = unsafe { libc::fdopendir(fd.as_raw_fd()) };
         let dir = NonNull::new(dir).ok_or_else(io::Error::last_os_error)?;

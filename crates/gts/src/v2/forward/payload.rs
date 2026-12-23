@@ -9,19 +9,28 @@ use purrdf_lex::cbor::head;
 
 use crate::v2::fields::Fields;
 use crate::v2::payload::{STORED_CHECK_LENGTH, ZSTD, compressed_check_field, stored_hasher};
+use crate::v2::stored_reference::{Observed, ObservedPayload};
 
 use crate::v2::{
-    FrameEnvelope, FrameField, PayloadCheck, PayloadDamage, PayloadRefusal, PayloadResourceError,
-    PayloadState, REGISTRY_VERSION, ReadFailure, SegmentCheckError, StoredState, WireError,
+    FrameEnvelope, FrameField, LinkState, PayloadCheck, PayloadDamage, PayloadRefusal,
+    PayloadResourceError, PayloadState, REGISTRY_VERSION, ReadFailure, SegmentCheckError,
+    StoredState, WireError,
 };
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum DecodeErrors {
-    Summarize,
-    Propagate,
+pub(super) enum PayloadMode<'a> {
+    Report,
+    Archive(&'a dyn crate::v2::stored_reference::PayloadSpool),
 }
 
-impl DecodeErrors {
+impl<'a> PayloadMode<'a> {
+    pub(super) const fn spool(self) -> Option<&'a dyn crate::v2::stored_reference::PayloadSpool> {
+        match self {
+            Self::Report => None,
+            Self::Archive(spool) => Some(spool),
+        }
+    }
+
     pub(super) fn checked(
         self,
         result: Result<PayloadCheck<'_>, PayloadResourceError>,
@@ -29,7 +38,7 @@ impl DecodeErrors {
         let checked = result
             .map_err(SegmentCheckError::Payload)
             .map_err(ReadFailure::Segment)?;
-        if matches!(self, Self::Propagate)
+        if matches!(self, Self::Archive(_))
             && let PayloadState::Damaged(damage @ PayloadDamage::DecodeFailed(_)) = checked.state
         {
             return Err(ReadFailure::PayloadDamage(damage));
@@ -148,6 +157,21 @@ impl PendingPayload {
             State::Decoded(bytes) => Ok(Some(bytes)),
             State::Damaged(_) | State::Unchecked(_) => Ok(None),
         }
+    }
+
+    /// Borrow the checked predecessor until the witness survives recovery.
+    pub(super) fn target<'a>(
+        &'a self,
+        envelope: &'a FrameEnvelope<'a>,
+        link: LinkState,
+        malformed: bool,
+    ) -> Result<Observed<'a, 'a>, WireError> {
+        Ok(Observed {
+            envelope,
+            malformed: malformed || self.malformed.is_some(),
+            link,
+            payload: ObservedPayload::from_verdict(self.verdict(), self.verified_bytes(envelope)?),
+        })
     }
 
     pub(super) const fn verdict(&self) -> super::result::PayloadVerdict {

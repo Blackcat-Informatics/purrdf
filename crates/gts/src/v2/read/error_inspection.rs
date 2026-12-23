@@ -53,6 +53,17 @@ impl StructuredError for ReadFailure {
         Classification(reason) => "gts-v2-read-classification" { "reason" => Code(reason.code()) },
         Wire(cause) => "gts-v2-read-wire" { "cause" => Cause(cause) },
         Registry(version) => "gts-v2-read-registry" { "version" => Unsigned(u128::from(*version)) },
+        UncheckedBundle => "gts-v2-read-unchecked-bundle" {},
+        NestedCapacity(digest) => "gts-v2-read-nested-capacity" { "digest" => Bytes(digest) },
+        NestedDepth(digest) => "gts-v2-read-nested-depth" { "digest" => Bytes(digest) },
+        NestedFile(digest) => "gts-v2-read-nested-file" { "digest" => Bytes(digest) },
+        NestedWire { digest, cause } => "gts-v2-read-nested-wire" {
+            "digest" => Bytes(digest), "cause" => Cause(cause),
+        },
+        NestedRegistry { digest, version } => "gts-v2-read-nested-registry" {
+            "digest" => Bytes(digest),
+            "version" => Value(version.map_or(ErrorValue::Absent, |v| ErrorValue::Unsigned(u128::from(v)))),
+        },
         UnavailableHash(algorithm) => "gts-v2-read-unavailable-hash" { "algorithm" => Unsigned(u128::from(algorithm.get())) },
         Lineage => "gts-v2-read-lineage" {},
         Item(kind) => "gts-v2-read-item" { "kind" => Record(kind) },
@@ -66,6 +77,7 @@ impl StructuredError for ReadFailure {
         Commit => "gts-v2-read-invalid-commit" {},
         Content(cause) => "gts-v2-read-content" { "cause" => Cause(cause) },
         MissingContent => "gts-v2-read-missing-content" {},
+        InvalidValueRange => "gts-v2-read-invalid-value-range" {},
         SegmentOwnFold(segment) => "gts-v2-read-segment-own-fold" {
             "segment" => Unsigned(u128::from(*segment)),
         },
@@ -100,6 +112,7 @@ impl StructuredError for ReadFailure {
         },
         OmittedContent => "gts-v2-read-omitted-content" {},
         ForwardStopped => "gts-v2-read-forward-stopped" {},
+        DictionarySelectionAllocation(cause) => "gts-v2-read-dictionary-selection-allocation" { "cause" => Cause(cause) },
         ForwardInputTooLong => "gts-v2-read-forward-input-too-long" {},
     }
 }

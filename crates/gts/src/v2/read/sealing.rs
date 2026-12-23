@@ -15,7 +15,7 @@ pub(super) struct ClearIndexes {
     pub(super) sealed: bool,
     first_wire: Option<usize>,
     admitted: u64,
-    pub(super) awaiting_states: Vec<([u8; 32], crate::v2::StateLocation)>,
+    pub(super) awaiting_states: Vec<([u8; 32], crate::v2::references::NamedState)>,
 }
 
 impl ClearIndexes {
@@ -51,6 +51,12 @@ impl ClearIndexes {
         Ok(())
     }
 }
+
+// Capture the verified blob index and key of direct sealed members for
+// private delivery. Neither a recipe nor a clear copy is sufficient.
+#[derive(Default)]
+pub(in crate::v2) struct PrivateMembers(pub(in crate::v2) Vec<(usize, [u8; 32])>);
+purrdf_hash::debug_non_exhaustive!(PrivateMembers {});
 
 impl<'a> GraphReader<'a, '_> {
     pub(super) fn begin_sealed_layout(
@@ -150,10 +156,14 @@ impl<'a> GraphReader<'a, '_> {
                 Some(&mut self.cryptographic),
             )
             .and_then(|(key, plain)| {
-                let opened =
-                    OpenedInner::decode(&plain, segment.registry, &mut self.payload, |kind| {
+                let mut opened = OpenedInner::decode(
+                    plain.as_slice(),
+                    segment.registry,
+                    &mut self.payload,
+                    |kind| {
                         segment.members.opened(key, kind);
-                    })?;
+                    },
+                )?;
                 let kind = opened.kind;
                 let before = self.graph.left_out;
                 let content = Fields::new(opened.content);
@@ -166,12 +176,17 @@ impl<'a> GraphReader<'a, '_> {
                         let frame_type = kind.frame().ok_or(ReadFailure::MissingContent)?;
                         let mut checked = segment
                             .verifier
-                            .admit_inner(outer, frame_type, content, opened.payload)
+                            .admit_inner(
+                                outer,
+                                frame_type,
+                                content,
+                                std::mem::take(&mut opened.payload),
+                            )
                             .map_err(ReadFailure::Segment)?;
                         if kind == InnerKind::Terms {
-                            self.observe_terms_frame(&mut checked, offset, segment)?;
+                            self.observe_terms_frame(&mut checked, offset, segment, ordinal, true)?;
                         } else {
-                            self.observe_rows(checked, offset, ordinal, segment)?;
+                            self.observe_rows(checked, None, (offset, ordinal), segment)?;
                         }
                     }
                     InnerKind::Bindings | InnerKind::Suppress => {

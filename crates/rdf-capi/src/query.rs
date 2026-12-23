@@ -289,7 +289,7 @@ unsafe fn run_query(
                     &options,
                 )
             })
-            .map_err(|diagnostic| query_error(&diagnostic));
+            .map_err(query_error);
         let receipt = capture
             .into_coordinates()
             .map_err(|error| PurrdfError::new(PurrdfStatus::QueryError, error.to_string()))?;
@@ -1139,7 +1139,7 @@ unsafe fn query_governed_entry(
                 )),
                 &governors,
             )
-            .map_err(|diagnostic| captured_error(query_error(&diagnostic), &capture))?;
+            .map_err(|diagnostic| captured_error(query_error(diagnostic), &capture))?;
 
         let receipt = outcome.coordinates().clone();
         let (kind, evidence) = store_governed_query_outcome(
@@ -1464,7 +1464,7 @@ unsafe fn query_entailment_governed_entry(
             &governors,
         )
         .map_err(|error| match error {
-            purrdf_rs::ReasoningError::Query(diagnostic) => query_error(&diagnostic),
+            purrdf_rs::ReasoningError::Query(diagnostic) => query_error(diagnostic),
             // Rendered by the shared boundary, so a passed evaluation limit names THIS
             // function's parameter rather than a Rust type the caller cannot reach.
             purrdf_rs::ReasoningError::Entailment(error) => {
@@ -1738,7 +1738,7 @@ unsafe fn update_governed_entry(
                 )),
                 &governors,
             )
-            .map_err(|diagnostic| captured_error(query_error(&diagnostic), &capture))?;
+            .map_err(|diagnostic| captured_error(query_error(diagnostic), &capture))?;
         let receipt = outcome.coordinates().clone();
         match outcome {
             GovernedUpdateOutcome::Applied { evidence, .. } => {

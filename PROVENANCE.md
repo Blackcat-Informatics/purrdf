@@ -140,8 +140,41 @@ GTS version 1 anonymous blank-node identity follows
 An absent or empty blank label identifies a fresh node per term entry, not
 per label or reference.
 
+The first-generation COSE protected-header grammar follows
+[S1 section 9.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/archive/v1/docs/GTS-SPEC.md#92-signatures-optional-algorithm-agile).
+[P9 section 5.9](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P9.md#59-signatures)
+assigns verification to the first-generation reader. The supplier's
+[registered-parameter vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/4358f86ef368d446a6c5ac221276bf7d903f3e75/vectors/signed)
+provide additional header cases.
+
+Working state uses the [P12 definition, protection, recovery and publication rules](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P12.md).
+The [state examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P12/INDEX.md)
+provide the page geometry, synthetic private inputs, validation scope
+and logical write counts. The [executable examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P12/executables.json)
+provide the independent release and operation inputs for inspection and
+the two programs for the [P12 invocation ABI](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P12.md#6-invocation-abi).
+Generation 2 exercises use registry 3 throughout the release and working segment.
+The [private host sample](crates/gts/tests/golden/working-private.bin) SHA-256 `2d4074204a2c6ca81cbb6acdaac17612fc56785c21b0281ad9334fd2c47e6bab`
+and its [trusted pins](crates/gts/tests/golden/working-private.json) SHA-256 `f44313a369b2b8f210010a7705ee8479c8d49b553fb5a99c5e3fad2225e7b604`
+use a synthetic two-page shipment after one edit. The first 1562 bytes
+are the immutable release. The PurRDF writer and the supplier slot codec
+agree on the complete file. The public test inputs have no production use.
+
 The GTS generation 2 wire grammar, segment openers, resync candidate tests, frame links and payload checks follow [P1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/7233d0da06d31cf26e03db1af355b4067fd8dcb6/docs/v2/P1.md)
-and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P2.md).
+and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P2.md).
+New openers and the restriction on segment continuation follow P2-15.
+The authenticated host tests share a local registry 3 golden in
+`crates/gts/tests/golden`. The deterministic writer signs a segment
+containing the two bytes `F1` with the P6 example key. The host pins
+bind the resulting commit head and public key.
+The canonical writer uses the header constants in [P7 section 4.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P7.md).
+The current canonical check requires registry 3. The historical comparison
+in section 4.6 of that revision is outside this contract.
+The storage check follows [P7 sections 4.3 and 4.4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#44-the-reference-encoder-and-the-bytes-claim).
+The x86-64 qualification host runs the supplier's
+[reference filter](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/ts/reference/zstd_reference.c).
+Its [build script](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/scripts/zstd-reference.sh)
+checks the libzstd 1.5.7 source archive digest.
 The recovery scanner charges a correctly placed candidate before delimiting
 its tail, as specified in [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P1.md#67-finding-a-resync-item-where-framing-is-lost).
 When an unfinished witness exceeds the retained prefix, forward recovery uses the last established
@@ -164,7 +197,7 @@ The `read__frame-type-ill-typed` fixture is from those frozen P7 vectors.
 Its link findings follow [P1 section 5.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P1.md#52-healing).
 The orphan-closure pair comes byte for byte from the
 [P1 frozen corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/03fcf1b9b7fdeb8169173f761f48c6f32be45795/vectors/v2/P1)
-and exercises the [verifying restart closure](https://github.com/Blackcat-Informatics/gmeow-gts/blob/4dd7320aabe4292bcaf4b87d7cf2c205c088b045/docs/v2/P1.md#21a-growing-a-file).
+and exercises refusal of an earlier opener under [P1-86a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P1.md#21a-growing-a-file).
 The `resync-stream-end-declared` fixture is from the same P7 vectors.
 Its live point projects the recovered prefix without settling arrivals.
 The `read__capacity__total-sealed` fixture is from the same P7 vectors.
@@ -198,7 +231,18 @@ and [FIPS 205](https://doi.org/10.6028/NIST.FIPS.205). Detached signed attribute
 processing follows [RFC 9882](https://www.rfc-editor.org/rfc/rfc9882) and
 [RFC 9814](https://www.rfc-editor.org/rfc/rfc9814). The offline host adapter checks
 [RFC 3161](https://www.rfc-editor.org/rfc/rfc3161) timestamps and historical
-revocation evidence. The four archives and forty shared P11 outcomes use the pinned [P11 corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d198a6aa5f70aa05956a5452a144da6d8a911bd2/vectors/v2/P11).
+revocation evidence. The four archives and forty shared P11 cases use the pinned [P11 corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d198a6aa5f70aa05956a5452a144da6d8a911bd2/vectors/v2/P11).
+The archives contain an earlier source opener. Their signatures and digests
+serve as independent evidence for the carrier checks. They cannot establish
+a valid registry 3 archive or a prefix for new certification.
+
+The local registry 3 certification test in `crates/gts/tests` uses the
+public certificates, revocation list and detached signature in `golden/`.
+OpenSSL signs the aligned statement for a committed blob with an
+ephemeral ML-DSA-87 key. The test verifies the real signature and the
+direct issuer at a fixed instant covered by the revocation list.
+The test grants have no authority outside this example.
+
 GTS file-fold labelling uses the P3 record bodies and source identifiers,
 then runs the shared canonical labeller with the
 [L1 context](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/L1.md).
@@ -208,9 +252,16 @@ Container archive checks follow
 [PF-container](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-container.md).
 The container test inputs come unchanged from the
 [container profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-container).
-Whole-file checks and ordered listings for file trees follow
-[PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-files.md)
-and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-files).
+Whole-file checks, ordered listings, safe extraction and tree publication follow
+[PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/PF-files.md)
+and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/PF-files).
+The symbolic preflight inputs use the
+[fixture definitions](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/python/scripts/gen_safe_extraction_vectors.py)
+where a description omits members of a tree.
+Catalogue authoring, whole-file checks and holder reconciliation follow
+[PF-rollset](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/PF-rollset.md).
+The reader test inputs come unchanged from the
+[rollset profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/PF-rollset).
 Nested read ordering and shared allowances follow
 [PF-bundle](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-bundle.md).
 The Bundle test inputs come unchanged from the
@@ -222,11 +273,16 @@ and [P7 section 2.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f2
 The eleven work cases and the seven bundle cases derived from the text come
 unchanged from the [corrected Bundle corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/PF-bundle).
 Named-state snapshots project the selected run under P3 section 10a. The
-dataset digest labels the resulting import. The ten projection cases and
-their source files come from the
+dataset digest labels the resulting import. The ten projection cases use the
+digests, loss counts and capacity limits from the
 [snapshot fidelity corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/be9b027603f28a2a07c934d566ec6eb0514fbb77/vectors/v2/proposals/snapshot-projection-fidelity).
 The [symmetric blank-node cases](https://github.com/Blackcat-Informatics/gmeow-gts/blob/5dcaf8c940211bf83cba15530a82a622f417a73f/vectors/v2/proposals/snapshot-projection-fidelity/twins.json)
 use the projected source identifiers when L1 assigns positions within an orbit.
+The registry 3 inputs under `crates/gts/tests/golden/snapshot/fidelity`
+encode the case rows, blobs and reference records with the segment writer.
+The two symmetric cases keep their original blank labels and dictionary order.
+The appended case concatenates the directed and empty-graph segments and
+selects the first commit. Each selector names a local commit.
 Chunked writing uses the fixed gear table and cut rule of P4, and recipe
 and value reconstruction use its unit scope.
 The graph reader takes the file capacity limits from [P7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P7.md)
@@ -283,6 +339,11 @@ The passive observed-defect controls use the unchanged
 `P1/marks-observed-judged-by-nothing.count-1.bin`,
 `P1/marks-observed-judged-by-nothing.count-7.bin` and
 `P1/marks-observed-on-scope.bin` cases from the same pin.
+The native whole, forward and sparse observations use the
+[comparison protocol](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md)
+and [fixture input definitions](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/README.md).
+The recovery scanner follows
+[P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P1.md).
 The structural closing index fixtures `P7/idx-structural-index.index.bin`,
 `P7/idx-structural-index.structural.bin` and `P7/idx-structural-index.v1-header.bin`
 are byte copies from the [revision d2f278cc](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/P7),
@@ -294,6 +355,32 @@ revision d2f278cc holds different bytes for both. The whole-read admission rows 
 copies from the [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P8/snapshot-recipient),
 checked against its `SHA256SUMS`. The frame follows
 [P5 section 4.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P5.md#41a-the-structural_index-frame).
+Private inline reads and the recipient observations use
+[P8 sections 6.9, 6.10 and 10](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P8.md)
+and the source, publication, materials and cases from that revision of
+[the recipient suite](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P8/snapshot-recipient).
+Key validation and cancellation follow
+[P7 section 2.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md).
+Direct blob authoring derives the substring filter and declaration posting
+from the written occurrence under
+[P4 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P4.md#11-unit-occurrences-for-substring-search)
+and [P5 sections 4.6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P5.md#46-unit-substring-indexes)
+and [4.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P5.md#47-source-indexes).
+Whole-read unit selection applies the occurrence, probe and signature
+requirements of [P7 section 3.9b](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39b-unit-substring-selection).
+Completed forward binding selection applies the same framing and signature
+requirements through [P7 section 3.9c](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39c-source-occurrence-selection).
+Ordered probe decisions use the output grant in
+[P7 section 3.9d](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39d-collection-and-boundary-selection).
+Logical unit joins follow [P4 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P4.md#11-unit-occurrences-for-substring-search).
+The probe and exact-match controls use the
+[FX-114 examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/FIXTURES.md#fx-114-verified-negatives-and-necessary-scans).
+The `P5/string-index.*` fixtures are byte copies from the
+[same corpus revision](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P5),
+checked against its `vectors/v2/SHA256SUMS`.
+The [collection search fixture](crates/gts/tests/fixtures/v2/P5/collection-search.json)
+`e051d151d3617908bf9444db113d9d888f096969bd7b93fcdf441ee517c72666`
+is a byte copy from the same revision.
 The certification admission cases `P11/admission.json` and the matching
 `P11/INDEX.md` are byte copies from the same revision, checked against the same
 digest list. The generic carrier checks follow
@@ -319,6 +406,47 @@ Native snapshot dictionary, graph and permutation fixtures are byte copies of th
 [P10 revision-one layout corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-native-layout).
 The independent member publications and their global blank mappings come from the
 [P10 revision-two shard corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-shards).
+
+HTTP snapshot discovery follows
+[P10 QD-5 and QD-6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P10.md#bounded-discovery)
+and [P1 section 7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P1.md).
+The fixed-length transport uses the entity tag, conditional request
+and single byte range rules in
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html).
+
+The composition rules follow
+[P10 section 7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P10.md#7-compound-query-evidence)
+and the repeated binding law in
+[P10 section 8.7, QS-17](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P10.md#87-paged-query-descriptors).
+The native observer uses the
+[primitive scan inputs](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P10/snapshot-query-evidence/cases.json)
+and [lexical witnesses](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P10/snapshot-descriptors/witnesses.json)
+from the same suite.
+
+The paged descriptor reader and writer follow
+[P10 sections 8.7 and 9](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P10.md#87-paged-query-descriptors).
+The complete [descriptor segment](crates/gts/tests/fixtures/v2/P10/paged-descriptors.bin)
+has SHA-256 `909f22e8db2a58b8c4b6ce8b2551475077f6170c1f1f1008c78f12df224ee8f2`.
+It is a byte copy of the registry 3 segment for the
+[seven-quad projection](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P10/paged-descriptors.json).
+The standalone segment commits after its descriptor catalog. The local
+publication shares every byte through that catalog and adds the native
+layout before committing.
+
+The local registry 3 files under `crates/gts/tests/golden/snapshot`
+use the RDF rows from the publication, native layout, descriptor counts
+and shard corpora. The segment writer encodes each source and names its
+commit. The snapshot writer binds the unchanged layout blocks to the new
+source identifiers. The shard set binds both new member publications.
+The invalid set exchanges the two global blank positions of its second
+member and recomputes the dependent block digests and commit. This
+isolates the mapping error from a stale member or a damaged frame.
+
+The four local `object-*.bin` files wrap the same publication in an
+inline object, pack, recipe or external reference. Each uses a registry 3
+opener and a new chain of frame identifiers over the supplied bodies.
+The competing offer test relocates only the two complete registry 3
+publication segments from the publication corpus.
 
 Extraction policy:
 
@@ -842,6 +970,19 @@ lists each such difference with its reason and fails when a listed vector starts
 to agree or an unlisted one disagrees. The 68 `sigalg-*` vectors state a
 protected-header grammar that version 1 of the GTS specification does not
 contain; they are outside the conformance statement. `basic.json` agrees.
+
+The three files in `crates/gts/tests/fixtures/v2/roll-set/` are sealed units written by
+the Sparrow consumer's segment writer, supplied as byte copies that are never regenerated.
+Each unit carries one page per flush, stated as RDF lines under the consumer's own vocabulary
+for receipt bounds, optional event bounds and record count. The catalogue tests
+use the page data from the two writer samples to construct new registry 3
+members. The original files do not qualify as current sealed units.
+
+| File | SHA-256 | Content |
+|---|---|---|
+| `segment-event-writer.gts` | `50d81d93a56b2ad220729e9ad39a2fb1c0dddee8187e8f0a6b3b0a44ca851ce2` | 1,842 bytes: two pages, four records, receipt bounds 7 to 9 ms, event bounds 5 to 9 ms |
+| `segment-writer.gts` | `2ca480ab3ab23143223c373463a9234008fc27b6f634179e7f466625cad77696` | The same writer without source times: five records, receipt bounds only |
+| `segment-canonical.gts` | `e279fbfc573237a39338c1f875f2de833498040b62e0f8422f892d88e006b69f` | The live-segment records compacted to canonical form with a closing index |
 
 ## External embedding corpus (`glove-25-angular`)
 

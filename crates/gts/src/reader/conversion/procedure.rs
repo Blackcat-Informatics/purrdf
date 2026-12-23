@@ -6,6 +6,7 @@
 use core::fmt;
 use std::{collections::TryReserveError, error::Error, io, ops::Range};
 
+use purrdf_core::StopSignal;
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit, Refusal, ViewError};
 use purrdf_hash::blake3;
 use purrdf_lex::cbor::{self, StructuralItem, head};
@@ -44,18 +45,12 @@ pub struct ConversionCapacity {
     pub labelled_lines: u64,
     /// Maximum aggregate labelled weight.
     pub labelled_bytes_per_read: u64,
-    /// The labelling credit of the result read: one credit for every labelling
-    /// run of that read, drawn down as the runs proceed. `None`, the default,
-    /// selects the default of the entry point. [`convert`] reads back the
-    /// result it has just written and defaults to `u64::MAX`, so a conversion
-    /// has no labelling ceiling unless the caller sets one.
-    /// [`verify_conversion_proof`] reads result bytes it did not produce and
-    /// defaults to the finite credit of an ordinary whole read,
-    /// `v2::ReadWork::default().labelling_units` (`2^40`). A credit that cannot
-    /// cover the next debit ends either entry point with
-    /// [`ConversionError::ReadStopped`], which carries the stage and the
-    /// resource of the failed debit, and not with a [`ConversionReason`]. The
-    /// source and compaction labelling of the conversion draw on no credit.
+    /// One credit for labelling the mapped source, compacting it and
+    /// reading the resulting file. An uncovered debit ends the conversion
+    /// with [`ConversionError::ReadStopped`] at stage 7 or 8.
+    /// With `None`, [`convert`] starts with `u64::MAX`.
+    /// [`verify_conversion_proof`] uses this field for its independent
+    /// result read and defaults to the ordinary whole-read credit.
     pub labelling_units: Option<u64>,
 }
 
@@ -199,12 +194,11 @@ pub struct ConversionOutcome {
 pub enum ConversionError {
     /// Normative P9 semantic stop.
     Stopped(ConversionStop),
-    /// The result read ended at a failed debit of its work budget or at the
-    /// caller's signal: the typed `read_stopped` with its stage, not a
-    /// conversion stop.
+    /// The operation ended at a failed work debit or a cancellation boundary.
+    /// The diagnostic identifies the stage when available.
     ReadStopped(v2::ReadStop),
     /// Allocation, storage or implementation failure outside the semantic result.
-    Physical(Box<dyn Error + Send + Sync>),
+    Physical(Box<dyn purrdf_hash::error::NativeError>),
     /// Native storage refusal, retained inline without allocating an error owner.
     Allocation(TryReserveError),
 }
@@ -228,7 +222,7 @@ impl Error for ConversionError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Stopped(_) | Self::ReadStopped(_) => None,
-            Self::Physical(cause) => Some(cause.as_ref()),
+            Self::Physical(cause) => Some(&**cause),
             Self::Allocation(cause) => Some(cause),
         }
     }
@@ -274,10 +268,31 @@ impl SourceItem<'_> {
 ///
 /// No result or proof is returned until the canonical result has been read and
 /// compared with the constructed fold.
+///
+/// # Errors
+/// Returns the first conversion stop, labelling budget refusal or native failure.
 pub fn convert(
     source: &[u8],
     capacity: ConversionCapacity,
 ) -> Result<ConversionOutcome, ConversionError> {
+    convert_with_stop(source, capacity, None)
+}
+
+/// Convert a first-generation file under a caller's cancellation signal.
+/// The signal must remain set after cancellation. It takes precedence
+/// over an insufficient credit at the same observation point.
+///
+/// # Errors
+/// Returns the errors of [`convert`] or [`ConversionError::ReadStopped`]
+/// on cancellation. A stop publishes neither bytes nor a proof.
+pub fn convert_with_stop(
+    source: &[u8],
+    capacity: ConversionCapacity,
+    signal: Option<&dyn StopSignal>,
+) -> Result<ConversionOutcome, ConversionError> {
+    use v2::{ReadStop, StageTag};
+    let check = |stage| v2::observe_work(signal, stage).map_err(ConversionError::ReadStopped);
+    check(None)?;
     // Each cursor frames the same immutable source independently. Compare its
     // exact item boundaries as they arrive; neither read retains a file-sized
     // item table. A tentative stop is private until both reads reach the end.
@@ -310,22 +325,38 @@ pub fn convert(
     }
 
     let (mapped, source_segments, source_signatures) = admission?;
+    let mut credit = ResultBytes::Produced.labelling_credit(capacity);
     let (result, source_content) = mapped.canonical(|constructed| {
-        let mut source_capacity =
-            LabellingCapacity::new(capacity.labelled_lines, capacity.labelled_bytes_per_read);
-        let source_labels = constructed
-            .label(Limit::new(u64::MAX), &mut source_capacity)
-            .map_err(map_write_error)?;
+        // Weight limits apply to each read. Only the L1 credit carries
+        // across the mapped fold, compaction and the final read.
+        let mut label = |stage| {
+            check(Some(stage))?;
+            let mut limits =
+                LabellingCapacity::new(capacity.labelled_lines, capacity.labelled_bytes_per_read)
+                    .with_credit(credit, signal);
+            let labels = constructed
+                .label(Limit::new(u64::MAX), &mut limits)
+                .map_err(|error| match error {
+                    SegmentWriteError::Labelling(ViewError::Exhausted) => {
+                        ConversionError::ReadStopped(ReadStop::budget(stage))
+                    }
+                    SegmentWriteError::Labelling(ViewError::Stopped) => {
+                        ConversionError::ReadStopped(ReadStop::cancelled(Some(stage)))
+                    }
+                    error => map_write_error(error),
+                })?;
+            credit = limits
+                .remaining_credit()
+                .expect("both conversion runs install credit");
+            Ok::<_, ConversionError>(labels)
+        };
+        let source_labels = label(StageTag::ConverterLabelling)?;
         let Some(source_content) = source_labels.content_digest else {
             return Err(stop(ConversionReason::ContentMismatch, 0));
         };
 
         drop(source_labels);
-        let mut compact_capacity =
-            LabellingCapacity::new(capacity.labelled_lines, capacity.labelled_bytes_per_read);
-        let compact_labels = constructed
-            .label(Limit::new(u64::MAX), &mut compact_capacity)
-            .map_err(map_write_error)?;
+        let compact_labels = label(StageTag::ConverterCompaction)?;
         let compression = FrameCompression::level(CANONICAL_LEVEL)
             .map_err(|error| map_write_error(SegmentWriteError::Io(io::Error::other(error))))?;
         let result = constructed
@@ -334,10 +365,19 @@ pub fn convert(
         Ok((result, source_content))
     })?;
 
-    let result_content = read_result(&result, capacity, ResultBytes::Produced)?;
+    let result_content = read_result(
+        &result,
+        ConversionCapacity {
+            labelling_units: Some(credit),
+            ..capacity
+        },
+        ResultBytes::Produced,
+        signal,
+    )?;
     if result_content != source_content {
         return Err(stop(ConversionReason::ContentMismatch, 0));
     }
+    check(None)?;
     if let Some(offset) = visibility::mismatch_offset(&mapped)? {
         return Err(stop(ConversionReason::UnrepresentableTerm, offset));
     }
@@ -367,7 +407,7 @@ pub fn verify_conversion_proof(
 ) -> Result<ConversionProofChecks, ConversionError> {
     let source_bytes = blake3::derive_key(SOURCE_BYTES_CONTEXT, source) == proof.source_bytes;
     let result_content = proof_digest_holds(
-        read_result(result, capacity, ResultBytes::Supplied),
+        read_result(result, capacity, ResultBytes::Supplied, None),
         proof.content,
     )?;
     let (source_structure, mapped_content) =
@@ -1005,6 +1045,7 @@ fn read_result(
     result: &[u8],
     capacity: ConversionCapacity,
     bytes: ResultBytes,
+    signal: Option<&dyn StopSignal>,
 ) -> Result<[u8; 32], ConversionError> {
     let stored_limit =
         usize::try_from(capacity.read.payload.stored_bytes_per_frame).unwrap_or(usize::MAX);
@@ -1026,7 +1067,10 @@ fn read_result(
             ..v2::ReadWork::default()
         },
     };
-    let signatures = v2::SignatureInputs::default();
+    let mut signatures = v2::SignatureInputs::default();
+    if let Some(signal) = signal {
+        signatures = signatures.with_stop(signal);
+    }
     let graph = match v2::read_second_only_with_file_outcome(result, limits, &signatures, None) {
         Ok(v2::WholeFileRead::Opened(file)) => {
             let ReadGraph::Second(graph) = file.graph else {
@@ -1049,7 +1093,24 @@ fn read_result(
         Err(v2::ReadError {
             failure: ReadFailure::Stopped(read_stop),
             ..
-        }) => return Err(ConversionError::ReadStopped(read_stop)),
+        }) => {
+            // P9-60 assigns all three runs of the conversion's result read
+            // to stage 7. A proof holder performs an independent P7 read.
+            let stop = if matches!(bytes, ResultBytes::Produced)
+                && read_stop
+                    .stage
+                    .is_some_and(|s| s.resource() == v2::BudgetResource::Labelling)
+            {
+                let stage = v2::StageTag::ConverterLabelling;
+                match read_stop.stopped {
+                    v2::ReadStopped::Budget { .. } => v2::ReadStop::budget(stage),
+                    v2::ReadStopped::Cancelled => v2::ReadStop::cancelled(Some(stage)),
+                }
+            } else {
+                read_stop
+            };
+            return Err(ConversionError::ReadStopped(stop));
+        }
         Err(error) if result_capacity_failure(&error.failure) => {
             return Err(stop(ConversionReason::SourceExceedsCapacity, 0));
         }
@@ -1182,10 +1243,40 @@ fn stop(reason: ConversionReason, offset: u64) -> ConversionError {
     ConversionStop { reason, offset }.into()
 }
 
-fn physical(error: impl Error + Send + Sync + 'static) -> ConversionError {
+fn physical(error: impl purrdf_hash::error::NativeError + 'static) -> ConversionError {
     match purrdf_lex::allocation::try_boxed(error) {
         Ok(cause) => ConversionError::Physical(cause),
         Err(cause) => ConversionError::Allocation(cause),
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ConversionReason {
+    purrdf_hash::error_visit! {
+        SourceDamaged => "conversion-source-damaged" {},
+        SourceNotDecodable => "conversion-source-not-decodable" {},
+        UnrepresentableTerm => "conversion-unrepresentable-term" {},
+        UnrepresentableFrame => "conversion-unrepresentable-frame" {},
+        SourceNotDeterministic => "conversion-source-not-deterministic" {},
+        SourceExceedsCapacity => "conversion-source-exceeds-capacity" {},
+        ContentMismatch => "conversion-content-mismatch" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ConversionStop {
+    purrdf_hash::error_visit! {
+        @record self { reason, offset } => "conversion-stop" {
+            "reason" => Record(&self.reason),
+            "offset" => ByteCount(u128::from(self.offset)),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ConversionError {
+    purrdf_hash::error_visit! {
+        Stopped(stop) => "conversion-stopped" { "stop" => Record(stop) },
+        ReadStopped(stop) => "conversion-read-stopped" { "stop" => Cause(stop) },
+        Physical(cause) => "conversion-physical" { "cause" => Cause(&**cause) },
+        Allocation(cause) => "conversion-allocation" { "cause" => Cause(cause) },
     }
 }
 
@@ -1720,7 +1811,7 @@ mod tests {
         assert!(matches!(
             fold.account_decoded(damaged(refusal.clone()), 7, capacity),
             Err(ConversionError::Physical(error)) if matches!(
-                error.downcast_ref::<PayloadError>(),
+                (&*error as &dyn Error).downcast_ref::<PayloadError>(),
                 Some(PayloadError::Damaged(PayloadCause::DecodedCbor { cause, .. }))
                     if **cause == refusal
             )
@@ -1780,6 +1871,7 @@ mod tests {
 
         let converted = convert(&source, ConversionCapacity::default()).unwrap();
         assert_ne!(converted.result, source);
+        assert_eq!(&converted.result[..4], &[0x87, 1, 2, 3]);
         assert_eq!(converted.proof.source_segments, 1);
         assert_eq!(converted.proof.source_signatures, 0);
         assert_eq!(
@@ -1790,7 +1882,8 @@ mod tests {
             read_result(
                 &converted.result,
                 ConversionCapacity::default(),
-                ResultBytes::Supplied
+                ResultBytes::Supplied,
+                None
             )
             .unwrap(),
             converted.proof.content
@@ -2336,14 +2429,8 @@ mod tests {
         }
     }
 
-    /// The result read draws its labelling runs on the credit of the capacity.
-    /// The smallest credit that completes is the exact cost of the result read:
-    /// one unit less ends the conversion with the typed read stop of the
-    /// labelling resource and the stage of the failed debit, which is no
-    /// conversion reason, and the exact credit completes with the same digest
-    /// as an unbounded one. The verifier's result read charges the same credit:
-    /// the exact credit verifies the proof and one unit less gives the same
-    /// typed read stop instead of a failed check.
+    /// A conversion spends one credit across all five labelling runs.
+    /// A holder reading the result alone can verify it for less.
     #[test]
     fn an_exhausted_labelling_credit_gives_the_typed_read_stop() {
         let mut writer = Writer::with_layout("generic", Some("streamable"));
@@ -2366,8 +2453,33 @@ mod tests {
             labelling_units: Some(labelling_units),
             ..ConversionCapacity::default()
         };
-        // The cost is found by search: a credit completes exactly when it
-        // covers the whole of the result read.
+        #[derive(Debug)]
+        struct Cancel;
+        impl StopSignal for Cancel {
+            fn stopped(&self) -> bool {
+                true
+            }
+        }
+        assert!(matches!(
+            convert_with_stop(&source, with(0), Some(&Cancel)),
+            Err(ConversionError::ReadStopped(v2::ReadStop {
+                stopped: v2::ReadStopped::Cancelled,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            read_result(
+                &unbounded.result,
+                with(0),
+                ResultBytes::Produced,
+                Some(&Cancel)
+            ),
+            Err(ConversionError::ReadStopped(v2::ReadStop {
+                stopped: v2::ReadStopped::Cancelled,
+                stage: Some(v2::StageTag::KeyInputValidation),
+                ..
+            }))
+        ));
         let (mut low, mut high) = (0, 1_u64 << 20);
         convert(&source, with(high)).expect("a generous credit completes");
         while low < high {
@@ -2381,7 +2493,7 @@ mod tests {
         let exact = high;
         assert!(exact > 0, "the result read labels at least one fold");
         let exact_outcome = convert(&source, with(exact)).unwrap();
-        assert_eq!(format!("{exact_outcome:?}"), format!("{unbounded:?}"));
+        assert_eq!(exact_outcome, unbounded);
         let Err(ConversionError::ReadStopped(stop)) = convert(&source, with(exact - 1)) else {
             panic!("a credit one unit short gives the typed read stop");
         };
@@ -2389,24 +2501,19 @@ mod tests {
             stop.stopped,
             v2::ReadStopped::Budget {
                 resource: v2::BudgetResource::Labelling,
-                ..
+                stage: v2::StageTag::ConverterLabelling
             }
         ));
-        assert!(stop.stage.is_some_and(|stage| matches!(
-            stage,
-            v2::StageTag::OwnFoldLabelling
-                | v2::StageTag::FoldLabelling
-                | v2::StageTag::CanonicalCheck
-        )));
+        assert_eq!(stop.stage, Some(v2::StageTag::ConverterLabelling));
         let proof = exact_outcome.proof;
         let result = &exact_outcome.result;
         assert!(
-            verify_conversion_proof(&source, result, proof, with(exact))
+            verify_conversion_proof(&source, result, proof, with(exact - 1))
                 .unwrap()
                 .holds()
         );
         assert!(matches!(
-            verify_conversion_proof(&source, result, proof, with(exact - 1)),
+            verify_conversion_proof(&source, result, proof, with(0)),
             Err(ConversionError::ReadStopped(v2::ReadStop {
                 stopped: v2::ReadStopped::Budget {
                     resource: v2::BudgetResource::Labelling,

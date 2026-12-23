@@ -63,6 +63,10 @@ pub use spec::{
     RecordSpec, RegionSpec, SchemaSpec, TableSpec,
 };
 
+/// A fallibly allocated field table shared by images and patches.
+/// Construct one with [`Layout::compile_shared`].
+pub type SharedLayout = purrdf_lex::allocation::Shared<Layout>;
+
 /// A 32-byte schema or layout identity.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Pin(pub(crate) [u8; 32]);

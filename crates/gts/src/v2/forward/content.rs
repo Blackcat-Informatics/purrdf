@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use core::num::NonZeroU64;
+use core::ops::Range;
 
 use crate::v2::fields::Fields;
+use crate::v2::rdf::dictionary::ByReferenceTerms;
 use crate::v2::read::blob::forward::{self as blobs, Record};
 use crate::v2::references::{
     EntryAdmission, Leaf, LeafNode, LocalTerms, decode_bindings, decode_suppressions,
@@ -64,6 +66,30 @@ pub(super) struct Content<'a> {
     registry: NonZeroU64,
     dictionary: Dictionary<'a>,
     rows: Rows,
+    /// Comparison inputs from the last decoded row frame.
+    retained: Option<RetainedRows>,
+    /// The unit occurrences of the last unit frame, with the decoded payload
+    /// ranges of verified units, for comparison with a string index.
+    units: Option<RetainedUnits>,
+    /// The source records of the last clear terms, bindings, suppression or
+    /// blob frame, for the comparison of a `source_index`.
+    source: Option<crate::v2::summary::Source>,
+}
+
+#[derive(Debug)]
+pub(super) struct RetainedRows {
+    pub(super) layout: crate::v2::rows::RowLayout,
+    pub(super) scope: crate::v2::rdf::RowScope,
+    pub(super) complete: bool,
+}
+
+/// The occurrences of one unit frame as the forward read saw them.
+#[derive(Debug)]
+pub(super) struct RetainedUnits {
+    pub(super) kind: FrameType,
+    /// One entry per member of a pack, or the one entry of a blob or chunk:
+    /// its occurrence and the range of its verified bytes.
+    pub(super) members: Vec<(crate::v2::summary::Occurrence, Option<Range<usize>>)>,
 }
 
 impl Content<'_> {
@@ -73,6 +99,9 @@ impl Content<'_> {
             registry,
             dictionary: Dictionary::new(segment),
             rows: Rows::default(),
+            retained: None,
+            units: None,
+            source: None,
         }
     }
 
@@ -82,7 +111,44 @@ impl Content<'_> {
             registry: self.registry,
             dictionary: self.dictionary.suffix(),
             rows: self.rows,
+            retained: None,
+            units: None,
+            source: None,
         }
+    }
+
+    /// Take the admitted row layout for comparison over the direct payload.
+    pub(super) const fn take_rows(&mut self) -> Option<RetainedRows> {
+        self.retained.take()
+    }
+
+    /// Take the source records the last frame retained.
+    pub(super) fn take_source(&mut self) -> Option<crate::v2::summary::Source> {
+        self.source.take()
+    }
+
+    /// Take the unit occurrences the last unit frame retained.
+    pub(super) fn take_units(&mut self) -> Option<RetainedUnits> {
+        self.units.take()
+    }
+
+    /// The dictionary and fold a summary comparison resolves rows in.
+    pub(super) fn comparison_context(
+        &self,
+    ) -> (&crate::v2::rdf::SegmentDictionary, &crate::v2::RdfFold) {
+        (self.dictionary.terms(), &self.dictionary.fold)
+    }
+
+    /// Earlier definitions admitted by reference under forward access.
+    pub(super) fn comparison_references(&self) -> &ByReferenceTerms {
+        &self.dictionary.references
+    }
+
+    /// The settled prefix a suffix content resolves identifiers in.
+    pub(super) fn comparison_prefix(
+        &self,
+    ) -> Option<crate::v2::rdf::dictionary::DictionaryPrefix<'_>> {
+        self.dictionary.prefix
     }
 
     pub(super) fn mark_doubt(&mut self) {
@@ -127,26 +193,39 @@ impl Content<'_> {
         &mut self,
         position: u64,
         input: Input<'_>,
+        options: ContentOptions,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
         emit: impl FnMut(Arrival, Value<'_>),
     ) -> Result<ContentChecks, ReadFailure> {
-        self.admit(position, input, values, formed, Some(emit))
+        self.admit(position, input, options, values, formed, Some(emit))
     }
 
     pub(super) fn check(
         &mut self,
         input: Input<'_>,
+        options: ContentOptions,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
     ) -> Result<ContentChecks, ReadFailure> {
-        self.admit(0, input, values, formed, None::<fn(Arrival, Value<'_>)>)
+        self.admit(
+            0,
+            input,
+            options,
+            values,
+            formed,
+            None::<fn(Arrival, Value<'_>)>,
+        )
     }
 
     fn admit(
         &mut self,
         position: u64,
         input: Input<'_>,
+        ContentOptions {
+            capture_units,
+            compare_sources,
+        }: ContentOptions,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
         mut emit: Option<impl FnMut(Arrival, Value<'_>)>,
@@ -174,6 +253,8 @@ impl Content<'_> {
             }
         };
         let mut checks = ContentChecks::default();
+        let compare_sources =
+            compare_sources && self.registry >= crate::v2::snapshot::transport::REGISTRY;
         if let Some(rows) = RowHeader::read_verified(kind, content, self.registry) {
             let row_header = match rows {
                 Ok(header) => header,
@@ -182,7 +263,8 @@ impl Content<'_> {
                     return Err(ReadFailure::Content(cause));
                 }
             };
-            let (order, rows) = self.rows.observe(
+            let scope = self.dictionary.terms().row_scope();
+            let (order, rows, layout) = self.rows.observe(
                 kind,
                 row_header,
                 bytes,
@@ -200,6 +282,11 @@ impl Content<'_> {
             )?;
             checks.order_violated = order;
             checks.rows = rows;
+            self.retained = compare_sources.then_some(RetainedRows {
+                layout,
+                scope,
+                complete: rows == RowFindings::default(),
+            });
             return Ok(checks);
         }
         match kind {
@@ -231,11 +318,27 @@ impl Content<'_> {
                         return Err(ReadFailure::Content(cause));
                     }
                 };
+                let source = if compare_sources
+                    && let (Ok(first), Ok(count)) = (
+                        u64::try_from(reservation.start),
+                        u64::try_from(reservation.end - reservation.start),
+                    ) {
+                    crate::v2::summary::retain_term_marks(first, &decoded.terms).map(|marks| {
+                        crate::v2::summary::Source::Terms {
+                            first,
+                            count,
+                            marks,
+                        }
+                    })
+                } else {
+                    None
+                };
                 checks.terms = Some(
                     self.dictionary
                         .observe(values, &reservation, Some(decoded))
                         .map_err(ReadFailure::Fold)?,
                 );
+                self.source = source;
                 if arrivals {
                     for at in reservation.start..reservation.end {
                         let id = at as u64;
@@ -263,7 +366,7 @@ impl Content<'_> {
                 let bindings =
                     decode_bindings(bytes, count, self.registry).map_err(ReadFailure::Content)?;
                 let terms = self.local_terms();
-                for (index, binding) in bindings.into_iter().enumerate() {
+                for (index, binding) in bindings.iter().copied().enumerate() {
                     let admission = terms
                         .binding_status(binding, &self.dictionary.references)
                         .map_err(ReadFailure::Fold)?;
@@ -277,6 +380,12 @@ impl Content<'_> {
                         Value::Binding(binding),
                     );
                 }
+                if compare_sources {
+                    self.source = crate::v2::summary::retain_bindings(
+                        bindings,
+                        (self.dictionary.terms(), self.dictionary.prefix),
+                    );
+                }
             }
             FrameType::Suppress => {
                 let mut content = content;
@@ -285,7 +394,7 @@ impl Content<'_> {
                 let entries = decode_suppressions(bytes, count, self.registry)
                     .map_err(ReadFailure::Content)?;
                 let terms = self.local_terms();
-                for (index, entry) in entries.into_iter().enumerate() {
+                for (index, entry) in entries.iter().copied().enumerate() {
                     let admission = terms
                         .suppression_status(entry, &self.dictionary.references)
                         .map_err(ReadFailure::Fold)?;
@@ -303,6 +412,12 @@ impl Content<'_> {
                         Value::Entry(entry),
                     );
                 }
+                if compare_sources {
+                    self.source = crate::v2::summary::retain_suppressions(
+                        entries,
+                        (self.dictionary.terms(), self.dictionary.prefix),
+                    );
+                }
             }
             FrameType::Chunk
             | FrameType::Blob
@@ -311,10 +426,28 @@ impl Content<'_> {
             | FrameType::Pack
             | FrameType::External => {
                 let packed = kind == FrameType::Pack;
+                let mut blob_names = compare_sources.then(Vec::new);
+                let mut retained = ((compare_sources || capture_units)
+                    && matches!(kind, FrameType::Chunk | FrameType::Blob | FrameType::Pack))
+                .then(|| RetainedUnits {
+                    kind,
+                    members: Vec::new(),
+                });
                 checks.unit_mismatches =
                     blobs::inspect(kind, content, bytes, self.registry, |index, record| {
                         if matches!(record, Record::Unit { .. } | Record::UnitMismatch(_)) {
                             checks.unit_count += 1;
+                        }
+                        if let Some(retained) = &mut retained {
+                            retained.observe(index, &record, bytes)?;
+                        }
+                        if let Record::Declaration {
+                            kind: FrameType::Blob | FrameType::Recipe | FrameType::External,
+                            name,
+                            ..
+                        } = &record
+                        {
+                            push_source_record(&mut blob_names, (index, name.digest));
                         }
                         let (category, source) = match record {
                             Record::Declaration {
@@ -344,6 +477,10 @@ impl Content<'_> {
                         );
                         Ok(())
                     })?;
+                self.units = retained;
+                self.source = blob_names
+                    .filter(|names| packed || !names.is_empty())
+                    .map(crate::v2::summary::Source::Blobs);
             }
             FrameType::Commit
             | FrameType::Index
@@ -366,6 +503,23 @@ impl Content<'_> {
         LocalTerms::new(dictionary, dictionary.row_scope(), &self.dictionary.fold)
             .with_prefix(self.dictionary.prefix)
     }
+}
+
+fn push_source_record<T>(records: &mut Option<Vec<T>>, record: T) {
+    let Some(retained) = records else {
+        return;
+    };
+    if retained.try_reserve(1).is_err() {
+        *records = None;
+        return;
+    }
+    retained.push(record);
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ContentOptions {
+    pub(super) capture_units: bool,
+    pub(super) compare_sources: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -392,5 +546,57 @@ fn entry_status(admission: &EntryAdmission<bool>, findings: &mut RowFindings) ->
             findings.forward_reference = true;
             ArrivalStatus::Dropped
         }
+    }
+}
+
+impl RetainedUnits {
+    /// Retain an occurrence at the member position assigned by the decoder.
+    fn observe(
+        &mut self,
+        index: u64,
+        record: &Record<'_>,
+        payload: &[u8],
+    ) -> Result<(), ReadFailure> {
+        use crate::v2::fields::push;
+        use crate::v2::summary::Occurrence;
+
+        let at = usize::try_from(index).map_err(|_| ReadFailure::ForwardInputTooLong)?;
+        let entry = match record {
+            Record::Unit { name, bytes } => {
+                // The decoder returns the entire payload or a pack member
+                // borrowed from it. Record only the checked subslice range.
+                let start = bytes
+                    .as_ptr()
+                    .addr()
+                    .checked_sub(payload.as_ptr().addr())
+                    .ok_or(ReadFailure::MissingContent)?;
+                let end = start
+                    .checked_add(bytes.len())
+                    .filter(|&end| end <= payload.len())
+                    .ok_or(ReadFailure::MissingContent)?;
+                (
+                    Occurrence::Verified {
+                        digest: name.digest,
+                        length: name.length,
+                    },
+                    Some(start..end),
+                )
+            }
+            Record::UnitMismatch(_) => (Occurrence::Unavailable, None),
+            Record::Declaration { kind, .. }
+                if self.kind == FrameType::Pack
+                    && matches!(kind, FrameType::Recipe | FrameType::Value) =>
+            {
+                (Occurrence::Ineligible, None)
+            }
+            Record::Declaration { .. } => return Ok(()),
+        };
+        while self.members.len() < at {
+            push(&mut self.members, (Occurrence::Unavailable, None))?;
+        }
+        if self.members.len() == at {
+            push(&mut self.members, entry)?;
+        }
+        Ok(())
     }
 }

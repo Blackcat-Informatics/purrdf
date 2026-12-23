@@ -14,7 +14,41 @@ use super::{DispatchRejection, EndEvent, EndOutput, RecoveryFinding, Stream, Tai
 use crate::v2::forward::{ForwardSegmentReport, ResultCursor};
 use crate::v2::read::report_file::write_forward_file_body;
 
-impl Stream<'_> {
+impl<'keys> Stream<'keys> {
+    /// Start a generation 2 forward read without application profile checks.
+    ///
+    /// Stream-profile declarations produce an unchecked-profile finding.
+    /// A generation 1 opener stops dispatch as unsupported. Restarts and
+    /// temporary end projections keep this reader declaration.
+    #[must_use]
+    pub fn core_with_work(
+        limits: crate::v2::ReadCapacity,
+        work: crate::v2::ReadWork,
+        signatures: crate::v2::SignatureInputs<'keys>,
+        sealing: Option<&'keys crate::v2::sealing::SealingInputs>,
+    ) -> Self {
+        let mut stream = Self::with_work(limits, work, signatures, sealing);
+        stream.readers = ReaderClaim::Core;
+        stream
+    }
+
+    /// Start a forward read of either generation without checking application profiles.
+    ///
+    /// A generation 1 input delegates to the first-generation reader. A
+    /// generation 2 input reports declared profiles as unchecked. This
+    /// declaration also applies to restarts and temporary end projections.
+    #[must_use]
+    pub fn core_with_dispatch(
+        limits: crate::v2::ReadCapacity,
+        work: crate::v2::ReadWork,
+        signatures: crate::v2::SignatureInputs<'keys>,
+        sealing: Option<&'keys crate::v2::sealing::SealingInputs>,
+    ) -> Self {
+        let mut stream = Self::with_work(limits, work, signatures, sealing);
+        stream.readers = ReaderClaim::CoreWithDispatch;
+        stream
+    }
+
     /// Write a populated forward read result from a caller's result point.
     ///
     /// Use the cursor after calling [`Self::result_delta`] on this stream,
@@ -58,7 +92,7 @@ impl Stream<'_> {
             ));
         }
         let header = ReportHeader {
-            readers: ReaderClaim::FirstAndSecond,
+            readers: self.readers,
             read: self.limits,
             labelling,
             work: self.context.work.initial(),
@@ -107,7 +141,7 @@ impl Stream<'_> {
             return Ok(false);
         }
         let header = ReportHeader {
-            readers: ReaderClaim::FirstAndSecond,
+            readers: self.readers,
             read: self.limits,
             labelling,
             work: self.context.work.initial(),
@@ -130,26 +164,33 @@ impl Stream<'_> {
             if let Some(rejection) = self.dispatch_rejection {
                 // No ordinary item after a rejected first item can open the file.
                 // Only a resync accepted by the recovery scan can replace R1.
-                let recovery = if !self.dispatch_stopped {
+                let projected = if !self.dispatch_stopped {
                     self.project_recovery(
                         &mut self.context.payload.clone(),
                         &mut EndOutput::at_point(end, &mut |_| {}),
                     )
                     .map_err(io::Error::other)?
-                    .map(|recovery| recovery.finding)
                 } else {
                     None
                 };
+                let recovery = projected.and_then(|result| result.finding);
                 if matches!(recovery, Some(RecoveryFinding::Recovered { .. })) {
                     return Ok(false);
                 }
+                // A placed candidate has its own nesting root. Its refusal
+                // ends the read even when its enclosing item is foreign.
+                let depth = projected
+                    .and_then(|result| result.projection)
+                    .and_then(|observation| observation.point.tail)
+                    .or(self.stop)
+                    .filter(|tail| matches!(tail, Tail::NestingDepth { .. }));
                 let failed = self
                     .stop
                     .filter(|tail| matches!(tail, Tail::ReadFailed { .. }));
                 (
-                    Some(rejection.finding()),
+                    Some(depth.map_or_else(|| rejection.finding(), FileReportFinding::from)),
                     failed.map(FileReportFinding::from),
-                    super::file_end_at(failed, FileEnd::NoCommit),
+                    super::file_end_at(depth.or(failed), FileEnd::NoCommit),
                     0,
                     recovery_capacity(recovery),
                 )
@@ -212,7 +253,7 @@ mod tests {
     use purrdf_hash::hex;
 
     // The frame-independent envelope declares this reader's actual dual
-    // generation, registry 2 and stream-profile capabilities, and the default
+    // generation, registry 3 and stream-profile capabilities, and the default
     // credits of the work budget, `2^40` each, that the stream began with.
     const HEADER: &str = concat!(
         "870203818203028b1a040000001a040000001b00000100000000001b0000010000000000",
@@ -257,7 +298,7 @@ mod tests {
 
     #[test]
     fn forward_dispatch_distinguishes_nonfinal_empty_torn_and_source_failure() {
-        let first = [0x87, 1, 2, 1, 1, 0x81];
+        let first = [0x87, 1, 2, 3, 1, 0x81];
         let mut stream = Stream::new(ReadCapacity::default());
         assert_eq!(result(&stream, false), expected(NO_ITEM));
         assert_eq!(
@@ -364,6 +405,60 @@ mod tests {
                 ))
             );
         }
+    }
+
+    #[test]
+    fn core_reader_keeps_its_generation_and_profile_declaration_after_restart() {
+        use crate::v2::forward::Event;
+        use crate::v2::{
+            ReadGraph, ReadLimits, ReadWork, SegmentWriter, SignatureInputs, WholeFileRead,
+            read_core_with_file_outcome,
+        };
+
+        let mut stream = Stream::core_with_work(
+            ReadCapacity::default(),
+            ReadWork::default(),
+            SignatureInputs::default(),
+            None,
+        );
+        let legacy = crate::writer::Writer::new("generic").into_bytes();
+        assert!(matches!(
+            stream.feed(&legacy, |_| panic!("legacy input delivered a v2 event")),
+            Err(ReadFailure::Generation(Generation::Unsupported(1)))
+        ));
+        let dispatch = result(&stream, true);
+        assert_eq!(&dispatch[..4], &[0x87, 1, 3, 0x80]);
+
+        stream.restart_at(0);
+        let bytes = SegmentWriter::new_live(Vec::new()).unwrap().into_inner();
+        let mut opened = None;
+        stream
+            .feed(&bytes, |event| {
+                if let Event::Opener(opener) = event {
+                    opened = Some(opener);
+                }
+            })
+            .unwrap();
+        let opener = opened.expect("live opener");
+        assert_eq!(opener.profile_capability(), None);
+        assert_eq!(opener.unchecked_profile().unwrap().get(), 3);
+
+        let signatures = SignatureInputs::default();
+        let WholeFileRead::Opened(file) =
+            read_core_with_file_outcome(&bytes, ReadLimits::default(), &signatures, None).unwrap()
+        else {
+            panic!("whole reader refused the live opener");
+        };
+        let ReadGraph::Second(graph) = file.graph else {
+            panic!("live opener dispatched to the legacy reader");
+        };
+        assert_eq!(graph.profile_capabilities, []);
+        assert_eq!(graph.profile_violations, []);
+        assert_eq!(graph.unchecked_profiles.len(), 1);
+        assert_eq!(
+            Some(graph.unchecked_profiles[0].profile),
+            opener.unchecked_profile()
+        );
     }
 
     #[test]

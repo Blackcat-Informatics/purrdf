@@ -20,7 +20,7 @@ use super::{
     VERSION_ONE, WireError,
 };
 
-/// Frame types of GTS registry version 1.
+/// Frame types assigned through GTS registry 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 #[non_exhaustive]
@@ -125,7 +125,7 @@ impl FrameType {
         }
     }
 
-    /// Resolve core types and the snapshot type when the segment declares its registry.
+    /// Resolve the frame types assigned by the segment's registry.
     #[must_use]
     pub const fn from_registry(code: u64, registry: NonZeroU64) -> Option<Self> {
         if registry.get() >= super::snapshot::transport::REGISTRY.get() {
@@ -144,20 +144,14 @@ impl FrameType {
         Self::from_code(code)
     }
 
-    /// The type whose own content grammar `registry` applies to `code`: the
-    /// types registry three assigns after the snapshot and certification.
+    /// Resolve the additional content grammars assigned by registry three.
+    /// Core types already have a grammar in the registry-independent check.
     #[must_use]
     pub(super) const fn registered_content(code: u64, registry: NonZeroU64) -> Option<Self> {
-        match Self::from_registry(code, registry) {
-            Some(
-                kind @ (Self::StructuralIndex
-                | Self::Summary
-                | Self::StatePage
-                | Self::Executable
-                | Self::StringIndex
-                | Self::SourceIndex),
-            ) => Some(kind),
-            _ => None,
+        if Self::from_code(code).is_some() {
+            None
+        } else {
+            Self::from_registry(code, registry)
         }
     }
 
@@ -295,13 +289,12 @@ impl ElidedFields {
 #[derive(Debug)]
 pub(super) struct ElidedContent {
     pub(super) shape: Result<(), WireError>,
-    /// The grammar of a type that registry three assigns (codes 21 to 26),
+    /// The grammar of a type that registry three assigns (codes 19 to 26),
     /// which a segment of registry three or later applies in place of
     /// `shape`, with the first enumeration value the registry does not assign.
     pub(super) registered: Result<Option<ValueRefusal>, WireError>,
     /// The content shape as a reader of registry version one judges it.
     pub(super) framing: Result<(), WireError>,
-    pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
 }
@@ -443,6 +436,10 @@ impl<'a> FrameEnvelope<'a> {
     #[must_use]
     pub fn field(&self, field: FrameField) -> &'a [u8] {
         let index = field as usize;
+        #[cfg(test)]
+        if matches!(field, FrameField::Payload) {
+            BODY_BYTES.set(BODY_BYTES.get() + self.field_length(field));
+        }
         &self.bytes[self.ends[index - 1]..self.ends[index]]
     }
 
@@ -552,27 +549,37 @@ impl<'a> FrameEnvelope<'a> {
                     registry,
                 )
             }
-            // A content value the segment's own registry does not assign.
-            FrameType::StringIndex | FrameType::SourceIndex => {
-                let refusal = self
-                    .content_value_refusal(kind as u64, registry)
-                    .filter(|value| !(value.above && registry.get() > REGISTRY_VERSION))?;
-                return Some(ReadFailure::Wire(WireError::new(
-                    MalformedReason::UnregisteredValue,
-                    refusal.offset,
-                )));
+            _ => return None,
+        };
+        Some(working_failure(kind, &checked.err()?))
+    }
+
+    /// The R11 check of a `summary`, `string_index` or `source_index` frame at
+    /// ordinary position `position` (P5-23a, P5-23d, P5-23g) over its content
+    /// record and verified decoded payload. A passing frame advances the
+    /// order held in `intervals`. Any other type passes unjudged.
+    pub(super) fn index_error(
+        &self,
+        kind: FrameType,
+        payload: &[u8],
+        position: u64,
+        registry: NonZeroU64,
+        intervals: &mut super::summary::Intervals,
+    ) -> Option<ReadFailure> {
+        let content = self.read_field(FrameField::Content);
+        let checked = match kind {
+            FrameType::Summary => {
+                super::summary::check(content, payload, position, registry, intervals)
+            }
+            FrameType::StringIndex => {
+                super::summary::check_string_index(content, payload, registry, intervals)
+            }
+            FrameType::SourceIndex => {
+                super::summary::check_source_index(content, payload, position, registry, intervals)
             }
             _ => return None,
         };
-        Some(match checked.err()? {
-            super::working::Working::Malformed(error) => ReadFailure::Wire(error),
-            super::working::Working::Later(offset) => {
-                ReadFailure::Content(super::ContentError::UnknownEnumeration {
-                    code: kind as u64,
-                    offset,
-                })
-            }
-        })
+        checked.err().map(|failure| working_failure(kind, &failure))
     }
 
     pub(super) fn commit_claim(
@@ -821,17 +828,6 @@ impl<'a> FrameEnvelope<'a> {
                 self.start(FrameField::Transparent),
             ));
         }
-        if matches!(known, Some(FrameType::Snapshot | FrameType::Certification))
-            && !self.content_elision().map_or_else(
-                || self.field(FrameField::Content) == [0x80],
-                |content| content.empty_record,
-            )
-        {
-            return Err(WireError::new(
-                MalformedReason::ForbiddenCombination,
-                self.start(FrameField::FrameType),
-            ));
-        }
         Ok(())
     }
 
@@ -914,7 +910,7 @@ impl<'a> FrameEnvelope<'a> {
         Ok(())
     }
 
-    /// The content grammar of `frame_type` under `registry`: codes 21 to 26
+    /// The content grammar of `frame_type` under `registry`: codes 19 to 26
     /// take their own grammar only where the registry defines them, and are
     /// closed values elsewhere. An enumeration value that the registry does not
     /// assign leaves the record well typed and is returned for the caller to
@@ -1017,4 +1013,22 @@ pub(super) fn check_content_shape(frame_type: u64, fields: Fields<'_>) -> Result
 fn read_commit_claim<'a>(fields: &mut Fields<'a>) -> Result<CommitClaim<'a>, WireError> {
     let (count, root) = fields.count_and_digest()?;
     Ok(CommitClaim { count, root })
+}
+
+/// The read failure of a content check that did not pass.
+fn working_failure(kind: FrameType, failure: &super::working::Working) -> ReadFailure {
+    match failure {
+        super::working::Working::Malformed(error) => ReadFailure::Wire(*error),
+        super::working::Working::Later(offset) => {
+            ReadFailure::Content(super::ContentError::UnknownEnumeration {
+                code: kind as u64,
+                offset: *offset,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static BODY_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }

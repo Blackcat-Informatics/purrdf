@@ -9,6 +9,16 @@ cover what the build does for a caller and how a caller shapes use of it.
 
 ## Automatic
 
+- `queryGtsAttachments` checks the image and literal against their
+  transfer ceilings before each copy. Disable indexing to omit the
+  relation lookup arrays and scan every selected body. Statement
+  and dictionary probes share their source term arenas. The result
+  includes physical coordinates for the declared statement,
+  dictionary and stored value predicates.
+
+- `GtsShardInputs.add` captures the two byte views and checks their
+  combined size before copying into the final buffers. Certification
+  consumes the inputs. Reuse `GtsShardSet` to avoid repeating it.
 - The wasm artifact is built with WebAssembly SIMD (`+simd128`), so byte scanning in
   the parsers runs through the SIMD backend with no call-site action. The runtime
   must support wasm SIMD.

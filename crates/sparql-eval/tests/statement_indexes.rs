@@ -61,6 +61,8 @@ fn native_and_compact_statement_queries_keep_answers_and_candidate_work() {
                 &QueryOptions::EMPTY,
                 &QueryGovernors::UNBOUNDED.with_fuel(128),
             )
+            .unwrap()
+            .into_complete()
             .unwrap();
         assert!(outcome.evidence.governors.is_complete());
         assert_eq!(

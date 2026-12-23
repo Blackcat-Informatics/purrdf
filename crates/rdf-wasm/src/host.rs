@@ -21,7 +21,7 @@ use wasm_bindgen::prelude::*;
 pub(crate) enum ByteCaptureError {
     Host(JsValue),
     Length,
-    Limit { maximum: usize },
+    Limit { maximum: usize, actual: usize },
     Storage(StorageError),
 }
 
@@ -32,6 +32,18 @@ pub(crate) struct CapturedBytes {
 }
 impl CapturedBytes {
     pub(crate) fn capture(value: &JsValue, maximum: usize) -> Result<Self, ByteCaptureError> {
+        ByteView::capture(value)?.copy(maximum)
+    }
+}
+
+/// An intrinsic host view whose bytes have not been copied into Wasm.
+pub(crate) struct ByteView {
+    source: JsValue,
+    pub(crate) length: usize,
+}
+
+impl ByteView {
+    pub(crate) fn capture(value: &JsValue) -> Result<Self, ByteCaptureError> {
         let captured = capture_bytes(value).map_err(ByteCaptureError::Host)?;
         let length = byte_length(&captured).map_err(ByteCaptureError::Host)?;
         if !length.is_finite()
@@ -42,9 +54,23 @@ impl CapturedBytes {
             return Err(ByteCaptureError::Length);
         }
         // The finite integral nonnegative length is bounded by u32::MAX.
-        let length = length as u32 as usize;
+        Ok(Self {
+            source: captured,
+            length: length as u32 as usize,
+        })
+    }
+
+    pub(crate) fn copy_into(&self, destination: &mut [u8]) -> Result<(), JsValue> {
+        copy_bytes(&self.source, destination)
+    }
+
+    pub(crate) fn copy(self, maximum: usize) -> Result<CapturedBytes, ByteCaptureError> {
+        let length = self.length;
         if length > maximum {
-            return Err(ByteCaptureError::Limit { maximum });
+            return Err(ByteCaptureError::Limit {
+                maximum,
+                actual: length,
+            });
         }
         let mut admission = Ceiling(maximum);
         let mut bytes = Vec::new();
@@ -52,8 +78,11 @@ impl CapturedBytes {
             .reserve(&mut bytes, length)
             .map_err(ByteCaptureError::Storage)?;
         bytes.resize(length, 0);
-        copy_bytes(&captured, &mut bytes).map_err(ByteCaptureError::Host)?;
-        Ok(Self {
+        if let Err(cause) = self.copy_into(&mut bytes) {
+            purrdf_hash::wipe_secret(&mut bytes);
+            return Err(ByteCaptureError::Host(cause));
+        }
+        Ok(CapturedBytes {
             bytes,
             _admission: admission,
         })
@@ -145,4 +174,17 @@ extern "C" {
 #[inline]
 pub fn reflect_get(target: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     reflect_get_import(target, key)
+}
+
+impl purrdf_hash::error::StructuredError for ByteCaptureError {
+    purrdf_hash::error_visit! {
+        // The host's thrown value is an opaque JavaScript object; nothing of it
+        // is representable here.
+        Host(_thrown) => "byte-capture-host" {},
+        Length => "byte-capture-length" {},
+        Limit { maximum, actual } => "byte-capture-limit" {
+            "maximum" => ByteCount(*maximum as u128), "actual" => ByteCount(*actual as u128)
+        },
+        Storage(cause) => "byte-capture-storage" { "cause" => Cause(cause) },
+    }
 }

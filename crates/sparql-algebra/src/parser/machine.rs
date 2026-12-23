@@ -33,6 +33,7 @@ use crate::algebra::{
 use crate::ast::{NamedNode, NamedNodePattern, Variable};
 use crate::error::{ParseError, Result};
 use crate::lexer::Token;
+use crate::syntax_reason::{ModifierClause, ScopeTarget, SyntaxReason};
 use crate::tree::Child;
 
 mod bgp;
@@ -898,8 +899,9 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     self.builtin_or_aggregate(w)
                 }
             }
-            other => Err(super::native_syntax(
-                &format_args!("expected an expression, found {other:?}"),
+            other => Err(super::expected_description(
+                "an expression",
+                other,
                 self.span(),
                 self.memory,
             )),
@@ -1109,11 +1111,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     iri: self.memory.string(node.as_str())?,
                 }),
                 None => {
-                    return Err(super::native_syntax(
-                        &format_args!("unknown extension function <{}>", node.as_str()),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::UnknownExtensionFunction {
+                            iri: memory.string(node.as_str())?,
+                        })
+                    }));
                 }
             }
         } else {
@@ -1128,8 +1130,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
         self.expect(&Token::LParen)?;
         if self.eat(&Token::Star) {
             // `COUNT(*)` is read by the aggregate production; a bare `*` here is invalid.
-            return Err(super::native_syntax(
-                &"unexpected '*' in argument list",
+            return Err(super::grammar_syntax(
+                "unexpected '*' in argument list",
                 self.span(),
                 self.memory,
             ));
@@ -1209,8 +1211,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
     fn triple_term_expr(&mut self) -> Result<Step> {
         self.expect(&Token::TripleOpen)?;
         if !self.eat(&Token::LParen) {
-            return Err(super::native_syntax(
-                &"a reifying triple `<< … >>` is not valid in expression position; \
+            return Err(super::grammar_syntax(
+                "a reifying triple `<< … >>` is not valid in expression position; \
                  use a triple term `<<( s p o )>>`",
                 self.span(),
                 self.memory,
@@ -1229,8 +1231,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     | Token::Double(_)
             )
         ) {
-            return Err(super::native_syntax(
-                &"a literal or nested triple term may not be the subject of a triple term",
+            return Err(super::grammar_syntax(
+                "a literal or nested triple term may not be the subject of a triple term",
                 self.span(),
                 self.memory,
             ));
@@ -1318,14 +1320,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             // symmetrically, a zero-arity custom aggregate — are hard syntax errors,
             // never a silent row count.
             if func != AggregateFunction::Count {
-                return Err(super::native_syntax(
-                    &format_args!(
-                        "`*` is only valid inside COUNT(...); {name} does not accept an empty \
-                         exprlist"
-                    ),
-                    self.span(),
-                    self.memory,
-                ));
+                return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                    Ok(SyntaxReason::StarOutsideCount {
+                        function: memory.string(name)?,
+                    })
+                }));
             }
             let agg = AggregateExpression::new(func, Vec::new(), Vec::new(), Vec::new(), distinct)
                 .expect("COUNT accepts an empty exprlist");
@@ -1458,8 +1457,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             )
         } else {
             if fold.order_by.is_empty() {
-                return Err(super::native_syntax(
-                    &"FOLD's ORDER BY requires at least one sort condition",
+                return Err(super::grammar_syntax(
+                    "FOLD's ORDER BY requires at least one sort condition",
                     self.span(),
                     self.memory,
                 ));
@@ -1646,17 +1645,14 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
         if let Some((var, intro)) =
             find_scope_conflict(self.exists_scope_stack.top(), &body, self.memory)?
         {
-            return Err(super::native_syntax(
-                &format_args!(
-                    "{} ?{} inside {} is already in scope on {}",
-                    intro.as_str(),
-                    var.as_str(),
-                    ScopeConstruct::Exists.keyword(),
-                    ScopeConstruct::Exists.already_in_scope_clause(),
-                ),
-                at,
-                self.memory,
-            ));
+            return Err(super::reason_syntax(at, self.memory, |memory| {
+                Ok(SyntaxReason::ScopeClash {
+                    introduced: memory.string(intro.as_str())?,
+                    variable: memory.string(var.as_str())?,
+                    construct: ScopeConstruct::Exists.keyword(),
+                    clause: ScopeConstruct::Exists.already_in_scope_clause(),
+                })
+            }));
         }
         Ok(body)
     }
@@ -1678,15 +1674,12 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
         } else if self.at_bare_constraint() {
             self.activate(Reach::Primary, Sink::Refuse(AGGREGATE_HERE))
         } else {
-            Err(super::native_syntax(
-                &format_args!(
-                    "FILTER expects a Constraint (a bracketed expression, a built-in call \
-                     or a function call), found {:?}",
-                    self.tokens
-                        .get(self.pos)
-                        .and_then(Option::as_ref)
-                        .map(|token| &token.token)
-                ),
+            Err(super::constraint_expected(
+                "FILTER",
+                self.tokens
+                    .get(self.pos)
+                    .and_then(Option::as_ref)
+                    .map(|token| &token.token),
                 self.span(),
                 self.memory,
             ))
@@ -2070,17 +2063,14 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     self.memory.release_vec(contextual_scope)?;
                 }
                 if let Some((var, intro)) = conflict? {
-                    return Err(super::native_syntax(
-                        &format_args!(
-                            "{} ?{} inside {} is already in scope on {}",
-                            intro.as_str(),
-                            var.as_str(),
-                            ScopeConstruct::Lateral.keyword(),
-                            ScopeConstruct::Lateral.already_in_scope_clause(),
-                        ),
-                        at,
-                        self.memory,
-                    ));
+                    return Err(super::reason_syntax(at, self.memory, |memory| {
+                        Ok(SyntaxReason::ScopeClash {
+                            introduced: memory.string(intro.as_str())?,
+                            variable: memory.string(var.as_str())?,
+                            construct: ScopeConstruct::Lateral.keyword(),
+                            clause: ScopeConstruct::Lateral.already_in_scope_clause(),
+                        })
+                    }));
                 }
                 self.note_element_vars(&mut group.scope, right.scope)?;
                 group.g = GraphPattern::Lateral {
@@ -2178,14 +2168,12 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     self.memory.release_vec(checked)?;
                 }
                 if !RDFLIB && group.scope.contains(&variable) {
-                    return Err(super::native_syntax(
-                        &format_args!(
-                            "BIND target ?{} is already in scope in the group graph pattern",
-                            variable.as_str()
-                        ),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::TargetInScope {
+                            target: ScopeTarget::Bind,
+                            variable: memory.string(variable.as_str())?,
+                        })
+                    }));
                 }
                 group.scope.note(&variable, self.memory)?;
                 self.note_exists_scope_var(&variable)?;
@@ -2222,14 +2210,12 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                         self.memory.release_vec(checked)?;
                     }
                     if group.scope.contains(variable) {
-                        return Err(super::native_syntax(
-                            &format_args!(
-                                "UNFOLD target ?{} is already in scope in the group graph pattern",
-                                variable.as_str()
-                            ),
-                            self.span(),
-                            self.memory,
-                        ));
+                        return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                            Ok(SyntaxReason::TargetInScope {
+                                target: ScopeTarget::Unfold,
+                                variable: memory.string(variable.as_str())?,
+                            })
+                        }));
                     }
                 }
                 // The two targets bind two DIFFERENT positions of one element (see
@@ -2237,14 +2223,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 // hold two values in one row. Refused here rather than resolved by a
                 // precedence rule nobody could guess.
                 if companion.as_ref() == Some(&element) {
-                    return Err(super::native_syntax(
-                        &format_args!(
-                            "UNFOLD binds ?{} twice; its two targets must be distinct variables",
-                            element.as_str()
-                        ),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::RepeatedUnfoldTarget {
+                            variable: memory.string(element.as_str())?,
+                        })
+                    }));
                 }
                 for variable in std::iter::once(&element).chain(companion.as_ref()) {
                     group.scope.note(variable, self.memory)?;
@@ -2401,8 +2384,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             .projected
             .is_empty()
         {
-            return Err(super::native_syntax(
-                &"empty SELECT projection",
+            return Err(super::grammar_syntax(
+                "empty SELECT projection",
                 self.span(),
                 self.memory,
             ));
@@ -2443,8 +2426,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
         if position == SelectPosition::SubSelect
             && !(dataset.default.is_empty() && dataset.named.is_empty())
         {
-            return Err(super::native_syntax(
-                &"a sub-SELECT carries no dataset clause: FROM and FROM NAMED are \
+            return Err(super::grammar_syntax(
+                "a sub-SELECT carries no dataset clause: FROM and FROM NAMED are \
                  written on a whole query, which is the scope they apply to",
                 dataset_at,
                 self.memory,
@@ -2581,15 +2564,12 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             collect_vars(&where_pat, &mut in_scope, self.memory)?;
             for (variable, _) in &modifiers.group_extends {
                 if !in_scope.note(variable, self.memory)? {
-                    return Err(super::native_syntax(
-                        &format_args!(
-                            "GROUP BY target ?{} is already in scope in the WHERE clause or \
-                             an earlier GROUP BY condition",
-                            variable.as_str()
-                        ),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::TargetInScope {
+                            target: ScopeTarget::GroupBy,
+                            variable: memory.string(variable.as_str())?,
+                        })
+                    }));
                 }
             }
             in_scope.release(self.memory)?;
@@ -2664,17 +2644,14 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     scope.release(self.memory)?;
                     self.memory.release_vec(pending.local_scope)?;
                     let failure = if let Some((var, intro)) = found {
-                        Some(super::native_syntax(
-                            &format_args!(
-                                "{} ?{} inside {} is already in scope on {}",
-                                intro.as_str(),
-                                var.as_str(),
-                                ScopeConstruct::Exists.keyword(),
-                                ScopeConstruct::Exists.already_in_scope_clause(),
-                            ),
-                            pending.at,
-                            self.memory,
-                        ))
+                        Some(super::reason_syntax(pending.at, self.memory, |memory| {
+                            Ok(SyntaxReason::ScopeClash {
+                                introduced: memory.string(intro.as_str())?,
+                                variable: memory.string(var.as_str())?,
+                                construct: ScopeConstruct::Exists.keyword(),
+                                clause: ScopeConstruct::Exists.already_in_scope_clause(),
+                            })
+                        }))
                     } else {
                         None
                     };
@@ -2692,14 +2669,12 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
 
             for (var, _) in &select_exprs {
                 if !in_scope.note(var, self.memory)? {
-                    return Err(super::native_syntax(
-                        &format_args!(
-                            "SELECT expression target ?{} is already in scope",
-                            var.as_str()
-                        ),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::TargetInScope {
+                            target: ScopeTarget::SelectExpression,
+                            variable: memory.string(var.as_str())?,
+                        })
+                    }));
                 }
             }
             in_scope.release(self.memory)?;
@@ -2715,8 +2690,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 || !modifiers.group_extends.is_empty()
                 || !aggregates.is_empty())
         {
-            return Err(super::native_syntax(
-                &"SELECT * is not allowed in an aggregate query (GROUP BY or aggregation)",
+            return Err(super::grammar_syntax(
+                "SELECT * is not allowed in an aggregate query (GROUP BY or aggregation)",
                 self.span(),
                 self.memory,
             ));
@@ -2749,15 +2724,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 }
                 for var in &projected {
                     if !as_targets.contains(var) && !group_vars.contains(var) {
-                        return Err(super::native_syntax(
-                            &format_args!(
-                                "SELECT projects ?{}, which is neither a GROUP BY key nor \
-                                 confined to an aggregate",
-                                var.as_str()
-                            ),
-                            self.span(),
-                            self.memory,
-                        ));
+                        return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                            Ok(SyntaxReason::UngroupedProjection {
+                                variable: memory.string(var.as_str())?,
+                            })
+                        }));
                     }
                 }
                 // The same constraint inside a `(expr AS ?v)` (SPARQL 1.1 §11.4): outside
@@ -2777,16 +2748,12 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     if let Some(var) =
                         first_projection_read(expr, |v| readable.contains(v), self.memory)?
                     {
-                        return Err(super::native_syntax(
-                            &format_args!(
-                                "SELECT expression for ?{} reads ?{}, which is neither a \
-                                 GROUP BY key nor confined to an aggregate",
-                                target.as_str(),
-                                var.as_str()
-                            ),
-                            self.span(),
-                            self.memory,
-                        ));
+                        return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                            Ok(SyntaxReason::UngroupedExpressionRead {
+                                target: memory.string(target.as_str())?,
+                                read: memory.string(var.as_str())?,
+                            })
+                        }));
                     }
                     readable.note(target, self.memory)?;
                 }
@@ -3085,8 +3052,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 || self.at_bare_constraint())
             {
                 return Err(empty_modifier_clause(
-                    "GROUP BY",
-                    "GroupCondition",
+                    ModifierClause::GroupBy,
                     self.span(),
                     self.memory,
                 ));
@@ -3170,15 +3136,12 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             };
             self.activate(Reach::Primary, Sink::Lift)
         } else {
-            Err(super::native_syntax(
-                &format_args!(
-                    "HAVING expects a Constraint (a bracketed expression, a built-in call \
-                     or a function call), found {:?}",
-                    self.tokens
-                        .get(self.pos)
-                        .and_then(Option::as_ref)
-                        .map(|token| &token.token)
-                ),
+            Err(super::constraint_expected(
+                "HAVING",
+                self.tokens
+                    .get(self.pos)
+                    .and_then(Option::as_ref)
+                    .map(|token| &token.token),
                 self.span(),
                 self.memory,
             ))
@@ -3203,8 +3166,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             // `OrderClause ::= 'ORDER' 'BY' OrderCondition+`: at least one condition.
             if !(self.peek_kw("ASC") || self.peek_kw("DESC") || self.order_key_ahead()) {
                 return Err(empty_modifier_clause(
-                    "ORDER BY",
-                    "OrderCondition",
+                    ModifierClause::OrderBy,
                     self.span(),
                     self.memory,
                 ));

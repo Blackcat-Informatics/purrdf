@@ -24,6 +24,7 @@
 
 use crate::algebra::AggregateExpressionError;
 use crate::lexer::LexReason;
+use crate::syntax_reason::SyntaxReason;
 use core::fmt;
 use purrdf_lex::diagnostic::{DiagnosticParameter, DiagnosticPresentation, DiagnosticValue};
 
@@ -52,6 +53,13 @@ impl IriTermReason {
                 include_code: _,
             } => Some(cause),
             Self::Relative => None,
+        }
+    }
+
+    const fn owned_box_bytes(&self) -> usize {
+        match self {
+            Self::Validation { .. } => size_of::<purrdf_iri::IriError>(),
+            Self::Relative => 0,
         }
     }
 }
@@ -105,8 +113,8 @@ pub enum ParseError {
     /// The token stream violated the grammar. Carries a human reason and the
     /// byte offset of the offending token (best-effort).
     Syntax {
-        /// Human-readable description of the grammar violation.
-        reason: String,
+        /// The original grammar violation, independent of its presentation.
+        reason: Box<SyntaxReason>,
         /// Byte offset of the offending token (best-effort).
         at: usize,
     },
@@ -115,6 +123,14 @@ pub enum ParseError {
         /// Original construction refusal and its owned fields.
         cause: AggregateExpressionError,
         /// Byte offset of the aggregate call (best-effort).
+        at: usize,
+    },
+    /// A byte offset cannot be expressed as a source position because the line it
+    /// ends is longer than the position type admits.
+    Position {
+        /// The original position refusal.
+        cause: purrdf_iri::PositionError,
+        /// Byte offset the position was requested for.
         at: usize,
     },
     /// Well-formed SPARQL that uses a construct outside this crate's in-scope
@@ -158,9 +174,12 @@ impl purrdf_hash::error::StructuredError for ParseError {
             "reason" => Cause(reason), "at" => ByteCount(*at as u128),
         },
         Syntax { reason, at } => "sparql-parse-syntax" {
-            "reason" => Text(reason), "at" => ByteCount(*at as u128),
+            "reason" => Cause(&**reason), "at" => ByteCount(*at as u128),
         },
         Aggregate { cause, at } => "sparql-parse-aggregate" {
+            "cause" => Cause(cause), "at" => ByteCount(*at as u128),
+        },
+        Position { cause, at } => "sparql-parse-position" {
             "cause" => Cause(cause), "at" => ByteCount(*at as u128),
         },
         Unsupported(feature) => "sparql-parse-unsupported" { "feature" => Text(feature) },
@@ -179,9 +198,6 @@ purrdf_lex::constructors! {
         /// Construct a [`ParseError::Unsupported`] from any displayable feature name.
         pub fn unsupported(feature) -> Self::Unsupported;
 
-        /// Construct a [`ParseError::Syntax`] at a byte offset.
-        pub fn syntax(reason, at: usize) -> Self::Syntax { .. };
-
         /// Construct a caller-message [`ParseError::Lex`] at a byte offset.
         /// The native lexer retains typed [`LexReason`] values directly.
         pub fn lex(reason, at: usize) -> Self::Lex { .. };
@@ -189,6 +205,17 @@ purrdf_lex::constructors! {
 }
 
 impl ParseError {
+    /// Construct a [`ParseError::Syntax`] at a byte offset.
+    ///
+    /// A caller's message converts to [`SyntaxReason::Message`]; a native reason is
+    /// retained as given. A refused allocation is [`ParseError::Storage`].
+    pub fn syntax(reason: impl Into<SyntaxReason>, at: usize) -> Self {
+        match purrdf_lex::allocation::try_boxed(reason.into()) {
+            Ok(reason) => Self::Syntax { reason, at },
+            Err(_) => Self::Storage(purrdf_lex::allocation::StorageError::AllocationFailed),
+        }
+    }
+
     /// Retain a resident IRI refusal without infallible physical allocation.
     pub(crate) fn iri_validation(
         lexical: String,
@@ -305,7 +332,7 @@ impl ParseError {
                         )?,
                         DiagnosticParameter::try_new_with_memory(
                             "reason",
-                            Text(memory.string(reason)?),
+                            Text(memory.format(reason)?),
                             memory,
                         )?,
                     ];
@@ -314,6 +341,25 @@ impl ParseError {
             ),
             Self::Aggregate { cause, at } => (
                 "sparql-parse-syntax",
+                "SPARQL syntax error at byte {at}: {reason}",
+                {
+                    let native_values = [
+                        DiagnosticParameter::try_new_with_memory(
+                            "at",
+                            Unsigned(*at as u64),
+                            memory,
+                        )?,
+                        DiagnosticParameter::try_new_with_memory(
+                            "reason",
+                            Text(memory.format(cause)?),
+                            memory,
+                        )?,
+                    ];
+                    memory.collect(native_values)
+                }?,
+            ),
+            Self::Position { cause, at } => (
+                "sparql-parse-position",
                 "SPARQL syntax error at byte {at}: {reason}",
                 {
                     let native_values = [
@@ -416,7 +462,8 @@ impl ParseError {
         match self {
             Self::Storage(_) => Some(0),
             Self::Lex { reason, .. } => Some(reason.owned_text_bytes()),
-            Self::Syntax { reason, .. } | Self::Unsupported(reason) => Some(reason.capacity()),
+            Self::Syntax { reason, .. } => Some(reason.owned_text_bytes()),
+            Self::Unsupported(reason) => Some(reason.capacity()),
             Self::Iri { lexical, reason } => lexical.capacity().checked_add(
                 reason
                     .validation_error()
@@ -424,18 +471,24 @@ impl ParseError {
             ),
             Self::CdtArity { iri, .. } => Some(iri.capacity()),
             Self::Aggregate { cause, .. } => Some(cause.owned_text_bytes()),
+            Self::Position { .. } => Some(0),
         }
     }
 
-    /// Original owned storage, including a retained native IRI cause box.
+    /// Original owned storage, including a retained native IRI cause box or the
+    /// grammar reason's box.
     /// This destruction census never grants or retroactively admits storage.
     #[must_use]
     pub fn owned_bytes(&self) -> Option<usize> {
         let cause_bytes = match self {
-            Self::Iri {
-                reason: IriTermReason::Validation { .. },
-                ..
-            } => size_of::<purrdf_iri::IriError>(),
+            Self::Iri { reason, .. } => reason.owned_box_bytes(),
+            Self::Syntax { reason, .. } => {
+                let nested = match reason.as_ref() {
+                    SyntaxReason::Iri(reason) => reason.owned_box_bytes(),
+                    _ => 0,
+                };
+                size_of::<SyntaxReason>().checked_add(nested)?
+            }
             _ => 0,
         };
         self.owned_text_bytes()?.checked_add(cause_bytes)
@@ -451,7 +504,8 @@ impl ParseError {
             Self::Lex { at, .. }
             | Self::Syntax { at, .. }
             | Self::CdtArity { at, .. }
-            | Self::Aggregate { at, .. } => Some(*at),
+            | Self::Aggregate { at, .. }
+            | Self::Position { at, .. } => Some(*at),
             Self::Unsupported(_) | Self::Iri { .. } | Self::Storage(_) => None,
         }
     }
@@ -461,13 +515,14 @@ impl ParseError {
     ///
     /// This is the source-tracing seam: the lexer keeps a cheap byte offset on
     /// the happy path, and the line/column table is built here, on the error
-    /// path only. `None` for variants without a byte offset.
+    /// path only. Returns `None` when the error has no byte offset or the
+    /// source position exceeds the representable range.
     ///
     /// [`Position`]: purrdf_iri::Position
     #[must_use]
     pub fn locate(&self, src: &str) -> Option<purrdf_iri::Position> {
-        self.byte_offset()
-            .map(|at| purrdf_iri::LineIndex::new(src).locate(src, at))
+        let at = self.byte_offset()?;
+        purrdf_iri::LineIndex::new(src).try_locate(src, at).ok()
     }
 }
 
@@ -513,6 +568,7 @@ impl fmt::Display for ParseError {
             Self::Lex { reason, at } => write!(f, "SPARQL lex error at byte {at}: {reason}"),
             Self::Syntax { reason, at } => write!(f, "SPARQL syntax error at byte {at}: {reason}"),
             Self::Aggregate { cause, at } => write!(f, "SPARQL syntax error at byte {at}: {cause}"),
+            Self::Position { cause, at } => write!(f, "SPARQL syntax error at byte {at}: {cause}"),
             Self::Unsupported(feature) => write!(
                 f,
                 "unsupported SPARQL construct: {feature} is outside the SPARQL 1.2 query language this processor implements"
@@ -550,8 +606,9 @@ impl std::error::Error for ParseError {
             Self::Lex { reason, at: _ } => Some(reason),
             Self::Iri { reason, lexical: _ } => Some(reason),
             Self::Aggregate { cause, at: _ } => Some(cause),
-            Self::Syntax { reason: _, at: _ }
-            | Self::Unsupported(_)
+            Self::Position { cause, at: _ } => Some(cause),
+            Self::Syntax { reason, at: _ } => Some(&**reason),
+            Self::Unsupported(_)
             | Self::CdtArity {
                 iri: _,
                 expected: _,
@@ -604,6 +661,14 @@ mod tests {
                 },
                 "sparql-parse-cdt-arity",
                 "SPARQL syntax error at byte 7: <http://example.org/function> takes exactly 2 arguments, not 1",
+            ),
+            (
+                ParseError::Position {
+                    cause: purrdf_iri::PositionError::ColumnLimit,
+                    at: 3,
+                },
+                "sparql-parse-position",
+                "SPARQL syntax error at byte 3: source column exceeds u32::MAX",
             ),
         ];
         for (error, identity, english) in errors {

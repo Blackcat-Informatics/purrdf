@@ -9,8 +9,8 @@ use purrdf_lex::cbor::StructuralError;
 use super::{Digest, SegmentWriteError, signature::SignedCommit};
 use crate::cose::SigningKeyRef;
 use crate::v2::{
-    FrameEnvelope, Generation, Header, Item, ItemKind, REGISTRY_VERSION, Range, RangeFull,
-    WireError,
+    FrameEnvelope, Generation, Header, Item, ItemKind, Profile, REGISTRY_VERSION, Range, RangeFull,
+    ReadGraph, ReadLimits, SignatureInputs, WireError, read_with_inputs, sealing::SealingInputs,
 };
 
 /// An existing file could not accept a co-signer's commit.
@@ -28,7 +28,7 @@ pub enum CoSignError {
         /// Original framing failure.
         cause: StructuralError,
     },
-    /// The final segment header is unreadable.
+    /// A segment opener is unreadable.
     Header {
         /// File offset of the header.
         offset: usize,
@@ -42,7 +42,7 @@ pub enum CoSignError {
         /// Registry code of its hash.
         algorithm: NonZeroU64,
     },
-    /// The final segment uses a registry outside the writer's authority.
+    /// A segment uses a registry outside the writer's authority.
     Registry(NonZeroU64),
     /// The final segment is a resync scope, where a co-signer cannot append.
     ResyncScope(usize),
@@ -122,15 +122,17 @@ impl purrdf_hash::error::StructuredError for CoSignError {
 
 purrdf_lex::variant_from!(CoSignError { Write(SegmentWriteError) });
 
-/// Append a signed commit over the final registry 1 header segment of an existing file.
+/// Append a signed commit over the final registry 3 header segment of an existing file.
 ///
 /// The append walks complete items from the start and uses their effective
-/// identifiers. It does not apply reader payload limits, recover gaps, or
-/// interpret content. The existing bytes stay in place.
+/// identifiers. For a declared Bundle it also reads the visible fold and
+/// nested files with default limits and no opening keys. Other files need
+/// no payload interpretation. The existing bytes stay in place.
 /// # Errors
-/// Returns a typed refusal for unreadable framing or final header, an
-/// unavailable link hash or registry, a final resync scope, or a signing or allocation
-/// failure. A refusal leaves the file bytes unchanged.
+/// Returns a typed refusal for unreadable framing or opener, an
+/// unavailable link hash or registry, an incomplete Bundle view, a final
+/// resync scope, or a signing or allocation failure. A refusal leaves
+/// the file bytes unchanged.
 pub fn append_cosigned_commit(
     file: &mut Vec<u8>,
     signers: &[SigningKeyRef<'_>],
@@ -149,10 +151,40 @@ pub fn append_cosigned_commit_with_mode<'a>(
     signers: &[SigningKeyRef<'_>],
     mode: impl Into<super::CompositeSigning<'a>>,
 ) -> Result<Digest, CoSignError> {
+    append_cosigned_commit_with_inputs(
+        file,
+        signers,
+        mode,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        None,
+    )
+}
+
+/// Co-sign a prefix with an explicit read allowance and authorized keys
+/// for Bundle admission. Only a declared Bundle needs the whole read.
+/// Its outer file and every nested member must be completely visible
+/// under the shared allowance, including members without a profile.
+/// Opening a member grants no authority to sign it.
+///
+/// # Errors
+/// Returns the same errors as [`append_cosigned_commit_with_mode`].
+/// Insufficient allowance or incomplete visibility leaves the file unchanged.
+pub fn append_cosigned_commit_with_inputs<'a>(
+    file: &mut Vec<u8>,
+    signers: &[SigningKeyRef<'_>],
+    mode: impl Into<super::CompositeSigning<'a>>,
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+) -> Result<Digest, CoSignError> {
     if signers.is_empty() {
         return Err(CoSignError::NoSigner);
     }
-    let prefix = walk_prefix(file)?;
+    let (prefix, bundle) = walk_prefix(file)?;
+    if bundle {
+        check_bundle(file, limits, signatures, sealing)?;
+    }
     if prefix.range.count().get() == u64::MAX {
         return Err(SegmentWriteError::RangeFull(RangeFull).into());
     }
@@ -181,20 +213,15 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn from_header(item: Item<'_>, offset: usize) -> Result<Self, CoSignError> {
-        let header = Header::decode(item).map_err(|cause| CoSignError::Header { offset, cause })?;
+    fn from_header(header: Header<'_>, offset: usize) -> Result<Self, CoSignError> {
         let opener = header.identifier().ok_or_else(|| CoSignError::Hash {
             offset,
             algorithm: header.hash_algorithm(),
         })?;
-        let version = header.registry_version();
-        if version.get() > REGISTRY_VERSION {
-            return Err(CoSignError::Registry(version));
-        }
         Ok(Self {
             opener,
             head: opener,
-            registry: version,
+            registry: header.registry_version(),
             range: Range::new(&opener),
         })
     }
@@ -218,7 +245,7 @@ fn framed_at(bytes: &[u8], offset: usize) -> Result<Option<FramedItem<'_>>, CoSi
     }))
 }
 
-fn walk_prefix(bytes: &[u8]) -> Result<Prefix, CoSignError> {
+fn walk_prefix(bytes: &[u8]) -> Result<(Prefix, bool), CoSignError> {
     let mut offset = 0;
     let mut current = framed_at(bytes, offset)?.ok_or(CoSignError::Empty)?;
     let generation = current
@@ -229,12 +256,31 @@ fn walk_prefix(bytes: &[u8]) -> Result<Prefix, CoSignError> {
         return Err(CoSignError::Generation(generation));
     }
     let mut prefix = Err(CoSignError::Empty);
+    let mut bundle = false;
     loop {
         let end = offset + current.item.bytes().len();
         let next = framed_at(bytes, end)?;
         match current.kind {
-            Some(ItemKind::Header) => prefix = Prefix::from_header(current.item, offset),
-            Some(ItemKind::Resync) => prefix = Err(CoSignError::ResyncScope(offset)),
+            Some(kind @ (ItemKind::Header | ItemKind::Resync)) => {
+                let header = if kind == ItemKind::Header {
+                    Header::decode(current.item)
+                } else {
+                    Header::decode_resync(current.item)
+                }
+                .map_err(|cause| CoSignError::Header { offset, cause })?;
+                let version = header.registry_version();
+                if version.get() != REGISTRY_VERSION {
+                    return Err(CoSignError::Registry(version));
+                }
+                bundle |= header
+                    .profile()
+                    .is_some_and(|p| p.get() == Profile::Bundle as u64);
+                prefix = if kind == ItemKind::Header {
+                    Prefix::from_header(header, offset)
+                } else {
+                    Err(CoSignError::ResyncScope(offset))
+                };
+            }
             _ => {
                 if let (Ok(prefix), Some(frame)) = (&mut prefix, &current.frame) {
                     let witness = next.as_ref().and_then(|item| item.frame.as_ref());
@@ -252,9 +298,29 @@ fn walk_prefix(bytes: &[u8]) -> Result<Prefix, CoSignError> {
             }
         }
         let Some(next) = next else {
-            return prefix;
+            return Ok((prefix?, bundle));
         };
         current = next;
         offset = end;
     }
+}
+
+fn check_bundle(
+    bytes: &[u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+) -> Result<(), CoSignError> {
+    let ReadGraph::Second(graph) = read_with_inputs(bytes, limits, signatures, sealing)
+        .map_err(SegmentWriteError::source_read)?
+    else {
+        return Err(CoSignError::Generation(Generation::First));
+    };
+    let graph = graph
+        .require_complete_content()
+        .map_err(SegmentWriteError::source_read)?;
+    if !graph.complete_signing_view() {
+        return Err(SegmentWriteError::IncompleteFold.into());
+    }
+    Ok(())
 }

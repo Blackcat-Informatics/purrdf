@@ -34,13 +34,13 @@ const SLOT_LENGTHS: (u64, u64) = (9, 65872);
 /// The P4 algorithm of a pin.
 const PIN_ALGORITHM: u64 = 1;
 /// The longest label, in bytes.
-const LABEL_LIMIT: usize = 255;
+pub(super) const LABEL_LIMIT: usize = 255;
 /// The longest IRI, in bytes.
-const IRI_LIMIT: usize = 4096;
+pub(super) const IRI_LIMIT: usize = 4096;
 /// The most members of one list or set.
-const MEMBER_LIMIT: u64 = 1024;
+pub(super) const MEMBER_LIMIT: u64 = 1024;
 /// The longest byte string a parameter can have, in bytes.
-const BYTE_STRING_LIMIT: u64 = 65536;
+pub(super) const BYTE_STRING_LIMIT: u64 = 65536;
 /// The number of fields in a descriptor record.
 const DESCRIPTOR_FIELDS: u64 = 15;
 /// The number of ceilings in the limits record.
@@ -188,12 +188,15 @@ fn iri(fields: &mut Fields<'_>) -> Result<(), WireError> {
     bounded_text(fields, IRI_LIMIT).map(|_| ())
 }
 
-fn label<'a>(fields: &mut Fields<'a>) -> Result<&'a str, WireError> {
+pub(super) fn label<'a>(fields: &mut Fields<'a>) -> Result<&'a str, WireError> {
     bounded_text(fields, LABEL_LIMIT)
 }
 
 /// Nonempty UTF-8 text of at most `limit` bytes.
-fn bounded_text<'a>(fields: &mut Fields<'a>, limit: usize) -> Result<&'a str, WireError> {
+pub(super) fn bounded_text<'a>(
+    fields: &mut Fields<'a>,
+    limit: usize,
+) -> Result<&'a str, WireError> {
     let at = fields.offset();
     let text = fields.text()?;
     if text.is_empty() || text.len() > limit {

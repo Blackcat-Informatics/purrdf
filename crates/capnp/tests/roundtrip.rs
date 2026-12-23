@@ -11,6 +11,8 @@ use purrdf_capnp::{
 use purrdf_core::ir::{BlankScope, RdfDatasetBuilder, TermValue};
 use purrdf_core::{RdfLiteral, datatype::XSD_INTEGER, vocab::rdf};
 use purrdf_events::TextDirection;
+use purrdf_hash::error::ErrorValue;
+use purrdf_testkit::error_capture::Capture;
 
 const NAMESPACE: &str = "https://example.org/";
 const SUBJECT: &str = "https://example.org/subject";
@@ -471,10 +473,22 @@ fn refusal_during_write_preflight_leaves_existing_builder_unmodified() {
         nodes: 0,
         ..Limits::default()
     };
+    let refused = write_term(dataset.as_ref(), root, &mut target, too_small)
+        .expect_err("a zero node ceiling refuses the term");
+    assert!(
+        matches!(refused, WriteError::Preflight(Error::Limit { .. })),
+        "{refused:?}"
+    );
+    let refusal = Capture::read(&refused);
+    assert_eq!(refusal.code, "capnp-write-preflight");
+    let limit = refusal.child("cause");
+    assert_eq!(limit.code, "rdf-capnp-limit");
     assert!(matches!(
-        write_term(dataset.as_ref(), root, &mut target, too_small),
-        Err(WriteError::Preflight(Error::Limit { .. }))
+        limit.field("dimension"),
+        ErrorValue::Code("nodes")
     ));
+    assert!(matches!(limit.field("limit"), ErrorValue::Unsigned(0)));
+    assert!(matches!(limit.field("used"), ErrorValue::Unsigned(used) if used >= 1));
     assert_eq!(target.reborrow().get_version(), 17);
     write_term(dataset.as_ref(), root, &mut target, Limits::default()).unwrap();
     assert_eq!(target.get_version(), VERSION);

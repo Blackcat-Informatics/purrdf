@@ -4,46 +4,18 @@
 //! The export boundary of a published dataset to the rete dump: what it carries,
 //! what it refuses and what a projection reports.
 
-use std::path::Path;
+#[path = "support/rete_snapshot.rs"]
+mod rete_snapshot;
+#[path = "support/snapshot_fidelity.rs"]
+mod snapshot_fidelity;
 
-use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
-use purrdf_gts::v2::snapshot::{ProjectionVariant, SnapshotProjection};
-use purrdf_gts::v2::{ReadCapacity, ReadGraph, read};
-use purrdf_lex::json::Value;
+use purrdf_gts::v2::snapshot::ProjectionVariant;
 use purrdf_rdf::gts::dataset_from_gts_v2_snapshot;
 use purrdf_rdf::projections::GraphSelection;
 use purrdf_rdf::rete_export::{
     RETE_MAPPING_VERSION, ReteBinding, ReteExportError, ReteExportRequest, ReteLossClass,
     ReteLossPolicy, export_rete_dump,
 };
-
-fn corpus() -> (std::path::PathBuf, Vec<Value>) {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../gts/tests/fixtures/v2/proposals/snapshot-projection-fidelity");
-    let entries =
-        purrdf_lex::json::read(&std::fs::read_to_string(base.join("cases.json")).unwrap()).unwrap();
-    let cases = entries["cases"].as_array().unwrap().clone();
-    (base, cases)
-}
-
-fn projection(base: &Path, case: &Value) -> SnapshotProjection {
-    let input = std::fs::read(base.join(case["input_file"].as_str().unwrap())).unwrap();
-    let ReadGraph::Second(graph) = read(&input, ReadCapacity::default()).unwrap() else {
-        panic!("expected GTS v2")
-    };
-    let capacity = &case["capacity"];
-    graph
-        .snapshot_projection(
-            purrdf_hash::hex::decode_32(case["state"].as_str().unwrap()).unwrap(),
-            ProjectionVariant::Visible,
-            Limit::new(capacity["labelling_units"].as_u64().unwrap()),
-            &mut LabellingCapacity::new(
-                capacity["labelled_lines"].as_u64().unwrap(),
-                capacity["labelled_bytes_per_read"].as_u64().unwrap(),
-            ),
-        )
-        .unwrap()
-}
 
 fn request(selection: GraphSelection, policy: ReteLossPolicy) -> ReteExportRequest {
     ReteExportRequest {
@@ -57,17 +29,8 @@ fn request(selection: GraphSelection, policy: ReteLossPolicy) -> ReteExportReque
     }
 }
 
-fn published(file: &str) -> (SnapshotProjection, Value) {
-    let (base, cases) = corpus();
-    let case = cases
-        .into_iter()
-        .find(|case| case["input_file"].as_str().unwrap().ends_with(file))
-        .unwrap();
-    (projection(&base, &case), case)
-}
-
 fn dump_of(file: &str, selection: GraphSelection, policy: ReteLossPolicy) -> String {
-    let (projection, _) = published(file);
+    let projection = rete_snapshot::published(file);
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     export_rete_dump(&dataset, &request(selection, policy))
         .unwrap()
@@ -80,10 +43,10 @@ fn dump_of(file: &str, selection: GraphSelection, policy: ReteLossPolicy) -> Str
 /// lossless request and counted by a projection that accepts it.
 #[test]
 fn a_lossless_export_carries_every_statement_and_refuses_only_an_empty_graph() {
-    let (base, cases) = corpus();
+    let cases = snapshot_fidelity::cases("cases.json");
     let mut exported = 0;
-    for case in &cases {
-        let projection = projection(&base, case);
+    for case in cases["cases"].as_array().unwrap() {
+        let projection = snapshot_fidelity::project(case, ProjectionVariant::Visible);
         let Ok(dataset) = dataset_from_gts_v2_snapshot(&projection) else {
             continue;
         };
@@ -178,7 +141,7 @@ fn a_selection_exports_the_chosen_graphs_with_stable_blank_labels() {
             .all(|line| !line.contains("example.org/g"))
     );
 
-    let (projection, _) = published(file);
+    let projection = rete_snapshot::published(file);
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let refused = export_rete_dump(
         &dataset,
@@ -194,7 +157,7 @@ fn a_selection_exports_the_chosen_graphs_with_stable_blank_labels() {
 /// fills it exactly.
 #[test]
 fn the_dump_limit_refuses_one_byte_over_and_admits_the_exact_size() {
-    let (projection, _) = published("directed.bin");
+    let projection = rete_snapshot::published("directed.bin");
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let size = dump_of(
         "directed.bin",
@@ -219,7 +182,7 @@ fn the_dump_limit_refuses_one_byte_over_and_admits_the_exact_size() {
 /// version and the digests of the dump and of the `.rete` bytes it was given.
 #[test]
 fn the_metadata_binds_the_snapshot_audience_mapping_and_output() {
-    let (projection, _) = published("directed.bin");
+    let projection = rete_snapshot::published("directed.bin");
     let dataset = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let dump = export_rete_dump(
         &dataset,

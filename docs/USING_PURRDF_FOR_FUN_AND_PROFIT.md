@@ -425,8 +425,10 @@ retained results and SELECT cursors.
 **Outside PurRDF.**
 
 - Ship a tamper-evident, append-only archive: build it with `writer::Writer`, read it back with `reader::read` and check it with `verify::verify_file`. You supply the terms or frames and any signing key.
+- Plan a Files extraction with `v2::extraction::Archive`. Supply the complete registry 3 archive, mapping policy and reserved names. The plan binds the expected tree digest before host access.
 - Convert a tar stream into a verified container with `from_tar::from_tar_bytes`. You supply the tar bytes and a `FromTarOptions`.
 - Prove a frame belongs to a log using `mmr::prove_file` and `mmr::verify_proof`, which carry a Merkle-mountain-range proof. You supply the file bytes and the frame id.
+- Skip row frames a scan cannot need: `v2::select_summaries` reads a registry 3 file once and returns, for a range, term or blank-node test, the interval each admitted segment summary covers and whether a trusted signature lets a scan skip it. You supply the file, the held and trusted keys and the test; a summary that is unverified, untrusted or contradicted by its frames yields a full scan.
 
 **Pairs with.** [`purrdf-ed25519`](#purrdf-ed25519) for the signatures; [`purrdf-zstd`](#purrdf-zstd) and [`purrdf-deflate`](#purrdf-deflate) for frame compression; [`purrdf-rdf`](#purrdf-rdf) for the adapters that move datasets in and out.
 
@@ -950,7 +952,9 @@ new Org text.
 
 **Its job inside PurRDF.** It is the end-user binary of the workspace. No other workspace crate depends on it; it depends on `purrdf-rdf`, `purrdf-sparql-eval`, `purrdf-sparql-results`, `purrdf-entail`, `purrdf-validate` and the umbrella `purrdf` crate, it reads its own command line with the `purrdf-args` table-driven parser, so no argument-parsing package is linked, and it is native-only because it memory-maps pack files.
 
-**Outside PurRDF.** The tool needs files, not a store.
+**Outside PurRDF.** The tool operates on files.
+
+- On Linux, use the library module `files_host` to stage a checked Files tree and recover an interrupted replacement. Supply a pinned parent, exclusive custody and durable storage for the journal.
 
 - A build pipeline can run `purrdf convert` to normalize Turtle, N-Triples, JSON-LD or RDF/XML files to one deterministic syntax before diffing or hashing them; the user supplies the files.
 - A data-quality job can run `purrdf validate` with a SHACL shapes file, or `purrdf shex` with a ShEx schema and shape map, and fail a build on a nonconforming graph.

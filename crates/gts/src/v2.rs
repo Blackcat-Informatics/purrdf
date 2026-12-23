@@ -10,6 +10,7 @@ mod frame;
 mod header;
 mod index;
 mod item;
+mod level_inspection;
 mod link;
 mod parity;
 mod payload;
@@ -19,6 +20,7 @@ mod range;
 mod rdf;
 mod read;
 mod references;
+pub mod roll_set;
 mod rows;
 
 pub use references::{
@@ -33,7 +35,9 @@ mod segment;
 mod signature;
 pub mod snapshot;
 mod sparse;
+pub mod state;
 mod stored_reference;
+mod summary;
 mod terms;
 mod working;
 mod writer;
@@ -64,9 +68,10 @@ pub use payload::{
     PayloadBudget, PayloadCapacity, PayloadCheck, PayloadDamage, PayloadRefusal,
     PayloadResourceError, PayloadState, StoredState,
 };
+pub use profile::files::{extraction, publication};
 pub use profile::{
     ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, FilePermission, FilesCheck,
-    FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, StreamCheck,
+    FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, RollSetCheck, StreamCheck,
     WHOLE_PROFILE_CAPABILITIES,
 };
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};
@@ -75,21 +80,46 @@ pub use rdf::{
     LiteralValue, RdfFold, RowDisposition, RowFindings, SegmentDictionary, Term, TermId, ValueName,
     ValueStore,
 };
+pub use read::adjacency_sources::{AdjacencySourceProbe, AdjacencySourceRead};
+pub use read::binding_sources::{
+    BindingSourceIndex, BindingSourcePlan, BindingSourceProbe, BindingSourceRead, SourceDecision,
+    SourceIndexEntry, SourceIndexRead, SourcePlan,
+};
+pub use read::dictionary_sources::{DictionarySourceProbe, DictionarySourceRead};
+pub use read::source_selection::{
+    SourceIndexRequest, SourceSelection, SourceSelectionProbe, SourceTermProbe, select_source_index,
+};
+pub use read::source_terms::{SourceQueryTerms, SourceTermsError};
+pub use read::statement_sources::{
+    StatementComponent, StatementSourceProbe, StatementSourceRead, TripleComponent,
+};
+pub use read::summary_read::{SummaryGraphQuery, SummaryGraphScan, SummaryRead, SummaryScanError};
+pub use read::suppression_sources::SuppressionSourceRead;
+pub use read::typed_value_sources::TypedValueSourceRead;
 pub use read::{
-    BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob,
-    FileEnd, FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,
-    FrameWireResult, FramingDamage, GraphIndexCheck, ItemRefusal, LineageFinding, NestedBundleRead,
-    OpenedFile, OrderedContent, ParityRecovery, PayloadDamageReason, PayloadOutcome,
-    PayloadUnchecked, ProfileNotChecked, RdfGraph, ReadCapacity, ReadError, ReadFailure, ReadGraph,
-    ReadLabellingLimits, ReadLimits, ReadStop, ReadStopped, ReadWork, RebuildResult, RebuildState,
-    RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach, Resynchronization, SegmentDurability,
-    SegmentExtent, SkippedSegment, SourceReadFailure, StageTag, StateFold, StoppedChild,
-    UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob, Visibility,
-    WholeFileRead, detect_generation_with_capacity, read, read_second_only_with_file_outcome,
-    read_v2_with_failed_source, read_with_file_outcome, read_with_inputs, read_with_limits,
+    AttachmentRead, AttachmentStatus, BindingCoverage, BindingQuery, BindingSelection, BlobEntry,
+    BudgetResource, BundleCheck, BundleWriteProblem, DefinitionOccurrence, DefinitionQuery,
+    DefinitionSelection, DetectionCapacity, ExternalBlob, FileEnd, FileFinding, FrameRecordFinding,
+    FrameRecordParts, FrameSignatures, FrameWireFindings, FrameWireResult, FramingDamage,
+    GraphIndexCheck, ItemRefusal, LineageFinding, NestedBundleRead, OpenedFile, OrderedContent,
+    ParityRecovery, PayloadDamageReason, PayloadOutcome, PayloadUnchecked, ProfileNotChecked,
+    RdfGraph, ReadCapacity, ReadError, ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits,
+    ReadStop, ReadStopped, ReadWork, RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener,
+    ResyncPast, ResyncReach, Resynchronization, SegmentDurability, SegmentExtent, SkippedSegment,
+    SourceReadFailure, SourceRestriction, StageTag, StateFold, StoppedChild, SubstringCoverage,
+    SubstringDecision, SubstringPlan, SubstringPlanBatchError, SubstringProbe, SubstringSearch,
+    SubstringTarget, SubstringVisit, UncommittedTail, UnopenedFile, UnprotectedTail,
+    UnreferencedUnit, VerifiedBlob, Visibility, WholeFileRead, WholeSubstringRead,
+    detect_generation_with_capacity, read, read_core_with_dispatch, read_core_with_file_outcome,
+    read_profile_with_dispatch, read_second_only_with_file_outcome, read_v2_with_failed_source,
+    read_with_file_outcome, read_with_inputs, read_with_limits,
     read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
-pub(crate) use read::{ConversionRead, ReportError};
+pub(crate) use read::{ConversionRead, ReportError, observe as observe_work};
+pub use read::{
+    StatementMatches, StatementOccurrence, StatementPattern, StatementQuery, StatementQueryRead,
+    StatementRestriction, StatementTest,
+};
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
 pub use segment::{SegmentCheckError, SegmentFrame, SegmentVerifier};
 pub use signature::{
@@ -100,21 +130,29 @@ pub use sparse::{
     RangeAnswer, RangeContent, RangeGraph, RangeQuery, RangeReadError, RangeReason, RangeRow,
     RangeScope, RangeTarget, RangeTerm, RangeUnit, read_range, read_range_with_limits,
 };
+pub use summary::{
+    MembershipFilter, SummaryClaim, SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest,
+    TermKey, TermKeyForm, UnitFilter, UnitFilterError, binding_referent_key, binding_term_key,
+    blob_declaration_key, select_summaries, unit_keys,
+};
 pub use terms::{
     ContentError, DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermOrder,
     TermReservation, TermText, TermsHeader, TypedValue, ValueReference,
 };
 pub use writer::{
-    AppendOutcome, CanonicalBlob, CheckedAppend, CheckedAppendError, CoSignError, Compaction,
-    CompactionOutcome, CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob,
-    ContainerExportCommits, ContainerWriteError, DedicatedAppend, DisplacedAppend,
-    FilesAppendError, FilesBlob, FilesWriteProblem, FilterLayout, FrameCompression, FramePosition,
-    LiveLine, LiveTerm, OrphanClose, OrphanCloseError, PackMember, PackWritten, PayloadReuse,
-    ReuseCounters, ReuseRetained, SegmentWriteError, SegmentWriter, SignatureWriteError,
-    TermHandle, TermTableBound, append_checked, append_checked_with, append_container_export,
-    append_cosigned_commit, append_cosigned_commit_with_mode, append_dedicated_checked,
-    append_files_segment, close_orphan, compact, compact_segment, compact_with, rdf_segment_bytes,
-    write_canonical_segment, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
+    AppendOutcome, BlobIndex, BlobIndexes, BlobSegmentOptions, CanonicalBlob, CheckedAppend,
+    CheckedAppendError, CoSignError, Compaction, CompactionOutcome, CompactionStop,
+    CompositeSigning, CompressionLevelError, ContainerBlob, ContainerExportCommits,
+    ContainerWriteError, DedicatedAppend, DisplacedAppend, FilesAppendError, FilesBlob,
+    FilesWriteProblem, FilterLayout, FrameCompression, FramePosition, LiveLine, LiveTerm,
+    Membership, OrphanClose, OrphanCloseError, PackMember, PackWritten, PayloadReuse, PostingGroup,
+    ReuseCounters, ReuseRetained, SegmentSummary, SegmentWriteError, SegmentWriter,
+    SignatureWriteError, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryLaw,
+    TermHandle, TermTableBound, ValueRange, append_checked, append_checked_with,
+    append_container_export, append_cosigned_commit, append_cosigned_commit_with_inputs,
+    append_cosigned_commit_with_mode, append_dedicated_checked, append_files_segment, close_orphan,
+    compact, compact_segment, compact_with, rdf_segment_bytes, write_canonical_segment,
+    write_indexed_blob_segment, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
     write_rdf_segment,
 };
 
