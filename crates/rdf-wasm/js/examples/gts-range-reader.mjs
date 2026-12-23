@@ -27,7 +27,7 @@ export async function withGtsRanges(members, operation) {
   const buffer = new SharedArrayBuffer(4 + 1024 * 1024);
   const state = new Int32Array(buffer, 0, 1);
   const worker = new Worker(new URL("./gts-range-fetch.mjs", import.meta.url), { type: "module" });
-  const { port1, port2 } = new MessageChannel();
+  let port;
   let credit = 16n * 1024n * 1024n;
   let calls = 256;
   let active = true;
@@ -42,7 +42,7 @@ export async function withGtsRanges(members, operation) {
     }
     credit -= length;
     Atomics.store(state, 0, 0);
-    port1.postMessage({ resource, start, length, buffer });
+    port.postMessage({ resource, start, length, buffer });
     if (Atomics.wait(state, 0, 0, 15000) === "timed-out") {
       active = false;
       worker.terminate();
@@ -58,18 +58,25 @@ export async function withGtsRanges(members, operation) {
   let timer;
   try {
     // Starting a nested worker can require the parent's event loop.
-    // Let the fetch side acknowledge startup before the first blocking read.
-    await new Promise((resolve, reject) => {
+    // The private port arrives only after the fetch worker can receive reads.
+    port = await new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(new Error("GTS reader failed to start")), 15000);
       worker.onerror = event => reject(new Error(event.message));
-      port1.onmessage = resolve;
-      worker.postMessage(port2, [port2]);
+      worker.onmessageerror = () => reject(new Error("GTS reader startup message failed"));
+      worker.onmessage = ({ ports }) => {
+        if (ports.length !== 1) reject(new Error("expected one GTS reader port"));
+        else resolve(ports[0]);
+      };
     });
+    clearTimeout(timer);
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.onmessageerror = null;
     return await operation(read);
   } finally {
     clearTimeout(timer);
-    port1.close();
     active = false;
+    port?.close();
     worker.terminate();
   }
 }

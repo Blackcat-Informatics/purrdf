@@ -658,6 +658,8 @@ const answer = await withGtsRanges(members, read =>
 );
 ```
 
+Each operation starts a dedicated fetch worker. It transfers a private
+message port to the query worker and accepts reads only on that channel.
 The operation can return a value or a promise. The reader closes when
 that operation succeeds or fails. Each call to `read` is synchronous.
 The example allows one request at a time, up to 256 requests, 1 MiB per

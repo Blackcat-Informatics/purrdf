@@ -589,7 +589,7 @@ mod tests {
                     assert!(matches!(actual.solutions.scans(), [Scan::Native(_)]));
                 }
                 (ShardResult::Ask(Some((truth, _))), SparqlResult::Boolean(value)) => {
-                    assert_eq!(truth, value)
+                    assert_eq!(truth, value);
                 }
                 other => panic!("{body} returned incompatible answers {other:?}"),
             }

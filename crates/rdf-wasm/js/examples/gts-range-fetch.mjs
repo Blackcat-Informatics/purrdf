@@ -49,7 +49,12 @@ async function answer({ data }) {
   }
 }
 
-self.onmessage = ({ data: port }) => {
-  port.onmessage = answer;
-  port.postMessage("ready");
-};
+if (!globalThis.crossOriginIsolated || typeof DedicatedWorkerGlobalScope !== "function" ||
+    !(self instanceof DedicatedWorkerGlobalScope)) {
+  throw new Error("GTS range fetches need an isolated dedicated worker");
+}
+
+// Only the creator receives the endpoint. No global listener accepts requests.
+const { port1, port2 } = new MessageChannel();
+port1.onmessage = answer;
+self.postMessage(null, [port2]);
