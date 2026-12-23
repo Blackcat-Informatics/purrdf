@@ -8,6 +8,19 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 
 ## Automatic
 
+- **Schema import failures.** The JSON reader's refusal stays inline, with
+  its original byte offset and allocation cause. Only the first `detail()`
+  call retains a formatted string. Inspection borrows the native payload.
+
+- **Rule grouping.** The group guard probes Datalog partitions with the
+  available predicate, subject and object bindings. Each input solution
+  retains its inner mappings through the aggregate folds. Probes after a
+  group or assignment consume its results in authored order. Patterns
+  before either element keep the native clause join plan. Sorted binding
+  vectors give equal solutions a common hash and admit growth and term
+  copies through the storage interface. Explanations retain contributing
+  row identifiers in pattern order when proof recording is active.
+
 - **Pattern validation.** Short regular expressions share an immutable
   program across parallel workers. Boolean bitset searches use no per-worker
   cache. Message substitutions write captures directly to the output.
@@ -57,7 +70,9 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   bytes. Verified import parses those bytes again and checks the package
   against a fresh emission. Standalone emitters borrow the source during
   validation and rendering. Only a successful package that needs the
-  source pays for a copy.
+  source pays for a copy. Catalog errors carry the JSON reader error and
+  byte offset inline. The four emitters borrow the original cause during
+  inspection. LinkML caches the catalog message on demand for `detail()`.
 - **Schema coverage memory.** `SchemaCompileRequest::with_coverage_memory_limit(bytes)`
   bounds the class/property coverage relation. The builder counts the cells and the
   provenance they hold from the facts alone, before it allocates any cell or row, and
@@ -319,6 +334,13 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
 
 
 ## Trade-offs
+
+SPARQL rule preflight keeps the original parser or IRI error in fallible
+storage. Each rule carries its combined document index. A rejected cycle
+retains locations for its member rules. Missing and duplicate table entries
+retain only the key and the applicable indices. Inspection borrows those
+fields and the nested error. Table resolution borrows each imported text
+and uses the resolved IRI list to identify unused entries.
 
 - Prepared state costs memory per retained `PreparedShapes`; per-snapshot bindings are small
   but hold their dataset.

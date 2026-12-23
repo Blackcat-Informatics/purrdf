@@ -120,9 +120,9 @@ pub use pack::{
 pub use paged::{
     CanonicalPagedError, CountingDemandProvider, InMemoryPageProvider, PageFault, PageFaultKind,
     PageGeneration, PageId, PageMaterialization, PagePart, PageProvider, PageReadCause,
-    PageTranslation, PagedDataset, PagedFreezeError, PagedQuadOverlap, PagedQuadTable,
-    PagedQueryError, PagedQueryEvidence, PagedQueryLimits, PagedQueryView, PagedStack,
-    PagedStackError, PagedStackEvidence, PagedStackQueryView, PagedStackSnapshot,
+    PageSummaryError, PageTranslation, PagedDataset, PagedFreezeError, PagedQuadOverlap,
+    PagedQuadTable, PagedQueryError, PagedQueryEvidence, PagedQueryLimits, PagedQueryView,
+    PagedStack, PagedStackError, PagedStackEvidence, PagedStackQueryView, PagedStackSnapshot,
     PagedStackSnapshotError, PartsCodecError, StackPageOrigin, StackSource, SubsetPageProvider,
     canonical_paged_seal,
 };

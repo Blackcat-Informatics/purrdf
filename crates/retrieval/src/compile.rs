@@ -3203,7 +3203,7 @@ fn emit_query(
     // Which position that is comes from the placement itself rather than from a second
     // reading of the declaration, so the number in the emitted call is the one
     // `RenderedQuery::text` computes and never a copy of it.
-    let arguments = render_slots(invocation).map_err(|error| unrenderable(binding, &error))?;
+    let arguments = render_slots(invocation).map_err(|error| unrenderable(binding, error))?;
     let (subject_arguments, object_arguments) = arguments.split_at(subject);
     Ok(RenderedQuery {
         rank: match declaration.rank_source {
@@ -3240,14 +3240,11 @@ fn malformed(binding: &ProducerBinding, what: &str) -> AdmissionError {
 /// [`place`](crate::matching::place) proves every slot it fills renders, so reaching
 /// this means the registry moved between the two calls; it is reported on the same
 /// dimension because it is the same claim.
-fn unrenderable(binding: &ProducerBinding, error: &RenderError) -> AdmissionError {
+fn unrenderable(binding: &ProducerBinding, error: RenderError) -> AdmissionError {
     match Iri::parse(&binding.producer) {
-        Ok(producer) => AdmissionError::UnsatisfiablePlacement {
+        Ok(producer) => AdmissionError::Rendering {
             producer: Box::new(producer),
-            rule: "unrenderable",
-            detail: error.to_string(),
-            invocation: None,
-            declared: Vec::new(),
+            cause: error,
         },
         Err(invalid) => AdmissionError::MalformedPlan {
             reason: format!("plan binds invalid producer IRI {invalid}"),

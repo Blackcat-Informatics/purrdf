@@ -215,12 +215,11 @@ pub struct RulesOutcome {
 /// # Errors
 ///
 /// [`ShapesError::Imports`] when the shapes graph's `owl:imports` closure is not in hand
-/// or its import table cannot be used. Otherwise [`ShapesError::Invalid`]: neither or
-/// both rule sources named; a shapes-graph IRI that names no graph, or one named beside a
-/// SPARQL 1.2 RL rule set; a document that does not parse; a rule set that is
-/// ill-formed, unstratifiable or fails during execution; a rule-evaluation limit
-/// passed; a SPARQL 1.2 RL `IMPORTS` the import table does not supply, or a table
-/// entry its import closure never names.
+/// or its import table cannot be used. [`ShapesError::RuleAdmission`] reports
+/// conflicting or missing rule sources and a shapes graph name supplied with
+/// SPARQL rules. [`ShapesError::Srl`] preserves rule preflight failures.
+/// Other [`ShapesError`] variants report invalid data or shapes graphs, execution
+/// failures, exceeded limits and storage refusals.
 pub fn apply_rules_to_ntriples(request: &RulesRequest<'_>) -> Result<RulesOutcome, ShapesError> {
     apply_rules_with(request, CoordinateInputs::default(), run_rules_with_options)
 }
@@ -335,35 +334,22 @@ fn rule_inputs(
             request.shapes_graph,
             &ShapesImports::from_turtle(request.imports)?,
         )?)),
-        (None, Some(_)) if request.shapes_graph.is_some() => {
-            return Err(ShapesError::Invalid(
-                "a shapes-graph IRI names the graph a SHACL shapes graph's rules see the shapes \
-                 graph under, and a SPARQL 1.2 RL rule set has no shapes graph; drop it, or run \
-                 a SHACL shapes graph"
-                    .to_owned(),
-            ));
+        (None, Some(text)) => {
+            if let Some(graph) = request.shapes_graph {
+                return Err(ShapesError::graph_on_srl(graph));
+            }
+            RuleInput::Srl(
+                check_rules(
+                    text,
+                    request.srl_base,
+                    request.imports,
+                    srl::CheckLevel::Stratified,
+                )?
+                .into_document(),
+            )
         }
-        (None, Some(text)) => RuleInput::Srl(
-            check_rules(
-                text,
-                request.srl_base,
-                request.imports,
-                srl::CheckLevel::Stratified,
-            )?
-            .into_document(),
-        ),
-        (None, None) => {
-            return Err(ShapesError::Invalid(
-                "no rule source: name a SHACL shapes graph or a SPARQL 1.2 RL rule set".to_owned(),
-            ));
-        }
-        (Some(_), Some(_)) => {
-            return Err(ShapesError::Invalid(
-                "two rule sources: a SHACL shapes graph and a SPARQL 1.2 RL rule set are two \
-                 rule sets, and neither specification defines running them as one; name one"
-                    .to_owned(),
-            ));
-        }
+        (None, None) => return Err(ShapesError::missing_rule_source()),
+        (Some(_), Some(_)) => return Err(ShapesError::conflicting_rule_sources()),
     };
     Ok((data, rules))
 }
@@ -377,17 +363,15 @@ fn rule_inputs(
 ///
 /// # Errors
 ///
-/// [`ShapesError::Invalid`] carrying the [`srl::SrlError`] text, which names the stage that
-/// refused: a syntax error, an import the table does not supply or an entry it never
-/// reaches, an ill-formed rule, a rule set that cannot be stratified.
+/// [`ShapesError::Srl`] preserves the syntax, import, well-formedness or stratification
+/// refusal. [`ShapesError::Storage`] reports failure to retain the cause.
 pub fn check_rules(
     srl_text: &str,
     srl_base: Option<&str>,
     imports: &ShapesImportList<'_>,
     level: srl::CheckLevel,
 ) -> Result<srl::CheckedRuleSet, ShapesError> {
-    srl::check(srl_text, srl_base, imports, level)
-        .map_err(|error| ShapesError::Invalid(error.to_string()))
+    srl::check(srl_text, srl_base, imports, level).map_err(ShapesError::from)
 }
 
 /// The [`srl::CheckLevel`] a host spelled by name — `syntax`, `well-formed` or
@@ -395,22 +379,13 @@ pub fn check_rules(
 ///
 /// # Errors
 ///
-/// [`ShapesError::Invalid`] naming the three levels, for any other name: a level the host
-/// mistyped is refused rather than read as the default.
+/// [`ShapesError::RuleAdmission`] retains an unknown name and the accepted levels.
+/// [`ShapesError::Storage`] reports failure to retain the name or refusal.
 pub fn parse_check_level(name: Option<&str>) -> Result<srl::CheckLevel, ShapesError> {
     let Some(name) = name else {
         return Ok(srl::CheckLevel::default());
     };
-    srl::CheckLevel::from_name(name).ok_or_else(|| {
-        ShapesError::Invalid(format!(
-            "`{name}` is not a SPARQL 1.2 RL check level; name one of {}",
-            srl::CheckLevel::ALL
-                .iter()
-                .map(|level| format!("`{level}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-    })
+    srl::CheckLevel::from_name(name).ok_or_else(|| ShapesError::unknown_check_level(name))
 }
 
 /// One node-expression evaluation across the host boundary.

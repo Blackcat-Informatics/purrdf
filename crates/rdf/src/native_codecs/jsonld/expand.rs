@@ -525,12 +525,35 @@ fn validated_iri_term(iri: &str) -> Result<RdfTerm, RdfDiagnostic> {
     purrdf_iri::BaseScope::empty()
         .resolve(iri)
         .map_err(|source| {
-            RdfDiagnostic::error(
-                source.diagnostic_code(),
-                format!("invalid RDF IRI: {source}"),
-            )
+            use purrdf_lex::allocation::{Memory, Resident};
+            Memory::new(&mut Resident)
+                .format(&format_args!("invalid RDF IRI: {source}"))
+                .and_then(|message| {
+                    RdfDiagnostic::from_native_error(source.diagnostic_code(), message, source)
+                })
+                .unwrap_or_else(RdfDiagnostic::from)
         })?;
     native_iri_term(iri)
+}
+
+#[test]
+fn relative_iri_errors_keep_both_native_validation_reasons() {
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+    let relative = id_term("relative").unwrap_err();
+    let source = Capture::read(relative.native_cause().unwrap());
+    assert!(matches!(
+        source.field("reference"),
+        ErrorValue::Iri("relative")
+    ));
+    let rejected = native_iri_term("relative").unwrap_err();
+    let source = Capture::read(rejected.native_cause().unwrap());
+    assert_eq!(source.code, "sparql-parse-iri");
+    assert!(matches!(
+        source.field("lexical"),
+        ErrorValue::Iri("relative")
+    ));
+    id_term("https://example.org/absolute").unwrap();
 }
 
 fn id_term(id: &str) -> Result<RdfTerm, RdfDiagnostic> {

@@ -66,6 +66,17 @@ pub enum PageFaultKind {
     /// The provider returned data or metadata that violates the sealed page
     /// contract.
     InvalidData,
+    /// The requested ordinal lies outside this provider's table.
+    OutOfRange {
+        /// Original local index, before a stack or subset remaps the page.
+        index: usize,
+        /// Number of accessible pages.
+        count: usize,
+        /// Whether the index addressed a subset table.
+        subset: bool,
+    },
+    /// A page could not supply a certified summary.
+    Summary(super::PageSummaryError),
 }
 
 impl PageFaultKind {
@@ -73,10 +84,10 @@ impl PageFaultKind {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Provider => "provider failure",
+            Self::Provider | Self::OutOfRange { .. } => "provider failure",
             Self::StaleGeneration { .. } => "stale generation",
             Self::Stopped(cause) => cause.label(),
-            Self::InvalidData => "invalid page data",
+            Self::InvalidData | Self::Summary(_) => "invalid page data",
         }
     }
 }
@@ -88,11 +99,36 @@ pub struct PageFault {
     pub page: PageId,
     /// The typed failure category.
     pub kind: PageFaultKind,
-    /// Provider-supplied or contract-supplied diagnostic detail.
+    /// Provider-supplied or contract-supplied detail. A summary storage
+    /// refusal carries its detail in the native cause alone.
     pub message: String,
 }
 
 impl PageFault {
+    fn out_of_range(page: PageId, index: usize, count: usize, subset: bool) -> Self {
+        let prefix = if subset { "subset " } else { "" };
+        Self {
+            page,
+            kind: PageFaultKind::OutOfRange {
+                index,
+                count,
+                subset,
+            },
+            message: format!("{prefix}page index {index} out of range 0..{count}"),
+        }
+    }
+
+    pub(super) fn summary(page: PageId, error: super::PageSummaryError) -> Self {
+        Self {
+            page,
+            kind: PageFaultKind::Summary(error),
+            message: match error {
+                super::PageSummaryError::Storage(_) => String::new(),
+                other => other.to_string(),
+            },
+        }
+    }
+
     /// Construct a provider/materialization failure.
     pub fn provider(page: PageId, message: impl Into<String>) -> Self {
         Self {
@@ -150,20 +186,28 @@ impl std::fmt::Display for PageFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} materializing page {}: {}",
+            "{} materializing page {}: ",
             self.kind.label(),
             self.page.0,
-            self.message
-        )
+        )?;
+        match self.kind {
+            PageFaultKind::Summary(cause @ super::PageSummaryError::Storage(_)) => cause.fmt(f),
+            _ => f.write_str(&self.message),
+        }
     }
 }
 
-impl std::error::Error for PageFault {}
+purrdf_hash::error_sources!(PageFault,patterns Self{kind:PageFaultKind::Summary(cause),..}=>cause,);
 
 impl purrdf_hash::error::StructuredError for PageFaultKind {
     purrdf_hash::error_visit! {
         Provider => "page-provider" {},
+        OutOfRange { index, count, subset } => "page-out-of-range" {
+            "index" => Unsigned(*index as u128), "count" => Unsigned(*count as u128),
+            "subset" => Boolean(*subset),
+        },
         InvalidData => "page-invalid-data" {},
+        Summary(cause)=>"page-summary"{"cause"=>Cause(cause)},
         StaleGeneration { expected, actual } => "page-stale-generation" {
             "expected" => Unsigned(u128::from(expected.0)), "actual" => Unsigned(u128::from(actual.0)),
         },
@@ -346,12 +390,10 @@ impl PageProvider for InMemoryPageProvider {
         let index = usize::try_from(page.0).map_err(|_| {
             PageFault::invalid_data(page, "page does not address a local provider buffer")
         })?;
-        self.pages.get(index).cloned().ok_or_else(|| {
-            PageFault::provider(
-                page,
-                format!("page index {index} out of range 0..{}", self.pages.len()),
-            )
-        })
+        self.pages
+            .get(index)
+            .cloned()
+            .ok_or_else(|| PageFault::out_of_range(page, index, self.pages.len(), false))
     }
 }
 
@@ -394,12 +436,11 @@ impl PageProvider for SubsetPageProvider {
             PageFault::invalid_data(page, "page does not address a local provider buffer")
         })?;
         let Some(&original) = self.indices.get(index) else {
-            return Err(PageFault::provider(
+            return Err(PageFault::out_of_range(
                 page,
-                format!(
-                    "subset page index {index} out of range 0..{}",
-                    u64::try_from(self.indices.len()).expect("resident page count fits u64")
-                ),
+                index,
+                self.indices.len(),
+                true,
             ));
         };
         self.inner.materialize(original).map_err(|mut fault| {
@@ -470,12 +511,10 @@ impl PageProvider for CountingDemandProvider {
         let index = usize::try_from(page.0).map_err(|_| {
             PageFault::invalid_data(page, "page does not address a local provider buffer")
         })?;
-        let thunk = self.thunks.get(index).ok_or_else(|| {
-            PageFault::provider(
-                page,
-                format!("page index {index} out of range 0..{}", self.thunks.len()),
-            )
-        })?;
+        let thunk = self
+            .thunks
+            .get(index)
+            .ok_or_else(|| PageFault::out_of_range(page, index, self.thunks.len(), false))?;
         self.hits.fetch_add(1, Ordering::Relaxed);
         Ok(PageMaterialization::in_memory(thunk(), self.generation))
     }

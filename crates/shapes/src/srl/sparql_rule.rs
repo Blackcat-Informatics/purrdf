@@ -98,6 +98,7 @@ pub(crate) fn elements(construct: &str) -> Option<ElementRule> {
                 }
             }
             Element::Filter(_) | Element::Negation { .. } => {}
+            Element::Group(_) => return None,
         }
     }
 
@@ -134,6 +135,7 @@ pub(crate) fn elements(construct: &str) -> Option<ElementRule> {
         return None;
     }
     let rule = ElementRule {
+        draft: super::Draft::default(),
         head,
         body,
         data: false,

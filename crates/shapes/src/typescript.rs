@@ -170,7 +170,7 @@ impl TypeScriptPackage {
     }
 }
 
-purrdf_lex::message_error! {
+crate::schema_catalog::catalog_emitter_error! {
     /// A malformed TypeScript configuration, input schema, or declaration graph.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TypeScriptError;
@@ -232,9 +232,7 @@ pub fn emit_typescript(
     compiled: &CompiledSchema,
     config: &TypeScriptConfig,
 ) -> Result<TypeScriptPackage, TypeScriptError> {
-    EmissionInput::standalone(compiled)
-        .map_err(|error| TypeScriptError::new(error.to_string()))?
-        .emit_typescript(config)
+    EmissionInput::standalone(compiled)?.emit_typescript(config)
 }
 
 impl CompiledSchemaCatalog {
@@ -316,8 +314,7 @@ pub fn import_typescript_package(
         )));
     }
     {
-        let expected = CompiledSchemaCatalog::reparse(&package.source_schema_json)
-            .map_err(|error| TypeScriptError::new(error.to_string()))?
+        let expected = CompiledSchemaCatalog::reparse(&package.source_schema_json)?
             .emit_typescript(&package.config)?;
         if package.package_name != expected.package_name {
             return Err(TypeScriptError::new(
@@ -341,7 +338,7 @@ pub fn import_typescript_package(
         }
     }
     import_json_schema_from(TYPESCRIPT_DIALECT, &package.source_schema_json, config)
-        .map_err(|error| TypeScriptError::new(format!("TypeScript package import: {error}")))
+        .map_err(|error| TypeScriptError::import("TypeScript", error))
 }
 
 fn validate_unguarded_reference_cycles(definitions: &Object) -> Result<(), TypeScriptError> {

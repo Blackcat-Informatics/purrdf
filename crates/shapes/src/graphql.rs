@@ -352,7 +352,7 @@ impl GraphqlPackage {
     }
 }
 
-purrdf_lex::message_error! {
+crate::schema_catalog::catalog_emitter_error! {
     /// A malformed GraphQL configuration, input schema, generated name graph, or
     /// value-codec request.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,9 +376,7 @@ pub fn emit_graphql(
     compiled: &CompiledSchema,
     config: &GraphqlConfig,
 ) -> Result<GraphqlPackage, GraphqlError> {
-    EmissionInput::standalone(compiled)
-        .map_err(|error| GraphqlError::new(error.to_string()))?
-        .emit_graphql(config)
+    EmissionInput::standalone(compiled)?.emit_graphql(config)
 }
 
 impl CompiledSchemaCatalog {
@@ -470,8 +468,7 @@ pub fn import_graphql_package(
         )));
     }
     {
-        let expected = CompiledSchemaCatalog::reparse(&package.catalog.source)
-            .map_err(|error| GraphqlError::new(error.to_string()))?
+        let expected = CompiledSchemaCatalog::reparse(&package.catalog.source)?
             .emit_graphql(&package.config)?;
         if package.schema_name != expected.schema_name {
             return Err(GraphqlError::new(
@@ -495,7 +492,7 @@ pub fn import_graphql_package(
         }
     }
     import_json_schema_from(GRAPHQL_DIALECT, &package.catalog.source, config)
-        .map_err(|error| GraphqlError::new(format!("GraphQL package import: {error}")))
+        .map_err(|error| GraphqlError::import("GraphQL", error))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3301,6 +3298,29 @@ mod tests {
         let package = emit_graphql(&compiled, &config()).expect("emit");
         assert_eq!(package.source_schema_json(), compiled.schema_json);
         let imported = import_graphql_package(&package, &import_config()).expect("import");
+        let unknown = SchemaImportConfig::new(
+            Namespaces::new(
+                "other",
+                &[("other".into(), "https://example.org/other/".into())],
+            )
+            .unwrap(),
+            import_config().datatypes().clone(),
+        );
+        let direct =
+            import_json_schema_from(GRAPHQL_DIALECT, package.source_schema_json(), &unknown)
+                .unwrap_err();
+        let rejected = import_graphql_package(&package, &unknown).unwrap_err();
+        assert_eq!(
+            std::error::Error::source(&rejected)
+                .unwrap()
+                .downcast_ref::<crate::SchemaImportError>(),
+            Some(&direct)
+        );
+        let fields = purrdf_testkit::error_capture::Capture::read(&rejected);
+        assert_eq!(
+            fields.child("cause").code,
+            purrdf_testkit::error_capture::Capture::read(&direct).code
+        );
         assert!(
             imported.losses.is_empty(),
             "{}",

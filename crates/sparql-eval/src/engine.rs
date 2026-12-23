@@ -5790,7 +5790,7 @@ pub(crate) fn source_read_diagnostic(error: impl std::fmt::Display) -> RdfDiagno
 
 /// Keep evaluator failures allocation-free until the operational checkpoint has
 /// had the first opportunity to publish its original typed cause.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum EvaluationFailure {
     /// Existing semantic diagnostic supplied by a caller or resident boundary.
     Diagnostic(RdfDiagnostic),

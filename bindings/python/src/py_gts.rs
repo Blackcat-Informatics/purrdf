@@ -74,13 +74,6 @@ pub(crate) fn native_gts_error(error: impl purrdf_lex::error::NativeError + 'sta
     })
 }
 
-/// Build a frozen [`RdfDataset`] from a flat native quad list (verbatim, no RDF 1.2
-/// statement-layer fold). Used so the production [`RdfBundle`] carries the actual hot
-/// graph (not a placeholder) while it gates the artifact index.
-fn dataset_from_quads(quads: &[RdfQuad]) -> Result<std::sync::Arc<RdfDataset>, String> {
-    flat_dataset_from_quads(quads).map_err(|error| error.to_string())
-}
-
 /// Assemble the self-describing S3 [`RdfBundle`] from the slice-artifact rows and
 /// the parsed base graph, hard-fail `validate()` it, and return the artifact bytes
 /// as content-addressed [`BlobRow`]s to embed.
@@ -94,10 +87,10 @@ fn dataset_from_quads(quads: &[RdfQuad]) -> Result<std::sync::Arc<RdfDataset>, S
 fn assemble_slice_bundle(
     base_quads: &[RdfQuad],
     rows: &[SliceArtifactRow],
-) -> Result<Vec<BlobRow>, String> {
+) -> PyResult<Vec<BlobRow>> {
     const SNAPSHOT_SEGMENT: usize = 0;
 
-    let dataset = dataset_from_quads(base_quads)?;
+    let dataset = flat_dataset_from_quads(base_quads).map_err(native_gts_error)?;
     let provenance = DatasetProvenance::new();
     let mut bundle = RdfBundle::new(dataset, provenance);
 
@@ -107,7 +100,7 @@ fn assemble_slice_bundle(
         let unit = bundle
             .provenance
             .register_unit(row.slice_iri.clone(), OriginKind::Source)
-            .map_err(|error| error.to_string())?;
+            .map_err(native_gts_error)?;
         bundle.add_unit(
             unit,
             UnitMetadata::new(row.slice_iri.clone(), row.slice_name.clone()),
@@ -116,7 +109,7 @@ fn assemble_slice_bundle(
         let artifact = bundle
             .provenance
             .register_artifact(row.logical_path.clone())
-            .map_err(|error| error.to_string())?;
+            .map_err(native_gts_error)?;
         bundle.add_artifact(
             artifact,
             unit,
@@ -143,7 +136,7 @@ fn assemble_slice_bundle(
     }
 
     // HARD-fail on any structural violation BEFORE serialization (no-optionality).
-    bundle.validate().map_err(|e| e.to_string())?;
+    bundle.validate().map_err(native_gts_error)?;
     Ok(blob_rows)
 }
 
@@ -758,8 +751,7 @@ fn compile_gts_core(
             // The bundle assembler still consumes a flat quad list for its hot
             // dataset; re-parse the base here (only when slice artifacts are present).
             let flat_base = parse_rdf(base_bytes, base_format, sources.document_base)?;
-            let bundle_blobs =
-                assemble_slice_bundle(&flat_base, &slice_rows).map_err(PyValueError::new_err)?;
+            let bundle_blobs = assemble_slice_bundle(&flat_base, &slice_rows)?;
             all_doc_blobs.extend(bundle_blobs);
         }
 

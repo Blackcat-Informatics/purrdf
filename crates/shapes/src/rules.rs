@@ -455,9 +455,7 @@ impl RuleDatasetLaw {
             && let Some(id) = original.term_id_by_iri(iri)
             && original.named_graphs().any(|graph| graph == id)
         {
-            return Err(
-                format!("input graph <{iri}> conflicts with the reserved base graph").into(),
-            );
+            return Err(crate::error::ShapesError::reserved_base_graph("input", iri));
         }
         Ok(())
     }
@@ -1031,7 +1029,7 @@ impl RuleExecutionError {
             RulesError::LimitExceeded(_) | RulesError::Stopped { .. } => {
                 crate::error::FailureClass::Processor
             }
-            RulesError::Failed(_) | RulesError::WellFormedness(_) => {
+            RulesError::Failed(_) | RulesError::WellFormedness(_) | RulesError::Schedule { .. } => {
                 crate::error::FailureClass::Evaluation
             }
         }
@@ -1052,6 +1050,13 @@ impl std::error::Error for RuleExecutionError {
 /// failure, as the engine's diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RulesError {
+    /// A native Datalog compilation, scheduling or execution refusal.
+    Schedule {
+        /// Human-readable diagnostic with authored rule names.
+        detail: String,
+        /// Original rule indices, evidence and refusal operands.
+        cause: Box<purrdf_datalog::seminaive::EvalError>,
+    },
     /// Original violated rule condition and native operands.
     WellFormedness(srl::ir::WellFormednessError),
     /// Executed contexts retained beside the original failure.
@@ -1075,6 +1080,7 @@ impl purrdf_hash::error::StructuredError for RulesError {
         Shapes(cause) => "shacl-rules-shapes" { "cause" => Cause(cause) },
         LimitExceeded(cause) => "shacl-rules-limit-exceeded" { "cause" => Cause(cause.as_ref()) },
         Stopped { cause } => "shacl-rules-stopped" { "cause" => Cause(cause.as_ref()) },
+        Schedule { detail, cause } => "shacl-rules-schedule" { "detail" => Message(detail), "cause" => Cause(cause.as_ref()) },
         WellFormedness(cause) => "shacl-rules-well-formedness" { "cause" => Cause(cause) },
         Failed(message) => "shacl-rules-failed" { "message" => Text(message) },
     }
@@ -1137,7 +1143,10 @@ impl std::fmt::Display for RulesError {
             Self::LimitExceeded(limit) => write!(f, "SHACL rules did not complete: {limit}"),
             Self::Stopped { cause } => cause.fmt(f),
             Self::WellFormedness(error) => error.fmt(f),
-            Self::Failed(message) => f.write_str(message),
+            Self::Failed(message)
+            | Self::Schedule {
+                detail: message, ..
+            } => f.write_str(message),
         }
     }
 }
@@ -1148,7 +1157,7 @@ impl std::error::Error for RulesError {
             Self::Execution(error) => Some(error.as_ref()),
             Self::Shapes(error) => Some(error),
             Self::LimitExceeded(error) => Some(error.as_ref()),
-            Self::Stopped { cause } => Some(cause.as_ref()),
+            Self::Stopped { cause } | Self::Schedule { cause, .. } => Some(cause.as_ref()),
             Self::WellFormedness(error) => Some(error),
             Self::Failed(_) => None,
         }
@@ -1361,11 +1370,7 @@ pub fn run_rules_with_options(
             data,
             &srl::InferOptions::from_rules(options.clone()),
         )
-        .map_err(|error| match error {
-            srl::SrlError::Execution(error) => crate::error::ShapesError::RuleExecution(error),
-            srl::SrlError::Shapes(error) => error,
-            error => crate::error::ShapesError::Srl(Box::new(error)),
-        }),
+        .map_err(crate::error::ShapesError::from),
     }
 }
 
@@ -2755,10 +2760,7 @@ impl OriginalRuleBase<'_> {
                 if let Some(iri) = law.base_graph_iri()
                     && view.has_rule_base_collision(iri)
                 {
-                    return Err(format!(
-                        "input graph <{iri}> conflicts with the reserved base graph"
-                    )
-                    .into());
+                    return Err(crate::error::ShapesError::reserved_base_graph("input", iri));
                 }
                 Ok(())
             }

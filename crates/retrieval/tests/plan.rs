@@ -2247,7 +2247,7 @@ fn every_plan_refusal_has_its_own_pinned_name() {
             ceiling: 2,
         },
         PlanError::RegistryDeclaration {
-            message: "panicked".to_owned(),
+            cause: purrdf_sparql_eval::EvalError::WorkspaceBoundOverflow,
         },
         PlanError::Truncated { offset: 0 },
         PlanError::InvalidTag {

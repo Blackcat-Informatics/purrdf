@@ -1617,6 +1617,32 @@ impl PurrdfSrlCheckLevel {
     }
 }
 
+#[derive(Debug)]
+struct UnknownCheckLevel(i32);
+
+impl std::fmt::Display for UnknownCheckLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is not a PurrdfSrlCheckLevel: pass PURRDF_SRL_CHECK_LEVEL_SYNTAX (0), \
+             PURRDF_SRL_CHECK_LEVEL_WELL_FORMED (1) or PURRDF_SRL_CHECK_LEVEL_STRATIFIED (2)",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownCheckLevel {}
+
+impl purrdf_hash::error::StructuredError for UnknownCheckLevel {
+    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+        visitor.variant("srl-unknown-c-check-level");
+        visitor.value(
+            Some("level"),
+            purrdf_hash::error::ErrorValue::Signed(i128::from(self.0)),
+        );
+    }
+}
+
 /// Check a SPARQL 1.2 RL rule set. Native-testable, pointer-free core of
 /// [`purrdf_shacl_check_rules`]: the work is [`check_rules`], and the answer is the
 /// checked rule set's one-line summary.
@@ -1625,14 +1651,12 @@ fn check_rules_summary(
     srl_base: Option<&str>,
     level: i32,
     imports: &[(&str, &str)],
-) -> Result<String, ShapesError> {
-    let level = PurrdfSrlCheckLevel::from_raw(level).ok_or_else(|| {
-        ShapesError::Invalid(format!(
-            "{level} is not a PurrdfSrlCheckLevel: pass PURRDF_SRL_CHECK_LEVEL_SYNTAX (0), \
-             PURRDF_SRL_CHECK_LEVEL_WELL_FORMED (1) or PURRDF_SRL_CHECK_LEVEL_STRATIFIED (2)"
-        ))
-    })?;
-    check_rules(srl, srl_base, imports, level).map(|checked| checked.summary())
+) -> Result<String, PurrdfError> {
+    let level = PurrdfSrlCheckLevel::from_raw(level)
+        .ok_or_else(|| PurrdfError::native_shacl(UnknownCheckLevel(level)))?;
+    check_rules(srl, srl_base, imports, level)
+        .map(|checked| checked.summary())
+        .map_err(PurrdfError::shapes)
 }
 
 /// Check a SPARQL 1.2 RL rule set WITHOUT evaluating it — the grammar, the `IMPORTS`
@@ -1688,8 +1712,7 @@ pub unsafe extern "C" fn purrdf_shacl_check_rules(
                 opt_cstr_to_str(srl_base_iri)?,
                 level,
                 &imports,
-            )
-            .map_err(PurrdfError::shapes)?;
+            )?;
             *out_summary = into_handle(PurrdfBuffer::from(summary.into_bytes()));
             Ok(PurrdfStatus::Ok)
         })
@@ -5058,6 +5081,34 @@ ex:S a sh:NodeShape ; sh:targetClass ex:Person ; ex:marker ex:secret ;
                 );
                 if status != PurrdfStatus::Ok as i32 {
                     assert!(summary.is_null(), "a refusal writes no summary");
+                    let native = crate::error::purrdf_error_native_cause_json(error);
+                    assert!(!native.is_null());
+                    let record = std::ffi::CStr::from_ptr(native).to_str().expect("UTF-8");
+                    let record = purrdf_lex::json::read(record).expect("native JSON");
+                    if PurrdfSrlCheckLevel::from_raw(level).is_none() {
+                        assert_eq!(record["code"].as_str(), Some("srl-unknown-c-check-level"));
+                        let field = &record["fields"]["level"];
+                        assert_eq!(field["kind"].as_str(), Some("signed"));
+                        assert_eq!(field["value"].as_str(), Some(level.to_string().as_str()));
+                    } else {
+                        assert_eq!(record["code"].as_str(), Some("shapes-srl"));
+                        let cause = &record["fields"]["cause"]["value"];
+                        match cause["code"].as_str() {
+                            Some("srl-import") => assert_eq!(
+                                cause["fields"]["iri"]["value"].as_str(),
+                                Some("http://example.org/more")
+                            ),
+                            Some("srl-stratification") => assert_eq!(
+                                cause["fields"]["rule"]["value"]["fields"]["line"]["value"]
+                                    .as_str(),
+                                Some("2")
+                            ),
+                            Some("srl-syntax") => {
+                                assert_eq!(cause["fields"]["offset"]["value"].as_str(), Some("6"))
+                            }
+                            _ => panic!("unexpected native cause {cause}"),
+                        }
+                    }
                     return Err(take_error(error));
                 }
                 Ok(take_text(summary))
@@ -5084,7 +5135,7 @@ ex:S a sh:NodeShape ; sh:targetClass ex:Person ; ex:marker ex:secret ;
         let cyclic = "PREFIX ex: <http://example.org/ns#>\n\
             RULE { ?x ex:p ex:z } WHERE { ?x ex:q ex:o NOT { ?x ex:p ex:z } }\n";
         let acyclic = "PREFIX ex: <http://example.org/ns#>\n\
-            RULE { ?x ex:p ex:z } WHERE { ?x ex:q ex:o NOT { ?x ex:r ex:z } }\n";
+            RULE { ex:x ex:p ?n } WHERE GROUND { GROUP { ?s ex:p ?o } [ ?n := COUNT(*) ] }\n";
         for (level, name) in [
             (PurrdfSrlCheckLevel::Syntax, "syntax"),
             (PurrdfSrlCheckLevel::WellFormed, "well-formed"),
@@ -5104,7 +5155,7 @@ ex:S a sh:NodeShape ; sh:targetClass ex:Person ; ex:marker ex:secret ;
                 .starts_with("SPARQL 1.2 RL syntax error")
         );
         assert!(
-            run(acyclic, 3, 0)
+            run(acyclic, i32::MIN, 0)
                 .expect_err("no such level")
                 .contains("is not a PurrdfSrlCheckLevel")
         );

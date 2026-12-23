@@ -648,6 +648,31 @@ pub fn try_parse_with_memory<S: purrdf_lex::allocation::Admission + ?Sized>(
     }
 }
 
+/// Native parser refusal accompanying an invalid XSD lexical form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LexicalCause {
+    /// The standard floating-point parser rejected the digits.
+    Float(std::num::ParseFloatError),
+    /// The hexadecimal parser rejected the length or a digit.
+    Hex(purrdf_hash::hex::HexError),
+}
+
+impl LexicalCause {
+    fn native(&self) -> &(dyn purrdf_hash::error::NativeError + 'static) {
+        match self {
+            Self::Float(error) => error,
+            Self::Hex(error) => error,
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for LexicalCause {
+    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+        self.native().visit(visitor);
+    }
+}
+
 /// A failure to map a lexical form into the XSD value space. Malformed input is a
 /// hard error (never a silent default), per the project's no-optionality rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -661,6 +686,8 @@ pub enum XsdError {
         lexical: String,
         /// A short, stable explanation.
         reason: &'static str,
+        /// The original parser refusal when the lexical check has one.
+        cause: Option<LexicalCause>,
     },
     /// The lexical form is well-formed but exceeds a genuinely bounded target
     /// (for example, a derived integer subtype or a calendar year). Arbitrary
@@ -713,8 +740,9 @@ pub enum XsdError {
 
 impl purrdf_hash::error::StructuredError for XsdError {
     purrdf_hash::error_visit! {
-        InvalidLexical { datatype, lexical, reason } => "xsd-invalid-lexical" {
+        InvalidLexical { datatype, lexical, reason, cause } => "xsd-invalid-lexical" {
             "datatype" => Iri(datatype.iri()), "lexical" => Text(lexical), "reason" => Text(reason),
+            "cause" => Value(cause.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
         },
         OutOfRange { datatype, lexical, reason } => "xsd-out-of-range" {
             "datatype" => Iri(datatype.iri()), "lexical" => Text(lexical), "reason" => Text(reason),
@@ -735,6 +763,7 @@ impl XsdError {
             datatype,
             lexical: lexical.to_owned(),
             reason,
+            cause: None,
         }
     }
 }
@@ -934,6 +963,7 @@ impl XsdError {
                 datatype,
                 lexical,
                 reason,
+                ..
             } => (
                 "xsd-invalid-lexical",
                 "invalid lexical form {lexical:?} for <{datatype}>: {reason}",
@@ -1007,4 +1037,8 @@ impl std::fmt::Display for XsdError {
     }
 }
 
-impl std::error::Error for XsdError {}
+purrdf_hash::error_sources!(XsdError, patterns
+    Self::InvalidLexical { cause: Some(cause), .. } => cause.native(),
+    Self::Exact(cause) => cause,
+    Self::Storage(cause) => cause,
+);

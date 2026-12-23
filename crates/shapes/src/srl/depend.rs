@@ -3,15 +3,9 @@
 
 //! SPARQL 1.2 RL rule dependencies, decided on the rule-set IR.
 //!
-//! SPARQL 1.2 RL §4.3: "Rule R1 depends on R2 if any triple pattern in the body of R1,
-//! whether as a triple pattern element or inside a negation element, depends on a triple
-//! template in the head of R2", where "A triple pattern matches a triple template if the
-//! triple template can generate a triple that matches the triple pattern", "If a variable
-//! is used more then once in a triple template or triple pattern, then the same RDF term
-//! is used as the replacement", and the replacement reaches "variables inside triple
-//! terms". The dependency is CLOSED when "A triple pattern occurring inside a negation
-//! element of R1 matches a triple template in the rule head of R2" or "Rule R1 depends on
-//! rule R2 and R1 is a run-once rule".
+//! SPARQL 1.2 RL §4.3 closes dependencies through negation, grouping and
+//! run-once rules. A pattern depends on every head template that can generate
+//! a matching triple, including the constraints imposed by repeated variables.
 //!
 //! The decision is made here rather than on the lowered clauses because a triple term
 //! with variables is, in a clause, an opaque guard variable (the guard takes the term
@@ -24,15 +18,8 @@
 //!
 //! # Patterns that match the base graph only
 //!
-//! A pattern of a `WHERE DATA` body or of a `NOT DATA` element is matched against the
-//! base graph alone — SPARQL 1.2 RL §6.4 evaluates a `rule.data` body as
-//! `evalRuleElements(B, SEQ0, GD, GD)` and a `DATA` negation's inner body against `GD`,
-//! with §6.5 passing `G0`, "the input base graph", as `GD` — so no rule's output can
-//! affect it, and it induces no dependency: §4.3 "A rule R1 depends on a rule R2 if the
-//! output of the second rule affects the evaluation of the body of the first rule". The
-//! suite's `eval2/eval-dft-value-neg-01` — a run-once rule whose `NOT DATA` element reads
-//! the predicate its head writes — is required to evaluate, and would be a closed
-//! self-dependency otherwise.
+//! `WHERE GROUND` and `NOT GROUND` read only the input graph (§6.5).
+//! Rule output cannot affect them, so those reads induce no dependency.
 //!
 //! # SHACL rules
 //!
@@ -108,13 +95,19 @@ fn has_head(rule: &IrRule<'_>) -> bool {
     }
 }
 
-/// The body patterns a rule's output can affect, each with whether it is inside a
-/// negation element: `NOT DATA` elements match the base graph alone and are skipped.
+/// Pair each read affected by rule output with its dependency's closed flag.
 fn body_reads(elements: &[Element]) -> Vec<(&TriplePattern, bool)> {
     let mut reads = Vec::new();
     for element in elements {
         match element {
             Element::Pattern(pattern) => reads.push((pattern, false)),
+            Element::Group(group) => {
+                for inner in &group.pattern {
+                    if let Element::Pattern(pattern) = inner {
+                        reads.push((pattern, true));
+                    }
+                }
+            }
             Element::Negation { elements, data } => {
                 if !*data {
                     for inner in elements {
@@ -133,15 +126,13 @@ fn body_reads(elements: &[Element]) -> Vec<(&TriplePattern, bool)> {
 /// Whether the template `template` can generate a triple the pattern `pattern` matches.
 pub(crate) fn may_generate(pattern: &TriplePattern, template: &TriplePattern) -> bool {
     let mut unifier = Unifier::default();
-    pattern
+    let read = pattern
         .positions()
-        .into_iter()
-        .zip(template.positions())
-        .all(|(left, right)| {
-            let a = unifier.node(Side::Pattern, left);
-            let b = unifier.node(Side::Template, right);
-            unifier.unify(&a, &b)
-        })
+        .map(|term| unifier.node(Side::Pattern, term));
+    read.iter().zip(template.positions()).all(|(left, right)| {
+        let generated = unifier.node(Side::Template, right);
+        unifier.unify(left, &generated)
+    }) && unifier.is_rdf_triple(&read)
 }
 
 /// Which side of the match a variable belongs to: the two are separate namespaces.
@@ -201,21 +192,40 @@ impl Unifier {
     }
 
     /// Follow variable bindings to a representative.
-    fn walk(&self, node: &Node) -> Node {
-        let mut node = node.clone();
+    fn walk<'a>(&'a self, mut node: &'a Node) -> &'a Node {
         while let Node::Var(index) = node {
-            match &self.bindings[index] {
-                Some(bound) => node = bound.clone(),
-                None => return Node::Var(index),
-            }
+            let Some(bound) = &self.bindings[*index] else {
+                break;
+            };
+            node = bound;
         }
         node
+    }
+
+    /// A later binding can restrict an earlier position through an alias.
+    /// Check the common triple after unification. Every free variable can
+    /// take an IRI, which is legal in each RDF position.
+    fn is_rdf_triple(&self, [subject, predicate, object]: &[Node; 3]) -> bool {
+        let subject_ok = match self.walk(subject) {
+            Node::Const(term) => term.is_subject(),
+            Node::Var(_) | Node::Fresh(_) => true,
+            Node::Triple(_) => false,
+        };
+        subject_ok
+            && matches!(
+                self.walk(predicate),
+                Node::Var(_) | Node::Const(Term::NamedNode(_))
+            )
+            && match self.walk(object) {
+                Node::Triple(parts) => self.is_rdf_triple(parts),
+                _ => true,
+            }
     }
 
     /// Whether variable `index` occurs in `node`.
     fn occurs(&self, index: usize, node: &Node) -> bool {
         match self.walk(node) {
-            Node::Var(other) => other == index,
+            Node::Var(other) => *other == index,
             Node::Triple(parts) => parts.iter().any(|part| self.occurs(index, part)),
             Node::Const(_) | Node::Fresh(_) => false,
         }
@@ -223,7 +233,7 @@ impl Unifier {
 
     /// Unify two nodes, extending the substitution; `false` when no substitution exists.
     fn unify(&mut self, a: &Node, b: &Node) -> bool {
-        let (a, b) = (self.walk(a), self.walk(b));
+        let (a, b) = (self.walk(a).clone(), self.walk(b).clone());
         match (&a, &b) {
             (Node::Var(x), Node::Var(y)) if x == y => true,
             (Node::Var(x), other) | (other, Node::Var(x)) => {
@@ -236,12 +246,10 @@ impl Unifier {
             (Node::Const(x), Node::Const(y)) => x == y,
             (Node::Fresh(x), Node::Fresh(y)) => x == y,
             (Node::Triple(x), Node::Triple(y)) => {
-                let (x, y) = (x.clone(), y.clone());
                 x.iter().zip(y.iter()).all(|(l, r)| self.unify(l, r))
             }
             (Node::Const(Term::Triple(ground)), Node::Triple(parts))
             | (Node::Triple(parts), Node::Const(Term::Triple(ground))) => {
-                let parts = parts.clone();
                 let ground = [
                     Node::Const(ground.subject.clone()),
                     Node::Const(Term::NamedNode(ground.predicate.clone())),
@@ -321,6 +329,21 @@ mod tests {
             &t(var("s"), c("q"), c("b")),
             &t(fresh, c("q"), c("b"))
         ));
+        // The nested predicate shares its binding with a template subject.
+        // A fresh blank can fill the subject alone, but never the predicate.
+        let nested = t(var("a"), c("p"), triple_term(c("s"), var("a"), c("o")));
+        for (value, expected) in [
+            (PatternTerm::BlankNode("n".to_owned()), false),
+            (c("i"), true),
+        ] {
+            assert_eq!(
+                may_generate(
+                    &nested,
+                    &t(value, c("p"), triple_term(c("s"), var("z"), c("o")))
+                ),
+                expected
+            );
+        }
         // A variable cannot equal a triple term containing it.
         assert!(!may_generate(
             &t(var("v"), c("p"), triple_term(var("v"), c("q"), c("r"))),

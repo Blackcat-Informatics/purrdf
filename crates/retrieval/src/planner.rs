@@ -493,17 +493,9 @@ pub(crate) fn plan_read(
     // 2. Read the registry's own declarations once. `describe` is IRI-sorted, so
     //    every derived vector below is a pure function of the registry's
     //    contents, not of registration order.
-    let descriptors = registry
-        .describe()
-        .map_err(|error| PlanError::RegistryDeclaration {
-            message: error.to_string(),
-        })?;
-    let content_fingerprint =
-        registry
-            .content_fingerprint()
-            .map_err(|error| PlanError::RegistryDeclaration {
-                message: error.to_string(),
-            })?;
+    let declaration_error = |cause| PlanError::RegistryDeclaration { cause };
+    let descriptors = registry.describe().map_err(declaration_error)?;
+    let content_fingerprint = registry.content_fingerprint().map_err(declaration_error)?;
 
     // 3. Match request terms to producers by declared capability only. This pass
     //    settles term matching and nothing else; a producer that matches here is

@@ -48,7 +48,16 @@ fn check(case: &SrlCase, level: Option<&str>) -> Result<Output, String> {
     let base = file_iri(&case.ruleset);
     let flag = level.map_or_else(|| "--check".to_owned(), |level| format!("--check={level}"));
     Command::new(env!("CARGO_BIN_EXE_purrdf"))
-        .args(["rules", "--srl", file, "--srl-base", &base, &flag])
+        .args([
+            "rules",
+            "--srl",
+            file,
+            "--srl-base",
+            &base,
+            "--srl-draft",
+            "2026-09-19",
+            &flag,
+        ])
         .output()
         .map_err(|e| format!("spawn purrdf: {e}"))
 }

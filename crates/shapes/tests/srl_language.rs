@@ -71,7 +71,7 @@ fn infer(rule_text: &str, ttl: &str) -> Result<Vec<[Term; 3]>, SrlError> {
 
 fn syntax_error(text: &str) -> String {
     match srl::parse(&rules(text), None) {
-        Err(SrlError::Syntax { message, .. }) => message,
+        Err(SrlError::Syntax { cause, .. }) => cause.to_string(),
         other => panic!("expected a syntax error for {text:?}, got {other:?}"),
     }
 }
@@ -191,6 +191,10 @@ fn governed_inference_stops_inside_candidate_and_reject_only_scans() {
     let options = InferOptions::default();
     for (text, charged) in [
         ("RULE { ?s :copy ?o } WHERE { ?s :p ?o }", true),
+        (
+            "RULE { :x :count ?n } WHERE { GROUP { ?s :p ?o } [ ?n := COUNT(*) ] }",
+            true,
+        ),
         ("RULE { ?s :copy ?s } WHERE { ?s :p ?s }", false),
         (
             "RULE { ?x :copy ?z } WHERE { ?x :p ?y . ?y :q ?z . ?z :r ?x }",
@@ -211,6 +215,41 @@ fn governed_inference_stops_inside_candidate_and_reject_only_scans() {
                 governed_run(&document, &source, &options, None, graph_free).unwrap(),
                 baseline
             );
+        }
+    }
+}
+
+/// A single returned count still charges every candidate visited in the group.
+fn grouping_charges_inner_candidates() {
+    let document = srl::parse_and_check(
+        &rules("RULE { :x :count ?n } WHERE { GROUP { ?s :p ?o } [ ?n := COUNT(*) ] }"),
+        None,
+    )
+    .unwrap();
+    for compact in [false, true] {
+        let run = |options: &InferOptions| {
+            governed_run(&document, ":a :p 1,2,3,4,5,6,7,8 .", options, None, compact)
+        };
+        let steps = run(&InferOptions::default()).unwrap().join_steps();
+        assert!(steps >= 8);
+        assert_eq!(
+            run(&InferOptions::default().with_max_join_steps(steps))
+                .unwrap()
+                .join_steps(),
+            steps
+        );
+        for limit in [4, steps - 1] {
+            let SrlError::Execution(error) =
+                run(&InferOptions::default().with_max_join_steps(limit)).unwrap_err()
+            else {
+                panic!("missing execution failure")
+            };
+            let purrdf_shapes::rules::RulesError::LimitExceeded(cause) = error.cause.as_ref()
+            else {
+                panic!("unexpected failure: {error:?}")
+            };
+            assert_eq!(cause.limit(), purrdf_shapes::rules::RuleLimit::JoinSteps);
+            assert_eq!(cause.usage().join_steps(), limit + 1);
         }
     }
 }
@@ -285,9 +324,9 @@ fn triple_carrier_runs_the_public_rl_program_without_quad_storage() {
     let document = srl::parse_and_check(
         &rules(
             "DATA { :c :p :d }
-         RULE { ?s :q ?o } WHERE DATA { ?s :p ?o }
-         RULE { ?s :seen ?o } WHERE DATA { ?s ?p ?o }
-         RULE { ?s :r ?o } WHERE { ?s :p ?o NOT DATA { ?s :p ?o } }
+         RULE { ?s :q ?o } WHERE GROUND { ?s :p ?o }
+         RULE { ?s :seen ?o } WHERE GROUND { ?s ?p ?o }
+         RULE { ?s :r ?o } WHERE { ?s :p ?o NOT GROUND { ?s :p ?o } }
          RULE { ?s :path ?o } WHERE { ?s :p ?o }
          RULE { ?s :path ?o } WHERE { ?s :path ?m . ?m :path ?o }
          RULE {} WHERE { ?s :p ?o }",
@@ -544,20 +583,30 @@ fn lang_dir_and_version() {
     assert!(syntax_error("VERSION \"\"\"1.2\"\"\" DATA {}").contains("VERSION"));
 }
 
-/// §7.1: "The version announcement SHOULD be made early in the document", read as a
-/// must: a first `VERSION` after a `RULE` or `DATA` block is refused at the syntax stage.
-/// The neighbours load: the same announcement before the block, a later second
-/// `VERSION` after an early first one (each directive applies to what follows it), and
-/// a document that announces no version at all — and the early one's rule is observed
-/// inferring.
-fn the_version_announcement_is_made_early() {
+/// The December version hint may first occur between blocks or at the end.
+fn version_directives_apply_to_the_following_blocks() {
     for late in [
         "DATA { :a :p :o }\nVERSION \"1.2\"",
         "RULE { ?x :q ?y } WHERE { ?x :p ?y }\nVERSION \"1.2\"\nDATA { :a :p :o }",
     ] {
-        let message = syntax_error(late);
-        assert!(message.contains("SHOULD be made early"), "{message}");
+        let document = srl::parse(&rules(late), None).expect("a version hint may follow a block");
+        assert_eq!(document.versions(), ["1.2"]);
+        assert!(matches!(
+            srl::Draft::September2026.check(&rules(late), None, &[], srl::CheckLevel::Syntax),
+            Err(SrlError::Syntax { .. })
+        ));
     }
+    let escaped = srl::check(
+        &rules(r#"DATA {} VERSION "a\nb\"c""#),
+        None,
+        &[],
+        srl::CheckLevel::Syntax,
+    )
+    .expect("escaped version label");
+    assert_eq!(escaped.document().versions(), ["a\nb\"c"]);
+    let summary = escaped.summary();
+    assert_eq!(summary.lines().count(), 1);
+    assert!(summary.contains(r#"VERSION "a\nb\"c""#));
     let early = srl::parse(
         &rules("VERSION \"1.2\"\nRULE { ?x :q ?y } WHERE { ?x :p ?y }\nDATA { :a :p :o }"),
         None,
@@ -581,24 +630,137 @@ fn the_version_announcement_is_made_early() {
 
 // ── evaluation semantics ──────────────────────────────────────────────────────────
 
-/// A negation element sees only the variables of the elements BEFORE it: a variable a
-/// later pattern binds is a local variable inside it.
+/// A negation may correlate earlier variables. Its own locals stay in use.
 fn a_negation_sees_only_earlier_variables() {
     let before = infer(
         "RULE { ?s :r :z } WHERE { NOT { ?s :q ?o } ?s :p ?o }",
         ":a :p 1 . :b :q 2 .",
-    )
-    .expect("evaluates");
-    assert!(
-        before.is_empty(),
-        "some ?s :q ?o exists, so NOT blocks: {before:?}"
     );
+    assert!(matches!(before, Err(SrlError::WellFormedness { .. })));
     let after = infer(
         "RULE { ?s :r :z } WHERE { ?s :p ?o NOT { ?s :q ?o } }",
         ":a :p 1 . :b :q 2 .",
     )
     .expect("evaluates");
     assert_eq!(after, [[iri("a"), iri("r"), iri("z")]]);
+}
+
+/// Indexed pattern probes contribute the same facts as native atoms. Group
+/// conclusions retain each fact that contributes to the aggregate.
+fn ordered_patterns_retain_premises() {
+    for body in ["SET(?v := 1) :x :p :o", ":x :p :o SET(?v := 1)"] {
+        let text = rules(&format!(
+            "DATA {{ :x :p :o }} RULE {{ :x :q ?v }} WHERE {{ {body} }}"
+        ));
+        let document = srl::parse_and_check(&text, None).unwrap();
+        let result = srl::infer(&document, &data(""), &InferOptions::default()).unwrap();
+        let explanation = result
+            .explain_conclusion(&[iri("x"), iri("q"), int(1)])
+            .unwrap();
+        assert_eq!(explanation.premises(), [[iri("x"), iri("p"), iri("o")]]);
+    }
+    let text = rules(
+        "RULE { ?x :q ?n } WHERE { GROUP BY ?x { ?x :p ?v . ?x :label ?label } [ ?n := COUNT(*) ] }",
+    );
+    let document = srl::parse_and_check(&text, None).unwrap();
+    let result = srl::infer(
+        &document,
+        &data(":x :p 1, 2 . :y :p 3 . :x :label :a . :y :label :b ."),
+        &InferOptions::default(),
+    )
+    .unwrap();
+    let explanation = result
+        .explain_conclusion(&[iri("x"), iri("q"), int(2)])
+        .unwrap();
+    assert_eq!(explanation.premises().len(), 4);
+    assert_eq!(
+        &explanation.premises()[2..],
+        &[
+            [iri("x"), iri("label"), iri("a")],
+            [iri("x"), iri("label"), iri("a")]
+        ]
+    );
+    for n in [1, 2] {
+        assert!(
+            explanation
+                .premises()
+                .contains(&[iri("x"), iri("p"), int(n)])
+        );
+    }
+}
+
+/// A bound key seeds the pattern. The second key and results join later patterns.
+fn group_keys_and_results_join_in_sequence() {
+    let rows = infer(
+        "RULE { ?k :result ?answer } WHERE {
+            ?k :active true
+            GROUP BY ?k ?kind {
+                ?k :item ?item . ?item :kind ?kind ; :value ?n
+                FILTER (?n > 0) SET (?v := ?n + 1)
+            } [ ?count := COUNT(*), ?d := COUNT(DISTINCT ?v),
+                ?lo := MIN(?v), ?hi := MAX(?v), ?sum := SUM(?v) ]
+            FILTER (?count = 3 && ?d = 2 && ?lo = 2 && ?hi = 5 && ?sum = 9)
+            ?kind :answer ?sum SET (?answer := ?sum + ?count)
+        }",
+        ":a :active true ; :item :b, :c, :d, :e . :other :item :b .
+         :b :kind :t ; :value 1 . :c :kind :t ; :value 1 .
+         :d :kind :t ; :value 4 . :e :kind :t ; :value 0 . :t :answer 9 .",
+    )
+    .unwrap();
+    assert_eq!(rows, [[iri("a"), iri("result"), int(12)]]);
+}
+
+/// Only an unkeyed group survives an empty sequence. One failed fold drops
+/// the entire group. GROUND never sees a DATA block.
+fn empty_groups_and_aggregate_errors() {
+    let rows = infer(
+        "DATA { :a :p :b }
+         RULE { :x :count ?n } WHERE GROUND { GROUP { ?s :p ?o } [ ?n := COUNT(DISTINCT *) ] }
+         RULE { :x :bad ?n } WHERE { GROUP { ?s :p ?o } [ ?n := COUNT(?s), ?v := SUM(?o) ] }
+         RULE { :x :absent ?n } WHERE { GROUP BY ?s { ?s :missing ?o } [ ?n := COUNT(*) ] }",
+        "",
+    )
+    .unwrap();
+    assert!(rows.contains(&[iri("x"), iri("count"), int(0)]));
+    assert!(
+        rows.iter()
+            .all(|row| row[1] == iri("count") || row[1] == iri("p"))
+    );
+}
+
+/// A local variable or blank label cannot escape an inner pattern or span blocks.
+fn december_scope_and_grammar() {
+    for body in [
+        "GROUP BY ?k { ?a :p ?v } []",
+        "GROUP { ?a :p ?v } [ ?n := COUNT(?k) ]",
+        "GROUP { ?a :p ?v } [ ?n := MIN(?v), ?n := MAX(?v) ]",
+        "GROUP { ?a :p ?v } [ ?v := COUNT(*) ]",
+        "GROUP { ?a :p ?v } [] ?v :q ?z",
+        "?a :p ?v GROUP { ?a :q ?z } []",
+        "_:b :p ?v FILTER (true) _:b :q ?z",
+    ] {
+        let text = rules(&format!("RULE {{}} WHERE {{ {body} }}"));
+        assert!(
+            matches!(
+                srl::parse_and_check(&text, None),
+                Err(SrlError::WellFormedness { .. })
+            ),
+            "{body}"
+        );
+    }
+    syntax_error("RULE {} WHERE DATA {}");
+    syntax_error("RULE {} WHERE { NOT DATA {} }");
+    syntax_error("RULE {} WHERE { GROUP {} [ ?n := SUM(*) ] }");
+    srl::parse_and_check(
+        &rules("RULE {} WHERE GROUND { _:b :p ?v . _:b :q ?z GROUP BY ?v { ?v :q ?n } [] }"),
+        None,
+    )
+    .unwrap();
+    let cycle = rules("RULE { :a :p ?n } WHERE { GROUP { ?s :p ?o } [ ?n := COUNT(*) ] }");
+    assert!(matches!(
+        srl::parse_and_check(&cycle, None),
+        Err(SrlError::Stratification { .. })
+    ));
 }
 
 macro_rules! single_inferred_case {
@@ -639,7 +801,12 @@ fn a_never_derive_declaration_refuses_the_executed_program() {
     );
     let options = InferOptions::default().with_never_derive_declarations(declarations.clone());
     let refused = srl::infer(&document, &source, &options).unwrap_err();
-    assert!(matches!(refused, SrlError::Execution(_)), "{refused:?}");
+    let SrlError::Execution(execution) = &refused else {
+        panic!("missing declaration receipt: {refused:?}")
+    };
+    let failure = purrdf_testkit::error_capture::Capture::read(execution.cause.as_ref());
+    assert_eq!(failure.code, "shacl-rules-schedule");
+    assert_eq!(failure.child("cause").code, "datalog-eval-never-derive");
     let unrelated =
         srl::parse_and_check(&rules("RULE { ?s :r ?o } WHERE { ?s :p ?o }"), None).unwrap();
     assert!(srl::infer(&unrelated, &source, &options).is_ok());
@@ -647,6 +814,13 @@ fn a_never_derive_declaration_refuses_the_executed_program() {
 
 /// `BNODE()` in an assignment is fresh per solution, and fresh against the base graph.
 fn an_assigned_blank_node_is_fresh_per_solution() {
+    let shared = infer(
+        "RULE { ?b :of ?s } WHERE { SET(?b := BNODE()) ?s :p ?o GROUP {} [ ?n := COUNT(*) ] }",
+        ":a :p 1 . :c :p 2 .",
+    )
+    .unwrap();
+    assert_eq!(shared.len(), 2);
+    assert_eq!(shared[0][0], shared[1][0]);
     let inferred = infer(
         "RULE { ?b :of ?s } WHERE { ?s :p ?o SET(?b := BNODE()) }",
         ":a :p 1 . :c :p 2 . _:bnode1 :p 3 .",
@@ -732,15 +906,24 @@ fn data_block_blank_nodes_are_standardized_apart() {
 /// A head instantiated into something that is not an RDF triple is refused by name;
 /// the neighbour whose binding is an IRI evaluates.
 fn a_non_rdf_head_instantiation_is_refused() {
+    use purrdf_testkit::error_capture::Capture;
     let rule = "RULE { ?o :inverse ?s } WHERE { ?s :p ?o }";
     let error = infer(rule, ":a :p \"lit\" .").expect_err("literal subject");
     let SrlError::Execution(execution) = &error else {
         panic!("execution receipt: {error}")
     };
-    assert!(
-        matches!(execution.cause.as_ref(), purrdf_shapes::rules::RulesError::Failed(message)
-            if message.contains("not an RDF triple")),
-        "{error}"
+    assert!(error.to_string().contains("not an RDF triple"));
+    let invalid = Capture::read(execution.cause.as_ref())
+        .child("cause")
+        .child("cause");
+    assert_eq!(invalid.code, "srl-invalid-triple");
+    assert_eq!(invalid.child("origin").code, "srl-rule-head");
+    assert_eq!(invalid.child("why").code, "srl-invalid-subject");
+    let assigned = infer("RULE { ?x :p :z } WHERE { SET(?x := 1) }", "").unwrap_err();
+    assert!(assigned.to_string().contains("not an RDF triple"));
+    assert_eq!(
+        infer("RULE { ?x :p :z } WHERE { SET(?x := :a) }", "").unwrap(),
+        [[iri("a"), iri("p"), iri("z")]]
     );
     assert!(execution.coordinates.program_identity().is_some());
     assert_eq!(
@@ -918,6 +1101,22 @@ fn check_answers_each_level_and_refuses_by_stage() {
         "{refused}"
     );
 
+    // Repeated predicate and object variables require a common IRI.
+    let grouped = |object: &str| {
+        srl::check(
+            &rules(&format!(
+                "RULE {{ :a ?p {object} }} WHERE {{ GROUP BY ?p {{ :a ?p ?p }} [] }}"
+            )),
+            None,
+            &[],
+            CheckLevel::Stratified,
+        )
+    };
+    grouped("\"x\"").expect("a literal cannot be an RDF predicate");
+    assert!(matches!(
+        grouped(":x"),
+        Err(SrlError::Stratification { .. })
+    ));
     let checked = srl::check(&acyclic, None, &[], CheckLevel::default()).expect("stratifiable");
     assert_eq!(checked.level(), CheckLevel::Stratified);
     assert_eq!(checked.strata().map(<[_]>::len), Some(1));
@@ -989,7 +1188,7 @@ fn check_resolves_imports_from_the_table() {
     let error = srl::check(&main, None, &[(&lib_iri, &bad_lib)], CheckLevel::WellFormed)
         .expect_err("the imported rule is ill formed");
     assert!(
-        matches!(&error, SrlError::WellFormedness { rule, .. } if rule.contains(&lib_iri)),
+        matches!(&error, SrlError::WellFormedness { rule, .. } if rule.document.as_ref() == Some(&lib_iri) && rule.index == 1),
         "{error}"
     );
     // A table entry the closure never reaches is refused as unused.
@@ -1034,7 +1233,10 @@ fn a_rule_nesting_triple_terms_every_round_is_refused_by_stratification() {
     else {
         panic!("expected a stratification refusal, got {error}");
     };
-    assert!(rule.starts_with(&format!("rule <{EX}nest>")), "{error}");
+    assert_eq!(
+        rule.iri.as_ref(),
+        Some(&NamedNode::from(format!("{EX}nest").as_str()))
+    );
     assert_eq!(rule, depends_on);
     let inferred = infer(
         "RULE :nest { ?x :p <<( ?x :q ?y )>> } WHERE { ?x :q ?y }",
@@ -1067,6 +1269,8 @@ purrdf_testkit::harness_main!(
     governed_inference_preserves_usage_and_distinguishes_stop,
     governed_inference_stops_inside_candidate_and_reject_only_scans,
     governed_limits_keep_the_complete_usage_report,
+    grouping_charges_inner_candidates,
+    ordered_patterns_retain_premises,
     triple_carrier_runs_the_public_rl_program_without_quad_storage,
     triple_rl_keeps_statement_roles_and_scoped_blank_identity,
     multi_character_terminals_must_be_contiguous,
@@ -1075,8 +1279,11 @@ purrdf_testkit::harness_main!(
     builtins_are_srls_list,
     paths_expand_and_annotations_need_one_triple,
     lang_dir_and_version,
-    the_version_announcement_is_made_early,
+    version_directives_apply_to_the_following_blocks,
     a_negation_sees_only_earlier_variables,
+    group_keys_and_results_join_in_sequence,
+    empty_groups_and_aggregate_errors,
+    december_scope_and_grammar,
     an_assigned_variable_joins_a_later_pattern,
     a_never_derive_declaration_refuses_the_executed_program,
     an_assigned_blank_node_is_fresh_per_solution,

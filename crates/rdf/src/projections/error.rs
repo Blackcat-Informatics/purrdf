@@ -80,6 +80,10 @@ impl Eq for ProjectionError {}
 
 #[derive(Debug, PartialEq, Eq)]
 enum InvalidInput {
+    Xml {
+        format: &'static str,
+        cause: crate::nesting::XmlReadError,
+    },
     Iri {
         field: String,
         value: String,
@@ -114,6 +118,16 @@ impl fmt::Display for InvalidInput {
                 }
             }
             Self::Language { tag, cause } => write!(f, "invalid language tag {tag:?}: {cause}"),
+            Self::Xml { format, cause } => match cause {
+                crate::nesting::XmlReadError::TooDeep { depth, .. } => write!(
+                    f,
+                    "{format} XML nests {depth} elements deep, past the parser limit"
+                ),
+                crate::nesting::XmlReadError::DeclarationsUnread => cause.fmt(f),
+                crate::nesting::XmlReadError::Malformed(_) => {
+                    write!(f, "parse {format} XML: {cause}")
+                }
+            },
         }
     }
 }
@@ -123,12 +137,16 @@ impl std::error::Error for InvalidInput {
         match self {
             Self::Iri { cause, .. } => Some(cause),
             Self::Language { cause, .. } => Some(cause),
+            Self::Xml { cause, .. } => Some(cause),
         }
     }
 }
 
 impl purrdf_hash::error::StructuredError for InvalidInput {
     purrdf_hash::error_visit! {
+        Xml { format, cause } => "projection-xml" {
+            "format" => Code(format), "cause" => Cause(cause)
+        },
         Iri { field, value, cause } => "projection-invalid-iri" {
             "field" => Text(field), "value" => Text(value), "cause" => Cause(cause)
         },
@@ -198,6 +216,13 @@ impl ProjectionError {
             path: None,
             cause: Some(cause),
         }
+    }
+
+    pub(crate) fn xml_read(format: &'static str, cause: crate::nesting::XmlReadError) -> Self {
+        Self::invalid_input(
+            ProjectionErrorKind::Syntax,
+            Ok(InvalidInput::Xml { format, cause }),
+        )
     }
 
     pub(crate) fn json_read(description: &str, error: DecodeError) -> Self {
@@ -382,6 +407,7 @@ impl ProjectionError {
             Some(ProjectionCause::Input(input)) => match &**input {
                 InvalidInput::Iri { field, .. } => field,
                 InvalidInput::Language { .. } => "language",
+                InvalidInput::Xml { format, .. } => format,
             },
             _ => self
                 .message

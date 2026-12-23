@@ -1630,6 +1630,7 @@ fn element_rule(id: &str, head: Vec<TriplePattern>, body: Vec<Element>) -> IrRul
     IrRule {
         id: iri(id),
         body: IrRuleBody::Elements(ElementRule {
+            draft: srl::Draft::default(),
             head,
             body,
             data: false,
@@ -1793,8 +1794,8 @@ fn element_rules_lower_filters_assignments_blanks_and_triple_terms() {
     );
 }
 
-/// `NOT DATA` matches the base graph only, which no rule can change: a rule defaulting a
-/// value its own head also writes stratifies under `NOT DATA` — the base-graph pattern
+/// `NOT GROUND` matches the base graph only, which no rule can change: a rule defaulting a
+/// value its own head also writes stratifies under `NOT GROUND` — the base-graph pattern
 /// depends on no rule — and evaluates, a value the rules infer never blocking it; the
 /// same rule with a plain `NOT` depends on itself through the negation and is refused.
 #[test]

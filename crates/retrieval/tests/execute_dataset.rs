@@ -1415,11 +1415,11 @@ fn a_relation_whose_index_moved_mid_run_refuses_the_whole_run() {
                 "the refusal names the stratum whose unit exposed it"
             );
             assert!(
-                reason.contains("2 distinct index generations"),
+                reason.to_string().contains("2 distinct index generations"),
                 "the refusal names the count that was wrong: {reason}"
             );
             assert!(
-                reason.contains(&ex("pf/alpha")),
+                matches!(purrdf_testkit::error_capture::Capture::read(&reason).field("relation"),purrdf_hash::error::ErrorValue::Iri(iri) if iri==ex("pf/alpha")),
                 "and the relation whose index moved: {reason}"
             );
         }

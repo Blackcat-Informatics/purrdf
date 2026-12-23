@@ -163,7 +163,8 @@
 //! `LOAD` source is authorized against the job's catalog before any effect is issued: a
 //! refusal is the catalog's [`LoadError::Denied`] (`native-sparql-load-denied`). A `LOAD`
 //! effect answered with a transport failure becomes [`LoadError::Transport`]
-//! (`native-sparql-load-failed`), a document that does not parse [`LoadError::Decode`]
+//! (`native-sparql-load-failed`), an unknown media type [`LoadError::Decode`],
+//! malformed RDF [`LoadError::Document`]
 //! (`native-sparql-load-decode`), a denial the host delivers [`LoadError::HostDenied`]
 //! (`native-sparql-load-host-denied`), whose message reads "the host denied the request:
 //! …", and a fault the host's handler delivers [`LoadError::Fault`]
@@ -184,6 +185,7 @@
 //! [`LoadError::Denied`]: purrdf_sparql_eval::LoadError::Denied
 //! [`LoadError::Transport`]: purrdf_sparql_eval::LoadError::Transport
 //! [`LoadError::Decode`]: purrdf_sparql_eval::LoadError::Decode
+//! [`LoadError::Document`]: purrdf_sparql_eval::LoadError::Document
 //! [`LoadError::HostDenied`]: purrdf_sparql_eval::LoadError::HostDenied
 //! [`LoadError::Fault`]: purrdf_sparql_eval::LoadError::Fault
 //! [`MAX_LOAD_REDIRECTS`]: purrdf_sparql_eval::remote_http::MAX_LOAD_REDIRECTS
@@ -615,9 +617,7 @@ enum FailureKind {
     Transport,
     /// The host's policy refused the request.
     Denied,
-    /// The `LOAD` document arrived and could not be parsed. Decided here, never
-    /// delivered by name.
-    Decode,
+
     /// The host's handler failed to answer the effect: it threw, rejected, returned a
     /// value the protocol does not define, or named a failure kind it does not define.
     /// The invocation failed through the host's own defect, not the endpoint's.
@@ -658,7 +658,7 @@ enum Delivered {
         base: Option<String>,
     },
     /// A dataset the host already holds, for a `LOAD` effect.
-    Graph(Arc<RdfDataset>),
+    Graph(Result<Arc<RdfDataset>, purrdf_core::RdfDiagnostic>),
     /// A redirect for a `LOAD` effect: the `Location` the host was told to go to.
     Redirect(String),
     /// A typed failure.
@@ -1693,7 +1693,7 @@ fn service_answer(
         (
             SuspendStatus::Answered,
             Some(Delivered::Failure {
-                kind: FailureKind::Transport | FailureKind::Decode,
+                kind: FailureKind::Transport,
                 message,
             }),
         ) => Err(HttpFailure::Transport(message)),
@@ -1782,7 +1782,10 @@ fn load_answer(
             }));
         }
         (SuspendStatus::Answered, Some(Delivered::Graph(dataset))) => {
-            return Ok(HttpOutcome::Dataset(dataset));
+            return Ok(match dataset {
+                Ok(dataset) => HttpOutcome::Dataset(dataset),
+                Err(cause) => HttpOutcome::DatasetFailure(cause),
+            });
         }
         (SuspendStatus::Answered, Some(Delivered::Redirect(location))) => {
             return Ok(HttpOutcome::Response(
@@ -1796,13 +1799,7 @@ fn load_answer(
                 message,
             }),
         ) => return Err(HttpFailure::Transport(message)),
-        (
-            SuspendStatus::Answered,
-            Some(Delivered::Failure {
-                kind: FailureKind::Decode,
-                message,
-            }),
-        ) => return Err(HttpFailure::Decode(message)),
+
         // The catalog's own refusal never reaches the host (the resolver applies it before
         // the exchange), so a denial delivered here is the host's own decision.
         (
@@ -2124,7 +2121,7 @@ impl HttpExchange for JspiLoadExchange {
 
 /// The decoder a job's `LOAD` documents are parsed with: by media type, or by any format
 /// name `Dataset.parse` accepts.
-type LoadDecoder = fn(&[u8], &str, &str) -> Result<Arc<RdfDataset>, String>;
+struct LoadDecoder;
 
 /// The `LOAD` source a job with a host `LOAD` handler installs: the native resolver over
 /// [`JspiLoadExchange`], asking for every parseable RDF syntax, and gated by `catalog`
@@ -2138,7 +2135,7 @@ fn load_resolver(
         JspiLoadExchange {
             watch: Arc::clone(watch),
         },
-        parse_load_document as LoadDecoder,
+        LoadDecoder,
         load_accept(),
     );
     match (network_profile, catalog) {
@@ -3060,13 +3057,7 @@ impl AsyncJob {
     /// Answer `LOAD` effect `seq` with a snapshot of an existing dataset.
     #[wasm_bindgen(js_name = deliverGraphDataset)]
     pub fn deliver_graph_dataset(&self, seq: u32, dataset: &Dataset) -> DeliveryStatus {
-        let delivered = match dataset.view().freeze() {
-            Ok(frozen) => Delivered::Graph(frozen),
-            Err(diagnostic) => Delivered::Failure {
-                kind: FailureKind::Decode,
-                message: diagnostic.to_string(),
-            },
-        };
+        let delivered = Delivered::Graph(dataset.view().freeze());
         self.inner.watch.slots.deliver(seq, delivered)
     }
 
@@ -3542,14 +3533,17 @@ fn unknown_failure_kind(kind: &str, target: &str) -> String {
     )
 }
 
-/// Parse a `LOAD` document delivered by the host, against `base`.
-fn parse_load_document(
-    bytes: &[u8],
-    media_type: &str,
-    base: &str,
-) -> Result<Arc<RdfDataset>, String> {
-    let media_type = resolve_media_type(media_type)?;
-    parse_dataset(bytes, media_type, Some(base)).map_err(|diagnostic| diagnostic.to_string())
+impl purrdf_sparql_eval::DocumentDecoder for LoadDecoder {
+    fn decode(
+        &self,
+        bytes: &[u8],
+        media_type: &str,
+        base: &str,
+    ) -> Result<Arc<RdfDataset>, purrdf_sparql_eval::LoadError> {
+        let media_type =
+            resolve_media_type(media_type).map_err(purrdf_sparql_eval::LoadError::Decode)?;
+        parse_dataset(bytes, media_type, Some(base)).map_err(Into::into)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3842,38 +3836,36 @@ pub(crate) enum OptionValue {
 /// Why an options object was refused: a key or value of the wrong type is a `TypeError`,
 /// every other refusal an `Error`; both carry [`OPTIONS_CODE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OptionsError {
-    message: String,
-    type_error: bool,
+pub(crate) enum OptionsError {
+    Type(String),
+    Refused(String),
+    Snapshot(purrdf_core::RdfDiagnostic),
 }
 
 impl OptionsError {
     fn type_error(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            type_error: true,
-        }
+        Self::Type(message.into())
     }
-
     fn refused(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            type_error: false,
-        }
+        Self::Refused(message.into())
     }
-
     pub(crate) fn to_js(&self) -> JsValue {
-        if self.type_error {
-            coded_type_error(&self.message, OPTIONS_CODE)
-        } else {
-            coded_error(&self.message, OPTIONS_CODE)
+        match self {
+            Self::Type(message) => coded_type_error(message, OPTIONS_CODE),
+            Self::Refused(message) => coded_error(message, OPTIONS_CODE),
+            Self::Snapshot(cause) => {
+                crate::operation::coded_native_error(&cause.to_string(), OPTIONS_CODE, cause)
+            }
         }
     }
 }
 
 impl fmt::Display for OptionsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        match self {
+            Self::Type(message) | Self::Refused(message) => f.write_str(message),
+            Self::Snapshot(cause) => cause.fmt(f),
+        }
     }
 }
 
@@ -4041,10 +4033,7 @@ fn read_option(
                     .snapshot()
                     .map_err(|_| refused())?;
                 let snapshot = Dataset::try_from_js_value(snapshot).map_err(|_| refused())?;
-                let frozen = snapshot
-                    .view()
-                    .freeze()
-                    .map_err(|diagnostic| OptionsError::refused(diagnostic.to_string()))?;
+                let frozen = snapshot.view().freeze().map_err(OptionsError::Snapshot)?;
                 services.push((endpoint, frozen));
             }
             Ok(OptionValue::LocalServices(services))
@@ -5036,10 +5025,9 @@ pub use tests::{__purrdf_test_exchange_terminal, __purrdf_test_open_exchange};
 
 impl purrdf_hash::error::StructuredError for OptionsError {
     purrdf_hash::error_visit! {
-        @record self { message, type_error } => "options" {
-            "message" => Message(&self.message),
-            "type_error" => Boolean(self.type_error),
-        }
+        Type(message)=>"options"{"message"=>Message(message),"type_error"=>Boolean(true)},
+        Refused(message)=>"options"{"message"=>Message(message),"type_error"=>Boolean(false)},
+        Snapshot(cause)=>"options-snapshot"{"cause"=>Cause(cause)},
     }
 }
 
@@ -5982,8 +5970,7 @@ mod tests {
             let delivered = lock(&deliveries).next().flatten();
             load_answer(request.target, ANSWERED, None, delivered, slots)
         };
-        let resolver =
-            HttpGraphResolver::new(exchange, parse_load_document as LoadDecoder, load_accept());
+        let resolver = HttpGraphResolver::new(exchange, LoadDecoder, load_accept());
         let resolver = match catalog {
             Some(catalog) => resolver.with_catalog(catalog.clone()),
             None => resolver,
@@ -6013,7 +6000,7 @@ mod tests {
     #[test]
     fn load_deliveries_map_onto_the_load_seam() {
         let slots = slots();
-        let held = parse_load_document(REMOTE_NT.as_bytes(), "text/turtle", DOC).expect("parses");
+        let held = parse_dataset(REMOTE_NT.as_bytes(), "text/turtle", Some(DOC));
         let (result, _) = load_through(DOC, None, vec![Some(Delivered::Graph(held))], &slots);
         assert_eq!(
             result
@@ -6041,13 +6028,15 @@ mod tests {
         let (undecodable, _) = load_through(
             DOC,
             None,
-            vec![failure(FailureKind::Decode, "not Turtle")],
+            vec![document("not Turtle", "text/turtle", None)],
             &slots,
         );
         assert_eq!(
-            undecodable.expect_err("a decode failure").code(),
+            undecodable.as_ref().unwrap_err().code(),
             "native-sparql-load-decode"
         );
+        let error = undecodable.unwrap_err();
+        assert!(matches!(error, LoadError::Document(_)));
         let (denied, _) = load_through(
             DOC,
             None,
@@ -6157,7 +6146,7 @@ mod tests {
             &slots,
         );
         assert!(
-            matches!(&result, Err(LoadError::Transport(message)) if message.contains("not a resolvable IRI")),
+            matches!(&result, Err(LoadError::Redirect {location,..}) if location=="http://exa mple.org/"),
             "{result:?}"
         );
         assert_eq!(
@@ -6173,7 +6162,7 @@ mod tests {
         let chain: Vec<Option<Delivered>> = (0..=hops).map(|_| moved("/again")).collect();
         let (result, effects) = load_through(DOC, None, chain, &slots);
         assert!(
-            matches!(&result, Err(LoadError::Transport(message)) if message.starts_with("exceeded 5 redirect hops")),
+            matches!(&result, Err(LoadError::RedirectLimit{attempted, limit,..}) if *limit==MAX_LOAD_REDIRECTS && *attempted==limit+1),
             "{result:?}"
         );
         assert_eq!(effects.len(), hops + 1);
@@ -6507,7 +6496,8 @@ mod tests {
             let (result, _) = load_through(DOC, None, vec![delivered], slots);
             match (result, parses) {
                 (Ok(graph), true) => assert_eq!(graph.quads().count(), 1),
-                (Err(LoadError::Decode(_)), false) => {}
+                (Err(LoadError::Decode(_)), false) => assert_eq!(media_type, "text/x-unknown"),
+                (Err(LoadError::Document(_)), false) => assert_eq!(media_type, "text/turtle"),
                 (other, _) => panic!("{media_type}: unexpected {other:?}"),
             }
             assert!(slots.fault().is_none(), "{media_type}");

@@ -474,8 +474,8 @@ pub use embedding::{EmbeddingError, decode_embedding, encode_embedding};
 pub use error::{CanonicalSection, FusionError, PlanError, ProfileRefusal, StatisticsDimension};
 pub use execute::{
     CandidateExecutionResult, ExecutionError, ExecutionResult, RankedStreamImpl, ReadStratum,
-    StratumStream, StreamEnding, execute, execute_scoped_in_read, execute_scoped_within,
-    execute_within,
+    StratumStream, StreamEnding, WitnessError, execute, execute_scoped_in_read,
+    execute_scoped_within, execute_within,
 };
 pub use executor::block_on;
 pub use fuse::{FusionResult, TopK, fuse};
@@ -490,6 +490,7 @@ pub use id::{
     PLAN_ID_DOMAIN, PLAN_VERSION, PlanId,
 };
 pub use iri::{Iri, Term};
+pub use matching::PlacementError;
 pub use plan::{
     DepthCause, DepthInputs, Plan, PlanOrigin, ProducerBinding, ProducerDecision, RejectionReason,
     StatisticsEntries, StatisticsEntry, StatisticsSnapshot, UnservedReason, UnservedTerm,
@@ -497,13 +498,13 @@ pub use plan::{
 pub use planner::{depth_cause, depth_from, plan};
 pub use ranked_stream::{
     ExclusionVerdict, ProducerReceipt, ProtocolError, RankedRow, RankedStream, ReadSettlement,
-    RowBlock, StreamContract,
+    RowBlock, StreamContract, StreamFailure,
 };
 pub use reciprocal_rank::{ClassWidth, CrossingRank, MonotoneDepth, ToleratedDepth};
 pub use reciprocal_rank::{
     contribution, contribution_under, crossing_rank_at, threshold_at, weighted_contribution,
 };
-pub use render::observed_resolution;
+pub use render::{RenderError, observed_resolution};
 pub use request::{Metric, ReadBound, RequestTerm, RetrievalRequest};
 pub use search::{
     FallibleSearchError, RankedStreamAdapter, SearchError, SearchResult, search, search_ordered,

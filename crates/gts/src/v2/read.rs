@@ -1373,7 +1373,11 @@ fn require_next_item(bytes: &[u8], capacity: ReadCapacity) -> Result<(), ReadErr
     if capacity.items == 0 && !bytes.is_empty() {
         return Err(ReadError {
             offset: 0,
-            failure: ReadFailure::ItemCapacity(0),
+            failure: ReadFailure::ItemCapacity {
+                limit: 0,
+                boundary: 0,
+                length: bytes.len(),
+            },
         });
     }
     Ok(())
@@ -1979,7 +1983,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             ) && let Err(error) = self.count_held_items(end, &mut items)
             {
                 if let Some(opener_end) = unreadable_opener
-                    && matches!(error.failure, ReadFailure::ItemCapacity(_))
+                    && matches!(error.failure, ReadFailure::ItemCapacity { .. })
                 {
                     return self.read_skipped_initial(initial, opener_end, items, None);
                 }
@@ -2717,12 +2721,17 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 Ok(None) => break,
                 Err(ReadError {
                     offset,
-                    failure: ReadFailure::ItemCapacity(limit),
+                    failure:
+                        ReadFailure::ItemCapacity {
+                            limit,
+                            boundary,
+                            length,
+                        },
                 }) => {
                     self.graph.item_refusal = Some(ItemRefusal {
                         offset,
-                        boundary: offset,
-                        length: self.bytes.len() - offset,
+                        boundary,
+                        length,
                         limit,
                         nesting: false,
                     });
@@ -2838,7 +2847,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                                 return Err(error);
                             }
                         },
-                        Err(error) if matches!(error.failure, ReadFailure::ItemCapacity(_)) => {
+                        Err(error) if matches!(error.failure, ReadFailure::ItemCapacity { .. }) => {
                             self.note_unchecked_recovery(scan_start, end);
                             None
                         }
@@ -3255,7 +3264,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if self.items == self.item_limit && offset < self.scan_end() {
             return Err(ReadError {
                 offset,
-                failure: ReadFailure::ItemCapacity(self.item_limit),
+                failure: ReadFailure::ItemCapacity {
+                    limit: self.item_limit,
+                    boundary: offset,
+                    length: self.bytes.len() - offset,
+                },
             });
         }
         Ok(())

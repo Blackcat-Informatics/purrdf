@@ -9,6 +9,9 @@ cost is mostly the producers' and the evaluator's.
 
 ## Automatic
 
+- Admission keeps placement and rendering refusals inline. It boxes larger planner and
+  evaluator failures through fallible resident storage on refusal, keeping successful
+  search results compact. A failed allocation reports its own storage error.
 - **The bound reaches the read.** `search` reads the `ReadBound` from the request, and the
   planner derives each stratum depth as `min(declared, statistics-narrowed, k)` when the
   producers declare pairwise disjoint candidate blocks. The work of a bounded search is then

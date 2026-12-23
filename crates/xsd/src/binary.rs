@@ -38,16 +38,7 @@ use crate::value::XsdError;
 /// The lexical space is base16's either-case one, read by
 /// [`purrdf_hash::hex::decode`]; this function names the refusal in XSD terms.
 pub fn parse_hex(lexical: &str) -> Result<Vec<u8>, XsdError> {
-    purrdf_hash::hex::decode(lexical).map_err(|error| XsdError::InvalidLexical {
-        datatype: XsdDatatype::HexBinary,
-        lexical: lexical.to_string(),
-        reason: match error {
-            purrdf_hash::hex::HexError::OddLength { .. } => {
-                "hexBinary lexical must have an even number of digits"
-            }
-            _ => "non-hexadecimal character in hexBinary lexical",
-        },
-    })
+    purrdf_hash::hex::decode(lexical).map_err(|error| BinaryReadError::hex(error).into_xsd(lexical))
 }
 
 /// Encode a byte slice to XSD canonical hexBinary form (UPPERCASE hex, two chars per byte):
@@ -174,6 +165,8 @@ pub enum BinaryReadError {
         datatype: XsdDatatype,
         /// Stable native diagnostic reason.
         reason: &'static str,
+        /// Exact hexadecimal length or digit error with the original offset.
+        cause: Option<purrdf_hash::hex::HexError>,
     },
     /// The destination layout exceeds addressable storage.
     LayoutOverflow,
@@ -188,8 +181,9 @@ pub enum BinaryReadError {
 
 impl purrdf_hash::error::StructuredError for BinaryReadError {
     purrdf_hash::error_visit! {
-        InvalidLexical { datatype, reason } => "binary-invalid-lexical" {
+        InvalidLexical { datatype, reason, cause } => "binary-invalid-lexical" {
             "datatype" => Iri(datatype.iri()), "reason" => Text(reason),
+            "cause" => Value(cause.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
         },
         LayoutOverflow => "binary-layout-overflow" {},
         OutputTooShort { needed, available } => "binary-output-too-short" {
@@ -199,18 +193,39 @@ impl purrdf_hash::error::StructuredError for BinaryReadError {
 }
 
 impl BinaryReadError {
+    fn hex(error: purrdf_hash::hex::HexError) -> Self {
+        Self::InvalidLexical {
+            datatype: XsdDatatype::HexBinary,
+            reason: match error {
+                purrdf_hash::hex::HexError::OddLength { .. } => {
+                    "hexBinary lexical must have an even number of digits"
+                }
+                _ => "non-hexadecimal character in hexBinary lexical",
+            },
+            cause: Some(error),
+        }
+    }
+
     fn base64(reason: &'static str) -> Self {
         Self::InvalidLexical {
             datatype: XsdDatatype::Base64Binary,
             reason,
+            cause: None,
         }
     }
 
     fn into_xsd(self, lexical: &str) -> XsdError {
         match self {
-            Self::InvalidLexical { datatype, reason } => {
-                XsdError::invalid(datatype, lexical, reason)
-            }
+            Self::InvalidLexical {
+                datatype,
+                reason,
+                cause,
+            } => XsdError::InvalidLexical {
+                datatype,
+                lexical: lexical.to_owned(),
+                reason,
+                cause: cause.map(crate::LexicalCause::Hex),
+            },
             // These are unreachable in the resident exact-size adapter for a
             // real &str, but remain hard failures rather than decoded success.
             Self::LayoutOverflow => XsdError::invalid(
@@ -237,7 +252,6 @@ struct Base64Shape {
 #[derive(Clone, Copy, Debug)]
 pub struct BinaryPlan<'a> {
     lexical: &'a str,
-    datatype: XsdDatatype,
     output: std::alloc::Layout,
     base64: Option<Base64Shape>,
 }
@@ -247,17 +261,8 @@ impl<'a> BinaryPlan<'a> {
     pub fn new(datatype: XsdDatatype, lexical: &'a str) -> Result<Self, BinaryReadError> {
         let (length, base64) = match datatype {
             XsdDatatype::HexBinary => {
-                let length = purrdf_hash::hex::decoded_len(lexical).map_err(|error| {
-                    BinaryReadError::InvalidLexical {
-                        datatype,
-                        reason: match error {
-                            purrdf_hash::hex::HexError::OddLength { .. } => {
-                                "hexBinary lexical must have an even number of digits"
-                            }
-                            _ => "non-hexadecimal character in hexBinary lexical",
-                        },
-                    }
-                })?;
+                let length =
+                    purrdf_hash::hex::decoded_len(lexical).map_err(BinaryReadError::hex)?;
                 (length, None)
             }
             XsdDatatype::Base64Binary => {
@@ -274,6 +279,7 @@ impl<'a> BinaryPlan<'a> {
                 return Err(BinaryReadError::InvalidLexical {
                     datatype,
                     reason: "parse_binary called with non-binary datatype",
+                    cause: None,
                 });
             }
         };
@@ -281,7 +287,6 @@ impl<'a> BinaryPlan<'a> {
             std::alloc::Layout::array::<u8>(length).map_err(|_| BinaryReadError::LayoutOverflow)?;
         Ok(Self {
             lexical,
-            datatype,
             output,
             base64,
         })
@@ -325,16 +330,7 @@ impl<'a> BinaryPlan<'a> {
                     purrdf_hash::hex::HexError::OutputTooShort { needed, available } => {
                         BinaryReadError::OutputTooShort { needed, available }
                     }
-                    purrdf_hash::hex::HexError::OddLength { .. } => {
-                        BinaryReadError::InvalidLexical {
-                            datatype: self.datatype,
-                            reason: "hexBinary lexical must have an even number of digits",
-                        }
-                    }
-                    _ => BinaryReadError::InvalidLexical {
-                        datatype: self.datatype,
-                        reason: "non-hexadecimal character in hexBinary lexical",
-                    },
+                    other => BinaryReadError::hex(other),
                 },
             )?;
         }
@@ -596,7 +592,24 @@ mod tests {
 
     #[test]
     fn hex_bad_char_is_error() {
-        assert!(parse_hex("0G").is_err(), "non-hex char G must be rejected");
+        let planned = BinaryPlan::new(XsdDatatype::HexBinary, "0g").unwrap_err();
+        let original = purrdf_testkit::error_capture::Capture::read(&planned).child("cause");
+        assert_eq!(original.code, "hex-invalid-digit");
+        assert!(
+            matches!(original.field("byte"), purrdf_hash::error::ErrorValue::Unsigned(n) if n == u128::from(b'g'))
+        );
+        assert!(matches!(
+            original.field("offset"),
+            purrdf_hash::error::ErrorValue::ByteCount(1)
+        ));
+        BinaryPlan::new(XsdDatatype::HexBinary, "0f").expect("one valid byte");
+        let error = parse_hex("0G").unwrap_err();
+        let cause = purrdf_testkit::error_capture::Capture::read(&error).child("cause");
+        assert_eq!(cause.code, "hex-invalid-digit");
+        assert!(matches!(
+            cause.field("offset"),
+            purrdf_hash::error::ErrorValue::ByteCount(1)
+        ));
         assert!(parse_hex("GG").is_err());
     }
 

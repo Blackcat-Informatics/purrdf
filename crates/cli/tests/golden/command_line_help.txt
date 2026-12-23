@@ -4086,6 +4086,8 @@ Options:
           The SPARQL 1.2 RL rule-set `FILE`, or `-` for stdin
       --srl-base <IRI>
           Base IRI the rule set's relative IRI references resolve against, in place of its `file://` retrieval IRI. Stdin has no retrieval IRI, so this is the only base a `--srl -` rule set can have
+      --srl-draft <DRAFT>
+          Select the SPARQL Rules grammar and scope for the rule set and every import. Defaults to 2026-12-22 [possible values: 2026-12-22, 2026-09-19]
       --import <IRI=FILE>
           Resolve an import of the rule source to a LOCAL document: an `owl:imports` of the shapes graph, or an `IMPORTS` of the SPARQL 1.2 RL rule set. Repeatable and followed transitively. PurRDF fetches nothing, so an import no pair resolves is refused by name (exit 1), and a pair the imports never reach is refused as unused (exit 2)
       --check[=<LEVEL>]
@@ -4213,6 +4215,13 @@ Options:
 
       --srl-base <IRI>
           Base IRI the rule set's relative IRI references resolve against, in place of its `file://` retrieval IRI. Stdin has no retrieval IRI, so this is the only base a `--srl -` rule set can have
+
+      --srl-draft <DRAFT>
+          Select the SPARQL Rules grammar and scope for the rule set and every import. Defaults to 2026-12-22
+
+          Possible values:
+          - 2026-12-22: Use GROUND, grouping and localized blank nodes
+          - 2026-09-19: Use the historical DATA qualifier
 
       --import <IRI=FILE>
           Resolve an import of the rule source to a LOCAL document: an `owl:imports` of the shapes graph, or an `IMPORTS` of the SPARQL 1.2 RL rule set. Repeatable and followed transitively. PurRDF fetches nothing, so an import no pair resolves is refused by name (exit 1), and a pair the imports never reach is refused as unused (exit 2)

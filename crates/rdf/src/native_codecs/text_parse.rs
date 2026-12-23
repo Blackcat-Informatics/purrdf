@@ -1367,7 +1367,7 @@ fn parse_one_line(
     }
     let tokens = tokenize(line).map_err(|e| {
         let col = e.byte_offset().map_or(1, |at| column_in_raw(raw, at));
-        err_at(e.to_string(), lineno, col)
+        super::syntax::with_parse_cause(err_at(e.to_string(), lineno, col), e)
     })?;
     let mut cursor = TokenCursor::new(tokens, raw, lineno, base);
     // A well-formed line holds three or four terms: reserve once, no regrowth.
@@ -5202,6 +5202,14 @@ mod tests {
         assert!(e.message.contains("invalid language tag"));
         // The reason reaches the user, not just the verdict.
         assert_eq!(e.code, "langtag-subtag-length-over-eight");
+        let copy = e.clone();
+        drop(e);
+        let attachments = purrdf_testkit::error_capture::Capture::read(&copy).child("attachments");
+        assert!(matches!(
+            attachments.field("language_tag"),
+            purrdf_hash::error::ErrorValue::Text("toolongprimary")
+        ));
+        assert_eq!(attachments.child("native_cause").code, copy.code);
     }
 
     /// A REFUSAL IS A CLAIM TOO — the N-Triples / N-Quads half.
@@ -5462,6 +5470,12 @@ mod tests {
             let Err(error) = verdict(refused) else {
                 panic!("{refused:?} must be refused by the `LANGTAG` terminal")
             };
+            let attachments =
+                purrdf_testkit::error_capture::Capture::read(&error).child("attachments");
+            assert!(
+                matches!(attachments.field("language_tag"),purrdf_hash::error::ErrorValue::Text(tag) if tag==refused)
+            );
+            assert_eq!(attachments.child("native_cause").code, error.code);
             assert!(
                 error.message.contains("invalid language tag"),
                 "{refused:?}: {}",

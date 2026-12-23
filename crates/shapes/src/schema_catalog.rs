@@ -13,11 +13,241 @@ use crate::json_model::{Object, Value, ValueKind};
 
 use crate::json_schema::CompiledSchema;
 
-purrdf_lex::message_error! {
-    /// A compiled JSON Schema violates the catalog input or reference constraints.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SchemaCatalogError;
+/// A compiled JSON Schema violates the catalog input or reference constraints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SchemaCatalogError {
+    /// The compiled input is not an object.
+    RootType,
+    /// The root has no object of definitions.
+    DefinitionsType,
+    /// A nested schema is neither an object nor a boolean.
+    SchemaType {
+        /// Location of the invalid schema.
+        path: String,
+    },
+    /// The keyword would change reference resolution in a closed package.
+    ReferenceScope {
+        /// Location of the containing schema.
+        path: String,
+        /// Original keyword.
+        keyword: &'static str,
+    },
+    /// A keyword has the wrong JSON container type.
+    Container {
+        /// Location of the containing schema.
+        path: String,
+        /// Original keyword.
+        keyword: &'static str,
+        /// Required JSON kind.
+        expected: &'static str,
+    },
+    /// A schema reference is not a string.
+    ReferenceType {
+        /// JSON Pointer to the reference.
+        path: String,
+    },
+    /// A reference does not directly select a local definition.
+    OpenReference {
+        /// JSON Pointer to the reference.
+        path: String,
+        /// Original reference spelling.
+        reference: String,
+    },
+    /// A local reference selects an absent definition.
+    MissingDefinition {
+        /// JSON Pointer to the reference.
+        path: String,
+        /// Decoded definition name.
+        key: String,
+    },
+
+    /// The bounded JSON reader refused the document.
+    Json(purrdf_lex::json::Error),
+    /// The original document exceeds the input allowance.
+    InputBytes {
+        /// Source byte count.
+        actual: usize,
+        /// Maximum permitted byte count.
+        limit: usize,
+    },
+    /// The catalog contains more definitions than permitted.
+    Definitions {
+        /// Number of definitions.
+        actual: usize,
+        /// Maximum permitted definitions.
+        limit: usize,
+    },
+    /// The JSON reader cannot represent the requested node bound.
+    NodeBound(usize),
 }
+
+impl std::fmt::Display for SchemaCatalogError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use purrdf_lex::json::ErrorKind;
+        match self {
+            Self::RootType => f.write_str("CompiledSchema.schema_json root must be a JSON object"),
+            Self::DefinitionsType => {
+                f.write_str("CompiledSchema.schema_json must contain an object-valued `$defs`")
+            }
+            Self::SchemaType { path } => {
+                write!(f, "{path} must be an object or boolean JSON Schema")
+            }
+            Self::ReferenceScope {
+                path,
+                keyword: "$id",
+            } => write!(f, "{path}/$id cannot rebase a closed generated package"),
+            Self::ReferenceScope { path, keyword } => write!(
+                f,
+                "{path}/{keyword} cannot be translated to a closed generated package"
+            ),
+            Self::Container {
+                path,
+                keyword,
+                expected,
+            } => write!(f, "{path}/{keyword} must be an {expected}"),
+            Self::ReferenceType { path } => write!(f, "{path} must be a string"),
+            Self::OpenReference { path, reference } => write!(
+                f,
+                "{path} is external or not a direct #/$defs reference: {reference:?}"
+            ),
+            Self::MissingDefinition { path, key } => {
+                write!(f, "{path} targets missing $defs key {key:?}")
+            }
+            Self::InputBytes { actual, limit } => write!(
+                f,
+                "CompiledSchema.schema_json uses {actual} bytes; limit is {limit}"
+            ),
+            Self::Definitions { actual, limit } => write!(
+                f,
+                "CompiledSchema contains {actual} definitions; limit is {limit}"
+            ),
+            Self::NodeBound(_) => f.write_str("JSON node bound cannot be represented"),
+            Self::Json(error) => {
+                let at = error.offset();
+                match error.kind() {
+                    ErrorKind::Depth { limit } => write!(
+                        f,
+                        "JSON nesting limit {limit}: input exceeds depth limit at byte {at}"
+                    ),
+                    ErrorKind::Values { limit } => {
+                        write!(f, "more than {limit} JSON nodes at byte {at}")
+                    }
+                    ErrorKind::StringBytes { limit } => {
+                        write!(f, "JSON string longer than {limit} bytes at byte {at}")
+                    }
+                    _ => write!(f, "CompiledSchema.schema_json is not valid JSON: {error}"),
+                }
+            }
+        }
+    }
+}
+
+purrdf_hash::error_sources!(SchemaCatalogError, patterns Self::Json(error) => error,);
+purrdf_lex::variant_from!(SchemaCatalogError { Json(purrdf_lex::json::Error) });
+
+impl purrdf_hash::error::StructuredError for SchemaCatalogError {
+    purrdf_hash::error_visit! {
+
+        RootType => "schema-catalog-root-type" {},
+        DefinitionsType => "schema-catalog-definitions-type" {},
+        SchemaType {path} => "schema-catalog-schema-type" {"path" => Text(path)},
+        ReferenceScope {path, keyword} => "schema-catalog-reference-scope" {"path" => Text(path), "keyword" => Code(keyword)},
+        Container {path, keyword, expected} => "schema-catalog-container" {"path" => Text(path), "keyword" => Code(keyword), "expected" => Code(expected)},
+        ReferenceType { path } => "schema-catalog-reference-type" { "path" => Text(path) },
+        OpenReference { path, reference } => "schema-catalog-open-reference" { "path" => Text(path), "reference" => Text(reference) },
+        MissingDefinition { path, key } => "schema-catalog-missing-definition" { "path" => Text(path), "key" => Text(key) },
+        Json(cause) => "schema-catalog-json" { "cause" => Cause(cause) },
+        InputBytes { actual, limit } => "schema-catalog-input-bytes" {
+            "actual" => ByteCount(*actual as u128), "limit" => ByteCount(*limit as u128),
+        },
+        Definitions { actual, limit } => "schema-catalog-definitions" {
+            "actual" => Unsigned(*actual as u128), "limit" => Unsigned(*limit as u128),
+        },
+        NodeBound(limit) => "schema-catalog-node-bound" { "limit" => Unsigned(*limit as u128) },
+    }
+}
+
+/// Emitter-local diagnostics and the shared catalog failure stay distinct.
+macro_rules! catalog_emitter_error {
+    ($(#[$meta:meta])* pub struct $name:ident;) => {
+        $(#[$meta])*
+        #[non_exhaustive]
+        pub enum $name {
+            /// A constraint specific to this emitter.
+            Detail(String),
+            /// The shared schema catalog refused the input.
+            Catalog($crate::SchemaCatalogError),
+            /// Reverse conversion of a verified package failed.
+            Import {
+                /// Source language of the package.
+                language: &'static str,
+                /// Original importer refusal.
+                cause: Box<$crate::SchemaImportError>,
+            },
+            /// Storage refused retention of an importer error.
+            Storage(purrdf_lex::allocation::StorageError),
+        }
+
+        impl $name {
+            /// An emitter-specific refusal with a verbatim message.
+            pub fn new(detail: impl Into<String>) -> Self {
+                Self::Detail(detail.into())
+            }
+
+            fn import(language:&'static str,cause:$crate::SchemaImportError)->Self{
+                purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .boxed(cause)
+                    .map_or_else(Self::Storage,|cause|Self::Import{language,cause})
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self {
+                    Self::Detail(detail) => f.write_str(detail),
+                    Self::Catalog(cause) => cause.fmt(f),
+                    Self::Import{language,cause}=>write!(f,"{language} package import: {cause}"),
+                    Self::Storage(cause)=>cause.fmt(f),
+                }
+            }
+        }
+
+        purrdf_lex::variant_from!($name { Catalog($crate::SchemaCatalogError) });
+        purrdf_hash::error_sources!($name, patterns
+            Self::Catalog(cause) => cause,
+            Self::Import{cause,..}=>cause.as_ref(),
+            Self::Storage(cause)=>cause,
+        );
+
+        impl purrdf_hash::error::StructuredError for $name {
+            fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+                use purrdf_hash::error::ErrorValue;
+                match self {
+                    Self::Detail(detail) => {
+                        visitor.variant(concat!("message-", stringify!($name)));
+                        visitor.value(Some("detail"), ErrorValue::Text(detail));
+                    }
+                    Self::Catalog(cause) => {
+                        visitor.variant(concat!("catalog-", stringify!($name)));
+                        visitor.value(Some("cause"), ErrorValue::Cause(cause));
+                    }
+                    Self::Import{language,cause}=>{
+                        visitor.variant(concat!("import-",stringify!($name)));
+                        visitor.value(Some("language"),ErrorValue::Code(language));
+                        visitor.value(Some("cause"),ErrorValue::Cause(cause.as_ref()));
+                    }
+                    Self::Storage(cause)=>{
+                        visitor.variant(concat!("storage-",stringify!($name)));
+                        visitor.value(Some("cause"),ErrorValue::Cause(cause));
+                    }
+                }
+            }
+        }
+    };
+}
+
+pub(crate) use catalog_emitter_error;
 
 /// An immutable snapshot of the validated definitions and their exact JSON source.
 ///
@@ -155,25 +385,13 @@ impl CompiledSchemaCatalog {
         source: &str,
         limits: SchemaCatalogLimits,
     ) -> Result<Object, SchemaCatalogError> {
-        if source.len() > limits.input_bytes {
-            return Err(SchemaCatalogError::new(format!(
-                "CompiledSchema.schema_json uses {} bytes; limit is {}",
-                source.len(),
-                limits.input_bytes
-            )));
-        }
         let document = parse_bounded_document(source, limits)?;
-        let mut root = crate::json_model::into_object(document).map_err(|_| {
-            SchemaCatalogError::new("CompiledSchema.schema_json root must be a JSON object")
-        })?;
+        let mut root =
+            crate::json_model::into_object(document).map_err(|_| SchemaCatalogError::RootType)?;
         let definitions = root
             .remove("$defs")
             .and_then(|value| crate::json_model::into_object(value).ok())
-            .ok_or_else(|| {
-                SchemaCatalogError::new(
-                    "CompiledSchema.schema_json must contain an object-valued `$defs`",
-                )
-            })?;
+            .ok_or(SchemaCatalogError::DefinitionsType)?;
 
         validate_definition_limit(definitions.len(), limits)?;
 
@@ -193,12 +411,6 @@ impl CompiledSchemaCatalog {
     }
 }
 
-fn invalid_json_error(error: &purrdf_lex::json::Error) -> SchemaCatalogError {
-    SchemaCatalogError::new(format!(
-        "CompiledSchema.schema_json is not valid JSON: {error}"
-    ))
-}
-
 /// Read the catalog document under `limits`, refusing a repeated member name
 /// (RFC 7493 §2.3): a schema whose `$defs` named one definition twice would
 /// otherwise mean whichever copy a reader happened to keep.
@@ -209,39 +421,22 @@ fn parse_bounded_document(
     input: &str,
     limits: SchemaCatalogLimits,
 ) -> Result<Value, SchemaCatalogError> {
-    use purrdf_lex::json::ErrorKind;
-
     if input.len() > limits.input_bytes {
-        return Err(SchemaCatalogError::new(format!(
-            "JSON input exceeds byte limit {}",
-            limits.input_bytes
-        )));
+        return Err(SchemaCatalogError::InputBytes {
+            actual: input.len(),
+            limit: limits.input_bytes,
+        });
     }
     let mut document = purrdf_lex::json::read_with(
         input,
         purrdf_lex::json::Limits {
             max_depth: limits.depth.min(crate::limits::MAX_SCHEMA_DEPTH),
             max_values: u64::try_from(limits.nodes)
-                .map_err(|_| SchemaCatalogError::new("JSON node bound cannot be represented"))?,
+                .map_err(|_| SchemaCatalogError::NodeBound(limits.nodes))?,
             max_string_bytes: limits.string_bytes,
             unique_members: true,
         },
-    )
-    .map_err(|error| {
-        let at = error.offset();
-        match error.kind() {
-            ErrorKind::Depth { limit } => SchemaCatalogError::new(format!(
-                "JSON nesting limit {limit}: input exceeds depth limit at byte {at}"
-            )),
-            ErrorKind::Values { limit } => {
-                SchemaCatalogError::new(format!("more than {limit} JSON nodes at byte {at}"))
-            }
-            ErrorKind::StringBytes { limit } => SchemaCatalogError::new(format!(
-                "JSON string longer than {limit} bytes at byte {at}"
-            )),
-            _ => invalid_json_error(&error),
-        }
-    })?;
+    )?;
     document.sort_keys();
     Ok(document)
 }
@@ -251,10 +446,10 @@ fn validate_definition_limit(
     limits: SchemaCatalogLimits,
 ) -> Result<(), SchemaCatalogError> {
     if definitions > limits.definitions {
-        return Err(SchemaCatalogError::new(format!(
-            "CompiledSchema contains {definitions} definitions; limit is {}",
-            limits.definitions
-        )));
+        return Err(SchemaCatalogError::Definitions {
+            actual: definitions,
+            limit: limits.definitions,
+        });
     }
 
     Ok(())
@@ -374,49 +569,50 @@ fn validate_schema(
         return if value.is_boolean() {
             Ok(())
         } else {
-            Err(SchemaCatalogError::new(format!(
-                "{path} must be an object or boolean JSON Schema"
-            )))
+            Err(SchemaCatalogError::SchemaType {
+                path: path.to_string(),
+            })
         };
     };
 
-    for keyword in ["$dynamicRef", "$recursiveRef"] {
+    for keyword in ["$dynamicRef", "$recursiveRef", "$id"] {
         if object.contains_key(keyword) {
-            return Err(SchemaCatalogError::new(format!(
-                "{path}/{keyword} cannot be translated to a closed generated package"
-            )));
+            return Err(SchemaCatalogError::ReferenceScope {
+                path: path.to_string(),
+                keyword,
+            });
         }
-    }
-
-    if object.contains_key("$id") {
-        return Err(SchemaCatalogError::new(format!(
-            "{path}/$id cannot rebase a closed generated package"
-        )));
     }
 
     if let Some(reference) = object.get("$ref") {
         let reference = reference
             .as_str()
-            .ok_or_else(|| SchemaCatalogError::new(format!("{path}/$ref must be a string")))?;
-        let key = reference_key(reference).ok_or_else(|| {
-            SchemaCatalogError::new(format!(
-                "{path}/$ref is external or not a direct #/$defs reference: {reference:?}"
-            ))
+            .ok_or_else(|| SchemaCatalogError::ReferenceType {
+                path: format!("{path}/$ref"),
+            })?;
+        let key = reference_key(reference).ok_or_else(|| SchemaCatalogError::OpenReference {
+            path: format!("{path}/$ref"),
+            reference: reference.to_owned(),
         })?;
         // The catalog reader rejects duplicate keys and sorts every object
         // before validation. A reference should not scan the entire catalog.
         if purrdf_lex::assoc::get_sorted(definitions.members(), key.as_str()).is_none() {
-            return Err(SchemaCatalogError::new(format!(
-                "{path}/$ref targets missing $defs key {key:?}"
-            )));
+            return Err(SchemaCatalogError::MissingDefinition {
+                path: format!("{path}/$ref"),
+                key,
+            });
         }
     }
 
     for keyword in schema_map_keywords() {
         if let Some(children) = object.get(keyword) {
-            let children = children.as_object().ok_or_else(|| {
-                SchemaCatalogError::new(format!("{path}/{keyword} must be an object"))
-            })?;
+            let children = children
+                .as_object()
+                .ok_or_else(|| SchemaCatalogError::Container {
+                    path: path.to_string(),
+                    keyword,
+                    expected: "object",
+                })?;
             for (key, child) in children {
                 validate_schema(child, definitions, &path.child(keyword).child(key))?;
             }
@@ -424,9 +620,13 @@ fn validate_schema(
     }
     for keyword in schema_array_keywords() {
         if let Some(children) = object.get(keyword) {
-            let children = children.as_array().ok_or_else(|| {
-                SchemaCatalogError::new(format!("{path}/{keyword} must be an array"))
-            })?;
+            let children = children
+                .as_array()
+                .ok_or_else(|| SchemaCatalogError::Container {
+                    path: path.to_string(),
+                    keyword,
+                    expected: "array",
+                })?;
             for (index, child) in children.iter().enumerate() {
                 validate_schema(child, definitions, &path.child(keyword).child_index(index))?;
             }
@@ -648,6 +848,10 @@ mod tests {
 
     #[test]
     fn catalog_rejects_open_or_malformed_references_at_their_locations() {
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_testkit::error_capture::Capture;
+        let closed = json!({"$defs":{"Holder":{"$ref":"#/$defs/Missing"},"Missing":{}}});
+        CompiledSchemaCatalog::parse(&compiled(&closed)).expect("local target exists");
         for (reference, expected) in [
             (json!("#/$defs/Missing"), "targets missing $defs key"),
             (
@@ -674,12 +878,27 @@ mod tests {
                 "{error}"
             );
             assert!(error.to_string().contains(expected), "{error}");
+            if expected == "targets missing $defs key" {
+                let refusal = Capture::read(&error);
+                assert_eq!(refusal.code, "schema-catalog-missing-definition");
+                assert!(matches!(
+                    refusal.field("path"),
+                    ErrorValue::Text("#/$defs/Holder/properties/ex:value/$ref")
+                ));
+                assert!(matches!(refusal.field("key"), ErrorValue::Text("Missing")));
+            }
         }
 
         for keyword in ["$dynamicRef", "$recursiveRef"] {
             let schema = json!({ "$defs": { "Holder": { (keyword): "#/$defs/Holder" } } });
             let error = CompiledSchemaCatalog::parse(&compiled(&schema))
                 .expect_err("open reference must fail");
+            let refusal = Capture::read(&error);
+            assert!(matches!(
+                refusal.field("path"),
+                ErrorValue::Text("#/$defs/Holder")
+            ));
+            assert!(matches!(refusal.field("keyword"), ErrorValue::Code(name) if name == keyword));
             assert!(error.to_string().contains(keyword), "{error}");
         }
 
@@ -709,6 +928,10 @@ mod tests {
         ] {
             let error = CompiledSchemaCatalog::parse(&compiled(&schema))
                 .expect_err("resource rebasing must fail");
+            assert!(matches!(
+                Capture::read(&error).field("keyword"),
+                ErrorValue::Code("$id")
+            ));
             assert!(
                 error
                     .to_string()
@@ -716,6 +939,27 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    /// Storage refusal inside a JSON read stays distinct from malformed syntax.
+    #[test]
+    fn catalog_preserves_reader_storage_and_offset() {
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_lex::allocation::{Ceiling, Memory};
+        use purrdf_lex::json::{Limits, Reader};
+        use purrdf_testkit::error_capture::Capture;
+        let mut reader = Reader::new(r#"{"$defs":{}}"#, Limits::default());
+        let refused = reader
+            .read_value_with_memory(&mut Memory::new(&mut Ceiling(0)))
+            .expect_err("the object needs storage");
+        let error = SchemaCatalogError::from(refused);
+        let json = Capture::read(&error).child("cause");
+        assert!(
+            matches!(json.field("offset"), ErrorValue::ByteCount(at) if at == refused.offset() as u128)
+        );
+        let kind = json.child("kind");
+        assert_eq!(kind.code, "json-storage");
+        assert_eq!(kind.child("cause").code, "storage-admission-failed");
     }
 
     #[test]
@@ -752,8 +996,29 @@ mod tests {
                 ..accepted
             },
         ] {
-            CompiledSchemaCatalog::parse_with_limits(&fixture, limits)
+            let refusal = CompiledSchemaCatalog::parse_with_limits(&fixture, limits)
                 .expect_err("one-over limit must fail");
+            match refusal {
+                SchemaCatalogError::InputBytes { actual, limit } => {
+                    assert_eq!(
+                        (actual, limit),
+                        (fixture.schema_json.len(), limits.input_bytes)
+                    );
+                }
+                SchemaCatalogError::Definitions { actual, limit } => {
+                    assert_eq!((actual, limit), (1, limits.definitions));
+                }
+                SchemaCatalogError::Json(error) => {
+                    use purrdf_lex::json::ErrorKind;
+                    match error.kind() {
+                        ErrorKind::Values { limit } => assert_eq!(limit, 3),
+                        ErrorKind::StringBytes { limit } => assert_eq!(limit, 10),
+                        ErrorKind::Depth { limit } => assert_eq!(limit, 2),
+                        other => panic!("unexpected reader refusal {other:?}"),
+                    }
+                }
+                other => panic!("unexpected catalog refusal {other}"),
+            }
         }
     }
 

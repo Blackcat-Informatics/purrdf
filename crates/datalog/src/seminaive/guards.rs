@@ -46,6 +46,8 @@ where
         &self,
         guards: &dyn GuardEvaluator<D, N>,
         inputs: &[DictionaryTerm<'_, D::Id>],
+        charge: &mut dyn FnMut() -> bool,
+        premises: Option<&mut Vec<Vec<crate::id::RowId>>>,
     ) -> Result<GuardRows<D::Id>, EvalError<D::Error>> {
         self.model
             .interner()
@@ -58,13 +60,17 @@ where
             Some(true) => Ok(vec![Vec::new()]),
             Some(false) => Ok(Vec::new()),
             None => guards
-                .evaluate(&GuardCall {
-                    rule: self.rule,
-                    site: self.site,
-                    guard: self.guard,
-                    inputs,
-                    model: self.model,
-                })
+                .evaluate_with_charge(
+                    &GuardCall {
+                        rule: self.rule,
+                        site: self.site,
+                        guard: self.guard,
+                        inputs,
+                        model: self.model,
+                    },
+                    charge,
+                    premises,
+                )
                 .map_err(|error| error.into_eval_error(|message| self.refuse(message))),
         }
     }
@@ -173,6 +179,7 @@ impl<I: TermIdentity> Invocation<I> {
     /// Invoke once, then retain row admission and validation at the exact credit cut.
     /// A fresh callback's width error precedes its final source-health check, as in
     /// the original kernel. Resumption validates source authority before more work.
+    #[cfg(test)]
     pub(super) fn advance<D: TermDictionary<Id = I>, const N: usize>(
         &mut self,
         guards: &dyn GuardEvaluator<D, N>,
@@ -188,7 +195,9 @@ impl<I: TermIdentity> Invocation<I> {
             guard: call.guard,
             model: call.model,
         };
-        self.advance_with(&context, governor, || context.invoke(guards, call.inputs))
+        self.advance_with(&context, governor, |charge| {
+            context.invoke(guards, call.inputs, charge, None)
+        })
     }
 
     /// Prepare inputs only when invoking; a resumed admission reuses the batch.
@@ -196,7 +205,7 @@ impl<I: TermIdentity> Invocation<I> {
         &mut self,
         context: &Context<'_, D, N>,
         governor: &mut StepGovernor<'_>,
-        invoke: impl FnOnce() -> Result<GuardRows<I>, EvalError<D::Error>>,
+        invoke: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<GuardRows<I>, EvalError<D::Error>>,
     ) -> Result<(), EvalError<D::Error>>
     where
         Arity<N>: StoreShape<N>,
@@ -210,10 +219,15 @@ impl<I: TermIdentity> Invocation<I> {
             if governor.stopped() {
                 return Ok(());
             }
-            *self = Self::Returned {
-                rows: invoke()?,
-                next: 0,
-            };
+            let mut interrupted = false;
+            let rows = invoke(&mut || {
+                interrupted |= !governor.charge();
+                !interrupted
+            })?;
+            if interrupted {
+                return Ok(());
+            }
+            *self = Self::Returned { rows, next: 0 };
         }
         let Self::Returned { rows, next } = self else {
             unreachable!("the invocation returned its original row batch")
@@ -251,6 +265,7 @@ where
     input: usize,
     output: Vec<SlotSolution<I, N>>,
     call: Option<Invocation<I>>,
+    premises: Vec<Vec<crate::id::RowId>>,
 }
 
 impl<I: TermIdentity, const N: usize> Body<I, N>
@@ -270,6 +285,7 @@ where
             inputs,
             input: 0,
             call: None,
+            premises: Vec::new(),
         }
     }
 
@@ -312,17 +328,22 @@ where
                     })
                     .collect::<SmallVec<[_; INLINE_BINDING_SLOTS]>>();
                 let call = self.call.get_or_insert(Invocation::Uncalled);
-                call.advance(
-                    guards,
-                    &GuardCall {
-                        rule: entry.index,
-                        site: GuardSite::Body(self.position),
-                        guard: declared,
-                        inputs: &inputs,
-                        model: rel,
-                    },
-                    governor,
-                )?;
+                let context = Context {
+                    rule: entry.index,
+                    site: GuardSite::Body(self.position),
+                    guard: declared,
+                    model: rel,
+                };
+                let capture = governor.capture_sources;
+                call.advance_with(&context, governor, |charge| {
+                    self.premises.clear();
+                    context.invoke(
+                        guards,
+                        &inputs,
+                        charge,
+                        capture.then_some(&mut self.premises),
+                    )
+                })?;
                 if !call.is_complete() {
                     break;
                 }
@@ -331,7 +352,13 @@ where
                     .take()
                     .expect("the invocation completed")
                     .into_rows();
-                'returned: for row in rows {
+                if !self.premises.is_empty() && self.premises.len() != rows.len() {
+                    return Err(context.refuse(CallbackDiagnostic::PremiseCount {
+                        actual: self.premises.len(),
+                        expected: rows.len(),
+                    }));
+                }
+                'returned: for (index, row) in rows.into_iter().enumerate() {
                     let mut next = solution.clone();
                     for (&slot, value) in guard.outputs.iter().zip(&row) {
                         if !next
@@ -339,6 +366,29 @@ where
                             .map_err(EvalError::Source)?
                         {
                             continue 'returned;
+                        }
+                    }
+                    if let Some(premises) = self.premises.get(index) {
+                        for &id in premises {
+                            let Some((_, terms)) = rel
+                                .rows_from(id.index())
+                                .next()
+                                .filter(|(row, _)| *row == id)
+                            else {
+                                return Err(context.refuse(CallbackDiagnostic::MissingPremise {
+                                    index: id.index(),
+                                }));
+                            };
+                            let body_index = next.sources.len();
+                            Resident::push(
+                                &mut next.sources,
+                                super::SourceRow {
+                                    source: crate::clause::ReadSource::Evaluation,
+                                    body_index,
+                                    terms,
+                                    row: id,
+                                },
+                            )?;
                         }
                     }
                     self.output.push(next);

@@ -19,7 +19,7 @@
 //!
 //! # Read authority
 //!
-//! Triple atoms store exactly subject, predicate and object. WHERE DATA and NOT DATA
+//! Triple atoms store exactly subject, predicate and object. WHERE GROUND and NOT GROUND
 //! select an immutable base through metadata outside those terms; empty heads use the
 //! explicit no-output disposition. Quad lowering retains its established internal
 //! base partition and no-output marker, preserving existing quad contract identities.
@@ -155,6 +155,8 @@ impl RuleShape<4> for Arity<4> {
 /// How one guard of the lowered program is evaluated.
 #[derive(Debug, Clone)]
 pub(crate) enum GuardImpl<'r, 'a> {
+    /// Group or subsequent indexed probe whose inputs follow authored order.
+    Sequence(SequencePlan),
     /// A SHACL rule's execution.
     Producer(&'r ShaclProducer<'a>),
     /// A filter: `query` binds `?result` to `true` or `false`, reading `variables`.
@@ -173,8 +175,6 @@ pub(crate) enum GuardImpl<'r, 'a> {
     },
     /// A fresh blank node per call.
     FreshBlank,
-    /// Its two inputs are the same RDF term.
-    SameTerm,
     /// Take a triple term apart against `pattern`. The guard's first input is the triple
     /// term; the remaining inputs are the clause variables in `pattern` already bound,
     /// its outputs the rest, both in `names` order.
@@ -192,6 +192,31 @@ pub(crate) enum GuardImpl<'r, 'a> {
         template: LoweredTriple,
         /// The clause variables the guard reads.
         inputs: Vec<String>,
+    },
+}
+
+/// A model-reading guard over a sequence of group pattern elements.
+#[derive(Debug, Clone)]
+pub(crate) struct SequencePlan {
+    pub(super) base: bool,
+    pub(super) steps: Vec<Step>,
+    pub(super) group: Option<Grouping>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Grouping {
+    pub(super) keys: Vec<String>,
+    pub(super) assignments: Vec<(String, super::ir::Aggregate)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum Step {
+    Pattern(LoweredTriple),
+    Expression {
+        query: String,
+        parameters: Vec<String>,
+        inputs: Vec<String>,
+        target: Option<String>,
     },
 }
 
@@ -244,7 +269,7 @@ pub(crate) struct Lowered<'r, 'a, const N: usize> {
 pub(crate) fn lower<'r, 'a, const N: usize>(
     set: &'r RuleSet<'a>,
     now: Option<&purrdf_sparql_algebra::Literal>,
-) -> Lowered<'r, 'a, N>
+) -> Result<Lowered<'r, 'a, N>, crate::error::ShapesError>
 where
     Arity<N>: RuleShape<N>,
 {
@@ -289,18 +314,18 @@ where
                     uses_base: false,
                     scope: None,
                 };
-                let clause = builder.element_rule(element_rule);
+                let clause = builder.element_rule(element_rule)?;
                 lowered.uses_base |= builder.uses_base;
                 clause
             }
         };
         lowered.clauses.push(clause);
     }
-    lowered
+    Ok(lowered)
 }
 
 /// The clause variable of an SRL variable.
-fn variable(name: &str) -> String {
+pub(super) fn variable(name: &str) -> String {
     format!("?{name}")
 }
 
@@ -460,11 +485,17 @@ where
     }
 
     /// Lower an element rule.
-    fn element_rule(&mut self, rule: &ElementRule) -> DlClause<N> {
+    fn element_rule(
+        &mut self,
+        rule: &ElementRule,
+    ) -> Result<DlClause<N>, crate::error::ShapesError> {
         let mut atoms: Vec<ClauseAtom<N>> = Vec::new();
         let mut pending = PendingTriples(Vec::new());
-        // Positive patterns first: they bind before any guard runs.
+        // A later join must not multiply the inputs of an assignment or group.
         for element in &rule.body {
+            if matches!(element, Element::Group(_) | Element::Assign { .. }) {
+                break;
+            }
             if let Element::Pattern(pattern) = element {
                 let atom = self.body_atom(pattern, rule.data, &mut pending);
                 atoms.push(atom);
@@ -489,12 +520,18 @@ where
         // negation element is evaluated "given the set of variables Vi-1", so only those
         // are shared with it; the positive atoms all join before any guard runs, and a
         // variable a later pattern binds is a different, local variable inside it.
-        let pattern_bound: Vec<String> = bound.clone();
         let mut authored: Vec<String> = Vec::new();
-        let mut equalities: Vec<(String, String)> = Vec::new();
         let mut negations: Vec<Negation<N>> = Vec::new();
+        let mut ordered = false;
         for element in &rule.body {
             match element {
+                Element::Group(_) => {
+                    ordered = true;
+                    self.sequence(element, rule.data, &mut authored)?;
+                }
+                Element::Pattern(_) if ordered => {
+                    self.sequence(element, rule.data, &mut authored)?;
+                }
                 Element::Pattern(pattern) => {
                     let mut names = Vec::new();
                     pattern_clause_variables(pattern, &mut names);
@@ -522,22 +559,10 @@ where
                     self.impls
                         .insert((self.index, site), GuardImpl::Assign { query, variables });
                     let target = variable(target);
-                    // A pattern AFTER the assignment may use its variable — `SET(?x := 1)
-                    // :s ?p ?x` — and the positive atoms have already bound it by the time
-                    // the guard runs, so the guard binds a fresh variable and a same-term
-                    // check joins the two: "compatible(μ1, μ2) … μ1(v) = μ2(v)".
-                    let output = if pattern_bound.contains(&target) {
-                        let fresh = self.fresh();
-                        equalities.push((fresh.clone(), target.clone()));
-                        fresh
-                    } else {
-                        target.clone()
-                    };
-                    bound.push(output.clone());
-                    self.guards.push(Guard::assign(name, inputs, output));
-                    if !authored.contains(&target) {
-                        authored.push(target);
-                    }
+                    self.guards
+                        .push(Guard::assign(name, inputs, target.clone()));
+                    authored.push(target);
+                    ordered = true;
                 }
                 Element::Negation { elements, data } => {
                     let index = negations.len();
@@ -545,14 +570,7 @@ where
                 }
             }
         }
-        for (assigned, matched) in equalities {
-            let site = GuardSite::Body(self.guards.len());
-            self.impls.insert((self.index, site), GuardImpl::SameTerm);
-            self.guards.push(Guard::filter(
-                format!("srl-same-term {assigned} {matched}"),
-                vec![assigned, matched],
-            ));
-        }
+
         // The head: fresh blank nodes first, then built triple terms, then the atoms.
         let mut head_blanks: Vec<String> = Vec::new();
         for template in &rule.head {
@@ -585,9 +603,90 @@ where
         } else {
             DlClause::new(vec![HeadDisjunct::new(head)], Vec::new(), atoms)
         };
-        clause
+        Ok(clause
             .with_guards(std::mem::take(&mut self.guards))
-            .with_negations(negations)
+            .with_negations(negations))
+    }
+
+    /// Later triples cannot bind a group key or result before the group runs.
+    fn sequence(
+        &mut self,
+        element: &Element,
+        base: bool,
+        authored: &mut Vec<String>,
+    ) -> Result<(), crate::error::ShapesError> {
+        let mut steps = Vec::new();
+        let mut outputs = Vec::new();
+        let mut inputs = Vec::new();
+        let group = match element {
+            Element::Group(group) => {
+                let mut keys = Vec::new();
+                for name in &group.keys {
+                    let key = self.var(name);
+                    if keys.contains(&key) {
+                        continue;
+                    }
+                    if authored.contains(&key) {
+                        inputs.push(key.clone());
+                    } else {
+                        outputs.push(key.clone());
+                    }
+                    keys.push(key);
+                }
+                for step in &group.pattern {
+                    steps.push(match step {
+                        Element::Pattern(pattern) => Step::Pattern(self.body_triple(pattern)),
+                        Element::Filter(expression) | Element::Assign { expression, .. } => {
+                            let target = if let Element::Assign { variable, .. } = step {
+                                Some(self.var(variable))
+                            } else {
+                                None
+                            };
+                            let (query, parameters, inputs) =
+                                self.expression_query(expression, target.is_none());
+                            Step::Expression {
+                                query,
+                                parameters,
+                                inputs,
+                                target,
+                            }
+                        }
+                        Element::Negation { .. } | Element::Group(_) => unreachable!(
+                            "well-formed groups have only patterns, filters and assignments"
+                        ),
+                    });
+                }
+                let assignments = group
+                    .assignments
+                    .iter()
+                    .map(|(name, agg)| {
+                        let name = self.var(name);
+                        outputs.push(name.clone());
+                        (name, agg.clone())
+                    })
+                    .collect();
+                Some(Grouping { keys, assignments })
+            }
+            Element::Pattern(pattern) => {
+                let pattern = self.body_triple(pattern);
+                let mut names = Vec::new();
+                pattern.variables(&mut names);
+                (inputs, outputs) = names.into_iter().partition(|name| authored.contains(name));
+                steps.push(Step::Pattern(pattern));
+                None
+            }
+            _ => unreachable!("sequence guards implement grouping and subsequent probes"),
+        };
+        authored.extend(outputs.iter().cloned());
+        let name = super::identity::guard(element, base, self.now)?;
+        let site = GuardSite::Body(self.guards.len());
+        self.impls.insert(
+            (self.index, site),
+            GuardImpl::Sequence(SequencePlan { base, steps, group }),
+        );
+        self.guards
+            .push(Guard::new(name, inputs, outputs, GuardReads::Model));
+        Ok(())
     }
 
     /// Lower a head position: a triple term with variables becomes a built triple term.
@@ -865,6 +964,7 @@ fn visit_elements(elements: &[Element], f: &mut dyn FnMut(&Expression)) {
         match element {
             Element::Filter(expression) | Element::Assign { expression, .. } => f(expression),
             Element::Negation { elements, .. } => visit_elements(elements, f),
+            Element::Group(group) => visit_elements(&group.pattern, f),
             Element::Pattern(_) => {}
         }
     }

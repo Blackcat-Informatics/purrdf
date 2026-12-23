@@ -124,6 +124,14 @@ pub struct RebuildError {
     pub bound: u64,
 }
 
+impl purrdf_hash::error::StructuredError for RebuildError {
+    purrdf_hash::error_visit! {
+        @record self{position,bound}=>"canonical-rebuild-position"{
+            "position"=>Unsigned(u128::from(self.position)),"bound"=>Unsigned(u128::from(self.bound)),
+        }
+    }
+}
+
 /// REBUILD of a top component's certificate: the set of typed lines it
 /// determines, the node of local position `i` being the blank node whose
 /// source identifier is the eight bytes of `i`, big-endian.

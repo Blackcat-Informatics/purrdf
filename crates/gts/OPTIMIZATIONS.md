@@ -8,6 +8,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 
 ## Automatic
 
+- **Item refusals.** The reader and its lookahead keep the wire boundary,
+  refused byte length and item limit inline. Strict materialization and
+  state import expose these fields without rescanning the input.
+
 - `v2::AttachmentRead` retains visible file lines, reference evidence,
   verified blobs and clear unit indexes together. It maps a declaration
   to its first verified body. Only an index for that exact occurrence

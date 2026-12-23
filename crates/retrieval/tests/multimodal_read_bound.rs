@@ -1617,7 +1617,7 @@ fn a_lookup_answered_by_a_moved_index_is_refused_and_one_at_the_pinned_generatio
         "the refusal names the stratum whose lookup moved: {refused}"
     );
     assert!(
-        reason.contains("gen-7") && reason.contains("gen-8"),
+        reason.to_string().contains("gen-7") && reason.to_string().contains("gen-8"),
         "and both generations: {reason}"
     );
     assert!(
@@ -1704,7 +1704,7 @@ fn a_lookup_from_an_index_found_short_is_refused_and_one_from_the_attested_short
         panic!("expected the lookup's attestation to be refused, got {refused:?}");
     };
     assert!(
-        reason.contains(SHORT),
+        reason.to_string().contains(SHORT),
         "the refusal names the shortfall: {reason}"
     );
 

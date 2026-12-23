@@ -477,6 +477,13 @@ Cutover staging:
   prerequisites (including the `purrdf-datalog` crates.io bootstrap), and the
   per-layer port order with its seams.
 
+## SPARQL Rules
+
+The [SPARQL 1.2 Rules Working Draft](https://www.w3.org/TR/2026/WD-sparql12-rl-20261222/)
+defines the default grammar, scope, dependency and evaluation laws in
+sections 4, 6 and 7. The [W3C Rules suite](https://github.com/w3c/data-shapes/tree/0c628d7b11793cf6faa4193b5f6263a0550bdd38/shacl12-test-suite/tests/sparql-rl)
+supplies external comparison cases for that draft.
+
 ## SPARQL order windows
 
 The [SPARQL solution sequence rules](https://www.w3.org/TR/sparql12-query/#solutionModifiers)

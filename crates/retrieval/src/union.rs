@@ -748,7 +748,12 @@ async fn settle_reads(
             {
                 return Err(ProtocolError::AttestationMoved {
                     stratum: read.stratum.as_str().to_owned(),
-                    reason: format!("announced {:?}, settled {attestation:?}", read.attestation),
+                    reason: crate::WitnessError::changed(
+                        &read.attestation,
+                        attestation,
+                        None,
+                        result.candidates.workspace(),
+                    )?,
                 });
             }
             Ok(settled)

@@ -80,38 +80,15 @@ impl SchemaDatatypeMap {
         time: impl Into<String>,
         uri: impl Into<String>,
     ) -> Result<Self, SchemaImportError> {
-        let values = [
-            ("string", string.into()),
-            ("boolean", boolean.into()),
-            ("integer", integer.into()),
-            ("number", number.into()),
-            ("date-time", date_time.into()),
-            ("date", date.into()),
-            ("time", time.into()),
-            ("uri", uri.into()),
-        ];
-        for (label, value) in &values {
-            validate_absolute_iri(&format!("{label} datatype"), value)?;
-        }
-        let [
-            (_, string),
-            (_, boolean),
-            (_, integer),
-            (_, number),
-            (_, date_time),
-            (_, date),
-            (_, time),
-            (_, uri),
-        ] = values;
         Ok(Self {
-            string,
-            boolean,
-            integer,
-            number,
-            date_time,
-            date,
-            time,
-            uri,
+            string: validate_datatype("string", string.into())?,
+            boolean: validate_datatype("boolean", boolean.into())?,
+            integer: validate_datatype("integer", integer.into())?,
+            number: validate_datatype("number", number.into())?,
+            date_time: validate_datatype("date-time", date_time.into())?,
+            date: validate_datatype("date", date.into())?,
+            time: validate_datatype("time", time.into())?,
+            uri: validate_datatype("uri", uri.into())?,
         })
     }
 
@@ -218,81 +195,9 @@ pub struct ImportedShapes {
     pub losses: LossLedger,
 }
 
-/// A malformed, ambiguous, unsupported-resource, or internally inconsistent
-/// schema import request. Native loss evidence is retained beside its presentation.
-#[derive(Debug, Clone)]
-pub struct SchemaImportError {
-    detail: String,
-    cause: Option<Box<SchemaImportCause>>,
-}
-
-#[derive(Debug, Clone)]
-enum SchemaImportCause {
-    Loss(::purrdf_rdf::LossSoundnessError),
-    Namespace(crate::NamespaceError),
-}
-
-purrdf_lex::constructors! {
-    impl SchemaImportError {
-        /// An authored schema-import refusal with verbatim presentation.
-        pub fn new(detail) -> Self { cause: None };
-    }
-}
-
-impl SchemaImportError {
-    /// The original human-readable context, verbatim.
-    #[must_use]
-    pub fn detail(&self) -> &str {
-        &self.detail
-    }
-
-    fn native_cause(&self) -> Option<&(dyn purrdf_lex::error::NativeError + 'static)> {
-        self.cause.as_deref().map(|cause| match cause {
-            SchemaImportCause::Loss(cause) => cause as _,
-            SchemaImportCause::Namespace(cause) => cause as _,
-        })
-    }
-
-    fn with_namespace(detail: String, cause: crate::NamespaceError) -> Self {
-        Self {
-            detail,
-            cause: Some(Box::new(SchemaImportCause::Namespace(cause))),
-        }
-    }
-}
-
-impl From<::purrdf_rdf::LossSoundnessError<&str>> for SchemaImportError {
-    fn from(cause: ::purrdf_rdf::LossSoundnessError<&str>) -> Self {
-        Self {
-            detail: cause.to_string(),
-            cause: Some(Box::new(SchemaImportCause::Loss(cause.into_owned()))),
-        }
-    }
-}
-
-impl PartialEq for SchemaImportError {
-    fn eq(&self, other: &Self) -> bool {
-        self.detail == other.detail
-    }
-}
-impl Eq for SchemaImportError {}
-
-impl std::fmt::Display for SchemaImportError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.detail)
-    }
-}
-
-purrdf_hash::error_sources!(SchemaImportError, native native_cause);
-
-impl purrdf_lex::error::StructuredError for SchemaImportError {
-    purrdf_hash::error_visit! {
-        @record self { detail, cause } => "message-SchemaImportError" {
-            "detail" => Text(&self.detail),
-            "cause" => Value(self.native_cause().map_or(purrdf_lex::error::ErrorValue::Absent, |cause| purrdf_lex::error::ErrorValue::Cause(cause))),
-        }
-    }
-}
+mod error;
+pub use error::SchemaImportError;
+use error::{SchemaImportCause, SchemaLimit};
 
 /// Import one JSON Schema draft 2020-12 document as SHACL shapes.
 ///
@@ -355,7 +260,7 @@ pub(crate) fn import_json_schema_from(
             ..purrdf_lex::json::Limits::with_depth(MAX_SCHEMA_DEPTH)
         },
     )
-    .map_err(|error| SchemaImportError::new(format!("invalid JSON Schema JSON: {error}")))?;
+    .map_err(SchemaImportError::json)?;
     document.sort_keys();
     import_schema_value_from(source, &document, config)
 }
@@ -386,9 +291,7 @@ pub(crate) fn import_schema_value_with_fields(
             .as_str()
             .ok_or_else(|| SchemaImportError::new("#/$schema must be a string"))?;
         if dialect != JSON_SCHEMA_DIALECT {
-            return Err(SchemaImportError::new(format!(
-                "#/$schema must be {JSON_SCHEMA_DIALECT:?}, got {dialect:?}"
-            )));
+            return Err(SchemaImportError::dialect(dialect));
         }
     }
     let definitions = root
@@ -453,10 +356,13 @@ pub(crate) fn import_schema_value_with_fields(
         };
         if let Some(previous) = shape_identities.insert(identity.as_str().to_owned(), path.clone())
         {
-            return Err(SchemaImportError::new(format!(
-                "{path} and {previous} resolve to the same class IRI {:?}",
-                identity.as_str()
-            )));
+            return Err(SchemaImportError::identity(
+                "class",
+                identity.as_str(),
+                &path,
+                &previous,
+                None,
+            ));
         }
         model.node_shapes.push(shape);
     }
@@ -535,8 +441,7 @@ impl<'a> ImportContext<'a> {
             ..Shapes::default()
         };
         if !model.catalog.is_empty() {
-            let owner = crate::shapes::ModelOwner::from_definitions(model.catalog)
-                .map_err(|error| SchemaImportError::new(error.to_string()))?;
+            let owner = crate::shapes::ModelOwner::from_definitions(model.catalog)?;
             for shape in &mut shapes.node_shapes {
                 shape.owner = Some(Arc::clone(&owner));
             }
@@ -578,16 +483,18 @@ impl<'a> ImportContext<'a> {
     }
 }
 
-fn validate_absolute_iri(label: &str, value: &str) -> Result<(), SchemaImportError> {
-    match purrdf_iri::BaseIri::parse(value) {
-        Ok(_) => Ok(()),
-        Err(purrdf_iri::IriError::NonAbsoluteBase(_)) => Err(SchemaImportError::new(format!(
-            "{label} must be an absolute IRI"
-        ))),
-        Err(error) => Err(SchemaImportError::new(format!(
-            "{label} is not a valid IRI: {error}"
-        ))),
+fn validate_datatype(role: &'static str, value: String) -> Result<String, SchemaImportError> {
+    if let Err(cause) = purrdf_iri::BaseIri::parse(&value) {
+        return Err(SchemaImportError::retain(|memory| {
+            let detail = if matches!(cause, purrdf_iri::IriError::NonAbsoluteBase(_)) {
+                memory.format(&format_args!("{role} datatype must be an absolute IRI"))?
+            } else {
+                memory.format(&format_args!("{role} datatype is not a valid IRI: {cause}"))?
+            };
+            Ok((detail, SchemaImportCause::Datatype { role, value, cause }))
+        }));
     }
+    Ok(value)
 }
 
 /// An imported property has no source RDF node. Preserve its source shape and
@@ -663,7 +570,7 @@ impl<'a> ImportContext<'a> {
                 .namespaces
                 .class_iri_for_def_key(key)
                 .map_err(|error| {
-                    SchemaImportError::with_namespace(format!("{path}: {error}"), error)
+                    SchemaImportError::with_namespace(format_args!("{path}"), error)
                 })?;
             let id = Term::NamedNode(NamedNode::new_unchecked(iri));
             return self.import_value_shape(id, schema, path).map(Some);
@@ -677,9 +584,7 @@ impl<'a> ImportContext<'a> {
             .config
             .namespaces
             .class_iri_for_def_key(key)
-            .map_err(|error| {
-                SchemaImportError::with_namespace(format!("{path}: {error}"), error)
-            })?;
+            .map_err(|error| SchemaImportError::with_namespace(format_args!("{path}"), error))?;
         let id = Term::NamedNode(NamedNode::new_unchecked(class_iri));
         let target = Target::ImplicitClass(id.clone());
         self.import_object_shape(object, path, id, vec![target])
@@ -749,14 +654,18 @@ impl<'a> ImportContext<'a> {
             imported_property_names.insert(key.clone());
             let property_path = path.child("properties").child(key);
             let predicate_iri = self.config.namespaces.expand_iri(key).map_err(|error| {
-                SchemaImportError::with_namespace(format!("{property_path}: {error}"), error)
+                SchemaImportError::with_namespace(format_args!("{property_path}"), error)
             })?;
             if let Some(previous) =
                 property_identities.insert(predicate_iri.clone(), property_path.clone())
             {
-                return Err(SchemaImportError::new(format!(
-                    "{property_path} and {previous} resolve to the same property IRI {predicate_iri:?}"
-                )));
+                return Err(SchemaImportError::identity(
+                    "property",
+                    &predicate_iri,
+                    &property_path,
+                    &previous,
+                    None,
+                ));
             }
             let predicate = NamedNode::new_unchecked(predicate_iri);
             if schema == &Value::Bool(true) && !required.contains(key) {
@@ -796,15 +705,19 @@ impl<'a> ImportContext<'a> {
                 continue;
             }
             let predicate_iri = self.config.namespaces.expand_iri(key).map_err(|error| {
-                SchemaImportError::with_namespace(format!("{path}/required: {error}"), error)
+                SchemaImportError::with_namespace(format_args!("{path}/required"), error)
             })?;
             let required_path = path.child("required");
             if let Some(previous) =
                 property_identities.insert(predicate_iri.clone(), required_path.clone())
             {
-                return Err(SchemaImportError::new(format!(
-                    "{required_path} property {key:?} and {previous} resolve to the same property IRI {predicate_iri:?}"
-                )));
+                return Err(SchemaImportError::identity(
+                    "property",
+                    &predicate_iri,
+                    &required_path,
+                    &previous,
+                    Some(key),
+                ));
             }
             property_shapes.push(PropertyShape {
                 id: property_shape_id(&id, &path.child("properties").child(key)),
@@ -1140,10 +1053,17 @@ impl<'a> ImportContext<'a> {
             return Ok(None);
         };
         self.expansion_left = self.expansion_left.checked_sub(nodes).ok_or_else(|| {
-            SchemaImportError::new(format!(
-                "{path} use of shared definition {key:?} ({nodes} schema nodes) takes the uses read so far past the configured limit of {} schema nodes",
-                self.config.shared_expansion_limit.unwrap_or(usize::MAX)
-            ))
+            SchemaImportError::retain(|memory| {
+                let limit = self.config.shared_expansion_limit.unwrap_or(usize::MAX);
+                let path = memory.format(path)?;
+                let detail = memory.format(&format_args!(
+                    "{path} use of shared definition {key:?} ({nodes} schema nodes) takes the uses read so far past the configured limit of {limit} schema nodes"
+                ))?;
+                Ok((detail, SchemaImportCause::Expansion {
+                    path, key: memory.string(&key)?, dimension: "schema-nodes",
+                    requested: nodes, remaining: self.expansion_left, limit,
+                }))
+            })
         })?;
         Ok(self.definitions.get(key.as_str()).copied())
     }
@@ -1377,7 +1297,11 @@ impl<'a> ImportContext<'a> {
             })?;
             constraints.push(Constraint::Pattern {
                 regex: purrdf_core::xsd_regex::from_ecma_262(regex).map_err(|error| {
-                    SchemaImportError::new(format!("cannot import {path}/pattern: {error}"))
+                    SchemaImportError::pattern(
+                        &format_args!("{path}/pattern"),
+                        Cow::Borrowed(regex),
+                        error,
+                    )
                 })?,
                 flags: None,
                 compiled: Arc::new(OnceLock::new()),
@@ -1503,10 +1427,7 @@ impl<'a> ImportContext<'a> {
             .expand_iri(curie)
             .map(NamedNode::new_unchecked)
             .map_err(|error| {
-                SchemaImportError::with_namespace(
-                    format!("{path} datatype {curie:?}: {error}"),
-                    error,
-                )
+                SchemaImportError::with_namespace(format_args!("{path} datatype {curie:?}"), error)
             })
     }
 
@@ -1579,7 +1500,7 @@ impl<'a> ImportContext<'a> {
                 Some(Rejection::Pattern(pattern)) => {
                     let regex =
                         purrdf_core::xsd_regex::from_ecma_262(&pattern).map_err(|error| {
-                            SchemaImportError::new(format!("cannot import {location}: {error}"))
+                            SchemaImportError::pattern(&location, Cow::Owned(pattern), error)
                         })?;
                     let known = constraints.iter().chain(&derived).any(|constraint| {
                         matches!(constraint, Constraint::Pattern { regex: existing, .. } if *existing == regex)
@@ -1780,25 +1701,27 @@ impl<'a> ImportContext<'a> {
         path: &SchemaPath,
         constraints: &mut Vec<Constraint>,
     ) -> Result<(), SchemaImportError> {
-        let key = reference_key(reference).ok_or_else(|| {
-            SchemaImportError::new(format!(
-                "{path} must be a direct local #/$defs reference, got {reference:?}"
-            ))
-        })?;
+        let key = reference_key(reference)
+            .ok_or_else(|| SchemaImportError::reference(path, reference, None, None))?;
         if let Some(id) = self.catalog.get(&key) {
             constraints.push(Constraint::Reference(id.clone()));
             return Ok(());
         }
-        let target = self.definitions.get(key.as_str()).copied().ok_or_else(|| {
-            SchemaImportError::new(format!("{path} targets missing definition {key:?}"))
-        })?;
+        let Some(target) = self.definitions.get(key.as_str()).copied() else {
+            return Err(SchemaImportError::reference(
+                path,
+                reference,
+                Some(key),
+                None,
+            ));
+        };
         if target.as_object().is_some_and(is_object_schema) {
             let iri = self
                 .config
                 .namespaces
                 .class_iri_for_def_key(&key)
                 .map_err(|error| {
-                    SchemaImportError::with_namespace(format!("{path}: {error}"), error)
+                    SchemaImportError::with_namespace(format_args!("{path}"), error)
                 })?;
             constraints.push(Constraint::Class(vec![NamedNode::new_unchecked(iri)]));
             return Ok(());
@@ -1812,11 +1735,17 @@ impl<'a> ImportContext<'a> {
                 .enumeration_left
                 .checked_sub(values.len())
                 .ok_or_else(|| {
-                    SchemaImportError::new(format!(
-                        "{path} use of enumeration {key:?} ({} members) takes the members copied so far past the configured limit of {}",
-                        values.len(),
-                        self.config.enumeration_expansion_limit
-                    ))
+                    SchemaImportError::retain(|memory| {
+                        let limit = self.config.enumeration_expansion_limit;
+                        let path = memory.format(path)?;
+                        let detail = memory.format(&format_args!(
+                            "{path} use of enumeration {key:?} ({} members) takes the members copied so far past the configured limit of {limit}", values.len()
+                        ))?;
+                        Ok((detail, SchemaImportCause::Expansion {
+                            path, key: memory.string(&key)?, dimension: "enumeration-members",
+                            requested: values.len(), remaining: self.enumeration_left, limit,
+                        }))
+                    })
                 })?;
             let mut terms = Vec::new();
             for (index, value) in values.iter().enumerate() {
@@ -2335,7 +2264,7 @@ impl<'a> ImportContext<'a> {
                 return Ok(Some(Term::blank(label)));
             }
             let iri = self.config.namespaces.expand_iri(id).map_err(|error| {
-                SchemaImportError::with_namespace(format!("{path}/@id: {error}"), error)
+                SchemaImportError::with_namespace(format_args!("{path}/@id"), error)
             })?;
             return Ok(Some(Term::NamedNode(NamedNode::new_unchecked(iri))));
         }
@@ -2377,7 +2306,7 @@ impl<'a> ImportContext<'a> {
             .namespaces
             .expand_iri(datatype)
             .map_err(|error| {
-                SchemaImportError::with_namespace(format!("{path}/@type: {error}"), error)
+                SchemaImportError::with_namespace(format_args!("{path}/@type"), error)
             })?;
         let lexical = json_scalar_lexical(raw).ok_or_else(|| {
             SchemaImportError::new(format!("{path}/@value must be a JSON scalar"))
@@ -2422,7 +2351,7 @@ impl<'a> ImportContext<'a> {
             .namespaces
             .expand_iri(predicate)
             .map_err(|error| {
-                SchemaImportError::with_namespace(format!("{path} predicate: {error}"), error)
+                SchemaImportError::with_namespace(format_args!("{path} predicate"), error)
             })?;
         let object_path = path.child(predicate.as_str());
         let Some(object) = self.import_term(object, &object_path)? else {
@@ -2480,16 +2409,20 @@ fn validate_value_limits(
     path: &SchemaPath,
 ) -> Result<(), SchemaImportError> {
     if depth > MAX_SCHEMA_DEPTH {
-        return Err(SchemaImportError::new(format!(
-            "{path} exceeds the schema nesting limit of {MAX_SCHEMA_DEPTH}"
-        )));
+        return Err(SchemaImportError::limit(
+            path,
+            SchemaLimit::Depth,
+            depth as u128,
+        ));
     }
-    *nodes = nodes
-        .checked_add(1)
-        .ok_or_else(|| SchemaImportError::new("schema node count overflow"))?;
+    *nodes = nodes.checked_add(1).ok_or_else(|| {
+        SchemaImportError::limit(path, SchemaLimit::NodeCount, *nodes as u128 + 1)
+    })?;
     match value {
-        Value::String(value) if value.len() > MAX_STRING_BYTES => Err(SchemaImportError::new(
-            format!("{path} string exceeds the {MAX_STRING_BYTES}-byte limit"),
+        Value::String(value) if value.len() > MAX_STRING_BYTES => Err(SchemaImportError::limit(
+            path,
+            SchemaLimit::StringBytes,
+            value.len() as u128,
         )),
         Value::Array(values) => {
             for (index, value) in values.iter().enumerate() {
@@ -2500,9 +2433,11 @@ fn validate_value_limits(
         Value::Object(values) => {
             for (key, value) in values {
                 if key.len() > MAX_STRING_BYTES {
-                    return Err(SchemaImportError::new(format!(
-                        "{path} member name exceeds the {MAX_STRING_BYTES}-byte limit"
-                    )));
+                    return Err(SchemaImportError::limit(
+                        path,
+                        SchemaLimit::MemberBytes,
+                        key.len() as u128,
+                    ));
                 }
                 validate_value_limits(value, depth + 1, nodes, &path.child(key))?;
             }
@@ -2532,9 +2467,11 @@ fn validate_references(
     depth: usize,
 ) -> Result<(), SchemaImportError> {
     if depth > MAX_SCHEMA_DEPTH {
-        return Err(SchemaImportError::new(format!(
-            "{path} exceeds the reference scan depth limit"
-        )));
+        return Err(SchemaImportError::limit(
+            path,
+            SchemaLimit::ReferenceDepth,
+            depth as u128,
+        ));
     }
     let Value::Object(object) = value else {
         return if value.is_boolean() {
@@ -2570,14 +2507,22 @@ fn validate_references(
             .as_str()
             .ok_or_else(|| SchemaImportError::new(format!("{path}/$ref must be a string")))?;
         let key = reference_key(reference).ok_or_else(|| {
-            SchemaImportError::new(format!(
-                "{path}/$ref is external or not a direct #/$defs reference: {reference:?}"
-            ))
+            SchemaImportError::reference(
+                &format_args!("{path}/$ref"),
+                reference,
+                None,
+                Some(format_args!(
+                    "{path}/$ref is external or not a direct #/$defs reference: {reference:?}"
+                )),
+            )
         })?;
         if !definitions.contains_key(key.as_str()) {
-            return Err(SchemaImportError::new(format!(
-                "{path}/$ref targets missing definition {key:?}"
-            )));
+            return Err(SchemaImportError::reference(
+                &format_args!("{path}/$ref"),
+                reference,
+                Some(key),
+                None,
+            ));
         }
     }
     for keyword in [
@@ -3580,10 +3525,7 @@ fn node_ref_class(
         return Ok(None);
     };
     let iri = namespaces.expand_iri(identity).map_err(|error| {
-        SchemaImportError::with_namespace(
-            format!("node-reference class {identity:?}: {error}"),
-            error,
-        )
+        SchemaImportError::with_namespace(format_args!("node-reference class {identity:?}"), error)
     })?;
     Ok(Some(NamedNode::new_unchecked(iri)))
 }
@@ -3622,10 +3564,7 @@ fn type_discriminator_class(
         .as_str()
         .ok_or_else(|| SchemaImportError::new("@type discriminator constant must be a string"))?;
     let iri = namespaces.expand_iri(identity).map_err(|error| {
-        SchemaImportError::with_namespace(
-            format!("@type discriminator {identity:?}: {error}"),
-            error,
-        )
+        SchemaImportError::with_namespace(format_args!("@type discriminator {identity:?}"), error)
     })?;
     Ok(Some(NamedNode::new_unchecked(iri)))
 }
@@ -4050,6 +3989,20 @@ mod tests {
     #[test]
     fn imported_patterns_execute_with_xpath_semantics() {
         use crate::engine::PreparedShapes;
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_testkit::error_capture::Capture;
+
+        let rejected = import_json_schema(
+            r#"{"$defs":{"Probe":{"type":"object","properties":{"ex:code":{"type":"string","pattern":"["}}}}}"#,
+            &config(),
+        ).expect_err("unterminated class");
+        let refusal = Capture::read(&rejected);
+        assert!(matches!(refusal.field("pattern"), ErrorValue::Text("[")));
+        assert!(matches!(
+            refusal.field("path"),
+            ErrorValue::Text("#/$defs/Probe/properties/ex:code/pattern")
+        ));
+        assert_eq!(refusal.child("cause").code, "ecma-pattern-unsupported");
 
         for (pattern, input, expected) in [
             ("a+", "aaa", true),
@@ -4351,6 +4304,7 @@ mod tests {
 
     #[test]
     fn malformed_dialect_references_and_identities_fail_closed() {
+        use purrdf_hash::error::ErrorValue;
         for (schema, expected) in [
             (
                 json!({ "$schema": "https://example.org/other", "$defs": {} }),
@@ -4375,6 +4329,32 @@ mod tests {
             let error = import_json_schema(&schema.to_string(), &config())
                 .expect_err("malformed schema must fail");
             assert!(error.to_string().contains(expected), "{error}");
+            let refusal = purrdf_testkit::error_capture::Capture::read(&error);
+            match expected {
+                "#/$schema must be" => {
+                    assert_eq!(refusal.code, "schema-import-dialect");
+                    assert!(matches!(
+                        refusal.field("supplied"),
+                        ErrorValue::Text("https://example.org/other")
+                    ));
+                }
+                "external or not a direct" => {
+                    assert_eq!(refusal.code, "schema-import-invalid-reference");
+                    assert!(matches!(
+                        refusal.field("reference"),
+                        ErrorValue::Text("https://example.org/open")
+                    ));
+                }
+                "targets missing definition" => {
+                    assert_eq!(refusal.code, "schema-import-missing-definition");
+                    assert!(matches!(refusal.field("key"), ErrorValue::Text("Missing")));
+                    assert!(matches!(
+                        refusal.field("path"),
+                        ErrorValue::Text("#/$defs/Record/$ref")
+                    ));
+                }
+                _ => assert!(std::error::Error::source(&error).is_some()),
+            }
         }
     }
 
@@ -4433,6 +4413,22 @@ mod tests {
         ] {
             let error = import_json_schema(&schema.to_string(), &config())
                 .expect_err("invalid or ambiguous schema must fail");
+            if let Some(role) = expected
+                .strip_prefix("same ")
+                .and_then(|rest| rest.strip_suffix(" IRI"))
+            {
+                use purrdf_hash::error::ErrorValue;
+                let refusal = purrdf_testkit::error_capture::Capture::read(&error);
+                assert_eq!(refusal.code, "schema-import-identity-collision");
+                assert!(matches!(refusal.field("role"),ErrorValue::Code(actual) if actual==role));
+                assert!(matches!(
+                    refusal.field("iri"),
+                    ErrorValue::Iri("https://example.org/Record" | "https://example.org/value")
+                ));
+                assert!(
+                    matches!((refusal.field("path"),refusal.field("previous")),(ErrorValue::Text(a),ErrorValue::Text(b)) if a!=b)
+                );
+            }
             assert!(error.to_string().contains(expected), "{error}");
         }
     }
@@ -4530,19 +4526,26 @@ mod tests {
 
     #[test]
     fn datatype_and_namespace_configuration_has_no_defaults() {
-        assert!(
-            SchemaDatatypeMap::new(
-                "relative",
-                format!("{XSD}boolean"),
-                format!("{XSD}integer"),
-                format!("{XSD}decimal"),
-                format!("{XSD}dateTime"),
-                format!("{XSD}date"),
-                format!("{XSD}time"),
-                format!("{XSD}anyURI"),
-            )
-            .is_err()
-        );
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_testkit::error_capture::Capture;
+        let error = SchemaDatatypeMap::new(
+            "relative",
+            format!("{XSD}boolean"),
+            format!("{XSD}integer"),
+            format!("{XSD}decimal"),
+            format!("{XSD}dateTime"),
+            format!("{XSD}date"),
+            format!("{XSD}time"),
+            format!("{XSD}anyURI"),
+        )
+        .expect_err("relative datatype");
+        let refusal = Capture::read(&error);
+        assert!(matches!(refusal.field("role"), ErrorValue::Code("string")));
+        assert!(matches!(
+            refusal.field("value"),
+            ErrorValue::Text("relative")
+        ));
+        assert_eq!(refusal.child("cause").code, "iri-non-absolute-base");
         let namespaces = config().namespaces;
         assert_eq!(
             namespaces.expand_iri("ex:Record").as_deref(),

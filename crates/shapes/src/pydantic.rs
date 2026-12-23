@@ -423,7 +423,7 @@ impl PydanticPackage {
     }
 }
 
-purrdf_lex::message_error! {
+crate::schema_catalog::catalog_emitter_error! {
     /// A malformed emitter configuration or input schema.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct PydanticError;
@@ -535,9 +535,7 @@ pub fn emit_pydantic(
     compiled: &CompiledSchema,
     config: &PydanticConfig,
 ) -> Result<PydanticPackage, PydanticError> {
-    EmissionInput::standalone(compiled)
-        .map_err(|error| PydanticError::new(error.to_string()))?
-        .emit_pydantic(config)
+    EmissionInput::standalone(compiled)?.emit_pydantic(config)
 }
 
 impl CompiledSchemaCatalog {
@@ -779,8 +777,7 @@ pub fn import_pydantic_package(
         ));
     }
     {
-        let expected = CompiledSchemaCatalog::reparse(&package.source_schema_json)
-            .map_err(|error| PydanticError::new(error.to_string()))?
+        let expected = CompiledSchemaCatalog::reparse(&package.source_schema_json)?
             .emit_pydantic(&package.config)?;
         if package.artifacts != expected.artifacts {
             return Err(PydanticError::new(
@@ -799,7 +796,7 @@ pub fn import_pydantic_package(
         }
     }
     import_json_schema_from(PYDANTIC_DIALECT, &package.source_schema_json, config)
-        .map_err(|error| PydanticError::new(format!("Pydantic package import: {error}")))
+        .map_err(|error| PydanticError::import("Pydantic", error))
 }
 
 fn definition_names(

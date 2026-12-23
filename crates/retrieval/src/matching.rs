@@ -112,7 +112,7 @@ pub(crate) struct Invocation {
 /// bound by the planner and is not emitted by the compiler; it is never bound
 /// with the offending facet silently dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PlacementError {
+pub enum PlacementError {
     /// No alternative the producer accepts matches the request term.
     ///
     /// A term index the request does not carry also lands here: a term that is
@@ -217,22 +217,6 @@ impl PlacementError {
             Self::Unrenderable { .. } => "unrenderable",
             Self::PositionConflict { .. } => "position_conflict",
             Self::NoSatisfiableMode { .. } => "no_satisfiable_mode",
-        }
-    }
-
-    /// The invocation's access-pattern code, when the refusal derived one.
-    pub(crate) fn invocation(&self) -> Option<String> {
-        match self {
-            Self::NoSatisfiableMode { invocation, .. } => Some(invocation.clone()),
-            _ => None,
-        }
-    }
-
-    /// Every access pattern the relation declared, when the refusal read them.
-    pub(crate) fn declared(&self) -> Vec<String> {
-        match self {
-            Self::NoSatisfiableMode { declared, .. } => declared.clone(),
-            _ => Vec::new(),
         }
     }
 }

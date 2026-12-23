@@ -301,14 +301,63 @@ fn charge_mutations(
 
 /// Why a [`GraphResolver`] produced no document.
 ///
-/// Every variant but [`Self::Governed`] and [`Self::Storage`] is the `LOAD` failing: an
+/// A document, transport or policy error fails the `LOAD`. It is an
 /// error without `SILENT`, and under `LOAD SILENT` a success with nothing loaded, recorded
 /// on the request's evidence. [`Self::Governed`] is this request's own stop signal or
 /// ceiling and is reported as the governor trip it is, `SILENT` or not. [`Self::Storage`]
-/// is an operational failure and fails the request, `SILENT` or not.
+/// and a storage refusal in [`Self::Document`] are operational failures that fail the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LoadError {
+    /// A native RDF document or snapshot diagnostic.
+    Document(RdfDiagnostic),
+    /// A non-success HTTP response.
+    HttpStatus {
+        /// Target IRI of the request.
+        iri: String,
+        /// Original response status.
+        status: crate::HttpStatus,
+    },
+    /// A redirect response has no Location header.
+    MissingLocation {
+        /// Target IRI of the request.
+        iri: String,
+        /// Original redirect status.
+        status: crate::HttpStatus,
+    },
+    /// A successful response has no Content-Type header.
+    MissingContentType {
+        /// Target IRI of the request.
+        iri: String,
+        /// Original response status.
+        status: crate::HttpStatus,
+    },
+    /// A redirect would cross the hop limit.
+    RedirectLimit {
+        /// Target IRI of the request.
+        iri: String,
+        /// Original redirect status.
+        status: crate::HttpStatus,
+        /// Location header value.
+        location: String,
+        /// Number of hops attempted.
+        attempted: u32,
+        /// Maximum allowed hops.
+        limit: u32,
+    },
+    /// A Location header does not resolve against its response URL.
+    Redirect {
+        /// Original response URL.
+        base: String,
+        /// Original redirect status.
+        status: crate::HttpStatus,
+        /// Location header value.
+        location: String,
+        /// Native IRI validation or resolution error.
+        cause: Box<purrdf_iri::IriError>,
+    },
+    /// The host cannot allocate a logical exchange identifier.
+    ExchangeIdExhausted,
     /// The document could not be fetched: unreachable, refused, an error status, a
     /// timeout of the host's own.
     Transport(String),
@@ -335,31 +384,53 @@ pub enum LoadError {
     OpaqueRedirect(String),
 }
 
+impl From<RdfDiagnostic> for LoadError {
+    fn from(error: RdfDiagnostic) -> Self {
+        Self::Document(error)
+    }
+}
+
 impl LoadError {
     /// The diagnostic code the failure is reported under.
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::Transport(_) | Self::OpaqueRedirect(_) => "native-sparql-load-failed",
-            Self::Decode(_) => "native-sparql-load-decode",
+            Self::Transport(_)
+            | Self::OpaqueRedirect(_)
+            | Self::HttpStatus { .. }
+            | Self::MissingLocation { .. }
+            | Self::RedirectLimit { .. }
+            | Self::Redirect { .. } => "native-sparql-load-failed",
+            Self::Document(cause) if cause.storage_error().is_some() => "native-sparql-evaluation",
+            Self::Decode(_) | Self::Document(_) | Self::MissingContentType { .. } => {
+                "native-sparql-load-decode"
+            }
             Self::Denied(_) => "native-sparql-load-denied",
             Self::HostDenied(_) => "native-sparql-load-host-denied",
-            Self::Fault(_) => "native-sparql-load-fault",
+            Self::Fault(_) | Self::ExchangeIdExhausted => "native-sparql-load-fault",
             Self::Governed(_) => "native-sparql-load-stopped",
             Self::Storage(_) => "native-sparql-evaluation",
         }
     }
 
     /// The silenced-invocation kind this failure is recorded as under `LOAD SILENT`, or
-    /// `None` for [`Self::Governed`] and [`Self::Storage`], which are never silenced.
+    /// `None` for a governor trip or storage refusal, which are never silenced.
     const fn silenced_kind(&self) -> Option<purrdf_core::SilencedKind> {
         use purrdf_core::SilencedKind;
         match self {
-            Self::Transport(_) | Self::OpaqueRedirect(_) => Some(SilencedKind::Transport),
-            Self::Decode(_) => Some(SilencedKind::Decode),
+            Self::Transport(_)
+            | Self::OpaqueRedirect(_)
+            | Self::HttpStatus { .. }
+            | Self::MissingLocation { .. }
+            | Self::RedirectLimit { .. }
+            | Self::Redirect { .. } => Some(SilencedKind::Transport),
+            Self::Document(cause) if cause.storage_error().is_some() => None,
+            Self::Decode(_) | Self::Document(_) | Self::MissingContentType { .. } => {
+                Some(SilencedKind::Decode)
+            }
             Self::Denied(_) => Some(SilencedKind::Denied),
             Self::HostDenied(_) => Some(SilencedKind::HostDenied),
-            Self::Fault(_) => Some(SilencedKind::Fault),
+            Self::Fault(_) | Self::ExchangeIdExhausted => Some(SilencedKind::Fault),
             Self::Governed(_) | Self::Storage(_) => None,
         }
     }
@@ -368,12 +439,39 @@ impl LoadError {
 impl core::fmt::Display for LoadError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::HttpStatus { iri, status } => write!(f, "<{iri}> answered {status}"),
+            Self::MissingLocation { iri, status } => {
+                write!(f, "<{iri}> answered {status} without a Location")
+            }
+            Self::MissingContentType { iri, status } => {
+                write!(f, "<{iri}> answered {status} without a Content-Type")
+            }
+            Self::RedirectLimit {
+                iri,
+                location,
+                limit,
+                ..
+            } => write!(
+                f,
+                "exceeded {limit} redirect hops; the last, from <{iri}>, named {location:?}"
+            ),
+            Self::Redirect {
+                base,
+                location,
+                cause,
+                ..
+            } => write!(
+                f,
+                "<{base}> redirected to {location:?}, which is not a resolvable IRI: {cause}"
+            ),
+            Self::ExchangeIdExhausted => crate::EvalError::ExchangeIdExhausted.fmt(f),
             Self::Transport(message) | Self::Decode(message) | Self::Fault(message) => {
                 f.write_str(message)
             }
             Self::Denied(denial) => write!(f, "denied: {denial}"),
             Self::HostDenied(message) => write!(f, "the host denied the request: {message}"),
             Self::Governed(governor) => write!(f, "{governor}"),
+            Self::Document(error) => error.fmt(f),
             Self::Storage(error) => write!(f, "storage refused while preparing the fetch: {error}"),
             Self::OpaqueRedirect(iri) => write!(
                 f,
@@ -384,12 +482,27 @@ impl core::fmt::Display for LoadError {
     }
 }
 
-purrdf_hash::error_sources!(LoadError, Storage);
+purrdf_hash::error_sources!(LoadError,patterns
+    Self::Document(error)=>error,
+    Self::Storage(error)=>error,
+    Self::Redirect{cause,..}=>&**cause,
+);
 
 impl purrdf_hash::error::StructuredError for LoadError {
     purrdf_hash::error_visit! {
+        HttpStatus {iri,status} => "sparql-load-http-status" {"iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code()))},
+        MissingLocation{iri,status}=>"sparql-load-missing-location"{"iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code()))},
+        MissingContentType{iri,status}=>"sparql-load-missing-content-type"{"iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code()))},
+        RedirectLimit{iri,status,location,attempted,limit}=>"sparql-load-redirect-limit"{
+            "iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code())),"location"=>Text(location),"attempted"=>Unsigned(u128::from(*attempted)),"limit"=>Unsigned(u128::from(*limit)),
+        },
+        Redirect{base,status,location,cause}=>"sparql-load-redirect"{
+            "base"=>Iri(base),"status"=>Unsigned(u128::from(status.code())),"location"=>Text(location),"cause"=>Cause(&**cause),
+        },
+        ExchangeIdExhausted=>"sparql-load-exchange-id-exhausted"{},
         Transport(message) => "sparql-load-transport" { "message" => Message(message) },
         Decode(message) => "sparql-load-decode" { "message" => Message(message) },
+        Document(cause) => "sparql-load-document" {"cause"=>Cause(cause)},
         Denied(error) => "sparql-load-denied" { "cause" => Cause(error) },
         HostDenied(message) => "sparql-load-host-denied" { "message" => Message(message) },
         Fault(message) => "sparql-load-fault" { "message" => Message(message) },
@@ -2781,6 +2894,14 @@ mod tests {
     #[test]
     fn load_silent_does_not_absorb_a_storage_refusal() {
         use purrdf_lex::allocation::StorageError;
+        let document =
+            FailingResolver(|| LoadError::Document(StorageError::AllocationFailed.into()));
+        let (outcome, quads, silenced) = load_governed("LOAD SILENT ex:doc", Some(&document));
+        assert!(
+            matches!(outcome,Err(UpdateAbort::Failed(diagnostic)) if diagnostic.code=="native-sparql-evaluation")
+        );
+        assert_eq!(quads, 1);
+        assert!(silenced.is_empty());
         let storage = FailingResolver(|| LoadError::Storage(StorageError::AllocationFailed));
         let (outcome, quads, silenced) = load_governed("LOAD SILENT ex:doc", Some(&storage));
         match outcome {

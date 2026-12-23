@@ -466,16 +466,28 @@ pub enum AdmissionError {
         producer: Box<Iri>,
         /// The stable name of the placement rule that refused.
         rule: &'static str,
-        /// What that rule refused, in words.
-        detail: String,
-        /// The invocation's own access-pattern code, when one was derived.
-        invocation: Option<String>,
-        /// Every access pattern the registry declares for the producer.
-        declared: Vec<String>,
+        /// Original placement refusal, including the invocation and declared modes when known.
+        cause: PlacementError,
     },
 
-    /// The plan is internally inconsistent or a registry declaration could not
-    /// be read — a structural defect rather than a policy refusal.
+    /// A constant could not be rendered after placement.
+    Rendering {
+        /// The bound producer.
+        producer: Box<Iri>,
+        /// Original constant refusal.
+        cause: crate::render::RenderError,
+    },
+    /// Retaining the original admission failure exhausted resident storage.
+    Storage(purrdf_lex::allocation::StorageError),
+    /// A registered producer could not describe its declarations.
+    RegistryDeclaration(Box<purrdf_sparql_eval::EvalError>),
+    /// The original registry could not produce its content fingerprint.
+    RegistryFingerprint(Box<purrdf_sparql_eval::EvalError>),
+    /// The read order or a hard constraint failed planning validation.
+    Plan(Box<crate::PlanError>),
+    /// A producer failed while reporting hard constraint support.
+    CandidateScope(Box<purrdf_sparql_eval::EvalError>),
+    /// The plan is internally inconsistent.
     MalformedPlan {
         /// What is inconsistent.
         reason: String,
@@ -499,8 +511,14 @@ impl purrdf_hash::error::StructuredError for AdmissionError {
         RegistryMismatch { expected_instance, got_instance } => "retrieval-admission-registry-mismatch" { "expected_instance" => Record(expected_instance), "got_instance" => Record(got_instance) },
         RegistryFingerprintMismatch { expected, got } => "retrieval-admission-fingerprint-mismatch" { "expected" => Text(expected), "got" => Text(got) },
         InvalidPlanVersion { version } => "retrieval-admission-invalid-plan-version" { "version" => Unsigned(u128::from(*version)) },
-        UnsatisfiablePlacement { producer, rule, detail, invocation, declared } => "retrieval-admission-unsatisfiable-placement" { "producer" => Iri(producer.as_str()), "rule" => Code(rule), "detail" => Text(detail), "invocation" => Value(invocation.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)), "declared" => List(declared.iter().map(|value| purrdf_hash::error::ErrorValue::Code(value))) },
+        UnsatisfiablePlacement { producer, rule, cause } => "retrieval-admission-unsatisfiable-placement" { "producer" => Iri(producer.as_str()), "rule" => Code(rule), "cause" => Cause(cause) },
+        Rendering { producer, cause } => "retrieval-admission-rendering" { "producer" => Iri(producer.as_str()), "cause" => Cause(cause) },
+        Storage(cause) => "retrieval-admission-storage" { "cause" => Cause(cause) },
         MalformedPlan { reason } => "retrieval-admission-malformed-plan" { "reason" => Text(reason) },
+        RegistryDeclaration(cause) => "retrieval-admission-registry-declaration" { "cause" => Cause(&**cause) },
+        RegistryFingerprint(cause) => "retrieval-admission-registry-fingerprint" { "cause" => Cause(&**cause) },
+        Plan(cause) => "retrieval-admission-plan" { "cause" => Cause(&**cause) },
+        CandidateScope(cause) => "retrieval-admission-candidate-scope" { "cause" => Cause(&**cause) },
         UnsupportedCandidateScope { producer } => "retrieval-admission-unsupported-candidate-scope" { "producer" => Iri(producer) },
     }
 }
@@ -583,20 +601,46 @@ impl fmt::Display for AdmissionError {
             Self::UnsatisfiablePlacement {
                 producer,
                 rule,
-                detail,
-                ..
+                cause,
             } => write!(
                 f,
-                "producer {producer} cannot be invoked for the plan's request terms ({rule}): {detail}"
+                "producer {producer} cannot be invoked for the plan's request terms ({rule}): {cause}"
             ),
+            Self::Rendering { producer, cause } => write!(
+                f,
+                "producer {producer} cannot be invoked for the plan's request terms (unrenderable): {cause}"
+            ),
+            Self::Storage(cause) => cause.fmt(f),
             Self::MalformedPlan { reason } => write!(f, "plan is malformed: {reason}"),
+            Self::Plan(cause) => write!(f, "plan is malformed: {cause}"),
+            Self::CandidateScope(cause) => write!(f, "plan is malformed: {cause}"),
+            Self::RegistryDeclaration(cause) => write!(
+                f,
+                "plan is malformed: registry declarations could not be read: {cause}"
+            ),
+            Self::RegistryFingerprint(cause) => write!(
+                f,
+                "plan is malformed: registry content fingerprint could not be read: {cause}"
+            ),
         }
     }
 }
 
-impl std::error::Error for AdmissionError {}
+purrdf_hash::error_sources!(AdmissionError, patterns
+    Self::RegistryDeclaration(cause) | Self::RegistryFingerprint(cause) | Self::CandidateScope(cause) => cause.as_ref(),
+    Self::Plan(cause) => cause.as_ref(),
+    Self::Storage(cause) => cause,
+    Self::Rendering { cause, .. } => cause,
+    Self::UnsatisfiablePlacement { cause, .. } => cause,
+);
 
 impl AdmissionError {
+    fn retain<T>(cause: T, wrap: fn(Box<T>) -> Self) -> Self {
+        purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .boxed(cause)
+            .map_or_else(Self::Storage, wrap)
+    }
+
     /// The name of the violated dimension.
     ///
     /// The spelling is part of the diagnostic contract: it is the label a caller
@@ -614,8 +658,15 @@ impl AdmissionError {
             Self::RegistryMismatch { .. } => "registry_instance_mismatch",
             Self::RegistryFingerprintMismatch { .. } => "registry_fingerprint_mismatch",
             Self::InvalidPlanVersion { .. } => "invalid_plan_version",
-            Self::UnsatisfiablePlacement { .. } => "unsatisfiable_placement",
-            Self::MalformedPlan { .. } => "malformed_plan",
+            Self::UnsatisfiablePlacement { .. } | Self::Rendering { .. } => {
+                "unsatisfiable_placement"
+            }
+            Self::Storage(_) => "storage",
+            Self::MalformedPlan { .. }
+            | Self::Plan(_)
+            | Self::CandidateScope(_)
+            | Self::RegistryDeclaration(_)
+            | Self::RegistryFingerprint(_) => "malformed_plan",
             Self::UnsupportedCandidateScope { .. } => "unsupported_candidate_scope",
         }
     }
@@ -1109,14 +1160,12 @@ fn carried_request_terms(plan: ReadPlan<'_>, descriptor: Option<&PfDescriptor>) 
 /// Raised where the placement runs, which is this waist: the mode an invocation has is
 /// what decides the row bound its depth is judged against, so a binding that cannot be
 /// placed at all is refused before any depth is compared to a number derived from it.
-fn unsatisfiable(binding: &ProducerBinding, error: &PlacementError) -> AdmissionError {
+fn unsatisfiable(binding: &ProducerBinding, error: PlacementError) -> AdmissionError {
     match Iri::parse(&binding.producer) {
         Ok(producer) => AdmissionError::UnsatisfiablePlacement {
             producer: Box::new(producer),
             rule: error.rule(),
-            detail: error.to_string(),
-            invocation: error.invocation(),
-            declared: error.declared(),
+            cause: error,
         },
         Err(invalid) => AdmissionError::MalformedPlan {
             reason: format!("plan binds invalid producer IRI {invalid}"),
@@ -1142,9 +1191,7 @@ fn registry_iri(text: &str) -> Result<Box<Iri>, AdmissionError> {
 fn describe(registry: &PropertyFunctionRegistry<'_>) -> Result<Vec<PfDescriptor>, AdmissionError> {
     registry
         .describe()
-        .map_err(|error| AdmissionError::MalformedPlan {
-            reason: format!("registry declarations could not be read: {error}"),
-        })
+        .map_err(|cause| AdmissionError::retain(cause, AdmissionError::RegistryDeclaration))
 }
 
 /// Admit `plan` against `env`, returning the registry view `compile` emits from.
@@ -1176,9 +1223,7 @@ pub(crate) fn admit_plan<'a>(
     env: &AdmissionEnvironment<'_>,
 ) -> Result<AdmittedRegistry<'a>, AdmissionError> {
     plan.validate_order_bound()
-        .map_err(|error| AdmissionError::MalformedPlan {
-            reason: error.to_string(),
-        })?;
+        .map_err(|cause| AdmissionError::retain(cause, AdmissionError::Plan))?;
     admit_read(
         ReadPlan {
             version: plan.version,
@@ -1248,11 +1293,8 @@ fn admit_read<'a>(
     env: &AdmissionEnvironment<'_>,
 ) -> Result<AdmittedRegistry<'a>, AdmissionError> {
     for constraint in plan.constraints {
-        crate::planner::validate_term(constraint).map_err(|error| {
-            AdmissionError::MalformedPlan {
-                reason: error.to_string(),
-            }
-        })?;
+        crate::planner::validate_term(constraint)
+            .map_err(|cause| AdmissionError::retain(cause, AdmissionError::Plan))?;
     }
     // 1. The plan's layout version must be one this build writes. A plan read
     //    from JSON bypasses `from_canonical_bytes`'s own gate, so it is
@@ -1266,12 +1308,10 @@ fn admit_read<'a>(
     // 2. The durable content fingerprint is checked first so a registry whose
     //    declared shape moved reports that dimension even when its live instance
     //    also differs.
-    let fingerprint =
-        env.registry
-            .content_fingerprint()
-            .map_err(|error| AdmissionError::MalformedPlan {
-                reason: format!("registry content fingerprint could not be read: {error}"),
-            })?;
+    let fingerprint = env
+        .registry
+        .content_fingerprint()
+        .map_err(|cause| AdmissionError::retain(cause, AdmissionError::RegistryFingerprint))?;
     if plan.registry_content_fingerprint != fingerprint {
         return Err(AdmissionError::RegistryFingerprintMismatch {
             expected: plan.registry_content_fingerprint.to_owned(),
@@ -1437,9 +1477,7 @@ fn admit_read<'a>(
                 "candidate scope support",
                 || relation.supports_candidate_scope(),
             )
-            .map_err(|error| AdmissionError::MalformedPlan {
-                reason: error.to_string(),
-            })?;
+            .map_err(|cause| AdmissionError::retain(cause, AdmissionError::CandidateScope))?;
             if !supported {
                 return Err(AdmissionError::UnsupportedCandidateScope {
                     producer: binding.producer.clone(),
@@ -1533,7 +1571,7 @@ fn admit_read<'a>(
             plan.request_terms,
             &binding.request_terms,
         )
-        .map_err(|error| unsatisfiable(binding, &error))?;
+        .map_err(|error| unsatisfiable(binding, error))?;
         stratum_invocations.insert(binding.stratum.clone(), invocation);
         if let Some(held) = stratum_bindings.insert(binding.stratum.clone(), binding) {
             return Err(AdmissionError::MalformedPlan {

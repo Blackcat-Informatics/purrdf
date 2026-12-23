@@ -112,6 +112,9 @@ with different options creates its own configured preparation.
 
 ## Validation refusals and reasoning limits
 
+Rule preflight keeps the native refusal in a fallibly allocated box. The
+visitor borrows its import table errors and stratification cycle directly.
+
 Product validation retains the original request refusal in shared storage.
 Structured inspection borrows it before any host formatting. Positive
 reasoning limits use a six-field model index and retain the exact decimal

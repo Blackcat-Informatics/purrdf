@@ -23,7 +23,7 @@ fn hash_with_tag(tag: u8, bucket: usize) -> u64 {
 fn probes_without_fingerprint_matches_stop_and_tombstones_remain_reusable() {
     let hash = hash_with_tag(1, 0);
     let mut table = HashTable::with_capacity(128);
-    for value in 0..70 {
+    for value in 0_u32..70 {
         table.insert_unique(hash, value, |_| hash);
     }
     let mut groups = 0;
@@ -67,13 +67,38 @@ fn probes_without_fingerprint_matches_stop_and_tombstones_remain_reusable() {
     let failed = table
         .try_insert_unique_with_control(hash, 91, |_, _| Ok(hash), &mut |_| {
             calls += 1;
-            Err(Stop(41))
+            Err(41usize)
         })
         .unwrap_err();
     assert_eq!(failed.value, 91);
-    assert_eq!(failed.cause, ControlledError::Control(Stop(41)));
+    assert_eq!(failed.cause, ControlledError::Control(41usize));
+    use purrdf_hash::error::ErrorValue;
+    let fields = purrdf_testkit::error_capture::Capture::read(&failed);
+    assert!(matches!(
+        fields.child("value").field("value"),
+        ErrorValue::Unsigned(91)
+    ));
+    assert!(matches!(
+        fields.child("cause").child("cause").field("value"),
+        ErrorValue::Unsigned(41)
+    ));
     assert_eq!(calls, 1);
     assert!(table.find(hash, |&value| value == 91).is_none());
+}
+
+#[test]
+fn occupied_inspection_preserves_both_values_and_the_held_entry() {
+    use purrdf_hash::error::ErrorValue;
+    let mut map = super::HashMap::new();
+    map.try_insert(7u32, 10u32).unwrap();
+    let refusal = map.try_insert(7, 11).unwrap_err();
+    let fields = purrdf_testkit::error_capture::Capture::read(&refusal);
+    for (name, expected) in [("key", 7), ("old_value", 10), ("new_value", 11)] {
+        assert!(
+            matches!(fields.child(name).field("value"),ErrorValue::Unsigned(value) if value==expected)
+        );
+    }
+    assert_eq!(refusal.entry.get(), &10);
 }
 
 #[test]

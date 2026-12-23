@@ -30,7 +30,7 @@
 //! others, and possibly from a verified copy." PurRDF performs no I/O of its own (the
 //! library is the same on every target, `wasm32` included), so a document's imports are
 //! resolved through a caller-supplied [`ImportResolver`] — which may fetch, read a
-//! verified copy, or decline an import it does not support — following the §A "Example
+//! verified copy, or decline an import it does not support — following the §B "Example
 //! Imports Algorithm": each import URL is read once ("Processors MUST only import a rule
 //! set once to avoid infinite loops when processing IMPORTS statements"), recursively,
 //! and merged ("MR.rules = RS1.rules ∪ RS2.rules; MR.data = rdf_merge(RS1.data,
@@ -48,6 +48,7 @@ use std::sync::Arc;
 use ::purrdf_rdf::RdfDataset;
 use purrdf_datalog::seminaive::EvalError;
 use purrdf_iri::LineIndex;
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
 use super::depend;
 use super::eval::{self, Inference};
@@ -57,6 +58,74 @@ use crate::data::ShaclData;
 use crate::rules::RuleOptions;
 use crate::shapes::Shapes;
 use crate::term::{NamedNode, Term, Triple};
+
+/// The failure associated with a SPARQL rule import IRI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ImportRefusal {
+    /// An unresolved document reached stratification.
+    Unresolved,
+    /// No entry supplies the requested rule set.
+    MissingEntry,
+    /// The key is a valid relative reference.
+    RelativeKey,
+    /// The import key is syntactically invalid.
+    InvalidKey(Box<purrdf_iri::IriError>),
+    /// The same IRI occurs twice in the table.
+    DuplicateKey {
+        /// Zero-based index of the first entry.
+        first: usize,
+        /// Zero-based index of the duplicate.
+        duplicate: usize,
+    },
+    /// The caller's resolver declined the request with its own message.
+    Resolver(String),
+    /// The imported document failed to parse.
+    Document(Box<SrlError>),
+}
+
+impl fmt::Display for ImportRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unresolved => f.write_str(
+                "the document's imports are not resolved; resolve them with \
+                          RuleSetDocument::resolve_imports (SPARQL 1.2 RL §6.2: \"Evaluation \
+                          of a rule set involves collecting all imported rule sets, building \
+                          a single, combined rule set\")",
+            ),
+            Self::MissingEntry => f.write_str(UNRESOLVED_IMPORT_MESSAGE),
+            Self::RelativeKey | Self::InvalidKey(_) => f.write_str(
+                "an import-table key must be the absolute IRI an IMPORTS names; \
+                 this one could never match one",
+            ),
+            Self::DuplicateKey { .. } => f.write_str(
+                "the import table names this IRI twice, and one IRI names one \
+                 rule set; keeping either would be a choice made for the caller",
+            ),
+            Self::Resolver(message) => f.write_str(message),
+            Self::Document(cause) => cause.fmt(f),
+        }
+    }
+}
+
+purrdf_hash::error_sources!(ImportRefusal, patterns
+    Self::InvalidKey(cause) => cause.as_ref(),
+    Self::Document(cause) => cause.as_ref(),
+);
+
+impl purrdf_hash::error::StructuredError for ImportRefusal {
+    purrdf_hash::error_visit! {
+        Unresolved => "srl-import-unresolved" {},
+        MissingEntry => "srl-import-missing-entry" {},
+        RelativeKey => "srl-import-relative-key" {},
+        InvalidKey(cause) => "srl-import-invalid-key" { "cause" => Cause(cause.as_ref()) },
+        DuplicateKey { first, duplicate } => "srl-import-duplicate-key" {
+            "first" => Unsigned(*first as u128), "duplicate" => Unsigned(*duplicate as u128),
+        },
+        Resolver(message) => "srl-import-resolver" { "message" => Message(message) },
+        Document(cause) => "srl-import-document" { "cause" => Cause(cause.as_ref()) },
+    }
+}
 
 /// Why a SPARQL 1.2 RL document was refused, by the stage that refused it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,19 +145,21 @@ pub enum SrlError {
         /// The document the error is in: `None` for the document parsed, the import IRI
         /// for an imported one.
         document: Option<String>,
+        /// Byte offset in the original document.
+        offset: usize,
         /// 1-based line.
         line: u64,
         /// 1-based column.
         column: u32,
         /// What the grammar refused.
-        message: String,
+        cause: Box<syntax::SyntaxRefusal>,
     },
     /// An import could not be resolved (§4.5).
     Import {
         /// The import IRI.
         iri: String,
-        /// Why.
-        message: String,
+        /// Original refusal, including the resolver message or nested syntax failure.
+        cause: ImportRefusal,
     },
     /// An import table ([`RuleSetDocument::resolve_import_table`]) supplies rule sets the
     /// import closure never names: each would be read and never used.
@@ -98,8 +169,8 @@ pub enum SrlError {
     },
     /// A rule is not well formed (§4.2).
     WellFormedness {
-        /// The rule, as [`SrlRule::describe`] names it.
-        rule: String,
+        /// The rule and its original document coordinates.
+        rule: Box<RuleLocation>,
         /// The original violated condition and variable operands.
         cause: super::ir::WellFormednessError,
     },
@@ -107,11 +178,11 @@ pub enum SrlError {
     /// recursive dependency involving a closed dependency in the dependency graph".
     Stratification {
         /// The rule whose closed dependency lies in a cycle.
-        rule: String,
+        rule: Box<RuleLocation>,
         /// The rule it depends on through that closed edge.
-        depends_on: String,
+        depends_on: Box<RuleLocation>,
         /// The cycle, `rule -> depends_on -> … -> rule`, each rule named.
-        cycle: Vec<String>,
+        cycle: Vec<RuleLocation>,
     },
     /// The rule set passed a rule-evaluation limit ([`InferOptions`]): the
     /// term-generating round limit, the generated-term budget, the stored-fact limit or
@@ -123,6 +194,8 @@ pub enum SrlError {
         /// Original native stopped error, including consumed resources.
         cause: Box<EvalError>,
     },
+    /// The dependency scheduler failed before it produced a stratification.
+    Schedule(Box<EvalError>),
     /// Evaluation failed: a guard error, the fixed term-arena ceiling passed, or an
     /// inferred triple that is not an RDF triple.
     Evaluation {
@@ -137,24 +210,26 @@ impl purrdf_hash::error::StructuredError for SrlError {
         Execution(cause) => "srl-execution" { "cause" => Cause(cause.as_ref()) },
         TripleSource(cause) => "srl-triple-source" { "cause" => Cause(cause) },
         Shapes(cause) => "srl-shapes" { "cause" => Cause(cause) },
-        Syntax { document, line, column, message } => "srl-syntax" {
+        Syntax { document, offset, line, column, cause } => "srl-syntax" {
+            "offset" => ByteCount(*offset as u128),
             "document" => Value(document.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Iri)),
             "line" => Unsigned(u128::from(*line)), "column" => Unsigned(u128::from(*column)),
-            "message" => Message(message),
+            "cause" => Cause(cause.as_ref()),
         },
-        Import { iri, message } => "srl-import" { "iri" => Iri(iri), "message" => Message(message) },
+        Import { iri, cause } => "srl-import" { "iri" => Iri(iri), "cause" => Cause(cause) },
         UnreachedImports { iris } => "srl-unreached-imports" {
             "iris" => List(iris.iter().map(|iri| purrdf_hash::error::ErrorValue::Iri(iri))),
         },
         WellFormedness { rule, cause } => "srl-well-formedness" {
-            "rule" => Text(rule), "cause" => Cause(cause),
+            "rule" => Record(rule.as_ref()), "cause" => Cause(cause),
         },
         Stratification { rule, depends_on, cycle } => "srl-stratification" {
-            "rule" => Text(rule), "depends_on" => Text(depends_on),
-            "cycle" => List(cycle.iter().map(|rule| purrdf_hash::error::ErrorValue::Text(rule))),
+            "rule" => Record(rule.as_ref()), "depends_on" => Record(depends_on.as_ref()),
+            "cycle" => List(cycle.iter().map(|rule| purrdf_hash::error::ErrorValue::Record(rule))),
         },
         LimitExceeded(cause) => "srl-limit-exceeded" { "cause" => Cause(cause.as_ref()) },
         Stopped { cause } => "srl-stopped" { "cause" => Cause(cause.as_ref()) },
+        Schedule(cause) => "srl-schedule" { "cause" => Cause(cause.as_ref()) },
         Evaluation { message } => "srl-evaluation" { "message" => Message(message) },
     }
 }
@@ -177,7 +252,15 @@ impl fmt::Display for SrlError {
                     crate::rules::RulesError::WellFormedness(cause) => {
                         write!(f, "SPARQL 1.2 RL evaluation failed: {cause}")
                     }
-                    crate::rules::RulesError::Failed(message) => {
+                    crate::rules::RulesError::Shapes(crate::error::ShapesError::RuleTriple(
+                        error,
+                    )) => {
+                        write!(f, "SPARQL 1.2 RL evaluation failed: {error}")
+                    }
+                    crate::rules::RulesError::Failed(message)
+                    | crate::rules::RulesError::Schedule {
+                        detail: message, ..
+                    } => {
                         write!(f, "SPARQL 1.2 RL evaluation failed: {message}")
                     }
                     cause => cause.fmt(f),
@@ -187,21 +270,22 @@ impl fmt::Display for SrlError {
             Self::TripleSource(error) => error.fmt(f),
             Self::Syntax {
                 document,
+                offset: _,
                 line,
                 column,
-                message,
+                cause,
             } => match document {
                 None => write!(
                     f,
-                    "SPARQL 1.2 RL syntax error at line {line} column {column}: {message}"
+                    "SPARQL 1.2 RL syntax error at line {line} column {column}: {cause}"
                 ),
                 Some(iri) => write!(
                     f,
-                    "SPARQL 1.2 RL syntax error in <{iri}> at line {line} column {column}: {message}"
+                    "SPARQL 1.2 RL syntax error in <{iri}> at line {line} column {column}: {cause}"
                 ),
             },
-            Self::Import { iri, message } => {
-                write!(f, "SPARQL 1.2 RL import <{iri}> failed: {message}")
+            Self::Import { iri, cause } => {
+                write!(f, "SPARQL 1.2 RL import <{iri}> failed: {cause}")
             }
             Self::UnreachedImports { iris } => write!(
                 f,
@@ -221,18 +305,27 @@ impl fmt::Display for SrlError {
                 rule,
                 depends_on,
                 cycle,
-            } => write!(
-                f,
-                "the SPARQL 1.2 RL rule set is not stratifiable: {rule} depends on {depends_on} \
-                 through a negation or as a run-once rule, inside the cycle {} -> {rule} \
+            } => {
+                write!(
+                    f,
+                    "the SPARQL 1.2 RL rule set is not stratifiable: {rule} depends on {depends_on} \
+                 through a negation or as a run-once rule, inside the cycle "
+                )?;
+                for member in cycle {
+                    write!(f, "{member} -> ")?;
+                }
+                write!(
+                    f,
+                    "{rule} \
                  (SPARQL 1.2 RL §4.4.1: \"there is no recursive dependency involving a closed \
-                 dependency in the dependency graph\")",
-                cycle.join(" -> ")
-            ),
+                 dependency in the dependency graph\")"
+                )
+            }
             Self::LimitExceeded(limit) => {
                 write!(f, "SPARQL 1.2 RL evaluation failed: {limit}")
             }
             Self::Stopped { cause } => cause.fmt(f),
+            Self::Schedule(cause) => write!(f, "SPARQL 1.2 RL evaluation failed: {cause}"),
             Self::Evaluation { message } => write!(f, "SPARQL 1.2 RL evaluation failed: {message}"),
         }
     }
@@ -244,11 +337,25 @@ impl std::error::Error for SrlError {
             Self::Execution(error) => Some(error.as_ref()),
             Self::Shapes(error) => Some(error),
             Self::TripleSource(error) => Some(error),
+            Self::Import { cause, .. } => Some(cause),
+            Self::Syntax { cause, .. } => Some(cause.as_ref()),
             Self::WellFormedness { cause, .. } => Some(cause),
             Self::RuleWellFormedness(cause) => Some(cause),
             Self::LimitExceeded(error) => Some(error.as_ref()),
-            Self::Stopped { cause } => Some(cause.as_ref()),
+            Self::Stopped { cause } | Self::Schedule(cause) => Some(cause.as_ref()),
             _ => None,
+        }
+    }
+}
+
+impl From<SrlError> for crate::ShapesError {
+    fn from(error: SrlError) -> Self {
+        match error {
+            SrlError::Execution(error) => Self::RuleExecution(error),
+            SrlError::Shapes(error) => error,
+            other => Memory::new(&mut Resident)
+                .boxed(other)
+                .map_or_else(Self::Storage, Self::Srl),
         }
     }
 }
@@ -256,23 +363,98 @@ impl std::error::Error for SrlError {
 /// One rule of a document.
 #[derive(Debug, Clone)]
 pub struct SrlRule {
-    /// `'RULE' iri?`.
-    iri: Option<NamedNode>,
+    location: RuleLocation,
     /// The rule.
     rule: ElementRule,
-    /// The document it was written in: `None` for the parsed document, else the import.
-    document: Option<String>,
+}
+
+/// Identity and source coordinates of one rule in the combined rule set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleLocation {
+    /// Zero-based index in the combined document before stratification.
+    pub index: usize,
+    /// Explicit rule IRI, absent for an anonymous rule.
+    pub iri: Option<NamedNode>,
+    /// Import IRI, absent for the root document.
+    pub document: Option<String>,
     /// 1-based line of its `RULE` keyword.
-    line: u64,
+    pub line: u64,
     /// 1-based column of its `RULE` keyword.
-    column: u32,
+    pub column: u32,
+}
+
+impl RuleLocation {
+    fn retain(&self, memory: &mut Memory<'_, Resident>) -> Result<Self, StorageError> {
+        Ok(Self {
+            index: self.index,
+            iri: self
+                .iri
+                .as_ref()
+                .map(|iri| memory.string(iri.as_str()).map(NamedNode::new_unchecked))
+                .transpose()?,
+            document: self
+                .document
+                .as_deref()
+                .map(|iri| memory.string(iri))
+                .transpose()?,
+            line: self.line,
+            column: self.column,
+        })
+    }
+
+    fn retained_box(&self, memory: &mut Memory<'_, Resident>) -> Result<Box<Self>, StorageError> {
+        let location = self.retain(memory)?;
+        memory.boxed(location)
+    }
+}
+
+impl purrdf_hash::error::StructuredError for RuleLocation {
+    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+        use purrdf_hash::error::ErrorValue;
+        visitor.variant("srl-rule-location");
+        visitor.value(Some("index"), ErrorValue::Unsigned(self.index as u128));
+        visitor.value(
+            Some("iri"),
+            self.iri
+                .as_ref()
+                .map_or(ErrorValue::Absent, |iri| ErrorValue::Iri(iri.as_str())),
+        );
+        visitor.value(
+            Some("document"),
+            self.document
+                .as_deref()
+                .map_or(ErrorValue::Absent, ErrorValue::Iri),
+        );
+        visitor.value(Some("line"), ErrorValue::Unsigned(u128::from(self.line)));
+        visitor.value(
+            Some("column"),
+            ErrorValue::Unsigned(u128::from(self.column)),
+        );
+    }
+}
+
+impl fmt::Display for RuleLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.iri {
+            Some(iri) => write!(f, "rule <{}> (", iri.as_str())?,
+            None => f.write_str("the rule at ")?,
+        }
+        write!(f, "line {} column {}", self.line, self.column)?;
+        if let Some(document) = &self.document {
+            write!(f, " of <{document}>")?;
+        }
+        if self.iri.is_some() {
+            f.write_str(")")?;
+        }
+        Ok(())
+    }
 }
 
 impl SrlRule {
     /// The rule's IRI, when written: "A rule can be given a URI to help identify it."
     #[must_use]
     pub fn iri(&self) -> Option<&NamedNode> {
-        self.iri.as_ref()
+        self.location.iri.as_ref()
     }
 
     /// The rule, in the rule-set IR.
@@ -284,20 +466,14 @@ impl SrlRule {
     /// The rule named for a person: its IRI, else where it is written.
     #[must_use]
     pub fn describe(&self) -> String {
-        let place = match &self.document {
-            None => format!("line {} column {}", self.line, self.column),
-            Some(iri) => format!("line {} column {} of <{iri}>", self.line, self.column),
-        };
-        match &self.iri {
-            Some(iri) => format!("rule <{}> ({place})", iri.as_str()),
-            None => format!("the rule at {place}"),
-        }
+        self.location.to_string()
     }
 }
 
 /// A parsed SPARQL 1.2 RL rule set.
 #[derive(Debug, Clone)]
 pub struct RuleSetDocument {
+    draft: super::Draft,
     /// The rules, in document order (imported rules after the importer's).
     rules: Vec<SrlRule>,
     /// "ruleset.data — The RDF graph formed by union of the data blocks in the rule set."
@@ -306,7 +482,7 @@ pub struct RuleSetDocument {
     imports: Vec<NamedNode>,
     /// The `VERSION` labels, in document order.
     versions: Vec<String>,
-    /// The base IRI the document was parsed under: its location, for §A's `V = {
+    /// The base IRI the document was parsed under: its location, for §B's `V = {
     /// location of RS }`.
     location: Option<String>,
 }
@@ -348,7 +524,7 @@ pub struct Stratum {
 ///
 /// [`SrlError::Syntax`].
 pub fn parse(text: &str, base: Option<&str>) -> Result<RuleSetDocument, SrlError> {
-    parse_document(text, base, None)
+    parse_document(text, base, None, super::Draft::default())
 }
 
 /// Parse a SPARQL 1.2 RL document, check its rules are well formed, and — when it has no
@@ -452,30 +628,46 @@ pub fn check(
     imports: &[(&str, &str)],
     level: CheckLevel,
 ) -> Result<CheckedRuleSet, SrlError> {
-    let document = parse(text, base)?;
-    if level >= CheckLevel::WellFormed {
-        // The importer's own rules first, so an ill-formed rule is named before an import
-        // that cannot be resolved — the order a rules run has always refused in.
-        document.check_well_formed()?;
+    super::Draft::default().check(text, base, imports, level)
+}
+
+impl super::Draft {
+    /// Apply this draft's grammar and scope rules to the root and its imports.
+    ///
+    /// # Errors
+    /// Returns the same stage-specific errors as [`check`].
+    pub fn check(
+        self,
+        text: &str,
+        base: Option<&str>,
+        imports: &[(&str, &str)],
+        level: CheckLevel,
+    ) -> Result<CheckedRuleSet, SrlError> {
+        let document = parse_document(text, base, None, self)?;
+        if level >= CheckLevel::WellFormed {
+            // The importer's own rules first, so an ill-formed rule is named before an import
+            // that cannot be resolved — the order a rules run has always refused in.
+            document.check_well_formed()?;
+        }
+        let (document, imported) = document.resolve_import_table_listing(imports)?;
+        if level >= CheckLevel::WellFormed && !imported.is_empty() {
+            // The combined rule set: an imported rule is a rule of the set an evaluation runs,
+            // so it is held to §4.2 exactly as the importer's own are (its error names its
+            // document).
+            document.check_well_formed()?;
+        }
+        let strata = if level >= CheckLevel::Stratified {
+            Some(document.stratify()?)
+        } else {
+            None
+        };
+        Ok(CheckedRuleSet {
+            level,
+            document,
+            imported,
+            strata,
+        })
     }
-    let (document, imported) = document.resolve_import_table_listing(imports)?;
-    if level >= CheckLevel::WellFormed && !imported.is_empty() {
-        // The combined rule set: an imported rule is a rule of the set an evaluation runs,
-        // so it is held to §4.2 exactly as the importer's own are (its error names its
-        // document).
-        document.check_well_formed()?;
-    }
-    let strata = if level >= CheckLevel::Stratified {
-        Some(document.stratify()?)
-    } else {
-        None
-    };
-    Ok(CheckedRuleSet {
-        level,
-        document,
-        imported,
-        strata,
-    })
 }
 
 /// A SPARQL 1.2 RL rule set [`check`] accepted at its [`CheckLevel`]: parsed with its
@@ -486,7 +678,7 @@ pub struct CheckedRuleSet {
     level: CheckLevel,
     /// The combined rule set, imports resolved.
     document: RuleSetDocument,
-    /// The imported rule sets' IRIs, in the order §A read them.
+    /// The imported rule sets' IRIs, in the order §B read them.
     imported: Vec<String>,
     /// The stratification of the combined rule set, when the level asked for it.
     strata: Option<Vec<Stratum>>,
@@ -536,15 +728,15 @@ impl CheckedRuleSet {
         let versions = if self.document.versions.is_empty() {
             "no VERSION".to_owned()
         } else {
-            format!(
-                "VERSION {}",
-                self.document
-                    .versions
-                    .iter()
-                    .map(|label| format!("\"{label}\""))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            use purrdf_lex::json_escape::{JsonEscapes, push_string};
+            let mut labels = String::from("VERSION ");
+            for (i, label) in self.document.versions.iter().enumerate() {
+                if i > 0 {
+                    labels.push_str(", ");
+                }
+                push_string(&mut labels, label, JsonEscapes::Controls);
+            }
+            labels
         };
         let mut counts = vec![
             plural(self.document.rules.len(), "rule", "rules"),
@@ -774,6 +966,7 @@ impl RuleSetDocument {
                 SrlError::LimitExceeded(limit)
             }
             crate::rules::RulesError::Failed(message) => SrlError::Evaluation { message },
+            crate::rules::RulesError::Schedule { cause, .. } => SrlError::Schedule(cause),
             crate::rules::RulesError::WellFormedness(cause) => SrlError::RuleWellFormedness(cause),
             crate::rules::RulesError::Stopped { cause } => SrlError::Stopped { cause },
         }
@@ -813,6 +1006,7 @@ impl RuleSetDocument {
                 .enumerate()
                 .map(|(index, rule)| IrRule {
                     id: rule
+                        .location
                         .iri
                         .clone()
                         .map_or_else(|| Term::blank(format!("srl-rule-{index}")), Term::NamedNode),
@@ -834,12 +1028,14 @@ impl RuleSetDocument {
     /// [`SrlError::WellFormedness`] naming the first ill-formed rule.
     pub fn check_well_formed(&self) -> Result<(), SrlError> {
         for rule in &self.rules {
-            rule.rule
-                .check_well_formed()
-                .map_err(|cause| SrlError::WellFormedness {
-                    rule: rule.describe(),
-                    cause,
-                })?;
+            rule.rule.check_well_formed().map_err(|cause| {
+                rule.location
+                    .retained_box(&mut Memory::new(&mut Resident))
+                    .map_or_else(SrlError::storage, |rule| SrlError::WellFormedness {
+                        rule,
+                        cause,
+                    })
+            })?;
         }
         Ok(())
     }
@@ -853,31 +1049,20 @@ impl RuleSetDocument {
     /// naming a closed dependency in a cycle and the cycle.
     pub fn stratify(&self) -> Result<Vec<Stratum>, SrlError> {
         if let Some(iri) = self.imports.first() {
-            return Err(SrlError::Import {
-                iri: iri.as_str().to_owned(),
-                message: "the document's imports are not resolved; resolve them with \
-                          RuleSetDocument::resolve_imports (SPARQL 1.2 RL §6.2: \"Evaluation \
-                          of a rule set involves collecting all imported rule sets, building \
-                          a single, combined rule set\")"
-                    .to_owned(),
-            });
+            return Err(SrlError::import(iri.as_str(), ImportRefusal::Unresolved));
         }
         let schedule = depend::stratify(&self.rule_set()).map_err(|error| match error {
             EvalError::NonStratifiableRules {
                 rule,
                 depends_on,
                 cycle,
-            } => SrlError::Stratification {
-                rule: self.rules[rule].describe(),
-                depends_on: self.rules[depends_on].describe(),
-                cycle: cycle
-                    .iter()
-                    .map(|&index| self.rules[index].describe())
-                    .collect(),
-            },
-            other => SrlError::Evaluation {
-                message: other.to_string(),
-            },
+            } => self
+                .stratification_error(rule, depends_on, &cycle)
+                .unwrap_or_else(SrlError::storage),
+            EvalError::Storage(error) => SrlError::storage(error),
+            other => Memory::new(&mut Resident)
+                .boxed(other)
+                .map_or_else(SrlError::storage, SrlError::Schedule),
         })?;
         Ok(schedule
             .layers()
@@ -889,8 +1074,25 @@ impl RuleSetDocument {
             .collect())
     }
 
+    fn stratification_error(
+        &self,
+        rule: usize,
+        depends_on: usize,
+        cycle: &[usize],
+    ) -> Result<SrlError, StorageError> {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        Ok(SrlError::Stratification {
+            rule: self.rules[rule].location.retained_box(&mut memory)?,
+            depends_on: self.rules[depends_on].location.retained_box(&mut memory)?,
+            cycle: memory.try_map(cycle, |&index, memory| {
+                self.rules[index].location.retain(memory)
+            })?,
+        })
+    }
+
     /// Resolve the document's imports through `resolver`, recursively, each import read
-    /// once — SPARQL 1.2 RL §A. An imported document is parsed with its import IRI as its
+    /// once — SPARQL 1.2 RL §B. An imported document is parsed with its import IRI as its
     /// base (§7.4, "the URL from which a particular SPARQL-RL document was retrieved"),
     /// its rules follow the importer's, and its data-block blank nodes are standardized
     /// apart ("rdf_merge").
@@ -900,19 +1102,24 @@ impl RuleSetDocument {
     /// [`SrlError::Import`]: the resolver declines or fails, or an imported document is
     /// not a SPARQL-RL Document.
     pub fn resolve_imports(&self, resolver: &mut dyn ImportResolver) -> Result<Self, SrlError> {
-        self.resolve_imports_listing(resolver)
-            .map(|(merged, _)| merged)
+        self.resolve_imports_listing(&mut |iri| {
+            resolver.resolve(iri).map_err(ImportRefusal::Resolver)
+        })
+        .map(|(merged, _)| merged)
     }
 
     /// [`Self::resolve_imports`], also answering the IRIs of the rule sets it read, in
     /// the order it read them.
-    fn resolve_imports_listing(
+    fn resolve_imports_listing<T: AsRef<str>>(
         &self,
-        resolver: &mut dyn ImportResolver,
+        resolver: &mut dyn FnMut(&str) -> Result<T, ImportRefusal>,
     ) -> Result<(Self, Vec<String>), SrlError> {
-        let mut visited: Vec<String> = self.location.iter().cloned().collect();
+        let mut visited = Memory::new(&mut Resident)
+            .try_map(&self.location, |iri, memory| memory.string(iri))
+            .map_err(SrlError::storage)?;
         let preloaded = visited.len();
         let mut merged = Self {
+            draft: self.draft,
             rules: self.rules.clone(),
             data: self.data.clone(),
             imports: Vec::new(),
@@ -965,50 +1172,65 @@ impl RuleSetDocument {
         table: &[(&str, &str)],
     ) -> Result<(Self, Vec<String>), SrlError> {
         for (index, (iri, _)) in table.iter().enumerate() {
-            if !purrdf_iri::is_absolute(iri).unwrap_or(false) {
-                return Err(SrlError::Import {
-                    iri: (*iri).to_owned(),
-                    message: "an import-table key must be the absolute IRI an IMPORTS names; \
-                              this one could never match one"
-                        .to_owned(),
-                });
+            match purrdf_iri::is_absolute(iri) {
+                Ok(true) => {}
+                Ok(false) => return Err(SrlError::import(iri, ImportRefusal::RelativeKey)),
+                Err(error) => {
+                    let cause = Memory::new(&mut Resident)
+                        .boxed(error)
+                        .map_err(SrlError::storage)?;
+                    return Err(SrlError::import(iri, ImportRefusal::InvalidKey(cause)));
+                }
             }
-            if table[..index].iter().any(|(earlier, _)| earlier == iri) {
-                return Err(SrlError::Import {
-                    iri: (*iri).to_owned(),
-                    message: "the import table names this IRI twice, and one IRI names one \
-                              rule set; keeping either would be a choice made for the caller"
-                        .to_owned(),
-                });
+            if let Some(first) = table[..index]
+                .iter()
+                .position(|(earlier, _)| earlier == iri)
+            {
+                return Err(SrlError::import(
+                    iri,
+                    ImportRefusal::DuplicateKey {
+                        first,
+                        duplicate: index,
+                    },
+                ));
             }
         }
-        let mut used: Vec<&str> = Vec::new();
-        let mut resolver = |iri: &str| -> Result<String, String> {
-            let (key, text) = table
+        let resolved = self.resolve_imports_listing(&mut |iri| {
+            table
                 .iter()
-                .find(|(key, _)| *key == iri)
-                .ok_or_else(|| UNRESOLVED_IMPORT_MESSAGE.to_owned())?;
-            used.push(key);
-            Ok((*text).to_owned())
-        };
-        let resolved = self.resolve_imports_listing(&mut resolver)?;
-        let unreached: Vec<String> = table
-            .iter()
-            .filter(|(key, _)| !used.contains(key))
-            .map(|(key, _)| (*key).to_owned())
-            .collect();
-        if !unreached.is_empty() {
-            return Err(SrlError::UnreachedImports { iris: unreached });
+                .find_map(|&(key, text)| (key == iri).then_some(text))
+                .ok_or(ImportRefusal::MissingEntry)
+        })?;
+        if resolved.1.len() != table.len() {
+            let unused = table
+                .iter()
+                .filter(|&&(key, _)| !resolved.1.iter().any(|iri| iri == key));
+            let iris = Memory::new(&mut Resident)
+                .try_map(unused, |&(key, _), memory| memory.string(key))
+                .map_err(SrlError::storage)?;
+            return Err(SrlError::UnreachedImports { iris });
         }
         Ok(resolved)
     }
 }
 
-/// §A `imports(RS, V)`, merging into `merged`.
-fn resolve_into(
+impl SrlError {
+    fn storage(error: StorageError) -> Self {
+        Self::Shapes(crate::ShapesError::Storage(error))
+    }
+
+    fn import(iri: &str, cause: ImportRefusal) -> Self {
+        Memory::new(&mut Resident)
+            .string(iri)
+            .map_or_else(Self::storage, |iri| Self::Import { iri, cause })
+    }
+}
+
+/// §B `imports(RS, V)`, merging into `merged`.
+fn resolve_into<T: AsRef<str>>(
     imports: &[NamedNode],
     visited: &mut Vec<String>,
-    resolver: &mut dyn ImportResolver,
+    resolver: &mut dyn FnMut(&str) -> Result<T, ImportRefusal>,
     merged: &mut RuleSetDocument,
     imported: &mut usize,
 ) -> Result<(), SrlError> {
@@ -1017,15 +1239,21 @@ fn resolve_into(
         if visited.iter().any(|seen| seen == iri) {
             continue;
         }
-        visited.push(iri.to_owned());
-        let text = resolver.resolve(iri).map_err(|message| SrlError::Import {
-            iri: iri.to_owned(),
-            message,
-        })?;
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let key = memory.string(iri).map_err(SrlError::storage)?;
+        memory.push(visited, key).map_err(SrlError::storage)?;
+        let text = resolver(iri).map_err(|cause| SrlError::import(iri, cause))?;
         let document =
-            parse_document(&text, Some(iri), Some(iri)).map_err(|error| SrlError::Import {
-                iri: iri.to_owned(),
-                message: error.to_string(),
+            parse_document(text.as_ref(), Some(iri), Some(iri), merged.draft).map_err(|error| {
+                if matches!(error, SrlError::Shapes(crate::ShapesError::Storage(_))) {
+                    return error;
+                }
+                Memory::new(&mut Resident)
+                    .boxed(error)
+                    .map_or_else(SrlError::storage, |cause| {
+                        SrlError::import(iri, ImportRefusal::Document(cause))
+                    })
             })?;
         *imported += 1;
         // rdf_merge: the imported data's blank nodes are not the merged data's.
@@ -1041,7 +1269,13 @@ fn resolve_into(
             }
             prefix
         };
-        merged.rules.extend(document.rules);
+        let offset = merged.rules.len();
+        merged
+            .rules
+            .extend(document.rules.into_iter().map(|mut rule| {
+                rule.location.index += offset;
+                rule
+            }));
         merged.data.extend(
             document
                 .data
@@ -1084,29 +1318,47 @@ fn parse_document(
     text: &str,
     base: Option<&str>,
     document: Option<&str>,
+    draft: super::Draft,
 ) -> Result<RuleSetDocument, SrlError> {
     let lines = LineIndex::new(text);
-    let parsed = syntax::parse(text, base).map_err(|error| {
-        let position = lines.locate(text, error.offset);
-        SrlError::Syntax {
-            document: document.map(ToOwned::to_owned),
-            line: position.line,
-            column: position.column,
-            message: error.message,
+    let parsed = syntax::parse(text, base, draft).map_err(|error| match error {
+        syntax::SyntaxError::Storage(error) => SrlError::storage(error),
+        syntax::SyntaxError::Refused { offset, cause } => {
+            let position = lines.locate(text, offset);
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            document
+                .map(|iri| memory.string(iri))
+                .transpose()
+                .and_then(|document| {
+                    memory.boxed(cause).map(|cause| SrlError::Syntax {
+                        document,
+                        offset,
+                        line: position.line,
+                        column: position.column,
+                        cause,
+                    })
+                })
+                .unwrap_or_else(SrlError::storage)
         }
     })?;
     Ok(RuleSetDocument {
+        draft,
         rules: parsed
             .rules
             .into_iter()
-            .map(|rule| {
+            .enumerate()
+            .map(|(index, rule)| {
                 let position = lines.locate(text, rule.offset);
                 SrlRule {
-                    iri: rule.iri,
+                    location: RuleLocation {
+                        index,
+                        iri: rule.iri,
+                        document: document.map(ToOwned::to_owned),
+                        line: position.line,
+                        column: position.column,
+                    },
                     rule: rule.rule,
-                    document: document.map(ToOwned::to_owned),
-                    line: position.line,
-                    column: position.column,
                 }
             })
             .collect(),
@@ -1133,6 +1385,7 @@ impl SrlError {
             | Self::WellFormedness { .. }
             | Self::RuleWellFormedness(_)
             | Self::Stratification { .. }
+            | Self::Schedule(_)
             | Self::Evaluation { .. } => crate::error::FailureClass::Evaluation,
         }
     }

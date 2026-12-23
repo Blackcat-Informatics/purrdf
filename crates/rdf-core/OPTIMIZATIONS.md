@@ -232,6 +232,11 @@ describe the fixtures on this host. They impose no performance limits.
 - **Segmented snapshots.** `SegmentedBuilder` (`intern_batch`) seals a front-coded
   dictionary and row streams; `SegmentedSession` reopens it for sparse reads under
   explicit budgets (STORAGE.md).
+- **Summary refusals.** `PageSummaryError` keeps row positions, dictionary
+  lengths and graph identifiers inline. Query and freeze failures can be
+  inspected without constructing diagnostic text. A `PageFault` also keeps
+  its provider-facing message.
+
 - **Persisted page metadata.** `PagePart::seal` builds a closed page's translation
   and summary once; `PagePart::encode` and `GlobalDictionary::encode` write them
   and `PagePart::decode` and `GlobalDictionary::decode` read them back, so

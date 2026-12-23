@@ -41,7 +41,7 @@ pub unsafe extern "C" fn purrdf_geo_session_create(
             let session = opt_cstr_to_str(profile)?
                 .map(purrdf_validate::geo::GeoSession::from_profile_str)
                 .transpose()
-                .map_err(|error| PurrdfError::new(PurrdfStatus::GeoError, error.to_string()))?
+                .map_err(|error| PurrdfError::native(PurrdfStatus::GeoError, "geo-refused", error))?
                 .unwrap_or_default();
             *out_session = into_handle(PurrdfGeoSession(session));
             Ok(PurrdfStatus::Ok)
@@ -95,8 +95,9 @@ unsafe fn response_call<T>(
                 return Err(PurrdfError::new(PurrdfStatus::NullPointer, null_message));
             }
             *out_response = std::ptr::null_mut();
-            let (text, success) = response(&*handle, cstr_to_str(request)?)
-                .map_err(|error| PurrdfError::new(PurrdfStatus::GeoError, error.to_string()))?;
+            let (text, success) = response(&*handle, cstr_to_str(request)?).map_err(|error| {
+                PurrdfError::native(PurrdfStatus::GeoError, "geo-refused", error)
+            })?;
             *out_response = into_handle(PurrdfBuffer::from(text.into_bytes()));
             if !success {
                 return Err(PurrdfError::new(
@@ -160,7 +161,9 @@ pub unsafe extern "C" fn purrdf_geo_point_index_create(
             let index = (*session)
                 .0
                 .point_index(cstr_to_str(request)?)
-                .map_err(|error| PurrdfError::new(PurrdfStatus::GeoError, error.to_string()))?;
+                .map_err(|error| {
+                    PurrdfError::native(PurrdfStatus::GeoError, "geo-refused", error)
+                })?;
             *out_index = into_handle(PurrdfGeoPointIndex(index));
             Ok(PurrdfStatus::Ok)
         })
@@ -312,6 +315,14 @@ mod tests {
                 "a refused account publishes no partial envelope"
             );
             assert_eq!(purrdf_error_code(error), PurrdfStatus::GeoError as i32);
+            let fields = crate::error::purrdf_error_native_cause_json(error);
+            assert!(!fields.is_null());
+            assert!(
+                CStr::from_ptr(fields)
+                    .to_str()
+                    .unwrap()
+                    .contains("geo-engine")
+            );
             assert_eq!(
                 CStr::from_ptr(purrdf_error_message(error))
                     .to_str()

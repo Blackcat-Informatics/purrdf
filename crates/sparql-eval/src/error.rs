@@ -1299,6 +1299,7 @@ impl EvalError {
                 Self::ServiceUnconfigured { endpoint, cause }
             }
             cause @ (RemoteError::Transport(_)
+            | RemoteError::HttpStatus { .. }
             | RemoteError::Decode(_)
             | RemoteError::ResultsDecode { .. }
             | RemoteError::Forwarded(_)
@@ -1335,6 +1336,10 @@ mod tests {
         };
         let causes = [
             RemoteError::Transport("t".into()),
+            RemoteError::HttpStatus {
+                iri: "https://example.org/s".to_owned(),
+                status: crate::HttpStatus::FOUND,
+            },
             RemoteError::Decode("d".into()),
             RemoteError::Disabled,
             RemoteError::Unconfigured("u".into()),
@@ -1381,6 +1386,7 @@ mod tests {
             );
             match &cause {
                 RemoteError::Transport(_)
+                | RemoteError::HttpStatus { .. }
                 | RemoteError::Decode(_)
                 | RemoteError::ResultsDecode { .. }
                 | RemoteError::Forwarded(_)

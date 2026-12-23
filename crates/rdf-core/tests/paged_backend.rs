@@ -1442,6 +1442,16 @@ fn snapshot_and_byte_metadata_survive_selection_and_compaction() {
 
 #[test]
 fn provider_fault_categories_remain_distinct() {
+    use purrdf_hash::error::ErrorValue;
+    let provider = InMemoryPageProvider::new(vec![build_page(&[]).unwrap()]);
+    provider.materialize(PageId(0)).expect("first page exists");
+    let refusal = PagedQueryError::from(provider.materialize(PageId(1)).unwrap_err());
+    let kind = purrdf_testkit::error_capture::Capture::read(&refusal)
+        .child("cause")
+        .child("kind");
+    assert_eq!(kind.code, "page-out-of-range");
+    assert!(matches!(kind.field("count"), ErrorValue::Unsigned(1)));
+    assert!(matches!(kind.field("index"), ErrorValue::Unsigned(1)));
     let page = PageId(4);
     let expected = PageGeneration(1);
     let actual = PageGeneration(2);

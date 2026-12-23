@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! The SPARQL 1.2 RL concrete syntax: a recursive-descent parser for the grammar of
-//! SPARQL 1.2 RL §7 ("SPARQL-RL Grammar", W3C Working Draft 19 September 2026,
-//! <https://www.w3.org/TR/2026/WD-sparql12-rl-20260919/>), producing the rule-set IR.
+//! SPARQL 1.2 RL §7 ("SPARQL-RL Grammar", W3C Working Draft 22 December 2026,
+//! <https://www.w3.org/TR/2026/WD-sparql12-rl-20261222/>), producing the rule-set IR.
 //!
 //! "A SPARQL-RL Document is an RDF string encoded in UTF-8 [RFC3629] and starting with
 //! the RuleSet production and conforming to the additional constraints defined in 7.6
@@ -12,11 +12,11 @@
 //!
 //! # What is shared with SPARQL
 //!
-//! The terminals (§7.6 [119]–[153]) are SPARQL 1.2's terminals, so the document is
+//! The terminals (§7.6 [127]–[161]) are SPARQL 1.2's terminals, so the document is
 //! tokenized by `purrdf-sparql-algebra`'s lexer; SRL's three multi-character terminal
 //! strings the SPARQL lexer splits — `':='`, `'<<('` and `')>>'` — are recognized as
 //! two ADJACENT tokens, which is exactly the terminal string. The expressions (§7.6
-//! [103]–[118]) are built as `purrdf-sparql-algebra` [`Expression`]s, the algebra SPARQL
+//! [108]–[126]) are built as `purrdf-sparql-algebra` [`Expression`]s, the algebra SPARQL
 //! evaluation already runs, over SRL's own productions: SRL's `BuiltInCall` is a strict
 //! subset of SPARQL's ("Some functions are not included in the SRL syntax. There is no
 //! COALESCE, nor BOUND. There are no hash functions. There is no RAND"), its
@@ -26,8 +26,7 @@
 //! accept what SRL refuses and refuse what SRL accepts. The triple productions differ
 //! the same way — SRL's property paths are "only … paths that can be expanded into
 //! triple patterns", its `DATA` blocks admit no variable ("Variables are not allowed in a
-//! DATA block"), and its rule-body blank nodes are one variable across the whole body,
-//! negation elements included — so they are SRL's own too.
+//! DATA block"), and a body blank node must be local to one adjacent pattern block.
 //!
 //! # Grammar notes (§7.6)
 //!
@@ -53,20 +52,392 @@
 use ::purrdf_rdf::RdfTextDirection;
 use purrdf_core::FastMap;
 use purrdf_iri::{BaseIri, BaseOrigin, BaseScope, LineIndex, langtag};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
+use purrdf_sparql_algebra::ParseError;
 use purrdf_sparql_algebra::lexer::{Spanned, Token, tokenize};
 use purrdf_sparql_algebra::{Args, ArithmeticOperator, Child, Expression, Function, Variable};
 
-use super::ir::{Element, ElementRule, PatternTerm, TriplePattern};
+use super::Draft;
+use super::ir::{Aggregate, Element, ElementRule, Group, PatternTerm, TriplePattern};
 use crate::model::{rdf, xsd};
 use crate::term::{Literal, NamedNode, Term, Triple};
 
-/// A syntax error: what the grammar refused, and the byte offset it refused at.
+/// A grammar constraint at a rule document token.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SyntaxError {
-    /// What was refused.
-    pub(crate) message: String,
-    /// The byte offset in the document.
-    pub(crate) offset: usize,
+#[non_exhaustive]
+pub enum GrammarRule {
+    /// The first September VERSION follows a rule or data block.
+    LateVersion,
+    /// A document item starts with a directive, RULE or DATA.
+    Document,
+    /// BASE requires an IRI reference.
+    BaseIri,
+    /// PREFIX requires a namespace label.
+    PrefixName,
+    /// The given prefix label requires an IRI reference.
+    PrefixIri(String),
+    /// VERSION requires a string label.
+    VersionLabel,
+    /// SET requires a target variable.
+    SetVariable,
+    /// A path continues with an unsupported operator.
+    PathOperator,
+    /// DATA excludes variables.
+    DataVariable,
+    /// A predicate requires an IRI, a variable or the type abbreviation.
+    Predicate,
+    /// A path requires a step.
+    PathStep,
+    /// A path annotation requires a single triple.
+    PathAnnotation,
+    /// A collection requires a closing parenthesis.
+    CollectionEnd,
+    /// A reified triple requires term operands.
+    ReifiedOperand,
+    /// A triple term requires term or triple term operands.
+    TripleOperand,
+    /// An RDF term is required.
+    Term,
+    /// A blank node is required.
+    Blank,
+    /// An IRI is required.
+    Iri,
+    /// An IRI in a filter requires a function argument list.
+    FilterCall,
+    /// A filter requires a constraint.
+    FilterConstraint,
+    /// An expression is required.
+    Expression,
+    /// An expression triple term requires an IRI, literal or variable.
+    ExpressionOperand,
+    /// A built-in call is required.
+    BuiltIn,
+    /// A data predicate requires an IRI or the type abbreviation.
+    DataPredicate,
+}
+
+impl purrdf_hash::error::StructuredError for GrammarRule {
+    purrdf_hash::error_visit! {
+        LateVersion => "srl-grammar-late-version" {},
+        Document => "srl-grammar-document" {},
+        BaseIri => "srl-grammar-base-iri" {},
+        PrefixName => "srl-grammar-prefix-name" {},
+        PrefixIri(prefix) => "srl-grammar-prefix-iri" { "prefix" => Text(prefix) },
+        VersionLabel => "srl-grammar-version-label" {},
+        SetVariable => "srl-grammar-set-variable" {},
+        PathOperator => "srl-grammar-path-operator" {},
+        DataVariable => "srl-grammar-data-variable" {},
+        Predicate => "srl-grammar-predicate" {},
+        PathStep => "srl-grammar-path-step" {},
+        PathAnnotation => "srl-grammar-path-annotation" {},
+        CollectionEnd => "srl-grammar-collection-end" {},
+        ReifiedOperand => "srl-grammar-reified-operand" {},
+        TripleOperand => "srl-grammar-triple-operand" {},
+        Term => "srl-grammar-term" {},
+        Blank => "srl-grammar-blank" {},
+        Iri => "srl-grammar-iri" {},
+        FilterCall => "srl-grammar-filter-call" {},
+        FilterConstraint => "srl-grammar-filter-constraint" {},
+        Expression => "srl-grammar-expression" {},
+        ExpressionOperand => "srl-grammar-expression-operand" {},
+        BuiltIn => "srl-grammar-built-in" {},
+        DataPredicate => "srl-grammar-data-predicate" {},
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Found<'a>(Option<&'a str>);
+
+impl std::fmt::Display for Found<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(token) => write!(f, "`{token}`"),
+            None => f.write_str("the end of the document"),
+        }
+    }
+}
+
+impl GrammarRule {
+    fn describe(&self, f: &mut std::fmt::Formatter<'_>, token: Found<'_>) -> std::fmt::Result {
+        match self {
+            Self::LateVersion => write!(
+                f,
+                "the first VERSION directive follows a RULE or DATA block; SPARQL 1.2 RL section 7.1 says \"The version announcement SHOULD be made early in the document\", read as a must: announce the version before the first rule or data block"
+            ),
+            Self::Document => write!(
+                f,
+                "expected RULE, DATA, BASE, PREFIX, VERSION or IMPORTS, found {token}"
+            ),
+            Self::BaseIri => write!(f, "expected an IRIREF after BASE, found {token}"),
+            Self::PrefixName => write!(
+                f,
+                "expected a PNAME_NS (`prefix:`) after PREFIX, found {token}"
+            ),
+            Self::PrefixIri(prefix) => write!(
+                f,
+                "expected an IRIREF after PREFIX {prefix}:, found {token}"
+            ),
+            Self::VersionLabel => write!(
+                f,
+                "expected a STRING_LITERAL1 or STRING_LITERAL2 version label after VERSION, found {token}"
+            ),
+            Self::SetVariable => write!(f, "expected a variable after `SET (`, found {token}"),
+            Self::PathOperator => write!(
+                f,
+                "{token} after a property path: SPARQL 1.2 RL paths are sequences and inverses only (\"Property path syntax only covers paths that can be expanded into triple patterns. It does not allow the arbitrary length operators * and +\")"
+            ),
+            Self::DataVariable => write!(f, "variables are not allowed in a DATA block"),
+            Self::Predicate => write!(
+                f,
+                "expected a predicate (an IRI, a variable or `a`), found {token}"
+            ),
+            Self::DataPredicate => write!(f, "expected a predicate (an IRI or `a`), found {token}"),
+            Self::PathStep => write!(
+                f,
+                "expected a property path step (an IRI, `a`, `^` or `(`), found {token}; SPARQL 1.2 RL paths are sequences and inverses only (\"It does not allow the arbitrary length operators * and +\")"
+            ),
+            Self::PathAnnotation => write!(
+                f,
+                "a reifier or annotation block names ONE triple, and a property path of more than one step is not one triple"
+            ),
+            Self::CollectionEnd => write!(f, "unterminated collection"),
+            Self::ReifiedOperand => write!(
+                f,
+                "a reified triple's subject and object are terms, found {token}"
+            ),
+            Self::TripleOperand => write!(
+                f,
+                "a triple term's subject and object are terms or triple terms, found {token}"
+            ),
+            Self::Term => write!(f, "expected an RDF term, found {token}"),
+            Self::Blank => write!(f, "expected a blank node, found {token}"),
+            Self::Iri => write!(f, "expected an IRI, found {token}"),
+            Self::FilterCall => write!(
+                f,
+                "a FILTER constraint that is an IRI must be a function call `iri(…)`, found {token}"
+            ),
+            Self::FilterConstraint => write!(
+                f,
+                "expected a FILTER constraint (a bracketted expression, a built-in call or a function call), found {token}"
+            ),
+            Self::Expression => write!(f, "expected an expression, found {token}"),
+            Self::ExpressionOperand => write!(
+                f,
+                "expected an IRI, a literal or a variable in a triple term, found {token}"
+            ),
+            Self::BuiltIn => write!(f, "expected a built-in call, found {token}"),
+        }
+    }
+}
+
+/// The original failure at a SPARQL rule syntax position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SyntaxRefusal {
+    /// An expected production and the actual token, absent at end of input.
+    Expected {
+        /// The required terminal or production.
+        expected: &'static str,
+        /// Original token spelling.
+        found: Option<String>,
+    },
+    /// The violated rule and the current token, absent at end of input.
+    Grammar {
+        /// Grammar condition.
+        rule: GrammarRule,
+        /// Original token spelling.
+        found: Option<String>,
+    },
+    /// A prefixed name has no active namespace declaration.
+    UndeclaredPrefix {
+        /// Prefix label without the separator.
+        prefix: String,
+        /// Local name in the same token.
+        local: String,
+    },
+    /// A call names a function outside the grammar.
+    UnknownFunction {
+        /// Authored spelling of the function.
+        name: String,
+        /// Applicable language restriction.
+        reason: &'static str,
+    },
+    /// A built-in call violates its argument production.
+    Arity {
+        /// Authored spelling of the function.
+        name: String,
+        /// Inclusive lower bound.
+        min: usize,
+        /// Inclusive upper bound.
+        max: usize,
+        /// Count when a complete list was read. A NIL-only production
+        /// refuses immediately at the first nonempty token.
+        actual: Option<usize>,
+    },
+    /// The shared SPARQL tokenizer refused an input token.
+    Lexer(Box<ParseError>),
+    /// A literal has an invalid language tag.
+    Language {
+        /// Entire token after the at sign, including any direction.
+        tag: String,
+        /// Native language tag profile violation.
+        cause: langtag::LanguageTagError,
+    },
+    /// A directional literal uses an unknown direction.
+    Direction {
+        /// Language before the separator.
+        language: String,
+        /// Direction after the separator.
+        direction: String,
+    },
+    /// The caller supplied an unusable base IRI.
+    Base {
+        /// Caller input.
+        iri: String,
+        /// Original base validation failure.
+        cause: Box<purrdf_iri::IriError>,
+    },
+    /// A BASE directive could not rebind the active base.
+    Directive {
+        /// Directive operand.
+        iri: String,
+        /// Original rebinding failure.
+        cause: Box<purrdf_iri::IriError>,
+    },
+    /// An IRI reference failed to resolve.
+    Reference {
+        /// Reference as parsed.
+        iri: String,
+        /// Original resolution failure.
+        cause: Box<purrdf_iri::IriError>,
+    },
+    /// A prefixed name expanded to an invalid IRI.
+    Expansion {
+        /// Prefix label.
+        prefix: String,
+        /// Local name.
+        local: String,
+        /// Expanded IRI.
+        iri: String,
+        /// Original validation failure.
+        cause: Box<purrdf_iri::IriError>,
+    },
+}
+
+impl std::fmt::Display for SyntaxRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Grammar { rule, found } => rule.describe(f, Found(found.as_deref())),
+            Self::UndeclaredPrefix { prefix, .. } => write!(f, "undeclared prefix `{prefix}:`"),
+            Self::UnknownFunction { name, reason } => {
+                write!(f, "`{name}` is not a SPARQL 1.2 RL built-in call{reason}")
+            }
+            Self::Arity {
+                name,
+                min,
+                max,
+                actual,
+            } => match actual {
+                None => write!(f, "`{name}` takes no arguments: expected `()`"),
+                Some(0) => write!(f, "`{name}` takes arguments: found `()`"),
+                Some(count) => {
+                    write!(f, "`{name}` takes {min}")?;
+                    if min != max {
+                        write!(f, " to {max}")?;
+                    }
+                    write!(
+                        f,
+                        " argument{}, found {count}",
+                        if *max == 1 { "" } else { "s" }
+                    )
+                }
+            },
+            Self::Expected { expected, found } => write!(
+                f,
+                "expected `{expected}`, found {}",
+                Found(found.as_deref())
+            ),
+            Self::Lexer(error) => error.fmt(f),
+            Self::Language { tag, cause } => write!(f, "`@{tag}`: invalid language tag: {cause}"),
+            Self::Direction {
+                language,
+                direction,
+            } => write!(
+                f,
+                "`@{language}--{direction}`: the base direction `--{direction}` is neither `ltr` nor `rtl` (RDF 1.2 \
+                 base directions are exactly these two, in lower case)"
+            ),
+            Self::Base { iri, cause } => write!(f, "the base IRI <{iri}> is unusable: {cause}"),
+            Self::Directive { iri, cause } => write!(f, "BASE <{iri}>: {cause}"),
+            Self::Reference { iri, cause } => write!(f, "<{iri}>: {cause}"),
+            Self::Expansion {
+                prefix,
+                local,
+                iri,
+                cause,
+            } => write!(
+                f,
+                "`{prefix}:{local}` expands to <{iri}>, which is not an IRI: {cause}"
+            ),
+        }
+    }
+}
+
+purrdf_hash::error_sources!(SyntaxRefusal, patterns
+    Self::Lexer(cause) => cause.as_ref(),
+    Self::Language { cause, .. } => cause,
+    Self::Base { cause, .. } | Self::Directive { cause, .. } | Self::Reference { cause, .. } | Self::Expansion { cause, .. } => cause.as_ref(),
+);
+
+impl purrdf_hash::error::StructuredError for SyntaxRefusal {
+    purrdf_hash::error_visit! {
+        Grammar { rule, found } => "srl-grammar" {
+            "rule" => Record(rule),
+            "found" => Value(found.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+        },
+        UndeclaredPrefix { prefix, local } => "srl-undeclared-prefix" {
+            "prefix" => Text(prefix), "local" => Text(local),
+        },
+        UnknownFunction { name, reason } => "srl-unknown-function" {
+            "name" => Text(name), "reason" => Text(reason),
+        },
+        Arity { name, min, max, actual } => "srl-function-arity" {
+            "name" => Text(name), "min" => Unsigned(*min as u128), "max" => Unsigned(*max as u128),
+            "actual" => Value(actual.map_or(purrdf_hash::error::ErrorValue::Absent, |count| purrdf_hash::error::ErrorValue::Unsigned(count as u128))),
+        },
+        Expected { expected, found } => "srl-expected" {
+            "expected" => Text(expected),
+            "found" => Value(found.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+        },
+        Lexer(cause) => "srl-lexer" { "cause" => Cause(cause.as_ref()) },
+        Language { tag, cause } => "srl-language" { "tag" => Text(tag), "cause" => Cause(cause) },
+        Direction { language, direction } => "srl-direction" {
+            "language" => Text(language), "direction" => Text(direction),
+        },
+        Base { iri, cause } => "srl-base" { "iri" => Iri(iri), "cause" => Cause(cause.as_ref()) },
+        Directive { iri, cause } => "srl-base-directive" { "iri" => Iri(iri), "cause" => Cause(cause.as_ref()) },
+        Reference { iri, cause } => "srl-iri-reference" { "iri" => Iri(iri), "cause" => Cause(cause.as_ref()) },
+        Expansion { prefix, local, iri, cause } => "srl-iri-expansion" {
+            "prefix" => Text(prefix), "local" => Text(local), "iri" => Iri(iri), "cause" => Cause(cause.as_ref()),
+        },
+    }
+}
+
+/// A syntax error and its byte offset, or the original storage failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyntaxError {
+    Refused { offset: usize, cause: SyntaxRefusal },
+    Storage(StorageError),
+}
+
+impl SyntaxError {
+    fn retain(
+        offset: usize,
+        build: impl FnOnce(&mut Memory<'_, Resident>) -> Result<SyntaxRefusal, StorageError>,
+    ) -> Self {
+        build(&mut Memory::new(&mut Resident))
+            .map_or_else(Self::Storage, |cause| Self::Refused { offset, cause })
+    }
 }
 
 /// A parse result.
@@ -98,17 +469,23 @@ pub(crate) struct Parsed {
 
 /// Parse a SPARQL 1.2 RL document. `base` is the base IRI from outside the document
 /// (§7.4: the encapsulating entity's or the retrieval URI's), if any.
-pub(crate) fn parse(text: &str, base: Option<&str>) -> Parse<Parsed> {
-    let tokens = tokenize(text).map_err(|e| SyntaxError {
-        message: e.to_string(),
-        offset: lex_offset(&e),
+pub(crate) fn parse(text: &str, base: Option<&str>, draft: Draft) -> Parse<Parsed> {
+    let tokens = tokenize(text).map_err(|error| match error {
+        ParseError::Storage(cause) => SyntaxError::Storage(cause),
+        other => SyntaxError::retain(lex_offset(&other), |memory| {
+            memory.boxed(other).map(SyntaxRefusal::Lexer)
+        }),
     })?;
     let base = match base {
         None => BaseScope::empty(),
         Some(iri) => BaseScope::rooted(
-            BaseIri::parse(iri).map_err(|e| SyntaxError {
-                message: format!("the base IRI <{iri}> is unusable: {e}"),
-                offset: 0,
+            BaseIri::parse(iri).map_err(|error| {
+                SyntaxError::retain(0, |memory| {
+                    Ok(SyntaxRefusal::Base {
+                        iri: memory.string(iri)?,
+                        cause: memory.boxed(error)?,
+                    })
+                })
             })?,
             BaseOrigin::Caller,
         ),
@@ -120,6 +497,7 @@ pub(crate) fn parse(text: &str, base: Option<&str>) -> Parse<Parsed> {
         anon_prefix.insert(0, 'x');
     }
     let mut parser = SrlParser {
+        draft,
         src: text,
         tokens,
         pos: 0,
@@ -132,10 +510,9 @@ pub(crate) fn parse(text: &str, base: Option<&str>) -> Parse<Parsed> {
 }
 
 /// The byte offset a lexer error names.
-fn lex_offset(error: &purrdf_sparql_algebra::ParseError) -> usize {
+fn lex_offset(error: &ParseError) -> usize {
     match error {
-        purrdf_sparql_algebra::ParseError::Lex { at, .. }
-        | purrdf_sparql_algebra::ParseError::Syntax { at, .. } => *at,
+        ParseError::Lex { at, .. } | ParseError::Syntax { at, .. } => *at,
         _ => 0,
     }
 }
@@ -174,6 +551,7 @@ enum SrlPath {
 
 /// The parser state.
 struct SrlParser<'t> {
+    draft: Draft,
     /// The document.
     src: &'t str,
     /// Its tokens.
@@ -190,8 +568,12 @@ struct SrlParser<'t> {
     anon: usize,
 }
 
-/// The shared keywords.
-const KEYWORDS_AFTER_BODY: [&str; 3] = ["FILTER", "NOT", "SET"];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Rule,
+    Negation,
+    Group,
+}
 
 impl<'t> SrlParser<'t> {
     // ── cursor ────────────────────────────────────────────────────────────────────
@@ -235,25 +617,36 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    fn error<T>(&self, message: impl Into<String>) -> Parse<T> {
-        Err(SyntaxError {
-            message: message.into(),
-            offset: self.offset(),
-        })
+    fn found(&self, memory: &mut Memory<'_, Resident>) -> Result<Option<String>, StorageError> {
+        self.tokens
+            .get(self.pos)
+            .map(|token| memory.string(&self.src[token.start..token.end]))
+            .transpose()
     }
 
-    fn describe(&self) -> String {
-        self.tokens.get(self.pos).map_or_else(
-            || "the end of the document".to_owned(),
-            |t| format!("`{}`", &self.src[t.start..t.end]),
-        )
+    fn grammar<T>(&self, rule: GrammarRule) -> Parse<T> {
+        Err(SyntaxError::retain(self.offset(), |memory| {
+            Ok(SyntaxRefusal::Grammar {
+                rule,
+                found: self.found(memory)?,
+            })
+        }))
     }
 
-    fn expect(&mut self, token: &Token<'_>, spelled: &str) -> Parse<()> {
+    fn expected<T>(&self, expected: &'static str) -> Parse<T> {
+        Err(SyntaxError::retain(self.offset(), |memory| {
+            Ok(SyntaxRefusal::Expected {
+                expected,
+                found: self.found(memory)?,
+            })
+        }))
+    }
+
+    fn expect(&mut self, token: &Token<'_>, spelled: &'static str) -> Parse<()> {
         if self.eat(token) {
             Ok(())
         } else {
-            self.error(format!("expected `{spelled}`, found {}", self.describe()))
+            self.expected(spelled)
         }
     }
 
@@ -270,11 +663,11 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    fn expect_kw(&mut self, keyword: &str) -> Parse<()> {
+    fn expect_kw(&mut self, keyword: &'static str) -> Parse<()> {
         if self.eat_kw(keyword) {
             Ok(())
         } else {
-            self.error(format!("expected `{keyword}`, found {}", self.describe()))
+            self.expected(keyword)
         }
     }
 
@@ -305,7 +698,7 @@ impl<'t> SrlParser<'t> {
             self.pos += 2;
             Ok(())
         } else {
-            self.error(format!("expected `<<(`, found {}", self.describe()))
+            self.expected("<<(")
         }
     }
 
@@ -318,7 +711,7 @@ impl<'t> SrlParser<'t> {
             self.pos += 2;
             Ok(())
         } else {
-            self.error(format!("expected `)>>`, found {}", self.describe()))
+            self.expected(")>>")
         }
     }
 
@@ -330,7 +723,7 @@ impl<'t> SrlParser<'t> {
             self.pos += 2;
             Ok(())
         } else {
-            self.error(format!("expected `:=`, found {}", self.describe()))
+            self.expected(":=")
         }
     }
 
@@ -342,28 +735,13 @@ impl<'t> SrlParser<'t> {
     // ── [1]–[12] rule set, prologue, rule, data ────────────────────────────────────
 
     /// `[1] RuleSet ::= RuleOrDataBlock`,
-    /// `[2] RuleOrDataBlock ::= Prologue ( RuleOrData+ ( Prologue1 RuleOrData? )* )?`,
+    /// `[2] RuleOrDataBlock ::= Prologue ( RuleOrData+ ( Prologue1 RuleOrData* )* )?`,
     /// `[3] RuleOrData ::= Rule | Data`, `[4] Prologue ::= Prologue1*`.
     ///
-    /// Production [2] is read as its evident intent, not its letter: after the initial
-    /// prologue, declarations and rule or data blocks interleave freely, so any number
-    /// of rule or data blocks may follow each declaration and the accepted language is
-    /// `Prologue ( RuleOrData | Prologue1 )*`. Read literally, `( Prologue1
-    /// RuleOrData? )*` admits at most one block after a declaration that follows a
-    /// block: it refuses `RULE … PREFIX … RULE … RULE …` while accepting `RULE … PREFIX
-    /// … RULE … PREFIX … RULE …`, the same rules under one more declaration. A
-    /// declaration applies to the rest of the document either way, so the restriction
-    /// separates no two meanings; it only refuses documents. The editor's draft
-    /// grammar (<https://w3c.github.io/data-shapes/sparql12-rl/sparql-rl-grammar.bnf>)
-    /// states production [2] exactly as the Working Draft does.
+    /// Declarations can precede any number of rule and data blocks.
     ///
-    /// §7.1: "The version announcement SHOULD be made early in the document." PurRDF
-    /// reads the SHOULD as a MUST: a document that announces a version announces it
-    /// before its first `RULE` or `DATA` block, so no rule is read under a version it
-    /// was not told. A LATER `VERSION` is still a directive ("Multiple VERSION directives
-    /// may appear in a SPARQL-RL Document. Each directive applies to the part of the
-    /// document following the directive"), and a document that announces none is not
-    /// refused: the sentence governs where an announcement is made, not whether.
+    /// §7.1 treats VERSION as a hint for what follows it. The September
+    /// profile keeps its early first announcement requirement.
     fn rule_set(&mut self) -> Parse<Parsed> {
         let mut out = Parsed::default();
         let mut seen_block = false;
@@ -371,23 +749,18 @@ impl<'t> SrlParser<'t> {
             if self.at_rule_or_data() {
                 self.rule_or_data(&mut out)?;
                 seen_block = true;
-            } else if seen_block && out.versions.is_empty() && self.at_kw("VERSION") {
-                return self.error(
-                    "the first VERSION directive follows a RULE or DATA block; SPARQL 1.2 RL \
-                     section 7.1 says \"The version announcement SHOULD be made early in the \
-                     document\", read as a must: announce the version before the first rule \
-                     or data block"
-                        .to_owned(),
-                );
+            } else if self.draft == Draft::September2026
+                && seen_block
+                && out.versions.is_empty()
+                && self.at_kw("VERSION")
+            {
+                return self.grammar(GrammarRule::LateVersion);
             } else if !self.prologue1(&mut out)? {
                 break;
             }
         }
         if self.pos < self.tokens.len() {
-            return self.error(format!(
-                "expected RULE, DATA, BASE, PREFIX, VERSION or IMPORTS, found {}",
-                self.describe()
-            ));
+            return self.grammar(GrammarRule::Document);
         }
         Ok(out)
     }
@@ -420,10 +793,7 @@ impl<'t> SrlParser<'t> {
         let at = self.offset();
         if self.eat_kw("BASE") {
             let Some(Token::Iri(directive)) = self.peek().cloned() else {
-                return self.error(format!(
-                    "expected an IRIREF after BASE, found {}",
-                    self.describe()
-                ));
+                return self.grammar(GrammarRule::BaseIri);
             };
             let position = LineIndex::new(self.src).locate(self.src, at);
             self.base
@@ -434,9 +804,13 @@ impl<'t> SrlParser<'t> {
                         column: position.column,
                     },
                 )
-                .map_err(|e| SyntaxError {
-                    message: format!("BASE <{directive}>: {e}"),
-                    offset: self.offset(),
+                .map_err(|error| {
+                    SyntaxError::retain(self.offset(), |memory| {
+                        Ok(SyntaxRefusal::Directive {
+                            iri: memory.string(&directive)?,
+                            cause: memory.boxed(error)?,
+                        })
+                    })
                 })?;
             self.pos += 1;
             Ok(true)
@@ -446,18 +820,12 @@ impl<'t> SrlParser<'t> {
                     (*prefix).to_owned()
                 }
                 _ => {
-                    return self.error(format!(
-                        "expected a PNAME_NS (`prefix:`) after PREFIX, found {}",
-                        self.describe()
-                    ));
+                    return self.grammar(GrammarRule::PrefixName);
                 }
             };
             self.pos += 1;
             let Some(Token::Iri(iri)) = self.peek().cloned() else {
-                return self.error(format!(
-                    "expected an IRIREF after PREFIX {prefix}:, found {}",
-                    self.describe()
-                ));
+                return self.grammar(GrammarRule::PrefixIri(prefix));
             };
             let resolved = self.resolve(&iri)?;
             self.pos += 1;
@@ -470,11 +838,7 @@ impl<'t> SrlParser<'t> {
                     self.pos += 1;
                     Ok(true)
                 }
-                _ => self.error(format!(
-                    "expected a STRING_LITERAL1 or STRING_LITERAL2 version label after VERSION, \
-                     found {}",
-                    self.describe()
-                )),
+                _ => self.grammar(GrammarRule::VersionLabel),
             }
         } else if self.eat_kw("IMPORTS") {
             let iri = self.iri()?;
@@ -485,7 +849,14 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[11] Rule ::= 'RULE' iri? HeadTemplate 'WHERE' 'DATA'? BodyPattern`.
+    fn ground_qualifier(&mut self) -> bool {
+        self.eat_kw(match self.draft {
+            Draft::December2026 => "GROUND",
+            Draft::September2026 => "DATA",
+        })
+    }
+
+    /// `[11] Rule ::= 'RULE' iri? HeadTemplate 'WHERE' 'GROUND'? BodyPattern`.
     fn rule(&mut self) -> Parse<ParsedRule> {
         let offset = self.offset();
         self.expect_kw("RULE")?;
@@ -496,17 +867,22 @@ impl<'t> SrlParser<'t> {
         };
         let head = self.head_template()?;
         self.expect_kw("WHERE")?;
-        let data = self.eat_kw("DATA");
+        let data = self.ground_qualifier();
         let body = self.body_pattern()?;
         Ok(ParsedRule {
             iri,
-            rule: ElementRule { head, body, data },
+            rule: ElementRule {
+                head,
+                body,
+                data,
+                draft: self.draft,
+            },
             offset,
         })
     }
 
     /// `[12] Data ::= 'DATA' '{' DataTriplesBlock? '}'`,
-    /// `[25] DataTriplesBlock ::= TriplesSameSubjectData ( '.' DataTriplesBlock? )?`.
+    /// `[30] DataTriplesBlock ::= TriplesSameSubjectData ( '.' DataTriplesBlock? )?`.
     fn data(&mut self, out: &mut Parsed) -> Parse<()> {
         self.expect_kw("DATA")?;
         self.expect(&Token::LBrace, "{")?;
@@ -526,8 +902,8 @@ impl<'t> SrlParser<'t> {
     }
 
     /// `[13] HeadTemplate ::= '{' HeadTemplateBlock? '}'`,
-    /// `[47] HeadTemplateBlock ::= TriplesBlockTemplate`,
-    /// `[48] TriplesBlockTemplate ::= TriplesSameSubjectTemplate ( '.' TriplesBlockTemplate? )?`.
+    /// `[52] HeadTemplateBlock ::= TriplesBlockTemplate`,
+    /// `[53] TriplesBlockTemplate ::= TriplesSameSubjectTemplate ( '.' TriplesBlockTemplate? )?`.
     fn head_template(&mut self) -> Parse<Vec<TriplePattern>> {
         self.expect(&Token::LBrace, "{")?;
         let mut head = Vec::new();
@@ -539,26 +915,22 @@ impl<'t> SrlParser<'t> {
     }
 
     /// `[14] BodyPattern ::= '{' BodyTriplesBlock? ( BodyNotTriples '.'? BodyTriplesBlock? )* '}'`,
-    /// `[15] BodyNotTriples ::= Filter | Negation | Assignment`,
-    /// `[61] BodyTriplesBlock ::= TriplesBlockPattern`.
+    /// `[15] BodyNotTriples ::= Filter | Negation | Assignment | GroupAggregate`.
     fn body_pattern(&mut self) -> Parse<Vec<Element>> {
         self.expect(&Token::LBrace, "{")?;
-        let body = self.body_sequence(false)?;
+        let body = self.body_sequence(Body::Rule)?;
         self.expect(&Token::RBrace, "}")?;
         Ok(body)
     }
 
-    /// The inside of a `BodyPattern` (`negation` false) or of a `BodyBasic` (`negation`
-    /// true): `[22] BodyBasic ::= BodyTriplesBlock? ( BodyBasicNotTriples '.'?
-    /// BodyTriplesBlock? )*`, `[23] BodyBasicNotTriples ::= Filter`.
-    fn body_sequence(&mut self, negation: bool) -> Parse<Vec<Element>> {
+    /// BodyPattern, NegationPattern or GroupPattern under productions 14–24.
+    fn body_sequence(&mut self, body: Body) -> Parse<Vec<Element>> {
         let mut elements = Vec::new();
         let at_not_triples = |p: &Self| {
-            if negation {
-                p.at_kw("FILTER")
-            } else {
-                KEYWORDS_AFTER_BODY.iter().any(|k| p.at_kw(k))
-            }
+            p.at_kw("FILTER")
+                || (body != Body::Negation && p.at_kw("SET"))
+                || (body == Body::Rule
+                    && (p.at_kw("NOT") || (p.draft == Draft::December2026 && p.at_kw("GROUP"))))
         };
         if !at_not_triples(self) && !self.at(&Token::RBrace) {
             let mut triples = Vec::new();
@@ -577,27 +949,25 @@ impl<'t> SrlParser<'t> {
         Ok(elements)
     }
 
-    /// One `BodyNotTriples`: `[16] Filter ::= 'FILTER' Constraint`,
-    /// `[21] Negation ::= 'NOT' 'DATA'? '{' BodyBasic '}'`,
-    /// `[24] Assignment ::= 'SET' '(' Var ':=' Expression ')'`.
+    /// One non-triple element admitted by the enclosing sequence.
     fn body_not_triples(&mut self) -> Parse<Element> {
         if self.eat_kw("FILTER") {
             return Ok(Element::Filter(self.constraint()?));
         }
         if self.eat_kw("NOT") {
-            let data = self.eat_kw("DATA");
+            let data = self.ground_qualifier();
             self.expect(&Token::LBrace, "{")?;
-            let elements = self.body_sequence(true)?;
+            let elements = self.body_sequence(Body::Negation)?;
             self.expect(&Token::RBrace, "}")?;
             return Ok(Element::Negation { elements, data });
+        }
+        if self.eat_kw("GROUP") {
+            return self.group().map(Element::Group);
         }
         self.expect_kw("SET")?;
         self.expect(&Token::LParen, "(")?;
         let Some(Token::Variable(name)) = self.peek().cloned() else {
-            return self.error(format!(
-                "expected a variable after `SET (`, found {}",
-                self.describe()
-            ));
+            return self.grammar(GrammarRule::SetVariable);
         };
         self.pos += 1;
         self.expect_assign_op()?;
@@ -609,10 +979,85 @@ impl<'t> SrlParser<'t> {
         })
     }
 
+    fn group_variable(&mut self) -> Parse<String> {
+        let Some(Token::Variable(name)) = self.peek().cloned() else {
+            return self.expected("variable");
+        };
+        self.pos += 1;
+        Ok(name.to_owned())
+    }
+
+    /// GroupAggregate, ListVars and AggregationAssignments (§7, 22–27).
+    fn group(&mut self) -> Parse<Group> {
+        let mut keys = Vec::new();
+        if self.eat_kw("BY") {
+            loop {
+                let key = self.group_variable()?;
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+                if !matches!(self.peek(), Some(Token::Variable(_))) {
+                    break;
+                }
+            }
+        }
+        self.expect(&Token::LBrace, "{")?;
+        let pattern = self.body_sequence(Body::Group)?;
+        self.expect(&Token::RBrace, "}")?;
+        let mut assignments = Vec::new();
+        if !self.eat(&Token::Anon) {
+            self.expect(&Token::LBracket, "[")?;
+            if !self.eat(&Token::RBracket) {
+                loop {
+                    let target = self.group_variable()?;
+                    self.expect_assign_op()?;
+                    assignments.push((target, self.aggregate()?));
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&Token::RBracket, "]")?;
+            }
+        }
+        Ok(Group {
+            keys,
+            pattern,
+            assignments,
+        })
+    }
+
+    /// AggregationFunction and VarOrStar (§7, 28–29).
+    fn aggregate(&mut self) -> Parse<Aggregate> {
+        let result = if self.eat_kw("COUNT") {
+            self.expect(&Token::LParen, "(")?;
+            let distinct = self.eat_kw("DISTINCT");
+            let variable = if self.eat(&Token::Star) {
+                None
+            } else {
+                Some(self.group_variable()?)
+            };
+            Aggregate::Count { distinct, variable }
+        } else {
+            let build = if self.eat_kw("MIN") {
+                Aggregate::Min
+            } else if self.eat_kw("MAX") {
+                Aggregate::Max
+            } else if self.eat_kw("SUM") {
+                Aggregate::Sum
+            } else {
+                return self.expected("COUNT, MIN, MAX or SUM");
+            };
+            self.expect(&Token::LParen, "(")?;
+            build(self.group_variable()?)
+        };
+        self.expect(&Token::RParen, ")")?;
+        Ok(result)
+    }
+
     // ── triples ─────────────────────────────────────────────────────────────────────
 
     /// `TriplesBlock ::= TriplesSameSubject ( '.' TriplesBlock? )?` in each of its three
-    /// spellings ([25], [48], [62]).
+    /// spellings ([30], [53], [67]).
     fn triples_block(&mut self, ctx: Place, out: &mut Vec<TriplePattern>) -> Parse<()> {
         loop {
             self.triples_same_subject(ctx, out)?;
@@ -647,13 +1092,13 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[26] TriplesSameSubjectData ::= RDFTermData PropertyListNotEmptyData |
+    /// `[31] TriplesSameSubjectData ::= RDFTermData PropertyListNotEmptyData |
     /// TriplesNodeData PropertyListData | ReifiedTripleBlockData`,
-    /// `[49] TriplesSameSubjectTemplate ::= VarOrRDFTerm PropertyListNotEmptyTemplate |
+    /// `[54] TriplesSameSubjectTemplate ::= VarOrRDFTerm PropertyListNotEmptyTemplate |
     /// TriplesNodeTemplate PropertyListTemplate | ReifiedTripleBlockTemplate`,
-    /// `[64] TriplesSameSubjectPattern ::= VarOrRDFTerm PropertyListNotEmptyPattern |
+    /// `[69] TriplesSameSubjectPattern ::= VarOrRDFTerm PropertyListNotEmptyPattern |
     /// TriplesNodePattern PropertyListPattern | ReifiedTripleBlockPattern`, with
-    /// `[40]`/`[60]`/`[63] ReifiedTripleBlock ::= ReifiedTriple PropertyList`.
+    /// `[45]`/`[65]`/`[68] ReifiedTripleBlock ::= ReifiedTriple PropertyList`.
     fn triples_same_subject(&mut self, ctx: Place, out: &mut Vec<TriplePattern>) -> Parse<()> {
         if self.at_reified_open()
             || self.at(&Token::LBracket)
@@ -686,8 +1131,8 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[28] PropertyListNotEmptyData ::= VerbData ObjectListData ( ';' ( VerbData
-    /// ObjectListData )? )*`, `[51]` (templates, `Verb`), `[66]
+    /// `[33] PropertyListNotEmptyData ::= VerbData ObjectListData ( ';' ( VerbData
+    /// ObjectListData )? )*`, `[56]` (templates, `Verb`), `[71]
     /// PropertyListNotEmptyPattern ::= ( VerbPath | Var ) ObjectListPattern ( ';' ( (
     /// VerbPath | Var ) ObjectListPattern )? )*`.
     fn property_list_not_empty(
@@ -709,7 +1154,7 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[29] VerbData ::= iri | 'a'`, `[83] Verb ::= VarOrIri | 'a'`, `[84] VerbPath ::=
+    /// `[34] VerbData ::= iri | 'a'`, `[88] Verb ::= VarOrIri | 'a'`, `[89] VerbPath ::=
     /// Path` (the body's `VerbPath | Var`).
     fn verb(&mut self, ctx: Place) -> Parse<Verb> {
         if ctx == Place::Body && !matches!(self.peek(), Some(Token::Variable(_))) {
@@ -718,13 +1163,7 @@ impl<'t> SrlParser<'t> {
                 self.peek(),
                 Some(Token::Star | Token::Question | Token::Pipe)
             ) {
-                return self.error(format!(
-                    "{} after a property path: SPARQL 1.2 RL paths are sequences and inverses \
-                     only (\"Property path syntax only covers paths that can be expanded into \
-                     triple patterns. It does not allow the arbitrary length operators * and \
-                     +\")",
-                    self.describe()
-                ));
+                return self.grammar(GrammarRule::PathOperator);
             }
             return Ok(match path {
                 SrlPath::Iri(iri) => Verb::Term(PatternTerm::Term(Term::NamedNode(iri))),
@@ -747,24 +1186,20 @@ impl<'t> SrlParser<'t> {
                 self.pos += 1;
                 Ok(PatternTerm::Variable(name))
             }
-            Some(Token::Variable(_)) => self.error("variables are not allowed in a DATA block"),
+            Some(Token::Variable(_)) => self.grammar(GrammarRule::DataVariable),
             Some(Token::Iri(_) | Token::PrefixedName(..)) => {
                 Ok(PatternTerm::Term(Term::NamedNode(self.iri()?)))
             }
-            _ => self.error(format!(
-                "expected a predicate (an IRI{} or `a`), found {}",
-                if ctx == Place::Data {
-                    ""
-                } else {
-                    ", a variable"
-                },
-                self.describe()
-            )),
+            _ => self.grammar(if ctx == Place::Data {
+                GrammarRule::DataPredicate
+            } else {
+                GrammarRule::Predicate
+            }),
         }
     }
 
-    /// `[85] Path ::= PathSequence`,
-    /// `[86] PathSequence ::= PathEltOrInverse ( '/' PathEltOrInverse )*`.
+    /// `[90] Path ::= PathSequence`,
+    /// `[91] PathSequence ::= PathEltOrInverse ( '/' PathEltOrInverse )*`.
     fn path(&mut self) -> Parse<SrlPath> {
         let mut steps = vec![self.path_elt_or_inverse()?];
         while self.eat(&Token::Slash) {
@@ -777,8 +1212,8 @@ impl<'t> SrlParser<'t> {
         })
     }
 
-    /// `[87] PathEltOrInverse ::= PathElt | '^' PathElt`,
-    /// `[88] PathElt ::= ( iri | 'a' | '(' Path ')' )`.
+    /// `[92] PathEltOrInverse ::= PathElt | '^' PathElt`,
+    /// `[93] PathElt ::= ( iri | 'a' | '(' Path ')' )`.
     fn path_elt_or_inverse(&mut self) -> Parse<SrlPath> {
         let inverse = self.eat(&Token::Caret);
         let elt = if self.at_a() {
@@ -791,12 +1226,7 @@ impl<'t> SrlParser<'t> {
         } else if matches!(self.peek(), Some(Token::Iri(_) | Token::PrefixedName(..))) {
             SrlPath::Iri(self.iri()?)
         } else {
-            return self.error(format!(
-                "expected a property path step (an IRI, `a`, `^` or `(`), found {}; SPARQL 1.2 \
-                 RL paths are sequences and inverses only (\"It does not allow the arbitrary \
-                 length operators * and +\")",
-                self.describe()
-            ));
+            return self.grammar(GrammarRule::PathStep);
         };
         Ok(if inverse {
             SrlPath::Inverse(Box::new(elt))
@@ -805,7 +1235,7 @@ impl<'t> SrlParser<'t> {
         })
     }
 
-    /// `[30] ObjectListData ::= ObjectData ( ',' ObjectData )*` (and [52], [67]).
+    /// `[35] ObjectListData ::= ObjectData ( ',' ObjectData )*` (and [57], [72]).
     fn object_list(
         &mut self,
         ctx: Place,
@@ -820,9 +1250,9 @@ impl<'t> SrlParser<'t> {
         Ok(())
     }
 
-    /// `[31] ObjectData ::= GraphNodeData AnnotationData`,
-    /// `[53] ObjectTemplate ::= GraphNodeTemplate AnnotationTemplate`,
-    /// `[68] ObjectPattern ::= GraphNodePattern AnnotationPattern`.
+    /// `[36] ObjectData ::= GraphNodeData AnnotationData`,
+    /// `[58] ObjectTemplate ::= GraphNodeTemplate AnnotationTemplate`,
+    /// `[73] ObjectPattern ::= GraphNodePattern AnnotationPattern`.
     fn object(
         &mut self,
         ctx: Place,
@@ -876,11 +1306,11 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[36] AnnotationData ::= ( ReifierData | AnnotationBlockData )*`,
-    /// `[37] AnnotationBlockData ::= '{|' PropertyListNotEmptyData '|}'`,
-    /// `[38] ReifierData ::= '~' ReifierIdData?`, `[39] ReifierIdData ::= iri | BlankNode`;
-    /// `[58]`/`[59]`/`[72]`/`[73]` and `[75] Reifier ::= '~' ReifierId?`,
-    /// `[76] ReifierId ::= Var | iri | BlankNode` in templates and patterns.
+    /// `[41] AnnotationData ::= ( ReifierData | AnnotationBlockData )*`,
+    /// `[42] AnnotationBlockData ::= '{|' PropertyListNotEmptyData '|}'`,
+    /// `[43] ReifierData ::= '~' ReifierIdData?`, `[44] ReifierIdData ::= iri | BlankNode`;
+    /// `[63]`/`[64]`/`[78]`/`[79]` and `[80] Reifier ::= '~' ReifierId?`,
+    /// `[81] ReifierId ::= Var | iri | BlankNode` in templates and patterns.
     ///
     /// A reifier `r` of the triple `s p o` is the triple `r rdf:reifies <<( s p o )>>`,
     /// `r` fresh when not written; an annotation block holds triples about the reifier
@@ -897,10 +1327,7 @@ impl<'t> SrlParser<'t> {
                 return Ok(());
             }
             let Some(triple) = triple else {
-                return self.error(
-                    "a reifier or annotation block names ONE triple, and a property path of \
-                     more than one step is not one triple",
-                );
+                return self.grammar(GrammarRule::PathAnnotation);
             };
             if self.eat(&Token::Tilde) {
                 let id = if self.can_start_reifier_id(ctx) {
@@ -940,7 +1367,7 @@ impl<'t> SrlParser<'t> {
     fn reifier_id(&mut self, ctx: Place) -> Parse<PatternTerm> {
         match self.peek() {
             Some(Token::Variable(_)) if ctx == Place::Data => {
-                self.error("variables are not allowed in a DATA block")
+                self.grammar(GrammarRule::DataVariable)
             }
             Some(Token::Variable(name)) => {
                 let name = (*name).to_owned();
@@ -954,8 +1381,8 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[32] GraphNodeData ::= RDFTermData | TriplesNodeData | ReifiedTripleData`,
-    /// `[54] GraphNodeTemplate ::= VarOrRDFTerm | TriplesNodeTemplate | ReifiedTriple`,
+    /// `[37] GraphNodeData ::= RDFTermData | TriplesNodeData | ReifiedTripleData`,
+    /// `[59] GraphNodeTemplate ::= VarOrRDFTerm | TriplesNodeTemplate | ReifiedTriple`,
     /// `[74] GraphNodePattern ::= VarOrRDFTerm | TriplesNodePattern | ReifiedTriple`.
     fn graph_node(&mut self, ctx: Place, out: &mut Vec<TriplePattern>) -> Parse<PatternTerm> {
         if self.at_reified_open() {
@@ -967,9 +1394,9 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[33] TriplesNodeData ::= CollectionData | BlankNodePropertyListData`,
-    /// `[34] BlankNodePropertyListData ::= '[' PropertyListNotEmptyData ']'`,
-    /// `[35] CollectionData ::= '(' GraphNodeData+ ')'` (and [55]–[57], [69]–[71]).
+    /// `[38] TriplesNodeData ::= CollectionData | BlankNodePropertyListData`,
+    /// `[39] BlankNodePropertyListData ::= '[' PropertyListNotEmptyData ']'`,
+    /// `[40] CollectionData ::= '(' GraphNodeData+ ')'` (and [60]–[62], [75]–[77]).
     fn triples_node(&mut self, ctx: Place, out: &mut Vec<TriplePattern>) -> Parse<PatternTerm> {
         if self.eat(&Token::LBracket) {
             let node = self.fresh();
@@ -981,7 +1408,7 @@ impl<'t> SrlParser<'t> {
         let mut items = Vec::new();
         while !self.at(&Token::RParen) {
             if self.pos >= self.tokens.len() {
-                return self.error("unterminated collection");
+                return self.grammar(GrammarRule::CollectionEnd);
             }
             items.push(self.graph_node(ctx, out)?);
         }
@@ -1000,8 +1427,8 @@ impl<'t> SrlParser<'t> {
     }
 
     /// `ReifiedTriple ::= '<<' ReifiedTripleSubject Verb ReifiedTripleObject Reifier? '>>'`
-    /// ([41], [77]), `ReifiedTripleSubject ::= Var | iri | RDFLiteral | NumericLiteral |
-    /// BooleanLiteral | BlankNode | ReifiedTriple | TripleTerm` ([42], [43], [78], [79]).
+    /// ([46], [82]), `ReifiedTripleSubject ::= Var | iri | RDFLiteral | NumericLiteral |
+    /// BooleanLiteral | BlankNode | ReifiedTriple | TripleTerm` ([47], [48], [83], [84]).
     /// It denotes its reifier, and states `reifier rdf:reifies <<( s p o )>>`.
     fn reified_triple(&mut self, ctx: Place, out: &mut Vec<TriplePattern>) -> Parse<PatternTerm> {
         self.expect(&Token::TripleOpen, "<<")?;
@@ -1034,17 +1461,14 @@ impl<'t> SrlParser<'t> {
             return self.reified_triple(ctx, out);
         }
         if self.at_nil() || self.at(&Token::LParen) || self.at(&Token::LBracket) {
-            return self.error(format!(
-                "a reified triple's subject and object are terms, found {}",
-                self.describe()
-            ));
+            return self.grammar(GrammarRule::ReifiedOperand);
         }
         self.var_or_term(ctx)
     }
 
-    /// `TripleTerm ::= '<<(' TripleTermSubject Verb TripleTermObject ')>>'` ([44], [80]),
+    /// `TripleTerm ::= '<<(' TripleTermSubject Verb TripleTermObject ')>>'` ([49], [85]),
     /// `TripleTermSubject ::= Var | iri | RDFLiteral | NumericLiteral | BooleanLiteral |
-    /// BlankNode | TripleTerm` ([45], [46], [81], [82]).
+    /// BlankNode | TripleTerm` ([50], [51], [86], [87]).
     fn triple_term(&mut self, ctx: Place) -> Parse<PatternTerm> {
         self.expect_triple_term_open()?;
         let subject = self.triple_term_component(ctx)?;
@@ -1060,16 +1484,13 @@ impl<'t> SrlParser<'t> {
             || self.at(&Token::LBracket)
             || self.at_reified_open()
         {
-            return self.error(format!(
-                "a triple term's subject and object are terms or triple terms, found {}",
-                self.describe()
-            ));
+            return self.grammar(GrammarRule::TripleOperand);
         }
         self.var_or_term(ctx)
     }
 
-    /// `[89] RDFTermData ::= iri | RDFLiteral | NumericLiteral | BooleanLiteral | BlankNode
-    /// | NIL | TripleTermData`, `[90] VarOrRDFTerm ::= Var | iri | RDFLiteral |
+    /// `[94] RDFTermData ::= iri | RDFLiteral | NumericLiteral | BooleanLiteral | BlankNode
+    /// | NIL | TripleTermData`, `[95] VarOrRDFTerm ::= Var | iri | RDFLiteral |
     /// NumericLiteral | BooleanLiteral | BlankNode | NIL | TripleTerm`.
     fn var_or_term(&mut self, ctx: Place) -> Parse<PatternTerm> {
         if self.at_nil() {
@@ -1081,7 +1502,7 @@ impl<'t> SrlParser<'t> {
         }
         match self.peek() {
             Some(Token::Variable(_)) if ctx == Place::Data => {
-                self.error("variables are not allowed in a DATA block")
+                self.grammar(GrammarRule::DataVariable)
             }
             Some(Token::Variable(name)) => {
                 let name = (*name).to_owned();
@@ -1094,12 +1515,12 @@ impl<'t> SrlParser<'t> {
             Some(Token::BlankNodeLabel(_) | Token::Anon) => self.blank_node(),
             _ => match self.literal()? {
                 Some(literal) => Ok(PatternTerm::Term(Term::Literal(literal.term()))),
-                None => self.error(format!("expected an RDF term, found {}", self.describe())),
+                None => self.grammar(GrammarRule::Term),
             },
         }
     }
 
-    /// `[102] BlankNode ::= BLANK_NODE_LABEL | ANON`.
+    /// `[107] BlankNode ::= BLANK_NODE_LABEL | ANON`.
     fn blank_node(&mut self) -> Parse<PatternTerm> {
         match self.peek() {
             Some(Token::BlankNodeLabel(label)) => {
@@ -1111,13 +1532,13 @@ impl<'t> SrlParser<'t> {
                 self.pos += 1;
                 Ok(self.fresh())
             }
-            _ => self.error(format!("expected a blank node, found {}", self.describe())),
+            _ => self.grammar(GrammarRule::Blank),
         }
     }
 
     // ── terms ───────────────────────────────────────────────────────────────────────
 
-    /// `[100] iri ::= IRIREF | PrefixedName`, `[101] PrefixedName ::= PNAME_LN | PNAME_NS`.
+    /// `[105] iri ::= IRIREF | PrefixedName`, `[106] PrefixedName ::= PNAME_LN | PNAME_NS`.
     fn iri(&mut self) -> Parse<NamedNode> {
         match self.peek().cloned() {
             Some(Token::Iri(reference)) => {
@@ -1127,19 +1548,28 @@ impl<'t> SrlParser<'t> {
             }
             Some(Token::PrefixedName(prefix, local)) => {
                 let Some(namespace) = self.prefixes.get(prefix) else {
-                    return self.error(format!("undeclared prefix `{prefix}:`"));
+                    return Err(SyntaxError::retain(self.offset(), |memory| {
+                        Ok(SyntaxRefusal::UndeclaredPrefix {
+                            prefix: memory.string(prefix)?,
+                            local: memory.string(&local)?,
+                        })
+                    }));
                 };
                 let iri = format!("{namespace}{local}");
-                purrdf_iri::parse(&iri).map_err(|e| SyntaxError {
-                    message: format!(
-                        "`{prefix}:{local}` expands to <{iri}>, which is not an IRI: {e}"
-                    ),
-                    offset: self.offset(),
-                })?;
+                if let Err(error) = purrdf_iri::parse(&iri) {
+                    return Err(SyntaxError::retain(self.offset(), |memory| {
+                        Ok(SyntaxRefusal::Expansion {
+                            prefix: memory.string(prefix)?,
+                            local: memory.string(&local)?,
+                            iri,
+                            cause: memory.boxed(error)?,
+                        })
+                    }));
+                }
                 self.pos += 1;
                 Ok(NamedNode::from(iri.as_str()))
             }
-            _ => self.error(format!("expected an IRI, found {}", self.describe())),
+            _ => self.grammar(GrammarRule::Iri),
         }
     }
 
@@ -1148,14 +1578,18 @@ impl<'t> SrlParser<'t> {
         self.base
             .resolve(reference)
             .map(|iri| iri.as_str().to_owned())
-            .map_err(|e| SyntaxError {
-                message: format!("<{reference}>: {e}"),
-                offset: self.offset(),
+            .map_err(|error| {
+                SyntaxError::retain(self.offset(), |memory| {
+                    Ok(SyntaxRefusal::Reference {
+                        iri: memory.string(reference)?,
+                        cause: memory.boxed(error)?,
+                    })
+                })
             })
     }
 
-    /// `[93] RDFLiteral ::= String ( LANG_DIR | '^^' iri )?`,
-    /// `[94] NumericLiteral`, `[98] BooleanLiteral ::= 'true' | 'false'`; `None` when the
+    /// `[98] RDFLiteral ::= String ( LANG_DIR | '^^' iri )?`,
+    /// `[99] NumericLiteral`, `[103] BooleanLiteral ::= 'true' | 'false'`; `None` when the
     /// current token starts none of them.
     fn literal(&mut self) -> Parse<Option<Lit>> {
         // A NumericLiteralPositive/Negative is ONE terminal: the sign touches the numeral.
@@ -1218,7 +1652,7 @@ impl<'t> SrlParser<'t> {
         Ok(Some(literal))
     }
 
-    /// `[125] LANG_DIR ::= '@' [a-zA-Z]+ ('-' [a-zA-Z0-9]+)* ('--' [a-zA-Z]+)?`, with the
+    /// `[133] LANG_DIR ::= '@' [a-zA-Z]+ ('-' [a-zA-Z0-9]+)* ('--' [a-zA-Z]+)?`, with the
     /// base direction one of RDF 1.2's two: "The base direction … MUST be one of `ltr` or
     /// `rtl`" (RDF 1.2 Concepts §3.3), and the tag held to the workspace's one concrete-
     /// syntax language-tag profile, the profile every other RDF reader here applies.
@@ -1229,26 +1663,33 @@ impl<'t> SrlParser<'t> {
             {
                 (language, Some(direction))
             }
-            Some((_, other)) => {
-                return self.error(format!(
-                    "`@{tag}`: the base direction `--{other}` is neither `ltr` nor `rtl` (RDF 1.2 \
-                     base directions are exactly these two, in lower case)"
-                ));
+            Some((language, direction)) => {
+                return Err(SyntaxError::retain(self.offset(), |memory| {
+                    Ok(SyntaxRefusal::Direction {
+                        language: memory.string(language)?,
+                        direction: memory.string(direction)?,
+                    })
+                }));
             }
             None => (tag, None),
         };
-        if let Err(e) =
+        if let Err(cause) =
             langtag::parse_with(language, langtag::Profile::ConcreteSyntaxLangtagBounded)
         {
-            return self.error(format!("`@{tag}`: invalid language tag: {e}"));
+            return Err(SyntaxError::retain(self.offset(), |memory| {
+                Ok(SyntaxRefusal::Language {
+                    tag: memory.string(tag)?,
+                    cause,
+                })
+            }));
         }
         Ok((language.to_owned(), direction))
     }
 
-    // ── expressions [103]–[118] ─────────────────────────────────────────────────────
+    // ── expressions [108]–[126] ─────────────────────────────────────────────────────
 
     /// `[17] Constraint ::= BrackettedExpression | BuiltInCall | FunctionCall`,
-    /// `[18] FunctionCall ::= iri ArgList`.
+    /// `[118] FunctionCall ::= iri ArgList`.
     fn constraint(&mut self) -> Parse<Expression> {
         match self.peek() {
             Some(Token::LParen) => self.bracketted(),
@@ -1256,11 +1697,7 @@ impl<'t> SrlParser<'t> {
             Some(Token::Iri(_) | Token::PrefixedName(..)) => {
                 let iri = self.iri()?;
                 if !self.at(&Token::LParen) {
-                    return self.error(format!(
-                        "a FILTER constraint that is an IRI must be a function call `iri(…)`, \
-                         found {}",
-                        self.describe()
-                    ));
+                    return self.grammar(GrammarRule::FilterCall);
                 }
                 let args = self.arg_list()?.into();
                 Ok(Expression::FunctionCall(
@@ -1268,11 +1705,7 @@ impl<'t> SrlParser<'t> {
                     args,
                 ))
             }
-            _ => self.error(format!(
-                "expected a FILTER constraint (a bracketted expression, a built-in call or a \
-                 function call), found {}",
-                self.describe()
-            )),
+            _ => self.grammar(GrammarRule::FilterConstraint),
         }
     }
 
@@ -1280,7 +1713,7 @@ impl<'t> SrlParser<'t> {
         matches!(self.peek(), Some(Token::Word(w)) if *w == "true" || *w == "false")
     }
 
-    /// `[117] BrackettedExpression ::= '(' Expression ')'`.
+    /// `[125] BrackettedExpression ::= '(' Expression ')'`.
     fn bracketted(&mut self) -> Parse<Expression> {
         self.expect(&Token::LParen, "(")?;
         let expression = self.expression()?;
@@ -1288,8 +1721,8 @@ impl<'t> SrlParser<'t> {
         Ok(expression)
     }
 
-    /// `[103] Expression ::= ConditionalOrExpression`,
-    /// `[104] ConditionalOrExpression ::= ConditionalAndExpression ( '||'
+    /// `[108] Expression ::= ConditionalOrExpression`,
+    /// `[109] ConditionalOrExpression ::= ConditionalAndExpression ( '||'
     /// ConditionalAndExpression )*`.
     fn expression(&mut self) -> Parse<Expression> {
         let mut left = self.conditional_and()?;
@@ -1300,8 +1733,8 @@ impl<'t> SrlParser<'t> {
         Ok(left)
     }
 
-    /// `[105] ConditionalAndExpression ::= ValueLogical ( '&&' ValueLogical )*`,
-    /// `[106] ValueLogical ::= RelationalExpression`.
+    /// `[110] ConditionalAndExpression ::= ValueLogical ( '&&' ValueLogical )*`,
+    /// `[111] ValueLogical ::= RelationalExpression`.
     fn conditional_and(&mut self) -> Parse<Expression> {
         let mut left = self.relational()?;
         while self.eat(&Token::And) {
@@ -1311,10 +1744,10 @@ impl<'t> SrlParser<'t> {
         Ok(left)
     }
 
-    /// `[107] RelationalExpression ::= NumericExpression ( '=' NumericExpression | '!='
+    /// `[112] RelationalExpression ::= NumericExpression ( '=' NumericExpression | '!='
     /// NumericExpression | '<' NumericExpression | '>' NumericExpression | '<='
     /// NumericExpression | '>=' NumericExpression | 'IN' ExpressionList | 'NOT' 'IN'
-    /// ExpressionList )?`, `[108] NumericExpression ::= AdditiveExpression`.
+    /// ExpressionList )?`, `[113] NumericExpression ::= AdditiveExpression`.
     fn relational(&mut self) -> Parse<Expression> {
         let left = self.additive()?;
         let binary: Option<BinaryOp> = match self.peek() {
@@ -1354,7 +1787,7 @@ impl<'t> SrlParser<'t> {
         Ok(left)
     }
 
-    /// `[109] AdditiveExpression ::= MultiplicativeExpression ( '+' MultiplicativeExpression
+    /// `[114] AdditiveExpression ::= MultiplicativeExpression ( '+' MultiplicativeExpression
     /// | '-' MultiplicativeExpression | ( NumericLiteralPositive | NumericLiteralNegative )
     /// ( ( '*' UnaryExpression ) | ( '/' UnaryExpression ) )* )*`.
     ///
@@ -1378,7 +1811,7 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[110] MultiplicativeExpression ::= UnaryExpression ( '*' UnaryExpression | '/'
+    /// `[115] MultiplicativeExpression ::= UnaryExpression ( '*' UnaryExpression | '/'
     /// UnaryExpression )*`.
     fn multiplicative(&mut self) -> Parse<Expression> {
         let mut left = self.unary()?;
@@ -1395,7 +1828,7 @@ impl<'t> SrlParser<'t> {
         }
     }
 
-    /// `[111] UnaryExpression ::= '!' PrimaryExpression | '+' PrimaryExpression | '-'
+    /// `[116] UnaryExpression ::= '!' PrimaryExpression | '+' PrimaryExpression | '-'
     /// PrimaryExpression | PrimaryExpression`.
     fn unary(&mut self) -> Parse<Expression> {
         if self.eat(&Token::Bang) {
@@ -1410,9 +1843,9 @@ impl<'t> SrlParser<'t> {
         self.primary()
     }
 
-    /// `[112] PrimaryExpression ::= BrackettedExpression | BuiltInCall | iriOrFunction |
+    /// `[117] PrimaryExpression ::= BrackettedExpression | BuiltInCall | iriOrFunction |
     /// RDFLiteral | NumericLiteral | BooleanLiteral | Var | ExprTripleTerm`,
-    /// `[113] iriOrFunction ::= iri ArgList?`.
+    /// `[121] iriOrFunction ::= iri ArgList?`.
     fn primary(&mut self) -> Parse<Expression> {
         if self.at_triple_term_open() {
             return self.expr_triple_term();
@@ -1439,14 +1872,14 @@ impl<'t> SrlParser<'t> {
             Some(Token::Word(_)) if !self.at_word_literal() => self.builtin_call(),
             _ => match self.literal()? {
                 Some(literal) => Ok(Expression::Literal(literal.algebra())),
-                None => self.error(format!("expected an expression, found {}", self.describe())),
+                None => self.grammar(GrammarRule::Expression),
             },
         }
     }
 
-    /// `[114] ExprTripleTerm ::= '<<(' ExprTripleTermSubject Verb ExprTripleTermObject
-    /// ')>>'`, `[115] ExprTripleTermSubject ::= iri | RDFLiteral | NumericLiteral |
-    /// BooleanLiteral | Var`, `[116] ExprTripleTermObject ::= iri | RDFLiteral |
+    /// `[122] ExprTripleTerm ::= '<<(' ExprTripleTermSubject Verb ExprTripleTermObject
+    /// ')>>'`, `[123] ExprTripleTermSubject ::= iri | RDFLiteral | NumericLiteral |
+    /// BooleanLiteral | Var`, `[124] ExprTripleTermObject ::= iri | RDFLiteral |
     /// NumericLiteral | BooleanLiteral | Var | ExprTripleTerm` — the SPARQL `TRIPLE`
     /// function of its three components.
     fn expr_triple_term(&mut self) -> Parse<Expression> {
@@ -1480,20 +1913,17 @@ impl<'t> SrlParser<'t> {
             }
             _ => match self.literal()? {
                 Some(literal) => Ok(Expression::Literal(literal.algebra())),
-                None => self.error(format!(
-                    "expected an IRI, a literal or a variable in a triple term, found {}",
-                    self.describe()
-                )),
+                None => self.grammar(GrammarRule::ExpressionOperand),
             },
         }
     }
 
-    /// `[19] ArgList ::= NIL | '(' Expression ( ',' Expression )* ')'`.
+    /// `[119] ArgList ::= NIL | '(' Expression ( ',' Expression )* ')'`.
     fn arg_list(&mut self) -> Parse<Vec<Expression>> {
         self.expression_list()
     }
 
-    /// `[20] ExpressionList ::= NIL | '(' Expression ( ',' Expression )* ')'`.
+    /// `[120] ExpressionList ::= NIL | '(' Expression ( ',' Expression )* ')'`.
     fn expression_list(&mut self) -> Parse<Vec<Expression>> {
         if self.at_nil() {
             self.pos += 2;
@@ -1508,13 +1938,27 @@ impl<'t> SrlParser<'t> {
         Ok(list)
     }
 
-    /// `[118] BuiltInCall`: SRL's own list, each with the arity its production spells.
+    fn arity_error(
+        &self,
+        name: &str,
+        min: usize,
+        max: usize,
+        actual: Option<usize>,
+    ) -> SyntaxError {
+        SyntaxError::retain(self.offset(), |memory| {
+            Ok(SyntaxRefusal::Arity {
+                name: memory.string(name)?,
+                min,
+                max,
+                actual,
+            })
+        })
+    }
+
+    /// `[126] BuiltInCall`: SRL's own list, each with the arity its production spells.
     fn builtin_call(&mut self) -> Parse<Expression> {
         let Some(Token::Word(name)) = self.peek().cloned() else {
-            return self.error(format!(
-                "expected a built-in call, found {}",
-                self.describe()
-            ));
+            return self.grammar(GrammarRule::BuiltIn);
         };
         let upper = name.to_ascii_uppercase();
         let Some(builtin) = builtin(&upper) else {
@@ -1531,22 +1975,25 @@ impl<'t> SrlParser<'t> {
                 }
                 _ => "",
             };
-            return self.error(format!(
-                "`{name}` is not a SPARQL 1.2 RL built-in call{why}"
-            ));
+            return Err(SyntaxError::retain(self.offset(), |memory| {
+                Ok(SyntaxRefusal::UnknownFunction {
+                    name: memory.string(name)?,
+                    reason: why,
+                })
+            }));
         };
         self.pos += 1;
         let args = match builtin.arity {
             Arity::Nil => {
                 if !self.at_nil() {
-                    return self.error(format!("`{name}` takes no arguments: expected `()`"));
+                    return Err(self.arity_error(name, 0, 0, None));
                 }
                 self.pos += 2;
                 Vec::new()
             }
             Arity::List => self.expression_list()?,
-            Arity::Range(min, _) if min > 0 && self.at_nil() => {
-                return self.error(format!("`{name}` takes arguments: found `()`"));
+            Arity::Range(min, max) if min > 0 && self.at_nil() => {
+                return Err(self.arity_error(name, min, max, Some(0)));
             }
             Arity::Range(min, max) => {
                 if self.at_nil() && min == 0 {
@@ -1560,16 +2007,7 @@ impl<'t> SrlParser<'t> {
                     }
                     self.expect(&Token::RParen, ")")?;
                     if args.len() < min || args.len() > max {
-                        return self.error(format!(
-                            "`{name}` takes {} argument{}, found {}",
-                            if min == max {
-                                min.to_string()
-                            } else {
-                                format!("{min} to {max}")
-                            },
-                            if max == 1 { "" } else { "s" },
-                            args.len()
-                        ));
+                        return Err(self.arity_error(name, min, max, Some(args.len())));
                     }
                     args
                 }
@@ -1684,7 +2122,7 @@ struct Builtin {
     arity: Arity,
 }
 
-/// SPARQL 1.2 RL `[118] BuiltInCall`, keyed by the upper-cased keyword ("Keywords are
+/// SPARQL 1.2 RL `[126] BuiltInCall`, keyed by the upper-cased keyword ("Keywords are
 /// case-insensitive").
 fn builtin(upper: &str) -> Option<Builtin> {
     let call = |function: Function, min: usize, max: usize| Builtin {

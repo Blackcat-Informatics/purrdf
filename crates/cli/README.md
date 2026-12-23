@@ -204,9 +204,8 @@ relative IRIs against `--base`.
   inside the query. `SPEC` is semicolon-separated `key=value` pairs —
   `iri=IRI;forward=IRI;inverse=IRI;min-hops=N;max-hops=N;max-paths-per-seed=N;max-expansions=N;mode=walk|shortest`
   — where `forward`/`inverse` may each repeat (at least one must appear) and
-  every other key is mandatory with no default: PurRDF mints no relation IRI,
-  and a traversal envelope the binary invented would be a limit the operator
-  never read. `mode=walk` enumerates every simple-prefix witness;
+  every other key is mandatory. Supply the relation IRI and traversal
+  limits explicitly. `mode=walk` enumerates every simple-prefix witness;
   `mode=shortest` yields one shortest witness per reachable pair. Write `\;`
   for a literal semicolon inside an IRI. The flag is repeatable, is accepted
   by `update` too (snapshotted from the pre-update dataset, the state a
@@ -296,9 +295,9 @@ The partial status is never marked in-band, because a marker would corrupt the
 SPARQL-Results stream (or require inventing a non-W3C extension to four
 serializations). `answers certain` licenses the rows as answers; `answers at-most`
 licenses only the negative reading; `answers withheld` means no bound survived the
-plan, so *no row is printed at all* and a `barrier` line names the operator that
-withheld them — printing an empty result there would be an "there are no answers"
-claim the run cannot make.
+plan. The command prints no rows and uses a `barrier` line to identify the
+operation that prevented a conclusion. An empty result would incorrectly
+claim that no answers exist.
 
 `--entailment` accepts the same six flags. Every numeric ceiling bounds the SPARQL
 evaluation over the completed closure. `--deadline` additionally reaches closure
@@ -480,7 +479,7 @@ the *caller's* rule set, which PurRDF does not declare, so it requires a normati
 RIF-in-XML rule document; every other regime's rule table is the specification's,
 so passing `--rules` to one is a **usage error** (exit 2) rather than a silently
 discarded argument. An `Import` directive inside the document is refused by name:
-this pipeline fetches nothing the operator did not name.
+the pipeline reads only explicitly named documents.
 
 `owl-direct` needs no flag, and that is a statement rather than an omission. Its
 extra input is a *query's* class expressions; `reason` and `convert` transform a
@@ -679,11 +678,9 @@ consistency true | false | unknown
 ```
 
 — followed immediately by the full DL certificate: `completeness`, the reverse mapping's
-boundary list, and eight search-cost counters. Unlike `--report` on the four materializing
-subcommands, the certificate here is **not optional and not redirectable**: this command
-answers exactly one question, and the certificate is the *second half* of that answer, not
-secondary evidence about a document sitting beside it — hiding it behind a flag would
-restore the "the reasoner says no" ambiguity the certificate exists to remove.
+boundary list, and eight search-cost counters. The command always prints the
+certificate alongside the answer. The certificate states the search limits
+that determine which conclusions the answer supports.
 
 | Certificate line | What it counts |
 |---|---|
@@ -915,7 +912,7 @@ lane, and under the governors, which bound exactly what they bound without it.
 ```text
 purrdf rules (--shapes <FILE> [--shapes-from <F>] [--shapes-base <IRI>]
                        [--shapes-graph <IRI>]
-              | --srl <FILE> [--srl-base <IRI>])
+              | --srl <FILE> [--srl-base <IRI>] [--srl-draft <DRAFT>])
              [--import <IRI>=<FILE>]... [--explain[=<PATH>]]
              [--max-term-generating-rounds <N>] [--max-generated-terms <N>]
              [--max-stored-facts <N>] [--max-join-steps <N>]
@@ -930,6 +927,10 @@ the rules inferred, and nothing else. The rule source is exactly one of
 rule sets, and neither specification defines running them together, so naming
 both is a usage error. Both frontends lower to the one rules engine every
 PurRDF host reaches.
+
+`--srl-draft` selects the grammar and variable scope for checks, inference
+and imports. The default `2026-12-22` supports `GROUP`, `WHERE GROUND` and
+`NOT GROUND`. Select `2026-09-19` for rules using `WHERE DATA` or `NOT DATA`.
 
 `reason` writes a closure: the input plus everything entailed. `rules` writes
 only what the rules added. SHACL 1.2 Inference Rules calls these "the inferred
@@ -1188,8 +1189,8 @@ clean true
   `owl:Ontology` header, every `sh:ShapesGraph` (a `sh:RulesGraph`, or a class the
   document declares `rdfs:subClassOf sh:ShapesGraph`, included), and a node that
   names one of those as its `owl:versionIRI`. A node whose only graph role is
-  `sh:DataGraph` is not one: SHACL 1.2 Core says "owl:imports in the data graph
-  is not enacted". Such a triple is data, so no document was looked for; each is
+  `sh:DataGraph` is excluded. Under SHACL 1.2 Core, `owl:imports` in a data graph
+  is ordinary data. The command skips document lookup and reports each triple on
   an `unanchored SUBJECT OBJECT document D` line, where `D` is `-` for the shapes
   document itself and the import IRI for an imported one. These lines are never
   findings: the triple may well be meant as data. They are listed so that an
@@ -1583,11 +1584,9 @@ the process exit code; nothing is swallowed.
 
 **A decided "no" is not an exit code.** A `false` ASK, a `not-entailed`
 conclusion, an inconsistent ontology, a non-conforming SHACL data graph and a
-nonconformant ShEx node all exit `0` and put the answer on stdout. The run did
-exactly what it was asked to do, and mapping "the answer is no" onto a failure
-code would put it in the same bucket as a corrupt pack — the flattening the
-governor code exists to prevent, in the other direction. The certify verbs are
-the exception, and it is deliberate: `shacl verify`, `shacl diff` and
+nonconformant ShEx node all exit `0` and put the answer on stdout. This keeps
+negative answers distinct from failures such as corrupt packs. The commands
+`shacl verify`, `shacl diff` and
 `shapes lint` judge an ARTIFACT the rest of the pipeline depends on, so a
 finding there is a refusal of that artifact and exits `1`. Because
 [`validate`](#validate) and [`shex`](#shex) must keep stdout a well-formed RDF

@@ -7,8 +7,8 @@
 //!
 //! This module owns no I/O. A host hands it the request's method, `Content-Type`, query
 //! string and body bytes, and gets back either a [`ProtocolRequest`] or a typed
-//! [`ProtocolError`] naming the protocol rule the request broke — the host maps that to
-//! its HTTP `400`. [`negotiate`] turns an `Accept` header into the result-format token
+//! [`ProtocolError`] with its [HTTP status](ProtocolError::status).
+//! [`negotiate`] turns an `Accept` header into the result-format token
 //! the engine's serializers take, or `None` for the host's `406`.
 //!
 //! # Request forms (SPARQL 1.1 Protocol §2.1, §2.2)
@@ -48,7 +48,12 @@
 //! words may be disclosed. It matches every variant, so a failure added to the enum
 //! cannot compile until it has a status.
 
+mod refusal;
+pub use refusal::{FormRefusal, OperationRefusal};
+
 use purrdf_iri::percent;
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
+use purrdf_sparql_algebra::IriTermReason;
 use std::fmt;
 
 use purrdf_sparql_algebra::lexer::{Token, tokenize};
@@ -128,15 +133,14 @@ pub enum ResultKind {
 /// Why an HTTP request is not a SPARQL 1.1 Protocol operation, or why its dataset
 /// parameters cannot be applied to it.
 ///
-/// Every variant is a client error — the protocol's `400 Bad Request` (Protocol §2.1.1,
-/// §2.2.1: "a malformed request") — except that a host may answer
-/// [`ProtocolError::UnsupportedMethod`] with `405` and
-/// [`ProtocolError::UnsupportedContentType`] with `415`, the more specific HTTP statuses.
+/// [`ProtocolError::status`] distinguishes malformed requests from storage failure.
 /// [`ProtocolError::name`] is a stable identifier for each variant and
 /// [`ProtocolError::parameter`] names the protocol parameter at fault, when one is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProtocolError {
+    /// Storage refused while preserving the original input or cause.
+    Storage(StorageError),
     /// The method is neither `GET` nor `POST`, the only two the protocol binds operations
     /// to (Protocol §2.1, §2.2). Methods are case-sensitive (RFC 9110 §9.1).
     UnsupportedMethod {
@@ -160,8 +164,8 @@ pub enum ProtocolError {
     },
     /// A request body — a direct `POST` operation — that is not UTF-8.
     NonUtf8Body {
-        /// The byte offset of the first invalid sequence.
-        valid_up_to: usize,
+        /// Native UTF-8 failure with the valid prefix and invalid sequence length.
+        cause: std::str::Utf8Error,
     },
     /// A `GET` that carries a body. A query via `GET` is written entirely in the query
     /// string (Protocol §2.1.1); a body there has no protocol meaning, and ignoring it
@@ -170,8 +174,8 @@ pub enum ProtocolError {
     /// URL-encoded parameters (a query string or a form body) that do not decode: a `%`
     /// not followed by two hex digits, or decoded bytes that are not UTF-8.
     MalformedForm {
-        /// What was wrong, and where.
-        reason: String,
+        /// Original form refusal with its source position.
+        reason: FormRefusal,
     },
     /// No operation: no `query`/`update` parameter where the request form puts one
     /// (Protocol §2.1.1, §2.1.2, §2.2.1).
@@ -179,8 +183,12 @@ pub enum ProtocolError {
     /// More than one operation: both a query and an update, or the same operation twice
     /// — the protocol conveys exactly one per request (Protocol §2.1, §2.2).
     AmbiguousOperation {
-        /// Which operations the request carried.
-        reason: String,
+        /// Direct operation body, if supplied.
+        body: Option<OperationKind>,
+        /// Number of query parameters.
+        queries: usize,
+        /// Number of update parameters.
+        updates: usize,
     },
     /// An `update` parameter in a `GET` query string: the update operation is bound to
     /// `POST` only (Protocol §2.2), so a `GET` never performs one.
@@ -206,7 +214,7 @@ pub enum ProtocolError {
         /// The value as sent.
         value: String,
         /// Why it is not an absolute IRI.
-        reason: String,
+        reason: IriTermReason,
     },
     /// `using-graph-uri`/`using-named-graph-uri` given for an update in which an
     /// operation already writes `USING`, `USING NAMED` or `WITH` (Protocol §2.2.3: the
@@ -225,16 +233,48 @@ pub enum ProtocolError {
     MalformedOperation {
         /// The operation that failed.
         kind: OperationKind,
-        /// The parser's diagnostic.
-        message: String,
+        /// Original parser or query form refusal.
+        cause: OperationRefusal,
     },
 }
 
 impl ProtocolError {
+    /// HTTP status for this refusal. Storage failures are server errors.
+    #[must_use]
+    pub const fn status(&self) -> u16 {
+        match self {
+            Self::UnsupportedMethod { .. } => 405,
+            Self::UnsupportedContentType { .. } => 415,
+            Self::Storage(_)
+            | Self::MalformedOperation {
+                cause: OperationRefusal::Storage(_),
+                ..
+            } => 500,
+            Self::MalformedOperation {
+                cause: OperationRefusal::Parse(cause),
+                ..
+            } if matches!(**cause, purrdf_sparql_algebra::ParseError::Storage(_)) => 500,
+            Self::MissingContentType
+            | Self::UnsupportedCharset { .. }
+            | Self::NonUtf8Body { .. }
+            | Self::BodyOnGet
+            | Self::MalformedForm { .. }
+            | Self::MissingOperation
+            | Self::AmbiguousOperation { .. }
+            | Self::QueryViaGetIsNotUpdate
+            | Self::DatasetParametersOnUpdate { .. }
+            | Self::UsingParametersOnQuery { .. }
+            | Self::InvalidGraphIri { .. }
+            | Self::UsingConflictsWithClause { .. }
+            | Self::MalformedOperation { .. } => 400,
+        }
+    }
+
     /// A stable identifier for the variant, e.g. `"MissingOperation"` — the name a host
     /// carries across a language boundary or into a problem document's `title`.
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::Storage(_) => "Storage",
             Self::UnsupportedMethod { .. } => "UnsupportedMethod",
             Self::MissingContentType => "MissingContentType",
             Self::UnsupportedContentType { .. } => "UnsupportedContentType",
@@ -269,6 +309,7 @@ impl ProtocolError {
 impl fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Storage(error) => error.fmt(f),
             Self::UnsupportedMethod { method } => write!(
                 f,
                 "the SPARQL protocol binds operations to GET and POST only; the request used \
@@ -288,9 +329,10 @@ impl fmt::Display for ProtocolError {
                 f,
                 "SPARQL requests are UTF-8; the request declared charset `{charset}`"
             ),
-            Self::NonUtf8Body { valid_up_to } => write!(
+            Self::NonUtf8Body { cause } => write!(
                 f,
-                "the request body is not UTF-8 (invalid byte sequence at offset {valid_up_to})"
+                "the request body is not UTF-8 (invalid byte sequence at offset {})",
+                cause.valid_up_to()
             ),
             Self::BodyOnGet => f.write_str(
                 "a GET request carries its query in the query string; this one also has a \
@@ -303,11 +345,26 @@ impl fmt::Display for ProtocolError {
                 "the request carries no operation: expected a `query` or `update` parameter, \
                  or a query or update body",
             ),
-            Self::AmbiguousOperation { reason } => write!(
-                f,
-                "a SPARQL protocol request carries exactly one operation; this one carries \
-                 {reason}"
-            ),
+            Self::AmbiguousOperation {
+                body,
+                queries,
+                updates,
+            } => {
+                f.write_str(
+                    "a SPARQL protocol request carries exactly one operation; this one carries ",
+                )?;
+                match body {
+                    Some(OperationKind::Query) => {
+                        f.write_str("a query body and an operation parameter in the query string")
+                    }
+                    Some(OperationKind::Update) => {
+                        f.write_str("an update body and an operation parameter in the query string")
+                    }
+                    None if *queries == 0 => write!(f, "{updates} `update` parameters"),
+                    None if *updates == 0 => write!(f, "{queries} `query` parameters"),
+                    None => f.write_str("both a `query` and an `update` parameter"),
+                }
+            }
             Self::QueryViaGetIsNotUpdate => f.write_str(
                 "an update cannot be sent via GET: the SPARQL protocol binds the update \
                  operation to POST only",
@@ -326,10 +383,19 @@ impl fmt::Display for ProtocolError {
                 parameter,
                 value,
                 reason,
-            } => write!(
-                f,
-                "`{parameter}` must be an absolute IRI; `{value}` is not ({reason})"
-            ),
+            } => {
+                write!(
+                    f,
+                    "`{parameter}` must be an absolute IRI; `{value}` is not ("
+                )?;
+                match reason {
+                    IriTermReason::Relative => {
+                        f.write_str("it is a relative reference, with no scheme")?;
+                    }
+                    other => other.fmt(f)?,
+                }
+                f.write_str(")")
+            }
             Self::UsingConflictsWithClause {
                 parameter,
                 operation,
@@ -339,23 +405,26 @@ impl fmt::Display for ProtocolError {
                 "`{parameter}` cannot be combined with an update that writes its own dataset: \
                  operation {operation} has a {clause} clause"
             ),
-            Self::MalformedOperation { kind, message } => write!(
+            Self::MalformedOperation { kind, cause } => write!(
                 f,
-                "the {} does not parse, so the dataset parameters cannot be applied to it: \
-                 {message}",
+                "the {} does not parse, so the dataset parameters cannot be applied to it: {cause}",
                 kind.as_str()
             ),
         }
     }
 }
 
-impl std::error::Error for ProtocolError {}
+purrdf_hash::error_sources!(ProtocolError, patterns
+    Self::Storage(error) => error,
+    Self::NonUtf8Body { cause } => cause,
+    Self::MalformedForm { reason } => reason,
+    Self::InvalidGraphIri { reason, .. } => reason,
+    Self::MalformedOperation { cause, .. } => cause,
+);
 
-/// Request text stays text and each protocol parameter or clause name stays a
-/// code. The four `reason`/`message` fields hold what their producer rendered;
-/// they are borrowed as that text and never parsed back.
 impl purrdf_hash::error::StructuredError for ProtocolError {
     purrdf_hash::error_visit! {
+        Storage(cause) => "sparql-protocol-storage" { "cause" => Cause(cause) },
         UnsupportedMethod { method } => "sparql-protocol-unsupported-method" {
             "method" => Text(method),
         },
@@ -366,16 +435,18 @@ impl purrdf_hash::error::StructuredError for ProtocolError {
         UnsupportedCharset { charset } => "sparql-protocol-unsupported-charset" {
             "charset" => Text(charset),
         },
-        NonUtf8Body { valid_up_to } => "sparql-protocol-non-utf8-body" {
-            "valid_up_to" => ByteCount(*valid_up_to as u128),
+        NonUtf8Body { cause } => "sparql-protocol-non-utf8-body" {
+            "valid_up_to" => ByteCount(cause.valid_up_to() as u128),
+            "cause" => Cause(cause),
         },
         BodyOnGet => "sparql-protocol-body-on-get" {},
         MalformedForm { reason } => "sparql-protocol-malformed-form" {
-            "reason" => Text(reason),
+            "reason" => Cause(reason),
         },
         MissingOperation => "sparql-protocol-missing-operation" {},
-        AmbiguousOperation { reason } => "sparql-protocol-ambiguous-operation" {
-            "reason" => Text(reason),
+        AmbiguousOperation { body, queries, updates } => "sparql-protocol-ambiguous-operation" {
+            "body" => Value(body.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |kind| purrdf_hash::error::ErrorValue::Record(kind))),
+            "queries" => Unsigned(*queries as u128), "updates" => Unsigned(*updates as u128),
         },
         QueryViaGetIsNotUpdate => "sparql-protocol-update-via-get" {},
         DatasetParametersOnUpdate { parameter } => "sparql-protocol-dataset-parameters-on-update" {
@@ -385,14 +456,14 @@ impl purrdf_hash::error::StructuredError for ProtocolError {
             "parameter" => Code(parameter),
         },
         InvalidGraphIri { parameter, value, reason } => "sparql-protocol-invalid-graph-iri" {
-            "parameter" => Code(parameter), "value" => Text(value), "reason" => Text(reason),
+            "parameter" => Code(parameter), "value" => Text(value), "reason" => Cause(reason),
         },
         UsingConflictsWithClause { parameter, operation, clause } => "sparql-protocol-using-conflicts-with-clause" {
             "parameter" => Code(parameter), "operation" => Unsigned(*operation as u128),
             "clause" => Code(clause),
         },
-        MalformedOperation { kind, message } => "sparql-protocol-malformed-operation" {
-            "kind" => Record(kind), "message" => Text(message),
+        MalformedOperation { kind, cause } => "sparql-protocol-malformed-operation" {
+            "kind" => Record(kind), "cause" => Cause(cause),
         },
     }
 }
@@ -423,6 +494,23 @@ struct Parameters {
 }
 
 impl Parameters {
+    fn ambiguous(&self, body: Option<OperationKind>) -> ProtocolError {
+        ProtocolError::AmbiguousOperation {
+            body,
+            queries: self.query.len(),
+            updates: self.update.len(),
+        }
+    }
+
+    fn take_operation(&mut self) -> Result<(OperationKind, String), ProtocolError> {
+        match (self.query.len(), self.update.len()) {
+            (0, 0) => Err(ProtocolError::MissingOperation),
+            (1, 0) => Ok((OperationKind::Query, self.query.swap_remove(0))),
+            (0, 1) => Ok((OperationKind::Update, self.update.swap_remove(0))),
+            _ => Err(self.ambiguous(None)),
+        }
+    }
+
     fn absorb(&mut self, pairs: Vec<(String, String)>) {
         for (name, value) in pairs {
             match name.as_str() {
@@ -468,10 +556,7 @@ impl ProtocolRequest {
                 if !params.update.is_empty() {
                     return Err(ProtocolError::QueryViaGetIsNotUpdate);
                 }
-                (
-                    OperationKind::Query,
-                    single(params.query.drain(..), "query")?,
-                )
+                params.take_operation()?
             }
             "POST" => {
                 let media =
@@ -482,53 +567,26 @@ impl ProtocolRequest {
                     // query string carries only the dataset parameters.
                     SPARQL_QUERY => {
                         if !params.query.is_empty() || !params.update.is_empty() {
-                            return Err(ProtocolError::AmbiguousOperation {
-                                reason: "a query body and an operation parameter in the query \
-                                         string"
-                                    .to_owned(),
-                            });
+                            return Err(params.ambiguous(Some(OperationKind::Query)));
                         }
                         (OperationKind::Query, utf8_body(body)?)
                     }
                     // §2.2.2 update via POST directly.
                     SPARQL_UPDATE => {
                         if !params.query.is_empty() || !params.update.is_empty() {
-                            return Err(ProtocolError::AmbiguousOperation {
-                                reason: "an update body and an operation parameter in the \
-                                         query string"
-                                    .to_owned(),
-                            });
+                            return Err(params.ambiguous(Some(OperationKind::Update)));
                         }
                         (OperationKind::Update, utf8_body(body)?)
                     }
                     // §2.1.2 / §2.2.1 via POST with URL-encoded parameters.
                     FORM => {
-                        let body = std::str::from_utf8(body).map_err(|err| {
+                        let body = std::str::from_utf8(body).map_err(|cause| {
                             ProtocolError::MalformedForm {
-                                reason: format!(
-                                    "the form body is not UTF-8 (invalid byte sequence at \
-                                     offset {})",
-                                    err.valid_up_to()
-                                ),
+                                reason: FormRefusal::Body(cause),
                             }
                         })?;
                         params.absorb(decode_form(body)?);
-                        match (params.query.is_empty(), params.update.is_empty()) {
-                            (false, false) => {
-                                return Err(ProtocolError::AmbiguousOperation {
-                                    reason: "both a `query` and an `update` parameter".to_owned(),
-                                });
-                            }
-                            (false, true) => (
-                                OperationKind::Query,
-                                single(params.query.drain(..), "query")?,
-                            ),
-                            (true, false) => (
-                                OperationKind::Update,
-                                single(params.update.drain(..), "update")?,
-                            ),
-                            (true, true) => return Err(ProtocolError::MissingOperation),
-                        }
+                        params.take_operation()?
                     }
                     other => {
                         return Err(ProtocolError::UnsupportedContentType {
@@ -650,11 +708,11 @@ impl ProtocolRequest {
         if self.kind == OperationKind::Update {
             return Ok(None);
         }
-        let malformed = |message: String| ProtocolError::MalformedOperation {
+        let malformed = |cause| ProtocolError::MalformedOperation {
             kind: OperationKind::Query,
-            message,
+            cause,
         };
-        let tokens = tokenize(&self.text).map_err(|err| malformed(err.to_string()))?;
+        let tokens = tokenize(&self.text).map_err(|err| malformed(err.into()))?;
         for spanned in &tokens {
             if let Token::Word(word) = &spanned.token {
                 if ["BASE", "PREFIX", "VERSION"]
@@ -672,15 +730,13 @@ impl ProtocolRequest {
                 if word.eq_ignore_ascii_case("CONSTRUCT") || word.eq_ignore_ascii_case("DESCRIBE") {
                     return Ok(Some(ResultKind::Graph));
                 }
-                return Err(malformed(format!(
-                    "expected SELECT, CONSTRUCT, ASK or DESCRIBE after the prologue, found \
-                     `{word}`"
-                )));
+                return Err(malformed(OperationRefusal::ExpectedQueryForm {
+                    word: retained_text(word)?,
+                    at: spanned.start,
+                }));
             }
         }
-        Err(malformed(
-            "no query form (SELECT, CONSTRUCT, ASK or DESCRIBE) follows the prologue".to_owned(),
-        ))
+        Err(malformed(OperationRefusal::MissingQueryForm))
     }
 
     /// The operation text with the request's dataset parameters applied, parsed under a
@@ -741,7 +797,7 @@ impl ProtocolRequest {
             .parse_query_dataset_slot(&self.text, options)
             .map_err(|err| ProtocolError::MalformedOperation {
                 kind: OperationKind::Query,
-                message: err.to_string(),
+                cause: err.into(),
             })?;
         let mut clause = String::from(" ");
         for iri in &self.default_graph_uris {
@@ -767,7 +823,7 @@ impl ProtocolRequest {
             .parse_update_split(&self.text, options)
             .map_err(|err| ProtocolError::MalformedOperation {
                 kind: OperationKind::Update,
-                message: err.to_string(),
+                cause: err.into(),
             })?;
         let parameter = if self.using_graph_uris.is_empty() {
             USING_NAMED_GRAPH_URI
@@ -843,26 +899,15 @@ fn push_clause(out: &mut String, keyword: &str, iri: &str) {
     out.push_str("> ");
 }
 
-/// Exactly one value of an operation parameter, or the protocol error for none or many.
-fn single(
-    mut values: impl ExactSizeIterator<Item = String>,
-    name: &str,
-) -> Result<String, ProtocolError> {
-    match values.len() {
-        0 => Err(ProtocolError::MissingOperation),
-        1 => Ok(values.next().unwrap_or_default()),
-        n => Err(ProtocolError::AmbiguousOperation {
-            reason: format!("{n} `{name}` parameters"),
-        }),
-    }
+fn utf8_body(body: &[u8]) -> Result<String, ProtocolError> {
+    let text = std::str::from_utf8(body).map_err(|cause| ProtocolError::NonUtf8Body { cause })?;
+    retained_text(text)
 }
 
-fn utf8_body(body: &[u8]) -> Result<String, ProtocolError> {
-    std::str::from_utf8(body)
-        .map(str::to_owned)
-        .map_err(|err| ProtocolError::NonUtf8Body {
-            valid_up_to: err.valid_up_to(),
-        })
+fn retained_text(text: &str) -> Result<String, ProtocolError> {
+    Memory::new(&mut Resident)
+        .string(text)
+        .map_err(ProtocolError::Storage)
 }
 
 /// Validate a dataset parameter's value as an absolute IRI (RFC 3987 with a scheme).
@@ -871,13 +916,18 @@ fn validate_graph_iri(parameter: &'static str, value: &str) -> Result<(), Protoc
         Ok(true) => Ok(()),
         Ok(false) => Err(ProtocolError::InvalidGraphIri {
             parameter,
-            value: value.to_owned(),
-            reason: "it is a relative reference, with no scheme".to_owned(),
+            value: retained_text(value)?,
+            reason: IriTermReason::Relative,
         }),
         Err(err) => Err(ProtocolError::InvalidGraphIri {
             parameter,
-            value: value.to_owned(),
-            reason: err.to_string(),
+            value: retained_text(value)?,
+            reason: IriTermReason::Validation {
+                cause: Memory::new(&mut Resident)
+                    .boxed(err)
+                    .map_err(ProtocolError::Storage)?,
+                include_code: false,
+            },
         }),
     }
 }
@@ -940,11 +990,15 @@ fn decode_form(text: &str) -> Result<Vec<(String, String)>, ProtocolError> {
 
 /// One form name or value decoded by [`percent::decode_form`].
 fn form_component(text: &str) -> Result<String, ProtocolError> {
-    percent::decode_form(text)
-        .map(std::borrow::Cow::into_owned)
-        .map_err(|error| ProtocolError::MalformedForm {
-            reason: format!("`{text}` is not form-urlencoded: {error}"),
-        })
+    match percent::decode_form(text) {
+        Ok(value) => Ok(value.into_owned()),
+        Err(cause) => Err(ProtocolError::MalformedForm {
+            reason: FormRefusal::Component {
+                input: retained_text(text)?,
+                cause,
+            },
+        }),
+    }
 }
 
 /// A SPARQL results format as a `(token, media type)` pair: the token the engine's result
@@ -1356,11 +1410,19 @@ impl From<&purrdf_core::TrippedGovernor> for FailureCode {
 impl From<&LoadError> for FailureCode {
     fn from(error: &LoadError) -> Self {
         match error {
-            LoadError::Transport(_) | LoadError::OpaqueRedirect(_) => Self::LoadFailed,
-            LoadError::Decode(_) => Self::LoadDecode,
+            LoadError::Transport(_)
+            | LoadError::OpaqueRedirect(_)
+            | LoadError::HttpStatus { .. }
+            | LoadError::MissingLocation { .. }
+            | LoadError::RedirectLimit { .. }
+            | LoadError::Redirect { .. } => Self::LoadFailed,
+            LoadError::Document(cause) if cause.storage_error().is_some() => Self::Evaluation,
+            LoadError::Document(_)
+            | LoadError::Decode(_)
+            | LoadError::MissingContentType { .. } => Self::LoadDecode,
             LoadError::Denied(_) => Self::LoadDenied,
             LoadError::HostDenied(_) => Self::LoadHostDenied,
-            LoadError::Fault(_) => Self::LoadFault,
+            LoadError::Fault(_) | LoadError::ExchangeIdExhausted => Self::LoadFault,
             LoadError::Governed(_) => Self::LoadStopped,
             LoadError::Storage(_) => Self::Evaluation,
         }
@@ -1375,6 +1437,7 @@ impl From<&RemoteError> for FailureCode {
             | RemoteError::WorkspaceStopped
             | RemoteError::ExchangeIdExhausted => Self::Evaluation,
             RemoteError::Transport(_)
+            | RemoteError::HttpStatus { .. }
             | RemoteError::Decode(_)
             | RemoteError::ResultsDecode { .. }
             | RemoteError::Forwarded(_)

@@ -1203,7 +1203,7 @@ fn a_second_calls_lookup_from_a_moved_index_is_refused_and_one_at_the_pinned_gen
         "the refusal names the stratum: {refused}"
     );
     assert!(
-        reason.contains("gen-7") && reason.contains("gen-8"),
+        reason.to_string().contains("gen-7") && reason.to_string().contains("gen-8"),
         "and both generations: {reason}"
     );
 

@@ -64,7 +64,9 @@ pub(crate) unsafe fn decode_coordinates(
 ) -> Result<CoordinateInputs, PurrdfError> {
     unsafe {
         CoordinateInputs::from_time_and_seed(opt_cstr_to_str(now)?, entropy_seed.as_ref().copied())
-            .map_err(|error| PurrdfError::new(PurrdfStatus::InvalidArgument, error.to_string()))
+            .map_err(|error| {
+                PurrdfError::native(PurrdfStatus::InvalidArgument, "query-coordinates", error)
+            })
     }
 }
 
@@ -217,7 +219,7 @@ pub unsafe extern "C" fn purrdf_dataset_set_division_policy(
             let parsed = cstr_to_str(policy)?
                 .parse::<DivisionPolicy>()
                 .map_err(|error| {
-                    PurrdfError::new(PurrdfStatus::InvalidArgument, error.to_string())
+                    PurrdfError::native(PurrdfStatus::InvalidArgument, "division-policy", error)
                 })?;
             (*dataset).1 = parsed;
             Ok(PurrdfStatus::Ok)
@@ -290,9 +292,9 @@ unsafe fn run_query(
                 )
             })
             .map_err(query_error);
-        let receipt = capture
-            .into_coordinates()
-            .map_err(|error| PurrdfError::new(PurrdfStatus::QueryError, error.to_string()))?;
+        let receipt = capture.into_coordinates().map_err(|error| {
+            PurrdfError::native(PurrdfStatus::QueryError, "execution-coordinates", error)
+        })?;
         result
             .map(|result| (result, receipt.clone()))
             .map_err(|error| {
@@ -355,7 +357,7 @@ pub unsafe extern "C" fn purrdf_execution_receipt_bind(
                     }
                     _ => PurrdfStatus::InvalidArgument,
                 };
-                PurrdfError::new(status, error.to_string())
+                PurrdfError::native(status, "receipt-binding", error)
             })?;
             *out_receipt = into_handle(PurrdfBuffer::from(bound.into_bytes()));
             Ok(PurrdfStatus::Ok)
@@ -383,7 +385,7 @@ fn captured_error(
         Ok(coordinates) => error.with_execution_receipt(
             &purrdf_validate::query::execution_receipt_json(&coordinates),
         ),
-        Err(error) => PurrdfError::new(PurrdfStatus::QueryError, error.to_string()),
+        Err(error) => PurrdfError::native(PurrdfStatus::QueryError, "execution-coordinates", error),
     }
 }
 
@@ -728,7 +730,9 @@ unsafe fn decode_provenance_namespace(
             (None, None) => Ok(None),
             (Some(prefix), Some(iri)) => {
                 let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri)
-                    .map_err(|e| PurrdfError::new(PurrdfStatus::ParseError, e.to_string()))?;
+                    .map_err(|e| {
+                        PurrdfError::native(PurrdfStatus::ParseError, "provenance-namespace", e)
+                    })?;
                 Ok(Some(namespace))
             }
             _ => Err(PurrdfError::new(

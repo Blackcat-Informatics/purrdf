@@ -1198,10 +1198,7 @@ async fn read_to_its_end(
             {
                 return Err(ProtocolError::AttestationMoved {
                     stratum: stratum.as_str().to_owned(),
-                    reason: format!(
-                        "announced {announced:?} before the first row, settled {settled:?} \
-                         when the read ended"
-                    ),
+                    reason: crate::WitnessError::changed(announced, &settled, None, &workspace)?,
                 });
             }
             receipt

@@ -655,6 +655,50 @@ pub enum ProducerReceipt {
     TermsRejected,
 }
 
+/// The original reason a ranked read or exclusion lookup failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamFailure {
+    /// Text supplied by the stream.
+    Message(String),
+    /// A producer invocation failed after publishing rows.
+    Invocation(purrdf_sparql_eval::EvalError),
+    /// Execution failed under the original workspace admission.
+    Execution(purrdf_sparql_eval::SharedWorkspace<crate::ExecutionError>),
+}
+
+impl StreamFailure {
+    pub(crate) fn execution(
+        cause: crate::ExecutionError,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        purrdf_sparql_eval::SharedWorkspace::new_admitted(cause, workspace).map(Self::Execution)
+    }
+}
+
+impl std::fmt::Display for StreamFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message(text) => f.write_str(text),
+            Self::Invocation(cause) => cause.fmt(f),
+            Self::Execution(cause) => match cause.as_ref() {
+                crate::ExecutionError::SourceDiagnostic(original) => original.fmt(f),
+                other => other.fmt(f),
+            },
+        }
+    }
+}
+
+purrdf_hash::error_sources!(StreamFailure, patterns Self::Invocation(cause) => cause, Self::Execution(cause) => cause.as_ref());
+
+impl purrdf_hash::error::StructuredError for StreamFailure {
+    purrdf_hash::error_visit! {
+        Message(text) => "ranked-stream-message" { "message" => Message(text) },
+        Invocation(cause) => "ranked-stream-invocation" { "cause" => Cause(cause) },
+        Execution(cause) => "ranked-stream-execution" { "cause" => Cause(cause.as_ref()) },
+    }
+}
+
 /// A producer's violation of the ranked-stream protocol.
 ///
 /// Every variant names the exact dimension that failed. The fusion engine
@@ -1038,8 +1082,8 @@ pub enum ProtocolError {
     ExclusionLookupFailed {
         /// The stratum whose lookup failed.
         stratum: String,
-        /// The underlying refusal, rendered.
-        reason: String,
+        /// The underlying refusal.
+        reason: StreamFailure,
     },
 
     /// A stream was asked for an exclusion verdict while declaring
@@ -1077,11 +1121,11 @@ pub enum ProtocolError {
     /// dropping it would leave a host with a count and nothing to fix.
     ReadFailed {
         /// The stratum whose read failed.
-        stratum: String,
+        stratum: Box<str>,
         /// How many rows the stream had handed out before the failure.
         rows_before: u64,
-        /// The producer's or the executor's own refusal, rendered.
-        reason: String,
+        /// The producer's or the executor's own refusal.
+        reason: StreamFailure,
     },
 
     /// The read behind a stream ended under a different attestation from the one it
@@ -1106,9 +1150,8 @@ pub enum ProtocolError {
     AttestationMoved {
         /// The stratum whose read moved.
         stratum: String,
-        /// Both sides of the disagreement, or the witness rule the read's own receipt
-        /// broke, rendered.
-        reason: String,
+        /// Original witness rule or both sides of the disagreement.
+        reason: crate::WitnessError,
     },
 
     /// An exclusion lookup was answered under a different attestation from the one
@@ -1138,9 +1181,8 @@ pub enum ProtocolError {
     ExclusionAttestationMoved {
         /// The stratum whose lookup was answered elsewhere.
         stratum: String,
-        /// Both sides of the disagreement, or the witness rule the lookup's own
-        /// receipt broke, rendered.
-        reason: String,
+        /// Original witness rule or both sides of the disagreement.
+        reason: crate::WitnessError,
     },
 }
 
@@ -1161,11 +1203,11 @@ impl purrdf_hash::error::StructuredError for ProtocolError {
         NeverEndingSource => "ranked-stream-never-ending-source" {},
         UncomputableContribution { rank, reason } => "ranked-stream-uncomputable-contribution" { "rank" => Unsigned(u128::from(*rank)), "reason" => Text(reason) },
         ExclusionContradicted { item, stratum } => "ranked-stream-exclusion-contradicted" { "item" => Text(item), "stratum" => Iri(stratum) },
-        ExclusionLookupFailed { stratum, reason } => "ranked-stream-exclusion-lookup-failed" { "stratum" => Iri(stratum), "reason" => Text(reason) },
+        ExclusionLookupFailed { stratum, reason } => "ranked-stream-exclusion-lookup-failed" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
         ExclusionUnavailable => "ranked-stream-exclusion-unavailable" {},
-        ReadFailed { stratum, rows_before, reason } => "ranked-stream-read-failed" { "stratum" => Iri(stratum), "rows_before" => Unsigned(u128::from(*rows_before)), "reason" => Text(reason) },
-        AttestationMoved { stratum, reason } => "ranked-stream-attestation-moved" { "stratum" => Iri(stratum), "reason" => Text(reason) },
-        ExclusionAttestationMoved { stratum, reason } => "ranked-stream-exclusion-attestation-moved" { "stratum" => Iri(stratum), "reason" => Text(reason) },
+        ReadFailed { stratum, rows_before, reason } => "ranked-stream-read-failed" { "stratum" => Iri(stratum), "rows_before" => Unsigned(u128::from(*rows_before)), "reason" => Cause(reason) },
+        AttestationMoved { stratum, reason } => "ranked-stream-attestation-moved" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
+        ExclusionAttestationMoved { stratum, reason } => "ranked-stream-exclusion-attestation-moved" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
     }
 }
 
@@ -1278,6 +1320,11 @@ impl std::error::Error for ProtocolError {
         match self {
             Self::NativeFailure(error) => Some(error),
             Self::Ordering(error) => Some(error),
+            Self::AttestationMoved { reason, .. }
+            | Self::ExclusionAttestationMoved { reason, .. } => Some(reason),
+            Self::ReadFailed { reason, .. } | Self::ExclusionLookupFailed { reason, .. } => {
+                Some(reason)
+            }
             _ => None,
         }
     }

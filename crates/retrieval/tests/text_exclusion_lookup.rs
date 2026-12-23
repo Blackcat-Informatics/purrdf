@@ -849,9 +849,9 @@ fn a_lookup_answered_by_a_rebuilt_index_is_refused_and_one_at_the_pinned_generat
     };
     assert_eq!(stratum, &Side::Right.stratum(), "{refused}");
     assert!(
-        reason.contains(&purrdf_hash::hex::encode(
+        reason.to_string().contains(&purrdf_hash::hex::encode(
             &rebuilt_index(&dataset, Side::Right).fingerprint()
-        )) && reason.contains(&purrdf_hash::hex::encode(
+        )) && reason.to_string().contains(&purrdf_hash::hex::encode(
             &index(&dataset, Side::Right).fingerprint()
         )),
         "the refusal names both generations: {reason}"

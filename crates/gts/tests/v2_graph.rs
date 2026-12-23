@@ -1916,7 +1916,16 @@ fn a_complete_opaque_item_puts_the_dictionary_in_doubt_after_the_scan() {
     assert_eq!(item_refusal.length, damaged.len() - item_refusal.offset);
     let refusal = graph.into_complete_rdf().unwrap_err();
     assert_eq!(refusal.offset, row_offset + 1);
-    assert!(matches!(refusal.failure, ReadFailure::ItemCapacity(3)));
+    let fields = purrdf_testkit::error_capture::Capture::read(&refusal).child("failure");
+    use purrdf_hash::error::ErrorValue;
+    assert_eq!(fields.code, "gts-v2-read-item-capacity");
+    assert!(matches!(fields.field("limit"), ErrorValue::Unsigned(3)));
+    assert!(
+        matches!(fields.field("boundary"), ErrorValue::ByteCount(value) if value==item_refusal.boundary as u128)
+    );
+    assert!(
+        matches!(fields.field("length"), ErrorValue::ByteCount(value) if value==item_refusal.length as u128)
+    );
 }
 
 fn damage_first_payload(intact: &[u8]) -> (usize, Vec<u8>) {
@@ -2907,7 +2916,7 @@ fn scanned_openers_preserve_the_difference_between_torn_and_undelimitable_prefix
         assert_eq!(graph.item_refusal.unwrap().limit, items - 1);
         assert!(matches!(
             graph.into_complete_rdf().unwrap_err().failure,
-            ReadFailure::ItemCapacity(_)
+            ReadFailure::ItemCapacity { .. }
         ));
     }
 }
@@ -3108,7 +3117,10 @@ fn a_resync_opener_in_a_damaged_prefix_respects_the_read_limits() {
     assert_eq!(graph.skipped_segments[0].items, 2);
     let error = graph.into_complete_rdf().unwrap_err();
     assert_eq!(error.offset, 177);
-    assert!(matches!(error.failure, ReadFailure::ItemCapacity(2)));
+    assert!(matches!(
+        error.failure,
+        ReadFailure::ItemCapacity { limit: 2, .. }
+    ));
 
     // An incomplete first item occupies no slot. The accepted opener
     // fills the one available slot, so the first following item is unread.
@@ -3124,7 +3136,10 @@ fn a_resync_opener_in_a_damaged_prefix_respects_the_read_limits() {
     assert_eq!(graph.resynchronizations.len(), 1);
     let error = graph.into_complete_rdf().unwrap_err();
     assert_eq!(error.offset, 264);
-    assert!(matches!(error.failure, ReadFailure::ItemCapacity(1)));
+    assert!(matches!(
+        error.failure,
+        ReadFailure::ItemCapacity { limit: 1, .. }
+    ));
 }
 
 #[test]
@@ -3825,7 +3840,10 @@ fn the_item_limit_applies_before_framing_an_opener() {
         ..ReadCapacity::default()
     };
     let error = read(&[0x87], capacity).unwrap_err();
-    assert!(matches!(error.failure, ReadFailure::ItemCapacity(0)));
+    assert!(matches!(
+        error.failure,
+        ReadFailure::ItemCapacity { limit: 0, .. }
+    ));
 
     let capacity = ReadCapacity {
         items: 1,
@@ -3854,7 +3872,10 @@ fn the_item_limit_applies_before_framing_an_opener() {
     let mut limits = ReadLimits::default();
     limits.second_generation.items = 0;
     let error = read_with_limits(bytes, limits).unwrap_err();
-    assert!(matches!(error.failure, ReadFailure::ItemCapacity(0)));
+    assert!(matches!(
+        error.failure,
+        ReadFailure::ItemCapacity { limit: 0, .. }
+    ));
 
     let mut invalid = bytes.to_vec();
     invalid[0] = 0x88;
@@ -3866,7 +3887,10 @@ fn the_item_limit_applies_before_framing_an_opener() {
     let error = graph.into_complete_rdf().unwrap_err();
     assert!(matches!(error.failure, ReadFailure::Wire(_)));
     let error = read_with_limits(&invalid, limits).unwrap_err();
-    assert!(matches!(error.failure, ReadFailure::ItemCapacity(0)));
+    assert!(matches!(
+        error.failure,
+        ReadFailure::ItemCapacity { limit: 0, .. }
+    ));
 
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"checked prefix", None).unwrap();

@@ -413,6 +413,8 @@ pub enum HttpOutcome {
     /// host itself. `SERVICE` has no use for a dataset and reports it as
     /// [`RemoteError::HostFault`].
     Dataset(Arc<RdfDataset>),
+    /// The host could not freeze its native LOAD snapshot.
+    DatasetFailure(purrdf_core::RdfDiagnostic),
 }
 
 /// Why an [`HttpExchange`] produced no outcome. None of these is an HTTP status: a status
@@ -447,8 +449,20 @@ pub enum HttpFailure {
     GovernedAfterCompletion(TrippedGovernor),
     /// The host cannot allocate another logical exchange identifier. An execution
     /// failure, never silenced by `SERVICE SILENT` ([`RemoteError::ExchangeIdExhausted`]);
-    /// `LOAD` reports it as [`LoadError::Fault`].
+    /// `LOAD` reports it as [`LoadError::ExchangeIdExhausted`].
     ExchangeIdExhausted,
+}
+
+impl purrdf_hash::error::StructuredError for HttpFailure {
+    purrdf_hash::error_visit! {
+        Transport(message)=>"http-transport"{"message"=>Message(message)},
+        Denied(message)=>"http-denied"{"message"=>Message(message)},
+        Fault(message)=>"http-fault"{"message"=>Message(message)},
+        Decode(message)=>"http-decode"{"message"=>Message(message)},
+        Governed(governor)=>"http-governed"{"governor"=>Record(governor)},
+        GovernedAfterCompletion(governor)=>"http-governed-after-completion"{"governor"=>Record(governor)},
+        ExchangeIdExhausted=>"http-exchange-id-exhausted"{},
+    }
 }
 
 impl HttpFailure {
@@ -483,9 +497,7 @@ impl HttpFailure {
             Self::Governed(governor) | Self::GovernedAfterCompletion(governor) => {
                 LoadError::Governed(governor)
             }
-            Self::ExchangeIdExhausted => {
-                LoadError::Fault(crate::EvalError::ExchangeIdExhausted.to_string())
-            }
+            Self::ExchangeIdExhausted => LoadError::ExchangeIdExhausted,
         }
     }
 }
@@ -494,7 +506,7 @@ impl HttpFailure {
 enum ServiceBodyFailure {
     /// The classified error, whose text is already built.
     Error(RemoteError),
-    /// A non-success status; its message is built through the admitted allocation path.
+    /// A non-success status whose target uses the admitted allocation path.
     Status(HttpStatus),
 }
 
@@ -513,10 +525,12 @@ fn service_body(
                 endpoint: endpoint.to_owned(),
             }))
         }
-        HttpOutcome::Dataset(_) => Err(ServiceBodyFailure::Error(RemoteError::HostFault {
-            endpoint: endpoint.to_owned(),
-            message: "the host answered a SERVICE request with a dataset".to_owned(),
-        })),
+        HttpOutcome::Dataset(_) | HttpOutcome::DatasetFailure(_) => {
+            Err(ServiceBodyFailure::Error(RemoteError::HostFault {
+                endpoint: endpoint.to_owned(),
+                message: "the host answered a SERVICE request with a dataset".to_owned(),
+            }))
+        }
     }
 }
 
@@ -579,12 +593,12 @@ pub trait HttpExchange {
             }),
             Err(ServiceBodyFailure::Status(status)) => {
                 drop(grant);
+                let mut frame = crate::workspace::LexicalFrame::new(&workspace);
+                let iri = purrdf_lex::allocation::Memory::new(&mut frame)
+                    .string(request.target)
+                    .map_err(|error| frame.storage_error(error, "remote response IRI"))?;
                 Err(ServiceResolutionError::Invocation(
-                    AdmittedRemoteError::message(
-                        purrdf_core::SilencedKind::Transport,
-                        format_args!("<{}> answered {status}", request.target),
-                        &workspace,
-                    )?,
+                    AdmittedRemoteError::native(RemoteError::HttpStatus { iri, status }, frame)?,
                 ))
             }
             Err(ServiceBodyFailure::Error(error)) => {
@@ -612,7 +626,7 @@ where
 /// Parses a fetched `LOAD` document into a frozen dataset.
 ///
 /// This crate carries no RDF parser, so the host that installs an [`HttpGraphResolver`]
-/// supplies one. The error is the parser's message, reported verbatim as
+/// supplies one. A text-only host supplies its verbatim message as
 /// [`LoadError::Decode`].
 pub trait DocumentDecoder {
     /// Parse `body`, whose `Content-Type` was `media_type` as received, resolving
@@ -620,16 +634,26 @@ pub trait DocumentDecoder {
     ///
     /// # Errors
     ///
-    /// The parser's message when `body` is not a document of `media_type`.
-    fn decode(&self, body: &[u8], media_type: &str, base: &str) -> Result<Arc<RdfDataset>, String>;
+    /// Returns the original parser diagnostic, storage refusal or host message.
+    fn decode(
+        &self,
+        body: &[u8],
+        media_type: &str,
+        base: &str,
+    ) -> Result<Arc<RdfDataset>, LoadError>;
 }
 
 impl<F> DocumentDecoder for F
 where
     F: Fn(&[u8], &str, &str) -> Result<Arc<RdfDataset>, String>,
 {
-    fn decode(&self, body: &[u8], media_type: &str, base: &str) -> Result<Arc<RdfDataset>, String> {
-        self(body, media_type, base)
+    fn decode(
+        &self,
+        body: &[u8],
+        media_type: &str,
+        base: &str,
+    ) -> Result<Arc<RdfDataset>, LoadError> {
+        self(body, media_type, base).map_err(LoadError::Decode)
     }
 }
 
@@ -658,16 +682,18 @@ where
 /// [`MAX_LOAD_REDIRECTS`] hops. Each further hop is a host fetch admitted against the
 /// request's `RemoteRequests` ceiling through [`GraphResolver::resolve_admitted`] before it
 /// is dispatched, and the request's stop signal is polled after every completed hop,
-/// before its response is classified. A redirect without a `Location`, a location that does not
-/// resolve, and a hop past the limit are each [`LoadError::Transport`]; an
+/// before its response is classified. Missing, unresolvable and excessive redirects
+/// report [`LoadError::MissingLocation`], [`LoadError::Redirect`] and
+/// [`LoadError::RedirectLimit`] respectively. An
 /// [`HttpOutcome::OpaqueRedirect`] is [`LoadError::OpaqueRedirect`].
 ///
 /// # The document
 ///
 /// A `2xx` response is parsed by the decoder with its `Content-Type` and with the
 /// response's [`HttpResponse::final_url`] as the base, or the hop's IRI when the host
-/// reports none. A `2xx` response without a `Content-Type` is [`LoadError::Decode`]; any
-/// other status is [`LoadError::Transport`]. An [`HttpOutcome::Dataset`] is the document
+/// reports none. A `2xx` response without a `Content-Type` reports
+/// [`LoadError::MissingContentType`]. Other terminal statuses report
+/// [`LoadError::HttpStatus`]. An [`HttpOutcome::Dataset`] is the document
 /// as it stands.
 #[derive(Debug, Clone)]
 pub struct HttpGraphResolver<E, D> {
@@ -818,6 +844,7 @@ impl<E: HttpExchange, D: DocumentDecoder> HttpGraphResolver<E, D> {
         match outcome {
             HttpOutcome::Response(response) => Ok(Ok(response)),
             HttpOutcome::Dataset(dataset) => Ok(Err(dataset)),
+            HttpOutcome::DatasetFailure(cause) => Err(cause.into()),
             HttpOutcome::OpaqueRedirect => Err(LoadError::OpaqueRedirect(iri.to_owned())),
         }
     }
@@ -848,52 +875,62 @@ impl<E: HttpExchange, D: DocumentDecoder> GraphResolver for HttpGraphResolver<E,
             };
             if response.status.is_redirect() {
                 let Some(location) = response.header("location") else {
-                    return Err(LoadError::Transport(format!(
-                        "<{iri}> answered {} without a Location",
-                        response.status
-                    )));
+                    return Err(LoadError::MissingLocation {
+                        iri,
+                        status: response.status,
+                    });
                 };
                 hops += 1;
                 if hops > MAX_LOAD_REDIRECTS {
-                    return Err(LoadError::Transport(format!(
-                        "exceeded {MAX_LOAD_REDIRECTS} redirect hops; the last, from <{iri}>, \
-                         named {location:?}"
-                    )));
+                    let location =
+                        purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                            .string(location)
+                            .map_err(LoadError::Storage)?;
+                    return Err(LoadError::RedirectLimit {
+                        iri,
+                        location,
+                        status: response.status,
+                        attempted: hops,
+                        limit: MAX_LOAD_REDIRECTS,
+                    });
                 }
                 let base = response.final_url.as_deref().unwrap_or(&iri);
-                iri = redirect_target(base, location).map_err(LoadError::Transport)?;
+                iri = redirect_target(base, location, response.status)?;
                 continue;
             }
             if !response.status.is_success() {
-                return Err(LoadError::Transport(format!(
-                    "<{iri}> answered {}",
-                    response.status
-                )));
+                return Err(LoadError::HttpStatus {
+                    iri,
+                    status: response.status,
+                });
             }
             let Some(media_type) = response.header("content-type") else {
-                return Err(LoadError::Decode(format!(
-                    "<{iri}> answered {} without a Content-Type",
-                    response.status
-                )));
+                return Err(LoadError::MissingContentType {
+                    iri,
+                    status: response.status,
+                });
             };
             let base = response.final_url.as_deref().unwrap_or(&iri);
-            return self
-                .decoder
-                .decode(&response.body, media_type, base)
-                .map_err(LoadError::Decode);
+            return self.decoder.decode(&response.body, media_type, base);
         }
     }
 }
 
 /// The IRI a redirect from `from` to `location` names: the location resolved against
 /// the URL the response came from (RFC 3986 §5.2).
-fn redirect_target(from: &str, location: &str) -> Result<String, String> {
-    purrdf_iri::parse(from)
-        .and_then(|base| base.resolve(location))
-        .map(|target| target.as_str().to_owned())
-        .map_err(|error| {
-            format!("<{from}> redirected to {location:?}, which is not a resolvable IRI: {error}")
-        })
+fn redirect_target(from: &str, location: &str, status: HttpStatus) -> Result<String, LoadError> {
+    use purrdf_lex::allocation::{Memory, Resident};
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    match purrdf_iri::parse(from).and_then(|base| base.resolve(location)) {
+        Ok(target) => memory.string(target.as_str()).map_err(LoadError::Storage),
+        Err(cause) => Err(LoadError::Redirect {
+            base: memory.string(from).map_err(LoadError::Storage)?,
+            location: memory.string(location).map_err(LoadError::Storage)?,
+            status,
+            cause: memory.boxed(cause).map_err(LoadError::Storage)?,
+        }),
+    }
 }
 
 #[derive(Debug)]

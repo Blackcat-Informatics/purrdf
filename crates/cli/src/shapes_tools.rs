@@ -70,6 +70,8 @@ pub(crate) struct RulesOptions<'a> {
     pub(crate) srl: Option<&'a str>,
     /// `--srl-base`.
     pub(crate) srl_base: Option<&'a str>,
+    /// Grammar and scoping law for the root and its imports.
+    pub(crate) srl_draft: srl::Draft,
     /// `--import IRI=FILE`, repeatable: the rule source's imports.
     pub(crate) imports: &'a [String],
     /// Per-IRI YAML-LD controls for declared RDF imports.
@@ -310,6 +312,7 @@ pub(crate) fn run_rules(
                 path,
                 base.as_deref(),
                 &srl_pairs,
+                options.srl_draft,
                 srl::CheckLevel::Stratified,
             )?
             .into_document();
@@ -363,26 +366,31 @@ fn rules_run(
     xpath_regex: Option<Profile>,
     context: &str,
 ) -> Result<Inference, CliError> {
+    let refusal = |error| {
+        emit_rule_failure(&error);
+        CliError::RuleEvaluation {
+            context: context.to_owned(),
+            cause: Box::new(error),
+        }
+    };
     let Some(profile) = xpath_regex else {
-        return purrdf::shapes::run_rules_with_options(source, data, options).map_err(|error| {
-            emit_rule_failure(&error);
-            CliError::Runtime(format!("{context}: {error}"))
-        });
+        return purrdf::shapes::run_rules_with_options(source, data, options).map_err(refusal);
     };
     purrdf::shapes::xpath::run_rules_with_options(source, data, options, profile, Limits::new())
-        .map_err(|error| match error {
-            XPathValidationError::RuleExecution { cause, coordinates } => {
+        .map_err(|error| {
+            if let XPathValidationError::Shapes(error) = error {
+                return refusal(error);
+            }
+            if let XPathValidationError::RuleExecution { coordinates, .. } = &error {
                 eprintln!(
                     "purrdf-execution {}",
-                    purrdf_validate::query::rule_execution_receipt_json(&coordinates)
+                    purrdf_validate::query::rule_execution_receipt_json(coordinates)
                 );
-                xpath_regex_error(profile, &cause)
             }
-            XPathValidationError::Shapes(error) => {
-                emit_rule_failure(&error);
-                CliError::Runtime(format!("{context}: {error}"))
+            CliError::RuleEvaluation {
+                context: format!("--xpath-regex {}", profile.name()),
+                cause: Box::new(error),
             }
-            other => xpath_regex_error(profile, &other),
         })
 }
 
@@ -449,7 +457,7 @@ fn run_srl_check(
     };
     let pairs = parse_import_pairs(options.imports, ImportRole::RULE_SET)?;
     let base = srl_base(path, options.srl_base)?;
-    let checked = check_srl(path, base.as_deref(), &pairs, level)?;
+    let checked = check_srl(path, base.as_deref(), &pairs, options.srl_draft, level)?;
     println!("--srl {path}: {}", checked.summary());
     Ok(())
 }
@@ -465,6 +473,7 @@ fn check_srl(
     path: &str,
     base: Option<&str>,
     pairs: &[ImportPair<'_>],
+    draft: srl::Draft,
     level: srl::CheckLevel,
 ) -> Result<srl::CheckedRuleSet, CliError> {
     let text = utf8_text(path, "--srl")?;
@@ -477,41 +486,49 @@ fn check_srl(
         .zip(&texts)
         .map(|(pair, text)| (pair.iri, text.as_str()))
         .collect();
-    srl::check(&text, base, &table, level).map_err(|error| match error {
-        srl::SrlError::UnreachedImports { iris } => {
-            let specs: Vec<&str> = pairs
-                .iter()
-                .filter(|pair| iris.iter().any(|unreached| unreached == pair.iri))
-                .map(|pair| pair.spec)
-                .collect();
-            CliError::Usage(format!(
-                "--import {}: the rule set's import closure never reaches {}, so {} would be \
+    draft.check(&text, base, &table, level).map_err(|error| {
+        let message = match &error {
+            srl::SrlError::UnreachedImports { iris } => {
+                let specs: Vec<&str> = pairs
+                    .iter()
+                    .filter(|pair| iris.iter().any(|unreached| unreached == pair.iri))
+                    .map(|pair| pair.spec)
+                    .collect();
+                format!(
+                    "--import {}: the rule set's import closure never reaches {}, so {} would be \
                  read and never used. Remove {}",
-                specs.join(" --import "),
-                iris.iter()
-                    .map(|iri| format!("<{iri}>"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                if iris.len() == 1 {
-                    "this document"
-                } else {
-                    "these documents"
-                },
-                if iris.len() == 1 {
-                    "the pair"
-                } else {
-                    "the pairs"
-                },
-            ))
-        }
-        srl::SrlError::Import { iri, message } if message == srl::UNRESOLVED_IMPORT_MESSAGE => {
-            CliError::Runtime(format!(
+                    specs.join(" --import "),
+                    iris.iter()
+                        .map(|iri| format!("<{iri}>"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if iris.len() == 1 {
+                        "this document"
+                    } else {
+                        "these documents"
+                    },
+                    if iris.len() == 1 {
+                        "the pair"
+                    } else {
+                        "the pairs"
+                    },
+                )
+            }
+            srl::SrlError::Import {
+                iri,
+                cause: srl::ImportRefusal::MissingEntry,
+            } => format!(
                 "--srl {path}: SPARQL 1.2 RL import <{iri}> failed: no --import pair resolves \
                  it, and PurRDF fetches nothing the operator did not name; pass \
                  `--import {iri}=FILE`"
-            ))
+            ),
+            other => format!("--srl {path}: {other}"),
+        };
+        CliError::RuleCheck {
+            path: path.to_owned(),
+            message,
+            cause: Box::new(error),
         }
-        other => CliError::Runtime(format!("--srl {path}: {other}")),
     })
 }
 

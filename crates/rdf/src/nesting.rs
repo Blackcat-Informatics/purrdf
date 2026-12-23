@@ -23,11 +23,11 @@ use crate::RdfDiagnostic;
 pub(crate) const MAX_PARSE_NESTING_DEPTH: usize = 128;
 
 /// Why [`parse_xml`] refused a document.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum XmlReadError {
     /// An element nests past [`MAX_PARSE_NESTING_DEPTH`]; the payload is the depth of the
     /// first element too deep (the limit plus one).
-    TooDeep(usize),
+    TooDeep { depth: usize, cause: XmlError },
     /// The document type declaration names an external subset or references an external
     /// parameter entity. Neither is fetched, so entity declarations and default attributes
     /// may be missing from what was read; a document is refused rather than read with
@@ -35,6 +35,29 @@ pub(crate) enum XmlReadError {
     DeclarationsUnread,
     /// Any other refusal of the XML reader.
     Malformed(XmlError),
+}
+
+impl std::fmt::Display for XmlReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooDeep { depth, .. } => write!(
+                f,
+                "element nesting reaches {depth} levels, past the parser limit"
+            ),
+            Self::DeclarationsUnread => f.write_str(Self::UNREAD_MESSAGE),
+            Self::Malformed(cause) => cause.fmt(f),
+        }
+    }
+}
+
+purrdf_hash::error_sources!(XmlReadError, patterns Self::TooDeep { cause, .. } | Self::Malformed(cause) => cause);
+
+impl purrdf_hash::error::StructuredError for XmlReadError {
+    purrdf_hash::error_visit! {
+        TooDeep { depth, cause } => "rdf-xml-depth" { "depth" => Unsigned(*depth as u128), "cause" => Cause(cause) },
+        DeclarationsUnread => "rdf-xml-declarations-unread" {},
+        Malformed(cause) => "rdf-xml-malformed" { "cause" => Cause(cause) },
+    }
 }
 
 impl XmlReadError {
@@ -67,7 +90,10 @@ pub(crate) fn parse_xml(text: &str) -> Result<Document<'_>, XmlReadError> {
         },
     )
     .map_err(|error| match error.kind() {
-        XmlErrorKind::DepthLimit { limit } => XmlReadError::TooDeep(limit + 1),
+        XmlErrorKind::DepthLimit { limit } => XmlReadError::TooDeep {
+            depth: limit + 1,
+            cause: error,
+        },
         _ => XmlReadError::Malformed(error),
     })?;
     if document.declarations_unread() {
@@ -117,7 +143,7 @@ mod tests {
         assert!(parse_xml(&nested(MAX_PARSE_NESTING_DEPTH - 2)).is_ok());
         assert!(matches!(
             parse_xml(&nested(MAX_PARSE_NESTING_DEPTH - 1)),
-            Err(XmlReadError::TooDeep(depth)) if depth == MAX_PARSE_NESTING_DEPTH + 1
+            Err(XmlReadError::TooDeep { depth, .. }) if depth == MAX_PARSE_NESTING_DEPTH + 1
         ));
     }
 

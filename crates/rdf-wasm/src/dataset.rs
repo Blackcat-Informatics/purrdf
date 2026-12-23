@@ -539,9 +539,72 @@ fn wasm_limit(value: f64) -> Result<usize, JsValue> {
 
 #[derive(Debug)]
 enum AuthenticatedKeyTableError {
-    Message(&'static str),
+    Columns {
+        identifiers: usize,
+        algorithms: usize,
+        public_keys: usize,
+    },
+    Overflow {
+        column: &'static str,
+        index: usize,
+        offset: usize,
+        width: u32,
+    },
+    Truncated {
+        column: &'static str,
+        index: usize,
+        required: usize,
+        available: usize,
+    },
+    Algorithm {
+        index: usize,
+        value: u8,
+    },
+    Trailing {
+        identifiers: usize,
+        identifiers_used: usize,
+        public_keys: usize,
+        public_keys_used: usize,
+    },
     Diagnostic(RdfDiagnostic),
 }
+
+impl purrdf_hash::error::StructuredError for AuthenticatedKeyTableError {
+    purrdf_hash::error_visit! {
+        Columns { identifiers, algorithms, public_keys } => "gts-key-table-columns" {
+            "identifiers"=>Unsigned(*identifiers as u128),"algorithms"=>Unsigned(*algorithms as u128),"public_keys"=>Unsigned(*public_keys as u128),
+        },
+        Overflow{column,index,offset,width}=>"gts-key-table-overflow"{
+            "column"=>Code(column),"index"=>Unsigned(*index as u128),"offset"=>ByteCount(*offset as u128),"width"=>ByteCount(u128::from(*width)),
+        },
+        Truncated{column,index,required,available}=>"gts-key-table-truncated"{
+            "column"=>Code(column),"index"=>Unsigned(*index as u128),"required"=>ByteCount(*required as u128),"available"=>ByteCount(*available as u128),
+        },
+        Algorithm{index,value}=>"gts-key-table-algorithm"{
+            "index"=>Unsigned(*index as u128),"value"=>Unsigned(u128::from(*value)),
+        },
+        Trailing{identifiers,identifiers_used,public_keys,public_keys_used}=>"gts-key-table-trailing"{
+            "identifiers"=>ByteCount(*identifiers as u128),"identifiers_used"=>ByteCount(*identifiers_used as u128),
+            "public_keys"=>ByteCount(*public_keys as u128),"public_keys_used"=>ByteCount(*public_keys_used as u128),
+        },
+        Diagnostic(cause)=>"gts-key-table-diagnostic"{"cause"=>Cause(cause)},
+    }
+}
+
+impl std::fmt::Display for AuthenticatedKeyTableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Columns { .. } => f.write_str("GTS trusted-key columns have different lengths"),
+            Self::Overflow { column, .. } => write!(f, "GTS {column} length overflow"),
+            Self::Truncated { column, .. } => write!(f, "GTS {column} bytes are truncated"),
+            Self::Algorithm { .. } => f.write_str("GTS trusted-key algorithm must be 1 or 2"),
+            Self::Trailing { .. } => f.write_str("GTS trusted-key lengths leave trailing bytes"),
+            Self::Diagnostic(cause) => cause.fmt(f),
+        }
+    }
+}
+
+purrdf_hash::error_sources!(AuthenticatedKeyTableError,patterns Self::Diagnostic(cause)=>cause);
 
 impl From<RdfDiagnostic> for AuthenticatedKeyTableError {
     fn from(diagnostic: RdfDiagnostic) -> Self {
@@ -551,10 +614,12 @@ impl From<RdfDiagnostic> for AuthenticatedKeyTableError {
 
 fn authenticated_key_table_error(error: AuthenticatedKeyTableError) -> JsValue {
     match error {
-        AuthenticatedKeyTableError::Message(message) => JsError::new(message).into(),
         AuthenticatedKeyTableError::Diagnostic(diagnostic) => {
             crate::operation::native_diagnostic_to_js(diagnostic)
         }
+        cause => crate::operation::native_diagnostic_to_js_with_message(
+            purrdf_validate::native_error::diagnostic("gts-key-table", cause, None),
+        ),
     }
 }
 
@@ -572,9 +637,11 @@ fn authenticated_keys_from_columns<S: purrdf_lex::allocation::Admission + ?Sized
 ) -> Result<Vec<AuthenticatedGtsKeyV1>, AuthenticatedKeyTableError> {
     if key_id_lengths.len() != algorithms.len() || key_id_lengths.len() != public_key_lengths.len()
     {
-        return Err(AuthenticatedKeyTableError::Message(
-            "GTS trusted-key columns have different lengths",
-        ));
+        return Err(AuthenticatedKeyTableError::Columns {
+            identifiers: key_id_lengths.len(),
+            algorithms: algorithms.len(),
+            public_keys: public_key_lengths.len(),
+        });
     }
     let mut key_id_offset = 0usize;
     let mut public_key_offset = 0usize;
@@ -585,30 +652,44 @@ fn authenticated_keys_from_columns<S: purrdf_lex::allocation::Admission + ?Sized
     for index in 0..algorithms.len() {
         let key_id_end = key_id_offset
             .checked_add(key_id_lengths[index] as usize)
-            .ok_or(AuthenticatedKeyTableError::Message(
-                "GTS key identifier length overflow",
-            ))?;
+            .ok_or(AuthenticatedKeyTableError::Overflow {
+                column: "key identifier",
+                index,
+                offset: key_id_offset,
+                width: key_id_lengths[index],
+            })?;
         let public_key_end = public_key_offset
             .checked_add(public_key_lengths[index] as usize)
-            .ok_or(AuthenticatedKeyTableError::Message(
-                "GTS public-key length overflow",
-            ))?;
-        let key_id =
-            key_ids
-                .get(key_id_offset..key_id_end)
-                .ok_or(AuthenticatedKeyTableError::Message(
-                    "GTS key identifier bytes are truncated",
-                ))?;
+            .ok_or(AuthenticatedKeyTableError::Overflow {
+                column: "public-key",
+                index,
+                offset: public_key_offset,
+                width: public_key_lengths[index],
+            })?;
+        let key_id = key_ids.get(key_id_offset..key_id_end).ok_or(
+            AuthenticatedKeyTableError::Truncated {
+                column: "key identifier",
+                index,
+                required: key_id_end,
+                available: key_ids.len(),
+            },
+        )?;
         let public_key = public_keys.get(public_key_offset..public_key_end).ok_or(
-            AuthenticatedKeyTableError::Message("GTS public-key bytes are truncated"),
+            AuthenticatedKeyTableError::Truncated {
+                column: "public-key",
+                index,
+                required: public_key_end,
+                available: public_keys.len(),
+            },
         )?;
         let algorithm = match algorithms[index] {
             1 => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
             2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
             _ => {
-                return Err(AuthenticatedKeyTableError::Message(
-                    "GTS trusted-key algorithm must be 1 or 2",
-                ));
+                return Err(AuthenticatedKeyTableError::Algorithm {
+                    index,
+                    value: algorithms[index],
+                });
             }
         };
         let key = AuthenticatedGtsKeyV1::try_from_slices(key_id, algorithm, public_key)
@@ -620,9 +701,12 @@ fn authenticated_keys_from_columns<S: purrdf_lex::allocation::Admission + ?Sized
         public_key_offset = public_key_end;
     }
     if key_id_offset != key_ids.len() || public_key_offset != public_keys.len() {
-        return Err(AuthenticatedKeyTableError::Message(
-            "GTS trusted-key lengths leave trailing bytes",
-        ));
+        return Err(AuthenticatedKeyTableError::Trailing {
+            identifiers: key_ids.len(),
+            identifiers_used: key_id_offset,
+            public_keys: public_keys.len(),
+            public_keys_used: public_key_offset,
+        });
     }
     Ok(keys)
 }
@@ -1519,6 +1603,26 @@ mod tests {
             panic!("storage refusal remains a typed diagnostic");
         };
         assert!(refused.storage_error().is_some());
+
+        let truncated = authenticated_keys_from_columns(
+            &key_id,
+            &[4],
+            &[1],
+            &public_key,
+            &[33],
+            &mut Memory::new(&mut Ceiling(size_of::<AuthenticatedGtsKeyV1>())),
+        )
+        .expect_err("field exceeds supplied bytes");
+        let captured = purrdf_testkit::error_capture::Capture::read(&truncated);
+        assert_eq!(captured.code, "gts-key-table-truncated");
+        assert!(matches!(
+            captured.field("required"),
+            purrdf_hash::error::ErrorValue::ByteCount(33)
+        ));
+        assert!(matches!(
+            captured.field("available"),
+            purrdf_hash::error::ErrorValue::ByteCount(32)
+        ));
 
         let admitted = authenticated_keys_from_columns(
             &key_id,

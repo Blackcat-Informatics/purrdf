@@ -236,15 +236,7 @@ purrdf_lex::variant_from!(Error {
 fn unopened(file: crate::v2::UnopenedFile<'_>) -> Error {
     use crate::v2::{FileFinding, ReadFailure};
     match file.recovery_finding().unwrap_or_else(|| file.finding()) {
-        FileFinding::ItemCount(item) => ReadError {
-            offset: item.offset,
-            failure: if item.nesting {
-                ReadFailure::NestingBound { limit: item.limit }
-            } else {
-                ReadFailure::ItemCapacity(item.limit)
-            },
-        }
-        .into(),
+        FileFinding::ItemCount(item) => ReadError::from(item).into(),
         FileFinding::ReadFailed(source) => ReadError {
             offset: source.offset as usize,
             failure: ReadFailure::SourceRead(source),

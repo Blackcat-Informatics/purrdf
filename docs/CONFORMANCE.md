@@ -1598,10 +1598,18 @@ way the matrix stays honest:
   Earlier profiles and compatibility defaults retain their own behavior.
   Node-expression evaluation failures are graded as declared;
   setup, processor and declaration failures cannot satisfy those expectations.
-  The independent SPARQL Rules root remains at `4cd46986`, matching the supported
-  2026-09-19 Working Draft; it is outside the SHACL EARL. Every negative Rules
+  The independent SPARQL Rules root at `4cd46986` selects `Draft::September2026`
+  for the frozen grammar. It is outside the SHACL EARL. Native `srl_language`
+  tests exercise the December default over quad and triple storage. Every negative Rules
   test must fail at the stage its type names. Discovery refuses unknown test
   types, unreached manifests, unlisted test nodes and duplicate identifiers.
+  For the separate December replay, check out `w3c/data-shapes` at the
+  [Rules suite revision](../PROVENANCE.md#sparql-rules) and run
+  `cargo run --locked -p purrdf-shapes --example rules_manifest -- /path/to/data-shapes/shacl12-test-suite/tests`.
+  The replay verifies all 538 files under `sparql-rl` by hashing the sorted
+  SHA-256 listing of their relative paths and contents. It checks 394 entries
+  across six sections with the same stage and
+  inference graph comparisons as the frozen suite.
   A rule set is a
   SHACL instance of `sh:RuleSet` and nothing else: an IRI typed `sh:RuleSet`, whether it is
   declared by `sh:entailment`, by `RuleOptions::with_rule_set` or by `sh:includesRuleSet`.

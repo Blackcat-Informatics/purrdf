@@ -123,6 +123,7 @@ impl PropertyFunction for ModedProducer {
     }
 
     fn modes(&self) -> &[BindingPattern] {
+        assert!(!self.modes.is_empty(), "missing host mode declaration");
         &self.modes
     }
 
@@ -350,6 +351,70 @@ impl Statistics for NoStatistics {
     fn selectivity_ppm(&self, _subject: &Iri, _term: &RequestTerm) -> Option<u64> {
         None
     }
+}
+
+/// A host panic leaves its original operational diagnostic in the plan refusal
+/// after the registry is gone.
+#[test]
+fn plan_retains_contained_mode_failure() {
+    let mut registry = PropertyFunctionRegistry::new();
+    registry.register(
+        ex(PRODUCER),
+        Arc::new(ModedProducer {
+            arity: PfArity::new(1, 1),
+            modes: Vec::new(),
+            bound_rows: 3,
+            free_rows: 100,
+            emitted: Vec::new(),
+            needle_position: 1,
+            depth_position: None,
+        }),
+    );
+    let request = RetrievalRequest::complete(vec![needle()]);
+    let refusal = plan(&request, &registry, &NoStatistics::new()).expect_err("unreadable modes");
+    let statistics = NoStatistics::new();
+    let valid = registry_declaring(
+        Shape::EvaluatorBounded,
+        vec![BindingPattern::from_code("fb")],
+        3,
+    );
+    let mut planned = plan(&request, &valid, &statistics).expect("readable modes");
+    let admission = compile(
+        &planned,
+        &AdmissionEnvironment {
+            registry: &registry,
+            statistics: &statistics,
+            fusion_profile: None,
+        },
+    );
+    drop(registry);
+    assert!(matches!(
+        admission,
+        Err(AdmissionError::RegistryFingerprint(cause))
+        if matches!(cause.as_ref(), EvalError::NativeDiagnostic(diagnostic) if diagnostic.kind() == purrdf_sparql_eval::NativeDiagnosticKind::FunctionOperational)
+    ));
+    assert!(matches!(
+        refusal,
+        purrdf_retrieval::PlanError::RegistryDeclaration {
+            cause: EvalError::NativeDiagnostic(diagnostic)
+        } if diagnostic.kind() == purrdf_sparql_eval::NativeDiagnosticKind::FunctionOperational
+    ));
+
+    let environment = AdmissionEnvironment {
+        registry: &valid,
+        statistics: &statistics,
+        fusion_profile: None,
+    };
+    planned.read_bound = purrdf_retrieval::ReadBound::CallerOrdered(purrdf_retrieval::TopK::new(1));
+    compile(&planned, &environment).expect("coherent caller order");
+    let stratum = iri(&ex(DOCS));
+    let expected = planned.stratum_depths[&stratum];
+    planned.stratum_depths.insert(stratum, expected + 1);
+    assert!(matches!(
+        compile(&planned,&environment),
+        Err(AdmissionError::Plan(cause))
+        if matches!(cause.as_ref(), purrdf_retrieval::PlanError::DepthNotDerivable {recorded,derived,..} if *recorded==expected+1 && *derived==expected)
+    ));
 }
 
 /// The depth and the declared row bound the layer records for one registry.

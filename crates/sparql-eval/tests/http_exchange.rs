@@ -384,6 +384,11 @@ fn each_host_failure_is_its_typed_error_for_service_and_load() {
     };
     let cases = [
         (
+            HttpFailure::ExchangeIdExhausted,
+            RemoteError::ExchangeIdExhausted,
+            LoadError::ExchangeIdExhausted,
+        ),
+        (
             HttpFailure::Transport("reset".to_owned()),
             RemoteError::Transport("reset".to_owned()),
             LoadError::Transport("reset".to_owned()),
@@ -758,6 +763,10 @@ fn load_response_refusals_each_beside_an_accepted_neighbour() {
         ),
         // A redirect status without a Location cannot be followed.
         ("https://open.example/nowhere", Route::Redirect(302, None)),
+        (
+            "https://open.example/bad",
+            Route::Redirect(302, Some("/broken%xx")),
+        ),
         // A document without a Content-Type cannot be parsed; with one it can.
         (
             "https://open.example/untyped",
@@ -783,25 +792,38 @@ fn load_response_refusals_each_beside_an_accepted_neighbour() {
     assert!(load(&graphs, "https://open.example/ok").is_ok());
     assert!(load(&graphs, "https://open.example/see-other").is_ok());
     assert!(load(&graphs, "https://open.example/held").is_ok());
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+    let missing = load(&graphs, "https://open.example/missing").unwrap_err();
     assert_eq!(
-        load(&graphs, "https://open.example/missing").map(|_| ()),
-        Err(LoadError::Transport(
-            "<https://open.example/missing> answered HTTP 404".to_owned()
-        ))
+        missing.to_string(),
+        "<https://open.example/missing> answered HTTP 404"
     );
     assert!(matches!(
-        load(&graphs, "https://open.example/not-modified"),
-        Err(LoadError::Transport(_))
+        Capture::read(&missing).field("status"),
+        ErrorValue::Unsigned(404)
     ));
-    assert_eq!(
-        load(&graphs, "https://open.example/nowhere").map(|_| ()),
-        Err(LoadError::Transport(
-            "<https://open.example/nowhere> answered HTTP 302 without a Location".to_owned()
-        ))
+    assert!(
+        matches!(load(&graphs,"https://open.example/not-modified"),Err(LoadError::HttpStatus{status,..}) if status.code()==304)
     );
+    let nowhere = load(&graphs, "https://open.example/nowhere").unwrap_err();
+    assert_eq!(
+        nowhere.to_string(),
+        "<https://open.example/nowhere> answered HTTP 302 without a Location"
+    );
+    assert!(matches!(nowhere,LoadError::MissingLocation{status,..} if status.code()==302));
+    assert!(
+        matches!(load(&graphs,"https://open.example/untyped"),Err(LoadError::MissingContentType{status,..}) if status.code()==200)
+    );
+    let bad = load(&graphs, "https://open.example/bad").unwrap_err();
+    let redirect = Capture::read(&bad);
     assert!(matches!(
-        load(&graphs, "https://open.example/untyped"),
-        Err(LoadError::Decode(_))
+        redirect.field("location"),
+        ErrorValue::Text("/broken%xx")
+    ));
+    assert!(matches!(
+        redirect.child("cause").field("offset"),
+        ErrorValue::ByteCount(7)
     ));
     assert_eq!(
         load(&graphs, "https://open.example/turtle").map(|_| ()),
@@ -839,7 +861,11 @@ fn load_follows_the_redirect_limit_and_refuses_one_hop_more() {
     let beyond = chain(limit + 1);
     assert!(matches!(
         load(&resolver(&beyond), "https://open.example/0"),
-        Err(LoadError::Transport(message)) if message.starts_with("exceeded 5 redirect hops")
+        Err(LoadError::RedirectLimit {
+            attempted: 6,
+            limit: 5,
+            ..
+        })
     ));
 }
 
@@ -864,9 +890,10 @@ fn a_service_response_that_is_not_a_success_is_a_transport_failure() {
     let source = HttpRemoteQuerySource::new(&host);
     assert_eq!(
         service(&source, "https://open.example/moved"),
-        Err(RemoteError::Transport(
-            "<https://open.example/moved> answered HTTP 302".to_owned()
-        ))
+        Err(RemoteError::HttpStatus {
+            iri: "https://open.example/moved".to_owned(),
+            status: HttpStatus::FOUND
+        })
     );
     assert_eq!(host.targets(), ["https://open.example/moved"]);
     assert_eq!(service(&source, "https://open.example/sparql"), Ok(1));

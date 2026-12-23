@@ -656,6 +656,25 @@ fn cli_rules() {
 fn cli_rules_check() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
     let data = write_file(dir.path(), "data.ttl", DATA);
+    let grouped = write_file(
+        dir.path(),
+        "group.srl",
+        "PREFIX : <http://example.org/> RULE { :s :size ?n } WHERE GROUND { GROUP { ?s ?p ?o } [ ?n := COUNT(*) ] }",
+    );
+    let out = run(&["rules", "--srl", &grouped, "--check"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let out = run(&[
+        "rules",
+        "--srl",
+        &grouped,
+        "--srl-draft",
+        "2026-09-19",
+        "--check",
+    ]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    let out = run(&["rules", "--srl", &grouped, "--to", "ntriples", &data]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(stdout(&out).contains("<http://example.org/size>"));
     let imported = write_file(
         dir.path(),
         "more.srl",

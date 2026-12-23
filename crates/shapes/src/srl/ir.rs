@@ -5,15 +5,9 @@
 //!
 //! Two rule languages reach PurRDF's rules engine, and both arrive here:
 //!
-//! * **SPARQL 1.2 RL** rule sets are this IR's native shape. Its abstract syntax is
-//!   transcribed element for element — "A rule is a pair of a rule head (often just
-//!   "head") and a rule body (often just "body")", a body "is a sequence of rule
-//!   elements; that is, each sequence element is one of a triple pattern element, a
-//!   filter element, a negation element, or an assignment element", and "A rule set is
-//!   a collection of zero or more rules, a collection of zero or more data blocks, and a
-//!   collection of zero or more rule set imports" — so a parsed SRL document lowers
-//!   into it field for field. Imports are resolved before a rule set is built, which is
-//!   what "A resolved rule set is a rule set which has no imports" makes of them.
+//! * **SPARQL 1.2 RL** rule sets contain head templates and sequences of triple
+//!   patterns, filters, assignments, negations and groups. Resolve imports before
+//!   building the rule set.
 //! * **SHACL rules** (`sh:TripleRule`, `sh:SPARQLRule`, instances of a
 //!   `sh:SPARQLRuleTemplate`) are opaque to rule-level analysis — a node expression or
 //!   a SPARQL CONSTRUCT query is not a sequence of rule elements — so each is carried as
@@ -30,12 +24,9 @@
 //!
 //! # Aggregation
 //!
-//! SPARQL 1.2 RL's abstract syntax describes an aggregation element, but its grammar
-//! gives it no syntax: a rule body is triple patterns plus filters, negation and
-//! assignments, so the parser refuses every aggregate spelling with a syntax error.
-//! SHACL's aggregating node expressions (`shnex:count`, `shnex:sum`, …) are evaluated
-//! inside a producer against the graph the rule runs over. So the IR has no aggregate
-//! literal and the stratifier needs no aggregation stratum.
+//! A group reads the completed relations in its pattern. Its rule runs once.
+//! The model-reading guard exposes only keys and aggregation targets. SHACL
+//! aggregating node expressions run inside their producer.
 
 mod well_formed;
 use well_formed::Condition;
@@ -106,7 +97,7 @@ impl IrRule<'_> {
             IrRuleBody::Elements(rule) => {
                 rule.body
                     .iter()
-                    .any(|element| matches!(element, Element::Assign { .. }))
+                    .any(|element| matches!(element, Element::Assign { .. } | Element::Group(_)))
                     || rule.head.iter().any(|template| {
                         template.has_blank_node() || template.has_variable_triple_term()
                     })
@@ -160,22 +151,23 @@ pub enum IrRuleBody<'a> {
 /// A SPARQL 1.2 RL rule: "a pair of a rule head (often just "head") and a rule body".
 #[derive(Debug, Clone)]
 pub struct ElementRule {
+    /// The grammar and scope law of this rule.
+    pub draft: super::Draft,
     /// The head: "A rule head is a sequence of triple templates." A blank node in a
     /// template is fresh per solution: "Blank nodes can be used in the rule head, and
     /// each generates a fresh blank node each time rule evaluation generates triples."
     pub head: Vec<TriplePattern>,
     /// The body elements, in authored order.
     pub body: Vec<Element>,
-    /// `rule.data`: "A boolean flag; if false, the rule body is matched against the
-    /// base graph" — set by `WHERE DATA`, which makes every pattern of the body match
-    /// the base graph only ("It is also possible to perform all rule body matching
-    /// against the base graph by using WHERE DATA").
+    /// Match the entire body against the original graph under `WHERE GROUND`.
     pub data: bool,
 }
 
 /// One rule element.
 #[derive(Debug, Clone)]
 pub enum Element {
+    /// Evaluate a group pattern once per incoming solution.
+    Group(Group),
     /// A triple pattern element: "a triple pattern that appears as a rule element".
     Pattern(TriplePattern),
     /// A filter element: "an expression that appears as a rule element It is used to
@@ -184,7 +176,7 @@ pub enum Element {
     /// FILTER does.
     Filter(Expression),
     /// A negation element: "It has a negation element body comprised of a sequence of
-    /// triple pattern elements and filter elements." With `data` set (`NOT DATA`) the
+    /// triple pattern elements and filter elements." With `data` set (`NOT GROUND`) the
     /// inner patterns match the base graph only.
     Negation {
         /// The negation element body: patterns and filters only.
@@ -202,6 +194,44 @@ pub enum Element {
         /// The assignment expression.
         expression: Expression,
     },
+}
+
+/// A group pattern and the variables it exports.
+#[derive(Debug, Clone)]
+pub struct Group {
+    /// Distinct grouping variables in first occurrence order.
+    pub keys: Vec<String>,
+    /// Triple patterns, filters and assignments.
+    pub pattern: Vec<Element>,
+    /// Results to bind alongside the key.
+    pub assignments: Vec<(String, Aggregate)>,
+}
+
+/// One SPARQL Rules aggregate, with its permitted operand.
+#[derive(Debug, Clone)]
+pub enum Aggregate {
+    /// Count mappings (`*`) or variable values.
+    Count {
+        /// Remove duplicates before counting.
+        distinct: bool,
+        /// The variable or `None` for `*`.
+        variable: Option<String>,
+    },
+    /// Least value in SPARQL order.
+    Min(String),
+    /// Greatest value in SPARQL order.
+    Max(String),
+    /// SPARQL numeric sum.
+    Sum(String),
+}
+
+impl Aggregate {
+    pub(super) fn variable(&self) -> Option<&str> {
+        match self {
+            Self::Count { variable, .. } => variable.as_deref(),
+            Self::Min(name) | Self::Max(name) | Self::Sum(name) => Some(name),
+        }
+    }
 }
 
 /// A triple pattern or triple template: "3-tuple where each element is either a
@@ -386,10 +416,14 @@ impl ElementRule {
     ///
     /// The first violated condition and its original variable operands.
     pub fn check_well_formed(&self) -> Result<(), WellFormednessError> {
-        let all = check_sequence(&self.body, &[], false)?;
+        let mut scope = Scope::default();
+        scope.check(&self.body, Sequence::Rule, self.draft)?;
+        if self.draft == super::Draft::December2026 {
+            Blocks::default().check(&self.body)?;
+        }
         for template in &self.head {
             for variable in template.variable_names() {
-                if !all.contains(&variable) {
+                if !scope.bound.contains(&variable) {
                     return Err(WellFormednessError::new(Condition::Head(variable)));
                 }
             }
@@ -398,69 +432,208 @@ impl ElementRule {
     }
 }
 
-/// Check a sequence of rule elements against the well-formedness conditions, given the
-/// initial variables `initial`, and return `Vall`.
-///
-/// "If elti is a filter element then every variable mentioned in a filter element is
-/// an element of Vi-1. If elti is a assignment element then every variable mentioned in
-/// the assignment expression is an element of Vi-1 [and] the assignment variable is an
-/// not element of Vi-1. If elti is a negation element then the sequence of rule
-/// elements in the negation element body is a well-formed sequence given the set of
-/// variables Vi-1." A negation element body holds "a sequence of triple pattern elements
-/// and filter elements" only.
-fn check_sequence(
-    elements: &[Element],
-    initial: &[String],
-    inside_negation: bool,
-) -> Result<Vec<String>, WellFormednessError> {
-    let mut bound: Vec<String> = initial.to_vec();
-    for element in elements {
-        match element {
-            Element::Pattern(pattern) => {
-                pattern.variables(&mut bound);
-            }
-            Element::Filter(expression) => {
-                refuse_exists(expression)?;
-                for variable in expression_variables(expression) {
-                    if !bound.contains(&variable) {
-                        return Err(WellFormednessError::new(Condition::Filter(variable)));
-                    }
-                }
-            }
-            Element::Assign {
-                variable,
-                expression,
-            } => {
-                if inside_negation {
-                    return Err(WellFormednessError::new(Condition::NegatedAssignment(
-                        variable.clone(),
-                    )));
-                }
-                refuse_exists(expression)?;
-                for read in expression_variables(expression) {
-                    if !bound.contains(&read) {
-                        return Err(WellFormednessError::new(Condition::AssignmentRead {
-                            variable: variable.clone(),
-                            read,
-                        }));
-                    }
-                }
-                if bound.contains(variable) {
-                    return Err(WellFormednessError::new(Condition::Rebound(
-                        variable.clone(),
-                    )));
-                }
-                bound.push(variable.clone());
-            }
-            Element::Negation { elements, .. } => {
-                if inside_negation {
-                    return Err(WellFormednessError::new(Condition::NestedNegation));
-                }
-                check_sequence(elements, &bound, true)?;
+#[derive(Clone, Default)]
+struct Scope {
+    bound: std::collections::BTreeSet<String>,
+    used: std::collections::BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sequence {
+    Rule,
+    Group,
+    Negation,
+}
+
+impl Scope {
+    fn unavailable(&self, name: &str) -> bool {
+        self.bound.contains(name) || self.used.contains(name)
+    }
+
+    // Only inner names not exported from the element are put out of scope.
+    fn finish_inner(&mut self, inner: Self) {
+        self.used.extend(
+            inner
+                .used
+                .into_iter()
+                .chain(inner.bound)
+                .filter(|name| !self.bound.contains(name)),
+        );
+    }
+
+    fn check_group(
+        &mut self,
+        group: &Group,
+        draft: super::Draft,
+    ) -> Result<(), WellFormednessError> {
+        let mut inner = Self {
+            used: self.used.clone(),
+            ..Self::default()
+        };
+        for name in &self.bound {
+            if group.keys.contains(name) {
+                inner.bound.insert(name.clone());
+            } else {
+                inner.used.insert(name.clone());
             }
         }
+        inner.check(&group.pattern, Sequence::Group, draft)?;
+        for key in &group.keys {
+            if !inner.bound.contains(key) {
+                return Err(WellFormednessError::new(Condition::GroupKey(key.clone())));
+            }
+        }
+        let mut targets = std::collections::BTreeSet::new();
+        for (target, aggregate) in &group.assignments {
+            if self.unavailable(target) || inner.unavailable(target) {
+                return Err(WellFormednessError::new(Condition::AggregateTarget(
+                    target.clone(),
+                )));
+            }
+            if !targets.insert(target.clone()) {
+                return Err(WellFormednessError::new(Condition::DuplicateTarget(
+                    target.clone(),
+                )));
+            }
+            if let Some(name) = aggregate.variable()
+                && !inner.bound.contains(name)
+            {
+                return Err(WellFormednessError::new(Condition::AggregateRead {
+                    variable: target.clone(),
+                    read: name.to_owned(),
+                }));
+            }
+        }
+        self.bound.extend(group.keys.iter().cloned());
+        self.bound.extend(targets);
+        self.finish_inner(inner);
+        Ok(())
     }
-    Ok(bound)
+
+    /// Carry the two separate sets of §4.2 through the authored sequence.
+    fn check(
+        &mut self,
+        elements: &[Element],
+        sequence: Sequence,
+        draft: super::Draft,
+    ) -> Result<(), WellFormednessError> {
+        for element in elements {
+            match element {
+                Element::Pattern(pattern) => {
+                    for name in pattern.variable_names() {
+                        if self.used.contains(&name) {
+                            return Err(WellFormednessError::new(Condition::InUse(name)));
+                        }
+                        self.bound.insert(name);
+                    }
+                }
+                Element::Filter(expression) => {
+                    refuse_exists(expression)?;
+                    for variable in expression_variables(expression) {
+                        if !self.bound.contains(&variable) {
+                            return Err(WellFormednessError::new(Condition::Filter(variable)));
+                        }
+                    }
+                }
+                Element::Assign {
+                    variable,
+                    expression,
+                } => {
+                    if sequence == Sequence::Negation {
+                        return Err(WellFormednessError::new(Condition::NegatedAssignment(
+                            variable.clone(),
+                        )));
+                    }
+                    refuse_exists(expression)?;
+                    for read in expression_variables(expression) {
+                        if !self.bound.contains(&read) {
+                            return Err(WellFormednessError::new(Condition::AssignmentRead {
+                                variable: variable.clone(),
+                                read,
+                            }));
+                        }
+                    }
+                    if self.used.contains(variable) {
+                        return Err(WellFormednessError::new(Condition::InUse(variable.clone())));
+                    }
+                    if !self.bound.insert(variable.clone()) {
+                        return Err(WellFormednessError::new(Condition::Rebound(
+                            variable.clone(),
+                        )));
+                    }
+                }
+                Element::Negation { elements, .. } => {
+                    if sequence != Sequence::Rule {
+                        return Err(WellFormednessError::new(if sequence == Sequence::Group {
+                            Condition::GroupNegation
+                        } else {
+                            Condition::NestedNegation
+                        }));
+                    }
+                    let mut inner = self.clone();
+                    inner.check(elements, Sequence::Negation, draft)?;
+                    if draft == super::Draft::December2026 {
+                        self.finish_inner(inner);
+                    }
+                }
+                Element::Group(group) => {
+                    if draft == super::Draft::September2026 {
+                        return Err(WellFormednessError::new(Condition::UnsupportedGroup));
+                    }
+                    if sequence != Sequence::Rule {
+                        return Err(WellFormednessError::new(Condition::NestedGroup));
+                    }
+                    self.check_group(group, draft)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One body-wide table assigns each blank to its first adjacent triple block.
+#[derive(Default)]
+struct Blocks<'a> {
+    index: usize,
+    labels: std::collections::BTreeMap<&'a str, usize>,
+}
+
+impl<'a> Blocks<'a> {
+    fn check(&mut self, elements: &'a [Element]) -> Result<(), WellFormednessError> {
+        let mut adjacent = false;
+        for element in elements {
+            match element {
+                Element::Pattern(pattern) => {
+                    if !adjacent {
+                        self.index += 1;
+                    }
+                    self.pattern(pattern)?;
+                }
+                Element::Negation { elements, .. } => self.check(elements)?,
+                Element::Group(group) => self.check(&group.pattern)?,
+                Element::Filter(_) | Element::Assign { .. } => {}
+            }
+            adjacent = matches!(element, Element::Pattern(_));
+        }
+        Ok(())
+    }
+
+    fn pattern(&mut self, pattern: &'a TriplePattern) -> Result<(), WellFormednessError> {
+        for term in pattern.positions() {
+            match term {
+                PatternTerm::BlankNode(label) => {
+                    if *self.labels.entry(label).or_insert(self.index) != self.index {
+                        return Err(WellFormednessError::new(Condition::BlankBlock(
+                            label.clone(),
+                        )));
+                    }
+                }
+                PatternTerm::Triple(inner) => self.pattern(inner)?,
+                PatternTerm::Variable(_) | PatternTerm::Term(_) => {}
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Refuse an `EXISTS` inside a rule-element expression (see [`expression_has_exists`]).
@@ -493,6 +666,7 @@ mod tests {
 
     fn rule(head: Vec<TriplePattern>, body: Vec<Element>) -> ElementRule {
         ElementRule {
+            draft: super::super::Draft::default(),
             head,
             body,
             data: false,

@@ -302,7 +302,24 @@ pub struct RdfDiagnostic {
 struct DiagnosticAttachments {
     presentation: Option<DiagnosticPresentation>,
     storage: Option<purrdf_lex::allocation::StorageError>,
-    cause: Option<DiagnosticCause>,
+    cause: Option<AttachmentCause>,
+}
+
+enum AttachmentCause {
+    Shared(DiagnosticCause),
+    Language {
+        tag: String,
+        cause: purrdf_iri::langtag::LanguageTagError,
+    },
+}
+
+impl AttachmentCause {
+    fn native(&self) -> &(dyn purrdf_hash::error::NativeError + 'static) {
+        match self {
+            Self::Shared(cause) => &***cause,
+            Self::Language { cause, .. } => cause,
+        }
+    }
 }
 
 /// An immutable native cause retaining its independently admitted original owner.
@@ -316,7 +333,11 @@ impl StructuredError for DiagnosticAttachments {
         @record self { presentation, storage, cause } => "rdf-diagnostic-attachments" {
             "presentation" => Value(self.presentation.as_ref().map_or(ErrorValue::Absent, |value| ErrorValue::Record(value))),
             "storage" => Value(self.storage.as_ref().map_or(ErrorValue::Absent, |value| ErrorValue::Cause(value))),
-            "native_cause" => Value(self.cause.as_ref().map_or(ErrorValue::Absent, |value| ErrorValue::Cause(&***value))),
+            "native_cause" => Value(self.cause.as_ref().map_or(ErrorValue::Absent, |value| ErrorValue::Cause(value.native()))),
+            "language_tag" => Value(match &self.cause {
+                Some(AttachmentCause::Language{tag,..})=>ErrorValue::Text(tag),
+                _=>ErrorValue::Absent,
+            }),
         }
     }
 }
@@ -421,10 +442,22 @@ impl RdfDiagnostic {
                         .as_ref()
                         .map(|presentation| presentation.clone_with_memory(memory))
                         .transpose()?;
+                    let cause = match &attachments.cause {
+                        Some(AttachmentCause::Shared(cause)) => {
+                            Some(AttachmentCause::Shared(cause.clone()))
+                        }
+                        Some(AttachmentCause::Language { tag, cause }) => {
+                            Some(AttachmentCause::Language {
+                                tag: memory.string(tag)?,
+                                cause: *cause,
+                            })
+                        }
+                        None => None,
+                    };
                     memory.boxed(DiagnosticAttachments {
                         presentation,
                         storage: attachments.storage,
-                        cause: attachments.cause.clone(),
+                        cause,
                     })
                 })
                 .transpose()?,
@@ -452,6 +485,9 @@ impl RdfDiagnostic {
         }
         if let Some(attachments) = &self.attachments {
             bytes = bytes.checked_add(size_of::<DiagnosticAttachments>())?;
+            if let Some(AttachmentCause::Language { tag, .. }) = &attachments.cause {
+                bytes = bytes.checked_add(tag.capacity())?;
+            }
             if let Some(presentation) = &attachments.presentation {
                 bytes = bytes.checked_add(presentation.retained_bytes()?)?;
             }
@@ -544,7 +580,7 @@ impl RdfDiagnostic {
             .as_ref()?
             .cause
             .as_ref()
-            .map(|cause| &***cause)
+            .map(AttachmentCause::native)
     }
 
     /// An error diagnostic with `message` whose original native cause is
@@ -605,12 +641,46 @@ impl RdfDiagnostic {
     /// # Errors
     /// Returns admission or allocation refusal before allocating an attachment.
     pub fn with_native_cause<S: purrdf_lex::allocation::Admission + ?Sized>(
-        mut self,
+        self,
         cause: DiagnosticCause,
         memory: &mut purrdf_lex::allocation::Memory<'_, S>,
     ) -> Result<Self, purrdf_lex::allocation::StorageError> {
+        self.with_attachment_cause(AttachmentCause::Shared(cause), memory)
+    }
+
+    /// Retain the rejected language tag and its native grammar refusal under
+    /// the same account as this diagnostic's message and location.
+    ///
+    /// # Errors
+    /// Returns storage refusal when copying the tag or attaching its cause fails.
+    pub fn with_language_tag_error<S: purrdf_lex::allocation::Admission + ?Sized>(
+        self,
+        tag: &str,
+        cause: purrdf_iri::langtag::LanguageTagError,
+        memory: &mut purrdf_lex::allocation::Memory<'_, S>,
+    ) -> Result<Self, purrdf_lex::allocation::StorageError> {
+        self.with_attachment_cause(
+            AttachmentCause::Language {
+                tag: memory.string_with_progress(tag)?,
+                cause,
+            },
+            memory,
+        )
+    }
+
+    fn with_attachment_cause<S: purrdf_lex::allocation::Admission + ?Sized>(
+        mut self,
+        cause: AttachmentCause,
+        memory: &mut purrdf_lex::allocation::Memory<'_, S>,
+    ) -> Result<Self, purrdf_lex::allocation::StorageError> {
         match &mut self.attachments {
-            Some(attachments) => attachments.cause = Some(cause),
+            Some(attachments) => {
+                if let Some(AttachmentCause::Language { tag, .. }) =
+                    attachments.cause.replace(cause)
+                {
+                    memory.release_string(tag)?;
+                }
+            }
             None => {
                 self.attachments = Some(memory.boxed(DiagnosticAttachments {
                     presentation: None,
@@ -798,7 +868,7 @@ impl From<purrdf_lex::allocation::StorageError> for RdfDiagnostic {
 impl From<purrdf_iri::IriReadError> for RdfDiagnostic {
     fn from(error: purrdf_iri::IriReadError) -> Self {
         match error {
-            purrdf_iri::IriReadError::Lexical(error) => Self::from_iri(&error),
+            purrdf_iri::IriReadError::Lexical(error) => Self::from_iri_cause(error),
             purrdf_iri::IriReadError::Storage(error) => error.into(),
         }
     }

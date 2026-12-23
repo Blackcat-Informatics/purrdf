@@ -377,20 +377,8 @@ fn parse_datacite(
         )
         .at_path(DATACITE_ARTIFACT));
     }
-    let document = crate::nesting::parse_xml(text).map_err(|error| match error {
-        crate::nesting::XmlReadError::TooDeep(depth) => ProjectionError::syntax(format!(
-            "DataCite XML nests {depth} elements deep, past the parser limit"
-        ))
-        .at_path(DATACITE_ARTIFACT),
-        crate::nesting::XmlReadError::DeclarationsUnread => {
-            ProjectionError::syntax(crate::nesting::XmlReadError::UNREAD_MESSAGE)
-                .at_path(DATACITE_ARTIFACT)
-        }
-        crate::nesting::XmlReadError::Malformed(error) => {
-            ProjectionError::syntax(format!("parse DataCite XML: {error}"))
-                .at_path(DATACITE_ARTIFACT)
-        }
-    })?;
+    let document = crate::nesting::parse_xml(text)
+        .map_err(|error| ProjectionError::xml_read("DataCite", error).at_path(DATACITE_ARTIFACT))?;
     let element_count = document.descendants().filter(Node::is_element).count();
     if element_count > config.common().policy().max_records() {
         return Err(ProjectionError::limit(format!(

@@ -14,10 +14,9 @@
 //!
 //! A refused request is thrown as a JavaScript `Error` whose `name` is the stable
 //! [`ProtocolError::name`] (e.g. `"MissingOperation"`), whose `status` is the HTTP status
-//! the refusal maps to (`400`, or the more specific `405` for a method the protocol does
-//! not bind and `415` for a `Content-Type` it does not define), and which carries
-//! `parameter` — the protocol parameter at fault — when there is one. The message is the
-//! error's own rendering. A host builds its problem document from those three fields.
+//! from [`ProtocolError::status`], and which carries `parameter` when there is one.
+//! `nativeCauseJson` exposes the structured refusal. If inspection fails,
+//! `nativeCauseJsonError` carries that failure. Keep storage errors (`500`) private.
 //!
 //! # A failed operation's problem
 //!
@@ -39,8 +38,7 @@ use purrdf_sparql_eval::protocol::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::operation::{OPTIONS_CODE, USAGE_CODE};
-use crate::query::aggregate_env_message;
+use crate::operation::{CodedError, OPTIONS_CODE, USAGE_CODE, native_json};
 
 #[wasm_bindgen]
 extern "C" {
@@ -204,6 +202,20 @@ pub struct FailureProblem {
     trip: Option<TrippedValue>,
 }
 
+impl purrdf_hash::error::StructuredError for FailureProblem {
+    purrdf_hash::error_visit! {
+        @record self { failure, failure_code, message, trip } => "sparql-protocol-problem" {
+            "failure" => Code(self.failure.code()),
+            "failure_code" => Code(&self.failure_code),
+            "message" => Message(&self.message),
+            "trip" => Value(self.trip.as_ref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |trip| purrdf_hash::error::ErrorValue::Cause(trip),
+            )),
+        }
+    }
+}
+
 impl FailureProblem {
     /// The problem for a failure reported under `code` (none: an exception nothing
     /// classified) in `message`'s words; `cancelled` when the request's own signal
@@ -363,24 +375,19 @@ impl FailureProblem {
     }
 }
 
-/// The HTTP status a protocol refusal maps to: `405 Method Not Allowed` for a method the
-/// protocol does not bind, `415 Unsupported Media Type` for a `POST` body type it does not
-/// define, and `400 Bad Request` for every other malformed request (Protocol §2.1.1,
-/// §2.2.1).
-const fn refusal_status(error: &ProtocolError) -> u16 {
-    match error {
-        ProtocolError::UnsupportedMethod { .. } => 405,
-        ProtocolError::UnsupportedContentType { .. } => 415,
-        _ => 400,
-    }
-}
-
 /// Throwable form of a [`ProtocolError`]: an `Error` with `name`, `status` and, when the
 /// error names one, `parameter`. Built only on wasm, where the host constructor exists.
 fn protocol_error(error: &ProtocolError) -> JsValue {
     let thrown = ProtocolJsError::new(&error.to_string());
     thrown.set_name(error.name());
-    thrown.set_status(refusal_status(error));
+    thrown.set_status(error.status());
+    thrown.unchecked_ref::<CodedError>().attach(
+        "nativeCauseJson",
+        "nativeCauseJsonError",
+        native_json(error)
+            .map(JsValue::from)
+            .map_err(|cause| JsError::new(&cause.to_string()).into()),
+    );
     if let Some(parameter) = error.parameter() {
         thrown.set_parameter(parameter);
     }
@@ -435,11 +442,7 @@ pub(crate) fn not_acceptable_message(kind: ResultKind) -> String {
 /// (an environment with no registered aggregates, no base IRI) and would refuse it
 /// identically.
 fn effective_text(request: &ProtocolRequest) -> Result<String, ProtocolError> {
-    let env = aggregate_env_message(None).map_err(|message| ProtocolError::MalformedOperation {
-        kind: request.kind(),
-        message,
-    })?;
-    let options = env.parser_options();
+    let options = purrdf_sparql_eval::ExtensionEnv::empty().parser_options();
     let parser = SparqlParser::new();
     let text = request.effective_text_with(&parser, options)?;
     if !request.has_dataset_parameters() {
@@ -449,7 +452,7 @@ fn effective_text(request: &ProtocolRequest) -> Result<String, ProtocolError> {
         };
         parsed.map_err(|err| ProtocolError::MalformedOperation {
             kind: request.kind(),
-            message: err.to_string(),
+            cause: err.into(),
         })?;
     }
     Ok(text)
@@ -716,14 +719,22 @@ mod tests {
     }
 
     #[test]
-    fn refusal_statuses_are_specific_where_http_has_a_status_and_400_elsewhere() {
+    fn refusal_statuses_distinguish_client_errors_from_parser_storage() {
+        let storage = purrdf_sparql_algebra::ParseError::Storage(
+            purrdf_lex::allocation::StorageError::AllocationFailed,
+        );
+        let failed = ProtocolError::MalformedOperation {
+            kind: OperationKind::Query,
+            cause: storage.into(),
+        };
+        assert_eq!(failed.status(), 500);
         let method = ProtocolRequest::parse("PUT", None, None, b"").unwrap_err();
-        assert_eq!(refusal_status(&method), 405);
+        assert_eq!(method.status(), 405);
         let media = ProtocolRequest::parse("POST", Some("text/plain"), None, b"x").unwrap_err();
-        assert_eq!(refusal_status(&media), 415);
+        assert_eq!(media.status(), 415);
         let missing = ProtocolRequest::parse("GET", None, None, b"").unwrap_err();
         assert_eq!(missing.name(), "MissingOperation");
-        assert_eq!(refusal_status(&missing), 400);
+        assert_eq!(missing.status(), 400);
         // The valid neighbours of the refused method and media type parse.
         assert!(
             ProtocolRequest::parse("POST", Some("application/sparql-query"), None, b"ASK {}")
@@ -742,7 +753,7 @@ mod tests {
         );
         let error = effective_text(&bad).unwrap_err();
         assert_eq!(error.name(), "MalformedOperation");
-        assert_eq!(refusal_status(&error), 400);
+        assert_eq!(error.status(), 400);
         let good = request(
             "POST",
             Some("application/sparql-query"),
@@ -1019,6 +1030,11 @@ mod tests {
         )
         .expect("a budget trip");
         let problem = FailureProblem::for_trip(reached);
+        let fields = purrdf_validate::native_error::to_json(&problem).unwrap();
+        assert_eq!(fields["code"], "sparql-protocol-problem");
+        let trip = &fields["fields"]["trip"]["value"];
+        assert_eq!(trip["code"], "governor-budget");
+        assert_eq!(trip["fields"]["limit"]["value"], "18446744073709551614");
         assert_eq!(problem.status(), 422);
         assert!(!problem.internal());
         let text = problem.render(None).expect("renders");

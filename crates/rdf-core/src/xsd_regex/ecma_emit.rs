@@ -21,7 +21,7 @@ pub enum Ecma262Error {
     /// The source does not belong to the supported XSD/XPath language.
     Source(XsdRegexError),
     /// Normalization rejected the translated pattern.
-    Syntax(String),
+    Syntax(purrdf_regex::Error),
     /// Emission exceeds the shared translated-pattern byte limit.
     TooLarge,
     /// The normalized expression contains a construct outside this target.
@@ -31,7 +31,7 @@ pub enum Ecma262Error {
 impl purrdf_hash::error::StructuredError for Ecma262Error {
     purrdf_hash::error_visit! {
         Source(cause) => "ecma-pattern-source" { "cause" => Cause(cause) },
-        Syntax(reason) => "ecma-pattern-syntax" { "reason" => Text(reason) },
+        Syntax(reason) => "ecma-pattern-syntax" { "reason" => Cause(reason) },
         TooLarge => "ecma-pattern-too-large" { "limit" => ByteCount(MAX_TRANSLATED_BYTES as u128) },
         Unsupported(construct) => "ecma-pattern-unsupported" { "construct" => Code(construct) },
     }
@@ -50,7 +50,10 @@ impl fmt::Display for Ecma262Error {
     }
 }
 
-impl std::error::Error for Ecma262Error {}
+purrdf_hash::error_sources!(Ecma262Error, patterns
+    Self::Source(cause)=>cause,
+    Self::Syntax(cause)=>cause,
+);
 
 /// Translate XSD/XPath source and flags to Unicode ECMA-262 source.
 ///
@@ -76,7 +79,7 @@ pub fn to_ecma_262(pattern: &str, flags: &str) -> Result<String, Ecma262Error> {
         .dot_matches_new_line(prepared.dot_all)
         .multi_line(prepared.multi_line)
         .parse(&prepared.source)
-        .map_err(|error| Ecma262Error::Syntax(error.to_string()))?;
+        .map_err(Ecma262Error::Syntax)?;
     let mut output = String::with_capacity(prepared.source.len());
     emit(&hir, &mut output, Target::Ecma)?;
     Ok(output)
@@ -445,6 +448,15 @@ mod tests {
 
     #[test]
     fn invalid_and_over_limit_sources_fail_closed() {
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_testkit::error_capture::Capture;
+        let nested = |depth| format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
+        to_ecma_262(&nested(250), "").expect("normalization at the group limit");
+        let error =
+            to_ecma_262(&nested(251), "").expect_err("one group beyond the normalization limit");
+        let cause = Capture::read(&error).child("reason");
+        assert_eq!(cause.code, "regex-syntax");
+        assert!(matches!(cause.field("offset"), ErrorValue::ByteCount(250)));
         for source in [r"(a)\1", r"\p{IsMissing}", r"(?i)a", r"[a-z-[b]c]"] {
             assert!(to_ecma_262(source, "").is_err(), "must refuse {source:?}");
         }

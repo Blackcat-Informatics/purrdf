@@ -70,7 +70,7 @@ pub(crate) use purrdf_core::vocab::rdf::LANG_STRING as RDF_LANG_STRING;
 /// Every variant is a refusal to write text that would mean something other than
 /// the value it was handed. None of them is a policy choice.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RenderError {
+pub enum RenderError {
     /// A blank node in an argument position is a non-distinguished variable, so
     /// it is free rather than ground and cannot be written as a constant.
     BlankNotGround {

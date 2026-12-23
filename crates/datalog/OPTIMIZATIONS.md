@@ -10,6 +10,9 @@ semi-naive fixpoint, chase and maintenance. See the [README](README.md) for the 
 - **Semi-naive rounds.** Each round joins against the delta, not the whole store; recursion
   such as transitive closure runs many rounds without rejoining everything
   (`benches/seminaive.rs`: `fanout`, `frame_width`, `recursion`).
+- **Guard budgets.** `GuardEvaluator::evaluate_with_charge` lets a model
+  reader reserve join steps for candidates it visits inside one invocation.
+  A refusal discards the incomplete batch before output admission.
 - **Planned joins.** `evaluate`, `evaluate_until` and `evaluate_guarded` use
   `JoinStrategy::Planned`.
 - **Parallel rounds, ordered merge.** `evaluate` runs `RoundExecution::Parallel`: rules are

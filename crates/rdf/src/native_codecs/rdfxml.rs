@@ -52,7 +52,7 @@ use super::ser_model::{
     ReifierIndex, SerGraph, SerTermKind, deterministic_blank_label_with_prefix,
 };
 use super::text_parse::LineParseMode;
-use crate::nesting::{XmlReadError, parse_xml};
+use crate::nesting::parse_xml;
 use crate::{RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfLiteral, RdfTextDirection, TermId};
 use purrdf_core::blank_label::{LabelAlphabet, is_valid_label};
 use purrdf_core::cdt_blank::BlankBinding;
@@ -196,13 +196,7 @@ pub(super) fn parse_rdfxml_document_observed(
     // The reader refuses element nesting past the parser limit, and that is also what
     // bounds the walk below: the tree it descends came from this very call, so its element
     // nesting is bounded and it needs no depth counter of its own.
-    let document = parse_xml(text).map_err(|error| match error {
-        XmlReadError::TooDeep(depth) => RDF_XML.parse_err(format!(
-            "element nesting reaches {depth} levels, past the parser limit"
-        )),
-        XmlReadError::DeclarationsUnread => RDF_XML.parse_err(XmlReadError::UNREAD_MESSAGE),
-        XmlReadError::Malformed(error) => RDF_XML.parse_err(error.to_string()),
-    })?;
+    let document = parse_xml(text).map_err(|error| RDF_XML.xml_error(error))?;
     let mut parser = RdfXmlParser {
         rows: Vec::new(),
         bnode_counter: 0,
@@ -2110,6 +2104,13 @@ mod tests {
             let error = parse_rdfxml_document(text, &mut scope(None), None)
                 .err()
                 .unwrap_or_else(|| panic!("{name}: a 20 000-deep document must be refused"));
+            let cause = purrdf_testkit::error_capture::Capture::read(&error)
+                .child("attachments")
+                .child("native_cause");
+            assert_eq!(cause.code, "rdf-xml-depth");
+            assert!(
+                matches!(cause.field("depth"), purrdf_hash::error::ErrorValue::Unsigned(depth) if depth == crate::nesting::MAX_PARSE_NESTING_DEPTH as u128 + 1)
+            );
             assert!(
                 error.message.contains("element nesting reaches"),
                 "{name}: the refusal must name the nesting, got: {}",

@@ -2161,12 +2161,12 @@ fn an_edited_plan_that_revives_a_refused_producer_is_refused_at_the_waist() {
         AdmissionError::UnsatisfiablePlacement {
             producer,
             rule,
-            detail,
+            cause,
             ..
         } => {
             assert_eq!(producer.as_str(), ex("pf/any"));
             assert_eq!(rule, "unrenderable");
-            assert!(detail.contains("embedding"), "{detail}");
+            assert!(cause.to_string().contains("embedding"), "{cause}");
         }
         other => panic!("expected UnsatisfiablePlacement, got {other:?}"),
     }

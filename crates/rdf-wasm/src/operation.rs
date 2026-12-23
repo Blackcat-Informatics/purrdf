@@ -254,6 +254,16 @@ impl JobError {
         }
     }
 
+    fn coordinate_fault(cause: purrdf_sparql_eval::EvalError) -> Self {
+        let mut error = Self::diagnostic_message(purrdf_validate::native_error::diagnostic(
+            FailureCode::HostFault.code(),
+            cause,
+            None,
+        ));
+        error.kind = JobErrorKind::Fault;
+        error
+    }
+
     /// A latched fault: the host broke the effect protocol.
     pub(crate) fn fault(message: impl Into<String>) -> Self {
         Self {
@@ -561,6 +571,30 @@ pub(crate) fn coded_error_with_cause(message: &str, code: &str, cause: Option<&s
         error.set_native_cause_json(cause);
     }
     error.into()
+}
+
+/// Publish native fields alongside an existing JavaScript code and message.
+pub(crate) fn coded_native_error(
+    message: &str,
+    code: &str,
+    cause: &dyn purrdf_hash::error::StructuredError,
+) -> JsValue {
+    attach_native_fields(coded_error(message, code), cause)
+}
+
+/// Attach inspected fields while retaining the host's original diagnostic.
+pub(crate) fn attach_native_fields(
+    error: JsValue,
+    cause: &dyn purrdf_hash::error::StructuredError,
+) -> JsValue {
+    use wasm_bindgen::JsCast;
+    let fields = native_json(cause)
+        .map(JsValue::from)
+        .map_err(|failure| JsValue::from(JsError::new(&failure.to_string())));
+    error
+        .unchecked_ref::<CodedError>()
+        .attach("nativeCauseJson", "nativeCauseJsonError", fields);
+    error
 }
 
 /// Attach a receipt without changing the original JavaScript rejection class.
@@ -890,7 +924,7 @@ fn ungoverned_query(
             .map_err(JobError::diagnostic);
         let receipt = capture
             .into_coordinates()
-            .map_err(|error| JobError::fault(error.to_string()))?;
+            .map_err(JobError::coordinate_fault)?;
         return result
             .map(|result| (result, receipt.clone()))
             .map_err(|error| {
@@ -909,7 +943,7 @@ fn ungoverned_query(
         Err(diagnostic) => {
             let receipt = capture
                 .into_coordinates()
-                .map_err(|error| JobError::fault(error.to_string()))?;
+                .map_err(JobError::coordinate_fault)?;
             Err(JobError::diagnostic(diagnostic)
                 .with_execution_receipt(purrdf_validate::query::execution_receipt_json(&receipt)))
         }
@@ -1217,9 +1251,7 @@ impl OperationInput<'_> {
                     }
                     Ok(JobOutcome::QueryRaw {
                         body: explanation.render(),
-                        coordinates: capture
-                            .coordinates()
-                            .map_err(|error| JobError::fault(error.to_string()))?,
+                        coordinates: capture.coordinates().map_err(JobError::coordinate_fault)?,
                     })
                 }
                 AsyncOperationKind::Update => {
@@ -1254,7 +1286,7 @@ impl OperationInput<'_> {
                     };
                     let receipt = capture
                         .into_coordinates()
-                        .map_err(|error| JobError::fault(error.to_string()))?;
+                        .map_err(JobError::coordinate_fault)?;
                     result.map_err(|error| {
                         error.with_execution_receipt(
                             purrdf_validate::query::execution_receipt_json(&receipt),
@@ -1310,7 +1342,7 @@ impl OperationInput<'_> {
                 Ok(receipt) => error.with_execution_receipt(
                     purrdf_validate::query::execution_receipt_json(&receipt),
                 ),
-                Err(cause) => JobError::fault(cause.to_string()),
+                Err(cause) => JobError::coordinate_fault(cause),
             }
         })
     }
@@ -1733,6 +1765,17 @@ mod tests {
         assert_eq!(fault.kind(), JobErrorKind::Fault);
         assert_eq!(failure(&fault), FailureCode::HostFault);
         assert_eq!(fault.rendered(), "resolver returned nothing");
+        let cause = purrdf_sparql_eval::EvalError::Invariant(
+            purrdf_sparql_eval::EvaluatorInvariant::CoordinateObserverPoisoned,
+        );
+        let message = cause.to_string();
+        let fault = JobError::coordinate_fault(cause);
+        assert_eq!(fault.kind(), JobErrorKind::Fault);
+        assert_eq!(failure(&fault), FailureCode::HostFault);
+        assert_eq!(fault.rendered(), message);
+        assert!(
+            matches!(fault.native_cause_json(), Ok(Some(json)) if json.contains("eval-invariant-coordinate-observer-poisoned"))
+        );
         let refused = JobError::not_acceptable("no format".to_owned());
         assert_eq!(failure(&refused), FailureCode::NotAcceptable);
         // A failure with its own words keeps its code apart from them.

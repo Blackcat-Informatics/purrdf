@@ -116,6 +116,17 @@ impl CliOutcome {
 /// A CLI-level failure, carrying its rendered message and its exit classification.
 #[derive(Debug)]
 pub enum CliError {
+    /// Check or import refusal from an authored SPARQL rule document.
+    RuleCheck {
+        path: String,
+        message: String,
+        cause: Box<purrdf::shapes::srl::SrlError>,
+    },
+    /// Original processor refusal with its rule source or XPath profile.
+    RuleEvaluation {
+        context: String,
+        cause: Box<dyn purrdf_hash::error::NativeError>,
+    },
     /// Original profile request with its command-line selection.
     ShaclProfileRequest {
         id: String,
@@ -228,6 +239,14 @@ impl CliError {
     /// The process exit code for this error's category (2 usage / 1 runtime).
     pub(crate) fn exit_code(&self) -> i32 {
         match self {
+            Self::RuleCheck { cause, .. }
+                if matches!(
+                    cause.as_ref(),
+                    purrdf::shapes::srl::SrlError::UnreachedImports { .. }
+                ) =>
+            {
+                2
+            }
             Self::WordId(error) if matches!(&**error, crate::WordIdFailure::Usage(_)) => 2,
             Self::Usage(_)
             | Self::AuthenticatedGtsPolicy(_)
@@ -242,6 +261,8 @@ impl CliError {
             | Self::Canonical { .. }
             | Self::ReceiptPublication { .. }
             | Self::Runtime(_)
+            | Self::RuleCheck { .. }
+            | Self::RuleEvaluation { .. }
             | Self::ShaclRecursion { .. }
             | Self::ContentIdentityFailed(_)
             | Self::GlobCompile(_)
@@ -268,6 +289,8 @@ purrdf_lex::variant_from!(CliError { WordId(crate::WordIdFailure) via Box::new }
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RuleCheck {message,..} => f.write_str(message),
+            Self::RuleEvaluation {context, cause} => write!(f, "{context}: {cause}"),
             Self::DocumentInput { path, cause } => write!(f, "{path}: {cause}"),
             Self::GtsInput { path, cause } => write!(f, "{path}: {cause}"),
             Self::ShapeGtsRead { resource: Some(resource), .. } => {
@@ -337,6 +360,8 @@ impl fmt::Display for CliError {
 impl std::error::Error for CliError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::RuleCheck { cause, .. } => Some(cause.as_ref()),
+            Self::RuleEvaluation { cause, .. } => Some(cause.as_ref()),
             Self::DocumentInput { cause, .. } => Some(cause),
             Self::GtsInput { cause, .. } => Some(cause.as_ref()),
             Self::ShapeGtsRead { original, .. } => Some(original.as_ref()),
@@ -463,6 +488,8 @@ purrdf_lex::variant_from!(impl [E] CliError where [E: fmt::Display] {
 
 impl purrdf_hash::error::StructuredError for CliError {
     purrdf_hash::error_visit! {
+        RuleCheck { path, message, cause } => "cli-rule-check" { "path" => Text(path), "message" => Message(message), "cause" => Cause(cause.as_ref()) },
+        RuleEvaluation { context, cause } => "cli-rule-evaluation" { "context" => Text(context), "cause" => Cause(cause.as_ref()) },
         ShaclProfileRequest { id, cause } => "cli-shacl-profile-request" {
             "id" => Text(id),
             "cause" => Cause(cause),

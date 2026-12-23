@@ -64,6 +64,7 @@
 //! terms grow longer every iteration, by the term-arena ceiling) within seconds, rather
 //! than running into the join-step limit — or, with that raised, for minutes.
 
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -92,6 +93,8 @@ use crate::rules;
 use crate::shapes::Shapes;
 use crate::shapes::link::GrammarAdmittedShapes;
 use crate::term::{NamedNode, Term, Triple};
+
+mod group;
 
 /// The explanation of one inferred triple: the rule that derived it and the facts its
 /// body matched.
@@ -454,15 +457,20 @@ where
     let _coordinates = options.coordinate_scope();
     let mut coordinates = crate::sparql::coordinates::snapshot();
     let recording = crate::sparql::coordinates::RecordingScope::enter();
+    let coordinate_failure = |error| {
+        rules::RulesError::Shapes(crate::error::ShapesError::Processor(
+            crate::error::ProcessorFailure::RuleCoordinates {
+                cause: Arc::new(error),
+            },
+        ))
+    };
     let outcome = (|| {
         let dataset_law = options.dataset_law_for(shapes);
         let program_identity = super::identity::program(set, shapes, dataset_law)?;
         coordinates.program = Some(program_identity);
         recording
             .bind_implementation(program_identity)
-            .map_err(|error| {
-                rules::RulesError::Shapes(crate::error::ShapesError::internal(error.to_string()))
-            })?;
+            .map_err(coordinate_failure)?;
         let source_rules = options.source_rules();
         coordinates.source_rules = source_rules;
         let governors = options
@@ -481,11 +489,11 @@ where
         } else {
             None
         };
-        let lowered = lower::lower::<N>(set, now.as_ref());
+        let lowered = lower::lower::<N>(set, now.as_ref())?;
         let schedule = match set.scheduling {
             Scheduling::Declared => declared_schedule(set),
             Scheduling::Stratified => {
-                super::depend::stratify(set).map_err(|e| describe(&e, set))?
+                super::depend::stratify(set).map_err(|e| schedule_failure(e, set))?
             }
         };
         let expectations: Vec<Vec<String>> = schedule
@@ -513,7 +521,7 @@ where
             ),
             None => schedule::compile_scheduled(lowered.clauses, schedule),
         }
-        .map_err(|e| describe(&e, set))?;
+        .map_err(|e| schedule_failure(e, set))?;
         coordinates.contract = Some(purrdf_hash::hex::Digest32::from(
             *program.contract_hash(&governors).digest(),
         ));
@@ -542,7 +550,7 @@ where
         if let Some(iri) = dataset_law.base_graph_iri() {
             if shapes_graph_iri.as_deref() == Some(iri) {
                 return Err(rules::RulesError::Shapes(
-                    format!("shapes graph <{iri}> conflicts with the reserved base graph").into(),
+                    crate::error::ShapesError::reserved_base_graph("shapes", iri),
                 ));
             }
             if let Some(original) = original {
@@ -554,6 +562,7 @@ where
             shape: std::marker::PhantomData,
             codec: Codec::default(),
             guards: lowered.guards,
+            callback_failure: Cell::default(),
             base,
             original,
             originals: FastSet::default(),
@@ -616,7 +625,12 @@ where
             &governors,
             stop,
         )
-        .map_err(|e| refusal(&e, set, options.limit_knobs()))?;
+        .map_err(|e| {
+            engine.callback_failure.take().map_or_else(
+                || refusal(e, set, options.limit_knobs()),
+                rules::RulesError::Shapes,
+            )
+        })?;
         let usage = evaluation.budget();
         check_stop(stop, &usage)?;
 
@@ -657,16 +671,12 @@ where
         for triple in &inferred {
             check_stop(stop, &usage)?;
             if let Err(why) = rdf_triple_check(triple) {
-                let source = explanations.get(triple).map_or_else(
-                    || "a data block".to_owned(),
-                    |explanation| format!("rule {}", explanation.rule),
-                );
-                let [s, p, o] = triple;
-                return Err(format!(
-                    "{source} put `{s} {p} {o}` in the inference graph, which is not an RDF \
-                 triple: {why}"
-                )
-                .into());
+                let origin = explanations
+                    .get(triple)
+                    .map_or(Origin::Data, |explanation| {
+                        Origin::Rule(explanation.rule.clone())
+                    });
+                return Err(InvalidTriple::refusal(origin, triple, why).into());
             }
         }
 
@@ -713,9 +723,7 @@ where
             contract: program.contract_hash(&governors).to_hex(),
         })
     })();
-    let coordinates = recording.finish(coordinates).map_err(|error| {
-        rules::RulesError::Shapes(crate::error::ShapesError::internal(error.to_string()))
-    })?;
+    let coordinates = recording.finish(coordinates).map_err(coordinate_failure)?;
     outcome
         .map(|mut inference| {
             inference.coordinates = coordinates.clone();
@@ -813,6 +821,7 @@ fn register_constants(codec: &Codec, rule: &super::ir::ElementRule) {
         for element in sequence {
             match element {
                 super::ir::Element::Pattern(triple) => pattern(codec, triple),
+                super::ir::Element::Group(group) => elements(codec, &group.pattern),
                 super::ir::Element::Negation {
                     elements: inner, ..
                 } => elements(codec, inner),
@@ -828,10 +837,10 @@ fn register_constants(codec: &Codec, rule: &super::ir::ElementRule) {
 
 /// An evaluation refusal: a passed rule-evaluation limit naming its rules (for a term
 /// limit) and the host's knob, or the described error.
-fn refusal(error: &EvalError, set: &RuleSet<'_>, knobs: &rules::LimitKnobs) -> rules::RulesError {
-    match error {
+fn refusal(error: EvalError, set: &RuleSet<'_>, knobs: &rules::LimitKnobs) -> rules::RulesError {
+    match &error {
         EvalError::Stopped { .. } => rules::RulesError::Stopped {
-            cause: Box::new(error.clone()),
+            cause: Box::new(error),
         },
         EvalError::Storage(error) => crate::error::ShapesError::Storage(*error).into(),
         EvalError::BudgetExhausted {
@@ -869,7 +878,17 @@ fn refusal(error: &EvalError, set: &RuleSet<'_>, knobs: &rules::LimitKnobs) -> r
             *report,
             knobs,
         ),
-        other => describe(other, set).into(),
+        _ => schedule_failure(error, set),
+    }
+}
+
+fn schedule_failure(error: EvalError, set: &RuleSet<'_>) -> rules::RulesError {
+    match Memory::new(&mut Resident).boxed(error) {
+        Ok(cause) => rules::RulesError::Schedule {
+            detail: describe(&cause, set),
+            cause,
+        },
+        Err(error) => crate::error::ShapesError::Storage(error).into(),
     }
 }
 
@@ -923,10 +942,15 @@ fn describe(error: &EvalError, set: &RuleSet<'_>) -> String {
 }
 
 /// An empty evaluation dataset, the one a pure expression is evaluated over.
-fn empty_data() -> Result<ShaclData, String> {
+fn empty_data() -> Result<ShaclData, crate::error::ShapesError> {
     let empty = RdfDatasetBuilder::new()
         .freeze()
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| match error.storage_error() {
+            Some(storage) => crate::error::ShapesError::Storage(storage),
+            None => crate::error::ShapesError::Processor(crate::error::ProcessorFailure::Query {
+                cause: Arc::new(error),
+            }),
+        })?;
     Ok(ShaclData::new(Arc::clone(&empty), empty, None))
 }
 
@@ -942,8 +966,20 @@ fn capture_now(
     let Some(Term::Literal(now)) = now else {
         return Err("NOW() did not evaluate to a literal".into());
     };
-    let datatype = purrdf_sparql_algebra::NamedNode::new(now.datatype_str())
-        .map_err(|e| format!("NOW() returned an invalid datatype IRI: {e}"))?;
+    let datatype =
+        purrdf_sparql_algebra::NamedNode::new(now.datatype_str()).map_err(|cause| match cause {
+            purrdf_sparql_algebra::ParseError::Storage(storage) => {
+                crate::error::ShapesError::Storage(storage)
+            }
+            other => Memory::new(&mut Resident).boxed(other).map_or_else(
+                crate::error::ShapesError::Storage,
+                |cause| {
+                    crate::error::ShapesError::Processor(
+                        crate::error::ProcessorFailure::NowDatatype(cause),
+                    )
+                },
+            ),
+        })?;
     Ok(purrdf_sparql_algebra::Literal::new_typed(
         now.value(),
         datatype,
@@ -966,6 +1002,17 @@ impl Codec {
             .entry(surface.clone())
             .or_insert_with(|| term.clone());
         surface
+    }
+
+    fn try_term(&self, surface: &str) -> Result<Term, purrdf_datalog::guard::CallbackError> {
+        Ok(self
+            .terms
+            .borrow()
+            .get(surface)
+            .ok_or_else(|| {
+                format!("internal error: the rules engine's store holds an unknown term {surface}")
+            })?
+            .try_clone()?)
     }
 
     /// The term a store surface denotes.
@@ -1058,6 +1105,9 @@ struct Engine<'r, 'a, const N: usize> {
     codec: Codec,
     /// How every guard is evaluated.
     guards: BTreeMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
+    /// Original domain failure of the synchronous guard or layer hook which
+    /// aborted this invocation of the Datalog scheduler.
+    callback_failure: Cell<Option<crate::error::ShapesError>>,
     /// The initial Core graph.
     base: Option<Arc<RdfDataset>>,
     /// The raw input before projection, when the caller supplied one.
@@ -1120,6 +1170,23 @@ impl<const N: usize> Engine<'_, '_, N>
 where
     Arity<N>: RuleShape<N>,
 {
+    /// The scheduler owns its abort signal. The engine owns the native cause
+    /// through the enclosing rule execution receipt.
+    fn callback<T>(
+        &self,
+        result: Result<T, crate::error::ShapesError>,
+    ) -> Result<T, purrdf_datalog::guard::CallbackError> {
+        result.map_err(|error| match error {
+            crate::error::ShapesError::Storage(cause) => {
+                purrdf_datalog::guard::CallbackError::Storage(cause)
+            }
+            cause => {
+                self.callback_failure.set(Some(cause));
+                purrdf_datalog::guard::CallbackError::Evaluation("rule operation failed".to_owned())
+            }
+        })
+    }
+
     /// The next execution number.
     fn mint(&self) -> u64 {
         let next = self.mints.get() + 1;
@@ -1348,17 +1415,33 @@ where
         &self,
         call: &GuardCall<'_, TermInterner, N>,
     ) -> Result<purrdf_datalog::guard::GuardRows, purrdf_datalog::guard::CallbackError> {
-        let implementation = self
-            .guards
-            .get(&(call.rule, call.site))
-            .ok_or_else(|| format!("internal error: no implementation for {}", call.site))?;
+        self.evaluate_with_charge(call, &mut || true, None)
+    }
+
+    fn evaluate_with_charge(
+        &self,
+        call: &GuardCall<'_, TermInterner, N>,
+        charge: &mut dyn FnMut() -> bool,
+        premises: Option<&mut Vec<Vec<purrdf_datalog::id::RowId>>>,
+    ) -> Result<purrdf_datalog::guard::GuardRows, purrdf_datalog::guard::CallbackError> {
+        let implementation = self.guards.get(&(call.rule, call.site)).ok_or(
+            purrdf_datalog::guard::CallbackError::Native(
+                purrdf_datalog::guard::CallbackDiagnostic::MissingImplementation {
+                    rule: call.rule,
+                    site: call.site,
+                },
+            ),
+        )?;
         match implementation {
+            GuardImpl::Sequence(plan) => {
+                call.evaluate_lexical(|inputs| self.sequence(plan, call, inputs, charge, premises))
+            }
             GuardImpl::Producer(producer) => {
-                let view = self.view(call.model)?;
+                let view = self.callback(self.view(call.model))?;
                 let mut records = self.records.borrow_mut();
                 let selection =
                     self.focus_selection(&mut records, call.rule, producer, call.model)?;
-                let triples = rules::execute_rule(
+                let triples = self.callback(rules::execute_rule(
                     &view,
                     producer.rule,
                     &producer.shapes,
@@ -1366,7 +1449,7 @@ where
                     self.shapes_graph_iri.as_deref(),
                     &mut || self.mint(),
                     selection,
-                )?;
+                ))?;
                 Ok(triples
                     .iter()
                     .map(|triple| {
@@ -1379,8 +1462,11 @@ where
             }
             GuardImpl::Filter { query, variables } => call.evaluate_lexical(|lexical| {
                 let args = self.arguments(variables, lexical)?;
-                let value =
-                    crate::sparql::eval_scalar_query_view(self.empty.sparql_view(), query, &args)?;
+                let value = self.callback(crate::sparql::eval_scalar_query_view(
+                    self.empty.sparql_view(),
+                    query,
+                    &args,
+                ))?;
                 Ok(match value {
                     Some(Term::Literal(l)) if l.value() == "true" => vec![Vec::new()],
                     _ => Vec::new(),
@@ -1392,12 +1478,12 @@ where
                     // A blank node the expression computes (`BNODE()`) is fresh per
                     // evaluation: each call mints under its own prefix.
                     let prefix = format!("{}a{}_", self.mint_prefix, self.mint());
-                    let value = crate::sparql::eval_scalar_query_view_minting(
+                    let value = self.callback(crate::sparql::eval_scalar_query_view_minting(
                         self.empty.sparql_view(),
                         query,
                         &args,
                         &prefix,
-                    )?;
+                    ))?;
                     // "If evaluating the expression in an assignment causes an error, then the
                     // current solution mapping is rejected by the assignment."
                     Ok(value.map_or_else(Vec::new, |term| {
@@ -1409,37 +1495,40 @@ where
                 let blank = Term::blank(format!("{}h{}", self.mint_prefix, self.mint()));
                 Ok(vec![vec![self.codec.surface(&blank).into()]])
             }
-            GuardImpl::SameTerm => Ok(if call.inputs[0] == call.inputs[1] {
-                vec![Vec::new()]
-            } else {
-                Vec::new()
-            }),
             GuardImpl::MatchTriple {
                 pattern,
                 inputs,
                 outputs,
             } => call.evaluate_lexical(|lexical| {
-                let term = self.codec.term(lexical[0])?;
-                let mut known: BTreeMap<&str, Term> = BTreeMap::new();
+                let term = self.codec.try_term(lexical[0])?;
+                let mut known = Row::default();
                 for (name, surface) in inputs.iter().zip(&lexical[1..]) {
-                    known.insert(name.as_str(), self.codec.term(surface)?);
+                    known.insert(name.as_str(), self.codec.try_term(surface)?)?;
                 }
-                if !match_triple(pattern, &term, &mut known) {
+                if !match_triple(pattern, &term, &mut known)? {
                     return Ok(Vec::new());
                 }
                 Ok(vec![
                     outputs
                         .iter()
-                        .map(|name| self.codec.surface(&known[name.as_str()]).into())
+                        .map(|name| {
+                            self.codec
+                                .surface(
+                                    known
+                                        .get(name)
+                                        .expect("a successful match binds every pattern variable"),
+                                )
+                                .into()
+                        })
                         .collect(),
                 ])
             }),
             GuardImpl::BuildTriple { template, inputs } => call.evaluate_lexical(|lexical| {
-                let mut known: BTreeMap<&str, Term> = BTreeMap::new();
+                let mut known = Row::default();
                 for (name, surface) in inputs.iter().zip(lexical) {
-                    known.insert(name.as_str(), self.codec.term(surface)?);
+                    known.insert(name.as_str(), self.codec.try_term(surface)?)?;
                 }
-                let term = build_triple(template, &known)?;
+                let term = self.callback(build_triple(template, &known, call.rule))?;
                 Ok(vec![vec![self.codec.surface(&term).into()]])
             }),
         }
@@ -1524,35 +1613,72 @@ where
     }
 }
 
+/// Sorted bindings give equal rows the same identity regardless of insertion order.
+#[derive(Default, PartialEq, Eq, Hash)]
+struct Row<'a>(Vec<(&'a str, Term)>);
+
+impl<'a> Row<'a> {
+    fn get(&self, name: &str) -> Option<&Term> {
+        purrdf_lex::assoc::get_sorted(&self.0, name)
+    }
+
+    fn insert(&mut self, name: &'a str, value: Term) -> Result<(), StorageError> {
+        match self.0.binary_search_by_key(&name, |(key, _)| *key) {
+            Ok(i) => self.0[i].1 = value,
+            Err(i) => {
+                Memory::new(&mut Resident).reserve_for_push(&mut self.0)?;
+                self.0.insert(i, (name, value));
+            }
+        }
+        Ok(())
+    }
+
+    fn try_clone(&self) -> Result<Self, StorageError> {
+        Memory::new(&mut Resident)
+            .try_map(&self.0, |(name, value), _| Ok((*name, value.try_clone()?)))
+            .map(Self)
+    }
+}
+
 /// Match `term` against the triple term pattern, extending `known`.
 fn match_triple<'n>(
     pattern: &'n LoweredTriple,
     term: &Term,
-    known: &mut BTreeMap<&'n str, Term>,
-) -> bool {
+    known: &mut Row<'n>,
+) -> Result<bool, StorageError> {
     let Term::Triple(triple) = term else {
-        return false;
+        return Ok(false);
     };
     let parts = [
-        triple.subject.clone(),
-        Term::NamedNode(triple.predicate.clone()),
-        triple.object.clone(),
+        triple.subject.try_clone()?,
+        Term::NamedNode(NamedNode::try_from_iri(triple.predicate.as_str())?),
+        triple.object.try_clone()?,
     ];
-    pattern
-        .0
-        .iter()
-        .zip(parts)
-        .all(|(position, value)| match position {
+    match_positions(pattern, parts, known)
+}
+
+fn match_positions<'n>(
+    pattern: &'n LoweredTriple,
+    parts: [Term; 3],
+    known: &mut Row<'n>,
+) -> Result<bool, StorageError> {
+    for (position, value) in pattern.0.iter().zip(parts) {
+        let matched = match position {
             LoweredPosition::Constant(constant) => *constant == value,
             LoweredPosition::Variable(name) => match known.get(name.as_str()) {
                 Some(bound) => *bound == value,
                 None => {
-                    known.insert(name.as_str(), value);
+                    known.insert(name, value)?;
                     true
                 }
             },
-            LoweredPosition::Triple(inner) => match_triple(inner, &value, known),
-        })
+            LoweredPosition::Triple(inner) => match_triple(inner, &value, known)?,
+        };
+        if !matched {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Build the triple term `template` denotes under `known`.
@@ -1562,24 +1688,28 @@ fn match_triple<'n>(
 /// The instantiation is not an RDF 1.2 triple term — a subject that is not an IRI or a
 /// blank node, or a predicate that is not an IRI: RDF 1.2 Concepts §3.1 "A triple term
 /// is an RDF term with the same components as an RDF triple".
-fn build_triple(template: &LoweredTriple, known: &BTreeMap<&str, Term>) -> Result<Term, String> {
-    let value = |position: &LoweredPosition| -> Result<Term, String> {
+fn build_triple(
+    template: &LoweredTriple,
+    known: &Row<'_>,
+    rule: usize,
+) -> Result<Term, crate::error::ShapesError> {
+    let value = |position: &LoweredPosition| -> Result<Term, crate::error::ShapesError> {
         match position {
             LoweredPosition::Constant(term) => Ok(term.clone()),
             LoweredPosition::Variable(name) => known.get(name.as_str()).cloned().ok_or_else(|| {
-                format!("internal error: triple-term template variable {name} is unbound")
+                crate::error::ShapesError::internal(format!(
+                    "internal error: triple-term template variable {name} is unbound"
+                ))
             }),
-            LoweredPosition::Triple(inner) => build_triple(inner, known),
+            LoweredPosition::Triple(inner) => build_triple(inner, known, rule),
         }
     };
     let subject = value(&template.0[0])?;
     let predicate = value(&template.0[1])?;
     let object = value(&template.0[2])?;
     let triple = [subject, predicate, object];
-    rdf_triple_check(&triple).map_err(|why| {
-        let [s, p, o] = &triple;
-        format!("the head builds the triple term <<( {s} {p} {o} )>>, which is not one: {why}")
-    })?;
+    rdf_triple_check(&triple)
+        .map_err(|why| InvalidTriple::refusal(Origin::Template(rule), &triple, why))?;
     let [subject, predicate, object] = triple;
     let Term::NamedNode(predicate) = predicate else {
         unreachable!("rdf_triple_check admits only an IRI predicate")
@@ -1591,30 +1721,119 @@ fn build_triple(template: &LoweredTriple, known: &BTreeMap<&str, Term>) -> Resul
     })))
 }
 
-/// Whether `triple` is an RDF 1.2 triple: RDF 1.2 Concepts §3.1, "the subject, which is
-/// an IRI or a blank node", "the predicate, which is an IRI", "the object, which is an
-/// IRI, a literal, a blank node or a triple term" — and a triple term object is itself
-/// such a triple.
-fn rdf_triple_check(triple: &[Term; 3]) -> Result<(), String> {
-    let [subject, predicate, object] = triple;
+/// The source, instantiated terms and invalid RDF position of a rule output.
+/// A nested triple term can supply the offending subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidTriple {
+    origin: Origin,
+    terms: [Term; 3],
+    why: InvalidPosition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Origin {
+    Data,
+    Rule(Term),
+    Template(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InvalidPosition {
+    Subject(Term),
+    Predicate(Term),
+}
+
+impl purrdf_hash::error::StructuredError for Origin {
+    purrdf_hash::error_visit! {
+        Data => "srl-data-block" {},
+        Rule(rule) => "srl-rule-head" { "rule" => Term(rule) },
+        Template(index) => "srl-triple-template" { "index" => Unsigned(*index as u128) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for InvalidPosition {
+    purrdf_hash::error_visit! {
+        Subject(term) => "srl-invalid-subject" { "term" => Term(term) },
+        Predicate(term) => "srl-invalid-predicate" { "term" => Term(term) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for InvalidTriple {
+    purrdf_hash::error_visit! {
+        @record self { origin, terms, why } => "srl-invalid-triple" {
+            "origin" => Record(&self.origin),
+            "subject" => Term(&self.terms[0]), "predicate" => Term(&self.terms[1]),
+            "object" => Term(&self.terms[2]), "why" => Record(&self.why),
+        }
+    }
+}
+
+impl InvalidTriple {
+    fn refusal(
+        origin: Origin,
+        terms: &[Term; 3],
+        why: InvalidPosition,
+    ) -> crate::error::ShapesError {
+        use crate::error::ShapesError;
+
+        Memory::new(&mut Resident)
+            .boxed(Self {
+                origin,
+                terms: terms.clone(),
+                why,
+            })
+            .map_or_else(ShapesError::Storage, ShapesError::RuleTriple)
+    }
+}
+
+impl std::error::Error for InvalidTriple {}
+
+impl std::fmt::Display for InvalidTriple {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [s, p, o] = &self.terms;
+        if matches!(self.origin, Origin::Template(_)) {
+            write!(
+                f,
+                "the head builds the triple term <<( {s} {p} {o} )>>, which is not one: "
+            )?;
+        } else {
+            if let Origin::Rule(rule) = &self.origin {
+                write!(f, "rule {rule}")?;
+            } else {
+                f.write_str("a data block")?;
+            }
+            write!(
+                f,
+                " put `{s} {p} {o}` in the inference graph, which is not an RDF triple: "
+            )?;
+        }
+        match &self.why {
+            InvalidPosition::Subject(subject) => write!(
+                f,
+                "its subject {subject} is not an IRI or a blank node (RDF 1.2 Concepts §3.1: \"the subject, which is an IRI or a blank node\")"
+            ),
+            InvalidPosition::Predicate(predicate) => write!(
+                f,
+                "its predicate {predicate} is not an IRI (RDF 1.2 Concepts §3.1: \"the predicate, which is an IRI\")"
+            ),
+        }
+    }
+}
+
+/// RDF 1.2 Concepts §3.1 also constrains the subject of every nested triple term.
+fn rdf_triple_check(triple: &[Term; 3]) -> Result<(), InvalidPosition> {
+    let [subject, predicate, mut object] = triple.each_ref();
     if !matches!(subject, Term::NamedNode(_) | Term::BlankNode(_)) {
-        return Err(format!(
-            "its subject {subject} is not an IRI or a blank node (RDF 1.2 Concepts §3.1: \
-             \"the subject, which is an IRI or a blank node\")"
-        ));
+        return Err(InvalidPosition::Subject(subject.clone()));
     }
     if !matches!(predicate, Term::NamedNode(_)) {
-        return Err(format!(
-            "its predicate {predicate} is not an IRI (RDF 1.2 Concepts §3.1: \"the \
-             predicate, which is an IRI\")"
-        ));
+        return Err(InvalidPosition::Predicate(predicate.clone()));
     }
-    if let Term::Triple(inner) = object {
-        rdf_triple_check(&[
-            inner.subject.clone(),
-            Term::NamedNode(inner.predicate.clone()),
-            inner.object.clone(),
-        ])?;
+    while let Term::Triple(inner) = object {
+        if !matches!(inner.subject, Term::NamedNode(_) | Term::BlankNode(_)) {
+            return Err(InvalidPosition::Subject(inner.subject.clone()));
+        }
+        object = &inner.object;
     }
     Ok(())
 }
@@ -1678,9 +1897,13 @@ where
         if expected.is_empty() {
             return Ok(Vec::new());
         }
-        let view = self.engine.view(model)?;
+        let view = self.engine.callback(self.engine.view(model))?;
         let predicates: FastSet<&str> = expected.iter().map(String::as_str).collect();
-        let triples = rules::expected_derived_triples(&view, self.engine.shapes, &predicates)?;
+        let triples = self.engine.callback(rules::expected_derived_triples(
+            &view,
+            self.engine.shapes,
+            &predicates,
+        ))?;
         Ok(triples
             .iter()
             .map(|triple| self.engine.fact(triple))

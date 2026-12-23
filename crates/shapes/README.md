@@ -54,14 +54,20 @@ every `sh:message` with its language tag and direction. Node expressions keep
 the order and multiplicity their evaluation clauses define. Rules follow SHACL
 1.2 Inference Rules: layers, orders, run-once rules, rule sets, templates,
 temporary triples and expected predicates. `purrdf_shapes::srl` parses,
-checks, stratifies and evaluates SPARQL 1.2 RL rule sets.
+checks, stratifies and evaluates SPARQL 1.2 RL rule sets under the
+[December Working Draft](https://www.w3.org/TR/2026/WD-sparql12-rl-20261222/).
+`GROUP` exports its keys and aggregate results. Each incoming solution supplies
+only its bound keys. The pattern can use `FILTER` and `SET`, and the assignments
+support `COUNT` with optional `DISTINCT`, `MIN`, `MAX` and `SUM`.
+Without `BY`, even an empty result forms a group. An aggregate error removes
+that group. A rule with a group runs once after its dependencies.
 
 Its public `srl::infer` entry retains the quad carrier and return type.
 For an explicit graph-free source, open `TripleDataset::read` and call
 `srl::infer_triples`; both the full inference dataset and
 `Inference<TripleDataset>::inferred_dataset` retain compact triple, reifier
 and annotation tables. The shared rule engine compiles three-position atoms
-and predicate-only keys for this carrier. Immutable `WHERE DATA` reads retain
+and predicate-only keys for this carrier. Immutable `WHERE GROUND` and `NOT GROUND` reads retain
 the input source independently of inferred growth, and an empty legal rule
 head publishes no fact. A latched read failure is returned as the original
 typed `SrlError::TripleSource`; opening a new read on the same frozen source
@@ -161,8 +167,8 @@ whether or not a shape uses the component.
 `sht:Validate`, 276 `sht:EvalNodeExpr`, 43 `sht:Infer` and 209 SPARQL 1.2 RL
 tests) runs. The approved and Rules lanes grade 801 cases and 801 pass,
 with an empty expected-failure ledger. The SHACL root is pinned to `b59a977a`;
-the separate SPARQL Rules root remains at `4cd46986` for its supported Working
-Draft. The SHACL EARL covers the 592 approved SHACL-root entries. The harness
+the separate SPARQL Rules root at `4cd46986` selects `srl::Draft::September2026.check`
+for its `WHERE DATA` and `NOT DATA` grammar. The SHACL EARL covers the 592 approved SHACL-root entries. The harness
 reports the 13 proposed validation cases separately.
 
 ```bash

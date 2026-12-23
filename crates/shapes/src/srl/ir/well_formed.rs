@@ -13,6 +13,15 @@ pub(super) enum Condition {
     NegatedAssignment(String),
     AssignmentRead { variable: String, read: String },
     Rebound(String),
+    InUse(String),
+    BlankBlock(String),
+    GroupKey(String),
+    AggregateRead { variable: String, read: String },
+    AggregateTarget(String),
+    DuplicateTarget(String),
+    NestedGroup,
+    GroupNegation,
+    UnsupportedGroup,
     NestedNegation,
     Exists,
 }
@@ -80,6 +89,30 @@ impl std::fmt::Display for WellFormednessError {
                 "a negation element nested inside a negation element; its body holds \
                 triple patterns and filters only",
             ),
+            Condition::InUse(variable) => {
+                write!(f, "?{variable} is already in use outside its scope")
+            }
+            Condition::BlankBlock(label) => write!(
+                f,
+                "blank node _:{label} occurs in more than one triple pattern block"
+            ),
+            Condition::GroupKey(variable) => {
+                write!(f, "group key ?{variable} is not bound by the group pattern")
+            }
+            Condition::AggregateRead { variable, read } => write!(
+                f,
+                "aggregate for ?{variable} reads ?{read} outside the group pattern"
+            ),
+            Condition::AggregateTarget(variable) => write!(
+                f,
+                "aggregate target ?{variable} is already in scope or in use"
+            ),
+            Condition::DuplicateTarget(variable) => {
+                write!(f, "duplicate aggregate target ?{variable}")
+            }
+            Condition::NestedGroup => f.write_str("a group is allowed only in the outer rule body"),
+            Condition::GroupNegation => f.write_str("a group pattern cannot contain a negation"),
+            Condition::UnsupportedGroup => f.write_str("the selected draft does not admit GROUP"),
             Condition::Exists => f.write_str(
                 "an EXISTS pattern inside a rule-element expression; SPARQL 1.2 RL expresses \
                 absence with its negation element (NOT { … })",
@@ -102,6 +135,30 @@ impl StructuredError for WellFormednessError {
                 ("srl-assignment-unbound", Some(variable), Some(read))
             }
             Condition::Rebound(variable) => ("srl-assignment-rebound", Some(variable), None),
+            Condition::InUse(variable) => ("srl-variable-in-use", Some(variable), None),
+            Condition::BlankBlock(label) => {
+                visitor.variant("srl-blank-block");
+                visitor.value(Some("label"), ErrorValue::Text(label));
+                visitor.value(
+                    Some("rule"),
+                    self.0
+                        .rule
+                        .as_ref()
+                        .map_or(ErrorValue::Absent, |rule| ErrorValue::Term(rule)),
+                );
+                return;
+            }
+            Condition::GroupKey(variable) => ("srl-group-key-unbound", Some(variable), None),
+            Condition::AggregateRead { variable, read } => {
+                ("srl-aggregate-unbound", Some(variable), Some(read))
+            }
+            Condition::AggregateTarget(variable) => ("srl-aggregate-rebound", Some(variable), None),
+            Condition::DuplicateTarget(variable) => {
+                ("srl-aggregate-duplicate", Some(variable), None)
+            }
+            Condition::NestedGroup => ("srl-nested-group", None, None),
+            Condition::GroupNegation => ("srl-group-negation", None, None),
+            Condition::UnsupportedGroup => ("srl-group-unsupported", None, None),
             Condition::NestedNegation => ("srl-nested-negation", None, None),
             Condition::Exists => ("srl-expression-exists", None, None),
         };

@@ -1900,11 +1900,14 @@ export type ProtocolFormat =
  * The `Error` `SparqlProtocolRequest` throws for a request that is not a SPARQL 1.1
  * Protocol operation: `name` is the refusal's stable identifier (e.g.
  * `"MissingOperation"`, `"UnsupportedContentType"`, `"MalformedOperation"`), `status`
- * the HTTP status it maps to (`405` for a method, `415` for a `Content-Type`, `400`
+ * the HTTP status it maps to (`500` for storage failure, `405` for a method, `415` for a `Content-Type`, `400`
  * otherwise), and `parameter` the protocol parameter at fault, when there is one.
  */
 export interface SparqlProtocolError extends Error {
-  readonly status: 400 | 405 | 415;
+  readonly status: 400 | 405 | 415 | 500;
+  /** Typed protocol fields, or the secondary failure while capturing them. */
+  readonly nativeCauseJson?: string;
+  readonly nativeCauseJsonError?: unknown;
   readonly parameter?: string;
 }
 

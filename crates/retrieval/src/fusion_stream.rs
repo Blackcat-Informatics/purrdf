@@ -3237,11 +3237,12 @@ impl<'p, S: RankedStream> FusionStream<'p, S> {
             if settlement.attestation != self.announced[index] {
                 return Err(ProtocolError::AttestationMoved {
                     stratum: self.streams[index].0.as_str().to_owned(),
-                    reason: format!(
-                        "announced {:?} before the first row, settled {:?} when the read \
-                         stopped",
-                        self.announced[index], settlement.attestation
-                    ),
+                    reason: crate::WitnessError::changed(
+                        &self.announced[index],
+                        &settlement.attestation,
+                        None,
+                        &self.workspace,
+                    )?,
                 }
                 .into());
             }

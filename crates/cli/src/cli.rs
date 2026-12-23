@@ -2597,6 +2597,7 @@ pub(crate) struct RulesArgs {
     pub rule_dataset_law: Option<CliRuleDatasetLaw>,
     pub srl: Option<String>,
     pub srl_base: Option<String>,
+    pub srl_draft: CliSrlDraft,
     pub import: Vec<String>,
     pub check: Option<CliSrlCheckLevel>,
     #[allow(clippy::option_option)]
@@ -2655,6 +2656,10 @@ Arg::new("srl_base", Kind::Value, "IRI", "Base IRI the rule set's relative IRI r
                 .long("srl-base")
                 .requires(&["srl"])
                 .checked(|raw| parse_base_iri(raw).map(drop)),
+Arg::new("srl_draft", Kind::Value, "DRAFT", "Select the SPARQL Rules grammar and scope for the rule set and every import. Defaults to 2026-12-22.")
+                .long("srl-draft")
+                .requires(&["srl"])
+                .choice::<CliSrlDraft>(),
 Arg::new("import", Kind::Multiple, "IRI=FILE", "Resolve an import of the rule source to a LOCAL document: an `owl:imports` of\nthe shapes graph, or an `IMPORTS` of the SPARQL 1.2 RL rule set. Repeatable and\nfollowed transitively. PurRDF fetches nothing, so an import no pair resolves is\nrefused by name (exit 1), and a pair the imports never reach is refused as\nunused (exit 2).")
                 .long("import"),
 Arg::new("check", Kind::Optional, "LEVEL", "Check the `--srl` rule set and evaluate NOTHING: no data graph is read and no\nrule runs. `LEVEL` is how far the check goes, each level including the ones\nbefore it: `syntax` (the SPARQL 1.2 RL grammar, the rule set and every document\nits imports read), `well-formed` (every rule, imported ones included, is well\nformed) or `stratified` (the combined rule set can be stratified — every static\ncheck a run applies before it evaluates). Bare `--check` is `--check=stratified`.\nOn success one summary line goes to stdout; a refusal names the stage and exits 1.\nThe data-graph, output, proof and limit flags configure an evaluation, which a\ncheck does not run, so they are refused beside it.")
@@ -2721,6 +2726,7 @@ Arg::new("output", Kind::Positional, "OUT", "Output path `OUT`, or `-` for stdou
             rule_dataset_law: m.choice::<CliRuleDatasetLaw>("rule_dataset_law")?,
             srl: m.opt_string("srl")?,
             srl_base: m.parsed("srl_base", parse_base_iri)?,
+            srl_draft: m.choice::<CliSrlDraft>("srl_draft")?.unwrap_or_default(),
             import: m.strings("import")?,
             check: m.choice::<CliSrlCheckLevel>("check")?,
             explain: m.opt_opt_path("explain"),
@@ -3565,6 +3571,26 @@ impl CliRuleDatasetLaw {
         match self {
             Self::Legacy => purrdf::shapes::RuleDatasetLaw::Legacy,
             Self::Shacl12Ed20261123 => purrdf::shapes::RuleDatasetLaw::Shacl12Ed20261123,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CliSrlDraft(pub(crate) purrdf::shapes::srl::Draft);
+
+impl ValueChoice for CliSrlDraft {
+    const NAMES: &'static [&'static str] = &["2026-12-22", "2026-09-19"];
+    const DOCS: &'static [&'static str] = &[
+        "Use GROUND, grouping and localized blank nodes",
+        "Use the historical DATA qualifier",
+    ];
+
+    fn from_choice(raw: &str) -> Option<Self> {
+        use purrdf::shapes::srl::Draft;
+        match raw {
+            "2026-12-22" => Some(Self(Draft::December2026)),
+            "2026-09-19" => Some(Self(Draft::September2026)),
+            _ => None,
         }
     }
 }

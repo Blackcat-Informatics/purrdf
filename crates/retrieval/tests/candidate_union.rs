@@ -838,6 +838,13 @@ fn an_actual_partial_native_failure_keeps_its_rank_and_healthy_sibling_evidence(
     assert_eq!(failed.rows_materialised, Some(1));
     assert_eq!(failed.rows_emitted, Some(1));
     assert!(!failed.receipt_verified && !failed.completed_prefix);
+    let error = failed.read_error.as_ref().expect("partial read refusal");
+    let reason = purrdf_testkit::error_capture::Capture::read(error).child("reason");
+    assert_eq!(reason.code, "ranked-stream-invocation");
+    assert!(matches!(
+        reason.child("cause").field("message"),
+        purrdf_hash::error::ErrorValue::Message("native candidate test producer refused")
+    ));
     assert!(matches!(
         failed.read_error,
         Some(ProtocolError::ReadFailed { rows_before: 1, .. })

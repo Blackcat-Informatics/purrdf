@@ -738,9 +738,22 @@ fn the_nesting_bound_is_one_thousand_and_twenty_four() {
             graph.opaque_items.is_empty(),
             "the refused item is judged by no grammar"
         );
-        graph
+        let item = graph
             .item_refusal
-            .expect("the read ends at the depth refusal")
+            .expect("the read ends at the depth refusal");
+        let error = graph
+            .into_complete_rdf()
+            .expect_err("the refused suffix precludes a complete fold");
+        let fields = purrdf_testkit::error_capture::Capture::read(&error).child("failure");
+        assert_eq!(fields.code, "gts-v2-read-nesting-bound");
+        assert!(
+            matches!(fields.field("boundary"),purrdf_hash::error::ErrorValue::ByteCount(value) if value==item.boundary as u128)
+        );
+        assert!(matches!(
+            fields.field("length"),
+            purrdf_hash::error::ErrorValue::ByteCount(1)
+        ));
+        item
     };
     let deep = nested_item_file(1025);
     let refused = refusal(read(&deep, ReadCapacity::default()).unwrap());

@@ -180,10 +180,18 @@ impl PurrdfError {
         }
     }
 
-    fn native_shacl(error: impl purrdf_lex::error::NativeError + 'static) -> Self {
-        let diagnostic = purrdf_validate::native_error::diagnostic("shapes-refused", error, None);
+    pub(crate) fn native_shacl(error: impl purrdf_lex::error::NativeError + 'static) -> Self {
+        Self::native(PurrdfStatus::ParseError, "shapes-refused", error)
+    }
+
+    pub(crate) fn native(
+        status: PurrdfStatus,
+        code: &str,
+        error: impl purrdf_lex::error::NativeError + 'static,
+    ) -> Self {
+        let diagnostic = purrdf_validate::native_error::diagnostic(code, error, None);
         let message = diagnostic.message.clone();
-        Self::from_owned_diagnostic_with_message(PurrdfStatus::ParseError, diagnostic, &message)
+        Self::from_owned_diagnostic_with_message(status, diagnostic, &message)
     }
 
     pub(crate) fn complete(error: purrdf_rs::shapes::report::CompleteValidationError) -> Self {

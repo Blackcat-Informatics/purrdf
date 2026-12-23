@@ -2206,7 +2206,7 @@ pub fn flatten_expanded(
 /// Validate `iri` as an absolute IRI and return the native term.
 fn validated_iri_term(iri: &str) -> Result<RdfTerm, RdfDiagnostic> {
     purrdf_sparql_algebra::NamedNode::new(iri.to_owned())
-        .map_err(|source| decode(source.to_string()))?;
+        .map_err(|source| RdfDiagnostic::from_native_cause("native-jsonld-decode", source))?;
     Ok(RdfTerm::iri(iri))
 }
 

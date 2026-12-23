@@ -787,7 +787,7 @@ pub(crate) fn shape_gts_limit(error: &CliError) -> Option<&'static str> {
         }
         if let Some(failure) = cause.downcast_ref::<ReadFailure>() {
             match failure {
-                ReadFailure::ItemCapacity(_) => return Some(GtsReadResource::Items.label()),
+                ReadFailure::ItemCapacity { .. } => return Some(GtsReadResource::Items.label()),
                 ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(_)) => {
                     return Some(GtsReadResource::TotalDecodedBytes.label());
                 }

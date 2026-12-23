@@ -31,7 +31,7 @@ use super::codec::RdfCodec;
 use super::media_type::NativeRdfFormat;
 use super::ser_model::{SerGraph, SerTerm, SerTermKind};
 use super::text_parse::LineParseMode;
-use crate::nesting::{XmlReadError, parse_xml};
+use crate::nesting::parse_xml;
 use crate::{RdfDataset, RdfDiagnostic, RdfLiteral};
 use purrdf_core::blank_label::{LabelAlphabet, is_valid_label};
 
@@ -87,13 +87,7 @@ pub(super) fn parse_trix_to_dataset(
     base: &purrdf_iri::BaseScope,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    let document = parse_xml(text).map_err(|error| match error {
-        XmlReadError::TooDeep(depth) => TRIX.parse_err(format!(
-            "element nesting reaches {depth} levels, past the parser limit"
-        )),
-        XmlReadError::DeclarationsUnread => TRIX.parse_err(XmlReadError::UNREAD_MESSAGE),
-        XmlReadError::Malformed(error) => TRIX.parse_err(error.to_string()),
-    })?;
+    let document = parse_xml(text).map_err(|error| TRIX.xml_error(error))?;
     let root = document.root_element();
     if !is_trix(root, "TriX") {
         return Err(TRIX.parse_err("document root is not a <TriX> element"));

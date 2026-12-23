@@ -467,22 +467,8 @@ fn manifest_roots(root: &Path) -> Vec<(PathBuf, Root12)> {
 /// reachability and listed-ness guards, and [`W3C12_SHACL_ROOT_APPROVED`] in the module docs.
 pub fn shacl12_cases() -> Vec<Case12> {
     let root = shacl12_root();
-    let mut cases: Vec<Case12> = Vec::new();
-    for (manifest, discovered_by) in manifest_roots(&root) {
-        walk_manifest(&manifest, &mut |g, entry, manifest_path| {
-            cases.push(parse_case(g, entry, manifest_path, &root, discovered_by));
-        });
-    }
-
-    let mut ids: BTreeSet<&str> = BTreeSet::new();
-    for case in &cases {
-        assert!(
-            ids.insert(case.id.as_str()),
-            "two SHACL 1.2 entries share the id {}",
-            case.id
-        );
-    }
-
+    let cases = cases_for(&root, manifest_roots(&root));
+    let ids = cases.iter().map(|case| case.id.as_str()).collect();
     every_manifest_and_every_test_is_reached(&root, &ids);
 
     let mut by_type: BTreeMap<String, usize> = BTreeMap::new();
@@ -533,6 +519,40 @@ fn entry_id(entry_iri: &str, manifest_path: &Path, root: &Path) -> String {
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| panic!("entry IRI {entry_iri} has no local name"));
     format!("{}/{local}", dir.display())
+}
+
+/// Read the SPARQL Rules manifest from a SHACL 1.2 suite's absolute tests directory.
+///
+/// # Panics
+///
+/// Panics if a manifest cannot be read or decoded, an entry is malformed,
+/// or two entries have the same identifier.
+pub fn external_rules(root: &Path) -> Vec<Case12> {
+    cases_for(
+        root,
+        [(
+            root.join("sparql-rl/manifest-sparql-rl.ttl"),
+            Root12::SparqlRl,
+        )],
+    )
+}
+
+fn cases_for(root: &Path, manifests: impl IntoIterator<Item = (PathBuf, Root12)>) -> Vec<Case12> {
+    let mut cases = Vec::new();
+    for (manifest, discovered_by) in manifests {
+        walk_manifest(&manifest, &mut |g, entry, path| {
+            cases.push(parse_case(g, entry, path, root, discovered_by));
+        });
+    }
+    let mut ids = BTreeSet::new();
+    for case in &cases {
+        assert!(
+            ids.insert(case.id.as_str()),
+            "two SHACL 1.2 entries share the id {}",
+            case.id
+        );
+    }
+    cases
 }
 
 /// The test-type IRIs of an entry.

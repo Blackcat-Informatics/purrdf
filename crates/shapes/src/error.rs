@@ -48,6 +48,8 @@ use crate::imports::ShapesImportError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ShapesError {
+    /// An RDF or IRI validation failure with the original diagnostic and cause.
+    Rdf(Box<purrdf_core::RdfDiagnostic>),
     /// Original shape-file discovery or read failure, including its native path and cause.
     ShapeFiles(Box<crate::shape_union::ShapeFilesError>),
     /// Original native aggregate, environment or function-binding failure.
@@ -58,7 +60,9 @@ pub enum ShapesError {
     RulesEntailment(Box<Self>),
     /// Original rule well-formedness condition and operands.
     RuleWellFormedness(crate::srl::ir::WellFormednessError),
-    /// Original rule-set or processor admission operands.
+    /// An instantiated head or data triple that cannot enter an RDF graph.
+    RuleTriple(Box<crate::srl::InvalidTriple>),
+    /// Original rule source, check level, rule set or processor admission operands.
     RuleAdmission(crate::rules::RuleAdmissionError),
     /// Original explicit profile request failure.
     ProfileRequest(crate::profile::ProfileRequestError),
@@ -122,6 +126,8 @@ impl purrdf_hash::error::StructuredError for ShapesError {
         SparqlOperation(cause) => "shapes-sparql-operation" { "cause" => Cause(cause.as_ref()) },
         ViewAdmission(cause) => "shapes-view-admission" { "cause" => Cause(cause) },
         ProfileRequest(cause) => "shapes-profile-request" { "cause" => Cause(cause) },
+        Rdf(cause) => "shapes-rdf" { "cause" => Cause(cause.as_ref()) },
+        RuleTriple(cause) => "shapes-rule-triple" { "cause" => Cause(cause.as_ref()) },
         RuleAdmission(cause) => "shapes-rule-admission" { "cause" => Cause(cause) },
         Srl(cause) => "shapes-srl" { "cause" => Cause(cause.as_ref()) },
         RulesEntailment(cause) => "shapes-rules-entailment" { "cause" => Cause(cause.as_ref()) },
@@ -196,6 +202,8 @@ impl ShapesError {
             | Self::SparqlOperation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -234,6 +242,8 @@ impl ShapesError {
             | Self::SparqlOperation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -272,6 +282,8 @@ impl ShapesError {
             | Self::SparqlOperation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -310,6 +322,8 @@ impl ShapesError {
             | Self::SparqlOperation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -348,6 +362,8 @@ impl ShapesError {
             | Self::SparqlOperation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -386,6 +402,8 @@ impl ShapesError {
             | Self::SparqlOperation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -436,6 +454,8 @@ impl ShapesError {
             | Self::Selector(_)
             | Self::Binding(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::SparqlCall(_) => FailureClass::Evaluation,
@@ -506,6 +526,8 @@ impl ShapesError {
             | Self::SparqlOperation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -523,6 +545,8 @@ impl ShapesError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProcessorFailure {
+    /// The datatype of the evaluator's NOW literal is invalid.
+    NowDatatype(Box<purrdf_sparql_algebra::ParseError>),
     /// The stack floor needed for a processing frame could not be measured.
     UnknownStackFloor {
         /// The processing operation whose next frame was refused.
@@ -595,6 +619,11 @@ pub enum ProcessorFailure {
         /// The engine's diagnostic.
         what: String,
     },
+    /// Rule coordinate recording failed during program binding or publication.
+    RuleCoordinates {
+        /// The original evaluator invariant failure.
+        cause: std::sync::Arc<purrdf_sparql_eval::EvalError>,
+    },
     /// The dated query law refused a query. The refusal is also recorded on the request's
     /// law runtime, which the dated entry re-reports as the typed cause; the call that met it
     /// has no SPARQL-error reading, because the query was never admitted to run.
@@ -649,6 +678,7 @@ impl purrdf_hash::error::StructuredError for ProcessorFailure {
     purrdf_hash::error_visit! {
         UnknownStackFloor { construct, cause } => "shapes-processor-stack-floor" { "construct" => Code(construct), "cause" => Cause(cause) },
         ExpressionStackMargin => "shapes-processor-expression-stack" {},
+        NowDatatype(cause)=>"shapes-processor-now-datatype"{"cause"=>Cause(cause.as_ref())},
         CallStackMargin { iri } => "shapes-processor-call-stack" { "iri" => Iri(iri) },
         ReentryStackMargin { shape } => "shapes-processor-reentry-stack" { "shape" => Term(shape.as_ref()) },
         ValidationStackMargin { shape } => "shapes-processor-validation-stack" { "shape" => Term(shape.as_ref()) },
@@ -671,6 +701,7 @@ impl purrdf_hash::error::StructuredError for ProcessorFailure {
             "shape" => Term(shape), "focus" => Term(focus.as_ref()),
         },
         Internal { what } => "shapes-processor-internal" { "what" => Text(what) },
+        RuleCoordinates { cause } => "shapes-processor-rule-coordinates" { "cause" => Cause(cause.as_ref()) },
         Admission { cause } => "shapes-processor-admission" { "cause" => Cause(cause.as_ref()) },
         Query { cause } => "shapes-processor-query" { "cause" => Cause(cause.as_ref()) },
     }
@@ -744,6 +775,10 @@ impl fmt::Display for ProcessorFailure {
                 "recursive node expression detected: shape {shape} re-entered for focus {focus}"
             ),
             Self::Internal { what } => f.write_str(what),
+            Self::NowDatatype(cause) => {
+                write!(f, "NOW() returned an invalid datatype IRI: {cause}")
+            }
+            Self::RuleCoordinates { cause } => cause.fmt(f),
             Self::Admission { cause } => cause.fmt(f),
             Self::Query { cause } => write!(f, "query evaluation error: {cause}"),
         }
@@ -754,6 +789,8 @@ impl std::error::Error for ProcessorFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::UnknownStackFloor { cause, .. } => Some(cause),
+            Self::RuleCoordinates { cause } => Some(cause.as_ref()),
+            Self::NowDatatype(cause) => Some(cause.as_ref()),
             Self::Admission { cause } => Some(cause.as_ref()),
             Self::Query { cause } => Some(cause.as_ref()),
             _ => None,
@@ -791,6 +828,8 @@ impl fmt::Display for ShapesError {
             Self::Binding(error) => error.fmt(f),
             Self::ViewAdmission(error) => error.fmt(f),
             Self::ProfileRequest(error) => error.fmt(f),
+            Self::Rdf(error) => error.fmt(f),
+            Self::RuleTriple(error) => error.fmt(f),
             Self::RuleAdmission(error) => error.fmt(f),
             Self::RuleWellFormedness(error) => error.fmt(f),
             Self::SparqlCall(error) => error.fmt(f),
@@ -826,6 +865,8 @@ impl std::error::Error for ShapesError {
             Self::Binding(error) => Some(error),
             Self::ViewAdmission(error) => Some(error),
             Self::ProfileRequest(error) => Some(error),
+            Self::Rdf(error) => Some(error.as_ref()),
+            Self::RuleTriple(error) => Some(error.as_ref()),
             Self::RuleAdmission(error) => Some(error),
             Self::RuleWellFormedness(error) => Some(error),
             Self::SparqlCall(error) => Some(error.as_ref()),
@@ -1392,20 +1433,16 @@ purrdf_lex::variant_from!(ShapesError {
     Processor(ProcessorFailure),
 });
 
-impl From<ShapesError> for purrdf_datalog::guard::CallbackError {
-    fn from(error: ShapesError) -> Self {
-        match error {
-            ShapesError::Storage(error) => Self::Storage(error),
-            error => Self::Evaluation(error.to_string()),
-        }
-    }
-}
-
 impl From<purrdf_core::RdfDiagnostic> for ShapesError {
     fn from(error: purrdf_core::RdfDiagnostic) -> Self {
-        error
-            .storage_error()
-            .map_or_else(|| Self::Invalid(error.to_string()), Self::Storage)
+        error.storage_error().map_or_else(
+            || {
+                purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .boxed(error)
+                    .map_or_else(Self::Storage, Self::Rdf)
+            },
+            Self::Storage,
+        )
     }
 }
 
@@ -1413,7 +1450,9 @@ impl From<purrdf_iri::IriReadError> for ShapesError {
     fn from(error: purrdf_iri::IriReadError) -> Self {
         match error {
             purrdf_iri::IriReadError::Storage(error) => Self::Storage(error),
-            error @ purrdf_iri::IriReadError::Lexical(_) => Self::Invalid(error.to_string()),
+            purrdf_iri::IriReadError::Lexical(cause) => {
+                purrdf_core::RdfDiagnostic::from_iri_cause(cause).into()
+            }
         }
     }
 }

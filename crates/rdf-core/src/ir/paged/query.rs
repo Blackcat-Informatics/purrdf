@@ -223,6 +223,15 @@ pub enum PagedQueryError {
         /// Provider diagnostic detail.
         message: String,
     },
+    /// A page request exceeded the provider's table.
+    OutOfRange(PageFault),
+    /// A materialized page could not be summarized.
+    Summary {
+        /// The requested page.
+        page: PageId,
+        /// Original summary refusal.
+        cause: super::PageSummaryError,
+    },
     /// Materialized data or metadata violated the sealed page contract.
     InvalidData {
         /// The requested page.
@@ -304,6 +313,7 @@ impl PagedQueryError {
 impl purrdf_hash::error::StructuredError for PagedQueryError {
     purrdf_hash::error_visit! {
         RangeStorage(cause) => "paged-query-range-storage" { "cause" => Cause(cause) },
+        OutOfRange(cause) => "paged-query-out-of-range" { "cause" => Cause(cause) },
         PageCountMismatch { expected, actual } => "paged-query-page-count-mismatch" {
             "expected" => Unsigned(u128::from(*expected)), "actual" => Unsigned(u128::from(*actual)),
         },
@@ -334,6 +344,9 @@ impl purrdf_hash::error::StructuredError for PagedQueryError {
         Stopped { page, cause, message } => "paged-query-stopped" {
             "page" => Unsigned(u128::from(page.0)), "cause" => Record(cause), "message" => Text(message),
         },
+        Summary{page,cause}=>"paged-query-summary"{
+            "page"=>Unsigned(u128::from(page.0)),"cause"=>Cause(cause),
+        },
         InvalidData { page, message } => "paged-query-invalid-data" {
             "page" => Unsigned(u128::from(page.0)), "message" => Text(message),
         },
@@ -343,6 +356,7 @@ impl purrdf_hash::error::StructuredError for PagedQueryError {
 impl From<PageFault> for PagedQueryError {
     fn from(fault: PageFault) -> Self {
         match fault.kind {
+            PageFaultKind::OutOfRange { .. } => Self::OutOfRange(fault),
             PageFaultKind::Provider => Self::Provider {
                 page: fault.page,
                 message: fault.message,
@@ -357,6 +371,13 @@ impl From<PageFault> for PagedQueryError {
                 cause,
                 message: fault.message,
             },
+            PageFaultKind::Summary(super::PageSummaryError::Storage(cause)) => {
+                Self::RangeStorage(cause)
+            }
+            PageFaultKind::Summary(cause) => Self::Summary {
+                page: fault.page,
+                cause,
+            },
             PageFaultKind::InvalidData => Self::InvalidData {
                 page: fault.page,
                 message: fault.message,
@@ -369,6 +390,7 @@ impl std::fmt::Display for PagedQueryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RangeStorage(error) => error.fmt(f),
+            Self::OutOfRange(error) => error.fmt(f),
             Self::PageCountMismatch { expected, actual } => write!(
                 f,
                 "provider page count changed: expected {expected}, got {actual}"
@@ -435,6 +457,9 @@ impl std::fmt::Display for PagedQueryError {
                     page.0
                 )
             }
+            Self::Summary { page, cause } => {
+                write!(f, "invalid data materializing page {}: {cause}", page.0)
+            }
             Self::InvalidData { page, message } => {
                 write!(f, "invalid data materializing page {}: {message}", page.0)
             }
@@ -446,6 +471,8 @@ impl std::error::Error for PagedQueryError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::RangeStorage(error) => Some(error),
+            Self::OutOfRange(error) => Some(error),
+            Self::Summary { cause, .. } => Some(cause),
             Self::SourceSnapshot { error, .. } => Some(error.as_ref()),
             Self::ProviderRead { cause, .. } => Some(cause.error()),
             _ => None,
@@ -856,15 +883,8 @@ impl<'dataset> PagedQueryView<'dataset> {
         // the process.
         let digest =
             PageSummary::digest_of(&materialization.dataset).map_err(|error| match error {
-                super::summary::SummarySealError::Contents(defect) => {
-                    PagedQueryError::InvalidData {
-                        page: id,
-                        message: defect.to_string(),
-                    }
-                }
-                super::summary::SummarySealError::Storage(error) => {
-                    PagedQueryError::RangeStorage(error)
-                }
+                super::PageSummaryError::Storage(error) => PagedQueryError::RangeStorage(error),
+                cause => PagedQueryError::Summary { page: id, cause },
             })?;
         let sealed = slot.translation.summary();
         if digest != sealed.digest() {

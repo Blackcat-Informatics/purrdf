@@ -488,11 +488,20 @@ pub struct LinkmlPackage {
 }
 
 /// A malformed LinkML configuration, document, or projection input.
-/// Native loss and schema-import causes remain owned beyond the caller's inputs.
+/// Native catalog, loss and schema-import causes remain owned beyond the caller's inputs.
 #[derive(Debug, Clone)]
-pub struct LinkmlError {
-    detail: String,
-    cause: Option<LinkmlCause>,
+pub struct LinkmlError(LinkmlFailure);
+
+#[derive(Debug, Clone)]
+enum LinkmlFailure {
+    Context {
+        detail: String,
+        cause: Option<LinkmlCause>,
+    },
+    Catalog {
+        cause: crate::SchemaCatalogError,
+        rendered: std::sync::OnceLock<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -502,22 +511,42 @@ enum LinkmlCause {
     StackFloor(purrdf_stack::FloorError),
 }
 
-purrdf_lex::constructors! {
-    impl LinkmlError {
-        /// An authored LinkML refusal with verbatim presentation.
-        pub fn new(detail) -> Self { cause: None };
+impl From<crate::SchemaCatalogError> for LinkmlError {
+    fn from(cause: crate::SchemaCatalogError) -> Self {
+        Self(LinkmlFailure::Catalog {
+            cause,
+            rendered: std::sync::OnceLock::new(),
+        })
     }
 }
 
 impl LinkmlError {
+    /// An authored LinkML refusal with verbatim presentation.
+    pub fn new(detail: impl Into<String>) -> Self {
+        Self(LinkmlFailure::Context {
+            detail: detail.into(),
+            cause: None,
+        })
+    }
+
     /// The original human-readable context, verbatim.
+    /// Catalog failures cache the rendering on the first call.
     #[must_use]
     pub fn detail(&self) -> &str {
-        &self.detail
+        match &self.0 {
+            LinkmlFailure::Context { detail, .. } => detail,
+            LinkmlFailure::Catalog { cause, rendered } => {
+                rendered.get_or_init(|| cause.to_string())
+            }
+        }
     }
 
     fn native_cause(&self) -> Option<&(dyn purrdf_lex::error::NativeError + 'static)> {
-        match &self.cause {
+        let cause = match &self.0 {
+            LinkmlFailure::Catalog { cause, .. } => return Some(cause),
+            LinkmlFailure::Context { cause, .. } => cause,
+        };
+        match cause {
             Some(LinkmlCause::Loss(cause)) => Some(cause.as_ref()),
             Some(LinkmlCause::Import(cause)) => Some(cause.as_ref()),
             Some(LinkmlCause::StackFloor(cause)) => Some(cause),
@@ -526,50 +555,62 @@ impl LinkmlError {
     }
 
     fn import(cause: crate::schema_import::SchemaImportError) -> Self {
-        Self {
+        Self(LinkmlFailure::Context {
             detail: format!("LinkML import model: {cause}"),
             cause: Some(LinkmlCause::Import(Box::new(cause))),
-        }
+        })
     }
 
     fn stack_floor(detail: std::fmt::Arguments<'_>, cause: purrdf_stack::FloorError) -> Self {
-        Self {
+        Self(LinkmlFailure::Context {
             detail: format!("{detail}: {cause}"),
             cause: Some(LinkmlCause::StackFloor(cause)),
-        }
+        })
     }
 }
 
 impl From<::purrdf_rdf::LossSoundnessError<&str>> for LinkmlError {
     fn from(cause: ::purrdf_rdf::LossSoundnessError<&str>) -> Self {
-        Self {
+        Self(LinkmlFailure::Context {
             detail: cause.to_string(),
             cause: Some(LinkmlCause::Loss(Box::new(cause.into_owned()))),
-        }
+        })
     }
 }
 
 impl PartialEq for LinkmlError {
     fn eq(&self, other: &Self) -> bool {
-        self.detail == other.detail
+        self.detail() == other.detail()
     }
 }
 impl Eq for LinkmlError {}
 
 impl std::fmt::Display for LinkmlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.detail)
+        match &self.0 {
+            LinkmlFailure::Context { detail, .. } => f.write_str(detail),
+            LinkmlFailure::Catalog { cause, .. } => cause.fmt(f),
+        }
     }
 }
 
 purrdf_hash::error_sources!(LinkmlError, native native_cause);
 
 impl purrdf_lex::error::StructuredError for LinkmlError {
-    purrdf_hash::error_visit! {
-        @record self { detail, cause } => "message-LinkmlError" {
-            "detail" => Text(&self.detail),
-            "cause" => Value(self.native_cause().map_or(purrdf_lex::error::ErrorValue::Absent, |cause| purrdf_lex::error::ErrorValue::Cause(cause))),
+    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+        use purrdf_hash::error::ErrorValue;
+        match &self.0 {
+            LinkmlFailure::Context { detail, .. } => {
+                visitor.variant("message-LinkmlError");
+                visitor.value(Some("detail"), ErrorValue::Text(detail));
+            }
+            LinkmlFailure::Catalog { .. } => visitor.variant("catalog-LinkmlError"),
         }
+        visitor.value(
+            Some("cause"),
+            self.native_cause()
+                .map_or(ErrorValue::Absent, |cause| ErrorValue::Cause(cause)),
+        );
     }
 }
 

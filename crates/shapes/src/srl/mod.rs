@@ -13,8 +13,8 @@
 //! SPARQL CONSTRUCT means (the guard evaluator), and the SHACL layer-boundary actions
 //! (expected derived triples, their reifiers, temporary triples).
 //!
-//! SPARQL 1.2 RL text (W3C Working Draft 19 September 2026,
-//! <https://www.w3.org/TR/2026/WD-sparql12-rl-20260919/>) enters through [`parse`] /
+//! SPARQL 1.2 RL text (W3C Working Draft 22 December 2026,
+//! <https://www.w3.org/TR/2026/WD-sparql12-rl-20261222/>) enters through [`parse`] /
 //! [`parse_and_check`] — the §7 grammar, then §4.2 well-formedness and §4.4
 //! stratification, each refusal typed by its stage ([`SrlError`]) — or [`check`], which
 //! also resolves the `IMPORTS` closure from an import table and evaluates nothing, and is
@@ -37,8 +37,19 @@ pub(crate) mod sparql_rule;
 mod syntax;
 
 pub use document::{
-    CheckLevel, CheckedRuleSet, ImportResolver, InferOptions, RuleSetDocument, SrlError, SrlRule,
-    Stratum, UNRESOLVED_IMPORT_MESSAGE, check, infer, infer_triples, infer_triples_until,
-    infer_until, parse, parse_and_check,
+    CheckLevel, CheckedRuleSet, ImportRefusal, ImportResolver, InferOptions, RuleLocation,
+    RuleSetDocument, SrlError, SrlRule, Stratum, UNRESOLVED_IMPORT_MESSAGE, check, infer,
+    infer_triples, infer_triples_until, infer_until, parse, parse_and_check,
 };
-pub use eval::{Explanation, Inference, evaluate};
+pub use eval::{Explanation, Inference, InvalidTriple, evaluate};
+pub use syntax::{GrammarRule, SyntaxRefusal};
+
+/// SPARQL Rules grammar and scope law applied throughout an import closure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Draft {
+    /// The September grammar uses DATA as its base-graph qualifier.
+    September2026,
+    /// The December grammar uses GROUND and admits grouping.
+    #[default]
+    December2026,
+}
