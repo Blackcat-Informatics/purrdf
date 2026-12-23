@@ -156,9 +156,40 @@ impl SnapshotProjection {
         max_bytes: usize,
         max_frame: u64,
     ) -> Result<(Vec<u8>, [u8; 32]), SnapshotError> {
+        self.publish_bounded(max_bytes, max_frame, |layout| {
+            layout.write_native_with_pages(self, packing, &[], requests)
+        })
+    }
+
+    /// Publish a bounded public shard set in SPOG order with the requested
+    /// page families. Supply opened member publications and their complete
+    /// source projections. Member objects remain separately addressed.
+    ///
+    /// # Errors
+    /// Returns a partition, map or publication failure, including exhaustion
+    /// of the page, frame or total byte budget.
+    pub fn standalone_shards(
+        &self,
+        members: &[super::ShardInput<'_>],
+        packing: NativePacking,
+        requests: &[crate::v2::snapshot::PageRequest],
+        max_bytes: usize,
+        max_frame: u64,
+    ) -> Result<(Vec<u8>, [u8; 32]), SnapshotError> {
+        self.publish_bounded(max_bytes, max_frame, |layout| {
+            layout.write_shard_set_with_pages(self, QuadOrder::Spog, members, packing, requests)
+        })
+    }
+
+    fn publish_bounded(
+        &self,
+        max_bytes: usize,
+        max_frame: u64,
+        emit: impl FnOnce(&mut SnapshotWriter<BoundedBytes>) -> Result<SnapshotLocation, SnapshotError>,
+    ) -> Result<(Vec<u8>, [u8; 32]), SnapshotError> {
         use crate::v2::snapshot::{SnapshotBinding, SnapshotOffer};
         let mut layout = SnapshotWriter::new(BoundedBytes(Vec::new(), max_bytes), 0, max_frame)?;
-        let manifest = layout.write_native_with_pages(self, packing, &[], requests)?;
+        let manifest = emit(&mut layout)?;
         let offset = layout.position();
         let writer = SnapshotWriter::new(layout.into_inner(), offset, max_frame)?;
         let (sink, pin) = writer.publish(&[SnapshotOffer {

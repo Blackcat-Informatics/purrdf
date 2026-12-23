@@ -165,6 +165,20 @@ pub enum SnapshotError {
     Extent,
     /// Caller resource limits refused the next range or decode.
     Capacity,
+    /// The driving VALUES table exceeds the row budget.
+    ValuesLimit {
+        /// Number of supplied rows including duplicates.
+        attempted: usize,
+        /// Maximum number of rows.
+        limit: usize,
+    },
+    /// The physical transcript cannot retain the next range.
+    TranscriptLimit {
+        /// Number of records including the next read.
+        attempted: u64,
+        /// Maximum number of recorded ranges.
+        limit: u64,
+    },
     /// The holder withheld the range.
     Withheld,
     /// The HTTP server declined an exact partial response.
@@ -249,6 +263,13 @@ impl fmt::Display for SnapshotError {
             ),
             Self::Extent => f.write_str("snapshot frame extent is invalid"),
             Self::Capacity => f.write_str("snapshot operation exceeded the caller's capacity"),
+            Self::ValuesLimit { attempted, limit } => {
+                write!(f, "snapshot VALUES needs {attempted} rows, limit {limit}")
+            }
+            Self::TranscriptLimit { attempted, limit } => write!(
+                f,
+                "snapshot transcript needs {attempted} ranges, limit {limit}"
+            ),
             Self::Withheld => f.write_str("the requested snapshot range was withheld"),
             Self::HttpStatus(status) => write!(
                 f,
@@ -312,6 +333,12 @@ impl purrdf_hash::error::StructuredError for SnapshotError {
         DescriptorCapacity(block) => "gts-descriptor-capacity" { "block" => Record(block) },
         Extent => "gts-snapshot-extent" {},
         Capacity => "gts-snapshot-capacity" {},
+        ValuesLimit {attempted,limit} => "gts-snapshot-values-limit" {
+            "attempted"=>Unsigned(*attempted as u128), "limit"=>Unsigned(*limit as u128)
+        },
+        TranscriptLimit {attempted,limit} => "gts-snapshot-transcript-limit" {
+            "attempted"=>Unsigned(u128::from(*attempted)), "limit"=>Unsigned(u128::from(*limit))
+        },
         Withheld => "gts-snapshot-withheld" {},
         HttpStatus(status) => "gts-snapshot-http-status" { "status" => Unsigned(u128::from(*status)) },
         HttpHeaders => "gts-snapshot-http-headers" {},
@@ -506,7 +533,10 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         let preceding = self.usage.requests;
         if let Some(trace) = &mut self.transcript {
             if trace.reads.len() as u64 >= trace.max_ranges {
-                return Err(SnapshotError::Capacity);
+                return Err(SnapshotError::TranscriptLimit {
+                    attempted: trace.reads.len() as u64 + 1,
+                    limit: trace.max_ranges,
+                });
             }
             trace.reads.try_reserve(1)?;
         }

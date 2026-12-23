@@ -49,7 +49,7 @@ Options:
       --gts-safe-read
           Bound GTS input and transport expansion before parsing either generation
       --gts-read-limit <RESOURCE=MAX>
-          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
       --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
           Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
       --gts-expected-head <GTS_EXPECTED_HEAD>
@@ -411,7 +411,7 @@ Options:
       --gts-safe-read
           Bound GTS input and transport expansion before parsing either generation
       --gts-read-limit <RESOURCE=MAX>
-          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
       --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
           Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
       --gts-expected-head <GTS_EXPECTED_HEAD>
@@ -464,7 +464,7 @@ Options:
       --gts-safe-read
           Bound GTS input and transport expansion before parsing either generation
       --gts-read-limit <RESOURCE=MAX>
-          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
       --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
           Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
       --gts-expected-head <GTS_EXPECTED_HEAD>
@@ -522,7 +522,7 @@ Options:
       --gts-safe-read
           Bound GTS input and transport expansion before parsing either generation
       --gts-read-limit <RESOURCE=MAX>
-          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
       --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
           Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
       --gts-expected-head <GTS_EXPECTED_HEAD>
@@ -761,7 +761,7 @@ Options:
           Bound GTS input and transport expansion before parsing either generation
 
       --gts-read-limit <RESOURCE=MAX>
-          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
 
       --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
           Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`

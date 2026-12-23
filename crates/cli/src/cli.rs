@@ -224,7 +224,7 @@ Arg::new("canonicalization_receipts", Kind::Value, "DEST", "Required canonical-s
 Arg::new("gts_safe_read", Kind::Switch, "GTS_SAFE_READ", "Bound GTS input and transport expansion before parsing either generation.")
                 .long("gts-safe-read")
                 .global(),
-Arg::new("gts_read_limit", Kind::Multiple, "RESOURCE=MAX", "Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for\nmultiple resources; supplying any override selects bounded reading.\n`encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both\ngenerations. `rows` also applies to authenticated generation 2 reads;\nother overrides are for generation 1.\nResources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`,\n`decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`,\n`terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`.")
+Arg::new("gts_read_limit", Kind::Multiple, "RESOURCE=MAX", "Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override\nselects bounded reading. Repeat for multiple resources. Both generations\naccept `encoded-input-bytes`, `items` and `total-decoded-bytes`.\nAuthenticated generation 2 reads also accept `rows`. Both `serve` and\n`snapshot-query` accept `work`. `snapshot-query` also accepts `rows`,\n`encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`.\nGeneration 1 accepts all of these resources plus `decoded-blob-bytes`,\n`terms` and `diagnostics`.")
                 .long("gts-read-limit")
                 .global(),
 Arg::new("gts_trusted_key", Kind::Multiple, "KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX", "Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`.\nRepeat for key rotation. `ALGORITHM` is `ed25519` or `composite`.")

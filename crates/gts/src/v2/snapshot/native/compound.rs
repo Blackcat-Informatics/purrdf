@@ -698,7 +698,11 @@ where
             return Ok(());
         };
         if values.len() > self.limits.rows {
-            return Err(SnapshotError::Capacity.into());
+            return Err(SnapshotError::ValuesLimit {
+                attempted: values.len(),
+                limit: self.limits.rows,
+            }
+            .into());
         }
         self.output.complete = true;
         let mut runs = crate::FastMap::<_, (core::ops::Range<usize>, usize, bool)>::default();

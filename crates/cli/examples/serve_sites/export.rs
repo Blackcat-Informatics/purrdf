@@ -106,7 +106,7 @@ fn build(
     (export, receipt, oracle)
 }
 
-pub(super) fn verify(dir: &Path, addr: &str, mut reload: impl FnMut(Vec<Value>)) {
+pub(super) fn verify(dir: &Path, addr: &str, mut reload: impl FnMut(Vec<Value>) -> String) {
     let cli = std::path::PathBuf::from(
         std::env::var_os("PURRDF_RETE_CLI").expect("qualified Rete binary"),
     );
@@ -133,7 +133,7 @@ pub(super) fn verify(dir: &Path, addr: &str, mut reload: impl FnMut(Vec<Value>))
         "edit.example",
         "editor",
     );
-    reload(vec![export, restricted]);
+    assert_eq!(reload(vec![export, restricted]), "site release active");
     let get = |host: &str, path: &str, headers: &str, code: u16| {
         super::unix::get(TcpStream::connect(addr).unwrap(), host, path, headers, code)
     };
@@ -291,7 +291,7 @@ pub(super) fn verify(dir: &Path, addr: &str, mut reload: impl FnMut(Vec<Value>))
     // after withdrawal. An open connection cannot carry the old grant.
     let mut pending = TcpStream::connect(addr).unwrap();
     write!(pending, "GET {gts} HTTP/1.1\r\nHost: a.example\r\n").unwrap();
-    reload(Vec::new());
+    assert_eq!(reload(Vec::new()), "site release active");
     pending.write_all(b"Range: bytes=0-3\r\n\r\n").unwrap();
     let mut denied = String::new();
     pending.read_to_string(&mut denied).unwrap();
@@ -301,6 +301,7 @@ pub(super) fn verify(dir: &Path, addr: &str, mut reload: impl FnMut(Vec<Value>))
     for path in [&current, &gts, &sidecar, &rete] {
         assert_eq!(get("a", path, "Range: bytes=0-3\r\n", 404), [] as [u8; 0]);
     }
+    super::pages::verify(dir, addr, reload);
 }
 
 // The recorder maps the local URL to the configured virtual host. All

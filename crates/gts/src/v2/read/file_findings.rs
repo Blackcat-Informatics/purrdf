@@ -56,6 +56,28 @@ pub enum FileFinding {
     },
 }
 
+impl purrdf_hash::error::StructuredError for FileFinding {
+    purrdf_hash::error_visit! {
+        EmptyInput=>"gts-v2-empty-file"{},
+        NotThisFormat{length}=>"gts-v2-unknown-opener"{"length"=>ByteCount(*length as u128)},
+        UnsupportedGeneration{length}=>"gts-v2-unsupported-generation"{"length"=>ByteCount(*length as u128)},
+        Damage(damage)=>"gts-v2-file-damage"{"damage"=>Record(damage)},
+        ItemCount(refusal)=>"gts-v2-file-item-count"{"refusal"=>Record(refusal)},
+        ReadFailed(failure)=>"gts-v2-file-read-failed"{"extent"=>Record(failure)},
+        RecoveryCapacity{offset,length,requested_total}=>"gts-v2-file-recovery-capacity"{
+            "offset"=>ByteCount(*offset as u128),"length"=>ByteCount(*length as u128),"requested_total"=>ByteCount(u128::from(*requested_total)),
+        },
+    }
+}
+impl purrdf_hash::error::StructuredError for ItemRefusal {
+    purrdf_hash::error_visit! {
+        @record self {offset,boundary,length,limit,nesting}=>"gts-v2-item-refusal"{
+            "offset"=>ByteCount(self.offset as u128),"boundary"=>ByteCount(self.boundary as u128),"length"=>ByteCount(self.length as u128),
+            "limit"=>Unsigned(u128::from(self.limit)),"nesting"=>Boolean(self.nesting),
+        }
+    }
+}
+
 /// The file result of a whole read that did not open a segment.
 #[derive(Clone, Copy, Debug)]
 pub struct UnopenedFile<'keys> {

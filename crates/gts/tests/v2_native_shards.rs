@@ -786,6 +786,109 @@ fn project_fold(fold: &RdfFold) -> SnapshotProjection {
         .unwrap()
 }
 
+#[test]
+fn empty_member_graphs_require_global_graph_membership_after_rank_translation() {
+    use purrdf_gts::v2::{Line, Term};
+    for blank in [false, true] {
+        let project = |root: bool, declare: bool| {
+            let mut fold = RdfFold::default();
+            let [a, p, s] = ["urn:a", "urn:p", "urn:s"]
+                .map(|iri| fold.intern_term(Term::Iri(iri.into())).unwrap());
+            let graph = fold
+                .intern_term(if blank {
+                    Term::Blank {
+                        segment: 0,
+                        label: b"g".as_slice().into(),
+                    }
+                } else {
+                    Term::Iri("urn:z".into())
+                })
+                .unwrap();
+            fold.add_line(Line::Quad([s, p, graph], None)).unwrap();
+            if root {
+                fold.add_line(Line::EmptyGraph(a)).unwrap();
+            }
+            if declare {
+                fold.add_line(Line::EmptyGraph(graph)).unwrap();
+            }
+            project_fold(&fold)
+        };
+        let local = project(false, true);
+        let packing = NativePacking::default();
+        let (bytes, _) = local.standalone(packing, &[], 1 << 20, 4096).unwrap();
+        let pin = selection(&bytes);
+        let members = [ShardInput {
+            selected: &pin,
+            source: &local,
+            upper: ShardBound::End,
+            blank_map: if blank { &[(0, 0)] } else { &[] },
+        }];
+        let publish = |global: &SnapshotProjection| {
+            global.standalone_shards(&members, packing, &[], 1 << 20, 4096)
+        };
+        let restricted = project(true, false);
+        assert!(matches!(publish(&restricted), Err(SnapshotError::Selector)));
+        let global = project(true, true);
+        let (wire, _) = publish(&global).unwrap();
+        let certify = |object: &[u8], root: &SnapshotProjection| {
+            let mut io = reader(object);
+            let mut consulted = false;
+            let proof = set(&mut io)
+                .reconstruct(&mut io, root, |member| {
+                    consulted = true;
+                    assert_eq!(member.publication, pin.publication());
+                    Ok(Some((bytes.len() as u64, ranges(&bytes), &local)))
+                })
+                .unwrap();
+            assert!(consulted);
+            proof.is_some()
+        };
+        assert!(certify(&wire, &global));
+
+        // Retain the same member and blank map, but bind the root to the
+        // independently valid projection excluding the member's empty graph.
+        let plain = project(false, false);
+        let plain_pin = selection(&plain.standalone(packing, &[], 1 << 20, 4096).unwrap().0);
+        let input = ShardInput {
+            selected: &plain_pin,
+            source: &plain,
+            upper: ShardBound::End,
+            blank_map: members[0].blank_map,
+        };
+        let clean = restricted
+            .standalone_shards(&[input], packing, &[], 1 << 20, 4096)
+            .unwrap()
+            .0;
+        let approved = selection(&clean);
+        let original = selection(&wire);
+        let mut manifest = decode(approved.manifest().body());
+        let roots = manifest.as_array_mut().unwrap()[6].as_array_mut().unwrap();
+        let start = wire.len() as u64;
+        let image = [wire, clean].concat();
+        let offset = image.len() as u64;
+        let mut writer = SnapshotWriter::new(image, offset, 4096).unwrap();
+        for root in &mut roots[1..3] {
+            relocate(
+                root,
+                start + approved.binding().manifest.start,
+                writer.position(),
+            );
+        }
+        roots[3] = decode(original.manifest().body()).as_array().unwrap()[6]
+            .as_array()
+            .unwrap()[3]
+            .clone();
+        relocate(
+            &mut roots[3],
+            original.binding().manifest.start,
+            writer.position(),
+        );
+        let layout = writer.append_block(&cbor::encode(&manifest)).unwrap();
+        let mixed = writer.publish(&[offer(&restricted, layout)]).unwrap().0;
+        assert!(!certify(&mixed, &restricted));
+    }
+}
+
 type Requests = std::cell::RefCell<Vec<(u64, usize)>>;
 
 fn traced<'a>(

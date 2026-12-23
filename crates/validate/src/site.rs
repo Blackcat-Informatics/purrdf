@@ -6,13 +6,13 @@
 //! No archive path, key, socket, filesystem or clock survives in a route table.
 
 mod export;
-pub use export::{Publication, Published, ReteOutput};
+pub use export::{Partition, Publication, Published, ReteOutput, ShardLayout};
 use purrdf_gts::v2::{
     self, FilesEntry, Line, LiteralValue, OrderedContent, Referent, ResolvedLeaf, Term, TermId,
     ValueName,
     snapshot::{HttpObject, HttpRead, HttpReply},
 };
-use purrdf_hash::sha2::Sha256;
+use purrdf_hash::{error::ErrorValue, sha2::Sha256};
 use purrdf_shapes::shapes::Shapes;
 use std::collections::TryReserveError;
 use std::io;
@@ -110,6 +110,72 @@ pub struct Policy {
     pub max_staged: usize,
 }
 
+/// Initial finding and any other damage observed before a file could open.
+#[derive(Debug)]
+pub struct Unopened {
+    /// Initial dispatch or framing failure.
+    pub finding: v2::FileFinding,
+    /// Undelimitable bytes preceding a source failure.
+    pub preceding: Option<v2::FramingDamage>,
+    /// Separate refusal to inspect a recovery opener.
+    pub recovery: Option<v2::FileFinding>,
+}
+impl purrdf_hash::error::StructuredError for Unopened {
+    purrdf_hash::error_visit! {
+        @record self {finding,preceding,recovery}=>"site-unopened"{
+            "finding"=>Record(&self.finding),
+            "preceding"=>Value(self.preceding.as_ref().map_or(ErrorValue::Absent,|v|ErrorValue::Record(v))),
+            "recovery"=>Value(self.recovery.as_ref().map_or(ErrorValue::Absent,|v|ErrorValue::Record(v))),
+        }
+    }
+}
+
+/// Independently supplied identity checked before activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinField {
+    /// Trusted publisher key identifier.
+    Publisher,
+    /// SHA-256 of the approved Files archive.
+    Archive,
+    /// Final authenticated commit.
+    Commit,
+    /// Approved projected dataset.
+    Dataset,
+    /// Asset content.
+    Asset,
+    /// Blob referent of the asset binding.
+    Binding,
+    /// Output from the Rete builder.
+    Rete,
+    /// Input to the Rete builder.
+    Dump,
+    /// SHA-256 of a snapshot source.
+    Source,
+}
+impl purrdf_hash::error::StructuredError for PinField {
+    purrdf_hash::error_visit! {
+        Publisher=>"publisher"{},Archive=>"archive"{},Commit=>"commit"{},Dataset=>"dataset"{},
+        Asset=>"asset"{},Binding=>"binding"{},Rete=>"rete"{},Dump=>"dump"{},Source=>"source"{},
+    }
+}
+impl PinField {
+    /// Check an identity without exposing any object or grant name.
+    ///
+    /// # Errors
+    /// Returns both digests and their role on mismatch.
+    pub fn check(self, expected: [u8; 32], observed: [u8; 32]) -> Result<(), Refusal> {
+        if expected == observed {
+            Ok(())
+        } else {
+            Err(Refusal::Digest {
+                field: self,
+                expected,
+                observed,
+            })
+        }
+    }
+}
+
 /// Failure before candidate publication. No partial route table is returned.
 #[derive(Debug)]
 pub enum Refusal {
@@ -131,12 +197,39 @@ pub enum Refusal {
     Validation(purrdf_shapes::ShapesError),
     /// Missing or violated SHACL contract.
     Shapes,
-    /// Bad operator checkpoint or publisher.
-    Checkpoint,
+    /// The admission policy supplied unbounded work limits.
+    Unbounded,
+    /// A checkpoint or asset pin does not match its evidence.
+    Digest {
+        /// Identity under test.
+        field: PinField,
+        /// Independently authorized value.
+        expected: [u8; 32],
+        /// Actual value.
+        observed: [u8; 32],
+    },
+    /// Number of authentication records when exactly one is required.
+    SegmentCount(usize),
+    /// The file lacks an authenticated final commit.
+    Authentication,
+    /// No enabled mount authorizes this audience.
+    Grant,
+    /// The file reader could not open a segment.
+    Unopened(Box<Unopened>),
     /// Input exceeds the agreed size.
-    ArchiveLimit,
+    ArchiveLimit {
+        /// Supplied byte length.
+        attempted: usize,
+        /// Authorized archive size.
+        limit: usize,
+    },
     /// Distinct payloads exceed the agreed size.
-    PayloadLimit,
+    PayloadLimit {
+        /// Cumulative charge including the refused object.
+        attempted: u128,
+        /// Authorized payload size.
+        limit: usize,
+    },
     /// The selected state or suppression history is unavailable.
     Unavailable,
     /// Files profile or segment integrity failure.
@@ -162,8 +255,31 @@ pub enum Refusal {
     },
     /// Invalid mount or entry.
     Manifest,
-    /// Pin, client or media mismatch.
-    Pin,
+    /// The manifest lacks the required typed metadata.
+    MissingValue,
+    /// Client IRI mismatch.
+    Client,
+    /// Media type is invalid or mismatched.
+    Media,
+    /// Unsupported digest algorithm.
+    Algorithm,
+    /// The length literal is missing its unsigned representation.
+    LengthType,
+    /// The asset does not have the declared byte length.
+    Length {
+        /// Pinned length.
+        expected: u64,
+        /// Recorded length.
+        observed: u64,
+    },
+    /// The asset digest is not a 32-byte octet value.
+    DigestType,
+    /// More than one visible binding or a non-blob referent.
+    Binding,
+    /// An empty Rete representation cannot be published.
+    EmptyRete,
+    /// The Rete receipt does not establish a lossless mapping.
+    Lossy,
 }
 impl From<v2::ReadError> for Refusal {
     fn from(error: v2::ReadError) -> Self {
@@ -184,9 +300,20 @@ impl std::fmt::Display for Refusal {
             Self::Projection(e) => return e.fmt(f),
             Self::Validation(e) => return e.fmt(f),
             Self::Shapes => "missing or violated site shapes",
-            Self::Checkpoint => "untrusted release checkpoint or publisher",
-            Self::ArchiveLimit => "archive byte limit exceeded",
-            Self::PayloadLimit => "site byte limit exceeded",
+            Self::Unbounded => "site admission requires finite limits",
+            Self::Digest { field, .. } => return write!(f, "site {field:?} pin mismatch"),
+            Self::SegmentCount(n) => return write!(f, "expected one site segment, found {n}"),
+            Self::Authentication => "site release lacks an authenticated final commit",
+            Self::Grant => "missing site export grant",
+            Self::Unopened(error) => {
+                return write!(f, "cannot open site release ({:?})", error.finding);
+            }
+            Self::ArchiveLimit { attempted, limit } => {
+                return write!(f, "archive needs {attempted} bytes, limit {limit}");
+            }
+            Self::PayloadLimit { attempted, limit } => {
+                return write!(f, "site needs {attempted} bytes, limit {limit}");
+            }
             Self::Unavailable => "selected release unavailable",
             Self::Integrity => "Files integrity check failed",
             Self::MissingBinding => "missing binding",
@@ -205,7 +332,18 @@ impl std::fmt::Display for Refusal {
                 );
             }
             Self::Manifest => "invalid site manifest or entry point",
-            Self::Pin => "asset pin or metadata mismatch",
+            Self::MissingValue => "missing typed asset metadata",
+            Self::Client => "client IRI mismatch",
+            Self::Media => "invalid or mismatched asset media type",
+            Self::Algorithm => "invalid asset digest algorithm",
+            Self::LengthType => "invalid asset length literal",
+            Self::Length { expected, observed } => {
+                return write!(f, "expected {expected} asset bytes, found {observed}");
+            }
+            Self::DigestType => "expected a 32-byte asset digest",
+            Self::Binding => "expected one visible blob binding",
+            Self::EmptyRete => "empty Rete representation",
+            Self::Lossy => "lossy Rete receipt",
         })
     }
 }
@@ -236,9 +374,14 @@ impl purrdf_hash::error::StructuredError for Refusal {
         Projection(e) => "site-projection" { "cause" => Cause(e) },
         Validation(e) => "site-validation" { "cause" => Cause(e) },
         Shapes => "site-shapes" {},
-        Checkpoint => "site-checkpoint" {},
-        ArchiveLimit => "site-archive-limit" {},
-        PayloadLimit => "site-payload-limit" {},
+        Unbounded=>"site-unbounded"{},
+        Digest{field,expected,observed}=>"site-digest"{"field"=>Record(field),"expected"=>Bytes(expected),"observed"=>Bytes(observed)},
+        SegmentCount(n)=>"site-segment-count"{"observed"=>Unsigned(*n as u128),"expected"=>Unsigned(1)},
+        Authentication=>"site-authentication"{},
+        Grant=>"site-grant"{},
+        Unopened(details)=>"site-read-unopened"{"details"=>Record(details.as_ref())},
+        ArchiveLimit{attempted,limit}=>"site-archive-limit"{"attempted"=>ByteCount(*attempted as u128),"limit"=>ByteCount(*limit as u128)},
+        PayloadLimit{attempted,limit}=>"site-payload-limit"{"attempted"=>ByteCount(*attempted),"limit"=>ByteCount(*limit as u128)},
         Unavailable => "site-unavailable" {},
         Integrity => "site-integrity" {},
         MissingBinding => "site-missing-binding" {},
@@ -250,8 +393,20 @@ impl purrdf_hash::error::StructuredError for Refusal {
             "first" => Text(first), "second" => Text(second), "origin" => Text(origin)
         },
         Manifest => "site-manifest" {},
-        Pin => "site-pin" {},
+        MissingValue=>"site-missing-value"{},Client=>"site-client"{},Media=>"site-media"{},Algorithm=>"site-algorithm"{},
+        LengthType=>"site-length-type"{},
+        Length{expected,observed}=>"site-length"{"expected"=>ByteCount(u128::from(*expected)),"observed"=>ByteCount(u128::from(*observed))},
+        DigestType=>"site-digest-type"{},Binding=>"site-binding"{},EmptyRete=>"site-empty-rete"{},Lossy=>"site-lossy"{},
     }
+}
+
+fn charge(used: usize, extra: usize, limit: usize) -> Result<usize, Refusal> {
+    used.checked_add(extra)
+        .filter(|&n| n <= limit)
+        .ok_or(Refusal::PayloadLimit {
+            attempted: used as u128 + extra as u128,
+            limit,
+        })
 }
 
 fn copy_text(input: &str) -> Result<String, TryReserveError> {
@@ -381,18 +536,30 @@ impl Release {
         limits: v2::ReadLimits,
     ) -> Result<Self, Refusal> {
         if bytes.len() > policy.max_archive {
-            return Err(Refusal::ArchiveLimit);
+            return Err(Refusal::ArchiveLimit {
+                attempted: bytes.len(),
+                limit: policy.max_archive,
+            });
         }
-        if !limits.is_finite()
-            || publisher.key_id != policy.publisher
-            || Sha256::digest(bytes) != policy.sha256
-        {
-            return Err(Refusal::Checkpoint);
+        if !limits.is_finite() {
+            return Err(Refusal::Unbounded);
         }
+        PinField::Publisher.check(policy.publisher, publisher.key_id)?;
+        PinField::Archive.check(policy.sha256, Sha256::digest(bytes))?;
         let keys = v2::SignatureInputs::try_new(vec![policy.publisher], vec![publisher])?;
         let read = v2::read_second_profile(bytes, v2::Profile::Files, limits, &keys, sealing)?;
-        let v2::WholeFileRead::Opened(file) = read else {
-            return Err(Refusal::Unavailable);
+        let file = match read {
+            v2::WholeFileRead::Opened(file) => file,
+            v2::WholeFileRead::Unopened(result) => {
+                return Err(Refusal::Unopened(purrdf_lex::allocation::try_boxed(
+                    Unopened {
+                        finding: result.finding(),
+                        preceding: result.framing_before_failure(),
+                        recovery: result.recovery_finding(),
+                    },
+                )?));
+            }
+            _ => return Err(Refusal::Unavailable),
         };
         let v2::ReadGraph::Second(graph) = file.graph else {
             return Err(Refusal::Unavailable);
@@ -408,14 +575,14 @@ impl Release {
             return Err(Refusal::Unavailable);
         }
         let [auth] = graph.segment_authentication.as_slice() else {
-            return Err(Refusal::Checkpoint);
+            return Err(Refusal::SegmentCount(graph.segment_authentication.len()));
         };
         if graph.end != v2::FileEnd::AtAuthenticatedCommit
             || auth.authenticity != v2::Authenticity::Authenticated
-            || auth.head != policy.commit
         {
-            return Err(Refusal::Checkpoint);
+            return Err(Refusal::Authentication);
         }
+        PinField::Commit.check(policy.commit, auth.head)?;
         if !graph.intact_profile(v2::Profile::Files)? {
             return Err(Refusal::Integrity);
         }
@@ -499,7 +666,7 @@ impl Manifest<'_, '_, '_> {
         self.order
             .values()
             .find_map(|(id, value)| (*id == wanted).then_some(value))
-            .ok_or(Refusal::Pin)
+            .ok_or(Refusal::MissingValue)
     }
 
     fn check(&self, p: &Policy, candidate: &mut Release) -> Result<(), Refusal> {
@@ -580,7 +747,7 @@ impl Manifest<'_, '_, '_> {
             return Err(Refusal::Manifest);
         }
         if self.iri(self.one(&m.iri, &v.client)?) != Some(&m.client.iri) {
-            return Err(Refusal::Pin);
+            return Err(Refusal::Client);
         }
         if !self.entries.iter().any(|e| {
             e.kind == Some(v2::FileKind::Directory)
@@ -649,12 +816,31 @@ impl Manifest<'_, '_, '_> {
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+'))
             })
         }) || self.string(id, &v.media)? != pin.media
-            || self.value(id, &v.algorithm)? != &LiteralValue::Unsigned(1)
-            || self.value(id, &v.length)? != &LiteralValue::Unsigned(pin.name.length)
-            || !matches!(self.value(id,&v.digest)?,LiteralValue::Octets(bytes) if bytes.as_slice()==pin.name.digest)
         {
-            return Err(Refusal::Pin);
+            return Err(Refusal::Media);
         }
+        if self.value(id, &v.algorithm)? != &LiteralValue::Unsigned(1) {
+            return Err(Refusal::Algorithm);
+        }
+        let LiteralValue::Unsigned(length) = self.value(id, &v.length)? else {
+            return Err(Refusal::LengthType);
+        };
+        if *length != pin.name.length {
+            return Err(Refusal::Length {
+                expected: pin.name.length,
+                observed: *length,
+            });
+        }
+        let LiteralValue::Octets(bytes) = self.value(id, &v.digest)? else {
+            return Err(Refusal::DigestType);
+        };
+        PinField::Asset.check(
+            pin.name.digest,
+            bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| Refusal::DigestType)?,
+        )?;
         let selected = |b: &&v2::Binding<ResolvedLeaf>| matches!(b.term,ResolvedLeaf::Named(t) if self.iri(t)==Some(id));
         let mut bindings = self.order.visible_bindings().filter(selected);
         let Some(binding) = bindings.next() else {
@@ -664,9 +850,13 @@ impl Manifest<'_, '_, '_> {
                 Refusal::MissingBinding
             });
         };
-        if bindings.next().is_some() || binding.referent != Referent::Blob(pin.name.digest) {
-            return Err(Refusal::Pin);
+        let Referent::Blob(digest) = binding.referent else {
+            return Err(Refusal::Binding);
+        };
+        if bindings.next().is_some() {
+            return Err(Refusal::Binding);
         }
+        PinField::Binding.check(pin.name.digest, digest)?;
         if !self
             .order
             .visible_blobs()
@@ -687,11 +877,7 @@ impl Manifest<'_, '_, '_> {
             .iter()
             .find(|b| b.name == pin.name)
             .ok_or(Refusal::MissingBytes)?;
-        candidate.staged = candidate
-            .staged
-            .checked_add(data.bytes.len())
-            .filter(|&size| size <= p.max_staged)
-            .ok_or(Refusal::PayloadLimit)?;
+        candidate.staged = charge(candidate.staged, data.bytes.len(), p.max_staged)?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(data.bytes.len())?;
         bytes.extend_from_slice(&data.bytes);

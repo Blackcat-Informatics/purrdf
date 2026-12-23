@@ -21,7 +21,58 @@ use crate::{CliError, cli::ServeArgs, source::read_raw_bytes_bounded};
 const TIMEOUT: Duration = Duration::from_secs(5);
 const CONTROL_LIMIT: usize = 1 << 20;
 type Active = Arc<RwLock<Arc<Release>>>;
-type HostResult<T> = Result<T, Box<dyn std::error::Error>>;
+type HostResult<T> = Result<T, HostError>;
+
+#[derive(Debug)]
+enum HostError {
+    Configuration(&'static str),
+    KeyLength(usize),
+    Cause(Box<dyn purrdf_hash::error::NativeError>),
+    Allocation(std::collections::TryReserveError),
+}
+
+purrdf_lex::variant_from!(HostError { Configuration(&'static str), Allocation(std::collections::TryReserveError) });
+macro_rules! host_causes {
+    ($($kind:ty),+ $(,)?) => {$(
+        impl From<$kind> for HostError {
+            fn from(error: $kind) -> Self {
+                purrdf_lex::allocation::try_boxed(error).map_or_else(Self::Allocation, |cause|Self::Cause(cause))
+            }
+        }
+    )+};
+}
+host_causes! {
+    io::Error, crate::source::RawReadError, purrdf_lex::json::Error, purrdf_lex::json::record::DecodeError,
+    purrdf_hash::hex::HexError, v2::sealing::InputError, purrdf::shapes::ShapesError, purrdf_validate::site::Refusal,
+    v2::ReadError,v2::snapshot::ProjectionError,purrdf_core::RdfDiagnostic,
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Configuration(message) => f.write_str(message),
+            Self::KeyLength(n) => write!(
+                f,
+                "expected a {}-byte publisher key, received {n} bytes",
+                purrdf::gts::cose::composite::PUBLIC_KEY_LENGTH
+            ),
+            Self::Cause(cause) => cause.fmt(f),
+            Self::Allocation(cause) => cause.fmt(f),
+        }
+    }
+}
+purrdf_lex::error_source!(HostError => {
+    Self::Cause(cause)=>cause.as_ref(),
+    Self::Allocation(cause)=>cause,
+});
+impl purrdf_hash::error::StructuredError for HostError {
+    purrdf_hash::error_visit! {
+        Configuration(message)=>"site-configuration"{"message"=>Text(message)},
+        KeyLength(n)=>"site-publisher-key-length"{"observed"=>ByteCount(*n as u128),"expected"=>ByteCount(purrdf::gts::cose::composite::PUBLIC_KEY_LENGTH as u128)},
+        Cause(cause)=>"site-host"{"cause"=>Cause(cause.as_ref())},
+        Allocation(cause)=>"site-host-allocation"{"cause"=>Cause(cause)},
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Channel {
@@ -84,14 +135,26 @@ impl Config {
         Ok(Some(SealingInputs::new(&[SegmentInput { id, key }], &[])?))
     }
 
-    fn admit(&self, args: &ServeArgs, keys: Option<&SealingInputs>) -> HostResult<Release> {
+    fn admit(
+        &self,
+        args: &ServeArgs,
+        keys: Option<&SealingInputs>,
+        limits: v2::ReadLimits,
+    ) -> HostResult<Release> {
         let public = purrdf_hash::hex::decode_canonical(&self.public_key)?;
-        let publisher = v2::HeldKey::composite(public.as_slice().try_into()?);
+        let publisher = v2::HeldKey::composite(
+            public
+                .as_slice()
+                .try_into()
+                .map_err(|_| HostError::KeyLength(public.len()))?,
+        );
         let shapes = purrdf::shapes::engine::parse_shapes(&self.shapes, None)?;
-        let bytes = read_raw_bytes_bounded(&args.archive, self.policy.max_archive)?;
-        let mut limits = v2::ReadLimits::default();
-        limits.work.labelling_units = 1_000_000_000;
-        limits.work.cryptographic_units = 1_000_000_000;
+        let bytes = read_raw_bytes_bounded(
+            &args.archive,
+            self.policy
+                .max_archive
+                .min(limits.first_generation.encoded_input_bytes),
+        )?;
         let mut release = Release::admit(&bytes, &self.policy, &shapes, publisher, keys, limits)?;
         for export in &self.exports {
             release = export.publish(release, limits)?;
@@ -100,17 +163,29 @@ impl Config {
     }
 }
 
-pub(crate) fn run(args: &ServeArgs) -> Result<(), CliError> {
-    listen(args).map_err(|err| CliError::native_in("site host: ", err.as_ref()))
+pub(crate) fn run(
+    args: &ServeArgs,
+    budget: purrdf::gts::reader::GtsReadLimits,
+) -> Result<(), CliError> {
+    let mut limits = purrdf::gts::authenticated_gts_read_limits_v1(budget);
+    limits.work.labelling_units = budget.work as u64;
+    limits.work.cryptographic_units = budget.work as u64;
+    listen(args, limits).map_err(|error| {
+        CliError::Diagnostic(purrdf_validate::native_error::diagnostic(
+            "site-host",
+            error,
+            None,
+        ))
+    })
 }
 
-fn listen(args: &ServeArgs) -> HostResult<()> {
+fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
     let config = Config::read(args)?;
     let keyed = config.segment_id.is_some();
-    let load = |config: &Config, args: &ServeArgs, key: &[u8; 32]| {
+    let load = move |config: &Config, args: &ServeArgs, key: &[u8; 32]| {
         config
             .keys(key)
-            .and_then(|keys| config.admit(args, keys.as_ref()))
+            .and_then(|keys| config.admit(args, keys.as_ref(), limits))
     };
     let read_key = move || -> HostResult<_> {
         let mut key = purrdf_hash::SecretArray::new([0; 32]);

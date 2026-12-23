@@ -402,7 +402,12 @@ impl ShardPlan {
         let mut keys = Vec::new();
         if let Some(values) = &self.values {
             if values.len() > limits.rows {
-                return Err(refused(purrdf_gts::v2::snapshot::SnapshotError::Capacity));
+                return Err(refused(
+                    purrdf_gts::v2::snapshot::SnapshotError::ValuesLimit {
+                        attempted: values.len(),
+                        limit: limits.rows,
+                    },
+                ));
             }
             keys.try_reserve_exact(values.len()).map_err(refused)?;
             for row in values {
@@ -672,6 +677,20 @@ mod tests {
             FILTER NOT EXISTS { ?x e:p ?v }
         }",
         );
+        let allowed = archive.rows;
+        archive.rows = 2;
+        let Err(short) = archive.query_evidence(&repeated, "core", WORKSPACE) else {
+            panic!("three driving rows cannot fit the two-row budget")
+        };
+        let cause: &dyn std::error::Error = short.native_cause().unwrap();
+        assert!(matches!(
+            cause.downcast_ref::<purrdf_gts::v2::snapshot::SnapshotError>(),
+            Some(purrdf_gts::v2::snapshot::SnapshotError::ValuesLimit {
+                attempted: 3,
+                limit: 2
+            })
+        ));
+        archive.rows = allowed;
         let joined = archive
             .query_evidence(&repeated, "core", WORKSPACE)
             .unwrap();

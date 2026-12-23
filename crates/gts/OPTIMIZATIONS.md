@@ -103,6 +103,12 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   check reads the complete component graph under the caller's row limit.
   Each visited component releases its outgoing edges during traversal.
 - **Shard blank maps.** A single leaf already covers both directions.
+  `SnapshotProjection::standalone_shards` writes the set and its
+  descriptor pages to a byte-limited buffer. Members stay separate.
+  Smaller leaves reduce individual reads and can add index levels.
+  Publication and reconstruction reuse the translated ranks to check
+  every local graph against the sorted global inventory, including
+  empty graphs that no quad can identify.
   For a split map the writer sorts one member's transposed pairs at a
   time and writes a second tree when the frame limit admits a member
   with both roots at maximum width. This costs an additional pair per

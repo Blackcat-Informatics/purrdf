@@ -4,7 +4,9 @@
 //! Publication of standalone, digest-addressed query objects.
 
 use purrdf_gts::v2::snapshot::{
-    HttpObject, PageRequest, ProjectionVariant, SnapshotProjection, native::NativePacking,
+    BootstrapRead, HttpObject, PageRequest, ProjectionVariant, SnapshotBounds, SnapshotProjection,
+    SnapshotReader, SnapshotSelection,
+    native::{NativePacking, ShardBound, ShardInput},
 };
 use purrdf_hash::{blake3, hex};
 use purrdf_lex::json::{Value, record::ToJson, write_compact};
@@ -14,7 +16,54 @@ use purrdf_rdf::{
     rete_export::{ReteBinding, ReteExportRequest, ReteLossPolicy, ReteMetadata, export_rete_dump},
 };
 
-use super::{Refusal, Release, Route, copy_text};
+use super::{PinField, Refusal, Release, Route, charge, copy_text};
+
+/// One complete, independently approved public partition.
+#[derive(Debug)]
+pub struct Partition {
+    /// Selected local projection.
+    pub projection: SnapshotProjection,
+    /// Exclusive upper bound in global SPOG ranks.
+    pub upper: ShardBound,
+    /// Local and global blank positions in ascending local order.
+    pub blank_map: Vec<(u64, u64)>,
+}
+
+/// Ordered public partitions and the set's leaf packing limit.
+#[derive(Debug)]
+pub struct ShardLayout {
+    /// Maximum number of records in each leaf.
+    pub page_records: usize,
+    /// All partitions in SPOG order.
+    pub partitions: Vec<Partition>,
+}
+
+fn select(bytes: &[u8], pin: [u8; 32]) -> Result<SnapshotSelection, Refusal> {
+    let extent = bytes.len() as u64;
+    let bounds = SnapshotBounds {
+        blocks: 2,
+        requests: 4,
+        physical: extent,
+        decoded: 4 << 20,
+        per_frame: 1 << 20,
+        per_encoded_frame: extent,
+        per_request: extent,
+        range_output: extent,
+    };
+    let mut input = SnapshotReader::new(extent, bounds, |start: u64, dst: &mut [u8]| {
+        use std::io::{ErrorKind, Read as _};
+        let mut tail = usize::try_from(start)
+            .ok()
+            .and_then(|at| bytes.get(at..))
+            .ok_or(ErrorKind::UnexpectedEof)?;
+        tail.read_exact(dst)?;
+        Ok(Some(dst.len()))
+    });
+    let catalog = input.open(BootstrapRead::Exact, Some(pin))?;
+    input.select(&catalog, None)?.ok_or(Refusal::Publication(
+        purrdf_gts::v2::snapshot::SnapshotError::Selector,
+    ))
+}
 
 /// Approved output from the external Rete builder. Supply both digests
 /// independently of the bytes. A matching output digest alone is insufficient.
@@ -42,6 +91,8 @@ pub struct Publication<'a> {
     pub dataset: [u8; 32],
     /// Paged query descriptors to include in this standalone layout.
     pub descriptors: &'a [PageRequest],
+    /// Optional complete public shard layout. Private grants use an unsharded projection.
+    pub shards: Option<ShardLayout>,
     /// Total representation budget, including any Rete output and metadata.
     pub max_bytes: usize,
     /// Optional authorized Rete representation.
@@ -67,6 +118,10 @@ enum Address<'a> {
     Digest(&'static str),
     Discovery(&'a str, &'a str),
 }
+struct OutputBudget {
+    used: usize,
+    limit: usize,
+}
 impl Release {
     /// Add standalone query objects under `/published/<digest>` with extensions
     /// .gts, .rete and .json. Use the GTS digest for the native object,
@@ -84,42 +139,104 @@ impl Release {
             projection,
             dataset,
             descriptors,
+            shards,
             max_bytes,
             rete,
         } = request;
-        if projection.dataset_digest() != &dataset
-            || !self
-                .routes
-                .iter()
-                .any(|r| r.authority == authority && r.grant == audience)
+        if !self
+            .routes
+            .iter()
+            .any(|r| r.authority == authority && r.grant == audience)
         {
-            return Err(Refusal::Checkpoint);
+            return Err(Refusal::Grant);
         }
-        let (bytes, publication) = projection.standalone(
-            NativePacking {
-                inline: false,
-                ..NativePacking::default()
-            },
-            descriptors,
-            max_bytes,
-            1 << 20,
-        )?;
-        let mut left = max_bytes;
+        PinField::Dataset.check(dataset, *projection.dataset_digest())?;
+        let mut budget = OutputBudget {
+            used: 0,
+            limit: max_bytes,
+        };
+        let mut members = Vec::new();
+        let mut packing = NativePacking {
+            inline: false,
+            ..NativePacking::default()
+        };
+        let (bytes, publication) = if let Some(layout) = shards {
+            if audience != "public" || layout.partitions.is_empty() || layout.page_records == 0 {
+                return Err(Refusal::Manifest);
+            }
+            packing.page_records = layout.page_records;
+            // One source state and dataset under this variant and packing
+            // produce one immutable member. Intervals can reuse it with
+            // independent blank maps, including two empty partitions.
+            let key =
+                |part: &Partition| (*part.projection.state(), *part.projection.dataset_digest());
+            let mut selections = purrdf_core::FastMap::default();
+            let mut inputs = Vec::new();
+            selections.try_reserve(layout.partitions.len())?;
+            inputs.try_reserve_exact(layout.partitions.len())?;
+            members.try_reserve_exact(layout.partitions.len())?;
+            for partition in &layout.partitions {
+                let std::collections::hash_map::Entry::Vacant(slot) =
+                    selections.entry(key(partition))
+                else {
+                    continue;
+                };
+                let (object, pin) = partition.projection.standalone(
+                    packing,
+                    &[],
+                    max_bytes - budget.used,
+                    1 << 20,
+                )?;
+                slot.insert(select(&object, pin)?);
+                let length = object.len();
+                let name = self.add_object(
+                    authority,
+                    audience,
+                    Address::Digest("gts"),
+                    purrdf_gts::nested::GTS_MEDIA_TYPE,
+                    object,
+                    &mut budget,
+                )?;
+                members.push(Value::object([
+                    ("publication", Value::from(hex::encode(&pin))),
+                    ("state", hex::encode(partition.projection.state()).into()),
+                    ("gts", hex::encode(&name).into()),
+                    ("length", length.into()),
+                ]));
+            }
+            for part in &layout.partitions {
+                inputs.push(ShardInput {
+                    selected: selections.get(&key(part)).ok_or(Refusal::Manifest)?,
+                    source: &part.projection,
+                    upper: part.upper,
+                    blank_map: &part.blank_map,
+                });
+            }
+            projection.standalone_shards(
+                &inputs,
+                packing,
+                descriptors,
+                max_bytes - budget.used,
+                1 << 20,
+            )?
+        } else {
+            projection.standalone(packing, descriptors, max_bytes, 1 << 20)?
+        };
+        let length = bytes.len();
         let gts = self.add_object(
             authority,
             audience,
             Address::Digest("gts"),
             purrdf_gts::nested::GTS_MEDIA_TYPE,
             bytes,
-            &mut left,
+            &mut budget,
         )?;
         let (rete, metadata) = if let Some(rete) = rete {
-            if rete.bytes.len() > left {
-                return Err(Refusal::PayloadLimit);
+            charge(budget.used, rete.bytes.len(), max_bytes)?;
+            if rete.bytes.is_empty() {
+                return Err(Refusal::EmptyRete);
             }
-            if rete.bytes.is_empty() || blake3::hash(&rete.bytes).as_bytes() != &rete.digest {
-                return Err(Refusal::Pin);
-            }
+            PinField::Rete.check(rete.digest, *blake3::hash(&rete.bytes).as_bytes())?;
             let import = dataset_from_gts_v2_snapshot(projection)?;
             let dump = export_rete_dump(
                 &import,
@@ -134,8 +251,12 @@ impl Release {
                 },
             )?;
             let metadata = dump.metadata(&rete.bytes);
-            if metadata.dump_digest != hex::encode(&rete.dump) || !metadata.lossless {
-                return Err(Refusal::Pin);
+            PinField::Dump.check(
+                rete.dump,
+                hex::decode_32_canonical(&metadata.dump_digest).ok_or(Refusal::DigestType)?,
+            )?;
+            if !metadata.lossless {
+                return Err(Refusal::Lossy);
             }
             self.add_object(
                 authority,
@@ -143,7 +264,7 @@ impl Release {
                 Address::Digest("rete"),
                 "application/octet-stream",
                 rete.bytes,
-                &mut left,
+                &mut budget,
             )?;
             let digest = self.add_object(
                 authority,
@@ -151,7 +272,7 @@ impl Release {
                 Address::Digest("json"),
                 "application/json",
                 write_compact(&metadata.to_json()).into_bytes(),
-                &mut left,
+                &mut budget,
             )?;
             (Some(metadata), Some(digest))
         } else {
@@ -169,6 +290,8 @@ impl Release {
             ("variant", variant.into()),
             ("dataset", hex::encode(&dataset).into()),
             ("audience", audience.into()),
+            ("members", Value::Array(members)),
+            ("length", length.into()),
             (
                 "metadata",
                 metadata.map_or(Value::Null, |d| hex::encode(&d).into()),
@@ -180,7 +303,7 @@ impl Release {
             Address::Discovery(&state, variant),
             "application/json",
             write_compact(&record).into_bytes(),
-            &mut left,
+            &mut budget,
         )?;
         Ok((
             self,
@@ -200,9 +323,9 @@ impl Release {
         address: Address<'_>,
         media: &str,
         bytes: Vec<u8>,
-        left: &mut usize,
+        budget: &mut OutputBudget,
     ) -> Result<[u8; 32], Refusal> {
-        *left = left.checked_sub(bytes.len()).ok_or(Refusal::PayloadLimit)?;
+        budget.used = charge(budget.used, bytes.len(), budget.limit)?;
         let digest = *blake3::hash(&bytes).as_bytes();
         let leaf = match address {
             Address::Discovery(state, variant) => {
@@ -210,11 +333,25 @@ impl Release {
             }
             Address::Digest(extension) => format!("published/{}.{extension}", hex::Lower(&digest)),
         };
-        if self
+        if let Some(route) = self
             .routes
             .iter()
-            .any(|r| r.authority == authority && r.leaf == leaf)
+            .find(|r| r.authority == authority && r.leaf == leaf)
         {
+            if matches!(address, Address::Digest(_))
+                && route.grant == audience
+                && route.media == media
+            {
+                let object = &self.objects[route.object].1;
+                let existing = object.reply(
+                    purrdf_gts::v2::snapshot::HttpRead::default(),
+                    bytes.len(),
+                    |grant| grant == audience,
+                );
+                if existing.status == 200 && existing.body == bytes {
+                    return Ok(digest);
+                }
+            }
             return Err(Refusal::Conflict);
         }
         self.routes.try_reserve(1)?;

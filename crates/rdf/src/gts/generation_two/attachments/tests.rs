@@ -428,6 +428,140 @@ fn suppression_hides_declarations_separately_and_never_proves_absence() {
     ));
 }
 
+/// A signed source directory must narrow only its own relations. The
+/// hidden annotation stays hidden while its attachment remains searchable.
+#[test]
+fn signed_source_restrictions_preserve_visible_attachment_joins() {
+    use purrdf_gts::v2::{SourceIndexFamily as Family, StatementPattern, StatementTest};
+    use purrdf_hash::hex;
+
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gts/tests/fixtures/v2/P5");
+    let bytes = std::fs::read(fixtures.join("source-index.all.bin")).unwrap();
+    let data = purrdf_lex::json::record::read_document(
+        &std::fs::read(fixtures.join("source-index.json")).unwrap(),
+    )
+    .unwrap();
+    let case = data["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let author = &case["read"]["held_keys"][0];
+    let key_id = hex::decode_32(author[0].as_str().unwrap()).unwrap();
+    let public_key = hex::decode(author[2].as_str().unwrap()).unwrap();
+    let trust = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: author[1].as_u64().unwrap(),
+            public_key: &public_key,
+        }],
+    );
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("expected registry 3")
+    };
+    let [predicate, object] = graph
+        .rdf
+        .lines()
+        .find_map(|line| match line {
+            Line::Annotation([_, p, o], _, _) => Some([p, o]),
+            _ => None,
+        })
+        .unwrap();
+    let mut terms = RdfFold::default();
+    let subject = terms.intern_term(Term::Iri("urn:s".into())).unwrap();
+    let run = |indexed, query: &str| {
+        let config = AttachmentRelations {
+            binding: Some(BindingQuery {
+                digest: ValueName::of(b"kayak").digest,
+                payload_limit: u64::MAX,
+                location_limit: 16,
+            }),
+            search: Some(AttachmentSearch {
+                iri: "urn:hit",
+                literal: b"aya",
+                probe_limit: 100,
+                max_bytes: 5,
+                max_matches: 1,
+            }),
+            statements: Some(StatementRelations {
+                occurrence_iri: "urn:occurrence",
+                count_iri: "urn:count",
+                operands: &graph.rdf,
+                pattern: StatementPattern {
+                    components: [None; 3],
+                    annotation_predicate: Some(predicate),
+                    annotation_object: Some(object),
+                },
+                payload_limit: u64::MAX,
+                location_limit: 16,
+            }),
+            dictionary: Some(("urn:def", &terms, subject)),
+            values: Some((
+                "urn:value",
+                [TypedValue::Integer(6), TypedValue::Integer(8)],
+            )),
+            binding_iri: "urn:bind",
+            indexed,
+        };
+        query_gts_attachments(
+            &bytes,
+            b"example",
+            GtsReadLimits::DEFAULT,
+            &trust,
+            config,
+            query,
+        )
+        .unwrap()
+    };
+    let forward = "SELECT ?at { ?s <urn:bind> ?d . ?d <urn:hit> ?at FILTER NOT EXISTS { ?r <urn:occurrence> ?row } }";
+    let reverse = "SELECT ?at { ?d <urn:hit> ?at . ?s <urn:bind> ?d FILTER NOT EXISTS { ?r <urn:occurrence> ?row } }";
+    let scan = run(false, forward);
+    let selected = run(true, reverse);
+    let expected = rows(scan.result);
+    assert_eq!(expected, vec![vec![Some(TermValue::integer(1))]]);
+    assert_eq!(rows(selected.result), expected);
+    assert_eq!(rows(run(false, reverse).result), expected);
+    assert_eq!(rows(run(true, forward).result), expected);
+    let core = scan.evidence;
+    let evidence = selected.evidence;
+    let binding = evidence.selection.unwrap();
+    let full = core.selection.unwrap();
+    assert!(binding.suppressions_examined < full.suppressions_examined);
+    let statement = evidence.statements.unwrap();
+    assert_eq!(statement.rows.len(), 0);
+    assert!(
+        statement
+            .restrictions
+            .iter()
+            .any(|r| r.index.family == Family::Adjacency
+                && r.test == StatementTest::Incoming
+                && r.signer == key_id)
+    );
+    assert!(
+        statement
+            .restrictions
+            .iter()
+            .any(|r| r.index.family == Family::Statement && r.signer == key_id)
+    );
+    let dictionary = evidence.dictionary.unwrap();
+    let values = evidence.values.unwrap();
+    assert_eq!(dictionary.rows, core.dictionary.unwrap().rows);
+    assert_eq!(values.rows, core.values.unwrap().rows);
+    for (restrictions, family) in [
+        (binding.restrictions, Family::Binding),
+        (binding.suppression_restrictions, Family::Suppression),
+        (dictionary.restrictions, Family::Dictionary),
+        (values.restrictions, Family::TypedValue),
+    ] {
+        assert_eq!(restrictions.len(), 1);
+        assert_eq!(restrictions[0].index.family, family);
+        assert_eq!(restrictions[0].signer, key_id);
+    }
+}
+
 #[test]
 fn signed_absence_spends_no_body_credit_and_recipe_search_crosses_a_chunk_boundary() {
     let signer = composite::SigningKey::from_bytes(&[42; 64]).unwrap();

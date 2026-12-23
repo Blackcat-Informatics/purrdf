@@ -149,16 +149,21 @@ pub(in crate::v2) fn translate_key<'a>(
     })
 }
 
+fn translate_rank(rank: u64, ranks: &[NonZeroU64]) -> Result<u64, SnapshotError> {
+    if rank == 0 {
+        return Ok(0);
+    }
+    let i = usize::try_from(rank - 1).map_err(|_| SnapshotError::Structure)?;
+    Ok(ranks.get(i).ok_or(SnapshotError::Structure)?.get())
+}
+
 pub(super) fn translate_row(
     row: [u64; 4],
     ranks: &[NonZeroU64],
 ) -> Result<[u64; 4], SnapshotError> {
     let mut out = [0; 4];
     for (dst, rank) in out.iter_mut().zip(row) {
-        if rank != 0 {
-            let i = usize::try_from(rank - 1).map_err(|_| SnapshotError::Structure)?;
-            *dst = ranks.get(i).ok_or(SnapshotError::Structure)?.get();
-        }
+        *dst = translate_rank(rank, ranks)?;
     }
     Ok(out)
 }
@@ -196,6 +201,14 @@ pub(super) fn compare_partition(
     distinct.sort_unstable();
     if distinct.windows(2).any(|a| a[0] == a[1]) {
         return Ok(false);
+    }
+    // An empty local graph can name a term used only as a subject or object
+    // globally. Quad equality alone would allow that extra declaration.
+    for &(name, _) in &expected.graphs {
+        let graph = translate_rank(name, &ranks)?;
+        if global.graphs.binary_search_by_key(&graph, |g| g.0).is_err() {
+            return Ok(false);
+        }
     }
     for row in &mut expected.quads {
         *row = translate_row(*row, &ranks)?;

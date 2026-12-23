@@ -297,7 +297,16 @@ fn refuse_shape_outputs(cli: &Cli) -> Result<(), CliError> {
 fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
     use purrdf::gts::reader::GtsReadLimits;
 
-    if !cli.gts_safe_read && cli.gts_read_limit.is_empty() {
+    let snapshot = matches!(cli.cmd, Command::SnapshotQuery(_));
+    let publication = snapshot || matches!(cli.cmd, Command::Serve(_));
+    if publication
+        && (cli.loss_ledger.is_some() || cli.jsonld_options.is_some() || cli.geo_profile.is_some())
+    {
+        return Err(CliError::Usage(
+            "serve and snapshot-query accept no loss ledger, JSON-LD or geographic profile".into(),
+        ));
+    }
+    if !publication && !cli.gts_safe_read && cli.gts_read_limit.is_empty() {
         return Ok(source::GtsInputLimits::default());
     }
     let mut limits = GtsReadLimits::DEFAULT;
@@ -328,6 +337,26 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
         if maximum == usize::MAX {
             return Err(CliError::Usage(format!(
                 "--gts-read-limit {resource} must be finite"
+            )));
+        }
+        if publication
+            && !matches!(
+                resource,
+                "encoded-input-bytes" | "items" | "total-decoded-bytes" | "work"
+            )
+            && !(snapshot
+                && matches!(
+                    resource,
+                    "encoded-frame-bytes" | "decoded-frame-bytes" | "metadata-entries" | "rows"
+                ))
+        {
+            let extra = if snapshot {
+                ", encoded-frame-bytes, decoded-frame-bytes, metadata-entries, rows"
+            } else {
+                ""
+            };
+            return Err(CliError::Usage(format!(
+                "unsupported --gts-read-limit {resource} for this command. Supported resources are encoded-input-bytes, items, total-decoded-bytes, work{extra}"
             )));
         }
         match resource {
@@ -1006,8 +1035,12 @@ fn dispatch_with_request(
             jsonld_options.as_ref(),
             canonical,
         ),
-        Command::Serve(args) => serve::run(args).map(|()| CliOutcome::Complete),
-        Command::SnapshotQuery(query) => query.execute().map(|()| CliOutcome::Complete),
+        Command::Serve(args) => {
+            serve::run(args, canonical.gts_read_limits().legacy).map(|()| CliOutcome::Complete)
+        }
+        Command::SnapshotQuery(query) => query
+            .execute(canonical.gts_read_limits().legacy)
+            .map(|()| CliOutcome::Complete),
         Command::Validate(ValidateArgs {
             yamlld_input_options,
             shapes_yamlld_input_options,

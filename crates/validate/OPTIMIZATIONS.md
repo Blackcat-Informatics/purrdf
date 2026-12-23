@@ -9,6 +9,13 @@ The contract is in the [README](README.md).
 
 ## Automatic
 
+- **Public shard exports.** `Release::publish` retains one immutable
+  object per distinct member and one for the set. A table keyed by
+  state and projected dataset shares member selections across intervals
+  while preserving each bound and blank map. The builder selects each
+  member from its locator, close and manifest. It charges all
+  representations and discovery against one output budget.
+
 - **Public GTS shards.** `ShardInputs` checks the combined encoded
   size of the set, members and sources before allocating each pair.
   `ShardQueries` reuses the certified archive with fresh range and

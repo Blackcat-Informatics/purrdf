@@ -7,6 +7,10 @@
 #[path = "serve_sites/export.rs"]
 mod export;
 
+#[cfg(unix)]
+#[path = "serve_sites/pages.rs"]
+mod pages;
+
 #[cfg(not(unix))]
 fn main() -> Result<(), &'static str> {
     Err("the private listener requires Unix domain sockets")
@@ -175,12 +179,22 @@ mod unix {
     }
 
     pub(super) fn get(
-        mut io: impl Read + Write,
+        io: impl Read + Write,
         host: &str,
         path: &str,
         headers: &str,
         expect: u16,
     ) -> Vec<u8> {
+        response(io, host, path, headers, expect).1
+    }
+
+    pub(super) fn response(
+        mut io: impl Read + Write,
+        host: &str,
+        path: &str,
+        headers: &str,
+        expect: u16,
+    ) -> (String, Vec<u8>) {
         write!(
             io,
             "GET {path} HTTP/1.1\r\nHost: {host}.example\r\n{headers}\r\n"
@@ -197,12 +211,13 @@ mod unix {
         if expect == 200 && matches!(path, "/edit.wasm" | "/admin.wasm") {
             assert!(head.contains("Content-Type: application/wasm"));
         }
+        let head = head.to_owned();
         let body = bytes.split_off(split + 4);
         eprintln!(
             "host={host} path={path} status={expect} bytes={}",
             body.len()
         );
-        body
+        (head, body)
     }
 
     struct Host(Child);
@@ -336,8 +351,15 @@ for (const key of ["e", "f", "m"]) {{
             .unwrap();
         };
         stage(&releases[0], publisher, false);
-        let mut child = Host(
-            Command::new(std::env::var_os("PURRDF_BIN").expect("path to the built purrdf command"))
+        // Global ceilings must still bind when the policy allows a larger archive.
+        let size = fs::metadata(&archive).unwrap().len();
+        let start = |limit: u64| {
+            Host(
+                Command::new(
+                    std::env::var_os("PURRDF_BIN").expect("path to the built purrdf command"),
+                )
+                .arg("--gts-read-limit")
+                .arg(format!("encoded-input-bytes={limit}"))
                 .arg("serve")
                 .arg(&archive)
                 .arg("--policy")
@@ -347,13 +369,23 @@ for (const key of ["e", "f", "m"]) {{
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap(),
-        );
-        let mut control = child.0.stdin.take().unwrap();
-        control
-            .write_all(
-                &hex::decode_32_canonical(releases[0]["segment_key"][1].as_str().unwrap()).unwrap(),
             )
+        };
+        let key =
+            hex::decode_32_canonical(releases[0]["segment_key"][1].as_str().unwrap()).unwrap();
+        let mut short = start(size - 1);
+        short.0.stdin.take().unwrap().write_all(&key).unwrap();
+        let reason = BufReader::new(short.0.stderr.take().unwrap())
+            .lines()
+            .next()
+            .unwrap()
             .unwrap();
+        eprintln!("{reason}");
+        assert!(reason.contains(&format!("raw input exceeds {} bytes", size - 1)));
+        assert!(!short.0.wait().unwrap().success());
+        let mut child = start(size);
+        let mut control = child.0.stdin.take().unwrap();
+        control.write_all(&key).unwrap();
         let mut events = BufReader::new(child.0.stderr.take().unwrap()).lines();
         let ready = events.next().unwrap().unwrap();
         let addr = ready
@@ -480,7 +512,7 @@ for (const key of ["e", "f", "m"]) {{
                         .unwrap(),
                 )
                 .unwrap();
-            assert_eq!(events.next().unwrap().unwrap(), "site release active");
+            events.next().unwrap().unwrap()
         });
     }
 }

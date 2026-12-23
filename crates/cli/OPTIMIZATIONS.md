@@ -11,6 +11,9 @@
   distinct site pin. A request holds a reference to the selected release
   through its response, so a concurrent activation can retain two releases.
   Each listener handles one connection at a time.
+  A public shard export reads one approved source file at a time
+  and retains the projected partitions until it checks the set.
+  All source reads share a byte limit and a labelling budget.
 - **Pack inputs are zero-copy.** A pack file on disk is opened read-only and
   memory-mapped, verified end to end (`verify_pack`, fail-closed) and handed to the
   engine without materializing a dataset, for `convert` passthroughs, `query` and

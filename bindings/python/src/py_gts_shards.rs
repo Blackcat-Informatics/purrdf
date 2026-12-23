@@ -95,9 +95,10 @@ impl PyGtsShardSet {
                     .reserve(&mut bytes, set.len())?;
                 bytes.extend_from_slice(set);
             } else {
-                return Err(purrdf_core::RdfDiagnostic::error(
-                    "gts-shard-file",
-                    "set exceeds the encoded input limit",
+                return Err(purrdf_validate::native_error::diagnostic(
+                    "gts-shard-operation",
+                    purrdf_gts::reader::GtsReadLimitError::input(set.len(), limits),
+                    None,
                 ));
             }
             ShardQueries::reopen(bytes, receipt, approval, limits)

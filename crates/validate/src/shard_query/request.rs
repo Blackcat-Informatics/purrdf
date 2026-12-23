@@ -5,8 +5,8 @@
 
 use super::{ShardInputs, ShardPlan, refused};
 use purrdf_core::RdfDiagnostic;
-use purrdf_gts::reader::GtsReadLimits;
-use purrdf_lex::allocation::{Memory, Resident};
+use purrdf_gts::reader::{GtsReadLimitError, GtsReadLimits};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_lex::json::{self, record::FromJson};
 use purrdf_rdf::gts::ShardFile;
 
@@ -62,10 +62,7 @@ pub fn execute_shard_request(
     mut read: impl FnMut(&str, usize) -> Result<Vec<u8>, RdfDiagnostic>,
 ) -> Result<String, RdfDiagnostic> {
     if request.len() > limits.encoded_input_bytes {
-        return Err(refused(purrdf_gts::reader::GtsReadLimitError::input(
-            request.len(),
-            limits,
-        )));
+        return Err(refused(GtsReadLimitError::input(request.len(), limits)));
     }
     let request = Request::from_json(&json::record::read_document(request).map_err(refused)?)
         .map_err(refused)?;
@@ -79,10 +76,10 @@ pub fn execute_shard_request(
         let total = inputs
             .bytes
             .checked_add(bytes.len())
-            .filter(|&n| n <= limits.encoded_input_bytes)
-            .ok_or_else(|| {
-                RdfDiagnostic::error("gts-shard-file", "file provider exceeded the input limit")
-            })?;
+            .ok_or(StorageError::SizeOverflow)?;
+        if total > limits.encoded_input_bytes {
+            return Err(refused(GtsReadLimitError::input(total, limits)));
+        }
         let source = read(&file.source, limits.encoded_input_bytes - total)?;
         inputs.add(ShardFile {
             publication,
@@ -150,12 +147,11 @@ impl super::ShardQueries {
         use purrdf_gts::v2::snapshot::native::ShardSetIdentity;
         let total = bytes
             .len()
-            .saturating_add(receipt.len())
-            .saturating_add(approval.len());
+            .checked_add(receipt.len())
+            .and_then(|n| n.checked_add(approval.len()))
+            .ok_or(StorageError::SizeOverflow)?;
         if total > limits.encoded_input_bytes {
-            return Err(refused(purrdf_gts::reader::GtsReadLimitError::input(
-                total, limits,
-            )));
+            return Err(refused(GtsReadLimitError::input(total, limits)));
         }
         let approved =
             Approval::from_json(&json::record::read_document(approval).map_err(refused)?)

@@ -200,6 +200,15 @@ caller-owned buffers.
   the JSON result in bytes. The command uses finite GTS read defaults.
   Tagged integers in the response use decimal strings. Bytes use hex.
 
+Both `snapshot-query` and `serve` use finite GTS read limits even without
+`--gts-safe-read`. Override `encoded-input-bytes`, `items`,
+`total-decoded-bytes` or `work` with `--gts-read-limit RESOURCE=MAX`.
+The byte ceiling applies separately to the request and its combined file
+inputs, or to the site archive and each export's combined source files.
+Reloads retain the same limits. Site policy ceilings still apply.
+Snapshot queries also accept `encoded-frame-bytes`, `decoded-frame-bytes`,
+`metadata-entries` and `rows`.
+
 ## `serve`
 
 ```text
@@ -277,11 +286,25 @@ record supplies the following fields.
   its selected commit with `state` and the projected graph scope with
   `dataset`. Set `variant` to `visible` or `whole`. The latter includes
   suppressed lines and requires independent approval of those lines.
-- `descriptors` lists required page families in the four-integer groups
+- `descriptors` lists page families in the four-integer groups
   used by [snapshot queries](#snapshot-query). Publications also accept
   `[1, 0, 0, 0]` for labels and `[2, 0, 0, 0]` for token postings.
   Use one group per kind or an empty array for the core layout.
-- `max_bytes` caps the source read and separately caps the combined
+  By default all requested families are required. Set `required` to
+  false to publish them as accelerators. A missing posting then leaves
+  the core answer intact. A required query reports incomplete coverage
+  and identifies the missing block. Core reads skip the catalog.
+- To partition a public export, supply `shards` with a positive
+  `page_records` limit and nonempty `partitions` in ascending SPOG
+  order. Each partition supplies its own `source`, `source_sha256`
+  and `state` under the same `variant`. Give its exclusive `upper`
+  bound as four global ranks in subject, predicate, object and graph
+  order. Use graph rank zero for the default graph and `[]` for the
+  last bound. Supply `blank_map` as alternating local and global
+  blank positions starting at zero in ascending local order. Use
+  `[]` for a member without blanks. The host checks complete coverage
+  against the projected dataset before it activates any member.
+- `max_bytes` caps the sum of source reads and separately caps the combined
   output representations including discovery. Each decoded frame has
   a 1 MiB ceiling.
 - To include Rete, supply `rete` with a local builder output `path` and
@@ -290,7 +313,11 @@ record supplies the following fields.
   lossless dump and checks the bytes against the approved receipt.
 
 Retrieve `/published/<state>.<variant>.current.json` on the authorized
-origin. It names the `publication` pin and the `gts` digest. Fetch
+origin. It names the `publication` pin, `gts` digest and byte `length`.
+Each entry in `members` provides these same fields and the local `state`.
+Repeated intervals that use one member share a single discovery entry.
+Each export counts that member once, even if a second export uses it.
+For the selected object and each member, fetch
 `/published/<gts>.gts` with that digest. When `metadata` is present,
 fetch `/published/<metadata>.json` and use its `output_digest` for
 `/published/<output_digest>.rete`. Each digest identifies the exact

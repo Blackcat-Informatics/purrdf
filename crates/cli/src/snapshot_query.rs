@@ -34,10 +34,14 @@ impl Node for Query {
 }
 
 impl Query {
-    pub(crate) fn execute(&self) -> Result<(), CliError> {
-        let limits = GtsReadLimits::DEFAULT;
-        let request = read_raw_bytes_bounded(&self.request, limits.encoded_input_bytes)
-            .map_err(CliError::native)?;
+    pub(crate) fn execute(&self, limits: GtsReadLimits) -> Result<(), CliError> {
+        let request =
+            read_raw_bytes_bounded(&self.request, limits.encoded_input_bytes).map_err(|cause| {
+                CliError::DocumentInput {
+                    path: self.request.clone(),
+                    cause,
+                }
+            })?;
         let answer =
             purrdf_validate::shard_query::execute_shard_request(&request, limits, |name, left| {
                 if name == "-" {
@@ -50,10 +54,10 @@ impl Query {
                     purrdf_validate::native_error::diagnostic("gts-shard-file", error, None)
                 })
             })
-            .map_err(CliError::native)?;
+            .map_err(CliError::Diagnostic)?;
         std::io::stdout()
             .lock()
             .write_all(answer.as_bytes())
-            .map_err(CliError::native)
+            .map_err(CliError::OutputIo)
     }
 }

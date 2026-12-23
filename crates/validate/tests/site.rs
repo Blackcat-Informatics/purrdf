@@ -205,7 +205,13 @@ fn signed_origins_require_every_grant_before_publication() {
     assert_eq!(get("a.example", "/index.html", "admin"), None);
     assert_eq!(get("a.example", "/../index.html", "public"), None);
     policy.max_staged -= 1;
-    assert!(matches!(admit(&policy), Err(Refusal::PayloadLimit)));
+    assert!(matches!(
+        admit(&policy),
+        Err(Refusal::PayloadLimit {
+            attempted: 8,
+            limit: 7
+        })
+    ));
     policy.max_staged += 1;
     policy.mounts[1].authority = Some("a.example".into());
     assert!(matches!(admit(&policy), Err(Refusal::Conflict)));
@@ -214,8 +220,25 @@ fn signed_origins_require_every_grant_before_publication() {
     assert!(matches!(admit(&policy), Err(Refusal::Conflict)));
     policy.mounts[1].static_only = true;
     policy.mounts[1].files[0].pin.name.length += 1;
-    assert!(matches!(admit(&policy), Err(Refusal::Pin)));
+    assert!(matches!(
+        admit(&policy),
+        Err(Refusal::Length {
+            expected: 2,
+            observed: 1
+        })
+    ));
     policy.mounts[1].files[0].pin.name.length -= 1;
+    policy.max_archive = file.len() - 1;
+    assert!(
+        matches!(admit(&policy),Err(Refusal::ArchiveLimit{attempted,limit}) if attempted==file.len() && limit==file.len()-1)
+    );
+    policy.max_archive = file.len();
+    policy.sha256 = Sha256::digest(&[]);
+    assert!(
+        matches!(Release::admit(&[],&policy,&shapes,publisher,None,limits), Err(Refusal::Unopened(details)) if details.finding==purrdf_gts::v2::FileFinding::EmptyInput)
+    );
+    policy.sha256 = Sha256::digest(&file);
+    verify_public_partition(|| admit(&policy).unwrap());
     let mut changed = |tree: &Tree| {
         let (file, commit) = signed(tree);
         policy.commit = commit;
@@ -247,14 +270,143 @@ fn signed_origins_require_every_grant_before_publication() {
     verify_standalone(active);
 }
 
-fn verify_standalone(active: Release) {
-    let file = std::fs::read(
+const STATE: &str = "e1ee70b3e4998803c4da4c160166ea2863247382c3044283822de594ccd494a5";
+fn publication() -> Vec<u8> {
+    std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../gts/tests/golden/snapshot/publication.bin"),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn verify_public_partition(admit: impl Fn() -> Release) {
+    use purrdf_gts::v2::snapshot::{SnapshotError, native::ShardBound};
+    use purrdf_validate::site::{Partition, ShardLayout};
+    let file = publication();
+    let source = &file[..386];
+    let state = STATE;
+    let projection = visible_snapshot_projection(source, state);
+    let mut writer = purrdf_gts::v2::SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf(&RdfFold::default()).unwrap();
+    let empty_state = hex::encode(&writer.add_commit().unwrap());
+    let empty_bytes = writer.into_inner();
+    let empty = || visible_snapshot_projection(&empty_bytes, &empty_state);
+    let publish = |release: Release, upper, max_bytes| {
+        release.publish(Publication {
+            authority: "a.example",
+            audience: "public",
+            projection: &projection,
+            dataset: *projection.dataset_digest(),
+            descriptors: &[],
+            shards: Some(ShardLayout {
+                page_records: 1,
+                partitions: vec![
+                    Partition {
+                        projection: empty(),
+                        upper: ShardBound::Key([1, 1, 1, 0]),
+                        blank_map: vec![],
+                    },
+                    Partition {
+                        projection: empty(),
+                        upper: ShardBound::Key([1, 1, 2, 0]),
+                        blank_map: vec![],
+                    },
+                    Partition {
+                        projection: visible_snapshot_projection(source, state),
+                        upper,
+                        blank_map: vec![],
+                    },
+                ],
+            }),
+            max_bytes,
+            rete: None,
+        })
+    };
+    assert!(matches!(
+        publish(admit(), ShardBound::Key([1, 1, 3, 0]), 1 << 20),
+        Err(Refusal::Publication(
+            SnapshotError::Selector | SnapshotError::Structure
+        ))
+    ));
+    let (release, _) = publish(admit(), ShardBound::End, 1 << 20).unwrap();
+    let current = format!("/published/{state}.visible.current.json");
+    let discovery = release
+        .plan(
+            "a.example",
+            &current,
+            "public",
+            HttpRead::default(),
+            None,
+            4096,
+        )
+        .unwrap()
+        .reply;
+    let record = purrdf_lex::json::record::read_document(discovery.body).unwrap();
+    let members = record["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    let member = &members[1];
+    let exact = discovery.body.len()
+        + std::iter::once(&record)
+            .chain(members)
+            .map(|object| usize::try_from(object["length"].as_u64().unwrap()).unwrap())
+            .sum::<usize>();
+    // A pre-existing approved route still counts once in this export.
+    let shared = || {
+        let empty = empty();
+        let (ready, pins) = admit()
+            .publish(Publication {
+                authority: "a.example",
+                audience: "public",
+                projection: &empty,
+                dataset: *empty.dataset_digest(),
+                descriptors: &[],
+                shards: None,
+                max_bytes: 1 << 20,
+                rete: None,
+            })
+            .unwrap();
+        assert_eq!(members[0]["gts"].as_str().unwrap(), hex::encode(&pins.gts));
+        ready
+    };
+    assert!(
+        matches!(publish(shared(),ShardBound::End,exact-1),Err(Refusal::PayloadLimit{attempted,limit}) if attempted==exact as u128 && limit==exact-1)
+    );
+    let (again, _) = publish(shared(), ShardBound::End, exact).unwrap();
+    assert!(matches!(
+        publish(again, ShardBound::End, exact),
+        Err(Refusal::Conflict)
+    ));
+    let path = format!("/published/{}.gts", member["gts"].as_str().unwrap());
+    let bytes = release
+        .plan(
+            "a.example",
+            &path,
+            "public",
+            HttpRead::default(),
+            None,
+            1 << 20,
+        )
+        .unwrap()
+        .reply;
+    assert_eq!(Some(bytes.body.len() as u64), member["length"].as_u64());
+    assert!(
+        release
+            .plan(
+                "b.example",
+                &path,
+                "public",
+                HttpRead::default(),
+                None,
+                1 << 20
+            )
+            .is_none()
+    );
+}
+
+fn verify_standalone(active: Release) {
+    let file = publication();
     let (source, standalone) = file.split_at(386);
-    let state = "e1ee70b3e4998803c4da4c160166ea2863247382c3044283822de594ccd494a5";
+    let state = STATE;
     let projection = visible_snapshot_projection(source, state);
     let (published, pins) = active
         .publish(Publication {
@@ -263,6 +415,7 @@ fn verify_standalone(active: Release) {
             projection: &projection,
             dataset: *projection.dataset_digest(),
             descriptors: &[],
+            shards: None,
             max_bytes: 4096,
             rete: None,
         })
