@@ -34,6 +34,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   live format program regardless of table width. Measure a wide table with
   the `csvw_pattern_columns` case in the `projections` bench.
 
+- **Source profiles.** Both grammars use the same chunk plan. The RDF 1.1
+  profile checks source tokens before lowering. JSON-LD and YAML-LD locate a
+  rejected member by replaying the source only on refusal. Compiled contexts
+  retain a direction flag across imports, shadowing and nested scopes.
 - **Chunk-parallel N-Triples and N-Quads.** `parse_dataset` routes those two
   formats through a chunk-parallel tokenizer (`purrdf-par`) when the input is at least
   1 MiB; below that it stays sequential with no added overhead. Chunks are

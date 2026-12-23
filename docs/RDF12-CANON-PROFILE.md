@@ -5,8 +5,7 @@
 
 English | [简体中文](RDF12-CANON-PROFILE.zh-Hans.md)
 
-**Profile identifier:** `purrdf-rdfc12` &nbsp;·&nbsp; **Profile version:** 3 &nbsp;·&nbsp;
-**Editor:** Patrick Audley, Blackcat Informatics® Inc.
+**Profile identifier:** `purrdf-rdfc12` &nbsp;·&nbsp; **Profile version:** 3
 
 **Standing in 5.0.** The default canonical output of PurRDF is no longer this
 profile: it is the canonical line sequence of the nested-refinement labelling
@@ -31,6 +30,28 @@ Both values are readable from the library rather than only from this document �
 `purrdf_core::rdfc12::CANON_PROFILE_ID` and `purrdf_core::rdfc12::CANON_PROFILE_VERSION` — so a
 consumer can assert that the build it linked is the profile it pinned.
 
+## Canonical attestations
+
+Use `canonical_rdfc10` for standard canonical N-Quads. Its RDF 1.1 domain
+excludes directional literals, triple terms, reifiers, annotations and
+explicit empty named graphs. It treats datatype lexical forms as opaque.
+The canonical writer escapes U+FFFE and U+FFFF in literals for first-degree
+hashes and for the final bytes. The [source profile](../crates/rdf/README.md#restricting-source-syntax-for-attestations)
+is a separate admission decision.
+
+Issue a `CanonicalAttestation` with the chosen `AttestationAlgorithm` and
+caller-owned `CanonicalizationControl`. Persist the algorithm name, algorithm
+version, presentation and version, blank-node hash, document digest algorithm
+and exact digest. RDFC-1.0 uses version 1 and canonical N-Quads version 1.
+The extended profile uses its own version and either the overlay or flat
+assertion presentation. Both text algorithms take SHA-256 or SHA-384 for
+labelling and SHA-256 or BLAKE3-256 for the final bytes. Nested refinement
+uses its fixed BLAKE3-256 domain over the complete canonical line sequence.
+
+`verify` recomputes the recorded algorithm and returns false for a different
+digest. Unknown versions, domain errors, work limits, cancellation and
+storage failures return typed errors without a comparison verdict.
+
 ## Abstract
 
 This profile specifies the canonical byte form PurRDF produces for an RDF 1.2
@@ -54,9 +75,11 @@ The profile differs from RDFC-1.0 in two directions, and both matter:
   canonicalizes here to bytes an RDFC-1.0 implementation would not produce, because
   RDFC-1.0 has no notion of those constructs to emit (§3).
 
-On the **RDF 1.1 subset** — no reifiers, no annotations, no triple terms, and no
-reserved IRIs — this profile agrees with RDFC-1.0 byte for byte. That agreement is
-not a claim; it is gated by the vendored W3C `rdf-canon` suite on every commit.
+The vendored W3C `rdf-canon` suite checks the retained profile against
+the standard examples. The strict entry point has a separate pinned
+W3C digest and first-degree ordering checks. Even on RDF 1.1 inputs,
+version 3 retains its own escaping and composite literal conventions.
+Reproduce the recorded profile when checking a digest.
 
 ## 2. Base algorithm
 
@@ -163,8 +186,9 @@ A consumer that only compares or digests is unaffected either way: the output
 remains **a canonical byte string**, and comparing or hashing it never requires
 parsing it. Idempotence is a property such a consumer may now rely on — the bytes
 an identity was minted from re-derive that identity — not an obligation it has to
-discharge. On the RDF 1.1 subset the output *is* valid canonical N-Quads, which is
-why the W3C suite can gate it.
+discharge. The RDF 1.1 examples in the W3C suite have standard canonical
+N-Quads output. Version 3 writes U+FFFE and U+FFFF raw in literals, so
+those lexical forms require the strict entry point for standard escaping.
 
 ### 3.2 Blank nodes across the overlay
 

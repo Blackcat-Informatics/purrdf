@@ -108,6 +108,11 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **SSSOM TSV.** The writer borrows cells and writes each record into the
   output string. It retains the stable sort of row references and reuses a
   buffer for numeric confidence values.
+- **Dataset isomorphism.** Compare complete canonical lines under one global
+  blank-node assignment, including empty graph names. This retains the
+  admitted lines of the first dataset while labelling the second. The strict
+  RDFC-1.0 path screens the domain before labelling and streams digest output
+  without interpreting blank labels inside typed literals.
 - **Digest without a document.** `try_canonical_digest_view` hashes the canonical
   line sequence with the document never built. For an already folded input,
   `canonical_labelling::digest_fold` returns placements and a canonical digest.

@@ -104,6 +104,31 @@ the structural triple term.
 Malformed input is a typed `RdfDiagnostic` with a source location where the
 codec can provide one — never a silent partial parse.
 
+### Restricting source syntax for attestations
+
+RDF 1.2 is the default. Rust callers can opt into RDF 1.1 source syntax.
+The language bindings retain the default grammar. Pass
+`ParseOptions { syntax: SyntaxProfile::Rdf11, ..Default::default() }` to
+`parse_dataset_with`. The reader and controlled entry points accept the same
+profile through `parse_dataset_from_reader_with_syntax` and
+`parse_dataset_controlled_with_syntax`. Encoded readers take
+`EncodedReadOptions::syntax`. For an offline JSON-LD context use
+`native_codecs::jsonld::parse_jsonld_with_context_and_syntax`.
+
+Turtle, TriG, N-Triples and N-Quads reject version announcements, triple
+terms and literal directions. N-Triples and N-Quads require short
+double-quoted literals in this profile. Turtle and TriG also reject reified triples,
+reifiers and annotations. RDF/XML checks resolved attribute names outside
+XML literal content. JSON-LD and YAML-LD check contexts and expanded names,
+including aliases. TriX and HexTuples retain their ordinary grammar.
+The resulting dataset uses the same native representation in both profiles.
+
+`SyntaxRefusal` identifies the production, line and column. External compiled
+contexts use zero for unavailable source coordinates. The parser checks
+before discarding directives. A frozen dataset alone cannot establish the
+source grammar. For the separate dataset check and reproducible digest
+parameters see [canonical attestations](../../docs/RDF12-CANON-PROFILE.md#canonical-attestations).
+
 ### Open Knowledge Format bundles
 
 OKF uses a deterministic in-memory bundle so the same API works on native and

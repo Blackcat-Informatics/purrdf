@@ -30,6 +30,7 @@ pub use framing::{
 };
 mod node_map;
 pub use node_map::JsonLdFlattenLimits;
+mod admission;
 mod structural;
 pub use structural::{JsonLdExpandedDocument, JsonLdExpansionLimits};
 pub(super) mod yaml;
@@ -1908,7 +1909,14 @@ fn parse_jsonld_into_scope_observed(
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let value = context::parse_document(json_bytes, &JsonLdDocumentLimits::DEFAULT)?;
-    value_into_scope(value, base, None, census, JsonLdExpansionLimits::DEFAULT)
+    value_into_scope(
+        value,
+        base,
+        None,
+        census,
+        JsonLdExpansionLimits::DEFAULT,
+        None,
+    )
 }
 
 /// [`parse_jsonld`] under explicit document and expansion limits.
@@ -1929,7 +1937,7 @@ pub fn parse_jsonld_with_limits(
 ) -> Result<super::parse::ParseOutcome, RdfDiagnostic> {
     let mut scope = super::parse::base_scope_for(base)?;
     let value = context::parse_document(json_bytes, document)?;
-    let dataset = value_into_scope(value, &mut scope, None, None, *expansion)?;
+    let dataset = value_into_scope(value, &mut scope, None, None, *expansion, None)?;
     Ok(super::parse::ParseOutcome {
         dataset,
         spans: None,
@@ -1951,7 +1959,7 @@ pub fn parse_yamlld_with_limits(
 ) -> Result<super::parse::ParseOutcome, RdfDiagnostic> {
     let mut scope = super::parse::base_scope_for(base)?;
     let value = yaml::basic_value(yaml_bytes, options)?;
-    let dataset = value_into_scope(value, &mut scope, None, None, *expansion)?;
+    let dataset = value_into_scope(value, &mut scope, None, None, *expansion, None)?;
     Ok(super::parse::ParseOutcome {
         dataset,
         spans: None,
@@ -1960,12 +1968,34 @@ pub fn parse_yamlld_with_limits(
     })
 }
 
+pub(super) fn strict_document(
+    bytes: &[u8],
+    base: &mut purrdf_iri::BaseScope,
+    yaml: Option<YamlLdOptions>,
+    context: Option<&CompiledJsonLdContext>,
+) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    let value = if let Some(options) = yaml {
+        yaml::basic_value(bytes, &options)?
+    } else {
+        context::parse_document(bytes, &JsonLdDocumentLimits::DEFAULT)?
+    };
+    value_into_scope(
+        value,
+        base,
+        context,
+        None,
+        JsonLdExpansionLimits::DEFAULT,
+        Some(admission::Source { bytes, yaml }),
+    )
+}
+
 fn value_into_scope(
     value: Value,
     base: &mut purrdf_iri::BaseScope,
     configured: Option<&CompiledJsonLdContext>,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     expansion: JsonLdExpansionLimits,
+    strict: Option<admission::Source<'_>>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let default;
     let context = if let Some(context) = configured {
@@ -1980,7 +2010,9 @@ fn value_into_scope(
         default = CompiledJsonLdContext::compile(&Value::Object(Object::new()), scope_base(base))?;
         &default
     };
-    let expanded = if census.is_some() {
+    let expanded = if let Some(source) = strict {
+        structural::expand_strict(&value, context, expansion, source)?
+    } else if census.is_some() {
         structural::expand_with_written_languages(&value, context, expansion)?
     } else {
         structural::expand(&value, context, expansion)?
@@ -2023,6 +2055,26 @@ pub fn parse_jsonld_with_context(
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let value = context::parse_document(json_bytes, &JsonLdDocumentLimits::DEFAULT)?;
     expand_to_dataset(value, context)
+}
+
+/// Parse JSON-LD under a compiled context and explicit source grammar.
+/// The context supplies the original document IRI and offline registry.
+///
+/// # Errors
+/// Preserves the decoding, context, expansion and storage errors of
+/// [`parse_jsonld_with_context`] and rejects out-of-profile productions.
+pub fn parse_jsonld_with_context_and_syntax(
+    bytes: &[u8],
+    context: &CompiledJsonLdContext,
+    syntax: super::SyntaxProfile,
+) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    match syntax {
+        super::SyntaxProfile::Rdf12 => parse_jsonld_with_context(bytes, context),
+        super::SyntaxProfile::Rdf11 => {
+            let mut base = super::parse::base_scope_for(context.original_document_iri())?;
+            strict_document(bytes, &mut base, None, Some(context))
+        }
+    }
 }
 
 /// Expand a parsed JSON-LD value under `context` and lower it into the frozen IR.

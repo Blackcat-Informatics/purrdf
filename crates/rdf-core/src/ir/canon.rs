@@ -142,6 +142,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::convert::Infallible;
 
+pub mod attestation;
 mod state;
 pub use state::{DatasetStateDigest, DatasetStateError};
 mod ownership;
@@ -1668,7 +1669,7 @@ pub(super) fn blank_count_with_stop<D: DatasetView>(
             CanonPresentation::Overlay,
             stop,
             &mut |comp| {
-                comp.try_for_each_blank(view, stop, &mut |id| {
+                comp.try_for_each_blank(view, CanonScope::Dataset, stop, &mut |id| {
                     insert_blank(&mut set, id, memory)
                         .map(|_| ())
                         .map_err(|cause| memory.admission_mut().restore(CanonError::Storage(cause)))
@@ -1688,6 +1689,8 @@ pub(super) fn blank_count_with_stop<D: DatasetView>(
 /// cannot drift apart in their handling of the RDF 1.2 overlay.
 #[derive(Clone, Copy)]
 enum CanonScope<Id> {
+    /// Ordinary quads after strict RDF 1.1 admission. Every IRI is data.
+    Rdf11,
     /// Every quad, reifier row and annotation row the view carries, each keeping its
     /// own graph slot.
     Dataset,
@@ -1846,6 +1849,7 @@ impl<Id: ViewTermId> Component<Id> {
     fn try_for_each_blank<D: DatasetView<Id = Id>>(
         self,
         ds: &D,
+        scope: CanonScope<Id>,
         stop: Option<&dyn crate::StopSignal>,
         f: &mut impl FnMut(Id) -> Result<(), CanonError<D::ReadError>>,
     ) -> Result<(), CanonError<D::ReadError>> {
@@ -1853,7 +1857,19 @@ impl<Id: ViewTermId> Component<Id> {
         for slot in [Some(s), Some(p), Some(o), g].into_iter().flatten() {
             match slot {
                 Slot::Term(id) | Slot::AnnotationGraph(Some(id)) => {
-                    blanks_in_term(ds, id, stop, f)?;
+                    if matches!(scope, CanonScope::Rdf11) {
+                        // Strict admission excludes triple terms. RDF 1.1
+                        // treats every datatype's lexical form as opaque.
+                        check_stop(stop).map_err(CanonError::with_read_error)?;
+                        if matches!(
+                            ds.resolve(id).map_err(CanonError::Read)?.term(),
+                            TermRef::Blank { .. }
+                        ) {
+                            f(id)?;
+                        }
+                    } else {
+                        blanks_in_term(ds, id, stop, f)?;
+                    }
                 }
                 Slot::Sentinel(_) | Slot::AnnotationGraph(None) => {}
             }
@@ -2137,7 +2153,7 @@ fn scope_emits<Id: ViewTermId>(
     emitted: Option<Id>,
 ) -> bool {
     match scope {
-        CanonScope::Dataset => row == emitted,
+        CanonScope::Dataset | CanonScope::Rdf11 => row == emitted,
         CanonScope::Graph(graph) => emitted.is_none() && row == Some(graph),
     }
 }
@@ -2276,6 +2292,17 @@ fn collect_components_after_stop<D: DatasetView, E>(
 ) -> Result<(), CanonError<E>> {
     let sentinels = Sentinels::of(ds);
     match scope {
+        CanonScope::Rdf11 => {
+            for q in ds.quads() {
+                check_stop(stop).map_err(CanonError::with_read_error)?;
+                f(Component::Quad {
+                    s: q.s,
+                    p: q.p,
+                    o: q.o,
+                    g: q.g,
+                })?;
+            }
+        }
         CanonScope::Dataset => {
             for q in ds.quads() {
                 check_stop(stop).map_err(CanonError::with_read_error)?;
@@ -3460,7 +3487,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             self.stop,
             &mut |comp| {
                 mentioned.clear();
-                comp.try_for_each_blank(self.ds, self.stop, &mut |b| {
+                comp.try_for_each_blank(self.ds, self.scope, self.stop, &mut |b| {
                     // Restore this account's cause before the nested term
                     // walk cleans up and interprets its own storage marker.
                     memory
@@ -3627,8 +3654,9 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         ) -> Result<T, CanonError<D::ReadError>>,
     ) -> Result<T, CanonError<D::ReadError>> {
         self.check_stop().map_err(CanonError::with_read_error)?;
-        if let Some(violation) =
-            reserved_vocabulary_with_stop(self.ds, self.scope, self.presentation, self.stop)?
+        if !matches!(self.scope, CanonScope::Rdf11)
+            && let Some(violation) =
+                reserved_vocabulary_with_stop(self.ds, self.scope, self.presentation, self.stop)?
         {
             return Err(CanonError::ReservedVocabulary(violation));
         }
@@ -4444,6 +4472,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     let (s_at, s_end) = paths.child(start, end, ".s")?;
                     next = Some((s, s_at, s_end));
                 }
+                TermRef::Literal { .. } if matches!(self.scope, CanonScope::Rdf11) => {}
                 TermRef::Literal {
                     lexical, datatype, ..
                 } => {
@@ -5181,7 +5210,13 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         match term {
             TermRef::Iri(iri) => {
                 let before = out.len();
-                memory.append_text(out, |out| write_iri_rdfc12_v3(iri, out))?;
+                memory.append_text(out, |out| {
+                    if matches!(self.scope, CanonScope::Rdf11) {
+                        purrdf_lex::term_syntax::write_iri(iri, out);
+                    } else {
+                        write_iri_rdfc12_v3(iri, out);
+                    }
+                })?;
                 // Every escape lengthens the text, so exactly `<` and `>` around
                 // the unchanged IRI means nothing was escaped.
                 let clean = out.len() - before == iri.len() + 2;
@@ -5200,7 +5235,8 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 language,
                 direction,
             } => {
-                let rendered = if between.is_some() {
+                let strict = matches!(self.scope, CanonScope::Rdf11);
+                let rendered = if between.is_some() && !strict {
                     self.render_composite_lexical(lexical, datatype, render, memory)?
                 } else {
                     Cow::Borrowed(lexical)
@@ -5219,6 +5255,10 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     return Err(refuse_inconsistent_datatype(rendered, memory));
                 };
                 memory.append_text(out, |out| {
+                    if strict {
+                        purrdf_lex::term_syntax::write_literal(&rendered, dt, language, None, out);
+                        return;
+                    }
                     write_literal_rdfc12_v3(
                         &rendered,
                         dt,

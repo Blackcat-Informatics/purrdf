@@ -71,7 +71,13 @@ impl RdfCodec for RdfXmlCodec {
         _mode: LineParseMode,
         census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-        super::parse::parse_rdfxml_without_panicking(text, base, None, census)
+        super::parse::parse_rdfxml_without_panicking(
+            text,
+            base,
+            None,
+            census,
+            super::SyntaxProfile::Rdf12,
+        )
     }
 
     fn serialize_into(
@@ -184,7 +190,7 @@ fn parse_rdfxml_document(
     base: &mut purrdf_iri::BaseScope,
     namespaces: Option<&mut Vec<(String, String)>>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    parse_rdfxml_document_observed(text, base, namespaces, None)
+    parse_rdfxml_document_observed(text, base, namespaces, None, super::SyntaxProfile::Rdf12)
 }
 
 pub(super) fn parse_rdfxml_document_observed(
@@ -192,6 +198,7 @@ pub(super) fn parse_rdfxml_document_observed(
     base: &mut purrdf_iri::BaseScope,
     namespaces: Option<&mut Vec<(String, String)>>,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+    syntax: super::SyntaxProfile,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     // The reader refuses element nesting past the parser limit, and that is also what
     // bounds the walk below: the tree it descends came from this very call, so its element
@@ -203,6 +210,9 @@ pub(super) fn parse_rdfxml_document_observed(
         XmlReadError::DeclarationsUnread => RDF_XML.parse_err(XmlReadError::UNREAD_MESSAGE),
         XmlReadError::Malformed(error) => RDF_XML.parse_err(error.to_string()),
     })?;
+    if syntax == super::SyntaxProfile::Rdf11 {
+        check_rdf11(text, document.root_element())?;
+    }
     let mut parser = RdfXmlParser {
         rows: Vec::new(),
         bnode_counter: 0,
@@ -218,6 +228,38 @@ pub(super) fn parse_rdfxml_document_observed(
         *namespaces = declared_namespaces(document.root_element());
     }
     Ok(dataset)
+}
+
+/// Check resolved names and skip literal content.
+fn check_rdf11(source: &str, root: Node<'_, '_>) -> Result<(), RdfDiagnostic> {
+    use super::RdfProduction;
+    use purrdf_lex::allocation::{Memory, Resident};
+    let mut pending = Vec::new();
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    memory.push(&mut pending, root)?;
+    while let Some(element) = pending.pop() {
+        for attr in element.attributes() {
+            let production = match (attr.namespace(), attr.name()) {
+                (Some(RDF_NS), RDF_VERSION) => RdfProduction::VersionDirective,
+                (Some(ITS_NS), ITS_DIR) => RdfProduction::BaseDirection,
+                (Some(RDF_NS), RDF_ANNOTATION | RDF_ANNOTATION_NODE_ID) => {
+                    RdfProduction::Annotation
+                }
+                (Some(RDF_NS), RDF_PARSE_TYPE) if attr.value() == "Triple" => {
+                    RdfProduction::TripleTerm
+                }
+                _ => continue,
+            };
+            return Err(production.in_source(source, attr.offset()));
+        }
+        if attr_rdf(element, RDF_PARSE_TYPE) != Some("Literal") {
+            for child in element.children().filter(Node::is_element).rev() {
+                memory.push(&mut pending, child)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The `xmlns` declarations of an RDF/XML document, as the XML parser resolved them:

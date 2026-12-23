@@ -467,6 +467,25 @@ pub fn parse_dataset_reporting_failure(
 ) -> Result<ParseOutcome, Box<ParseFailure>> {
     let format = classify(media_type).map_err(|e| ParseFailure::before_parsing(e, base_iri))?;
 
+    if options.syntax == super::SyntaxProfile::Rdf11
+        && (format == NativeRdfFormat::YamlLd
+            || (format == NativeRdfFormat::JsonLd
+                && options.yaml_ld.is_none()
+                && options.yaml_ld_context.is_none()))
+    {
+        let mut base =
+            base_scope_for(base_iri).map_err(|error| ParseFailure::before_parsing(error, None))?;
+        let yaml = (format == NativeRdfFormat::YamlLd).then(|| options.yaml_ld.unwrap_or_default());
+        let dataset =
+            super::jsonld::strict_document(bytes, &mut base, yaml, options.yaml_ld_context)
+                .map_err(|error| ParseFailure::before_parsing(error, base_iri))?;
+        return Ok(ParseOutcome {
+            dataset,
+            spans: options.track_source_spans.then(SpanTable::default),
+            document_base: base.current().cloned(),
+            document_prefixes: Vec::new(),
+        });
+    }
     if options.yaml_ld.is_some() || options.yaml_ld_context.is_some() {
         if format != NativeRdfFormat::YamlLd {
             return Err(ParseFailure::before_parsing(
@@ -513,9 +532,14 @@ pub fn parse_dataset_reporting_failure(
         let mut base =
             base_scope_for(base_iri).map_err(|e| ParseFailure::before_parsing(e, None))?;
         let mut document_prefixes = Vec::new();
-        let dataset =
-            parse_rdfxml_without_panicking(text, &mut base, Some(&mut document_prefixes), None)
-                .map_err(|e| ParseFailure::before_parsing(e, base_iri))?;
+        let dataset = parse_rdfxml_without_panicking(
+            text,
+            &mut base,
+            Some(&mut document_prefixes),
+            None,
+            options.syntax,
+        )
+        .map_err(|e| ParseFailure::before_parsing(e, base_iri))?;
         Ok(ParseOutcome {
             dataset,
             spans: options.track_source_spans.then(SpanTable::default),
@@ -563,6 +587,10 @@ pub fn parse_dataset_forced_sequential(
 
 /// Retain the actual resident byte-parser result and source under its one
 /// context. This helper is private and makes no governed-lowering claim.
+#[expect(
+    clippy::result_large_err,
+    reason = "Preserve the source owner inline when admission has refused allocation."
+)]
 fn parse_text_retained<'a>(
     bytes: &'a [u8],
     format: NativeRdfFormat,
@@ -594,6 +622,7 @@ fn parse_text_retained<'a>(
     };
     let mut document_prefixes = Vec::new();
     let parsed = source.with_text(|text, context| {
+        context.syntax = options.syntax;
         if options.track_source_spans {
             // Force sequential so subject spans are captured (the parallel path is
             // `NoSpans`-only). This is a distinct `SpanTable` monomorphization of
@@ -672,11 +701,39 @@ pub fn parse_dataset_controlled<'a, A: Admission, C: Progress>(
     admission: A,
     progress: C,
 ) -> Result<RetainedParse<'a, A, C>, ParseRefusal<'a, A, C>> {
+    parse_dataset_controlled_with_syntax(
+        bytes,
+        format,
+        base_iri,
+        super::SyntaxProfile::Rdf12,
+        admission,
+        progress,
+    )
+}
+
+/// Parse controlled Turtle or TriG under an explicit source grammar.
+///
+/// # Errors
+/// Preserves the original source, storage, progress and syntax refusals of
+/// [`parse_dataset_controlled`] with the same retained ownership.
+#[expect(
+    clippy::result_large_err,
+    reason = "The original source and admission account survive refusal without allocating."
+)]
+pub fn parse_dataset_controlled_with_syntax<'a, A: Admission, C: Progress>(
+    bytes: &'a [u8],
+    format: NativeRdfFormat,
+    base_iri: Option<&str>,
+    syntax: super::SyntaxProfile,
+    admission: A,
+    progress: C,
+) -> Result<RetainedParse<'a, A, C>, ParseRefusal<'a, A, C>> {
     let owner = parse_turtle_retained(
         bytes,
         format,
         base_iri,
         ParseOptions {
+            syntax,
             track_source_spans: true,
             yaml_ld: None,
             yaml_ld_context: None,
@@ -698,6 +755,8 @@ fn parse_turtle_retained<'a, A: Admission, C: Progress>(
     if !matches!(format, NativeRdfFormat::Turtle | NativeRdfFormat::TriG) {
         return Err(SourceFailure::unsupported(bytes, format, context));
     }
+    let mut context = context;
+    context.syntax = options.syntax;
     let mut source = context.source(bytes)?;
     let mut base = BaseScope::empty();
     let mut document_prefixes = OrderedTable::default();
@@ -915,9 +974,10 @@ pub(super) fn parse_rdfxml_without_panicking(
     base: &mut BaseScope,
     namespaces: Option<&mut Vec<(String, String)>>,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+    syntax: super::SyntaxProfile,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        super::rdfxml::parse_rdfxml_document_observed(text, base, namespaces, census)
+        super::rdfxml::parse_rdfxml_document_observed(text, base, namespaces, census, syntax)
     }));
     match outcome {
         Ok(result) => result,
@@ -2059,6 +2119,7 @@ mod tests {
             "<http://example.org/carol> <http://example.org/p> \"c\" .\n",
         );
         let options = ParseOptions {
+            syntax: crate::SyntaxProfile::Rdf12,
             track_source_spans: true,
             yaml_ld: None,
             yaml_ld_context: None,
@@ -2101,6 +2162,7 @@ mod tests {
         let line3 = "<http://example.org/carol> <http://example.org/p> \"c\" .\n";
         let nt = format!("{line1}{line2}{line3}");
         let options = ParseOptions {
+            syntax: crate::SyntaxProfile::Rdf12,
             track_source_spans: true,
             yaml_ld: None,
             yaml_ld_context: None,
@@ -2145,6 +2207,7 @@ mod tests {
             "ex:s ex:p ex:o .\n",
         );
         let options = ParseOptions {
+            syntax: crate::SyntaxProfile::Rdf12,
             track_source_spans: true,
             yaml_ld: None,
             yaml_ld_context: None,
@@ -2185,6 +2248,7 @@ mod tests {
                 classify(media).expect("native media"),
                 None,
                 ParseOptions {
+                    syntax: crate::SyntaxProfile::Rdf12,
                     track_source_spans: true,
                     yaml_ld: None,
                     yaml_ld_context: None,
@@ -2399,6 +2463,7 @@ mod tests {
                 "text/turtle",
                 Some("https://example.org/base/"),
                 &ParseOptions {
+                    syntax: crate::SyntaxProfile::Rdf12,
                     track_source_spans,
                     yaml_ld: None,
                     yaml_ld_context: None,

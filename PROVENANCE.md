@@ -36,6 +36,11 @@ The [npm lock](corpora/community/engines/rdfc-adapter/package-lock.json)
 pins the release tarballs by SHA-512. The peer reads N-Quads directly.
 No JavaScript implementation enters the PurRDF engine.
 
+The [RDF interchange captures](crates/sparql-conformance/interchange/README.md)
+identify the dated RDF and SPARQL grammars, peer release archives, adapters,
+fixture inputs and observed outputs. Strict canonical N-Quads follows the
+[RDFC-1.0 Recommendation](https://www.w3.org/TR/2024/REC-rdf-canon-20240521/#canonical-quads).
+
 The [Org syntax reference](https://orgmode.org/worg/org-syntax.html)
 defines the heading and planning forms used by the
 [Org carrier](crates/org/SPEC.md). The drawer-name character set, the tag

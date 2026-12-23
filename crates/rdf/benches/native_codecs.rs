@@ -194,6 +194,7 @@ fn bench_parse_nquads_span_tracking(c: &mut Bench) {
     group.bench_function("nquads_2k_spans_off", |bencher| {
         bencher.iter(|| {
             let options = ParseOptions {
+                syntax: purrdf_rdf::SyntaxProfile::Rdf12,
                 track_source_spans: false,
                 yaml_ld: None,
                 yaml_ld_context: None,
@@ -211,6 +212,7 @@ fn bench_parse_nquads_span_tracking(c: &mut Bench) {
     group.bench_function("nquads_2k_spans_on", |bencher| {
         bencher.iter(|| {
             let options = ParseOptions {
+                syntax: purrdf_rdf::SyntaxProfile::Rdf12,
                 track_source_spans: true,
                 yaml_ld: None,
                 yaml_ld_context: None,
