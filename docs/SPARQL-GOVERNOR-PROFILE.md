@@ -3,9 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL Execution Governor Profile
 
-English | [简体中文（profile v26）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
+English | [简体中文（profile v27）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
 
-**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 26
+**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 27
 
 Every value in this document is readable from the library rather than only from
 here — `purrdf_sparql_eval::GOVERNOR_PROFILE_ID`, `GOVERNOR_PROFILE_VERSION`,
@@ -591,7 +591,7 @@ next and produce an intermittent, essentially undiscoverable bug.
 | Constant | Value / how to read it |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `26` |
+| `GOVERNOR_PROFILE_VERSION` | `27` |
 | `GOVERNOR_PROFILE_DIGEST` | derived — see below |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -608,7 +608,7 @@ no entry encodes two ways and no two distinct schedules encode alike. A consumer
 therefore recompute it from this document alone:
 
 ```sh
-{ printf 'purrdf-sparql-governors\n26\n'
+{ printf 'purrdf-sparql-governors\n27\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -617,7 +617,7 @@ therefore recompute it from this document alone:
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# 94a3d18fae1a173b208dccdc5055d7e89220b5b12d048dca9635659ff479c050
+# 06a4dca52641d2d550179595204fc13c2cb62d80b2219f0e2a9a1e7456601a6d
 ```
 
 PurRDF derives this identity with `purrdf_hash::sha2::Sha256`. The digest
@@ -768,6 +768,7 @@ increment it. That restraint is what makes the number worth pinning.
 | **24** | The schedule is unchanged. `live-bytes` joins the governed dimensions: a native prepared `SELECT` run under a live-byte ceiling admits its evaluator workspace against an inclusive ceiling, runs allocation-bearing work sequentially and reports the granted peak; a trip is a typed incomplete outcome. A query that sets no live-byte ceiling charges and trips exactly as under v23. Size a ceiling from the peak a repeat execution reports. |
 | **25** | The charge schedule is unchanged. Cartesian joins check the host stop signal before admitting each product row. Governed SELECT cursors can deliver committed UNION rows before starting the next arm when the intermediate-cell ceiling is unbounded. |
 | **26** | The charge schedule is unchanged. When the merged UNION width is fixed by the algebra, governed SELECT cursors apply the finite intermediate-cell ceiling as committed rows arrive. Completed UNION arms can certify a prefix when later work exhausts the governor. |
+| **27** | The charge schedule is unchanged. With a finite cell limit, SELECT cursors can stop a UNION of basic graph patterns, property paths and joins before opening later arms. The merged width includes columns hidden by an outer projection. |
 
 Version **15** keeps the charge schedule unchanged. Evidence-bearing
 `EXISTS`/`NOT EXISTS` evaluates the original body, retaining every alternative
@@ -785,7 +786,7 @@ ceilings and stop cut points.
 A version bump is not a drop-in upgrade, and the list is short because each item is
 a thing a pinned number can silently stop meaning:
 
-1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `26` — the version
+1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `27` — the version
    this section describes, and the one every other step below re-verifies against —
    then **re-read `GOVERNOR_PROFILE_DIGEST`** and confirm it matches the schedule you
    intend to price against. If the digest moved but the version did not, the build is
@@ -824,7 +825,7 @@ them at no extra cost.
 | Field | Source |
 |---|---|
 | profile id | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `26` |
+| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `27` |
 | profile digest | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST` (§10) |
 | stop-poll interval | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | corpus digest | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST` (§11.1) |

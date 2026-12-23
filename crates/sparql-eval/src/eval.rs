@@ -622,34 +622,63 @@ impl CursorDelivery {
     }
 }
 
-/// Obtain the merged width when all arm layouts are fixed by the algebra.
+/// Count each column once across the arms, including columns hidden by an
+/// outer projection. A projected subquery fixes its own layout even when
+/// the inner SERVICE gets its columns from the response.
 fn fixed_union_width(
     arms: &purrdf_sparql_algebra::Chain<GraphPattern>,
     workspace: &crate::WorkspaceCapability,
 ) -> Result<Option<usize>, EvalError> {
-    fn arm_columns(mut arm: &GraphPattern) -> Option<&[Variable]> {
+    let mut columns = crate::solution::SchemaBuilder::new(workspace);
+    let mut pending = crate::AdmittedVec::new(workspace);
+    for root in arms {
+        let mut arm = root;
         loop {
             match arm {
                 GraphPattern::Project { variables, .. }
                 | GraphPattern::Values { variables, .. } => {
-                    return Some(variables);
+                    columns.try_extend(variables.iter().cloned())?;
                 }
-                GraphPattern::Slice { inner, .. } => arm = inner,
-                _ => return None,
+                GraphPattern::ProjectStar { variables, .. } => {
+                    columns.try_extend(variables.iter().cloned())?;
+                }
+                GraphPattern::Bgp { .. }
+                | GraphPattern::Path { .. }
+                | GraphPattern::Group { .. } => {
+                    let schema = syntactic_schema_admitted(arm, workspace)?;
+                    columns.try_extend(schema.vars().iter().cloned())?;
+                }
+                GraphPattern::Join { left, right } => {
+                    pending.push(right.as_ref())?;
+                    arm = left;
+                    continue;
+                }
+                GraphPattern::Union { arms } => {
+                    for child in arms {
+                        pending.push(child)?;
+                    }
+                }
+                GraphPattern::Extend {
+                    variable, inner, ..
+                } => {
+                    columns.push(variable.clone())?;
+                    arm = inner;
+                    continue;
+                }
+                GraphPattern::Filter { inner, .. }
+                | GraphPattern::OrderBy { inner, .. }
+                | GraphPattern::Slice { inner, .. }
+                | GraphPattern::Minus { left: inner, .. } => {
+                    arm = inner;
+                    continue;
+                }
+                _ => return Ok(None),
             }
+            let Some(next) = pending.pop() else { break };
+            arm = next;
         }
     }
-
-    if !arms.iter().all(|arm| arm_columns(arm).is_some()) {
-        return Ok(None);
-    }
-    let mut columns = VarSchema::default();
-    for fixed in arms.iter().filter_map(arm_columns) {
-        for column in fixed {
-            columns.push_admitted(column.clone(), workspace)?;
-        }
-    }
-    Ok(Some(columns.len()))
+    Ok(Some(columns.vars().len()))
 }
 
 /// The mutable evaluation context threaded through [`eval`].

@@ -2086,7 +2086,11 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 /// committed UNION rows under a finite intermediate-cell ceiling when their
 /// merged width is fixed by the algebra. A later refusal can retain the independently
 /// committed prefix of a UNION in a typed incomplete answer.
-pub const GOVERNOR_PROFILE_VERSION: u32 = 26;
+///
+/// # v27
+/// The charge schedule stays unchanged. A finite cell ceiling can stop a
+/// UNION of graph patterns, paths and joins before later arms start.
+pub const GOVERNOR_PROFILE_VERSION: u32 = 27;
 
 /// The charge schedule, as data rather than as scattered literals.
 ///
@@ -3168,7 +3172,7 @@ mod tests {
             *GOVERNOR_PROFILE_DIGEST, pinned,
             "the published digest is derived from the shipped table"
         );
-        assert_eq!(GOVERNOR_PROFILE_VERSION, 26);
+        assert_eq!(GOVERNOR_PROFILE_VERSION, 27);
         assert_eq!(CHARGE_SCHEDULE[17], ("native-function-work", 1));
         let historical = &CHARGE_SCHEDULE[..17];
         assert_eq!(

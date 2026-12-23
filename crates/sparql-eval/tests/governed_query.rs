@@ -2177,6 +2177,83 @@ fn finite_cells_deliver_union_prefix_before_remote_arm() {
     }
 }
 
+/// The Cartesian arm and the path return the same subjects. Their duplicate
+/// rows count at the full three-column width before the outer projection.
+#[test]
+fn union_streams_graph_and_path_rows_before_a_later_service() {
+    use purrdf_sparql_eval::eval::SelectCompletion;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine
+        .prepare_query(
+            "SELECT ?s ?remote WHERE {
+                { ?s <http://example.org/p> ?o . VALUES ?remote { UNDEF } }
+                UNION { ?s <http://example.org/p>+ ?o }
+                UNION { SELECT ?remote WHERE {
+                    SERVICE <https://query.example/sparql> { BIND(\"ok\" AS ?remote) }
+                } }
+            }",
+            None,
+        )
+        .unwrap();
+    for cap in [None, Some(47), Some(51)] {
+        let calls = AtomicUsize::new(0);
+        let source = HttpRemoteQuerySource::new(|request: HttpExchangeRequest<'_>| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            one_remote_binding(request)
+        });
+        let options = QueryOptions::EMPTY.with_remote(Some(&source));
+        let mut governors = QueryGovernors::UNBOUNDED;
+        if let Some(cap) = cap {
+            governors = governors.with_max_intermediate_cells(cap);
+        }
+        let mut cursor = engine
+            .open_select_cursor_governed_fallible_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &options,
+                &governors,
+            )
+            .unwrap();
+        let mut seen = Vec::new();
+        while let Some(row) = cursor.next_row().unwrap() {
+            if let Some(subject) = row.cells()[0] {
+                assert_eq!(calls.load(Ordering::Relaxed), 0, "cap {cap:?}");
+                assert!(row.cells()[1].is_none());
+                seen.push(subject);
+            } else {
+                assert!(row.cells()[1].is_some());
+                assert_eq!(seen.len(), 2 * EDGES);
+            }
+        }
+        let settled = cursor.settle().unwrap().query;
+        if cap == Some(47) {
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            assert_eq!(settled.delivered, 2 * EDGES - 1);
+            assert!(matches!(
+                settled.completion,
+                SelectCompletion::Truncated {
+                    tripped: TrippedGovernor::Budget {
+                        dimension: ResourceDimension::IntermediateCells,
+                        limit: 47,
+                        consumed: 48,
+                    },
+                    ..
+                }
+            ));
+        } else {
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(settled.delivered, 2 * EDGES + 1);
+            assert!(matches!(settled.completion, SelectCompletion::Complete));
+            assert_eq!(seen.len(), 2 * EDGES);
+            assert!(seen[..EDGES].iter().all(|s| seen[EDGES..].contains(s)));
+        }
+    }
+}
+
 /// A UNION cursor only delivers independently known answers when a later arm has an upper bound.
 #[test]
 fn union_cursor_withholds_upper_only_arm_rows() {
