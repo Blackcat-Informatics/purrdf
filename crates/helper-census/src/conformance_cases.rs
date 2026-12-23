@@ -44,6 +44,8 @@ const RESULTS_FORMAT: &str = "purrdf-conformance-shard/1";
 const SHARDS: [&str; 4] = ["core", "sparql", "shapes", "python"];
 /// The committed inventory, relative to the workspace.
 const INVENTORY: &str = "docs/conformance-cases.tsv";
+/// Native cases used for the pinned peer comparison.
+const SHACL_REPLAY: &str = "docs/conformance-peer/shacl-rec-2017-07-20/native.tsv";
 /// The document holding the generated release table.
 const DOCUMENT: &str = "docs/CONFORMANCE.md";
 /// The start of the generated block.
@@ -167,6 +169,16 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
         Err(error) => findings.push(format!(
             "{INVENTORY}: {error}; write it with `make conformance-cases-regenerate`"
         )),
+    }
+    // The replay retains its engine version. Every fixture, grade and
+    // observation must still agree with the live Recommendation slice.
+    let replay = std::fs::read_to_string(root.join(SHACL_REPLAY))
+        .map_err(|error| format!("{SHACL_REPLAY}: {error}"))?;
+    let native = Inventory::parse(&replay).map_err(|error| format!("{SHACL_REPLAY}: {error}"))?;
+    if !native.cases().eq(live.cases_of("shacl10/w3c")) {
+        findings.push(format!(
+            "{SHACL_REPLAY}: the native cases differ from shacl10/w3c. Refresh the SHACL peer replay."
+        ));
     }
     match block_of(&document) {
         Some(committed) if committed == table => {}

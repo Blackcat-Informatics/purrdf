@@ -830,6 +830,9 @@ IDs. Each peer's comparison lists its disagreements with PurRDF by case ID.
 `run.json` records the suite and profile pins, the freeze receipt digest,
 and the acquired engine identities. Launch digests include absolute paths
 and depend on the acquisition directory.
+`make conformance-cases` checks every native case in the published replay
+against the live Recommendation slice, including its inputs, grade and
+observation. The replay keeps the engine version used for that run.
 
 | Engine | Discovered | Applicable | Attempted | Pass | Fail | XFAIL | XPASS | Skipped | Unattempted | Inapplicable | Refusals |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

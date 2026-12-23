@@ -397,9 +397,11 @@ pub(super) fn run(workspace: &Path, engine_directory: &Path, output: &Path) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        Coverage, FREEZE, Fixtures, INVENTORY, Inventory, Path, PathBuf, SLICE, Value,
-        W3C_SUBSET_CASES, cases, comparison, denominators, json, sha256_hex, verify_sources,
+        Coverage, FREEZE, Fixtures, Inventory, Path, PathBuf, SLICE, Value, W3C_SUBSET_CASES,
+        comparison, denominators, json, sha256_hex, verify_sources,
     };
+
+    const ARTIFACTS: &str = "docs/conformance-peer/shacl-rec-2017-07-20";
 
     fn workspace() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -414,7 +416,8 @@ mod tests {
         let freeze = std::fs::read_to_string(workspace.join(FREEZE)).expect("frozen receipt");
         let mut fixtures = Fixtures::load(&workspace, &freeze).expect("load frozen pins");
         let native = Inventory::parse(
-            &std::fs::read_to_string(workspace.join(INVENTORY)).expect("published inventory"),
+            &std::fs::read_to_string(workspace.join(ARTIFACTS).join("native.tsv"))
+                .expect("published slice"),
         )
         .expect("inventory verifies");
         let record = native
@@ -440,15 +443,11 @@ mod tests {
     #[test]
     fn published_peer_comparisons_account_for_the_entire_pinned_slice() {
         let workspace = workspace();
-        let artifacts = workspace.join("docs/conformance-peer/shacl-rec-2017-07-20");
+        let artifacts = workspace.join(ARTIFACTS);
         let read = |path: &Path| std::fs::read_to_string(path).expect("published replay file");
         let native = Inventory::parse(&read(&artifacts.join("native.tsv"))).expect("native result");
         assert_eq!(native.coverage(), Coverage::Counted);
         assert_eq!(native.cases().count(), W3C_SUBSET_CASES);
-        let current = Inventory::parse(&read(&workspace.join(INVENTORY)))
-            .and_then(|inventory| inventory.export(SLICE))
-            .expect("current native inventory");
-        assert!(cases::compare(&current, &native).disagreements.is_empty());
 
         let scoreboard = read(&artifacts.join("scoreboard.tsv"));
         let metadata = json::read_slice(
