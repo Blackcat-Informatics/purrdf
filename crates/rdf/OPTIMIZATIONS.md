@@ -38,6 +38,11 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   profile checks source tokens before lowering. JSON-LD and YAML-LD locate a
   rejected member by replaying the source only on refusal. Compiled contexts
   retain a direction flag across imports, shadowing and nested scopes.
+  RDF/XML uses one walk of the parsed elements for syntax checks and
+  namespace declarations. An ordered table borrows explicit bindings from the
+  XML document. Only the final bindings are copied. Both the table and the
+  returned strings use fallible storage. The walk skips XML literal content.
+  The default grammar skips the walk when the caller needs no prefixes.
 - **Chunk-parallel N-Triples and N-Quads.** `parse_dataset` routes those two
   formats through a chunk-parallel tokenizer (`purrdf-par`) when the input is at least
   1 MiB; below that it stays sequential with no added overhead. Chunks are

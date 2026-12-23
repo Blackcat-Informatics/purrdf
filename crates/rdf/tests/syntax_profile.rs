@@ -170,6 +170,42 @@ fn strict_document_grammars_inspect_semantic_members_and_resolved_xml_attributes
         BaseDirection,
         &xml(""),
     );
+    // Only a property can make its children opaque XML literal content.
+    let document = |wrapper: &str, node: &str, property: &str| {
+        format!(
+            r#"<r:RDF xmlns:r="{}" xmlns:i="{}" xmlns:e="urn:example:" {wrapper}>
+<r:Description r:about="urn:s" {node}>{property}</r:Description></r:RDF>"#,
+            purrdf_core::vocab::rdf::NS,
+            purrdf_core::vocab::its::NS
+        )
+    };
+    let literal = r#"r:parseType="Literal""#;
+    let opaque = document(
+        "",
+        "",
+        r#"<e:p r:parseType="Resource"><e:q r:parseType="Literal">
+<e:v xmlns:e="urn:opaque:" i:dir="ltr">x</e:v></e:q></e:p>"#,
+    );
+    let outcome =
+        parse_dataset_with(opaque.as_bytes(), "application/rdf+xml", None, &STRICT).unwrap();
+    assert_eq!(outcome.dataset.quad_count(), 2);
+    assert_eq!(
+        outcome
+            .document_prefixes
+            .iter()
+            .find(|(prefix, _)| prefix == "e")
+            .map(|(_, uri)| uri.as_str()),
+        Some("urn:example:")
+    );
+    for (wrapper, node) in [(literal, ""), ("", literal)] {
+        check(
+            "application/rdf+xml",
+            &document(wrapper, node, r#"<e:p xml:lang="en" i:dir="ltr">x</e:p>"#),
+            "i:dir",
+            BaseDirection,
+            &document("", "", r#"<e:p xml:lang="en">x</e:p>"#),
+        );
+    }
     for (media, doc) in [
         (
             "application/trix",
@@ -286,6 +322,20 @@ fn strict_canonicalization_preserves_standard_escapes_and_its_own_domain() {
         extended.nquads(),
         "_:c14n0 <urn:p> \"\u{fffe}\u{ffff}\" .\n_:c14n1 <urn:p> \"a\" .\n"
     );
+    // A version 1 pack retains the overlay spelling even for RDF 1.1 data.
+    let mut pack = purrdf_core::ir::pack::PackBuilder::build_bytes(&data, &mut control).unwrap();
+    pack[8..12].copy_from_slice(&1_u32.to_le_bytes());
+    let overlay = purrdf_hash::sha2::Sha256::digest(extended.nquads().as_bytes());
+    pack[32..64].copy_from_slice(&overlay);
+    let verified = purrdf_core::verify_pack(&pack, &mut control).unwrap();
+    assert_eq!(verified.as_bytes(), &overlay);
+    let standard = purrdf_hash::sha2::Sha256::digest(strict.nquads().as_bytes());
+    pack[32..64].copy_from_slice(&standard);
+    assert!(matches!(
+        purrdf_core::verify_pack(&pack, &mut control),
+        Err(purrdf_core::ir::pack::PackError::RdfcDigestMismatch { expected, computed })
+            if expected == standard && computed == overlay
+    ));
     let mut stopped = CanonicalizationControl::new(CANON_CORPUS_POLICY, Some(&Stopped));
     assert!(matches!(
         canonical_rdfc10(&data, hash, &mut stopped),

@@ -345,7 +345,7 @@ pub struct ParseOutcome {
     /// For RDF/XML it is the document's `xmlns` declarations in the same shape — last
     /// declaration of each prefix wins, sorted, the default namespace under the empty
     /// prefix `""` — as the XML parser scoped them, never those inside the content of
-    /// an `rdf:parseType="Literal"` value (see the RDF/XML codec's `declared_namespaces`).
+    /// a property with `rdf:parseType="Literal"`.
     /// EMPTY for every other format: N-Triples and N-Quads have no prefix directive, and
     /// TriX, HexTuples, JSON-LD and YAML-LD declare none this reports.
     pub document_prefixes: Vec<(String, String)>,
@@ -2738,7 +2738,7 @@ mod tests {
             ),
         ];
         assert_eq!(prefixes(&document("")), base);
-        let mut control = base;
+        let mut control = base.clone();
         control.insert(
             1,
             ("evil".to_owned(), "http://example.org/evil#".to_owned()),
@@ -2757,6 +2757,15 @@ mod tests {
                 .iter()
                 .any(|(prefix, _)| prefix.is_empty())
         );
+        // An inherited undeclaration cannot erase a sibling's declaration.
+        // An explicit repeat of the parent's binding is a declaration.
+        let siblings = undeclared
+            .replace(
+                "<ex:comment>",
+                r#"<ex:comment xmlns="http://example.org/default#" xmlns:ex="urn:local:">"#,
+            )
+            .replace("<ex:lit ", r#"<ex:lit xmlns:ex="http://example.org/ex#" "#);
+        assert_eq!(prefixes(&siblings), base);
     }
 }
 
