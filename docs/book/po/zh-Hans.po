@@ -28234,12 +28234,11 @@ msgstr "切出一个发布"
 
 #: src/project/releases.md:117
 msgid ""
-"Prepare the release bump on an isolated branch, using the `make` helpers to "
-"keep the three lanes aligned. Merge the reviewed release changes before "
-"cutting tags from a clean, synchronized `main`:"
+"Prepare the release bump on an isolated branch. Use the `make` helpers to "
+"keep the three lanes aligned, and select a reviewed commit for all three tags."
 msgstr ""
-"在隔离分支上准备版本递增，使用 `make` 辅助目标保持三个发布通道一致。先合并经"
-"过审阅的发布变更，再从干净且已同步的 `main` 创建标签："
+"在独立分支上准备版本递增。使用 `make` 辅助目标保持三个发布通道一致，并为三"
+"个标签选定同一个经过审阅的提交。"
 
 #: src/project/releases.md:121
 msgid ""
@@ -28279,75 +28278,30 @@ msgstr "# 4. 仅暂存经过审阅的版本递增、头文件、变更日志与�
 msgid "\"chore(release): 0.2.2\""
 msgstr "\"chore(release): 0.2.2\""
 
-#: src/project/releases.md:136
-msgid ""
-"# 5. After merging the release PR, use up-to-date main for the gated tag "
-"push.\n"
-msgstr "# 5. 合并发布 PR 后，在最新的 main 上执行带关卡的标签推送。\n"
+#: src/project/releases.md:137
+msgid "# 5. Use the fetched origin/main tip.\n"
+msgstr "# 5. 使用从 origin/main 获取的最新提交。\n"
 
-#: src/project/releases.md:141
+#: src/project/releases.md:140
 msgid ""
-"`make release-tags` refuses to run unless the working tree is clean, the "
-"branch is `main` and synchronized with `origin/main`, the version and "
-"crates.io record/lock checks pass, `VERSION` matches the tree, the full "
-"changelog section and validated reviewed summary exist, and none of the "
-"three tags already exists locally or remotely. It then runs these gates in "
-"order:"
+"# Set release_commit to the full hash of the reviewed release tree first.\n"
+msgstr "# 先将 release_commit 设置为经过审阅的发布树的完整提交哈希。\n"
+
+#: src/project/releases.md:145
+msgid ""
+"`make release-tags` captures one commit, checks the version in its Git tree, "
+"and atomically pushes the annotated `rust-v`, `py-v`, and `npm-v` tags with "
+"the requested version. Existing release tags stop the command. Each tag "
+"starts its hosted qualification and publication workflow. The Cargo "
+"workflow also publishes a GitHub Release using the committed review summary "
+"and full changelog link. The summary validator checks the exact version and "
+"64 KiB UTF-8 size ceiling before publication."
 msgstr ""
-"`make release-tags` 在以下条件未全部满足时拒绝运行：工作树干净、分支为 "
-"`main` 且与 `origin/main` 同步、版本及 crates.io 记录/锁定检查通过、"
-"`VERSION` 与工作树一致、完整的变更日志小节与通过验证且经过审阅的摘要均存在，"
-"且三个标签均未在本地或远程存在。随后它按以下顺序运行各项关卡："
-
-#: src/project/releases.md:148
-msgid "`make check`: the Rust and wasm workspace gate and repository hygiene."
-msgstr "`make check`：Rust 与 wasm 工作区关卡及仓库卫生检查。"
-
-#: src/project/releases.md:149
-msgid "`make capi-check`: the C-ABI header check and linked C smoke."
-msgstr "`make capi-check`：C-ABI 头文件检查，以及链接后的 C 冒烟测试。"
-
-#: src/project/releases.md:150
-msgid "`make pytest`: the native Python binding suite."
-msgstr "`make pytest`：原生 Python 绑定测试套件。"
-
-#: src/project/releases.md:151
-msgid ""
-"`make python-release-check`: build and audit both Python wheel/sdist pairs, "
-"check them with the pinned publisher tools, and install them together."
-msgstr ""
-"`make python-release-check`：构建并审计两个 Python 分发包各自的 wheel/sdist，"
-"使用固定版本的发布工具检查它们，并将它们一同安装。"
-
-#: src/project/releases.md:153
-msgid "`make wasm-pkg-test`: the optimized size-gated npm/wasm package tests."
-msgstr "`make wasm-pkg-test`：经过优化、带体积关卡的 npm/wasm 包测试。"
-
-#: src/project/releases.md:154
-msgid ""
-"`make capi-bundle`: build and audit the native C distribution, including "
-"recipient notices and relocated linked smoke."
-msgstr ""
-"`make capi-bundle`：构建并审计原生 C 分发包，包括接收方许可声明与重定位后的链"
-"接冒烟测试。"
-
-#: src/project/releases.md:157
-msgid ""
-"Only after every surface passes does it recheck the clean synchronized state "
-"and atomically push the `rust-v`, `py-v`, and `npm-v` tags together. No tag "
-"is created before the complete cross-surface preflight passes. Each tag "
-"triggers its own lane, and the cargo lane additionally publishes a GitHub "
-"Release using the committed reviewed summary in `docs/releases/"
-"<version>.md`, linked to the complete changelog. The shared checker "
-"validates the exact version and 64 KiB UTF-8 size ceiling before tags and "
-"publication; no notes are truncated."
-msgstr ""
-"只有在每个接口都通过之后，它才会重新检查干净且已同步的状态，并以原子方式一同"
-"推送 `rust-v`、`py-v` 与 `npm-v` 标签。在完整的跨接口预检通过之前，不会创建任"
-"何标签。每个标签触发各自的通道，而 cargo 通道还会额外发布一个 GitHub "
-"Release，使用 `docs/releases/<version>.md` 中已提交且经过审阅的摘要，并链接到"
-"完整的变更日志。共享检查器会在打标签与发布之前验证精确的版本及 64 KiB 的 "
-"UTF-8 体积上限；发布说明不会被截断。"
+"`make release-tags` 选定一个提交，检查其 Git 树中的版本，并以原子方式推送所"
+"请求版本的 `rust-v`、`py-v` 和 `npm-v` 附注标签。如果发布标签已存在，命令便"
+"会停止。每个标签启动对应的托管验证与发布工作流。Cargo 工作流还会发布 GitHub "
+"Release，使用已提交且经过审阅的摘要，并附上完整的变更日志链接。发布前，摘要"
+"验证器检查精确的版本号及 64 KiB 的 UTF-8 大小上限。"
 
 #: src/project/releases.md:165
 msgid ""
