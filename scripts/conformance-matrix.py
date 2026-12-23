@@ -994,7 +994,7 @@ def _suite_py_compat(build: bool) -> SuiteResult:
             )
     rc, out = _run(
         ["uv", "run", "--locked", "--group", "dev", "pytest", "tests", "-q", "-rfExXsp",
-         "--ignore=tests/test_rdflib_suite.py"], _PY_DIR
+         "--no-fold-skipped", "--ignore=tests/test_rdflib_suite.py"], _PY_DIR
     )
     log += out
     passed = _int(re.search(r"(\d+) passed", out))

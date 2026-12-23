@@ -1,5 +1,41 @@
 # Provenance
 
+The [spatial probes](crates/geo/examples/geo_digest/fixtures.rs) implement
+selected tests from [GeoSPARQL 1.1, OGC 22-047r1, Annex A](https://docs.ogc.org/is/22-047r1/22-047r1.html#_abstract_test_suite).
+The document has SHA-256
+`3824c298f53c0b294fdfb117c8db750308a34449aeecef3aa3aa4684712e8eb6`.
+The [applicability table and reference commands](docs/GEOSPARQL-CONFORMANCE.md)
+separate these local cases from independent data and results.
+
+* [JTS 1.20.0, point pairs](https://github.com/locationtech/jts/blob/6e95fe82feb986a7aa657f4ffa406d8c290af509/modules/tests/src/test/resources/testxml/general/TestRelatePP.xml)
+  has SHA-256 `03677484dd132efa810917f29b2ee8e186b9a0db50de24acedb682f98891ed84`.
+  Cases 1 and 2 give the point coordinates and intersection matrices.
+* [JTS 1.20.0, point and area](https://github.com/locationtech/jts/blob/6e95fe82feb986a7aa657f4ffa406d8c290af509/modules/tests/src/test/resources/testxml/general/TestRelatePA.xml)
+  has SHA-256 `888d2813a55eb0401aaa44c276321e7acd46a8b718e28c1cb10b21abdb1dc1f2`.
+  Cases 2 and 3 give the interior and boundary examples. The probes
+  use the coordinates and expected mathematical results. No XML harness
+  or implementation code is included.
+* [Natural Earth 5.1.2, populated places at 1:110 million](https://github.com/nvkelso/natural-earth-vector/blob/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_110m_populated_places.geojson)
+  has SHA-256 `a86028b083182b68c7620fc6e1a8a47ee547cb9cd2fb62ccbb78bea786440899`.
+  The public domain points for London and Paris have `NE_ID` values
+  `1159151577` and `1159151613`.
+* [GEOS](https://libgeos.org/) 3.15.1 supplies independent planar
+  intersection matrices. [PROJ](https://proj.org/) 9.9.0 supplies
+  the coordinate and distance references.
+
+The RDFC-1.0 harness uses the 65 N-Quads inputs and 64 expected
+outputs in the [W3C canonicalization suite](https://github.com/w3c/rdf-canon/tree/5ffaaa13c0e19a2a2f9e60d0ecd9efaf3edab633/tests/rdfc10).
+The [manifest](https://github.com/w3c/rdf-canon/blob/5ffaaa13c0e19a2a2f9e60d0ecd9efaf3edab633/tests/manifest.ttl)
+has SHA-256 `ea1047080fbb02bb65505bbe908b4e7e19dedcf6ac2382d1dd5c067b6fda0c87`.
+It identifies the negative input and the SHA-384 case. The case report
+covers canonical N-Quads and excludes identifier map tests.
+
+The independent RDFC-1.0 comparison uses the public JavaScript API of
+[rdf-canonize 5.0.0](https://www.npmjs.com/package/rdf-canonize/v/5.0.0).
+The [npm lock](corpora/community/engines/rdfc-adapter/package-lock.json)
+pins the release tarballs by SHA-512. The peer reads N-Quads directly.
+No JavaScript implementation enters the PurRDF engine.
+
 The [Org syntax reference](https://orgmode.org/worg/org-syntax.html)
 defines the heading and planning forms used by the
 [Org carrier](crates/org/SPEC.md). The drawer-name character set, the tag

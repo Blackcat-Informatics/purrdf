@@ -81,39 +81,11 @@ fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rdfc")
 }
 
-/// Fixtures the NATIVE N-Quads text codec cannot yet ingest — carved out of the
-/// gated shards so the suite stays green while the gap stays VISIBLE and tracked
-/// (not silently dropped).
-///
-/// NOW EMPTY: the first-party N-Triples/N-Quads/Turtle/TriG parser decodes
-/// `\u`/`\U` UCHAR escapes inside IRIREFs (reusing the sparql-algebra term lexer), so
-/// `test060` (`<urn:ex:s:000:s⁰1>` etc.) parses and canonicalizes correctly. The slot
-/// is retained (empty) so a future native-parse gap can be tracked here rather than
-/// silently dropped.
-const NATIVE_PARSE_GAP_STEMS: &[&str] = &[];
-
-fn is_native_parse_gap(stem: &str) -> bool {
-    NATIVE_PARSE_GAP_STEMS.contains(&stem)
-}
-
-/// Compare canonical N-Quads as sorted non-empty line sets (robust to trailing
-/// newline conventions; the spec already mandates sorted output, so a real
-/// difference still surfaces).
-fn norm_lines(s: &str) -> Vec<String> {
-    let mut v: Vec<String> = s
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(str::to_owned)
-        .collect();
-    v.sort();
-    v
-}
-
 /// All `testNNN-in.nq` input fixture paths, sorted.
 fn all_inputs(dir: &Path) -> Vec<PathBuf> {
     let mut inputs: Vec<PathBuf> = std::fs::read_dir(dir)
         .expect("fixtures/rdfc present")
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .map(|entry| entry.expect("read RDFC fixture directory entry").path())
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
@@ -135,8 +107,10 @@ fn stem_of(path: &Path) -> String {
 /// The matrix row and slice of the canonicalization fixtures.
 const ROW: &str = "RDFC-1.0 canonicalization";
 const SLICE: &str = "rdfc10/w3c";
+const INVENTORY: &str = "rdfc10/inventory";
+const PROFILE: &str = "REC-rdf-canon-20240521";
 
-/// The slice record every function of this binary announces.
+/// The vectors share one slice across the four shards and the poison test.
 fn emit_slice() {
     SliceRecord::rust(
         SLICE,
@@ -176,13 +150,19 @@ fn emit_case(
         &Source {
             origin: "W3C rdf-canon",
             root: "crates/rdf/tests/fixtures/rdfc",
-            revision: "vendored",
-            profile: "rdfc-1.0",
+            revision: "5ffaaa13c0e19a2a2f9e60d0ecd9efaf3edab633",
+            profile: PROFILE,
         },
         &purrdf_testkit::cases::pin(input),
         stem,
     )
-    .kind(if negative { "negative-poison" } else { "eval" })
+    .kind(if negative {
+        "negative-poison"
+    } else if hash_for(stem) == CanonHash::Sha384 {
+        "eval-sha384"
+    } else {
+        "eval-sha256"
+    })
     .group(scope)
     .observed(observed);
     match failure {
@@ -210,6 +190,9 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
         let before = failures.len();
         let stem = stem_of(input);
         let expected_path = dir.join(format!("{stem}-rdfc10.nq"));
+        let positive = expected_path
+            .try_exists()
+            .expect("read RDFC output metadata");
         let in_text = std::fs::read_to_string(input).expect("read input");
         let quads = match parse_dataset(
             in_text.as_bytes(),
@@ -223,7 +206,7 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
                     scope,
                     input,
                     &stem,
-                    !expected_path.exists(),
+                    !positive,
                     "refused:parse",
                     failures.last().map(String::as_str),
                 );
@@ -240,16 +223,19 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
             ),
         );
         let observed = match &outcome {
-            Ok(_) => "canonicalized".to_owned(),
+            Ok(document) => format!(
+                "canonicalized:sha256:{}",
+                purrdf_testkit::vectors::sha256_hex(document.nquads().as_bytes())
+            ),
             Err(error) => refused(error),
         };
-        if expected_path.exists() {
+        if positive {
             match outcome {
                 Ok(canonical) => {
-                    let actual_owner = canonical;
-                    let actual = actual_owner.nquads();
+                    let actual = canonical.nquads();
                     let expected = std::fs::read_to_string(&expected_path).expect("read expected");
-                    if norm_lines(actual) != norm_lines(&expected) {
+                    // Ordering and final line feeds are part of the byte identity.
+                    if actual != expected {
                         failures.push(format!(
                             "{stem}: canonical output mismatch\n--- expected ---\n{expected}\n--- actual ---\n{actual}"
                         ));
@@ -275,7 +261,7 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
             scope,
             input,
             &stem,
-            !expected_path.exists(),
+            !positive,
             &observed,
             failures.get(before).map(String::as_str),
         );
@@ -293,7 +279,7 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
 /// [`HEAVY_OFFGATE_STEMS`] carved out so the gated wall time stays well under budget.
 fn run_w3c_shard(shard: usize) {
     run_w3c_fixtures(&format!("shard {shard}/{NUM_SHARDS}"), &|stem| {
-        !is_heavy_offgate(stem) && !is_native_parse_gap(stem) && shard_of(stem) == shard
+        !is_heavy_offgate(stem) && shard_of(stem) == shard
     });
 }
 
@@ -367,9 +353,13 @@ fn w3c_inventory() {
     for input in &inputs {
         let stem = stem_of(input);
         let expected_path = dir.join(format!("{stem}-rdfc10.nq"));
-        if expected_path.exists() {
+        if expected_path
+            .try_exists()
+            .expect("read RDFC output metadata")
+        {
             eval += 1;
         } else {
+            assert_eq!(stem, "test074", "only the poison input has no output");
             negative += 1;
         }
     }
@@ -383,14 +373,22 @@ fn w3c_inventory() {
 
     // The carved off-gate stems must still exist — otherwise heavy-vector coverage
     // would silently vanish (the off-gate test would run zero fixtures unnoticed).
-    emit_slice();
+    SliceRecord::rust(
+        INVENTORY,
+        ROW,
+        "inventory check",
+        "test function",
+        RowUnit::Group,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
     CaseRecord::new(
-        SLICE,
+        INVENTORY,
         &Source {
-            origin: "W3C rdf-canon",
-            root: "crates/rdf/tests/fixtures/rdfc",
-            revision: "vendored",
-            profile: "rdfc-1.0",
+            origin: "PurRDF RDFC inventory",
+            root: "crates/rdf/tests",
+            revision: "first-party",
+            profile: PROFILE,
         },
         &purrdf_testkit::cases::pin(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rdfc_w3c.rs"),
@@ -405,11 +403,10 @@ fn w3c_inventory() {
     ))
     .emit();
     let present: FastSet<String> = inputs.iter().map(|p| stem_of(p)).collect();
-    for stem in HEAVY_OFFGATE_STEMS {
+    for stem in HEAVY_OFFGATE_STEMS.iter().chain(SHA384_TESTS) {
         assert!(
             present.contains(*stem),
-            "off-gate heavy fixture {stem:?} is missing — its coverage would silently vanish; \
-             update HEAVY_OFFGATE_STEMS if the vendored suite intentionally dropped it"
+            "the required RDFC fixture {stem:?} is missing"
         );
     }
 }
