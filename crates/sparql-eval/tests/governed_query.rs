@@ -1981,6 +1981,170 @@ fn fallible_cell_governor_preserves_the_admitted_union_prefix() {
     ));
 }
 
+/// Equal values in different columns remain distinct mappings. Even
+/// an empty arm contributes its column to the public SELECT header.
+#[test]
+fn union_aligns_unprojected_rows_before_comparing_or_delivering_them() {
+    use purrdf_sparql_algebra::{
+        Child, GraphPattern, GroundTerm, Literal, Query, SparqlParser, Variable,
+    };
+    use purrdf_sparql_eval::eval::SelectCompletion;
+
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let names = |schema: &purrdf_sparql_eval::VarSchema| {
+        schema
+            .vars()
+            .iter()
+            .map(Variable::as_str)
+            .eq(["a", "b", "c"])
+    };
+    let values = |name: &str, empty: bool| GraphPattern::Values {
+        variables: vec![Variable::new(name)],
+        bindings: if empty {
+            vec![]
+        } else {
+            vec![vec![Some(GroundTerm::Literal(Literal::new_simple("one")))]]
+        },
+    };
+    let ordinary = GraphPattern::union(
+        GraphPattern::union(values("a", false), values("b", false)),
+        values("c", true),
+    );
+    let distinct = GraphPattern::Distinct {
+        inner: Child::new(ordinary.clone()),
+    };
+    // The empty driver never opens ?c. The cell limit applies to
+    // the two runtime columns before padding to the declared three.
+    let dynamic = GraphPattern::union(
+        values("a", false),
+        GraphPattern::Lateral {
+            left: Child::new(values("b", true)),
+            right: Child::new(values("c", false)),
+        },
+    );
+    for (root, governors, count) in [
+        (ordinary, QueryGovernors::UNBOUNDED, 2),
+        (distinct, QueryGovernors::UNBOUNDED, 2),
+        (
+            dynamic,
+            QueryGovernors::UNBOUNDED.with_max_intermediate_cells(2),
+            1,
+        ),
+    ] {
+        let mut query = SparqlParser::new()
+            .parse_query("SELECT ?a ?b ?c WHERE {}")
+            .unwrap();
+        let Query::Select { pattern, .. } = &mut query else {
+            panic!("SELECT");
+        };
+        *pattern = root;
+        let prepared = engine.prepare_algebra(query, &QueryOptions::EMPTY).unwrap();
+        let mut cursor = engine
+            .open_select_cursor_governed_fallible_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &QueryOptions::EMPTY,
+                &governors,
+            )
+            .unwrap();
+        assert!(names(cursor.schema()));
+        for bound in 0..count {
+            let row = cursor
+                .next_row()
+                .unwrap()
+                .expect("one mapping per nonempty arm");
+            assert!(names(row.schema()));
+            assert_eq!(row.cells().len(), 3);
+            for (column, cell) in row.cells().iter().enumerate() {
+                assert_eq!(cell.is_some(), column == bound);
+            }
+        }
+        assert!(cursor.next_row().unwrap().is_none());
+        assert!(matches!(
+            cursor.settle().unwrap().query.completion,
+            SelectCompletion::Complete
+        ));
+    }
+}
+
+/// A deduplicated arm drops its join slots. A sibling can still expose the same slot.
+#[test]
+fn governed_union_counts_only_the_hidden_columns_each_arm_emits() {
+    use purrdf_sparql_algebra::{
+        Child, GraphPattern, GroundTerm, Literal, Query, SparqlParser, Variable,
+    };
+    use purrdf_sparql_eval::eval::SelectCompletion;
+
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let values = |text: &str, hidden: bool| {
+        let mut variables = vec![Variable::new("x")];
+        let mut row = vec![Some(GroundTerm::Literal(Literal::new_simple(text)))];
+        if hidden {
+            variables.push(Variable::hidden("join"));
+            row.push(None);
+        }
+        GraphPattern::Values {
+            variables,
+            bindings: vec![row],
+        }
+    };
+    for distinct in [true, false] {
+        for (hidden, limit, expected_rows) in [(false, 2, 2), (true, 3, 1), (true, 4, 2)] {
+            let mut query = SparqlParser::new()
+                .parse_query("SELECT ?x WHERE { VALUES ?x { 1 } }")
+                .unwrap();
+            let Query::Select {
+                pattern: GraphPattern::Project { inner, .. },
+                ..
+            } = &mut query
+            else {
+                panic!("SELECT projection");
+            };
+            let left = Child::new(values("first", true));
+            let dedup = if distinct {
+                GraphPattern::Distinct { inner: left }
+            } else {
+                GraphPattern::Reduced { inner: left }
+            };
+            *inner = Child::new(GraphPattern::union(dedup, values("second", hidden)));
+            let prepared = engine.prepare_algebra(query, &QueryOptions::EMPTY).unwrap();
+            let mut cursor = engine
+                .open_select_cursor_governed_fallible_view(
+                    dataset.as_ref(),
+                    &prepared,
+                    &[],
+                    &QueryOptions::EMPTY,
+                    &QueryGovernors::UNBOUNDED.with_max_intermediate_cells(limit),
+                )
+                .unwrap();
+            let mut count = 0;
+            while cursor.next_row().unwrap().is_some() {
+                count += 1;
+            }
+            assert_eq!(count, expected_rows, "distinct={distinct}, limit={limit}");
+            let completion = cursor.settle().unwrap().query.completion;
+            if expected_rows == 2 {
+                assert!(matches!(completion, SelectCompletion::Complete));
+            } else {
+                assert!(matches!(
+                    completion,
+                    SelectCompletion::Truncated {
+                        tripped: TrippedGovernor::Budget {
+                            dimension: ResourceDimension::IntermediateCells,
+                            limit: 3,
+                            consumed: 4,
+                        },
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+}
+
 /// A governed cursor delivers the completed left arm before any right-arm source work.
 #[test]
 fn governed_union_delivers_committed_rows_before_opening_the_second_arm() {
@@ -2173,6 +2337,85 @@ fn finite_cells_deliver_union_prefix_before_remote_arm() {
                     .consumed_in(ResourceDimension::IntermediateCells),
                 6
             );
+        }
+    }
+}
+
+/// The Cartesian arm and the path return the same subjects. Their duplicate
+/// rows count at the full three-column width before the outer projection.
+#[test]
+fn union_streams_graph_and_path_rows_before_a_later_service() {
+    use purrdf_sparql_eval::eval::SelectCompletion;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine
+        .prepare_query(
+            "SELECT ?s ?remote WHERE {
+                { ?s <http://example.org/p> ?o . VALUES ?remote { UNDEF } }
+                UNION { ?s <http://example.org/p>+ ?o
+                        OPTIONAL { GRAPH ?remote { ?s <http://example.org/p> ?o } } }
+                UNION { GRAPH <http://example.org/g> { ?s <http://example.org/p> ?o } }
+                UNION { SELECT ?remote WHERE {
+                    SERVICE <https://query.example/sparql> { BIND(\"ok\" AS ?remote) }
+                } }
+            }",
+            None,
+        )
+        .unwrap();
+    for cap in [None, Some(47), Some(51)] {
+        let calls = AtomicUsize::new(0);
+        let source = HttpRemoteQuerySource::new(|request: HttpExchangeRequest<'_>| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            one_remote_binding(request)
+        });
+        let options = QueryOptions::EMPTY.with_remote(Some(&source));
+        let mut governors = QueryGovernors::UNBOUNDED;
+        if let Some(cap) = cap {
+            governors = governors.with_max_intermediate_cells(cap);
+        }
+        let mut cursor = engine
+            .open_select_cursor_governed_fallible_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &options,
+                &governors,
+            )
+            .unwrap();
+        let mut seen = Vec::new();
+        while let Some(row) = cursor.next_row().unwrap() {
+            if let Some(subject) = row.cells()[0] {
+                assert_eq!(calls.load(Ordering::Relaxed), 0, "cap {cap:?}");
+                assert!(row.cells()[1].is_none());
+                seen.push(subject);
+            } else {
+                assert!(row.cells()[1].is_some());
+                assert_eq!(seen.len(), 2 * EDGES);
+            }
+        }
+        let settled = cursor.settle().unwrap().query;
+        if cap == Some(47) {
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            assert_eq!(settled.delivered, 2 * EDGES - 1);
+            assert!(matches!(
+                settled.completion,
+                SelectCompletion::Truncated {
+                    tripped: TrippedGovernor::Budget {
+                        dimension: ResourceDimension::IntermediateCells,
+                        limit: 47,
+                        consumed: 48,
+                    },
+                    ..
+                }
+            ));
+        } else {
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(settled.delivered, 2 * EDGES + 1);
+            assert!(matches!(settled.completion, SelectCompletion::Complete));
+            assert_eq!(seen.len(), 2 * EDGES);
+            assert!(seen[..EDGES].iter().all(|s| seen[EDGES..].contains(s)));
         }
     }
 }

@@ -82,6 +82,10 @@ fn report(
     .kind(kind)
     .group(group)
     .observed(observed);
+    emit(record, failure);
+}
+
+fn emit(record: CaseRecord, failure: Option<&str>) {
     match failure {
         None => record.emit(),
         Some(message) => record
@@ -351,13 +355,38 @@ pub(crate) fn run(draft: Draft) -> ExitCode {
                 "counted {inventory:?}, expected {expected:?}"
             )))
         };
-        report(
-            directory,
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/REUSE.toml"),
+        let slice = format!("{}/inventory", slice_of(directory));
+        SliceRecord::rust(
+            &slice,
+            row_of(directory),
+            "inventory check",
+            "test function",
+            RowUnit::Case,
+            env!("CARGO_PKG_VERSION"),
+        )
+        .emit();
+        // Each harness declares its own expected counts in the test target.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(concat!(
+            "tests/",
+            env!("CARGO_CRATE_NAME"),
+            ".rs"
+        ));
+        let record = CaseRecord::new(
+            &slice,
+            &Source {
+                origin: "PurRDF JSON Schema inventory",
+                root: "crates/jsonschema/tests",
+                revision: "first-party",
+                profile: directory,
+            },
+            &cases::pin(&path),
             "suite-inventory",
-            "inventory-tripwire",
-            "inventory",
-            &counted,
+        )
+        .kind("inventory-tripwire")
+        .group("inventory")
+        .observed(&counted);
+        emit(
+            record,
             result
                 .as_ref()
                 .err()
