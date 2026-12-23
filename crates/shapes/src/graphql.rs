@@ -3298,18 +3298,20 @@ mod tests {
         let package = emit_graphql(&compiled, &config()).expect("emit");
         assert_eq!(package.source_schema_json(), compiled.schema_json);
         let imported = import_graphql_package(&package, &import_config()).expect("import");
-        let unknown = SchemaImportConfig::new(
-            Namespaces::new(
-                "other",
-                &[("other".into(), "https://example.org/other/".into())],
-            )
-            .unwrap(),
-            import_config().datatypes().clone(),
+        let mut unsupported = compiled.clone();
+        unsupported.schema_json = unsupported.schema_json.replace(
+            "https://json-schema.org/draft/2020-12/schema",
+            "https://example.org/unrecognized-dialect",
         );
-        let direct =
-            import_json_schema_from(GRAPHQL_DIALECT, package.source_schema_json(), &unknown)
-                .unwrap_err();
-        let rejected = import_graphql_package(&package, &unknown).unwrap_err();
+        let unknown = emit_graphql(&unsupported, &config())
+            .expect("projection preserves the schema envelope");
+        let direct = import_json_schema_from(
+            GRAPHQL_DIALECT,
+            unknown.source_schema_json(),
+            &import_config(),
+        )
+        .unwrap_err();
+        let rejected = import_graphql_package(&unknown, &import_config()).unwrap_err();
         assert_eq!(
             std::error::Error::source(&rejected)
                 .unwrap()
