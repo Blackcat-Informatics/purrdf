@@ -34,9 +34,9 @@ use purrdf_lex::allocation::{Memory, Resident, Shared, StorageError};
 use super::dataset_from_gts_v2_snapshot;
 use crate::{RdfDiagnostic, TermValue};
 use account::{Account, Grant};
+pub use compound::ShardScanEvidence;
 use pages::{AccessPlan, PageAccess, PageOutcome, PageProbe};
 pub use pages::{ShardPageEvidence, ShardPageMode};
-pub use probes::ShardScanEvidence;
 use probes::{Active, Probes, Rows, SubjectCursor};
 use ranges::{Cached, Sources};
 
@@ -982,13 +982,14 @@ where
     ) -> Result<compound::Solutions<'q>, ShardQueryError> {
         limits.rows = limits.rows.min(self.limits.rows);
         self.read(|op| {
-            let bag = compound::evaluate_shards(
+            compound::evaluate_shards(
                 first,
                 steps,
                 limits,
                 self.set,
                 &self.proof.trust,
                 &mut op.reader,
+                &mut op.probes.evidence,
                 |reader, pattern| {
                     let Some(pages) = &self.pages else {
                         return Ok(compound::Probe::Core);
@@ -1013,21 +1014,7 @@ where
                 },
                 |member| op.members.resolve(member),
             )
-            .map_err(|cause| {
-                Shared::try_new(cause)
-                    .map_or(ShardQueryError::Allocation, ShardQueryError::Compound)
-            })?;
-            let counters = &mut op.probes.evidence;
-            for (scan, request) in bag.scans().iter().zip(bag.requests()) {
-                // A global dictionary miss decides the request before
-                // any quad scan starts, including on a reused request.
-                if let compound::Scan::Shards(answer) = scan {
-                    counters.started = counters.started.saturating_add(1);
-                    counters.reused = counters.reused.saturating_add(request.reused);
-                    counters.rows = counters.rows.saturating_add(answer.rows.len() as u64);
-                }
-            }
-            Ok(bag)
+            .map_err(|cause| self.account.fail_compound(cause))
         })
     }
 }

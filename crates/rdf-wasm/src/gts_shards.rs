@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use purrdf::gts::reader::{GtsReadLimitError, GtsReadLimits as NativeReadLimits};
 use purrdf_validate::shard_query::{ShardInputs, ShardPlan, ShardQueries};
 use wasm_bindgen::prelude::*;
 
@@ -18,9 +19,14 @@ fn capture_error(error: ByteCaptureError) -> JsValue {
     match error {
         ByteCaptureError::Host(cause) => cause,
         ByteCaptureError::Storage(cause) => native_diagnostic_to_js(cause.into()),
-        ByteCaptureError::Length | ByteCaptureError::Limit { .. } => {
-            JsError::new("invalid GTS shard byte length").into()
-        }
+        ByteCaptureError::Length => JsError::new("invalid GTS shard byte length").into(),
+        ByteCaptureError::Limit { maximum, actual } => gts_error_to_js(GtsReadLimitError::input(
+            actual,
+            NativeReadLimits {
+                encoded_input_bytes: maximum,
+                ..NativeReadLimits::DEFAULT
+            },
+        )),
     }
 }
 
@@ -98,6 +104,7 @@ impl GtsShardSet {
     }
 
     /// Authenticate the public set and receipt with a trusted JSON approval.
+    /// Each copy reports its byte count and the remaining encoded input budget.
     ///
     /// # Errors
     /// Throws on invalid selection, untrusted bytes, capacity or transport failure.

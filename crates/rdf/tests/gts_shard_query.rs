@@ -422,6 +422,7 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
     // A missing blank-map block leaves one verified witness and names the
     // deciding extent. A transport failure invalidates the operation.
     {
+        use purrdf_core::{FallibleDatasetView, ViewOperationStatus};
         use purrdf_gts::v2::snapshot::native::{
             NativeTermKey,
             compound::{Count, Driver, Limits, Pattern, Refusal, Scan, Slot, Step},
@@ -454,6 +455,10 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
             pairs: 0,
         };
         let partial = view.compose(probe, &[], limits).unwrap();
+        let ViewOperationStatus::Ready { evidence } = view.operation_status() else {
+            panic!("a withheld block yields an incomplete answer")
+        };
+        assert_eq!((evidence.scans.started, evidence.scans.rows), (1, 1));
         assert_eq!(partial.count(), Count::LowerBound(1));
         assert_eq!(partial.ask(), Some((true, &[0][..])));
         assert!(
@@ -516,6 +521,10 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
         );
         let capped =
             ShardDatasetView::new(&set, &proof, object(wire, 0, &query_log), both, LIMITS).unwrap();
+        let ViewOperationStatus::Ready { evidence } = capped.operation_status() else {
+            panic!("fresh view")
+        };
+        let base = evidence.live_bytes;
         let mut second = pattern;
         second.slots[1] = Slot::Key(NativeTermKey::Iri("https://example.org/q"));
         assert!(matches!(
@@ -526,6 +535,55 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
                     && reads.iter().any(|read| read.verified)
                     && reads.iter().all(|read|read.consultation==0))
         ));
+        let ViewOperationStatus::Failed { evidence, .. } = capped.operation_status() else {
+            panic!("the refused join must keep the completed driver")
+        };
+        assert_eq!((evidence.scans.started, evidence.scans.rows), (1, 2));
+
+        // The first dictionary callback returns its bytes, but no space
+        // remains to retain them. Both error surfaces must name that read.
+        let exhausted = ShardDatasetView::new(
+            &set,
+            &proof,
+            object(wire, 0, &query_log),
+            both,
+            ShardQueryLimits {
+                workspace: base,
+                ..LIMITS
+            },
+        )
+        .unwrap();
+        query_log.lock().unwrap().clear();
+        let returned = exhausted.compose(probe, &[], limits).unwrap_err();
+        let ViewOperationStatus::Failed { error, evidence } = exhausted.operation_status() else {
+            panic!("the refused read must remain visible")
+        };
+        assert_eq!(evidence.scans.started, 0);
+        let requests = query_log.lock().unwrap();
+        let &[(0, start, length)] = requests.as_slice() else {
+            panic!("expected one callback")
+        };
+        for failure in [returned, error] {
+            let ShardQueryError::Compound(ref cause) = failure else {
+                panic!("expected the physical refusal, got {failure:?}")
+            };
+            let Refusal::Physical(cause, reads) = &**cause else {
+                panic!("expected the attempted read, got {failure:?}")
+            };
+            assert!(matches!(
+                **cause,
+                Refusal::Failed(0, SnapshotError::Capacity)
+            ));
+            let [read] = reads.as_slice() else {
+                panic!("expected one attempted read")
+            };
+            assert_eq!(
+                (read.start, read.length, read.requests),
+                (start, length as u64, 1)
+            );
+            assert!(!read.verified);
+        }
+        drop(requests);
         let broken = ShardDatasetView::new(
             &set,
             &proof,
@@ -1298,6 +1356,7 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                 &set,
                 &trust,
                 &mut reader,
+                &mut purrdf_rdf::gts::ShardScanEvidence::default(),
                 |io, resolved| {
                     let descriptor = pages[1].entry().descriptor;
                     let root = descriptor.read_payload(io)?;

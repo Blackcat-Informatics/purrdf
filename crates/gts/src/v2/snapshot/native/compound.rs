@@ -601,18 +601,22 @@ pub struct Limits {
     pub pairs: usize,
 }
 
-struct Operator<'a, F> {
+struct Operator<'a, 'work, F> {
     source: ScanSource,
     limits: Limits,
+    reused: &'work mut u64,
     read: F,
     output: Solutions<'a>,
 }
 
-impl<'a, F> Operator<'a, F>
+impl<'a, F> Operator<'a, '_, F>
 where
     F: FnMut(usize, Pattern<'a>, &mut Vec<Partition>) -> Result<Scan, SnapshotError>,
 {
     fn reuse(&mut self, index: usize, complete: bool) {
+        if complete && matches!(self.output.scans[index], Scan::Shards(_)) {
+            *self.reused = self.reused.saturating_add(1);
+        }
         let request = &mut self.output.requests[index];
         let counter = if complete {
             &mut request.reused
@@ -894,6 +898,7 @@ pub fn evaluate<'a>(
         },
         steps,
         limits,
+        &mut 0,
         |step, p, _| read(step, p.native()?),
     )
 }
@@ -902,11 +907,13 @@ fn compose<'a>(
     first: &Driver<'a, '_>,
     steps: &[Step<'a>],
     limits: Limits,
+    reused: &mut u64,
     read: impl FnMut(usize, Pattern<'a>, &mut Vec<Partition>) -> Result<Scan, SnapshotError>,
 ) -> Result<Solutions<'a>, Refusal> {
     let mut op = Operator {
         source: first.pattern.source,
         limits,
+        reused,
         read,
         output: Solutions {
             rows: Vec::new(),
@@ -980,6 +987,30 @@ fn domain_proof(
     )?))
 }
 
+/// Physical work for the quad probes in one strict shard query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ShardScanEvidence {
+    /// Core scans started, including individual value candidate checks.
+    pub started: u64,
+    /// Real rows returned by core scans, including rows of incomplete scans.
+    pub rows: u64,
+    /// Exact probes served from a previously completed probe in this operation.
+    pub reused: u64,
+    /// Asserted subject cursors opened for ordered joins, including replays.
+    pub ordered: u64,
+}
+
+impl StructuredError for ShardScanEvidence {
+    purrdf_hash::error_visit! {
+        @record self { started, rows, reused, ordered } => "gts-shard-query-scans" {
+            "started" => Unsigned(u128::from(self.started)),
+            "rows" => Unsigned(u128::from(self.rows)),
+            "reused" => Unsigned(u128::from(self.reused)),
+            "ordered" => Unsigned(u128::from(self.ordered)),
+        }
+    }
+}
+
 /// Compose certified shard scans with dictionary constants. Each consultation
 /// resolves only its own keys, retaining the deciding dictionary blocks in
 /// the scan proof. Use the supplied reader for the set and all its members.
@@ -988,6 +1019,7 @@ fn domain_proof(
 /// exclusion after certified inspection and the final descriptor decision.
 /// Run the selected descriptor policy on the resolved pattern. A missing
 /// dictionary rank still requires mandatory discovery with no pattern.
+/// Accumulate core scan work in `evidence` even when composition fails.
 ///
 /// # Errors
 /// Returns a selection, order, resource, or consulted read failure. Missing
@@ -1003,6 +1035,7 @@ pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
     set: &super::NativeShardSet,
     trust: &CertifiedShardSet,
     reader: &mut SnapshotReader<R>,
+    evidence: &mut ShardScanEvidence,
     mut plan: impl FnMut(
         &mut SnapshotReader<R>,
         Option<NativePattern>,
@@ -1021,7 +1054,7 @@ pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
         reads: Vec::new(),
     });
     let mut next = 0;
-    let answer = compose(&first, steps, limits, |_, mut pattern, members| {
+    let read = |_: usize, mut pattern: Pattern<'a>, members: &mut Vec<Partition>| {
         reader
             .transcript
             .as_mut()
@@ -1088,10 +1121,12 @@ pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
                 evidence: keys,
             }));
         }
+        let pattern = resolved.ok_or(SnapshotError::Structure)?;
+        evidence.started = evidence.started.saturating_add(1);
         let mut answer = set.scan(
             reader,
             trust,
-            resolved.ok_or(SnapshotError::Structure)?,
+            pattern,
             QuadOrder::Spog,
             limits.rows,
             |member| {
@@ -1106,6 +1141,7 @@ pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
                 resolve(member)
             },
         )?;
+        evidence.rows = evidence.rows.saturating_add(answer.rows.len() as u64);
         if answer.output_limited {
             return Err(SnapshotError::Capacity);
         }
@@ -1114,7 +1150,8 @@ pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
             .try_reserve(keys.verified.len().saturating_sub(1))?;
         answer.verified.extend(keys.verified.into_iter().skip(1));
         Ok(Scan::Shards(answer))
-    });
+    };
+    let answer = compose(&first, steps, limits, &mut evidence.reused, read);
     let trace = reader.transcript.take().ok_or(SnapshotError::Structure)?;
     match answer {
         Ok(mut output) => {

@@ -546,7 +546,13 @@ impl Release {
         }
         PinField::Publisher.check(policy.publisher, publisher.key_id)?;
         PinField::Archive.check(policy.sha256, Sha256::digest(bytes))?;
-        let keys = v2::SignatureInputs::try_new(vec![policy.publisher], vec![publisher])?;
+        let mut trusted = Vec::new();
+        let mut held = Vec::new();
+        trusted.try_reserve_exact(1)?;
+        held.try_reserve_exact(1)?;
+        trusted.push(policy.publisher);
+        held.push(publisher);
+        let keys = v2::SignatureInputs::try_new(trusted, held)?;
         let read = v2::read_second_profile(bytes, v2::Profile::Files, limits, &keys, sealing)?;
         let file = match read {
             v2::WholeFileRead::Opened(file) => file,

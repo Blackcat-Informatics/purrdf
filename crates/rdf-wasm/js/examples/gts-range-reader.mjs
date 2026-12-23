@@ -65,7 +65,7 @@ export async function withGtsRanges(members, operation) {
       port1.onmessage = resolve;
       worker.postMessage(port2, [port2]);
     });
-    return operation(read);
+    return await operation(read);
   } finally {
     clearTimeout(timer);
     port1.close();

@@ -423,7 +423,9 @@ ownership, and all limits. Complete examples are in
   Export `receipt()` for independent authentication. To start a new
   worker without member files, call
   `GtsShardSet.reopen(set, receipt, approval, limits)` with three
-  `Uint8Array` inputs and the read limits. Follow the
+  `Uint8Array` inputs and the read limits. The three copies share one encoded
+  input budget. A refusal reports the current view length and the bytes
+  remaining before that copy. Follow the
   [approval contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#range-backed-views).
   Use core mode and supply the member range callback to `queryEvidenceJson`.
   Release the set with `free()`.
@@ -656,6 +658,8 @@ const answer = await withGtsRanges(members, read =>
 );
 ```
 
+The operation can return a value or a promise. The reader closes when
+that operation succeeds or fails. Each call to `read` is synchronous.
 The example allows one request at a time, up to 256 requests, 1 MiB per
 request and 16 MiB requested in total. Each fetch has a 10 second timeout.
 The query worker waits up to 15 seconds for startup and each response.

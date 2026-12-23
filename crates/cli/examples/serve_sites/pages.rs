@@ -130,6 +130,7 @@ pub(super) fn verify(dir: &Path, addr: &str, mut reload: impl FnMut(Vec<Value>) 
         fs::write(dir.join(&file), &data).unwrap();
         visible_snapshot_projection(&data, fixtures[i]["state"].as_str().unwrap())
     };
+    let mut previous = Vec::<String>::new();
     for required in [None, Some(false), Some(true)] {
         let (global, file, parts) = if required.is_some() {
             (
@@ -225,6 +226,17 @@ pub(super) fn verify(dir: &Path, addr: &str, mut reload: impl FnMut(Vec<Value>) 
                     .map(|o| o.path.as_str()),
             )
         };
+        for path in &previous {
+            if !paths().any(|p| p == path) {
+                get(
+                    TcpStream::connect(addr).unwrap(),
+                    "a",
+                    path,
+                    "Range: bytes=0-3\r\n",
+                    404,
+                );
+            }
+        }
         for path in paths() {
             get(TcpStream::connect(addr).unwrap(), "b", path, "", 404);
             get(
@@ -236,16 +248,17 @@ pub(super) fn verify(dir: &Path, addr: &str, mut reload: impl FnMut(Vec<Value>) 
             );
         }
         query(addr, &root, &members, required);
-        assert_eq!(reload(Vec::new()), "site release active");
-        for path in paths() {
-            get(
-                TcpStream::connect(addr).unwrap(),
-                "a",
-                path,
-                "Range: bytes=0-3\r\n",
-                404,
-            );
-        }
+        previous = paths().map(str::to_owned).collect();
+    }
+    assert_eq!(reload(Vec::new()), "site release active");
+    for path in &previous {
+        get(
+            TcpStream::connect(addr).unwrap(),
+            "a",
+            path,
+            "Range: bytes=0-3\r\n",
+            404,
+        );
     }
 }
 

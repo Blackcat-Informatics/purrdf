@@ -116,7 +116,7 @@ pub struct Published {
 #[derive(Clone, Copy)]
 enum Address<'a> {
     Digest(&'static str),
-    Discovery(&'a str, &'a str),
+    Discovery(&'a [u8; 32], &'static str),
 }
 struct OutputBudget {
     used: usize,
@@ -300,7 +300,7 @@ impl Release {
         self.add_object(
             authority,
             audience,
-            Address::Discovery(&state, variant),
+            Address::Discovery(projection.state(), variant),
             "application/json",
             write_compact(&record).into_bytes(),
             &mut budget,
@@ -327,12 +327,18 @@ impl Release {
     ) -> Result<[u8; 32], Refusal> {
         budget.used = charge(budget.used, bytes.len(), budget.limit)?;
         let digest = *blake3::hash(&bytes).as_bytes();
-        let leaf = match address {
-            Address::Discovery(state, variant) => {
-                format!("published/{state}.{variant}.current.json")
-            }
-            Address::Digest(extension) => format!("published/{}.{extension}", hex::Lower(&digest)),
+        let (pin, extension, suffix) = match address {
+            Address::Discovery(state, variant) => (state, variant, ".current.json"),
+            Address::Digest(extension) => (&digest, extension, ""),
         };
+        let prefix = "published/";
+        let mut leaf = String::new();
+        leaf.try_reserve_exact(prefix.len() + 2 * pin.len() + 1 + extension.len() + suffix.len())?;
+        leaf.push_str(prefix);
+        hex::encode_into(pin, &mut leaf);
+        leaf.push('.');
+        leaf.push_str(extension);
+        leaf.push_str(suffix);
         if let Some(route) = self
             .routes
             .iter()

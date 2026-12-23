@@ -13,12 +13,13 @@ use purrdf_lex::json::record::{FromJson, read_document};
 use purrdf_validate::site::{Policy, Release, Response};
 use std::io::{self, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::{CliError, cli::ServeArgs, source::read_raw_bytes_bounded};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECTIONS_PER_LISTENER: usize = 4;
 const CONTROL_LIMIT: usize = 1 << 20;
 type Active = Arc<RwLock<Arc<Release>>>;
 type HostResult<T> = Result<T, HostError>;
@@ -247,31 +248,65 @@ fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
                 }
             }
         })?;
+    let (failed, failures) = mpsc::channel();
     #[cfg(unix)]
     for (grant, socket) in channels {
         let private = Arc::clone(&active);
-        std::thread::Builder::new()
-            .name("site-private".into())
-            .spawn(move || {
-                for connection in socket.incoming() {
-                    if let Err(err) = connection.and_then(|mut stream| {
-                        stream.set_read_timeout(Some(TIMEOUT))?;
-                        stream.set_write_timeout(Some(TIMEOUT))?;
-                        handle(&mut stream, &private, &grant, None, max_body)
-                    }) {
-                        eprintln!("private site request failed: {err}");
-                    }
-                }
-            })?;
+        workers(&failed, move || {
+            let (mut stream, _) = socket.accept()?;
+            stream.set_read_timeout(Some(TIMEOUT))?;
+            stream.set_write_timeout(Some(TIMEOUT))?;
+            if let Err(err) = handle(&mut stream, &private, &grant, None, max_body) {
+                eprintln!("private site request failed: {err}");
+            }
+            Ok(())
+        })?;
     }
-    eprintln!("site listener {addr}");
-    for connection in listener.incoming() {
-        let mut stream = connection?;
+    workers(&failed, move || {
+        let (mut stream, _) = listener.accept()?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
         if let Err(err) = handle(&mut stream, &active, "public", Some(addr.port()), max_body) {
             eprintln!("site request failed: {err}");
         }
+        Ok(())
+    })?;
+    drop(failed);
+    eprintln!("site listener {addr}");
+    Err(failures.recv().map_err(|_| "site workers stopped")?.into())
+}
+
+// Each worker accepts one connection at a time on its own grant's listener.
+// Leave excess connections in the kernel backlog. A listener failure reaches
+// the main thread so the service cannot silently lose a grant.
+fn workers(
+    failed: &mpsc::Sender<io::Error>,
+    serve: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+) -> io::Result<()> {
+    let serve = Arc::new(serve);
+    for _ in 0..CONNECTIONS_PER_LISTENER {
+        let serve = Arc::clone(&serve);
+        let failed = failed.clone();
+        std::thread::Builder::new()
+            .name("site-request".into())
+            .spawn(move || {
+                loop {
+                    match serve() {
+                        Ok(()) => {}
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                            ) => {}
+                        Err(err) => {
+                            if let Err(unsent) = failed.send(err) {
+                                eprintln!("site listener failed: {}", unsent.0);
+                            }
+                            return;
+                        }
+                    }
+                }
+            })?;
     }
     Ok(())
 }

@@ -205,6 +205,7 @@ mod unix {
         let split = bytes.windows(4).position(|b| b == b"\r\n\r\n").unwrap();
         let head = str::from_utf8(&bytes[..split]).unwrap();
         assert!(head.starts_with(&format!("HTTP/1.1 {expect} ")), "{head}");
+        assert!(!head.to_ascii_lowercase().contains("set-cookie:"));
         if expect == 404 {
             assert!(!head.contains("ETag:"));
         }
@@ -238,7 +239,7 @@ mod unix {
                 "--disable-background-networking",
                 "--disable-sync",
                 "--host-resolver-rules=MAP *.example 127.0.0.1",
-                "--virtual-time-budget=5000",
+                "--timeout=15000",
                 "--dump-dom",
             ])
             .arg(format!("--user-data-dir={}", dir.join("browser").display()))
@@ -262,9 +263,12 @@ mod unix {
         for (app, grant, section) in [("edit", "editor", editor), ("admin", "administrator", "m")] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
-            let authority = format!("{app}.example:{}", address.port());
+            // Loopback origins permit secure browser APIs without a TLS proxy.
+            let authority = format!("{app}.localhost:{}", address.port());
             let url = format!("http://{authority}/");
             std::thread::scope(|scope| {
+                let mut refused_worker = false;
+                let mut loading: Option<TcpStream> = None;
                 let browser = scope.spawn(|| {
                     let result = chromium(dir, &url);
                     TcpStream::connect(address)
@@ -287,6 +291,7 @@ mod unix {
                         break;
                     }
                     let mut hosts = 0;
+                    let mut script = false;
                     for field in lines {
                         let field = field.unwrap();
                         if field.is_empty() {
@@ -296,28 +301,66 @@ mod unix {
                         if name.eq_ignore_ascii_case("host") {
                             hosts += 1;
                             assert_eq!(value.trim_ascii(), authority);
+                        } else if name.eq_ignore_ascii_case("cookie") {
+                            assert_eq!(value.trim_ascii(), format!("site={app}"));
+                        } else if name.eq_ignore_ascii_case("service-worker") {
+                            assert_eq!(value.trim_ascii(), "script");
+                            script = true;
                         }
                     }
                     assert_eq!(hosts, 1);
                     if request == "GET / HTTP/1.1" {
                         let html = format!(
-                            r#"<!doctype html><title>pending</title><script type="module">
+                            r#"<!doctype html><title>pending</title><script>
+(async () => {{
+if (!isSecureContext || !navigator.serviceWorker) throw Error("secure context required");
+if (document.cookie && document.cookie !== "site={app}") throw Error("foreign cookie");
+document.cookie = "site={app}; Path=/; Secure; SameSite=Strict; Max-Age=3600";
+if (document.cookie !== "site={app}") throw Error("missing host cookie");
+const registered = await navigator.serviceWorker.register("/{app}.wasm").then(() => true, () => false);
+if (registered || await navigator.serviceWorker.getRegistration("/")) throw Error("worker controls app");
 const {{ module }} = await WebAssembly.instantiateStreaming(fetch("/{app}.wasm"));
 for (const key of ["e", "f", "m"]) {{
     if (WebAssembly.Module.customSections(module, key).length === 1) document.title = key;
 }}
+}})().catch(e => document.title = e.message).finally(() => fetch("/ready"));
 </script>"#
                         );
-                        write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{html}", html.len()).unwrap();
+                        // Chromium dumps the DOM at load. Keep the last byte of
+                        // the page pending until the browser finishes both
+                        // the registration attempt and the module fetch.
+                        write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{html}", html.len() + 1).unwrap();
+                        assert!(loading.replace(socket).is_none());
+                    } else if request == "GET /ready HTTP/1.1" {
+                        socket
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                            .unwrap();
+                        loading.take().unwrap().write_all(b"\n").unwrap();
                     } else if request == format!("GET /{app}.wasm HTTP/1.1") {
                         let mut host = UnixStream::connect(dir.join(grant)).unwrap();
-                        write!(host, "{request}\r\nHost: {app}.example\r\n\r\n").unwrap();
-                        std::io::copy(&mut host, &mut socket).unwrap();
+                        let header = if script {
+                            "Service-Worker: script\r\n"
+                        } else {
+                            ""
+                        };
+                        write!(host, "{request}\r\nHost: {app}.example\r\n{header}\r\n").unwrap();
+                        let mut reply = Vec::new();
+                        host.read_to_end(&mut reply).unwrap();
+                        if script {
+                            assert!(reply.starts_with(b"HTTP/1.1 404 "));
+                            refused_worker = true;
+                        } else {
+                            assert!(reply.starts_with(b"HTTP/1.1 200 "));
+                        }
+                        socket.write_all(&reply).unwrap();
                     } else {
                         socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                     }
                 }
                 verify_page(&browser.join().unwrap(), &url, section);
+                assert!(loading.is_none());
+                assert!(refused_worker, "no service worker refusal at {url}");
+                eprintln!("isolated host cookie and refused service worker at {url}");
             });
         }
     }
@@ -404,6 +447,29 @@ for (const key of ["e", "f", "m"]) {{
                 200,
             )
         };
+        // Complete a second request on each listener before the first
+        // finishes its headers. A serial handler would time out the first.
+        let mut slow_public = TcpStream::connect(addr).unwrap();
+        let mut slow_private = UnixStream::connect(dir.join("editor")).unwrap();
+        slow_public
+            .write_all(b"GET /index.html HTTP/1.1\r\nHost: a.example\r\n")
+            .unwrap();
+        slow_private
+            .write_all(b"GET /edit.wasm HTTP/1.1\r\nHost: edit.example\r\n")
+            .unwrap();
+        assert_eq!(public("b", "/index.html", "", 200), b"<title>B</title>");
+        assert_eq!(edit(), b"\0asm\x01\0\0\0\0\x02\x01e");
+        let finish = |socket: &mut dyn Read| {
+            let mut reply = Vec::new();
+            socket.read_to_end(&mut reply).unwrap();
+            assert!(reply.starts_with(b"HTTP/1.1 200 "));
+            reply
+        };
+        slow_public.write_all(b"\r\n").unwrap();
+        slow_private.write_all(b"\r\n").unwrap();
+        assert!(finish(&mut slow_public).ends_with(b"<title>A</title>"));
+        assert!(finish(&mut slow_private).ends_with(b"\0asm\x01\0\0\0\0\x02\x01e"));
+        eprintln!("parallel public and private requests completed");
         for (site, title) in [("a", "A"), ("b", "B")] {
             assert_eq!(
                 public(site, "/index.html", "", 200),

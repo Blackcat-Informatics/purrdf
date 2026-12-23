@@ -9,8 +9,10 @@
 
 - `serve` verifies the archive at activation and retains one body per
   distinct site pin. A request holds a reference to the selected release
-  through its response, so a concurrent activation can retain two releases.
-  Each listener handles one connection at a time.
+  through its response. Each public or private listener uses four workers.
+  Each worker accepts one connection at a time and can retain one previous
+  table while a reload activates a new one. Further connections wait in
+  the operating system's listen queue.
   A public shard export reads one approved source file at a time
   and retains the projected partitions until it checks the set.
   All source reads share a byte limit and a labelling budget.
