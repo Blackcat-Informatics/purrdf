@@ -1471,6 +1471,12 @@ tar -xf "$artifact""#,
             .is_empty(),
         ),
         (
+            "workflow security admits isolated ZIP extraction of the verified archive",
+            sha("", "", "python3 -I -m zipfile -e \"$artifact\" \"$runtime\"").is_empty()
+                && !sha("", "other=replacement\n  ", "python3 -I -m zipfile -e \"$other\" \"$runtime\"")
+                    .is_empty(),
+        ),
+        (
             "workflow security accepts multiline single, double, and ANSI-C quoted data",
             sha(
                 "",

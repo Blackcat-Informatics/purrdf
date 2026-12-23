@@ -56,7 +56,7 @@ runs:
             python_path="/Library/Frameworks/Python.framework/Versions/$minor/bin/python3"
             ;;
           *.zip)
-            unzip -q "$archive" -d "$source"
+            python3 -I -m zipfile -e "$archive" "$source"
             runtime="$RUNNER_TEMP/python-$VERIFIED_PYTHON_VERSION"
             installer=("$source"/python-*.exe)
             test "${#installer[@]}" -eq 1

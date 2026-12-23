@@ -1136,8 +1136,10 @@ fn canonical_artifact_invocation(invocation: &[String], artifact: &str) -> bool 
                 && !invocation_has_redirection(invocation)
         }
         "python" | "python3" => {
-            (arguments.first().is_some_and(|value| *value == artifact)
-                && !invocation_has_redirection(invocation))
+            let reads_artifact = arguments.first().is_some_and(|value| *value == artifact)
+                || matches!(arguments.as_slice(), ["-I", "-m", "zipfile", "-e", source, _]
+                    if *source == artifact);
+            (reads_artifact && !invocation_has_redirection(invocation))
                 || arguments
                     .strip_prefix(&["-m", "pip", "install"])
                     .is_some_and(|arguments| pip_install_reads(arguments, artifact))

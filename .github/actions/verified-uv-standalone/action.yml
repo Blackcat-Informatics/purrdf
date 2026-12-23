@@ -35,7 +35,7 @@ runs:
             uv_binary="$runtime/uv"
             ;;
           *.zip)
-            unzip -q "$archive" -d "$runtime"
+            python3 -I -m zipfile -e "$archive" "$runtime"
             uv_binary="$runtime/uv.exe"
             ;;
           *) exit 1 ;;
