@@ -608,7 +608,14 @@ impl<'a> Engine<'a> {
         }
         let s = fixed.len() as u64;
         let mut units = Units::default();
-        let mut entries = Vec::new();
+        // The complete lines are counted first, so the entries take one
+        // allocation of their final length and the certificate holds no
+        // spare capacity.
+        let complete = lines
+            .iter()
+            .filter(|&&l| self.comp.occ[l].iter().all(|&x| fixed_now[x].is_some()))
+            .count();
+        let mut entries = Vec::with_capacity(complete);
         for &l in lines {
             // A line is complete when every occurrence has a path position.
             let positions: Option<Vec<u64>> =
@@ -2057,7 +2064,7 @@ pub(super) fn drive<R: ComponentRun>(
     let (assembly, traces) = assemble(
         set,
         comps,
-        &labellings,
+        labellings,
         failures,
         allowance,
         split_charge,
@@ -2103,7 +2110,9 @@ impl Assembly {
     pub(super) fn into_labelled(self, set: &LineSet) -> Labelled {
         let mut lines: Vec<Box<[u8]>> = (0..set.lines.len())
             .map(|line| {
-                let mut encoded = Vec::new();
+                // A fixed leaf has one length at every position, so the
+                // buffer is reserved once at the length the line takes.
+                let mut encoded = Vec::with_capacity(set.fixed_len(line).unwrap_or(0));
                 set.encode(
                     line,
                     |blank| Leaf::Fixed(self.placements[blank].position),
@@ -2134,11 +2143,12 @@ impl Assembly {
 }
 
 /// Assemble components in their canonical order, placements, identities and
-/// the structural record. `failures` are the first failures, ascending.
+/// the structural record. `failures` are the first failures, ascending. The
+/// certificate of each labelling moves into the result.
 fn assemble(
     set: &LineSet,
     comps: &[Comp],
-    labellings: &[Labelling],
+    mut labellings: Vec<Labelling>,
     failures: Vec<FailureDiagnostic>,
     allowance: u64,
     split_charge: u64,
@@ -2151,7 +2161,7 @@ fn assemble(
     let mut twin_units = 0;
     let mut comparison_units = 0;
     let mut stopped = (0, 0);
-    for l in labellings {
+    for l in &labellings {
         explored = explored.saturating_add(l.explored);
         twin_units += l.twin_units;
         comparison_units += l.comparison_units;
@@ -2189,12 +2199,12 @@ fn assemble(
     let mut groups: Vec<Factor> = Vec::new();
     let mut traces = Vec::new();
     let mut totals: BTreeMap<[u8; 32], u64> = BTreeMap::new();
-    for l in labellings {
+    for l in &labellings {
         *totals.entry(l.identity).or_default() += 1;
     }
     let mut seen: BTreeMap<[u8; 32], u64> = BTreeMap::new();
     for &i in &order {
-        let (l, comp) = (&labellings[i], &comps[i]);
+        let (l, comp) = (&mut labellings[i], &comps[i]);
         if tracing {
             traces.push(ComponentTrace {
                 nodes: comp.nodes.clone(),
@@ -2218,17 +2228,6 @@ fn assemble(
                 },
             };
         }
-        components.push(Component {
-            identity: l.identity,
-            offset,
-            nodes: comp.nodes.len() as u64,
-            copy_index,
-            smallest_node: comp.nodes[l.smallest_node],
-            certificate: l.tree.cert.clone(),
-            twin_units: l.twin_units,
-            w: l.w,
-        });
-        offset += comp.nodes.len() as u64;
         let r = &l.record;
         *histogram.entry(bits(r.blank_nodes) - 1).or_default() += 1;
         record.single_node_components += u64::from(r.blank_nodes == 1);
@@ -2262,6 +2261,28 @@ fn assemble(
             process(&l.tree, k, &mut factors);
             groups.extend(factors);
         }
+        // The positions, the trace and the factors above are the last reads
+        // of the certificate, so it moves into the result and leaves an empty
+        // one behind.
+        let certificate = std::mem::replace(
+            &mut l.tree.cert,
+            Certificate {
+                s: 0,
+                entries: Vec::new(),
+                nested: Vec::new(),
+            },
+        );
+        components.push(Component {
+            identity: l.identity,
+            offset,
+            nodes: comp.nodes.len() as u64,
+            copy_index,
+            smallest_node: comp.nodes[l.smallest_node],
+            certificate,
+            twin_units: l.twin_units,
+            w: l.w,
+        });
+        offset += comp.nodes.len() as u64;
         record.components.push(l.record.clone());
     }
     record.units.fix = record

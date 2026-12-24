@@ -794,7 +794,19 @@ impl<'a> Engine<'a> {
         }
         let s = fixed.len() as u64;
         let mut units = Units::default();
-        let mut entries = Vec::new();
+        // The complete lines are counted first, so the entries take one
+        // allocation of their final length and the certificate holds no
+        // spare capacity.
+        let complete = call
+            .line_g
+            .iter()
+            .filter(|&&lg| {
+                self.comp.occ[lg]
+                    .iter()
+                    .all(|&x| self.fixed_pos[x].is_some())
+            })
+            .count();
+        let mut entries = Vec::with_capacity(complete);
         let mut positions = Vec::new();
         for &lg in call.line_g {
             // A line is complete when every occurrence has a path position.
