@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The source policy portion of the native self-test. Each seed reaches
+//! the production syntax visitor and keeps its admissible neighbours.
+
+use super::{IRI, TERMINALS, domains, grammar, shared, storage};
+use crate::ledger;
+use std::collections::BTreeSet;
+
+fn productions() -> Result<bool, String> {
+    let ledger = ledger::parse("job = []")?;
+    let selected = BTreeSet::from([IRI, TERMINALS]);
+    let mut checker = grammar::Grammar::default();
+    let mut findings = Vec::new();
+    let source = r#"
+        use purrdf_core::parse_iri as parse;
+        fn is_absolute_iri(s:&str) -> bool { matches!(purrdf_iri::parse(s), Ok(_)) }
+        fn has_iri_scheme(s:&str) -> bool { matches!(s, candidate if purrdf_iri::parse(candidate).is_ok()) }
+        mod language { use purrdf_iri::langtag::parse as parse_tag; fn is_absolute_iri(s:&str) -> bool { parse_tag(s).is_ok() } }
+        mod local_lexer { fn is_absolute_iri(s:&str) -> bool { matches!(parse(s), Ok(_)) } }
+        fn resolve_relative(s: &str) { parse(s); }
+        fn resolve_reference(s: &str) { self.parse(s); }
+        mod sibling { use purrdf_core::parse_iri as parse; fn resolve_ref(s:&str) {parse(s);} }
+        mod other { #[cfg(test)] use purrdf_core::parse_iri as parse; fn resolve_ref(s:&str) { parse(s); } }
+        fn ok(c: char) { c.is_ascii_alphanumeric(); } // '+' | '-' | '.'
+        mod local { fn resolve_ref(s:&str) { use purrdf_core::parse_iri; parse_iri(s); } }
+        fn pattern(c:char) { c.is_ascii_alphanumeric() || match c { '+' | '-' | '.' => true, _ => false } }
+        fn bad(c: char) { c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.') }
+        trait Probe { #[cfg(test)] fn probe(c: char) { c.is_control(); } }
+        fn is_pn_chars_base(c: char) -> bool { terminals::is_pn_chars_base(c) && c != ':' }
+        fn is_ws(c: char) -> bool { terminals::is_ws(c) || c == 'x' }
+        fn is_hex(c: char) -> bool { c.is_ascii_hexdigit() }
+        fn trim(s: &str) { let _ = ".is_whitespace()"; }
+        impl Reader {
+            #[cfg(test)] fn probe(c: char) { c.is_control(); }
+            fn guarded(&self) { matches!(self.peek(), c if c.is_alphabetic()); }
+            fn peek(&self) -> char { self.pos }
+            fn classify(&self) { if self.peek().is_whitespace() { self.advance(); } }
+        }
+        #[cfg(test)] // ;
+        mod tests { fn unicode(c: char) { c.is_control(); } }
+    "#;
+    checker.scan(
+        "crates/example/src/lib.rs",
+        &syn::parse_file(source).map_err(|e| e.to_string())?,
+        &selected,
+        &ledger,
+        &mut findings,
+    );
+    checker.scan(
+        "crates/fixture/target/debug/gen.rs",
+        &syn::parse_file(source).map_err(|e| e.to_string())?,
+        &selected,
+        &ledger,
+        &mut findings,
+    );
+    checker.finish(true, false, &ledger, &mut findings);
+    Ok(findings.len() == 10
+        && findings
+            .iter()
+            .filter(|line| line.contains("[scheme-fn]"))
+            .count()
+            == 2
+        && [
+            "scheme-grammar",
+            "missing iri-reference-resolution",
+            "resolver-fn",
+            "forked-terminal",
+            "unicode-whitespace",
+            "unicode-name-class",
+        ]
+        .iter()
+        .all(|rule| findings.iter().any(|line| line.contains(rule))))
+}
+
+fn buffers() -> Result<bool, String> {
+    let mut checker = storage::Storage::default();
+    let mut findings = Vec::new();
+    let source = r##"
+        macro_rules! emit {
+            ($out:ident) => {{
+                $out.clear();
+                let literal = "thread_local! {static FAKE:()}";
+                /* $out.clear(); */
+                std::thread_local! { static IN_MACRO: Cell<u8> = Cell::new(0); }
+            }}
+        }
+        fn emit() {
+            output.truncate(0);
+            output.insert(0, byte);
+            output.insert(1, byte);
+            let text = r#"output.clear();"#;
+            /* scratch.pop(); */
+        }
+        std::thread_local!{
+            static FIRST: &'static str = "text";
+            pub(crate) static SECOND: Cell<u8> = Cell::new(0);
+        }
+    "##;
+    let path = "crates/sparql-results/src/sample.rs";
+    checker.scan(
+        path,
+        &syn::parse_file(source).map_err(|e| e.to_string())?,
+        true,
+        true,
+        &mut findings,
+    );
+    checker.scan(
+        "crates/fixture/target/debug/gen.rs",
+        &syn::parse_file(source).map_err(|e| e.to_string())?,
+        true,
+        true,
+        &mut findings,
+    );
+    let entries = r#"
+        const LEDGER: &[ThreadLocal]=&[
+            ThreadLocal{file:"crates/sparql-results/src/sample.rs",name:"FIRST"},
+            ThreadLocal{file:"crates/sparql-results/src/sample.rs",name:"FIRST"},
+            ThreadLocal{file:"crates/sparql-results/src/sample.rs",name:"GONE"},
+        ];
+    "#;
+    checker.scan(
+        "crates/rdf-wasm/src/interleaving.rs",
+        &syn::parse_file(entries).map_err(|e| e.to_string())?,
+        true,
+        false,
+        &mut findings,
+    );
+    checker.finish(true, false, &mut findings);
+    Ok(findings.len() == 7
+        && [
+            "IN_MACRO", "clear", "twice", "SECOND", "GONE", "truncate", "insert",
+        ]
+        .iter()
+        .all(|name| findings.iter().any(|line| line.contains(name))))
+}
+
+fn registry() -> Result<bool, String> {
+    let source = r#"
+        macro_rules! hash { ($h:ident) => { $h.update(b"raw/v1"); /* $h.update(b"false/v2"); */ } }
+        const TAG: Domain=Domain::new(b"record/v1");
+        const OTHER: Domain=Domain::new("record/v1/sub".as_bytes());
+        const SAME: Domain=Domain::new(br"record/v1");
+        pub const RDFS_DOMAIN: &str="http://example.org/domain";
+        fn a(h: &mut H){ h.update(TAG.as_bytes()); }
+        fn b(h: &mut H){ frame(h,TAG.as_bytes()); h.update(b"\x72aw/v3"); }
+        fn c(){ let mut h=Hasher::new(); h.update(b"not-a-version"); }
+        #[cfg(test)] mod golden;
+    "#;
+    let path = "crates/example/src/lib.rs";
+    let mut registry = domains::Domains::default();
+    registry.scan(path, &syn::parse_file(source).map_err(|e| e.to_string())?);
+    registry.scan(
+        "crates/example/src/golden.rs",
+        &syn::parse_file(r#"fn test(){ h.update(b"test/v2"); }"#).map_err(|e| e.to_string())?,
+    );
+    let mut hits = Vec::new();
+    let mut failures = Vec::new();
+    let table = registry.collect_hits(true, false, &mut hits, &mut failures)?;
+    Ok(hits.len() == 3
+        && hits.iter().any(|hit| hit.detail.contains("raw/v1"))
+        && hits.iter().any(|hit| hit.detail.contains("raw/v3"))
+        && registry.matched(path, domains::BARE, "c")
+        && registry.matched(path, domains::SHARED, "TAG")
+        && table.contains("record/v1/sub")
+        && failures.iter().any(|line| line.contains("duplicate"))
+        && failures.iter().any(|line| line.contains("prefix")))
+}
+
+fn includes() -> Result<bool, String> {
+    let mut tracked = shared::Tracked::default();
+    tracked.manifests.insert("crates/example".into());
+    let source = r##"
+        mod outer { #[path="../../support.rs"] mod common; #[path="../../../bad.rs"] mod invalid; }
+        #[path="../support.rs"] mod common;
+        #[path="../../other/src/lib.rs"] mod other;
+        macro_rules! external { () => { #[path="../../foreign/src/lib.rs"] mod foreign; } }
+        const TOKEN:&str=r#"#[path="../../x.rs"]"#;
+    "##;
+    let mut findings = Vec::new();
+    tracked.includes(
+        "crates/example/src/lib.rs",
+        &syn::parse_file(source).map_err(|e| e.to_string())?,
+        &mut findings,
+    );
+    Ok(findings.len() == 3
+        && findings[0].contains("bad.rs")
+        && findings[1].contains("other")
+        && findings[2].contains("foreign"))
+}
+
+fn generated() -> Result<bool, String> {
+    let ledger = ledger::parse("job = []")?;
+    let mut policy = super::Policy {
+        selected: BTreeSet::from(super::RULES),
+        ledger: &ledger,
+        tracked: shared::Tracked::default(),
+        domains: domains::Domains::default(),
+        grammar: grammar::Grammar::default(),
+        storage: storage::Storage::default(),
+        files: BTreeSet::new(),
+        findings: Vec::new(),
+    };
+    let mut tree = crate::source::Memory::default();
+    tree.files.insert(
+        "crates/fixture/target/debug/gen.rs".into(),
+        "fn unfinished(".into(),
+    );
+    let mut workspace = crate::source::Workspace::default();
+    policy.extra(&tree, "", &mut workspace)?;
+    tree.files
+        .insert("crates/fixture/src/gen.rs".into(), "fn unfinished(".into());
+    Ok(policy
+        .extra(&tree, "", &mut workspace)
+        .is_err_and(|error| error.contains("crates/fixture/src/gen.rs")))
+}
+
+pub(crate) fn cases() -> Vec<(&'static str, bool)> {
+    [
+        (
+            "untracked build output outside the selected source scopes",
+            generated(),
+        ),
+        (
+            "scanner boundaries and shared resolver aliases",
+            productions(),
+        ),
+        (
+            "emitted document rewinds and thread-local inventory",
+            buffers(),
+        ),
+        (
+            "domain registry literals, prefixes and target exclusions",
+            registry(),
+        ),
+        (
+            "path includes stay inside their declaring crate",
+            includes(),
+        ),
+    ]
+    .into_iter()
+    .map(|(label, result)| {
+        (
+            label,
+            result.unwrap_or_else(|error| {
+                eprintln!("{label}: {error}");
+                false
+            }),
+        )
+    })
+    .collect()
+}

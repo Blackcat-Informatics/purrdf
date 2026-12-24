@@ -291,7 +291,11 @@ pub(crate) fn matches(job: &Job, workspace: &Workspace, home_package: &str) -> V
                 line: hit.line,
                 reasons: vec![format!("{}: {}", hit.rule, hit.detail)],
                 in_home: hit.home_exempt && hit.package == home_package,
-                variant: variants.contains(&hit.symbol)
+                variant: job.variants.iter().any(|v| {
+                    hit.rule.strip_prefix("rule:") == Some(&v.detector)
+                        && v.file == hit.file
+                        && v.symbol.rsplit("::").next() == hit.symbol.rsplit("::").next()
+                }) || variants.contains(&hit.symbol)
                     || hit.symbol.rsplit_once("::").is_some_and(|(_, item)| {
                         rule_variants.contains(&(hit.file.as_str(), item))
                     }),
@@ -609,7 +613,7 @@ pub(crate) fn baseline(workspace: &Workspace, ledger: &Ledger) -> Json {
     document
 }
 
-/// The document `scripts/check-shared-helpers.py` reads.
+/// The resolved symbol, match and group index.
 pub(crate) fn index(workspace: &Workspace, ledger: &Ledger) -> Json {
     let mut symbols = Object::new();
     let mut jobs = Object::new();
@@ -759,7 +763,7 @@ fn source_errors(workspace: &Workspace, ledger: &Ledger) -> Vec<String> {
 }
 
 /// Every `--check` finding, one line each.
-pub(crate) fn check_findings(workspace: &Workspace, ledger: &Ledger) -> Vec<String> {
+pub(crate) fn group_findings(workspace: &Workspace, ledger: &Ledger) -> Vec<String> {
     let mut findings = source_errors(workspace, ledger);
     let variants = variant_symbols(ledger, workspace, "isomorphic");
     let mut matched = vec![false; ledger.distinct.len()];
@@ -790,6 +794,12 @@ pub(crate) fn check_findings(workspace: &Workspace, ledger: &Ledger) -> Vec<Stri
     for (row, matched) in ledger.distinct.iter().zip(matched) {
         findings.extend(distinct_row_findings(row, matched, workspace));
     }
+    findings
+}
+
+/// Every structural and forbidden-copy failure.
+pub(crate) fn check_findings(workspace: &Workspace, ledger: &Ledger) -> Vec<String> {
+    let mut findings = group_findings(workspace, ledger);
     for job in &ledger.jobs {
         match home(job, workspace) {
             Err(error) => findings.push(error),

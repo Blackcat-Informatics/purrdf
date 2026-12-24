@@ -487,7 +487,7 @@ fn grade_infer(
         .copied()
         .collect();
     Err(format!(
-        "inferred graph differs from data ⊎ expected (RDFC-1.0):\n  missing: {missing:?}\n  \
+        "canonical inferred graph differs from canonical data ⊎ expected:\n  missing: {missing:?}\n  \
          extra: {extra:?}"
     ))
 }

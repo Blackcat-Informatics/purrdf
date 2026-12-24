@@ -1208,6 +1208,7 @@ mod tests {
             "application/n-triples",
             None,
             &ParseOptions {
+                syntax: purrdf_rdf::SyntaxProfile::Rdf12,
                 track_source_spans: true,
                 yaml_ld: None,
                 yaml_ld_context: None,
@@ -1253,6 +1254,7 @@ mod tests {
             "application/n-triples",
             None,
             &ParseOptions {
+                syntax: purrdf_rdf::SyntaxProfile::Rdf12,
                 track_source_spans: true,
                 yaml_ld: None,
                 yaml_ld_context: None,
@@ -1446,6 +1448,7 @@ mod tests {
             "application/n-triples",
             None,
             &ParseOptions {
+                syntax: purrdf_rdf::SyntaxProfile::Rdf12,
                 track_source_spans: true,
                 yaml_ld: None,
                 yaml_ld_context: None,
@@ -1506,6 +1509,7 @@ mod tests {
             "application/n-triples",
             None,
             &ParseOptions {
+                syntax: purrdf_rdf::SyntaxProfile::Rdf12,
                 track_source_spans: true,
                 yaml_ld: None,
                 yaml_ld_context: None,

@@ -32,7 +32,7 @@
 //! re-export to the item that defines it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::str::FromStr;
 
 use proc_macro2::TokenStream;
@@ -52,74 +52,11 @@ const TEST_TARGETS: [(&str, &str); 3] = [
     ("examples", "example_crate"),
 ];
 
-/// Where the source comes from: the repository on disk, or an in-memory tree in
-/// the self-test and the unit tests.
-pub(crate) trait Tree {
-    /// The text of the file at `path` (repo-relative, `/`-separated).
-    fn read(&self, path: &str) -> Option<String>;
-    /// The entries of the directory at `path`: `(name, is_directory)`, sorted.
-    fn list(&self, path: &str) -> Vec<(String, bool)>;
-}
-
-/// The repository on disk.
-#[derive(Debug)]
-pub(crate) struct Disk {
-    /// The repository root.
-    pub(crate) root: PathBuf,
-}
-
-impl Tree for Disk {
-    fn read(&self, path: &str) -> Option<String> {
-        std::fs::read_to_string(self.root.join(path)).ok()
-    }
-
-    fn list(&self, path: &str) -> Vec<(String, bool)> {
-        let Ok(entries) = std::fs::read_dir(self.root.join(path)) else {
-            return Vec::new();
-        };
-        let mut listed: Vec<(String, bool)> = entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let is_dir = entry.file_type().ok()?.is_dir();
-                Some((name, is_dir))
-            })
-            .collect();
-        listed.sort();
-        listed
-    }
-}
-
-/// An in-memory tree: repo-relative path to text.
-#[derive(Debug, Default)]
-pub(crate) struct Memory {
-    /// Every file, by repo-relative path.
-    pub(crate) files: BTreeMap<String, String>,
-}
-
-impl Tree for Memory {
-    fn read(&self, path: &str) -> Option<String> {
-        self.files.get(path).cloned()
-    }
-
-    fn list(&self, path: &str) -> Vec<(String, bool)> {
-        let prefix = if path.is_empty() {
-            String::new()
-        } else {
-            format!("{path}/")
-        };
-        let mut listed = BTreeSet::new();
-        for file in self.files.keys() {
-            if let Some(rest) = file.strip_prefix(&prefix) {
-                match rest.split_once('/') {
-                    Some((directory, _)) => listed.insert((directory.to_owned(), true)),
-                    None => listed.insert((rest.to_owned(), false)),
-                };
-            }
-        }
-        listed.into_iter().collect()
-    }
-}
+mod inventory;
+mod manifest;
+use inventory::{Discovery, Inventory};
+pub(crate) use inventory::{Disk, Memory, Tree};
+use manifest::Manifest;
 
 /// What kind of unit a fingerprinted item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +132,7 @@ struct Pending {
 /// The walk's result.
 #[derive(Debug, Default)]
 pub(crate) struct Workspace {
+    pub(crate) counts: inventory::Counts,
     /// Every fingerprinted unit, in walk order.
     pub(crate) units: Vec<Unit>,
     /// Every named item by symbol path.
@@ -231,44 +169,91 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     /// Walk every package under `crates/` and `bindings/` of `tree`.
-    pub(crate) fn walk(tree: &dyn Tree) -> Self {
+    pub(crate) fn walk(tree: &dyn Tree) -> Result<Self, Discovery> {
+        Self::inspect(tree, true, &mut |_, _, _| {})
+    }
+
+    pub(crate) fn inspect(
+        tree: &dyn Tree,
+        structural: bool,
+        inspect: &mut dyn FnMut(&str, &str, &syn::File),
+    ) -> Result<Self, Discovery> {
         let mut workspace = Self::default();
         for parent in ["crates", "bindings"] {
-            for (name, is_dir) in tree.list(parent) {
-                let package_dir = format!("{parent}/{name}");
-                if is_dir && let Some(manifest) = tree.read(&format!("{package_dir}/Cargo.toml")) {
-                    workspace.walk_package(tree, &package_dir, &manifest);
+            let packages = if parent == "bindings" {
+                tree.optional_directory(parent)?
+            } else {
+                tree.list(parent)?
+            };
+            for (name, is_dir) in packages {
+                if !is_dir {
+                    continue;
+                }
+                let dir = format!("{parent}/{name}");
+                let entries = tree.list(&dir)?;
+                if entries.iter().any(|(name, _)| name == "Cargo.toml") {
+                    workspace.walk_package(tree, &dir, entries, structural, inspect)?;
                 }
             }
         }
         workspace.settle();
-        workspace
+        Ok(workspace)
     }
 
-    fn walk_package(&mut self, tree: &dyn Tree, package_dir: &str, manifest: &str) {
-        let manifest = Manifest::read(manifest);
-        let Some(package) = manifest.package.clone() else {
-            // A virtual manifest has no source of its own.
-            return;
+    fn walk_package(
+        &mut self,
+        tree: &dyn Tree,
+        package_dir: &str,
+        entries: Vec<(String, bool)>,
+        structural: bool,
+        inspect: &mut dyn FnMut(&str, &str, &syn::File),
+    ) -> Result<(), Discovery> {
+        let path = format!("{package_dir}/Cargo.toml");
+        let Some(document) = manifest::read(&path, &tree.read_source(&path)?)? else {
+            return Ok(());
         };
-        let mut parsed = BTreeMap::new();
-        self.scan_rules(tree, &package, package_dir, package_dir, &mut parsed);
-        let shipping = manifest.roots(tree, package_dir, &package);
-        let test_code = manifest.test_roots(tree, package_dir, &package);
-        for (roots, shipping) in [(shipping, true), (test_code, false)] {
+        let mut parsed = Inventory::default();
+        parsed.collect(tree, package_dir, entries)?;
+        let manifest = Manifest::roots(tree, package_dir, &path, &document, &parsed)?;
+        let package = manifest.package;
+        for (roots, shipping) in [(manifest.shipping, true), (manifest.tests, false)] {
             for (ident, root) in roots {
+                parsed.load(tree, &root)?;
                 self.crates.insert(ident.clone());
-                let context = Context {
+                let mut context = Context {
                     tree,
                     package: &package,
                     package_dir,
                     shipping,
-                    parsed: &parsed,
+                    structural,
+                    parsed: &mut parsed,
+                    active: BTreeSet::new(),
                 };
-                let directory = parent_dir(&root);
-                self.walk_file(&context, &root, &ident, &directory);
+                self.walk_file(&mut context, &root, &ident, &parent_dir(&root))?;
             }
         }
+        self.counts.reads += parsed.counts.reads;
+        self.counts.parses += parsed.counts.parses;
+        for (path, source) in parsed.files() {
+            inspect(path, &source.text, &source.syntax);
+            if !structural {
+                continue;
+            }
+            let file = &source.syntax;
+            self.rule_hits
+                .extend(crate::rules::std_default_hasher(&package, path, file));
+            self.rule_hits
+                .extend(crate::rules::hex_rules(&package, path, file));
+            self.rule_hits
+                .extend(crate::rules::lex_rules(&package, path, file));
+            self.rule_hits
+                .extend(crate::structure::structure_rules(&package, path, file));
+            if !is_excluded(package_dir, path) {
+                self.rule_hits
+                    .extend(crate::layout::layout_rules(&package, path, file));
+            }
+        }
+        Ok(())
     }
 
     /// Keep `unit` unless its item was already fingerprinted through another path
@@ -282,60 +267,13 @@ impl Workspace {
         }
     }
 
-    /// Run the census rules over every `.rs` file under `directory`, whatever
-    /// compiles it: a test's randomly seeded map is as nondeterministic as a
-    /// library's. The byte-layout rules read shipping code only: a file under
-    /// one of the package's test, bench, example or generated directories is a
-    /// test's independent oracle, not a second implementation. Every file is
-    /// parsed once: its text and syntax tree are kept in `parsed`, by path, for
-    /// the walk.
-    fn scan_rules(
+    fn walk_file(
         &mut self,
-        tree: &dyn Tree,
-        package: &str,
-        package_dir: &str,
+        context: &mut Context<'_>,
+        file: &str,
+        module: &str,
         directory: &str,
-        parsed: &mut BTreeMap<String, (String, syn::File)>,
-    ) {
-        for (name, is_dir) in tree.list(directory) {
-            let path = format!("{directory}/{name}");
-            if is_dir {
-                if name != "target" && !name.starts_with('.') {
-                    self.scan_rules(tree, package, package_dir, &path, parsed);
-                }
-                continue;
-            }
-            if Path::new(&name)
-                .extension()
-                .is_none_or(|extension| extension != "rs")
-            {
-                continue;
-            }
-            let Some(source) = tree.read(&path) else {
-                continue;
-            };
-            match syn::parse_file(&source) {
-                Ok(file) => {
-                    self.rule_hits
-                        .extend(crate::rules::std_default_hasher(package, &path, &file));
-                    self.rule_hits
-                        .extend(crate::rules::hex_rules(package, &path, &file));
-                    self.rule_hits
-                        .extend(crate::rules::lex_rules(package, &path, &file));
-                    self.rule_hits
-                        .extend(crate::structure::structure_rules(package, &path, &file));
-                    if !is_excluded(package_dir, &path) {
-                        self.rule_hits
-                            .extend(crate::layout::layout_rules(package, &path, &file));
-                    }
-                    parsed.insert(path, (source, file));
-                }
-                Err(error) => self.errors.push(format!("{path}: {error}")),
-            }
-        }
-    }
-
-    fn walk_file(&mut self, context: &Context<'_>, file: &str, module: &str, directory: &str) {
+    ) -> Result<(), Discovery> {
         let excluded = if context.shipping {
             is_excluded(context.package_dir, file)
         } else {
@@ -347,42 +285,29 @@ impl Workspace {
                     "{file}: shipping frozen-owner module {module} is outside the audited source domain"
                 ));
             }
-            return;
+            return Ok(());
         }
-        let read;
-        let (source, parsed) = if let Some((source, parsed)) = context.parsed.get(file) {
-            (source, parsed)
-        } else {
-            // A file the package scan did not reach (not a `.rs` name, or under a
-            // hidden directory) is read here; one it could not parse is already
-            // an error.
-            let Some(source) = context.tree.read(file) else {
-                self.errors
-                    .push(format!("{file}: declared as a module but not found"));
-                return;
-            };
-            match syn::parse_file(&source) {
-                Ok(parsed) => {
-                    read = (source, parsed);
-                    (&read.0, &read.1)
-                }
-                Err(error) => {
-                    let error = format!("{file}: {error}");
-                    if !self.errors.contains(&error) {
-                        self.errors.push(error);
-                    }
-                    return;
-                }
-            }
-        };
+        if !context.active.insert(file.to_owned()) {
+            return Err(Discovery::Invalid {
+                path: file.into(),
+                message: format!("cyclic module declaration at {module}"),
+            });
+        }
+        let current = context.parsed.load(context.tree, file)?;
+        let source = &current.text;
+        let parsed = &current.syntax;
         let place = Place {
             file,
             source,
             module,
             directory,
+            explicit_base: &parent_dir(file),
         };
-        if context.shipping && self.capacity_files.insert(file.to_owned()) {
-            let tokens = TokenStream::from_str(source).expect("already parsed Rust source");
+        if context.structural && context.shipping && self.capacity_files.insert(file.to_owned()) {
+            let tokens = TokenStream::from_str(source).map_err(|cause| Discovery::Lex {
+                path: file.into(),
+                cause,
+            })?;
             self.capacity_sources
                 .insert(file.to_owned(), normalize::literal_fingerprint(&tokens));
             if crate::capacity::references_constructor(tokens, parsed) {
@@ -395,10 +320,17 @@ impl Workspace {
                 parsed,
             ));
         }
-        self.walk_items(context, &place, &parsed.items);
+        self.walk_items(context, &place, &parsed.items)?;
+        context.active.remove(file);
+        Ok(())
     }
 
-    fn walk_items(&mut self, context: &Context<'_>, place: &Place<'_>, items: &[syn::Item]) {
+    fn walk_items(
+        &mut self,
+        context: &mut Context<'_>,
+        place: &Place<'_>,
+        items: &[syn::Item],
+    ) -> Result<(), Discovery> {
         // FrozenTerms' fields are visible to ir and its descendants. Pin that
         // entire shipping owner domain, including inline and #[path] modules,
         // so a new sibling writer cannot bypass the constructor-token closure.
@@ -406,7 +338,9 @@ impl Workspace {
             self.capacity_constructors.insert(place.file.to_owned());
         }
         for item in items {
-            if is_test_only(item_attrs(item)) {
+            if (!context.structural && !matches!(item, syn::Item::Mod(_)))
+                || is_test_only(item_attrs(item))
+            {
                 continue;
             }
             match item {
@@ -503,7 +437,7 @@ impl Workspace {
                     }
                     self.walk_impl(context, place, item);
                 }
-                syn::Item::Mod(item) => self.walk_mod(context, place, item),
+                syn::Item::Mod(item) => self.walk_mod(context, place, item)?,
                 syn::Item::Use(item) => self.record_use(place.module, &item.tree, &mut Vec::new()),
                 syn::Item::Macro(item) => {
                     if context.shipping
@@ -541,6 +475,7 @@ impl Workspace {
                 _ => {}
             }
         }
+        Ok(())
     }
 
     fn walk_trait(&mut self, context: &Context<'_>, place: &Place<'_>, item: &syn::ItemTrait) {
@@ -630,37 +565,52 @@ impl Workspace {
         }
     }
 
-    fn walk_mod(&mut self, context: &Context<'_>, place: &Place<'_>, item: &syn::ItemMod) {
+    fn walk_mod(
+        &mut self,
+        context: &mut Context<'_>,
+        place: &Place<'_>,
+        item: &syn::ItemMod,
+    ) -> Result<(), Discovery> {
         self.define(context, place, &item.ident, &item.attrs, place.module);
         let module = format!("{}::{}", place.module, item.ident);
-        let name = item.ident.to_string();
-        // A raw identifier's r# is Rust syntax, not part of its module filename.
-        // Keep that spelling in symbols while resolving ordinary path names.
-        let directory_name = name.strip_prefix("r#").unwrap_or(&name);
-        let child_directory = format!("{}/{directory_name}", place.directory);
-        if let Some((_, items)) = &item.content {
-            let inner = Place {
-                file: place.file,
-                source: place.source,
-                module: &module,
-                directory: &child_directory,
-            };
-            self.walk_items(context, &inner, items);
-            return;
-        }
-        let (file, directory) = if let Some(explicit) = path_attribute(&item.attrs) {
-            let file = join_normalised(&parent_dir(place.file), &explicit);
-            let directory = parent_dir(&file);
-            (file, directory)
-        } else {
-            let flat = format!("{child_directory}.rs");
-            if context.tree.read(&flat).is_some() {
-                (flat, child_directory)
-            } else {
-                (format!("{child_directory}/mod.rs"), child_directory)
+        for (child_directory, explicit) in
+            module_paths(place.directory, place.explicit_base, item, place.file)?
+        {
+            if let Some((_, items)) = &item.content {
+                let inner = Place {
+                    file: place.file,
+                    source: place.source,
+                    module: &module,
+                    directory: &child_directory,
+                    explicit_base: &child_directory,
+                };
+                self.walk_items(context, &inner, items)?;
+                continue;
             }
-        };
-        self.walk_file(context, &file, &module, &directory);
+            let (file, directory) = if explicit {
+                let file = child_directory;
+                let directory = parent_dir(&file);
+                (file, directory)
+            } else {
+                let flat = format!("{child_directory}.rs");
+                let nested = format!("{child_directory}/mod.rs");
+                if context.parsed.available(context.tree, &flat)? {
+                    if context.parsed.available(context.tree, &nested)? {
+                        return Err(Discovery::Invalid {
+                            path: place.file.into(),
+                            message: format!(
+                                "ambiguous module {module} has both {flat} and {nested}"
+                            ),
+                        });
+                    }
+                    (flat, child_directory)
+                } else {
+                    (nested, child_directory)
+                }
+            };
+            self.walk_file(context, &file, &module, &directory)?;
+        }
+        Ok(())
     }
 
     fn record_use(&mut self, module: &str, tree: &syn::UseTree, prefix: &mut Vec<String>) {
@@ -996,13 +946,15 @@ fn join_path(base: &str, rest: &[&str]) -> String {
 
 /// Which package is being walked, and from which kind of root.
 struct Context<'a> {
+    structural: bool,
     tree: &'a dyn Tree,
     package: &'a str,
     package_dir: &'a str,
     /// A library, binary or build-script root, not a test, bench or example.
     shipping: bool,
     /// Every `.rs` file of the package, by path: its text and syntax tree.
-    parsed: &'a BTreeMap<String, (String, syn::File)>,
+    parsed: &'a mut Inventory,
+    active: BTreeSet<String>,
 }
 
 /// Where in the source the walk is.
@@ -1012,6 +964,8 @@ struct Place<'a> {
     module: &'a str,
     /// The directory a child `mod x;` of this module is looked up in.
     directory: &'a str,
+    /// Explicit paths use the physical file parent except inside inline modules.
+    explicit_base: &'a str,
 }
 
 /// Every name a parameter pattern binds.
@@ -1053,7 +1007,7 @@ fn absolute_lines(stream: &TokenStream, first_line: usize) -> Vec<(String, usize
     strings
 }
 
-fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+pub(crate) fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
     match item {
         syn::Item::Const(item) => &item.attrs,
         syn::Item::Enum(item) => &item.attrs,
@@ -1110,23 +1064,149 @@ fn predicate_needs_test(meta: &syn::Meta) -> bool {
     }
 }
 
-/// The value of a `#[path = "…"]` attribute.
-pub(crate) fn path_attribute(attrs: &[syn::Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| {
-        let syn::Meta::NameValue(pair) = &attr.meta else {
-            return None;
-        };
-        if !pair.path.is_ident("path") {
-            return None;
+type Attributes = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
+
+/// Preserve platform choices independent of the host running the census.
+/// A constant condition removes one branch. Opposite predicates cover both
+/// choices and need no additional implicit module file.
+#[derive(Default)]
+struct ModuleChoices {
+    paths: BTreeSet<Option<String>>,
+    required: bool,
+    predicates: BTreeSet<(String, bool)>,
+}
+
+fn condition(meta: &syn::Meta) -> Option<bool> {
+    let syn::Meta::List(list) = meta else {
+        return None;
+    };
+    let children = list.parse_args_with(Attributes::parse_terminated).ok()?;
+    if list.path.is_ident("not") && children.len() == 1 {
+        return condition(children.first()?).map(|value| !value);
+    }
+    let all = list.path.is_ident("all");
+    if !all && !list.path.is_ident("any") {
+        return None;
+    }
+    let mut result = Some(all);
+    for child in &children {
+        match condition(child) {
+            Some(value) if value != all => return Some(value),
+            None => result = None,
+            _ => {}
         }
-        match &pair.value {
-            syn::Expr::Lit(syn::ExprLit {
+    }
+    result
+}
+
+impl ModuleChoices {
+    fn cover(&mut self, key: String, positive: bool) {
+        self.required |= self.predicates.contains(&(key.clone(), !positive));
+        self.predicates.insert((key, positive));
+    }
+    fn record(&mut self, meta: &syn::Meta) -> syn::Result<()> {
+        if meta.path().is_ident("path") {
+            let syn::Meta::NameValue(pair) = meta else {
+                return Err(syn::Error::new_spanned(
+                    meta,
+                    "expected a literal module path",
+                ));
+            };
+            let syn::Expr::Lit(syn::ExprLit {
                 lit: syn::Lit::Str(text),
                 ..
-            }) => Some(text.value()),
-            _ => None,
+            }) = &pair.value
+            else {
+                return Err(syn::Error::new_spanned(
+                    meta,
+                    "expected a literal module path",
+                ));
+            };
+            self.paths.insert(Some(text.value()));
+            self.required = true;
+        } else if let syn::Meta::List(list) = meta
+            && list.path.is_ident("cfg_attr")
+        {
+            let mut elements = list
+                .parse_args_with(Attributes::parse_terminated)?
+                .into_iter();
+            let Some(first) = elements.next() else {
+                return Err(syn::Error::new_spanned(meta, "empty cfg_attr"));
+            };
+            let enabled = condition(&first);
+            if enabled == Some(false) {
+                return Ok(());
+            }
+            // Complementary members cover only the nested attributes.
+            // The parent needs a default when the outer predicate can be false.
+            let mut branch = Self::default();
+            for member in elements {
+                branch.record(&member)?;
+            }
+            self.paths.extend(branch.paths);
+            if enabled == Some(true) {
+                self.required |= branch.required;
+                for (key, positive) in branch.predicates {
+                    self.cover(key, positive);
+                }
+            } else if branch.required {
+                if let syn::Meta::List(test) = &first
+                    && test.path.is_ident("not")
+                {
+                    self.cover(test.tokens.to_string(), false);
+                } else {
+                    let key: TokenStream = list.tokens.clone().into_iter()
+                        .take_while(|token| !matches!(token, proc_macro2::TokenTree::Punct(p) if p.as_char() == ','))
+                        .collect();
+                    self.cover(key.to_string(), true);
+                }
+            }
         }
-    })
+        Ok(())
+    }
+}
+
+/// The normalised file or directory for each possible module branch.
+/// The second field identifies an explicit path, which bypasses the
+/// conventional flat and nested filename search.
+pub(crate) fn module_paths(
+    base: &str,
+    explicit_base: &str,
+    item: &syn::ItemMod,
+    file: &str,
+) -> Result<Vec<(String, bool)>, Discovery> {
+    let mut choices = ModuleChoices::default();
+    for attr in &item.attrs {
+        choices
+            .record(&attr.meta)
+            .map_err(|cause| Discovery::Syntax {
+                path: file.into(),
+                cause,
+            })?;
+    }
+    if !choices.required {
+        choices.paths.insert(None);
+    }
+    let name = item.ident.to_string();
+    let directory = name.strip_prefix("r#").unwrap_or(&name);
+    choices
+        .paths
+        .into_iter()
+        .map(|path| match path {
+            Some(path) => Ok((
+                join_normalised(
+                    if item.content.is_some() {
+                        base
+                    } else {
+                        explicit_base
+                    },
+                    &path,
+                )?,
+                true,
+            )),
+            None => Ok((join_normalised(base, directory)?, false)),
+        })
+        .collect()
 }
 
 fn parent_dir(file: &str) -> String {
@@ -1135,18 +1215,26 @@ fn parent_dir(file: &str) -> String {
 }
 
 /// `base/relative` with `.` and `..` folded.
-fn join_normalised(base: &str, relative: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for component in Path::new(base).join(relative).components() {
+pub(crate) fn join_normalised(base: &str, relative: &str) -> Result<String, Discovery> {
+    let invalid = || Discovery::Invalid {
+        path: format!("{base}/{relative}"),
+        message: "expected a workspace-relative path".into(),
+    };
+    let mut parts = Vec::new();
+    for component in Path::new(base)
+        .components()
+        .chain(Path::new(relative).components())
+    {
         match component {
+            Component::Normal(part) => parts.push(part.to_str().ok_or_else(invalid)?),
+            Component::CurDir => {}
             Component::ParentDir => {
-                parts.pop();
+                parts.pop().ok_or_else(invalid)?;
             }
-            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
-            _ => {}
+            Component::Prefix(_) | Component::RootDir => return Err(invalid()),
         }
     }
-    parts.join("/")
+    Ok(parts.join("/"))
 }
 
 /// Whether `file` sits in a directory of its package that never holds shipping
@@ -1179,186 +1267,151 @@ fn is_outside_or_generated(package_dir: &str, file: &str) -> bool {
     components.contains(&"generated")
 }
 
-/// The parts of a `Cargo.toml` the walk needs.
-#[derive(Debug, Default)]
-struct Manifest {
-    package: Option<String>,
-    lib_name: Option<String>,
-    lib_path: Option<String>,
-    bins: Vec<(Option<String>, Option<String>)>,
-    /// `[[test]]`, `[[bench]]` and `[[example]]` rows: the table name, and the
-    /// row's `name` and `path`.
-    targets: Vec<(String, Option<String>, Option<String>)>,
-}
-
-impl Manifest {
-    /// Read the `[package]`, `[lib]` and `[[bin]]` names and paths. The keys this
-    /// needs are always plain `key = "value"` lines in this workspace.
-    fn read(text: &str) -> Self {
-        let mut manifest = Self::default();
-        let mut section = String::new();
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with('[') {
-                line.clone_into(&mut section);
-                if section == "[[bin]]" {
-                    manifest.bins.push((None, None));
-                }
-                if matches!(section.as_str(), "[[test]]" | "[[bench]]" | "[[example]]") {
-                    manifest.targets.push((section.clone(), None, None));
-                }
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let key = key.trim();
-            let value = value.trim();
-            let Some(value) = value
-                .strip_prefix('"')
-                .and_then(|rest| rest.strip_suffix('"'))
-            else {
-                continue;
-            };
-            match (section.as_str(), key) {
-                ("[package]", "name") => manifest.package = Some(value.to_owned()),
-                ("[lib]", "name") => manifest.lib_name = Some(value.to_owned()),
-                ("[lib]", "path") => manifest.lib_path = Some(value.to_owned()),
-                ("[[bin]]", "name") => {
-                    if let Some(bin) = manifest.bins.last_mut() {
-                        bin.0 = Some(value.to_owned());
-                    }
-                }
-                ("[[bin]]", "path") => {
-                    if let Some(bin) = manifest.bins.last_mut() {
-                        bin.1 = Some(value.to_owned());
-                    }
-                }
-                ("[[test]]" | "[[bench]]" | "[[example]]", "name" | "path") => {
-                    if let Some(target) = manifest.targets.last_mut() {
-                        let slot = if key == "name" {
-                            &mut target.1
-                        } else {
-                            &mut target.2
-                        };
-                        *slot = Some(value.to_owned());
-                    }
-                }
-                _ => {}
-            }
-        }
-        manifest
-    }
-
-    /// `(crate ident, root file)` for the library, every binary and the build
-    /// script, in a fixed order.
-    fn roots(&self, tree: &dyn Tree, package_dir: &str, package: &str) -> Vec<(String, String)> {
-        let ident = |name: &str| name.replace('-', "_");
-        let mut roots: Vec<(String, String)> = Vec::new();
-        let lib = self
-            .lib_path
-            .clone()
-            .unwrap_or_else(|| "src/lib.rs".to_owned());
-        if tree.read(&format!("{package_dir}/{lib}")).is_some() {
-            let name = self.lib_name.clone().unwrap_or_else(|| package.to_owned());
-            roots.push((ident(&name), format!("{package_dir}/{lib}")));
-        }
-        let mut bin_files: BTreeSet<String> = BTreeSet::new();
-        for (name, path) in &self.bins {
-            let name = name.clone().unwrap_or_else(|| package.to_owned());
-            let path = path.clone().unwrap_or_else(|| {
-                if name == package {
-                    "src/main.rs".to_owned()
-                } else {
-                    format!("src/bin/{name}.rs")
-                }
-            });
-            if bin_files.insert(path.clone()) {
-                roots.push((ident(&name), format!("{package_dir}/{path}")));
-            }
-        }
-        if bin_files.insert("src/main.rs".to_owned())
-            && tree.read(&format!("{package_dir}/src/main.rs")).is_some()
-        {
-            roots.push((ident(package), format!("{package_dir}/src/main.rs")));
-        }
-        for (name, is_dir) in tree.list(&format!("{package_dir}/src/bin")) {
-            let (bin, path) = if is_dir {
-                (name.clone(), format!("src/bin/{name}/main.rs"))
-            } else if let Some(stem) = name.strip_suffix(".rs") {
-                (stem.to_owned(), format!("src/bin/{name}"))
-            } else {
-                continue;
-            };
-            if bin_files.insert(path.clone())
-                && tree.read(&format!("{package_dir}/{path}")).is_some()
-            {
-                roots.push((ident(&bin), format!("{package_dir}/{path}")));
-            }
-        }
-        if tree.read(&format!("{package_dir}/build.rs")).is_some() {
-            roots.push((
-                format!("{}::build_script", ident(package)),
-                format!("{package_dir}/build.rs"),
-            ));
-        }
-        roots
-    }
-
-    /// `(crate ident, root file)` for every test, bench and example target, in a
-    /// fixed order: the ones Cargo discovers under `tests/`, `benches/` and
-    /// `examples/` (a `*.rs` file, or a directory's `main.rs`), and every
-    /// `[[test]]`, `[[bench]]` and `[[example]]` path.
-    fn test_roots(
-        &self,
-        tree: &dyn Tree,
-        package_dir: &str,
-        package: &str,
-    ) -> Vec<(String, String)> {
-        let package_ident = package.replace('-', "_");
-        let mut roots: BTreeMap<String, String> = BTreeMap::new();
-        for (directory, kind) in TEST_TARGETS {
-            for (name, is_dir) in tree.list(&format!("{package_dir}/{directory}")) {
-                let (target, path) = if is_dir {
-                    (name.clone(), format!("{directory}/{name}/main.rs"))
-                } else if let Some(stem) = name.strip_suffix(".rs") {
-                    (stem.to_owned(), format!("{directory}/{name}"))
-                } else {
-                    continue;
-                };
-                if tree.read(&format!("{package_dir}/{path}")).is_some() {
-                    roots.entry(path).or_insert_with(|| {
-                        format!("{package_ident}::{kind}::{}", target.replace('-', "_"))
-                    });
-                }
-            }
-        }
-        for (section, name, path) in &self.targets {
-            let (directory, kind) = match section.as_str() {
-                "[[test]]" => TEST_TARGETS[0],
-                "[[bench]]" => TEST_TARGETS[1],
-                _ => TEST_TARGETS[2],
-            };
-            let Some(name) = name else { continue };
-            let path = path
-                .clone()
-                .unwrap_or_else(|| format!("{directory}/{name}.rs"));
-            if tree.read(&format!("{package_dir}/{path}")).is_some() {
-                roots.entry(path).or_insert_with(|| {
-                    format!("{package_ident}::{kind}::{}", name.replace('-', "_"))
-                });
-            }
-        }
-        roots
-            .into_iter()
-            .map(|(path, ident)| (ident, format!("{package_dir}/{path}")))
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Memory, Workspace, is_excluded, join_normalised};
+
+    /// Inline paths resolve under the module directory. An active file
+    /// cannot include itself, while disabled binary roots stay unreachable.
+    #[test]
+    fn explicit_roots_keep_their_directory_and_active_chain() {
+        let mut tree = Memory::default();
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname='demo'\nautobins=false\n[lib]\npath='src/root.inc'\n[[test]]\nname='special'\npath='tests/one.rs'\n[[test]]\nname='second'\npath='tests/one.rs'",
+            ),
+            ("tests/one.rs", "pub fn shared() {}"),
+            (
+                "src/root.inc",
+                "mod outer { #[path=\"alt.rs\"] mod inner; }",
+            ),
+            ("src/outer/alt.rs", "pub fn selected() {}"),
+            ("src/alt.rs", "pub fn decoy() {}"),
+            ("src/bin/unbuilt.rs", "mod absent;"),
+        ] {
+            tree.files
+                .insert(format!("crates/example/{path}"), text.into());
+        }
+        let found = Workspace::walk(&tree).expect("explicit root");
+        assert!(found.resolve("demo::outer::inner::selected").is_some());
+        for target in ["special", "second"] {
+            assert!(
+                found
+                    .resolve(&format!("demo::test_crate::{target}::shared"))
+                    .is_some()
+            );
+        }
+        assert!(!found.crates.contains("demo::test_crate::one"));
+        for module in [
+            "#[cfg_attr(any(),path=\"missing.rs\")] mod alt;",
+            "#[cfg_attr(all(),path=\"outer/alt.rs\")] mod alt;",
+            "#[cfg_attr(unix,path=\"outer/alt.rs\")] mod alt;",
+            "#[cfg_attr(unix,path=\"alt.rs\")] #[cfg_attr(not(unix),path=\"outer/alt.rs\")] mod other;",
+        ] {
+            tree.files
+                .insert("crates/example/src/root.inc".into(), module.into());
+            Workspace::walk(&tree).expect("all selectable paths exist");
+        }
+        tree.files.insert(
+            "crates/example/src/root.inc".into(),
+            r#"#[cfg_attr(unix, cfg_attr(target_pointer_width="64", path="alt.rs"), cfg_attr(not(target_pointer_width="64"), path="outer/alt.rs"))] mod platform;"#.into(),
+        );
+        assert!(
+            Workspace::walk(&tree)
+                .expect_err("non-Unix branch needs its module")
+                .to_string()
+                .contains("platform")
+        );
+        tree.files
+            .insert("crates/example/src/platform.rs".into(), String::new());
+        Workspace::walk(&tree).expect("non-Unix module present");
+        for (module, expected) in [
+            (
+                "#[cfg_attr(all(), path=\"missing.rs\")] mod alt;",
+                "missing.rs",
+            ),
+            ("mod alt;", "ambiguous"),
+        ] {
+            tree.files
+                .insert("crates/example/src/root.inc".into(), module.into());
+            tree.files
+                .insert("crates/example/src/alt/mod.rs".into(), String::new());
+            assert!(
+                Workspace::walk(&tree)
+                    .expect_err("uncertain source")
+                    .to_string()
+                    .contains(expected)
+            );
+        }
+        tree.files.insert(
+            "crates/example/src/root.inc".into(),
+            "#[path=\"root.inc\"] mod cycle;".into(),
+        );
+        assert!(
+            Workspace::walk(&tree)
+                .expect_err("cycle")
+                .to_string()
+                .contains("cyclic module")
+        );
+    }
+
+    /// A missing optional directory is legal. A file in its place, a
+    /// missing explicit target or a failed source read blocks every report.
+    #[test]
+    fn incomplete_inventory_has_a_path_and_native_cause() {
+        use super::Discovery;
+        use std::io::ErrorKind;
+
+        let mut tree = Memory::default();
+        let manifest = "crates/demo/Cargo.toml";
+        let base = "[package]\nname = 'demo'\n";
+        tree.files.insert(manifest.into(), base.into());
+        tree.files.insert(
+            "bindings/virtual/Cargo.toml".into(),
+            "[workspace]\nmembers=[]".into(),
+        );
+        tree.files
+            .insert("crates/demo/src/lib.rs".into(), "pub fn value() {}".into());
+        Workspace::walk(&tree).expect("library alone");
+        let bin = "crates/demo/src/bin/target/main.rs";
+        tree.files.insert(bin.into(), "mod absent;".into());
+        assert!(
+            Workspace::walk(&tree)
+                .expect_err("target is a binary name")
+                .to_string()
+                .contains("absent")
+        );
+        tree.files.insert(bin.into(), "fn main(){}".into());
+        assert!(
+            Workspace::walk(&tree)
+                .expect("named binary")
+                .crates
+                .contains("target")
+        );
+        for section in ["[lib]", "[[example]]", "[[bench]]", "[[test]]", "[[bin]]"] {
+            tree.files.insert(
+                manifest.into(),
+                format!("{base}{section}\nname='demo'\npath='missing.rs' # required"),
+            );
+            assert!(
+                matches!(Workspace::walk(&tree),Err(Discovery::Io{path,cause,..}) if path.ends_with("crates/demo/missing.rs") && cause.kind()==ErrorKind::NotFound)
+            );
+        }
+        tree.files
+            .insert(manifest.into(), format!("{base}[[example]]\nname='demo'"));
+        tree.files.insert(
+            "crates/demo/examples/demo/main.rs".into(),
+            "fn main() {}".into(),
+        );
+        let workspace = Workspace::walk(&tree).expect("directory example");
+        assert!(workspace.crates.contains("demo::example_crate::demo"));
+        tree.files
+            .insert("crates/demo/src/bin".into(), String::new());
+        assert!(
+            matches!(Workspace::walk(&tree),Err(Discovery::Io{path,cause,..}) if path.ends_with("src/bin") && cause.kind()==ErrorKind::NotADirectory)
+        );
+    }
 
     fn workspace(files: &[(&str, &str)]) -> Workspace {
         let memory = Memory {
@@ -1367,7 +1420,7 @@ mod tests {
                 .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
                 .collect(),
         };
-        let walked = Workspace::walk(&memory);
+        let walked = Workspace::walk(&memory).expect("valid fixture");
         assert!(walked.errors.is_empty(), "{:?}", walked.errors);
         walked
     }
@@ -1504,9 +1557,11 @@ mod tests {
     #[test]
     fn paths_fold_and_escapes_are_excluded() {
         assert_eq!(
-            join_normalised("crates/a/src", "../../b/src/x.rs"),
+            join_normalised("crates/a/src", "../../b/src/x.rs").expect("sibling path"),
             "crates/b/src/x.rs"
         );
+        assert!(join_normalised("crates/a", "/crates/a/src/lib.rs").is_err());
+        assert!(join_normalised("crates/a", "../../../crates/a/src/lib.rs").is_err());
         assert!(is_excluded("crates/a", "crates/b/src/x.rs"));
         assert!(is_excluded("crates/a", "crates/a/generated/x.rs"));
         assert!(!is_excluded("crates/a", "crates/a/src/x.rs"));

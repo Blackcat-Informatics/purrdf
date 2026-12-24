@@ -119,7 +119,7 @@ enum RuleSource<'a> {
         shapes_graph: Option<String>,
     },
     /// A SPARQL 1.2 RL rule set.
-    Srl { path: &'a str, base: Option<String> },
+    Srl { path: &'a str },
 }
 
 /// Run the `rules` subcommand.
@@ -228,10 +228,7 @@ pub(crate) fn run_rules(
                 shapes_graph,
             }
         }
-        (None, Some(path)) => RuleSource::Srl {
-            path,
-            base: srl_base(path, options.srl_base)?,
-        },
+        (None, Some(path)) => RuleSource::Srl { path },
         // the argument parser makes exactly one of the two required; reported rather than unwrapped,
         // because an unreachable panic in a CLI is a crash report.
         _ => {
@@ -298,10 +295,10 @@ pub(crate) fn run_rules(
                 &format!("--shapes {path}"),
             )?
         }
-        RuleSource::Srl { path, base } => {
+        RuleSource::Srl { path } => {
             let document = check_srl(
                 path,
-                base.as_deref(),
+                options.srl_base,
                 &srl_pairs,
                 options.srl_draft,
                 srl::CheckLevel::Stratified,
@@ -421,16 +418,6 @@ fn utf8_text(path: &str, flag: &str) -> Result<String, CliError> {
         .map_err(|error| CliError::Runtime(format!("{flag} {path}: not UTF-8 text: {error}")))
 }
 
-/// The base a `--srl` rule set parses under: `--srl-base`, else the file's `file://`
-/// retrieval IRI; stdin has none.
-fn srl_base(path: &str, srl_base: Option<&str>) -> Result<Option<String>, CliError> {
-    Ok(match srl_base {
-        Some(base) => Some(base.to_owned()),
-        None if path == "-" => None,
-        None => Some(source::retrieval_base_iri(path)?),
-    })
-}
-
 /// `rules --srl FILE --check[=LEVEL]`: check the rule set to `level` through the one
 /// check-only entry point every PurRDF host exposes (`purrdf_shapes::srl::check`), with
 /// the `--import` table a run would use, read no data graph, evaluate nothing, and write
@@ -451,8 +438,7 @@ fn run_srl_check(
         ));
     };
     let pairs = parse_import_pairs(options.imports, ImportRole::RULE_SET)?;
-    let base = srl_base(path, options.srl_base)?;
-    let checked = check_srl(path, base.as_deref(), &pairs, options.srl_draft, level)?;
+    let checked = check_srl(path, options.srl_base, &pairs, options.srl_draft, level)?;
     println!("--srl {path}: {}", checked.summary());
     Ok(())
 }
@@ -481,7 +467,11 @@ fn check_srl(
         .zip(&texts)
         .map(|(pair, text)| (pair.iri, text.as_str()))
         .collect();
-    draft.check(&text, base, &table, level).map_err(|error| {
+    let retrieval = (path != "-")
+        .then(|| purrdf::slice::retrieval_base_iri(std::path::Path::new(path)))
+        .transpose()
+        .map_err(|error| CliError::native_in(&format_args!("--srl {path}: "), error))?;
+    draft.check_source(&text, base, retrieval.as_ref(), &table, level).map_err(|error| {
         let message = match &error {
             srl::SrlError::UnreachedImports { iris } => {
                 let specs: Vec<&str> = pairs

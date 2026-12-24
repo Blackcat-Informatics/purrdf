@@ -7,6 +7,23 @@
 
 ## Automatic
 
+- `serve` verifies the archive at activation and retains one body per
+  distinct site pin. A request holds a reference to the selected release
+  through its response. Each public or private listener uses four workers.
+  Each worker accepts one connection at a time and can retain one previous
+  table while a reload activates a new one. Further connections wait in
+  the operating system's listen queue. Each socket read and write sets
+  its timeout to the remaining connection budget. The host allocates the
+  new shared table before taking the write lock and retires the previous
+  table after unlocking. Header parsing borrows the request bytes.
+  The writer stages response headers in a 1 KiB stack buffer. If they
+  exceed that space, it writes them directly to the connection. The
+  body always comes from the selected table.
+  A public shard export reads one approved source file at a time
+  and retains the projected partitions until it checks the set.
+  All source reads share a byte limit and a labelling budget.
+  Bounded file reads keep the stream on the stack. The host reserves
+  the path for diagnostics before reading the contents.
 - **Pack inputs are zero-copy.** A pack file on disk is opened read-only and
   memory-mapped, verified end to end (`verify_pack`, fail-closed) and handed to the
   engine without materializing a dataset, for `convert` passthroughs, `query` and

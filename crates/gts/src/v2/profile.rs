@@ -17,7 +17,7 @@ pub(in crate::v2) mod container;
 pub(in crate::v2) mod files;
 pub(in crate::v2) mod roll_set;
 pub use container::{ContainerCheck, ContainerListing};
-pub use files::{FilePermission, FilesCheck, FilesEntry};
+pub use files::{FilePermission, FilesCheck, FilesEntry, Kind as FileKind};
 pub use roll_set::RollSetCheck;
 
 pub(super) fn slot<K: Eq + std::hash::Hash + Copy, V: Default>(

@@ -221,12 +221,29 @@ fn governed_inference_stops_inside_candidate_and_reject_only_scans() {
 
 /// A single returned count still charges every candidate visited in the group.
 fn grouping_charges_inner_candidates() {
+    let guarded = srl::parse_and_check(
+        &rules("RULE { :x :count ?n } WHERE { NOT { :a :skip true } GROUP { ?s :p ?o } [ ?n := COUNT(*) ] }"),
+        None,
+    ).unwrap();
     let document = srl::parse_and_check(
         &rules("RULE { :x :count ?n } WHERE { GROUP { ?s :p ?o } [ ?n := COUNT(*) ] }"),
         None,
     )
     .unwrap();
     for compact in [false, true] {
+        let limit = InferOptions::default().with_max_join_steps(4);
+        governed_run(
+            &guarded,
+            ":a :skip true ; :p 1,2,3,4,5,6,7,8 .",
+            &limit,
+            None,
+            compact,
+        )
+        .expect("a rejected mapping cannot charge group probes");
+        assert!(matches!(
+            governed_run(&guarded, ":a :p 1,2,3,4,5,6,7,8 .", &limit, None, compact),
+            Err(SrlError::Execution(_))
+        ));
         let run = |options: &InferOptions| {
             governed_run(&document, ":a :p 1,2,3,4,5,6,7,8 .", options, None, compact)
         };
@@ -944,25 +961,39 @@ fn data_block_blank_nodes_are_standardized_apart() {
 /// the neighbour whose binding is an IRI evaluates.
 fn a_non_rdf_head_instantiation_is_refused() {
     use purrdf_testkit::error_capture::Capture;
+    let check_subject = |error: &SrlError, origin: &str| {
+        let SrlError::Execution(execution) = error else {
+            panic!("execution receipt: {error}")
+        };
+        assert!(execution.coordinates.program_identity().is_some());
+        let invalid = Capture::read(execution.cause.as_ref())
+            .child("cause")
+            .child("cause");
+        assert_eq!(invalid.code, "srl-invalid-triple");
+        assert_eq!(invalid.child("origin").code, origin);
+        assert_eq!(invalid.child("why").code, "srl-invalid-subject");
+    };
+    let grouped = "RULE { :r :claims <<( ?v :q :z )>> } WHERE {
+        GROUP BY ?s { ?s :p ?x } [ ?v := MIN(?x) ] NOT { ?s :skip true } }";
+    assert_eq!(
+        infer(grouped, ":a :p 1 ; :skip true .").unwrap(),
+        [] as [[Term; 3]; 0]
+    );
+    check_subject(
+        &infer(grouped, ":a :p 1 .").unwrap_err(),
+        "srl-triple-template",
+    );
+    assert_eq!(infer(grouped, ":a :p :b .").unwrap().len(), 1);
     let rule = "RULE { ?o :inverse ?s } WHERE { ?s :p ?o }";
     let error = infer(rule, ":a :p \"lit\" .").expect_err("literal subject");
-    let SrlError::Execution(execution) = &error else {
-        panic!("execution receipt: {error}")
-    };
+    check_subject(&error, "srl-rule-head");
     assert!(error.to_string().contains("not an RDF triple"));
-    let invalid = Capture::read(execution.cause.as_ref())
-        .child("cause")
-        .child("cause");
-    assert_eq!(invalid.code, "srl-invalid-triple");
-    assert_eq!(invalid.child("origin").code, "srl-rule-head");
-    assert_eq!(invalid.child("why").code, "srl-invalid-subject");
     let assigned = infer("RULE { ?x :p :z } WHERE { SET(?x := 1) }", "").unwrap_err();
     assert!(assigned.to_string().contains("not an RDF triple"));
     assert_eq!(
         infer("RULE { ?x :p :z } WHERE { SET(?x := :a) }", "").unwrap(),
         [[iri("a"), iri("p"), iri("z")]]
     );
-    assert!(execution.coordinates.program_identity().is_some());
     assert_eq!(
         infer(rule, ":a :p :b .").expect("ok"),
         [[iri("b"), iri("inverse"), iri("a")]]
@@ -1091,7 +1122,8 @@ fn imports_resolve_through_the_callers_resolver() {
     let lib = format!(
         "PREFIX : <{EX}>\nIMPORTS <{EX}main>\nDATA {{ _:b :p :o }}\nRULE {{ ?s :seen :yes }} WHERE {{ ?s :tagged :yes }}"
     );
-    let document = srl::parse_and_check(&main, Some(&format!("{EX}main"))).expect("parses");
+    let location = purrdf_iri::BaseIri::parse(&format!("{EX}main")).unwrap();
+    let document = srl::RuleSetDocument::parse_retrieved(&main, &location).expect("parses");
     assert_eq!(document.imports().len(), 1);
     let unresolved = srl::infer(&document, &data(""), &InferOptions::default())
         .expect_err("imports are not resolved");
@@ -1217,6 +1249,37 @@ fn check_resolves_imports_from_the_table() {
     );
     let lib = format!("PREFIX : <{EX}>\nRULE {{ ?s :seen :yes }} WHERE {{ ?s :tagged :yes }}");
     let lib_iri = format!("{EX}lib");
+    let ill = format!("IMPORTS <{lib_iri}> RULE {{ ?s <{EX}p> ?o }} WHERE {{}}");
+    assert!(matches!(
+        srl::check(&ill, Some(&lib_iri), &[], CheckLevel::WellFormed),
+        Err(SrlError::Import { .. })
+    ));
+    assert!(matches!(
+        srl::check(
+            &ill,
+            Some(&lib_iri),
+            &[(&lib_iri, &lib)],
+            CheckLevel::WellFormed
+        ),
+        Err(SrlError::WellFormedness { .. })
+    ));
+
+    // Both branches name the same leaf, which imports the first branch.
+    // The first depth-first encounter fixes the order and the rule index.
+    let root = format!("IMPORTS <{EX}left> IMPORTS <{EX}right>");
+    let branch = format!("IMPORTS <{lib_iri}>");
+    let leaf = format!("IMPORTS <{EX}left>\n{lib}");
+    let left = format!("{EX}left");
+    let right = format!("{EX}right");
+    let closure = srl::check(
+        &root,
+        None,
+        &[(&right, &branch), (&lib_iri, &leaf), (&left, &branch)],
+        CheckLevel::WellFormed,
+    )
+    .expect("shared import with a back edge");
+    assert_eq!(closure.imported(), [left, lib_iri.clone(), right]);
+    assert_eq!(closure.document().rules().len(), 1);
 
     let unresolved = srl::check(&main, None, &[], CheckLevel::Stratified)
         .expect_err("the empty table resolves nothing");

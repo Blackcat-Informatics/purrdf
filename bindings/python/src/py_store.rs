@@ -60,7 +60,7 @@ mod xsd;
 pub(crate) use env::query_coordinates;
 pub(crate) use io::{PyRdfFormat, parse_quads};
 pub(crate) use quad_store::validation_snapshot;
-pub(crate) use query::PyCancellationToken;
+pub(crate) use query::{GovernorArgs, PyCancellationToken, run_governed};
 /// The mutable quad store itself, re-exported for the SHACL surface.
 ///
 /// `purrdf.shapes`'s incremental lane takes a `Store` and reads the copy-on-write

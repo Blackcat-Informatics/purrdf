@@ -8,6 +8,11 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 
 ## Automatic
 
+- **Rule imports.** A depth-first walk borrows the root imports and keeps
+  pending child IRIs on a work list. Each imported document releases its
+  source text before the walk opens the next one. The work list holds eight
+  entries inline and admits further storage through the allocation interface.
+
 - **Package verification.** Name maps retain only the first differing
   key and its original values, including nested JSON. Forward losses use
   the ledger's canonical order and retain the first unequal occurrence.
@@ -31,9 +36,11 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 
 - **Rule grouping.** The group guard probes Datalog partitions with the
   available predicate, subject and object bindings. Each input solution
-  retains its inner mappings through the aggregate folds. Probes after a
-  group or assignment consume its results in authored order. Patterns
-  before either element keep the native clause join plan. Sorted binding
+  retains its inner mappings through the aggregate folds. Initial positive
+  patterns keep the native clause join plan. Following probes, filters,
+  assignments, groups and negations run in authored order. Negation stops
+  at the first complete match. Its depth-first cursors retain only the
+  active branch and resume points. Sorted binding
   vectors give equal solutions a common hash and admit growth and term
   copies through the storage interface. Explanations retain contributing
   row identifiers in pattern order when proof recording is active.

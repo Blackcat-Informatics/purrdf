@@ -19,8 +19,8 @@
 
 set -euo pipefail
 
-staged=$(git diff --cached --name-only --diff-filter=ACMR)
-[ -n "$staged" ] || exit 0
+changed=$(git diff --cached --name-only)
+[ -n "$changed" ] || exit 0
 
 # Do not let inherited flags or a workspace wrapper replace the helper's
 # compiler settings.
@@ -76,6 +76,7 @@ if ! cargo run -q --locked -p helper-census -- --root "$snapshot" \
 fi
 
 # Formatting, for the staged Rust sources only.
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
 mapfile -t rust < <(grep -E '\.rs$' <<<"$staged" || true)
 if [ "${#rust[@]}" -gt 0 ]; then
     if ! (cd "$snapshot" && rustfmt --edition 2024 --check "${rust[@]}") >"$logs/rustfmt" 2>&1; then
@@ -90,10 +91,8 @@ gates=(
     cargo-policy
     check-gate-parity
     check-stream-chunk
-    check-iri-resolver-singleton
-    check-serializer-rewinds
-    check-terminal-predicates
-    check-thread-locals
+    conformance-sources
+    source-policy
     check-shapes-parser-drops
     check-licenses
     check-corpus-frozen
@@ -110,6 +109,13 @@ for gate in "${gates[@]}"; do
     if [ "$gate" = glossary-gate ]; then
         cargo run -q --locked -p helper-census -- --glossary-gate \
             --root "$snapshot" >"$logs/$gate" 2>&1 &
+    elif [ "$gate" = conformance-sources ]; then
+        cargo run -q --locked -p helper-census -- --root "$snapshot" \
+            --conformance-sources >"$logs/$gate" 2>&1 &
+    elif [ "$gate" = source-policy ]; then
+        cargo run -q --locked -p helper-census -- --root "$snapshot" \
+            --source-policy iri-resolver-singleton serializer-rewinds terminal-predicates thread-locals \
+            >"$logs/$gate" 2>&1 &
     elif [ "$gate" = cargo-policy ]; then
         cargo run -q --locked -p helper-census -- --root "$snapshot" \
             --cargo-policy toolchain layers test-shards >"$logs/$gate" 2>&1 &

@@ -398,9 +398,12 @@ fn defined_types(tokens: &TokenStream) -> Vec<String> {
 
 /// The exemption entries of `tree`: `(package, type path)` with the line.
 fn exemptions(tree: &dyn Tree, problems: &mut Vec<String>) -> Vec<((String, String), usize)> {
-    let Some(text) = tree.read(EXEMPT) else {
-        problems.push(format!("{EXEMPT} is missing"));
-        return Vec::new();
+    let text = match tree.read(EXEMPT) {
+        Ok(text) => text,
+        Err(cause) => {
+            problems.push(cause.to_string());
+            return Vec::new();
+        }
     };
     let mut entries = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -483,7 +486,7 @@ pub(crate) fn run(root: &Path) -> Result<std::process::ExitCode, String> {
     let disk = Disk {
         root: root.to_path_buf(),
     };
-    let workspace = Workspace::walk(&disk);
+    let workspace = Workspace::walk(&disk).map_err(|cause| cause.to_string())?;
     if !workspace.errors.is_empty() {
         return Err(format!(
             "unparsable source:\n  {}",
@@ -523,7 +526,7 @@ mod tests {
 
     fn problems(source: &str, exempt: &str) -> Vec<String> {
         let tree = tree(source, exempt);
-        check(&Workspace::walk(&tree), &tree)
+        check(&Workspace::walk(&tree).expect("fixture inventory"), &tree)
     }
 
     const NONE: [String; 0] = [];
@@ -587,7 +590,7 @@ mod tests {
             inspect!(Three);"
                 .to_owned(),
         );
-        let found = check(&Workspace::walk(&tree), &tree);
+        let found = check(&Workspace::walk(&tree).expect("fixture inventory"), &tree);
         assert_eq!(found.len(), 2);
         assert!(found[0].contains("alpha::uncovered::Two"));
         assert!(found[1].contains("beta::Three"));
@@ -717,7 +720,10 @@ mod tests {
             "crates/alpha/Cargo.toml".to_owned(),
             "[package]\nname = \"wasm-link\"\n".to_owned(),
         );
-        assert_eq!(check(&Workspace::walk(&tree), &tree), NONE);
+        assert_eq!(
+            check(&Workspace::walk(&tree).expect("fixture inventory"), &tree),
+            NONE
+        );
         assert_eq!(problems(plain, "").len(), 1);
     }
 
@@ -745,6 +751,9 @@ mod tests {
             "crates/alpha/src/shared.rs".to_owned(),
             "pub struct Shared;\nimpl std::error::Error for Shared {}\n".to_owned(),
         );
-        assert_eq!(check(&Workspace::walk(&tree), &tree), NONE);
+        assert_eq!(
+            check(&Workspace::walk(&tree).expect("fixture inventory"), &tree),
+            NONE
+        );
     }
 }

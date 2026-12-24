@@ -89,6 +89,7 @@ pub struct RulesRequest<'a> {
     /// A SPARQL 1.2 RL rule set, as text.
     pub srl: Option<&'a str>,
     /// The base IRI the rule set's relative references resolve against.
+    /// The root is unnamed. An import equal to this base still needs a table entry.
     pub srl_base: Option<&'a str>,
     /// Whether to render the proof of every inferred triple
     /// ([`Inference::proof_text`](purrdf_shapes::srl::Inference::proof_text)).

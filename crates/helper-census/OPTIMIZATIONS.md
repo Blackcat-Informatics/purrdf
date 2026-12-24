@@ -3,12 +3,19 @@
 # Optimizing runs of `helper-census`
 
 `helper-census` is a host tool: the structural census of the workspace's Rust, the
-checker behind `scripts/check-shared-helpers.py`, the Cargo policy checks and the
+source and Cargo policy checks and the
 non-Rust ratchet. It is not
 shipped and is not a production path. It has no README; `helper-census --help` prints
 the modes, and the crate documentation is `src/main.rs`.
 
 ## Automatic
+
+- `--source-policy` reads and parses Rust once per path. It keeps source text
+  and syntax for one package while resolving its targets, then keeps only
+  facts needed across packages. The capacity proofs also tokenize shipping
+  files to preserve literal spellings. Function and constant fingerprints
+  tokenize their own spans. Discovery errors stop the command before a
+  partial index or count can be reported.
 
 - Each mode reads the workspace itself and reports; the census compares function
   bodies after normalization, so the same algorithm under different names, constants
@@ -23,6 +30,17 @@ the modes, and the crate documentation is `src/main.rs`.
   its cargo, git, JSON, TOML and file-read counts on standard error.
 
 ## Opt-in
+
+Select one or more families after `--source-policy`. The full invocation
+checks `shared-helpers`, `hash-domains`, `iri-resolver-singleton`,
+`terminal-predicates`, `serializer-rewinds` and `thread-locals`. The hook
+selects the last four on the staged snapshot. The native `--self-test`
+includes refusal controls and valid neighbours.
+
+Use `hash-domains --list` to inspect registration sites or
+`hash-domains --write-readme` to refresh the registry. The
+`terminal-predicates --census` and `terminal-predicates --census-refusals`
+surveys report corpus candidates without assigning a grammar verdict.
 
 - **Prioritize integration tests.** `--cargo-policy integration-order CRATE ...`
   orders every integration shard by target count in the named packages, then

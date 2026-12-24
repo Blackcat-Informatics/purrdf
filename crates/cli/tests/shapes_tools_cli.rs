@@ -656,6 +656,34 @@ fn cli_rules() {
 fn cli_rules_check() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
     let data = write_file(dir.path(), "data.ttl", DATA);
+    let root = write_file(
+        dir.path(),
+        "root.srl",
+        "IMPORTS <root.srl> IMPORTS <child.srl>",
+    );
+    let location = purrdf::slice::retrieval_base_iri(Path::new(&root)).unwrap();
+    let child = write_file(dir.path(), "child.srl", "IMPORTS <root.srl>");
+    let child_iri = purrdf::slice::retrieval_base_iri(Path::new(&child)).unwrap();
+    let child_pair = format!("{}={child}", child_iri.as_str());
+    for end in [&["--check"][..], &["--to", "ntriples", &data]] {
+        let mut args = vec!["rules", "--srl", &root, "--import", &child_pair];
+        args.extend_from_slice(end);
+        let result = run(&args);
+        assert_eq!(code(&result), 0, "{}", stderr(&result));
+    }
+    let anonymous = support::pipe(
+        &[
+            "rules",
+            "--srl",
+            "-",
+            "--srl-base",
+            location.as_str(),
+            "--check",
+        ],
+        "IMPORTS <root.srl>",
+    );
+    assert_eq!(code(&anonymous), 1, "{}", stderr(&anonymous));
+    assert!(stderr(&anonymous).contains("no --import pair"));
     let grouped = write_file(
         dir.path(),
         "group.srl",

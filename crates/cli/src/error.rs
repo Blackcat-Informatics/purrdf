@@ -503,7 +503,7 @@ impl CliError {
     }
 
     pub(crate) fn native_in(
-        context: &str,
+        context: &(impl fmt::Display + ?Sized),
         error: impl purrdf_hash::error::NativeError + 'static,
     ) -> Self {
         let mut source = Some(&error as &(dyn std::error::Error + 'static));
@@ -523,7 +523,7 @@ impl CliError {
             },
             None => Self::retain(|m| {
                 Ok(Self::Native {
-                    context: m.string(context)?,
+                    context: m.format(context)?,
                     cause: m.boxed(error)?,
                 })
             }),

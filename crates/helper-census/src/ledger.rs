@@ -49,6 +49,10 @@ pub(crate) struct Job {
     pub(crate) home: String,
     /// Further public entry points of the same implementation.
     pub(crate) entry_points: Vec<String>,
+    pub(crate) vectors: Vec<String>,
+    pub(crate) benches: Vec<String>,
+    pub(crate) sites: Vec<String>,
+    pub(crate) replaces: Vec<String>,
     /// Whether a forbidden match outside the home fails the gate today.
     pub(crate) enforced: bool,
     /// What is forbidden outside the home.
@@ -261,9 +265,6 @@ fn job(row: &BTreeMap<String, Value>) -> Result<Job, String> {
     for key in ["summary", "spec"] {
         string(row, key).map_err(|error| format!("{id}: {error}"))?;
     }
-    for key in ["vectors", "bench", "sites", "replaces_external"] {
-        strings(row, key).map_err(|error| format!("{id}: {error}"))?;
-    }
     let Some(Value::Bool(enforced)) = row.get("enforced") else {
         return Err(format!("{id}: `enforced` must be a boolean"));
     };
@@ -333,6 +334,10 @@ fn job(row: &BTreeMap<String, Value>) -> Result<Job, String> {
     Ok(Job {
         home: string(row, "home")?,
         entry_points: strings(row, "entry_points")?,
+        vectors: strings(row, "vectors")?,
+        benches: strings(row, "bench")?,
+        sites: strings(row, "sites")?,
+        replaces: strings(row, "replaces_external")?,
         enforced: *enforced,
         forbidden: forbidden_table(forbidden).map_err(|error| format!("{id}: {error}"))?,
         variants,

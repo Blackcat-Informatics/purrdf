@@ -21,6 +21,8 @@ const INPUT_WINDOW: usize = 8192;
 /// Explicit encoding and conversion-workspace ceilings; no encoding default.
 #[derive(Debug, Clone, Copy)]
 pub struct EncodedReadOptions {
+    /// RDF syntax profile applied to the decoded source.
+    pub syntax: super::super::SyntaxProfile,
     /// Complete mapping edition selected by the caller.
     pub profile: Profile,
     /// Whole-stream source and UTF-8 output bounds.
@@ -424,13 +426,12 @@ pub fn parse_dataset_from_encoded_reader<
                             })?
                     }
                     other => {
-                        let mut parser =
-                            LineStreamParser::new(other, base).map_err(|diagnostic| {
-                                EncodedReadError::Parse {
-                                    diagnostic,
-                                    source: None,
-                                }
-                            })?;
+                        let mut parser = LineStreamParser::new(other, base)
+                            .map_err(|diagnostic| EncodedReadError::Parse {
+                                diagnostic,
+                                source: None,
+                            })?
+                            .with_syntax(options.syntax);
                         while next_line(
                             &mut input,
                             &mut workspace,
@@ -456,8 +457,17 @@ pub fn parse_dataset_from_encoded_reader<
                 while let Some(scalar) = input.next(progress, &mut contribution)? {
                     workspace.append(scalar, false, options, memory, progress)?;
                 }
-                super::super::parse_dataset(workspace.text.as_bytes(), media_type, base_iri)
-                    .map_err(|diagnostic| workspace.diagnostic(diagnostic, None))?
+                super::super::parse_dataset_with(
+                    workspace.text.as_bytes(),
+                    media_type,
+                    base_iri,
+                    &super::super::ParseOptions {
+                        syntax: options.syntax,
+                        ..super::super::ParseOptions::default()
+                    },
+                )
+                .map(|out| out.dataset)
+                .map_err(|diagnostic| workspace.diagnostic(diagnostic, None))?
             };
             progress.charge(0).map_err(EncodedReadError::Control)?;
             Ok(EncodedReadOutcome {

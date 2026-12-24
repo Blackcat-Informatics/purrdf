@@ -587,12 +587,16 @@ where
         // each is registered with the codec first.
         for rule in &set.rules {
             if let IrRuleBody::Elements(element_rule) = &rule.body {
-                register_constants(&engine.codec, element_rule);
+                register_constants(&engine.codec, element_rule)
+                    .map_err(crate::error::ShapesError::Storage)?;
             }
         }
         let mut edb = RuleStore::<N>::with_dictionary(TermInterner::default());
         for triple in base_triples {
-            let [s, p, o] = triple.each_ref().map(|t| engine.codec.surface(t));
+            let [s, p, o] = engine
+                .codec
+                .triple(&triple)
+                .map_err(crate::error::ShapesError::Storage)?;
             edb.insert_row(Arity::<N>::surface_row([
                 s.as_str(),
                 p.as_str(),
@@ -612,7 +616,10 @@ where
             let triple = triple
                 .each_ref()
                 .map(|term| data_block_term(term, &engine.mint_prefix));
-            let [s, p, o] = triple.each_ref().map(|t| engine.codec.surface(t));
+            let [s, p, o] = engine
+                .codec
+                .triple(&triple)
+                .map_err(crate::error::ShapesError::Storage)?;
             edb.insert_row(Arity::<N>::surface_row([
                 s.as_str(),
                 p.as_str(),
@@ -820,37 +827,40 @@ fn declared_schedule(set: &RuleSet<'_>) -> Schedule {
 
 /// Register every constant term of `rule` — in its head, its patterns and its negation
 /// elements, triple terms included — with `codec`.
-fn register_constants(codec: &Codec, rule: &super::ir::ElementRule) {
-    fn position(codec: &Codec, term: &super::ir::PatternTerm) {
+fn register_constants(codec: &Codec, rule: &super::ir::ElementRule) -> Result<(), StorageError> {
+    fn position(codec: &Codec, term: &super::ir::PatternTerm) -> Result<(), StorageError> {
         match term {
             super::ir::PatternTerm::Term(term) => {
-                codec.surface(term);
+                codec.surface(term)?;
             }
-            super::ir::PatternTerm::Triple(inner) => pattern(codec, inner),
+            super::ir::PatternTerm::Triple(inner) => pattern(codec, inner)?,
             super::ir::PatternTerm::Variable(_) | super::ir::PatternTerm::BlankNode(_) => {}
         }
+        Ok(())
     }
-    fn pattern(codec: &Codec, triple: &super::ir::TriplePattern) {
+    fn pattern(codec: &Codec, triple: &super::ir::TriplePattern) -> Result<(), StorageError> {
         for term in triple.positions() {
-            position(codec, term);
+            position(codec, term)?;
         }
+        Ok(())
     }
-    fn elements(codec: &Codec, sequence: &[super::ir::Element]) {
+    fn elements(codec: &Codec, sequence: &[super::ir::Element]) -> Result<(), StorageError> {
         for element in sequence {
             match element {
-                super::ir::Element::Pattern(triple) => pattern(codec, triple),
-                super::ir::Element::Group(group) => elements(codec, &group.pattern),
+                super::ir::Element::Pattern(triple) => pattern(codec, triple)?,
+                super::ir::Element::Group(group) => elements(codec, &group.pattern)?,
                 super::ir::Element::Negation {
                     elements: inner, ..
-                } => elements(codec, inner),
+                } => elements(codec, inner)?,
                 super::ir::Element::Filter(_) | super::ir::Element::Assign { .. } => {}
             }
         }
+        Ok(())
     }
     for template in &rule.head {
-        pattern(codec, template);
+        pattern(codec, template)?;
     }
-    elements(codec, &rule.body);
+    elements(codec, &rule.body)
 }
 
 /// An evaluation refusal: a passed rule-evaluation limit naming its rules (for a term
@@ -1011,13 +1021,22 @@ struct Codec {
 
 impl Codec {
     /// The surface of `term`, remembering the term under it.
-    fn surface(&self, term: &Term) -> String {
-        let surface = term.to_string();
-        self.terms
-            .borrow_mut()
-            .entry(surface.clone())
-            .or_insert_with(|| term.clone());
-        surface
+    fn surface(&self, term: &Term) -> Result<String, StorageError> {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let surface = memory.format(term)?;
+        let mut terms = self.terms.borrow_mut();
+        if !terms.contains_key(&surface) {
+            terms
+                .try_reserve(1)
+                .map_err(|_| StorageError::AllocationFailed)?;
+            terms.insert(memory.string(&surface)?, term.try_clone()?);
+        }
+        Ok(surface)
+    }
+
+    fn triple(&self, [s, p, o]: &[Term; 3]) -> Result<[String; 3], StorageError> {
+        Ok([self.surface(s)?, self.surface(p)?, self.surface(o)?])
     }
 
     fn try_term(&self, surface: &str) -> Result<Term, purrdf_datalog::guard::CallbackError> {
@@ -1230,9 +1249,14 @@ where
     }
 
     /// A triple as a default-graph store fact.
-    fn fact(&self, triple: &[Term; 3]) -> RuleFact<N> {
-        let [subject, predicate, object] = triple.each_ref().map(|t| self.codec.surface(t));
-        Arity::<N>::fact(Arity::<N>::surface_row([subject, predicate, object]))
+    fn fact(
+        &self,
+        triple: &[Term; 3],
+    ) -> Result<RuleFact<N>, purrdf_datalog::guard::CallbackError> {
+        let [subject, predicate, object] = self.codec.triple(triple)?;
+        Ok(Arity::<N>::fact(Arity::<N>::surface_row([
+            subject, predicate, object,
+        ])))
     }
 
     /// The evaluation graph as SHACL data — see the [module docs](self), "The graph a
@@ -1466,15 +1490,9 @@ where
                     &mut || self.mint(),
                     selection,
                 ))?;
-                Ok(triples
-                    .iter()
-                    .map(|triple| {
-                        triple
-                            .iter()
-                            .map(|t| self.codec.surface(t).into())
-                            .collect()
-                    })
-                    .collect())
+                Memory::new(&mut Resident).try_map(&triples, |triple, memory| {
+                    memory.try_map(triple, |term, _| Ok(self.codec.surface(term)?.into()))
+                })
             }
             GuardImpl::Filter { query, variables } => call.evaluate_lexical(|lexical| {
                 let args = self.arguments(variables, lexical)?;
@@ -1502,14 +1520,15 @@ where
                     ))?;
                     // "If evaluating the expression in an assignment causes an error, then the
                     // current solution mapping is rejected by the assignment."
-                    Ok(value.map_or_else(Vec::new, |term| {
-                        vec![vec![self.codec.surface(&term).into()]]
-                    }))
+                    let Some(term) = value else {
+                        return Ok(Vec::new());
+                    };
+                    Ok(vec![vec![self.codec.surface(&term)?.into()]])
                 })
             }
             GuardImpl::FreshBlank => {
                 let blank = Term::blank(format!("{}h{}", self.mint_prefix, self.mint()));
-                Ok(vec![vec![self.codec.surface(&blank).into()]])
+                Ok(vec![vec![self.codec.surface(&blank)?.into()]])
             }
             GuardImpl::MatchTriple {
                 pattern,
@@ -1524,20 +1543,13 @@ where
                 if !match_triple(pattern, &term, &mut known)? {
                     return Ok(Vec::new());
                 }
-                Ok(vec![
-                    outputs
-                        .iter()
-                        .map(|name| {
-                            self.codec
-                                .surface(
-                                    known
-                                        .get(name)
-                                        .expect("a successful match binds every pattern variable"),
-                                )
-                                .into()
-                        })
-                        .collect(),
-                ])
+                let values = Memory::new(&mut Resident).try_map(outputs, |name, _| {
+                    let value = known
+                        .get(name)
+                        .expect("a successful match binds every pattern variable");
+                    Ok::<_, StorageError>(self.codec.surface(value)?.into())
+                })?;
+                Ok(vec![values])
             }),
             GuardImpl::BuildTriple { template, inputs } => call.evaluate_lexical(|lexical| {
                 let mut known = Row::default();
@@ -1545,7 +1557,7 @@ where
                     known.insert(name.as_str(), self.codec.try_term(surface)?)?;
                 }
                 let term = self.callback(build_triple(template, &known, call.rule))?;
-                Ok(vec![vec![self.codec.surface(&term).into()]])
+                Ok(vec![vec![self.codec.surface(&term)?.into()]])
             }),
         }
     }
@@ -1923,10 +1935,7 @@ where
             self.engine.shapes,
             &predicates,
         ))?;
-        Ok(triples
-            .iter()
-            .map(|triple| self.engine.fact(triple))
-            .collect())
+        Memory::new(&mut Resident).try_map(&triples, |triple, _| self.engine.fact(triple))
     }
 
     /// "Delete the derived triples (except those that were also inferred by rules) and
@@ -1949,12 +1958,10 @@ where
             .map(|fact| self.engine.decode_fact(fact))
             .collect::<Result<_, _>>()?;
         let facts = self.engine.model_facts(model)?;
-        Ok(self
-            .engine
-            .reifiers_of(&facts, &doomed)
-            .iter()
-            .map(|triple| self.engine.fact(triple))
-            .collect())
+        Memory::new(&mut Resident)
+            .try_map(&self.engine.reifiers_of(&facts, &doomed), |triple, _| {
+                self.engine.fact(triple)
+            })
     }
 
     /// "Delete the temporary triples and their reifiers": "A temporary triple is an
@@ -1999,9 +2006,6 @@ where
             }
             doomed.push(fact.clone());
         }
-        Ok(doomed
-            .iter()
-            .map(|triple| self.engine.fact(triple))
-            .collect())
+        Memory::new(&mut Resident).try_map(&doomed, |triple, _| self.engine.fact(triple))
     }
 }

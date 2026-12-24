@@ -56,24 +56,16 @@ impl std::fmt::Display for WellFormednessError {
             write!(f, "rule {rule} is not well formed: ")?;
         }
         match &self.0.condition {
-            Condition::Head(variable) => write!(
-                f,
-                "head variable ?{variable} is not bound by the rule body (SPARQL 1.2 \
-                RL: \"each variable in a triple template of the rule head is an \
-                element of Vall\")"
-            ),
+            Condition::Head(variable) => {
+                write!(f, "head variable ?{variable} is not bound by the rule body")
+            }
             Condition::Filter(variable) => write!(
                 f,
-                "filter reads ?{variable} before any earlier element binds it \
-                (SPARQL 1.2 RL: \"every variable mentioned in a filter element is \
-                an element of Vi-1\")"
+                "filter reads ?{variable} before any earlier element binds it"
             ),
-            Condition::NegatedAssignment(variable) => write!(
-                f,
-                "an assignment to ?{variable} inside a negation element; a negation \
-                element body is \"comprised of a sequence of triple pattern elements \
-                and filter elements\""
-            ),
+            Condition::NegatedAssignment(variable) => {
+                write!(f, "negation cannot assign a value to ?{variable}")
+            }
             Condition::AssignmentRead { variable, read } => write!(
                 f,
                 "assignment to ?{variable} reads ?{read} before any earlier element \
@@ -81,9 +73,7 @@ impl std::fmt::Display for WellFormednessError {
             ),
             Condition::Rebound(variable) => write!(
                 f,
-                "assignment to ?{variable}, which an earlier element already binds \
-                (SPARQL 1.2 RL: \"the assignment variable is an not element of \
-                Vi-1\")"
+                "an earlier element already binds the assignment target ?{variable}"
             ),
             Condition::NestedNegation => f.write_str(
                 "a negation element nested inside a negation element; its body holds \

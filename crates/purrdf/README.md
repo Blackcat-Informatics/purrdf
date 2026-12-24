@@ -64,13 +64,12 @@ caller-supplied configuration.
   output. Every syntax resolves relative IRI references through the one RFC 3986
   layer in `purrdf::iri` (`BaseIri`/`BaseScope`), and a relative reference with
   no base in scope is a hard error rather than a term.
-- **Canonicalization** — the default output is the canonical line sequence of
-  the nested-refinement labelling, spelled as N-Quads 1.2 with decimal blank-node
-  labels (`_:0`, `_:1`, …) and identified by its BLAKE3 digest. It covers
-  reifiers, annotations, triple terms and declared empty graphs, and two datasets
-  are isomorphic exactly when their documents are byte-equal. W3C RDFC-1.0,
-  tested against the W3C fixture suite, and the 4.x recompute functions remain
-  under `purrdf::rdfc12`.
+- **Canonicalization** — nested refinement labels blank nodes across the
+  dataset. The BLAKE3 digest covers the binary line sequence, including
+  reifiers, annotations, triple terms and declared empty graphs. N-Quads
+  omits empty declarations. `purrdf::canonical_rdfc10` produces standard
+  canonical N-Quads for admitted datasets. `purrdf::rdfc12` reproduces
+  identities recorded under the extended 4.x profile.
 - **SPARQL 1.1/1.2** — native parser → algebra → multiset evaluator (property
   paths, aggregates, EXISTS/NOT EXISTS answered by a memoized existence probe
   where a prepare-time proof licenses it and by the per-row definition

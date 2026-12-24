@@ -73,6 +73,10 @@ pub mod gts_view;
 // The native RDF text codecs: the codec-only `GtsCodecBackend`
 // over the `purrdf-gts` Turtle/TriG/NT/NQ/RDF-XML codecs.
 pub mod native_codecs;
+pub use purrdf_core::{
+    AttestationAlgorithm, AttestationError, CanonicalAttestation, DocumentHash, Rdfc10Refusal,
+    canonical_rdfc10,
+};
 /// Deterministic graph/tabular/research-object projection foundations and codecs.
 pub mod projections;
 // Native `RdfQuad` ⇄ `RdfDataset` conversions, available to every Rust consumer
@@ -161,16 +165,18 @@ pub use purrdf_gts::transport::{
 pub use native_codecs::{
     BorrowedReadError, BorrowedSource, EncodedReadError, EncodedReadOptions, EncodedReadOutcome,
     GTS_EXTENSIONS, GtsCodecBackend, NativeParseError, NativeRdfFormat, PACK_EXTENSIONS,
-    ParseControlError, ParseFailure, ParseOptions, ParseOutcome, ParseRefusal, RetainedParse,
-    SerializeOptions, SerializeOutcome, SerializeReport, SourceAssociationError, SourceFormat,
-    SourceOccurrence, SourceOccurrences, SourceOriginId, SourceOriginKind, SourceRole, SourceRule,
-    SourceSemanticReference, SourceStatementKind, SourceTermOrigin, SpanTable, StatementLayer,
-    classify, classify_source, empty_named_graphs_dropped, parse_dataset, parse_dataset_controlled,
-    parse_dataset_from_encoded_reader, parse_dataset_from_reader,
-    parse_dataset_from_reader_with_language_tag_forms, parse_dataset_reporting_failure,
-    parse_dataset_with, parse_dataset_with_language_tag_forms, serialize_dataset,
-    serialize_dataset_to_format, serialize_dataset_to_format_with_jsonld_options,
-    serialize_dataset_to_writer, serialize_dataset_to_writer_with, serialize_dataset_with,
+    ParseControlError, ParseFailure, ParseOptions, ParseOutcome, ParseRefusal, RdfProduction,
+    RetainedParse, SerializeOptions, SerializeOutcome, SerializeReport, SourceAssociationError,
+    SourceFormat, SourceOccurrence, SourceOccurrences, SourceOriginId, SourceOriginKind,
+    SourceRole, SourceRule, SourceSemanticReference, SourceStatementKind, SourceTermOrigin,
+    SpanTable, StatementLayer, SyntaxProfile, SyntaxRefusal, classify, classify_source,
+    empty_named_graphs_dropped, parse_dataset, parse_dataset_controlled,
+    parse_dataset_controlled_with_syntax, parse_dataset_from_encoded_reader,
+    parse_dataset_from_reader, parse_dataset_from_reader_with_language_tag_forms,
+    parse_dataset_from_reader_with_syntax, parse_dataset_reporting_failure, parse_dataset_with,
+    parse_dataset_with_language_tag_forms, serialize_dataset, serialize_dataset_to_format,
+    serialize_dataset_to_format_with_jsonld_options, serialize_dataset_to_writer,
+    serialize_dataset_to_writer_with, serialize_dataset_with,
     serialize_dataset_with_jsonld_options, transcode_under_document_base,
 };
 pub use native_quads::{

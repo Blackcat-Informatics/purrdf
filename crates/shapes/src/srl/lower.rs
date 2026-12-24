@@ -11,7 +11,7 @@
 //! | triple pattern element | a positive atom `triple(s, p, o, g)` |
 //! | filter element | a filter guard, evaluated by SPARQL |
 //! | assignment element | an assignment guard, evaluated by SPARQL |
-//! | negation element | a negated conjunction of its patterns and filters |
+//! | negation element | an ordered anti-join over patterns and filters |
 //! | head template | a head atom; several templates a conjunctive head |
 //! | head blank node | an output of a fresh-blank-node guard, one per label per solution |
 //! | triple term with variables | a guard that takes a triple term apart (body) or builds one (head) |
@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
-use purrdf_datalog::guard::{Guard, GuardReads, GuardSite, Negation};
+use purrdf_datalog::guard::{Guard, GuardReads, GuardSite};
 use purrdf_datalog::store::{Arity, RelationStore, ShapeFact, StoreShape, TermInterner};
 use purrdf_lex::allocation::StorageError;
 use purrdf_sparql_algebra::{Child, Expression, Function, GraphPattern, Variable};
@@ -200,7 +200,14 @@ pub(crate) enum GuardImpl<'r, 'a> {
 pub(crate) struct SequencePlan {
     pub(super) base: bool,
     pub(super) steps: Vec<Step>,
-    pub(super) group: Option<Grouping>,
+    pub(super) result: SequenceResult,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum SequenceResult {
+    Bindings,
+    Negative,
+    Groups(Grouping),
 }
 
 #[derive(Debug, Clone)]
@@ -316,7 +323,6 @@ where
                     impls: &mut lowered.guards,
                     generated: 0,
                     uses_base: false,
-                    scope: None,
                 };
                 let clause = builder.element_rule(element_rule)?;
                 lowered.uses_base |= builder.uses_base;
@@ -372,12 +378,6 @@ struct ClauseBuilder<'m, 'r, 'a, const N: usize> {
     generated: usize,
     /// Whether an atom reads the immutable base.
     uses_base: bool,
-    /// While lowering negation element `index`: the enclosing rule's bound clause
-    /// variables. Every other variable of the element is LOCAL to it — SPARQL 1.2 RL
-    /// evaluates the element body "given the set of variables Vi-1", so a variable the
-    /// rule binds only LATER is a different, existentially quantified variable inside —
-    /// and is renamed apart.
-    scope: Option<(usize, Vec<String>)>,
 }
 
 /// What lowering a pattern's positions produced: the atom, and the triple-term patterns
@@ -388,35 +388,14 @@ impl<const N: usize> ClauseBuilder<'_, '_, '_, N>
 where
     Arity<N>: RuleShape<N>,
 {
-    /// Scope a clause variable name: inside a negation element, a variable the enclosing
-    /// rule does not bind is renamed apart.
-    fn scoped(&self, plain: String) -> String {
-        match &self.scope {
-            Some((index, outer)) if !outer.contains(&plain) => {
-                format!("?.n{index}.{}", &plain[1..])
-            }
-            _ => plain,
-        }
-    }
-
-    /// The clause variable of an SRL variable in the current scope.
-    fn var(&self, name: &str) -> String {
-        self.scoped(variable(name))
-    }
-
-    /// The clause variable of a body blank node in the current scope.
-    fn blank(&self, label: &str) -> String {
-        self.scoped(body_blank(label))
-    }
-
     /// A body triple term pattern over clause variable names in the current scope.
-    fn body_triple(&self, pattern: &TriplePattern) -> LoweredTriple {
+    fn body_triple(pattern: &TriplePattern) -> LoweredTriple {
         LoweredTriple(pattern.positions().map(|position| match position {
-            PatternTerm::Variable(name) => LoweredPosition::Variable(self.var(name)),
-            PatternTerm::BlankNode(label) => LoweredPosition::Variable(self.blank(label)),
+            PatternTerm::Variable(name) => LoweredPosition::Variable(variable(name)),
+            PatternTerm::BlankNode(label) => LoweredPosition::Variable(body_blank(label)),
             PatternTerm::Term(term) => LoweredPosition::Constant(term.clone()),
             PatternTerm::Triple(inner) => {
-                LoweredPosition::Triple(Box::new(self.body_triple(inner)))
+                LoweredPosition::Triple(Box::new(Self::body_triple(inner)))
             }
         }))
     }
@@ -435,12 +414,12 @@ where
         pending: &mut PendingTriples,
     ) -> ClauseTerm {
         match position {
-            PatternTerm::Variable(name) => ClauseTerm::var(self.var(name)),
-            PatternTerm::BlankNode(label) => ClauseTerm::var(self.blank(label)),
+            PatternTerm::Variable(name) => ClauseTerm::var(variable(name)),
+            PatternTerm::BlankNode(label) => ClauseTerm::var(body_blank(label)),
             PatternTerm::Term(term) => constant(term),
             PatternTerm::Triple(inner) => {
                 let name = self.fresh();
-                pending.0.push((name.clone(), self.body_triple(inner)));
+                pending.0.push((name.clone(), Self::body_triple(inner)));
                 ClauseTerm::var(name)
             }
         }
@@ -489,7 +468,7 @@ where
         (
             query,
             canonical,
-            names.iter().map(|name| self.var(name)).collect(),
+            names.iter().map(|name| variable(name)).collect(),
         )
     }
 
@@ -502,7 +481,7 @@ where
         let mut pending = PendingTriples(Vec::new());
         // A later join must not multiply the inputs of an assignment or group.
         for element in &rule.body {
-            if matches!(element, Element::Group(_) | Element::Assign { .. }) {
+            if !matches!(element, Element::Pattern(_)) {
                 break;
             }
             if let Element::Pattern(pattern) = element {
@@ -522,7 +501,7 @@ where
         }
         // The take-apart guards of the positive patterns' triple terms.
         for (name, pattern) in std::mem::take(&mut pending.0) {
-            self.take_apart(name, pattern, &mut bound, None);
+            self.take_apart(name, pattern, &mut bound);
         }
         // Filters, assignments and negations, in authored order. `authored` is SPARQL 1.2
         // RL's V(i-1) at each element: the variables of the elements BEFORE it. A
@@ -530,7 +509,6 @@ where
         // are shared with it; the positive atoms all join before any guard runs, and a
         // variable a later pattern binds is a different, local variable inside it.
         let mut authored: Vec<String> = Vec::new();
-        let mut negations: Vec<Negation<N>> = Vec::new();
         let mut ordered = false;
         for element in &rule.body {
             match element {
@@ -551,6 +529,7 @@ where
                     }
                 }
                 Element::Filter(expression) => {
+                    ordered = true;
                     let (query, variables, inputs) = self.expression_query(expression, true);
                     let site = GuardSite::Body(self.guards.len());
                     let name = format!("srl-filter {query}");
@@ -573,9 +552,9 @@ where
                     authored.push(target);
                     ordered = true;
                 }
-                Element::Negation { elements, data } => {
-                    let index = negations.len();
-                    negations.push(self.negation(index, elements, *data || rule.data, &authored));
+                Element::Negation { data, .. } => {
+                    ordered = true;
+                    self.sequence(element, *data || rule.data, &mut authored)?;
                 }
             }
         }
@@ -612,9 +591,7 @@ where
         } else {
             DlClause::new(vec![HeadDisjunct::new(head)], Vec::new(), atoms)
         };
-        Ok(clause
-            .with_guards(std::mem::take(&mut self.guards))
-            .with_negations(negations))
+        Ok(clause.with_guards(std::mem::take(&mut self.guards)))
     }
 
     /// Later triples cannot bind a group key or result before the group runs.
@@ -627,11 +604,11 @@ where
         let mut steps = Vec::new();
         let mut outputs = Vec::new();
         let mut inputs = Vec::new();
-        let group = match element {
+        let result = match element {
             Element::Group(group) => {
                 let mut keys = Vec::new();
                 for name in &group.keys {
-                    let key = self.var(name);
+                    let key = variable(name);
                     if keys.contains(&key) {
                         continue;
                     }
@@ -642,47 +619,30 @@ where
                     }
                     keys.push(key);
                 }
-                for step in &group.pattern {
-                    steps.push(match step {
-                        Element::Pattern(pattern) => Step::Pattern(self.body_triple(pattern)),
-                        Element::Filter(expression) | Element::Assign { expression, .. } => {
-                            let target = if let Element::Assign { variable, .. } = step {
-                                Some(self.var(variable))
-                            } else {
-                                None
-                            };
-                            let (query, parameters, inputs) =
-                                self.expression_query(expression, target.is_none());
-                            Step::Expression {
-                                query,
-                                parameters,
-                                inputs,
-                                target,
-                            }
-                        }
-                        Element::Negation { .. } | Element::Group(_) => unreachable!(
-                            "well-formed groups have only patterns, filters and assignments"
-                        ),
-                    });
-                }
+                steps = self.steps(&group.pattern);
                 let assignments = group
                     .assignments
                     .iter()
                     .map(|(name, agg)| {
-                        let name = self.var(name);
+                        let name = variable(name);
                         outputs.push(name.clone());
                         (name, agg.clone())
                     })
                     .collect();
-                Some(Grouping { keys, assignments })
+                SequenceResult::Groups(Grouping { keys, assignments })
             }
             Element::Pattern(pattern) => {
-                let pattern = self.body_triple(pattern);
+                let pattern = Self::body_triple(pattern);
                 let mut names = Vec::new();
                 pattern.variables(&mut names);
                 (inputs, outputs) = names.into_iter().partition(|name| authored.contains(name));
                 steps.push(Step::Pattern(pattern));
-                None
+                SequenceResult::Bindings
+            }
+            Element::Negation { elements, .. } => {
+                inputs.clone_from(authored);
+                steps = self.steps(elements);
+                SequenceResult::Negative
             }
             _ => unreachable!("sequence guards implement grouping and subsequent probes"),
         };
@@ -691,11 +651,42 @@ where
         let site = GuardSite::Body(self.guards.len());
         self.impls.insert(
             (self.index, site),
-            GuardImpl::Sequence(SequencePlan { base, steps, group }),
+            GuardImpl::Sequence(SequencePlan {
+                base,
+                steps,
+                result,
+            }),
         );
         self.guards
             .push(Guard::new(name, inputs, outputs, GuardReads::Model));
         Ok(())
+    }
+
+    fn steps(&self, elements: &[Element]) -> Vec<Step> {
+        elements
+            .iter()
+            .map(|step| match step {
+                Element::Pattern(pattern) => Step::Pattern(Self::body_triple(pattern)),
+                Element::Filter(expression) | Element::Assign { expression, .. } => {
+                    let target = if let Element::Assign { variable: name, .. } = step {
+                        Some(variable(name))
+                    } else {
+                        None
+                    };
+                    let (query, parameters, inputs) =
+                        self.expression_query(expression, target.is_none());
+                    Step::Expression {
+                        query,
+                        parameters,
+                        inputs,
+                        target,
+                    }
+                }
+                Element::Negation { .. } | Element::Group(_) => unreachable!(
+                    "well-formed group and negation bodies contain no nested groups or negations"
+                ),
+            })
+            .collect()
     }
 
     /// Lower a head position: a triple term with variables becomes a built triple term.
@@ -728,15 +719,8 @@ where
         }
     }
 
-    /// Emit a take-apart guard for the triple term bound to `name` against `pattern`,
-    /// into the body (`negation` `None`) or into a negated conjunction's guard list.
-    fn take_apart(
-        &mut self,
-        name: String,
-        pattern: LoweredTriple,
-        bound: &mut Vec<String>,
-        negation: Option<(usize, &mut Vec<Guard>)>,
-    ) {
+    /// Bind a positive pattern's triple-term components before its guard sequence.
+    fn take_apart(&mut self, name: String, pattern: LoweredTriple, bound: &mut Vec<String>) {
         let mut variables = Vec::new();
         pattern.variables(&mut variables);
         let (inputs, outputs): (Vec<String>, Vec<String>) =
@@ -755,81 +739,9 @@ where
             inputs,
             outputs,
         };
-        match negation {
-            None => {
-                let site = GuardSite::Body(self.guards.len());
-                self.impls.insert((self.index, site), implementation);
-                self.guards.push(guard);
-            }
-            Some((index, guards)) => {
-                let site = GuardSite::Negation {
-                    negation: index,
-                    guard: guards.len(),
-                };
-                self.impls.insert((self.index, site), implementation);
-                guards.push(guard);
-            }
-        }
-    }
-
-    /// Lower a negation element's body into a negated conjunction.
-    fn negation(
-        &mut self,
-        index: usize,
-        elements: &[Element],
-        base: bool,
-        outer: &[String],
-    ) -> Negation<N> {
-        let saved = self.scope.replace((index, outer.to_vec()));
-        let negation = self.negation_body(index, elements, base, outer);
-        self.scope = saved;
-        negation
-    }
-
-    /// [`Self::negation`], inside the element's scope.
-    fn negation_body(
-        &mut self,
-        index: usize,
-        elements: &[Element],
-        base: bool,
-        outer: &[String],
-    ) -> Negation<N> {
-        let mut atoms: Vec<ClauseAtom<N>> = Vec::new();
-        let mut pending = PendingTriples(Vec::new());
-        for element in elements {
-            if let Element::Pattern(pattern) = element {
-                let atom = self.body_atom(pattern, base, &mut pending);
-                atoms.push(atom);
-            }
-        }
-        let mut bound: Vec<String> = outer.to_vec();
-        for atom in &atoms {
-            for term in atom.terms() {
-                if let Some(name) = term.variable()
-                    && !bound.iter().any(|b| b == name)
-                {
-                    bound.push(name.to_owned());
-                }
-            }
-        }
-        let mut guards: Vec<Guard> = Vec::new();
-        for (name, pattern) in pending.0 {
-            self.take_apart(name, pattern, &mut bound, Some((index, &mut guards)));
-        }
-        for element in elements {
-            if let Element::Filter(expression) = element {
-                let (query, variables, inputs) = self.expression_query(expression, true);
-                let site = GuardSite::Negation {
-                    negation: index,
-                    guard: guards.len(),
-                };
-                let name = format!("srl-filter {query}");
-                self.impls
-                    .insert((self.index, site), GuardImpl::Filter { query, variables });
-                guards.push(Guard::filter(name, inputs));
-            }
-        }
-        Negation::new(atoms, guards)
+        let site = GuardSite::Body(self.guards.len());
+        self.impls.insert((self.index, site), implementation);
+        self.guards.push(guard);
     }
 }
 

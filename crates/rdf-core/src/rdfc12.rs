@@ -1,21 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The RDFC-1.0 family under its own name.
+//! The extended PurRDF canonicalization profile.
 //!
-//! RDFC-1.0 is a standard algorithm with its own conformance suite, and it is
-//! the algorithm that produced every canonical form and digest recorded before
-//! the nested-refinement labelling became the canonical output. Both uses
-//! remain: a caller runs the W3C algorithm by name, and a reader recomputes a
-//! recorded digest of an older profile (the overlay and flat presentations of
-//! the profile [`CANON_PROFILE_ID`], at [`CANON_PROFILE_VERSION`]) with the
-//! function that wrote it.
+//! Recompute a recorded digest with its original [`CANON_PROFILE_ID`],
+//! [`CANON_PROFILE_VERSION`], presentation and blank-node hash. Both the
+//! overlay and flat forms use `c14nN` labels, select SHA-256 or SHA-384
+//! and enforce the profile's reserved vocabulary rules. Neither text
+//! presentation records empty named graph declarations.
 //!
-//! The functions here behave exactly as they always did: blank nodes are
-//! labelled `c14nN`, the hash is SHA-256 or SHA-384 as the caller selects, and
-//! a dataset that holds the profile's reserved vocabulary is refused. Nothing
-//! on this path reads or writes the canonical labelling of
-//! [`crate::canonical_labelling`].
+//! Use [`crate::canonical_rdfc10`] for standard canonical N-Quads and
+//! [`crate::datasets_isomorphic`] for complete dataset comparison.
 
 pub use crate::ir::canon::{
     CANON_CORPUS_DIGEST, CANON_PRESENTATION_FLAT_ASSERTION_ID,

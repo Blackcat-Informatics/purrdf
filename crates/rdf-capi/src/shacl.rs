@@ -5104,7 +5104,7 @@ ex:S a sh:NodeShape ; sh:targetClass ex:Person ; ex:marker ex:secret ;
                                 Some("2")
                             ),
                             Some("srl-syntax") => {
-                                assert_eq!(cause["fields"]["offset"]["value"].as_str(), Some("6"))
+                                assert_eq!(cause["fields"]["offset"]["value"].as_str(), Some("6"));
                             }
                             _ => panic!("unexpected native cause {cause}"),
                         }

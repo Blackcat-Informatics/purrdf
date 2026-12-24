@@ -13,6 +13,8 @@ use crate::RdfDiagnostic;
 /// Native source failures stay distinct from the caller's operational failure.
 #[derive(Debug)]
 pub enum NativeParseError {
+    /// Source syntax outside the requested profile.
+    Syntax(super::SyntaxRefusal),
     /// The original RDF diagnostic, including presentation and locations.
     Diagnostic(RdfDiagnostic),
     /// Physical allocation, layout or memory-admission refusal.
@@ -82,6 +84,7 @@ pub type TextError<E> = ControlledError<NativeParseError, E>;
 
 impl purrdf_hash::error::StructuredError for NativeParseError {
     purrdf_hash::error_visit! {
+        Syntax(cause) => "native-parse-syntax" { "cause" => Cause(cause) },
         Diagnostic(cause) => "native-parse-diagnostic" { "cause" => Cause(cause) },
         Storage(cause) => "native-parse-storage" { "cause" => Cause(cause) },
         SourceAssociation(cause) => "native-parse-source-association" { "cause" => Cause(cause) },
@@ -98,6 +101,7 @@ impl purrdf_hash::error::StructuredError for NativeParseError {
 impl core::fmt::Display for NativeParseError {
     fn fmt(&self, output: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Syntax(cause) => cause.fmt(output),
             Self::Diagnostic(cause) => cause.fmt(output),
             Self::Storage(cause) => cause.fmt(output),
             Self::Composite(cause) => cause.fmt(output),
@@ -130,6 +134,7 @@ impl core::fmt::Display for NativeParseError {
 impl NativeParseError {
     fn native_cause(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Syntax(cause) => Some(cause),
             Self::Diagnostic(cause) => Some(cause),
             Self::Storage(cause) => Some(cause),
             Self::Composite(cause) => Some(cause),
@@ -251,6 +256,7 @@ impl<A: Admission, C> core::ops::DerefMut for ParserContext<'_, A, C> {
 /// The account itself is owned, never replaced by a measurement after parsing.
 /// Parser payload fields must be destroyed before this account is released.
 pub(crate) struct RunContext<A: Admission, C> {
+    pub(crate) syntax: super::SyntaxProfile,
     pub(crate) progress: C,
     pub(crate) live: usize,
     // Last: parser payloads and the progress carrier die before final refund.
@@ -260,6 +266,7 @@ pub(crate) struct RunContext<A: Admission, C> {
 impl<A: Admission, C: Progress> RunContext<A, C> {
     pub(crate) fn new(admission: A, progress: C) -> Self {
         Self {
+            syntax: super::SyntaxProfile::default(),
             progress,
             live: 0,
             admission: OwnedAdmission::new(admission),
@@ -459,6 +466,7 @@ impl<A: Admission, C: Progress> RunContext<A, C> {
 
 pub(crate) fn resident_error(error: TextError<core::convert::Infallible>) -> RdfDiagnostic {
     match error {
+        ControlledError::Native(NativeParseError::Syntax(error)) => error.into(),
         ControlledError::Native(NativeParseError::Diagnostic(diagnostic)) => diagnostic,
         ControlledError::Native(NativeParseError::Storage(error)) => error.into(),
         ControlledError::Native(NativeParseError::Composite(error)) => error.into(),
@@ -491,7 +499,7 @@ pub(crate) fn resident_error(error: TextError<core::convert::Infallible>) -> Rdf
             cause,
             line,
             column,
-        }) => super::text_parse::iri_err_at(&cause, line, column),
+        }) => super::text_parse::iri_err_at(cause, line, column),
         ControlledError::Native(NativeParseError::Lexical {
             cause,
             line,

@@ -6,11 +6,9 @@
 //! The vendored W3C `rdf-canon` test suite (`tests/fixtures/rdfc/`, see
 //! `SOURCE.md`) is the acceptance gate for the native canonicalizer. Each
 //! `testNNN-in.nq` input is parsed with the native [`purrdf_rdf::parse_dataset`] codec,
-//! canonicalized graph-preservingly by
-//! [`purrdf_rdf::rdfc12::try_canonicalize_with`], and its canonical N-Quads compared to
-//! the expected `testNNN-rdfc10.nq`. Inputs WITHOUT an expected output are
-//! **negative** (poison / complexity-limit) tests that must refuse rather than
-//! canonicalize.
+//! canonicalized by [`purrdf_rdf::canonical_rdfc10`] and compared byte for
+//! byte with `testNNN-rdfc10.nq`. The input without an expected document
+//! must produce a work-budget refusal.
 //!
 //! The suite includes the hard automorphism vectors (test053–test058 etc.) whose
 //! blank-node symmetries can only be resolved by RDFC-1.0's n-degree permutation
@@ -36,8 +34,9 @@
 use purrdf_core::FastSet;
 use std::path::{Path, PathBuf};
 
-use purrdf_rdf::rdfc12::{CanonHash, try_canonicalize_with};
-use purrdf_rdf::{NativeRdfFormat, parse_dataset};
+use purrdf_rdf::{
+    AttestationError, NativeRdfFormat, canonical_rdfc10, parse_dataset, rdfc12::CanonHash,
+};
 use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source};
 
 /// Tests that specify `rdfc:hashAlgorithm "SHA384"` in the W3C manifest (the rest
@@ -127,8 +126,11 @@ fn emit_slice() {
 /// error's stable variant code without its `canonical-` family prefix
 /// (`refused:budget`), so a budget refusal and any other refusal stay distinct
 /// in the record.
-fn refused(error: &purrdf_rdf::CanonError) -> String {
-    let code = purrdf_testkit::error_capture::Capture::read(error).code;
+fn refused(error: &AttestationError) -> String {
+    let code = match error {
+        AttestationError::Canon(cause) => purrdf_testkit::error_capture::Capture::read(cause).code,
+        _ => purrdf_testkit::error_capture::Capture::read(error).code,
+    };
     format!(
         "refused:{}",
         code.strip_prefix("canonical-").unwrap_or(code)
@@ -214,7 +216,7 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
             }
         };
 
-        let outcome = try_canonicalize_with(
+        let outcome = canonical_rdfc10(
             &quads,
             hash_for(&stem),
             &mut purrdf_core::CanonicalizationControl::new(
@@ -248,7 +250,7 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
         } else {
             // Negative poison input must return the native work-budget refusal.
             match outcome {
-                Err(purrdf_rdf::CanonError::BudgetExceeded { .. }) => {}
+                Err(AttestationError::Canon(purrdf_rdf::CanonError::BudgetExceeded { .. })) => {}
                 Err(error) => failures.push(format!(
                     "{stem}: NEGATIVE test returned a different refusal: {error}"
                 )),

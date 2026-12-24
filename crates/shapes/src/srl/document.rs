@@ -32,7 +32,7 @@
 //! resolved through a caller-supplied [`ImportResolver`] — which may fetch, read a
 //! verified copy, or decline an import it does not support — following the §B "Example
 //! Imports Algorithm": each import URL is read once ("Processors MUST only import a rule
-//! set once to avoid infinite loops when processing IMPORTS statements"), recursively,
+//! set once to avoid infinite loops when processing IMPORTS statements"), depth first,
 //! and merged ("MR.rules = RS1.rules ∪ RS2.rules; MR.data = rdf_merge(RS1.data,
 //! RS2.data)"). The §4.5 error conditions are each an [`SrlError::Import`]: "An
 //! implementation that provides partial support MUST signal an error if it encounters an
@@ -42,6 +42,7 @@
 //! [`RuleSetDocument::stratify`] and [`infer`] with the same error, since its rule set is
 //! not the one it declares.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -49,6 +50,7 @@ use ::purrdf_rdf::RdfDataset;
 use purrdf_datalog::seminaive::EvalError;
 use purrdf_iri::LineIndex;
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
+use purrdf_lex::walk::WorkList;
 
 use super::depend;
 use super::eval::{self, Inference};
@@ -482,8 +484,7 @@ pub struct RuleSetDocument {
     imports: Vec<NamedNode>,
     /// The `VERSION` labels, in document order.
     versions: Vec<String>,
-    /// The base IRI the document was parsed under: its location, for §B's `V = {
-    /// location of RS }`.
+    /// The retrieval IRI that seeds the visited set for §B.
     location: Option<String>,
 }
 
@@ -519,6 +520,8 @@ pub struct Stratum {
 /// `base` is the document's base IRI from outside it (SPARQL 1.2 RL §7.4: "Base URI from
 /// the Encapsulating Entity", "Base URI from the Retrieval URI"); `None` leaves only its
 /// own `BASE` directives, so a relative IRI before any is an error.
+/// This base resolves references in an unnamed document. Use
+/// [`RuleSetDocument::parse_retrieved`] when the document has a retrieval IRI.
 ///
 /// # Errors
 ///
@@ -643,17 +646,29 @@ impl super::Draft {
         imports: &[(&str, &str)],
         level: CheckLevel,
     ) -> Result<CheckedRuleSet, SrlError> {
-        let document = parse_document(text, base, None, self)?;
-        if level >= CheckLevel::WellFormed {
-            // The importer's own rules first, so an ill-formed rule is named before an import
-            // that cannot be resolved — the order a rules run has always refused in.
-            document.check_well_formed()?;
-        }
+        self.check_source(text, base, None, imports, level)
+    }
+
+    /// Check this draft with a separate retrieval identity for the root.
+    /// The resolution base takes precedence over the retrieval IRI, which
+    /// seeds the visited set even when a base overrides it. Without a
+    /// retrieval IRI the root is anonymous.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same stage-specific errors as [`Self::check`].
+    pub fn check_source(
+        self,
+        text: &str,
+        base: Option<&str>,
+        retrieval: Option<&purrdf_iri::BaseIri>,
+        imports: &[(&str, &str)],
+        level: CheckLevel,
+    ) -> Result<CheckedRuleSet, SrlError> {
+        let location = retrieval.map(purrdf_iri::BaseIri::as_str);
+        let document = parse_document(text, base.or(location), location, self)?;
         let (document, imported) = document.resolve_import_table_listing(imports)?;
-        if level >= CheckLevel::WellFormed && !imported.is_empty() {
-            // The combined rule set: an imported rule is a rule of the set an evaluation runs,
-            // so it is held to §4.2 exactly as the importer's own are (its error names its
-            // document).
+        if level >= CheckLevel::WellFormed {
             document.check_well_formed()?;
         }
         let strata = if level >= CheckLevel::Stratified {
@@ -1091,7 +1106,19 @@ impl RuleSetDocument {
         })
     }
 
-    /// Resolve the document's imports through `resolver`, recursively, each import read
+    /// Parse a document retrieved at `location` under the default draft.
+    /// The location supplies its initial base. Import resolution treats that
+    /// IRI as already visited, including after a local `BASE` directive.
+    ///
+    /// # Errors
+    ///
+    /// Returns the grammar and storage failures of [`parse`].
+    pub fn parse_retrieved(text: &str, location: &purrdf_iri::BaseIri) -> Result<Self, SrlError> {
+        let iri = location.as_str();
+        parse_document(text, Some(iri), Some(iri), super::Draft::default())
+    }
+
+    /// Resolve the document's imports through `resolver`, depth first, each import read
     /// once — SPARQL 1.2 RL §B. An imported document is parsed with its import IRI as its
     /// base (§7.4, "the URL from which a particular SPARQL-RL document was retrieved"),
     /// its rules follow the importer's, and its data-block blank nodes are standardized
@@ -1126,14 +1153,7 @@ impl RuleSetDocument {
             versions: self.versions.clone(),
             location: self.location.clone(),
         };
-        let mut imported = 0usize;
-        resolve_into(
-            &self.imports,
-            &mut visited,
-            resolver,
-            &mut merged,
-            &mut imported,
-        )?;
+        resolve_into(&self.imports, &mut visited, resolver, &mut merged)?;
         visited.drain(..preloaded);
         Ok((merged, visited))
     }
@@ -1232,9 +1252,15 @@ fn resolve_into<T: AsRef<str>>(
     visited: &mut Vec<String>,
     resolver: &mut dyn FnMut(&str) -> Result<T, ImportRefusal>,
     merged: &mut RuleSetDocument,
-    imported: &mut usize,
 ) -> Result<(), SrlError> {
-    for import in imports {
+    let mut roots = imports.iter();
+    let mut pending = WorkList::<NamedNode, 8>::new();
+    let mut imported = 0usize;
+    while let Some(import) = pending
+        .pop()
+        .map(Cow::Owned)
+        .or_else(|| roots.next().map(Cow::Borrowed))
+    {
         let iri = import.as_str();
         if visited.iter().any(|seen| seen == iri) {
             continue;
@@ -1255,7 +1281,7 @@ fn resolve_into<T: AsRef<str>>(
                         SrlError::import(iri, ImportRefusal::Document(cause))
                     })
             })?;
-        *imported += 1;
+        imported += 1;
         // rdf_merge: the imported data's blank nodes are not the merged data's.
         let prefix = {
             let mut prefix = format!("import{imported}-");
@@ -1283,7 +1309,13 @@ fn resolve_into<T: AsRef<str>>(
                 .map(|triple| triple.each_ref().map(|term| prefix_blanks(term, &prefix))),
         );
         merged.versions.extend(document.versions);
-        resolve_into(&document.imports, visited, resolver, merged, imported)?;
+        // Drain children before the next sibling. A repeated IRI belongs
+        // to its first visit, even when a later sibling already names it.
+        for child in document.imports.into_iter().rev() {
+            pending
+                .try_push_admitted(child, &mut memory)
+                .map_err(SrlError::storage)?;
+        }
     }
     Ok(())
 }
@@ -1365,7 +1397,7 @@ fn parse_document(
         data: parsed.data,
         imports: parsed.imports,
         versions: parsed.versions,
-        location: base.map(ToOwned::to_owned),
+        location: document.map(ToOwned::to_owned),
     })
 }
 

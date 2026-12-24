@@ -565,6 +565,15 @@ A case reported by a dated probe, such as an OWL 2 DL case the repository does
 not vendor, carries the probe's own date and provenance in its `probe` field and
 is never counted as an observation of the run.
 
+`helper-census --conformance-sources` verifies every Rust and Python source
+digest in the case inventory. The commit hook checks the staged snapshot.
+Test functions and inventory checks must pin a Rust file. Pytest nodes
+must pin a Python file. Each pinned source must be a plain file inside
+the workspace with the recorded SHA-256. Other case kinds can name the
+source of an inline fixture without a digest. Regrade the affected cases
+when a test source changes. The source check does not run the matrix or
+establish case coverage.
+
 `helper-census --conformance-cases RESULTS_DIR` reads the shard results of a
 matrix run and fails when
 

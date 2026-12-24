@@ -25,6 +25,51 @@ impl CertifiedShardSet {
     pub const fn identity(self) -> ShardSetIdentity {
         self.0
     }
+
+    /// Canonical PurRDF record of a complete P10 §9 reconstruction. Version
+    /// one covers a public revision-two set, its complete graph inventory,
+    /// partition and blank maps, and all native orders of every member.
+    /// A host can append an application certificate before authentication.
+    /// This record is external to the GTS wire format.
+    #[must_use]
+    pub fn receipt_prefix(self) -> [u8; 170] {
+        let id = self.identity();
+        let mut bytes = [0; 170];
+        bytes[..9].copy_from_slice(b"PURRDFGS\x01");
+        bytes[9] = id.variant.code();
+        for (slot, pin) in bytes[10..].as_chunks_mut::<32>().0.iter_mut().zip([
+            id.history,
+            id.publication,
+            id.state,
+            id.dataset,
+            id.manifest,
+        ]) {
+            *slot = pin;
+        }
+        bytes
+    }
+
+    /// Restore a complete public reconstruction under a caller's authority.
+    /// The authority must authenticate the entire receipt as the result of
+    /// a successful set reconstruction. A publication or a member assertion
+    /// alone grants no such authority. Verify freshness independently.
+    /// The remaining authenticated bytes belong to the application.
+    ///
+    /// # Errors
+    /// Returns the host's original refusal or a mismatch for any other
+    /// profile, history, publication, state, variant, dataset or manifest.
+    pub fn reopen<'a>(
+        set: &NativeShardSet,
+        receipt: &'a [u8],
+        authority: &impl purrdf_core::SegmentedReceiptAuthority,
+    ) -> Result<(Self, &'a [u8]), purrdf_core::SegmentedError> {
+        authority.authenticate(receipt)?;
+        let proof = Self(set.identity());
+        let application = receipt
+            .strip_prefix(&proof.receipt_prefix())
+            .ok_or(purrdf_core::SegmentedError::SnapshotMismatch)?;
+        Ok((proof, application))
+    }
 }
 
 /// Inspect a separately pinned member using the operation's cumulative limits even on failure.
@@ -44,7 +89,16 @@ pub(super) fn with_member<R: SnapshotRangeInput, T: SnapshotRangeInput, V>(
         return Err(SnapshotError::Identity);
     }
     let mut local = SnapshotReader::new(size, set.limits, read);
-    local.usage = set.usage;
+    local.transcript =
+        set.transcript
+            .as_ref()
+            .map(|trace| crate::v2::snapshot::transport::Transcript {
+                consultation: trace.consultation,
+                max_ranges: trace.max_ranges,
+                publication: member.publication,
+                reads: Vec::new(),
+            });
+    local.continue_from(set);
     let answer = (|| {
         let cat = local.open(BootstrapRead::Exact, Some(member.publication))?;
         let selector = cat
@@ -65,7 +119,7 @@ pub(super) fn with_member<R: SnapshotRangeInput, T: SnapshotRangeInput, V>(
         }
         use_member(&mut local, &NativeManifest::open(&selected)?, set)
     })();
-    set.usage = local.usage;
+    set.continue_from(&mut local);
     answer
 }
 
@@ -95,16 +149,21 @@ pub(in crate::v2) fn translate_key<'a>(
     })
 }
 
+fn translate_rank(rank: u64, ranks: &[NonZeroU64]) -> Result<u64, SnapshotError> {
+    if rank == 0 {
+        return Ok(0);
+    }
+    let i = usize::try_from(rank - 1).map_err(|_| SnapshotError::Structure)?;
+    Ok(ranks.get(i).ok_or(SnapshotError::Structure)?.get())
+}
+
 pub(super) fn translate_row(
     row: [u64; 4],
     ranks: &[NonZeroU64],
 ) -> Result<[u64; 4], SnapshotError> {
     let mut out = [0; 4];
     for (dst, rank) in out.iter_mut().zip(row) {
-        if rank != 0 {
-            let i = usize::try_from(rank - 1).map_err(|_| SnapshotError::Structure)?;
-            *dst = ranks.get(i).ok_or(SnapshotError::Structure)?.get();
-        }
+        *dst = translate_rank(rank, ranks)?;
     }
     Ok(out)
 }
@@ -142,6 +201,14 @@ pub(super) fn compare_partition(
     distinct.sort_unstable();
     if distinct.windows(2).any(|a| a[0] == a[1]) {
         return Ok(false);
+    }
+    // An empty local graph can name a term used only as a subject or object
+    // globally. Quad equality alone would allow that extra declaration.
+    for &(name, _) in &expected.graphs {
+        let graph = translate_rank(name, &ranks)?;
+        if global.graphs.binary_search_by_key(&graph, |g| g.0).is_err() {
+            return Ok(false);
+        }
     }
     for row in &mut expected.quads {
         *row = translate_row(*row, &ranks)?;

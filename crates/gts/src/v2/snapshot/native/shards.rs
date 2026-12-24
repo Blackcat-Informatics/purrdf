@@ -52,6 +52,7 @@ pub struct ShardSetIdentity {
 #[derive(Debug)]
 pub struct NativeShardSet {
     pub(super) identity: ShardSetIdentity,
+    pub(super) manifest: SnapshotLocation,
     pub(super) counts: [u64; 3],
     pub(super) roots: ShardRoots,
 }
@@ -105,6 +106,7 @@ impl NativeShardSet {
         let roots = ShardRoots::read(&mut fields, binding.manifest.start)?;
         fields.finish()?;
         Ok(Self {
+            manifest: binding.manifest,
             identity: ShardSetIdentity {
                 history,
                 publication: selection.publication(),

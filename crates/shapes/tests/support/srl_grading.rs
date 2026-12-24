@@ -177,7 +177,7 @@ fn grade_srl_inference(inference: &srl::Inference, result: &std::path::Path) -> 
         return Ok(());
     }
     Err(format!(
-        "inference graph differs from mf:result (RDFC-1.0):\n  produced:\n{produced}\n  \
+        "canonical inference graph differs from canonical mf:result:\n  produced:\n{produced}\n  \
          expected:\n{expected}"
     ))
 }

@@ -47,7 +47,8 @@ pub use bundle::{BundleCheck, BundleWriteProblem, NestedBundleRead};
 mod entry;
 pub use entry::{
     read_core_with_dispatch, read_core_with_file_outcome, read_profile_with_dispatch,
-    read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
+    read_second_only_with_file_outcome, read_second_profile, read_v2_with_failed_source,
+    read_with_file_outcome,
 };
 mod error_inspection;
 pub(in crate::v2) mod file_findings;
