@@ -15,6 +15,8 @@
 //!   replays the committed SHACL 2017 W3C case inventory through each engine.
 //! * `community-engines replay-rdfc WORKSPACE PEER_DIRECTORY NEW_OUTPUT_DIRECTORY`
 //!   saves the peer's canonical bytes and fails on any difference from the W3C files.
+//! * `community-engines replay-interchange CAPTURE_DIRECTORY NEW_OUTPUT_DIRECTORY`
+//!   verifies the sent bytes and grades captured dataset and query responses.
 //!
 //! A `run` first drives each adapter with the written integers `"01"` and `"1"`
 //! and refuses an adapter that answers them as one value, before it reads the
@@ -35,6 +37,8 @@ use purrdf_sparql_conformance::community::{Corpus, earl_report};
 use purrdf_sparql_conformance::engines::{self, Engine, EngineError, Engines, Triage};
 use purrdf_testkit::vectors::sha256_hex;
 
+#[path = "community-engines/interchange.rs"]
+mod interchange;
 #[path = "community-engines/rdfc_replay.rs"]
 mod rdfc_replay;
 #[path = "community-engines/shacl_replay.rs"]
@@ -259,12 +263,16 @@ fn main() -> ExitCode {
         (Some("replay-rdfc"), [workspace, engine_directory, output]) => {
             rdfc_replay::run(workspace, engine_directory, output)
         }
+        (Some("replay-interchange"), [directory, output]) => {
+            interchange::run(directory, output).map_err(|error| error.to_string())
+        }
         _ => {
             eprintln!(
                 "usage: community-engines acquire PIN_DIRECTORY NEW_ENGINE_DIRECTORY\n       \
                  community-engines run CORPUS ENGINE_DIRECTORY TRIAGE_FILE NEW_OUTPUT_DIRECTORY\n       \
                  community-engines replay-shacl WORKSPACE ENGINE_DIRECTORY NEW_OUTPUT_DIRECTORY\n       \
-                 community-engines replay-rdfc WORKSPACE PEER_DIRECTORY NEW_OUTPUT_DIRECTORY"
+                 community-engines replay-rdfc WORKSPACE PEER_DIRECTORY NEW_OUTPUT_DIRECTORY\n       \
+                 community-engines replay-interchange CAPTURE_DIRECTORY NEW_OUTPUT_DIRECTORY"
             );
             return ExitCode::from(2);
         }

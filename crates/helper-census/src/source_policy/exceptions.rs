@@ -226,7 +226,17 @@ pub(super) const REWINDS: &[(&str, &str, &str)] = &[
     (
         "crates/rdf/src/native_codecs/jsonld.rs",
         "work",
-        "The folded-list rewrite's work list over the in-memory carrier tree, so a list of lists costs no stack. It mutates values before any are written.",
+        "The folded-list rewrite walks the carrier tree before serialization.",
+    ),
+    (
+        "crates/rdf/src/native_codecs/jsonld/admission.rs",
+        "pending",
+        "Context admission and YAML source lookup consume input nodes and borrowed values.",
+    ),
+    (
+        "crates/rdf/src/native_codecs/jsonld/admission.rs",
+        "parents",
+        "JSON source lookup leaves a parent input container at its closing token.",
     ),
     (
         "crates/rdf/src/native_codecs/okf/reader.rs",

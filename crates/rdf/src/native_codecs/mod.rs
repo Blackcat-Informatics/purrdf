@@ -59,9 +59,11 @@ mod hextuples;
 // Opt-in triple → source-position side table (SARIF source tracing). A runtime option,
 // NOT a Cargo feature; the default `NoSpans` collector monomorphizes the recording out
 // so the pre-existing parse path is byte-identical.
+mod profile;
 mod source_occurrence;
 mod span;
 mod syntax;
+pub use profile::{RdfProduction, SyntaxProfile, SyntaxRefusal};
 // Per-format codec dispatch: the single `NativeRdfFormat` → behavior chokepoint. Holds
 // the `RdfCodec` trait, the shared `LineCodec` for the line/Turtle family, and the
 // `codec_for` resolver every parse/serialize call site routes through (replacing the
@@ -78,7 +80,8 @@ pub use acquisition::{NativeParseError, TextError as ParseControlError};
 pub use media_type::{NativeRdfFormat, classify};
 pub use parse::{
     ParseFailure, ParseOutcome, parse_dataset, parse_dataset_controlled,
-    parse_dataset_reporting_failure, parse_dataset_with, parse_dataset_with_language_tag_forms,
+    parse_dataset_controlled_with_syntax, parse_dataset_reporting_failure, parse_dataset_with,
+    parse_dataset_with_language_tag_forms,
 };
 pub use retained::{BorrowedReadError, BorrowedSource, ParseRefusal, RetainedParse};
 pub use source_format::{GTS_EXTENSIONS, PACK_EXTENSIONS, SourceFormat, classify_source};
@@ -90,6 +93,7 @@ pub use span::{ParseOptions, SpanTable};
 pub use stream::{
     EncodedReadError, EncodedReadOptions, EncodedReadOutcome, parse_dataset_from_encoded_reader,
     parse_dataset_from_reader, parse_dataset_from_reader_with_language_tag_forms,
+    parse_dataset_from_reader_with_syntax,
 };
 // Bench/test-only sequential baseline for the chunk-parallel N-Triples/N-Quads path;
 // hidden, unstable, not public API.

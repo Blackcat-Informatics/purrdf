@@ -17,7 +17,7 @@
 #
 # Regenerate by running `cargo test -p purrdf-capi --test abi_signatures` and
 # pasting the ACTUAL block it prints. Never hand-tune a single line.
-abi-version 0.23.0
+abi-version 0.24.0
 const char *purrdf_error_canonicalization_json(const PurrdfError *error)
 const char *purrdf_error_execution_receipt_json(const PurrdfError *error)
 const char *purrdf_error_message(const PurrdfError *err)
@@ -73,6 +73,7 @@ int32_t purrdf_graph_from_dataset(const PurrdfDataset *dataset, int32_t graph_ex
 int32_t purrdf_graph_insert(PurrdfGraph *graph, const PurrdfTermView *s, const PurrdfTermView *p, const PurrdfTermView *o, const PurrdfTermView *g, uint8_t *out_changed, PurrdfError **out_error)
 int32_t purrdf_graph_remove(PurrdfGraph *graph, const PurrdfTermView *s, const PurrdfTermView *p, const PurrdfTermView *o, const PurrdfTermView *g, uint8_t *out_changed, PurrdfError **out_error)
 int32_t purrdf_gts_read_limits_init(PurrdfGtsReadLimits *out)
+int32_t purrdf_gts_shard_query_v1(const uint8_t *request, size_t request_len, const PurrdfGtsShardInputV1 *files, size_t file_count, const PurrdfGtsReadLimits *limits, PurrdfBuffer **out_buffer, PurrdfError **out_error)
 int32_t purrdf_jsonld_context_compile(const uint8_t *options_json, size_t options_len, PurrdfJsonLdContext **out_context, PurrdfError **out_error)
 int32_t purrdf_lift(const uint8_t *archive, size_t archive_len, const char *profile, const uint8_t *config_json, size_t config_len, PurrdfDataset **out_dataset, PurrdfBuffer **out_loss_ledger_json, PurrdfError **out_error)
 int32_t purrdf_parse(const uint8_t *bytes, size_t len, const char *media_type, const char *base_iri, const char *source_name, const uint8_t *input_options, size_t input_options_len, PurrdfDataset **out_dataset, PurrdfError **out_error)

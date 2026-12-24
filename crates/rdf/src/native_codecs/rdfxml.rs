@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use purrdf_core::collections::{ListVocab, build_rdf_list};
+use purrdf_lex::allocation::{Memory, OrderedTable, Resident, StorageError};
 use purrdf_lex::xml::{Attribute, Node};
 
 use super::codec::RdfCodec;
@@ -71,7 +72,13 @@ impl RdfCodec for RdfXmlCodec {
         _mode: LineParseMode,
         census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-        super::parse::parse_rdfxml_without_panicking(text, base, None, census)
+        super::parse::parse_rdfxml_without_panicking(
+            text,
+            base,
+            None,
+            census,
+            super::SyntaxProfile::Rdf12,
+        )
     }
 
     fn serialize_into(
@@ -176,7 +183,7 @@ struct XmlRow {
 /// that governed one element never governed the document.
 ///
 /// The document's namespace declarations are also written into `namespaces` when it
-/// is `Some` (see [`declared_namespaces`]); `None` — the hot path — walks nothing
+/// is `Some` (see [`record_namespaces`]); `None` — the hot path — walks nothing
 /// extra.
 #[cfg(test)]
 fn parse_rdfxml_document(
@@ -184,7 +191,7 @@ fn parse_rdfxml_document(
     base: &mut purrdf_iri::BaseScope,
     namespaces: Option<&mut Vec<(String, String)>>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    parse_rdfxml_document_observed(text, base, namespaces, None)
+    parse_rdfxml_document_observed(text, base, namespaces, None, super::SyntaxProfile::Rdf12)
 }
 
 pub(super) fn parse_rdfxml_document_observed(
@@ -192,6 +199,7 @@ pub(super) fn parse_rdfxml_document_observed(
     base: &mut purrdf_iri::BaseScope,
     namespaces: Option<&mut Vec<(String, String)>>,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+    syntax: super::SyntaxProfile,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     // The reader refuses element nesting past the parser limit, and that is also what
     // bounds the walk below: the tree it descends came from this very call, so its element
@@ -203,6 +211,15 @@ pub(super) fn parse_rdfxml_document_observed(
         XmlReadError::DeclarationsUnread => RDF_XML.parse_err(XmlReadError::UNREAD_MESSAGE),
         XmlReadError::Malformed(error) => RDF_XML.parse_err(error.to_string()),
     })?;
+    let strict_source = (syntax == super::SyntaxProfile::Rdf11).then_some(text);
+    let mut declarations = namespaces.as_ref().map(|_| OrderedTable::default());
+    if strict_source.is_some() || declarations.is_some() {
+        inspect_rdf_elements(
+            document.root_element(),
+            strict_source,
+            declarations.as_mut(),
+        )?;
+    }
     let mut parser = RdfXmlParser {
         rows: Vec::new(),
         bnode_counter: 0,
@@ -214,57 +231,103 @@ pub(super) fn parse_rdfxml_document_observed(
     };
     *base = parser.parse_document(document.root_element(), &context)?;
     let dataset = parser.freeze(census)?;
-    if let Some(namespaces) = namespaces {
-        *namespaces = declared_namespaces(document.root_element());
+    if let (Some(namespaces), Some(last)) = (namespaces, declarations) {
+        *namespaces =
+            Memory::new(&mut Resident).try_map(last.ordered(), |(prefix, uri), memory| {
+                Ok::<_, StorageError>((memory.string(prefix)?, memory.string(uri)?))
+            })?;
     }
     Ok(dataset)
 }
 
-/// The `xmlns` declarations of an RDF/XML document, as the XML parser resolved them:
-/// one `(prefix, namespace)` pair per prefix, sorted by prefix, bound to the namespace
-/// of its LAST declaration in document order — the shape Turtle's `@prefix` map takes.
-///
-/// * **Declarations, not text.** Namespaces come from the XML parser's own scoping of
-///   each element, so `xmlns:evil="…"` inside element content or an attribute value
-///   is character data and never appears.
-/// * **Not the literal.** The content of an `rdf:parseType="Literal"` property is the
-///   literal's value, so declarations on the elements inside it are part of that
-///   value and are not reported; those on the property element itself are.
-/// * **A declaration is a change of scope.** An element declares a prefix when its
-///   in-scope namespace for it differs from its parent's (or the parent has none). An
-///   `xmlns:p` restating the binding already in scope changes nothing and is not
-///   counted, since the XML parser resolves it to the same scope as no declaration.
-/// * **The default namespace** (`xmlns="…"`) is reported under the empty prefix `""`,
-///   as Turtle reports `@prefix : <…>`. `xmlns=""` undeclares it, so a document whose
-///   last word on the default namespace is `xmlns=""` reports none.
-/// * The reserved `xml` prefix is predeclared by XML itself and is never reported.
-fn declared_namespaces(root: Node<'_, '_>) -> Vec<(String, String)> {
-    let mut last: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut pending: Vec<(Node<'_, '_>, Option<Node<'_, '_>>)> = vec![(root, None)];
-    // Document order: a stack popped depth-first, children pushed in reverse.
-    while let Some((element, parent)) = pending.pop() {
-        for namespace in element.namespaces() {
-            let uri = namespace.uri();
-            if namespace.name() == Some("xml") || uri == XML_NS {
-                continue;
-            }
-            let inherited = parent.and_then(|p| p.lookup_namespace_uri(namespace.name()));
-            if inherited == Some(uri) {
-                continue;
-            }
-            let prefix = namespace.name().unwrap_or_default().to_owned();
-            last.insert(prefix, (!uri.is_empty()).then(|| uri.to_owned()));
+/// Inspect only RDF elements, before any production can be discarded.
+/// Namespace collection and syntax admission use the same XML literal boundary.
+fn inspect_rdf_elements<'doc>(
+    root: Node<'doc, '_>,
+    strict_source: Option<&str>,
+    mut declarations: Option<&mut OrderedTable<&'doc str, &'doc str>>,
+) -> Result<(), RdfDiagnostic> {
+    #[derive(Clone, Copy)]
+    enum Role {
+        Wrapper,
+        Node,
+        Property,
+    }
+
+    let mut pending = Vec::new();
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let root_role = if is_rdf(root, "RDF") {
+        Role::Wrapper
+    } else {
+        Role::Node
+    };
+    memory.push(&mut pending, (root, root_role))?;
+    while let Some((element, role)) = pending.pop() {
+        if let Some(source) = strict_source {
+            check_rdf11(source, element)?;
         }
-        if attr_rdf(element, RDF_PARSE_TYPE) == Some("Literal") {
-            continue;
+        if let Some(last) = declarations.as_deref_mut() {
+            record_namespaces(element, last, &mut memory)?;
         }
+        // Only a literal property consumes its children as XML. A Resource
+        // property contains properties directly, without an explicit node.
+        let child_role = match role {
+            Role::Wrapper => Role::Node,
+            Role::Node => Role::Property,
+            Role::Property => match attr_rdf(element, RDF_PARSE_TYPE) {
+                Some("Literal")
+                    if attr_rdf(element, RDF_RESOURCE).is_none()
+                        && attr_rdf(element, RDF_NODE_ID).is_none() =>
+                {
+                    continue;
+                }
+                Some("Resource") => Role::Property,
+                _ => Role::Node,
+            },
+        };
         for child in element.children().filter(Node::is_element).rev() {
-            pending.push((child, Some(element)));
+            memory.push(&mut pending, (child, child_role))?;
         }
     }
-    last.into_iter()
-        .filter_map(|(prefix, uri)| uri.map(|uri| (prefix, uri)))
-        .collect()
+    Ok(())
+}
+
+fn check_rdf11(source: &str, element: Node<'_, '_>) -> Result<(), RdfDiagnostic> {
+    use super::RdfProduction;
+    for attr in element.attributes() {
+        let production = match (attr.namespace(), attr.name()) {
+            (Some(RDF_NS), RDF_VERSION) => RdfProduction::VersionDirective,
+            (Some(ITS_NS), ITS_DIR) => RdfProduction::BaseDirection,
+            (Some(RDF_NS), RDF_ANNOTATION | RDF_ANNOTATION_NODE_ID) => RdfProduction::Annotation,
+            (Some(RDF_NS), RDF_PARSE_TYPE) if attr.value() == "Triple" => RdfProduction::TripleTerm,
+            _ => continue,
+        };
+        return Err(production.in_source(source, attr.offset()));
+    }
+    Ok(())
+}
+
+/// Record explicit declarations in document order. Inherited bindings
+/// belong to the ancestor that declared them.
+fn record_namespaces<'doc>(
+    element: Node<'doc, '_>,
+    last: &mut OrderedTable<&'doc str, &'doc str>,
+    memory: &mut Memory<'_, Resident>,
+) -> Result<(), StorageError> {
+    for namespace in element.namespace_declarations() {
+        let uri = namespace.uri();
+        if namespace.name() == Some("xml") || uri == XML_NS {
+            continue;
+        }
+        let prefix = namespace.name().unwrap_or_default();
+        if uri.is_empty() {
+            last.remove(&prefix);
+        } else {
+            last.insert(prefix, uri, memory)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default)]

@@ -16,6 +16,7 @@ use crate::py_gts::native_gts_error;
 use crate::py_gts_summary::{HeldKeyRow, signature_inputs};
 use crate::py_gts_view::PyGtsReadLimits;
 use crate::py_store::presentation::native_error;
+use crate::py_store::{GovernorArgs, PyCancellationToken, run_governed};
 
 type TargetRow = (u64, u64, Option<u64>, [u8; 32], u64);
 type RequestRow<'py> = (TargetRow, Bound<'py, PyBytes>, u64);
@@ -42,12 +43,17 @@ type StatementInput<'py> = (
 /// annotation predicate handle, annotation object handle).
 /// Supply dictionary as (predicate IRI, terms, term handle) and values as
 /// (predicate IRI, lower endpoint, upper endpoint) with typed source endpoints.
+/// Set metered or a governor to receive the outcome, bound and receipts.
 #[pyfunction]
-#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, statements=None, binding_digest=None, dictionary=None, values=None, held_keys=None, trusted_keys=None))]
+#[pyo3(signature = (data, audience, query, binding_iri, *, indexed, read_limits, search=None, statements=None, binding_digest=None, dictionary=None, values=None, held_keys=None, trusted_keys=None,
+    metered=false, fuel=None, deadline_ms=None, max_answers=None, max_intermediate_cells=None,
+    max_scratch_bytes=None, max_remote_requests=None, max_live_bytes=None, max_udf_depth=None,
+    unlimited_udf_depth=false, no_ceiling=false, cancel=None))]
 #[expect(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
-    reason = "PyO3 extracts the search tuple by value alongside the query and trust inputs"
+    clippy::fn_params_excessive_bools,
+    reason = "PyO3 extracts the tuple by value and exposes independent query and governor flags as keywords"
 )]
 pub(crate) fn query_gts_attachments<'py>(
     py: Python<'py>,
@@ -64,6 +70,18 @@ pub(crate) fn query_gts_attachments<'py>(
     values: Option<ValueInput<'py>>,
     held_keys: Option<&Bound<'py, PySequence>>,
     trusted_keys: Option<&Bound<'py, PySequence>>,
+    metered: bool,
+    fuel: Option<u64>,
+    deadline_ms: Option<u64>,
+    max_answers: Option<u64>,
+    max_intermediate_cells: Option<u64>,
+    max_scratch_bytes: Option<u64>,
+    max_remote_requests: Option<u64>,
+    max_live_bytes: Option<u64>,
+    max_udf_depth: Option<u64>,
+    unlimited_udf_depth: bool,
+    no_ceiling: bool,
+    cancel: Option<&PyCancellationToken>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (data, audience, limits) = (data.as_bytes(), audience.as_bytes(), read_limits.inner);
     let (held, trusted) = signature_rows(held_keys, trusted_keys)?;
@@ -136,6 +154,33 @@ pub(crate) fn query_gts_attachments<'py>(
         values,
         indexed,
     };
+    let args = GovernorArgs {
+        fuel,
+        deadline_ms,
+        max_answers,
+        max_intermediate_cells,
+        max_scratch_bytes,
+        max_remote_requests,
+        max_live_bytes,
+        max_udf_depth,
+        unlimited_udf_depth,
+        no_ceiling,
+    };
+    if metered || cancel.is_some() || args != GovernorArgs::default() {
+        let answer = run_governed(py, args, cancel, |governors| {
+            Ok(purrdf::gts::query_gts_attachments_governed(
+                data,
+                audience,
+                limits,
+                &signatures,
+                relations,
+                query,
+                governors,
+            ))
+        })?
+        .map_err(|cause| native_error(py, &cause))?;
+        return crate::py_native_fields::inspect(py, &answer);
+    }
     let answer = py
         .detach(|| {
             purrdf::gts::query_gts_attachments(

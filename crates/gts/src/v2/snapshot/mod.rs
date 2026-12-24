@@ -27,9 +27,14 @@ pub use descriptor::{
 mod http;
 pub mod native;
 pub(in crate::v2) use catalog::{LOCATOR_POSITION, ObservedClose, linked_payload};
-pub use http::{HttpRangeRequest, HttpRangeResponse, HttpSnapshot};
+pub use http::{
+    HttpContentRange, HttpObject, HttpRangeRequest, HttpRangeResponse, HttpRead, HttpReply,
+    HttpSnapshot,
+};
 mod object;
-pub use object::{DeclaredSnapshot, SnapshotMember, SnapshotOccurrence, SnapshotStorage};
+pub use object::{
+    DeclaredSnapshot, ObjectRead, SnapshotMember, SnapshotOccurrence, SnapshotStorage,
+};
 pub use transport::SnapshotRangeInput;
 pub(super) mod transport;
 mod writer;
@@ -37,8 +42,8 @@ pub use catalog::{
     BootstrapRead, SnapshotBinding, SnapshotCatalog, SnapshotSelection, SnapshotSelector,
 };
 pub use transport::{
-    SnapshotBlock, SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotReader, SnapshotRole,
-    SnapshotTraffic, VerifiedBlockLocation,
+    SnapshotBlock, SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotRead, SnapshotReader,
+    SnapshotRole, SnapshotTraffic, VerifiedBlockLocation,
 };
 pub use writer::{SnapshotOffer, SnapshotWriter};
 

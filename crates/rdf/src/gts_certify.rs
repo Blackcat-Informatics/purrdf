@@ -11,10 +11,9 @@
 //! A [`CompactionCertificate`] is the correctness-critical proof that a
 //! streamable compaction (`purrdf_gts::compact::compact_streamable`) preserved
 //! the *content* of a GTS log while re-authoring only its ordering and
-//! packaging. The certificate binds a **content projection** — the folded
-//! graph with every compaction-provenance quad removed — so a pre-compaction
-//! log and its post-compaction pack canonicalize to byte-identical RDFC-1.0
-//! N-Quads whenever the compaction was faithful.
+//! packaging. The certificate binds a **content projection** with the
+//! compaction provenance removed. A faithful compaction preserves its
+//! canonical bytes under the algorithm named by the certificate.
 //!
 //! Three entry points:
 //! - [`refold_digest`] / [`content_projection`]: the projection + digest that
@@ -33,15 +32,12 @@
 //!
 //! # The refold canonicalization
 //!
-//! A certificate's refold digests are recorded under one canonicalization, a
-//! [`RefoldCanon`], named by the `refold_canon` text field of its CBOR map:
-//! `rdfc10-sha256` (the SHA-256 of the RDFC-1.0 flat N-Quads) or
-//! `nrl1-lines-sha256` (the SHA-256 of the canonical document of the
-//! nested-refinement labelling, version 1, in its line-sequence
-//! presentation). A certificate without the field records `rdfc10-sha256`, so
-//! every certificate written before the field existed keeps its meaning; an
-//! `rdfc10-sha256` certificate is written without it. Any other value is
-//! refused, never read as another canonicalization.
+//! [`RefoldCanon`] identifies the algorithm for both refold digests. The
+//! CBOR field `refold_canon` defaults to `rdfc10-sha256` when absent. This
+//! wire identifier denotes SHA-256 over the PurRDF version 3 overlay. It
+//! retains the profile's escaping, reserved vocabulary and RDF 1.2 rules.
+//! `nrl1-lines-sha256` selects SHA-256 over the N-Quads document produced by
+//! nested-refinement labelling version 1. Unknown identifiers are refused.
 //!
 //! [`CompactionCertificate`] is the `rdfc10-sha256` certificate, and
 //! [`compact_and_certify`], [`verify_compaction`], [`refold_digest`],
@@ -50,9 +46,8 @@
 //! [`compact_and_certify_versioned`] writes `nrl1-lines-sha256`,
 //! [`verify_compaction_with`] recomputes both digests (refold and effective)
 //! with the canonicalization it is given, and [`compose_versioned`] refuses to
-//! chain two certificates of different canonicalizations. The embedded
-//! `stream:contentRefoldDigest` of a pack stays the RDFC-1.0 digest the GTS
-//! vocabulary defines, whichever canonicalization the certificate records.
+//! chain two certificates of different canonicalizations. Both writers
+//! use [`refold_digest`] for the pack's `stream:contentRefoldDigest`.
 
 mod error;
 pub use error::{CertificateCborError, CertificateFieldType, CertifyError};
@@ -119,9 +114,8 @@ pub fn content_projection(g: &Graph) -> Graph {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum RefoldCanon {
-    /// `rdfc10-sha256`, code 1: the SHA-256 of the RDFC-1.0 flat N-Quads of
-    /// the projection. A certificate without a `refold_canon` field records
-    /// it.
+    /// `rdfc10-sha256` (code 1) selects SHA-256 over the version 3 overlay
+    /// of the projection. An absent `refold_canon` selects this algorithm.
     Rdfc10Sha256,
     /// `nrl1-lines-sha256`, code 2: the SHA-256 of the canonical document of
     /// the projection, the canonical line sequence of the nested-refinement
@@ -162,14 +156,10 @@ impl RefoldCanon {
     }
 }
 
-/// The RDFC-1.0 (SHA-256) digest of `g`'s content projection, as lowercase hex.
-///
-/// This is the "content-refold digest": two folded graphs — one straight from
-/// a source log, one from a streamable-compacted pack of that same log —
-/// yield the SAME digest iff the compaction preserved content (§10.1 refold
-/// equivalence). The digest domain is deliberately RDFC-1.0's canonical
-/// N-Quads text, not a structural hash over the IR, so it agrees with any
-/// other RDFC-1.0-conformant engine.
+/// Return the lowercase hexadecimal digest of the content projection under
+/// [`RefoldCanon::Rdfc10Sha256`]. Compare it with the same projection of
+/// a compacted pack to check refold equivalence (§10.1). For standard
+/// RDFC-1.0 over an admitted RDF dataset use [`crate::canonical_rdfc10`].
 ///
 /// # Errors
 /// Returns [`CertifyError::Dataset`] when the projection cannot be bridged
@@ -356,8 +346,8 @@ pub fn effective_projection(g: &Graph) -> Graph {
     projected
 }
 
-/// The RDFC-1.0 (SHA-256) digest of `g`'s EFFECTIVE (post-suppression)
-/// projection, as lowercase hex — see [`effective_projection`].
+/// Return the lowercase hexadecimal digest of the [`effective_projection`]
+/// under [`RefoldCanon::Rdfc10Sha256`].
 ///
 /// Where [`refold_digest`] proves value-wise RAW retention (every byte stays
 /// present), `effective_digest` proves the suppression↔compaction commuting
@@ -400,8 +390,8 @@ pub fn effective_digest_with(
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CompactionReport {
-    /// The pre- and post-compaction content projections canonicalize to the
-    /// SAME RDFC-1.0 N-Quads (§10.1 refold equivalence).
+    /// Both content projections have the same refold digest under the
+    /// selected algorithm (§10.1).
     pub refold_equivalent: bool,
     /// The post-compaction pack (plus any accretive tail) folds without
     /// reader diagnostics — an intact, untorn hash chain.
@@ -636,10 +626,8 @@ fn suppression_retention_ok(pre: &Graph, post: &Graph) -> bool {
 /// [`effective_digest`], retaining the original canonicalization refusal.
 ///
 /// # Errors
-/// Returns [`CertifyError`] only when an effective projection genuinely
-/// cannot be canonicalized (dataset bridge failure, the blank-count poison
-/// guard, or RDFC-1.0 call-budget exhaustion) — never for a suppression
-/// mismatch, which surfaces as `Ok(false)`.
+/// Returns [`CertifyError`] if a projection or its canonicalization fails.
+/// A suppression mismatch returns `Ok(false)`.
 fn suppressions_ok(
     pre: &Graph,
     post: &Graph,
@@ -659,13 +647,9 @@ fn suppressions_ok(
 /// embedded `stream:contentRefoldDigest` — the refold digest is always
 /// recomputed from both `pre_bytes` and `post_bytes` here.
 ///
-/// `pre_bytes`/`post_bytes` are UNTRUSTED (an independent verifier's whole
-/// point is to not trust the claimant), so every digest this function
-/// computes over them goes through the fallible RDFC-1.0 canonicalizer
-/// ([`refold_digest`]/[`effective_digest`], backed by
-/// [`try_canonical_sha256_view`]). The caller supplies the per-run search
-/// policy and optional stop signal. A search refusal on a symmetric blank
-/// graph retains its original cause in [`CertifyError::CanonRefused`].
+/// [`refold_digest`] and [`effective_digest`] use the version 3 overlay
+/// with the supplied search policy and optional stop signal. A search
+/// refusal retains its original cause in [`CertifyError::CanonRefused`].
 ///
 /// A post pack with a broken hash chain (a corrupted frame) still returns
 /// `Ok` with `seam_chain_ok: false` rather than erroring — the reader
@@ -799,9 +783,9 @@ const FIELD_CANON: &str = "refold_canon";
 /// accreted detached-signature MMR roots, and the packaging key ids involved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompactionCertificate {
-    /// Digest of the pre-compaction content projection: RDFC-1.0 for a
-    /// certificate on its own, and under [`VersionedCertificate::canon`]
-    /// inside a [`VersionedCertificate`].
+    /// Digest of the pre-compaction content projection. A standalone
+    /// certificate uses [`RefoldCanon::Rdfc10Sha256`]. A versioned one
+    /// uses [`VersionedCertificate::canon`].
     pub pre_refold_digest: String,
     /// Digest of the post-compaction content projection, under the same
     /// canonicalization as `pre_refold_digest`.
@@ -1155,8 +1139,8 @@ pub fn compact_and_certify_with_limits<S: PackagingSigner>(
 
 /// [`compact_and_certify`] with the certificate's refold digests recorded
 /// under `nrl1-lines-sha256` ([`RefoldCanon::Nrl1LinesSha256`]): the writer of
-/// new certificates. The pack it authors is the pack [`compact_and_certify`]
-/// authors, its embedded `stream:contentRefoldDigest` the RDFC-1.0 digest.
+/// new certificates. Both functions embed the same [`refold_digest`]
+/// in the pack's `stream:contentRefoldDigest` field.
 ///
 /// # Errors
 /// As [`compact_and_certify`].
@@ -1230,7 +1214,7 @@ fn certify<S: PackagingSigner>(
     if !pre_fold.diagnostics.is_empty() {
         return Err(diagnostics_to_error(&pre_fold).into());
     }
-    // The pack embeds the RDFC-1.0 digest the GTS vocabulary defines.
+    // The embedded digest has its own fixed algorithm, independent of the certificate.
     let embedded = refold_digest(&pre_fold, control)?;
     let digest = match canon {
         RefoldCanon::Rdfc10Sha256 => embedded.clone(),

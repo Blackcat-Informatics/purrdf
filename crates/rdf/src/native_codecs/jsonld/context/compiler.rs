@@ -111,6 +111,7 @@ struct Compiler<'a> {
     remote_stack: Vec<String>,
     remote_cache: BTreeMap<String, Arc<Value>>,
     override_protected: bool,
+    used_direction: bool,
     default_propagate: bool,
 }
 
@@ -146,6 +147,7 @@ pub(super) fn compile_with_bases(
         remote_stack: Vec::new(),
         remote_cache: BTreeMap::new(),
         override_protected: false,
+        used_direction: false,
         default_propagate: true,
     };
     compiler.charge_value(context, 0)?;
@@ -168,6 +170,7 @@ pub(super) fn compile_with_bases(
     )?;
     let inverse = build_inverse_context(&active);
     Ok(CompiledJsonLdContext {
+        used_direction: compiler.used_direction,
         canonical_context,
         active,
         inverse,
@@ -208,6 +211,7 @@ pub(super) fn apply_context(
         remote_stack: Vec::new(),
         remote_cache: BTreeMap::new(),
         override_protected,
+        used_direction: parent.used_direction,
         default_propagate: propagate,
     };
     compiler.charge_value(context, 0)?;
@@ -216,6 +220,7 @@ pub(super) fn apply_context(
     compiler.process_context(&mut active, &canonical_context, base_url, false, 0)?;
     let inverse = build_inverse_context(&active);
     Ok(CompiledJsonLdContext {
+        used_direction: compiler.used_direction,
         canonical_context,
         active,
         inverse,
@@ -235,6 +240,7 @@ pub(super) fn child_context(parent: &CompiledJsonLdContext) -> CompiledJsonLdCon
             .unwrap_or_else(|| parent.active.clone())
     };
     CompiledJsonLdContext {
+        used_direction: parent.used_direction,
         canonical_context: parent.canonical_context.clone(),
         inverse: build_inverse_context(&active),
         active,
@@ -245,6 +251,7 @@ pub(super) fn child_context(parent: &CompiledJsonLdContext) -> CompiledJsonLdCon
 pub(super) fn previous_context(parent: &CompiledJsonLdContext) -> Option<CompiledJsonLdContext> {
     let active = parent.active.previous_context.as_deref()?.clone();
     Some(CompiledJsonLdContext {
+        used_direction: parent.used_direction,
         canonical_context: parent.canonical_context.clone(),
         inverse: build_inverse_context(&active),
         active,
@@ -457,6 +464,15 @@ impl Compiler<'_> {
         } else {
             Map::new()
         };
+        // Imported terms can be shadowed before the active context is built.
+        let mut resident = purrdf_lex::allocation::Resident;
+        self.used_direction |= local.contains_key("@direction")
+            || object.contains_key("@direction")
+            || super::super::admission::direction(
+                local.values().chain(object.values()),
+                &mut purrdf_lex::allocation::Memory::new(&mut resident),
+            )?
+            .is_some();
         for (key, value) in object {
             if key != "@import" {
                 local.insert(key.clone(), value.clone());

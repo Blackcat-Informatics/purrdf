@@ -59,8 +59,14 @@ where
     let policy =
         unsafe { cstr_to_str(policy) }.map_err(|error| error.with_canonicalization("[]", None))?;
     let policy = parse_policy(policy).map_err(|error| {
-        PurrdfError::new(PurrdfStatus::InvalidArgument, error.to_string())
-            .with_canonicalization("[]", None)
+        let diagnostic = purrdf_validate::native_error::diagnostic("canonical-policy", error, None);
+        let message = diagnostic.message.clone();
+        PurrdfError::from_owned_diagnostic_with_message(
+            PurrdfStatus::InvalidArgument,
+            diagnostic,
+            &message,
+        )
+        .with_canonicalization("[]", None)
     })?;
     let stop =
         unsafe { cancellation.as_ref() }.map(|signal| signal as &dyn purrdf_core::StopSignal);

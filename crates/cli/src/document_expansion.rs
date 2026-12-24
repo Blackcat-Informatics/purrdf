@@ -6,19 +6,13 @@
 use crate::{
     canonical,
     error::{CliError, CliOutcome},
-    sink, source,
+    sink,
+    source::acquire_document,
 };
 use purrdf_validate::{
     document::{self, Operation},
     rdf_input::MAX_OPTIONS_BYTES,
 };
-
-fn acquire(path: &str, maximum: usize) -> Result<Vec<u8>, CliError> {
-    source::read_raw_bytes_bounded(path, maximum).map_err(|cause| CliError::DocumentInput {
-        path: path.to_owned(),
-        cause,
-    })
-}
 
 pub(crate) fn run(
     operation: Operation,
@@ -33,12 +27,12 @@ pub(crate) fn run(
         inputs.push(("FRAME".to_owned(), frame));
     }
     crate::argv_documents::refuse_shared_stdin(&inputs)?;
-    let request = acquire(request, MAX_OPTIONS_BYTES)?;
+    let request = acquire_document(request, MAX_OPTIONS_BYTES)?;
     let request = document::request(&request, operation)?;
     // A malformed request, context or registry refuses before input acquisition.
-    let input = acquire(input, request.max_input_bytes())?;
+    let input = acquire_document(input, request.max_input_bytes())?;
     let frame = frame
-        .map(|path| acquire(path, request.max_input_bytes()))
+        .map(|path| acquire_document(path, request.max_input_bytes()))
         .transpose()?;
     let text = match frame {
         Some(frame) => document::frame_decoded(&input, &frame, &request)?,

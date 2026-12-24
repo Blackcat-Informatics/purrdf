@@ -14,8 +14,39 @@ use purrdf_rdf::{
 use std::io::Read;
 
 const PROFILE: Profile = Profile::Gb18030_2022Amendment1;
+
+#[test]
+fn strict_direction_refusal_points_to_the_original_multibyte_input() {
+    let text = "<urn:s> <urn:p> \"中\"@zh--ltr .";
+    let (bytes, extents) = encode(text, PROFILE);
+    let mut config = options(PROFILE);
+    config.syntax = purrdf_rdf::SyntaxProfile::Rdf11;
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let result = parse_dataset_from_encoded_reader(
+        bytes.as_slice(),
+        "application/n-quads",
+        None,
+        config,
+        &mut memory,
+        &mut Unmetered,
+        |_| Ok::<_, Infallible>(()),
+    );
+    let Err(EncodedReadError::Parse { diagnostic, source }) = result else {
+        panic!("expected a typed parser refusal");
+    };
+    assert_eq!(diagnostic.code, "rdf-11-syntax");
+    assert_eq!(
+        source,
+        extents
+            .iter()
+            .find(|(ch, _)| *ch == '@')
+            .map(|(_, extent)| *extent)
+    );
+}
 fn options(profile: Profile) -> EncodedReadOptions {
     EncodedReadOptions {
+        syntax: purrdf_rdf::SyntaxProfile::Rdf12,
         profile,
         limits: Limits {
             input_bytes: u64::MAX,
