@@ -23,7 +23,7 @@
 //! whose class of `~` holds a completed child equal to the best.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 use std::rc::Rc;
 
 use super::budget::{Debits, Meter, Spent, certificate_size, per_item, rounds};
@@ -161,8 +161,13 @@ struct Side {
 }
 
 impl Side {
-    /// The cells in the order given.
-    fn from_cells(cells: impl IntoIterator<Item = Vec<usize>>, vertices: usize) -> Self {
+    /// The cells in the order given, each with its vertices in the order
+    /// given. A cell is any sequence of vertices, so a caller passes a range
+    /// or a slice without building a vector for it.
+    fn from_cells<C>(cells: impl IntoIterator<Item = C>, vertices: usize) -> Self
+    where
+        C: IntoIterator<Item = usize>,
+    {
         let mut side = Self {
             elems: Vec::with_capacity(vertices),
             pos: vec![0; vertices].into_boxed_slice(),
@@ -171,12 +176,12 @@ impl Side {
         };
         for cell in cells {
             let c = side.elems.len();
-            side.size[c] = cell.len();
             for v in cell {
                 side.pos[v] = side.elems.len();
                 side.start[v] = c;
                 side.elems.push(v);
             }
+            side.size[c] = side.elems.len() - c;
         }
         side
     }
@@ -646,20 +651,39 @@ impl<'a> Engine<'a> {
     fn fresh(&mut self) -> Result<(Inst, u64), Stop> {
         let comp = self.comp;
         let (n, m) = (comp.nodes.len(), comp.lines.len());
-        let mut by_encoding: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
-        for (j, &l) in comp.lines.iter().enumerate() {
-            let mut enc = Vec::with_capacity(self.set.free_len(l) as usize);
-            self.set.encode(l, |_| Leaf::Free, &mut enc);
-            by_encoding.entry(enc).or_default().push(j);
-        }
+        // The line cells: the lines grouped by their encoding with every
+        // leaf free, the groups ascending by encoding and each group
+        // ascending by line. One arena holds every encoding, `ends[j]` closes
+        // that of line `j`, and the lines are sorted by encoding and then by
+        // line. The three arrays are released before the refinement.
+        let line_cells = {
+            let bytes: usize = comp
+                .lines
+                .iter()
+                .map(|&l| self.set.free_len(l) as usize)
+                .sum();
+            let mut arena = Vec::with_capacity(bytes);
+            let mut ends = Vec::with_capacity(m);
+            for &l in &comp.lines {
+                self.set.encode(l, |_| Leaf::Free, &mut arena);
+                ends.push(arena.len());
+            }
+            let encoding = |j: usize| &arena[j.checked_sub(1).map_or(0, |i| ends[i])..ends[j]];
+            let mut order: Vec<usize> = (0..m).collect();
+            order.sort_unstable_by(|&a, &b| encoding(a).cmp(encoding(b)).then(a.cmp(&b)));
+            Side::from_cells(
+                order
+                    .chunk_by(|&a, &b| encoding(a) == encoding(b))
+                    .map(|cell| cell.iter().copied()),
+                m,
+            )
+        };
         let mut inst = Inst {
             node_g: (0..n).collect(),
             line_g: (0..m).collect(),
             adj: self.index.adj.clone(),
-            pair: [
-                Side::from_cells([(0..n).collect()], n),
-                Side::from_cells(by_encoding.into_values(), m),
-            ],
+            // The node side starts as one cell of every node.
+            pair: [Side::from_cells(std::iter::once(0..n), n), line_cells],
         };
         let mut queue = Queue::new([n, m]);
         for (side, part) in inst.pair.iter().enumerate() {
