@@ -85,13 +85,13 @@ type RuleFact<const N: usize> = ShapeFact<N>;
 use super::ir::{IrRuleBody, RuleSet, Scheduling};
 use super::lower::{self, GuardImpl, LoweredPosition, LoweredTriple, RuleShape};
 use super::reads::{ReadPattern, RuleReads};
-use crate::data::ShaclData;
+use crate::data::{GraphFilter, ShaclData, quads_for_pattern_ids};
 use crate::data_view::ShaclDatasetView;
 use crate::model::{rdf, sh};
 use crate::rules;
 use crate::shapes::Shapes;
 use crate::shapes::link::GrammarAdmittedShapes;
-use crate::term::{NamedNode, Term, Triple};
+use crate::term::{NamedNode, Term, Triple, term_id_to_native};
 
 mod group;
 
@@ -347,9 +347,8 @@ pub(crate) fn evaluate_from(
     stop: Option<&dyn purrdf_core::StopSignal>,
     original: Option<&RdfDataset>,
 ) -> Result<Inference, rules::RulesError> {
-    evaluate_shape::<4, RdfDataset, _>(set, admitted, options, reexecution, stop, || {
+    evaluate_shape::<4, RdfDataset, _, _>(set, admitted, options, reexecution, stop, || {
         let base = data.core_arc()?;
-        let triples = rules::base_triples(&base);
         Ok(PreparedRuleSource {
             data: Some(data),
             base: Some(Arc::clone(&base)),
@@ -357,16 +356,41 @@ pub(crate) fn evaluate_from(
                 || rules::OriginalRuleBase::View(data.core_view()),
                 rules::OriginalRuleBase::Dataset,
             )),
-            triples,
-            finish: move |inferred: &[[Term; 3]],
+            load: move |sink: &mut BaseSink<'_>| -> Result<_, rules::RulesError> {
+                for triple in base_triples(&base) {
+                    sink(triple)?;
+                }
+                Ok(
+                    move |inferred: &[[Term; 3]],
                           sources: &[[Term; 3]],
                           reifiers: &FastSet<Term>| {
-                let mut builder = RdfDatasetBuilder::new();
-                rules::push_projection(&mut builder, base.as_ref())?;
-                rules::publish_inference(builder, inferred, sources, reifiers)
+                        let mut builder = RdfDatasetBuilder::new();
+                        rules::push_projection(&mut builder, base.as_ref())?;
+                        rules::publish_inference(builder, inferred, sources, reifiers)
+                    },
+                )
             },
         })
     })
+}
+
+/// The base default-graph triples as owned terms — the RDF 1.2 statement layer
+/// included, as `r rdf:reifies <<( s p o )>>` and annotation rows — in the dataset's
+/// order, one at a time.
+fn base_triples(base: &RdfDataset) -> impl Iterator<Item = [Term; 3]> + '_ {
+    let statement_layer = base
+        .reifier_quads()
+        .chain(base.annotation_quads())
+        .filter(|quad| quad.g.is_none());
+    quads_for_pattern_ids(base, None, None, None, GraphFilter::DefaultGraph)
+        .chain(statement_layer)
+        .map(|quad| {
+            [
+                term_id_to_native(base, quad.s),
+                term_id_to_native(base, quad.p),
+                term_id_to_native(base, quad.o),
+            ]
+        })
 }
 
 /// Evaluate a checked parsed RL program directly over its graph-free read owner.
@@ -381,71 +405,80 @@ pub(crate) fn evaluate_triples(
 ) -> Result<Inference<TripleDataset>, rules::RulesError> {
     let shapes = Shapes::default();
     let admitted = GrammarAdmittedShapes::admit(&shapes).map_err(rules::RulesError::Shapes)?;
-    evaluate_shape::<3, TripleDataset, _>(
+    evaluate_shape::<3, TripleDataset, _, _>(
         set,
         admitted,
         options,
         Reexecution::Incremental,
         stop,
         || {
-            let mut builder = TripleDatasetBuilder::default();
-            let mut triples = Vec::new();
-            let rows = base
-                .quads()
-                .map(|row| (rules::RuleRow::Triple, row))
-                .chain(
-                    base.reifier_quads()
-                        .map(|row| (rules::RuleRow::Reifier, row)),
-                )
-                .chain(
-                    base.annotation_quads()
-                        .map(|row| (rules::RuleRow::Annotation, row)),
-                );
-            for (role, row) in rows {
-                let convert = |id| {
-                    crate::term::try_term_id_to_native(base, id).map_err(|error| {
-                        crate::error::ShapesError::from(purrdf_core::RdfDiagnostic::from(error))
-                    })
-                };
-                let triple = [convert(row.s)?, convert(row.p)?, convert(row.o)?];
-                rules::push_rule_row(&mut builder, &triple, role)?;
-                triples.push(triple);
-            }
             Ok(PreparedRuleSource {
                 data: None,
                 base: None,
                 original: None,
-                triples,
-                finish: move |inferred: &[[Term; 3]],
+                load: move |sink: &mut BaseSink<'_>| -> Result<_, rules::RulesError> {
+                    let mut builder = TripleDatasetBuilder::default();
+                    let rows = base
+                        .quads()
+                        .map(|row| (rules::RuleRow::Triple, row))
+                        .chain(
+                            base.reifier_quads()
+                                .map(|row| (rules::RuleRow::Reifier, row)),
+                        )
+                        .chain(
+                            base.annotation_quads()
+                                .map(|row| (rules::RuleRow::Annotation, row)),
+                        );
+                    for (role, row) in rows {
+                        let convert = |id| {
+                            crate::term::try_term_id_to_native(base, id).map_err(|error| {
+                                crate::error::ShapesError::from(purrdf_core::RdfDiagnostic::from(
+                                    error,
+                                ))
+                            })
+                        };
+                        let triple = [convert(row.s)?, convert(row.p)?, convert(row.o)?];
+                        rules::push_rule_row(&mut builder, &triple, role)?;
+                        sink(triple)?;
+                    }
+                    Ok(
+                        move |inferred: &[[Term; 3]],
                               sources: &[[Term; 3]],
                               reifiers: &FastSet<Term>| {
-                    rules::publish_inference(builder, inferred, sources, reifiers)
+                            rules::publish_inference(builder, inferred, sources, reifiers)
+                        },
+                    )
                 },
             })
         },
     )
 }
 
+/// Where the load of a rule source hands each base triple.
+type BaseSink<'s> = dyn FnMut([Term; 3]) -> Result<(), crate::error::ShapesError> + 's;
+
 /// Input and publication owners prepared only after rule/program validation.
-struct PreparedRuleSource<'a, F> {
+struct PreparedRuleSource<'a, L> {
     data: Option<&'a ShaclData>,
     base: Option<Arc<RdfDataset>>,
     original: Option<rules::OriginalRuleBase<'a>>,
-    triples: Vec<[Term; 3]>,
-    finish: F,
+    /// Hands every base triple to the sink, in the source's order and one at a time,
+    /// and returns the publication of the result.
+    load: L,
 }
 
 /// Evaluate the selected physical carrier through the same rule and guard engine.
-fn evaluate_shape<'a, const N: usize, D, F>(
+fn evaluate_shape<'a, const N: usize, D, L, F>(
     set: &RuleSet<'_>,
     admitted: GrammarAdmittedShapes<'_>,
     options: &rules::RuleOptions,
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
-    prepare: impl FnOnce() -> Result<PreparedRuleSource<'a, F>, rules::RulesError>,
+    prepare: impl FnOnce() -> Result<PreparedRuleSource<'a, L>, rules::RulesError>,
 ) -> Result<Inference<D>, rules::RulesError>
 where
     Arity<N>: RuleShape<N>,
+    L: FnOnce(&mut BaseSink<'_>) -> Result<F, rules::RulesError>,
     F: FnOnce(
         &[[Term; 3]],
         &[[Term; 3]],
@@ -533,19 +566,9 @@ where
             data,
             base,
             original,
-            triples: base_triples,
-            finish,
+            load,
         } = prepare()?;
 
-        // Every label this evaluation mints — a head blank node, a blank node an assignment
-        // computes, a data block's blank node standardized apart from the base graph ("rdf
-        // merge") — starts with a prefix no base-graph or data-block label starts with.
-        let mint_prefix = unused_label_prefix(
-            base_triples
-                .iter()
-                .chain(&set.data)
-                .flat_map(|triple| triple.iter()),
-        );
         let shapes_graph_iri = data
             .and_then(ShaclData::shapes_graph_iri)
             .map(ToOwned::to_owned)
@@ -561,16 +584,63 @@ where
             }
         }
         let shapes_graph_iri = shapes_graph_iri.filter(|_| shapes.shapes_dataset.quad_count() > 0);
+        // Every constant a clause mentions enters the store through its head or a probe, so
+        // each is registered with the codec first.
+        let codec = Codec::default();
+        for rule in &set.rules {
+            if let IrRuleBody::Elements(element_rule) = &rule.body {
+                register_constants(&codec, element_rule)
+                    .map_err(crate::error::ShapesError::Storage)?;
+            }
+        }
+        // The base graph enters the store one triple at a time: no second copy of it is
+        // held, only what the store and the codec keep of each term.
+        let mut edb = RuleStore::<N>::with_dictionary(TermInterner::default());
+        let mut labels = LabelPrefixes::default();
+        let mut base_reifies: FastMap<Term, bool> = FastMap::default();
+        let finish = load(&mut |triple: [Term; 3]| {
+            for term in &triple {
+                labels.see(term);
+            }
+            let [s, p, o] = codec
+                .triple(&triple)
+                .map_err(crate::error::ShapesError::Storage)?;
+            edb.insert_row(Arity::<N>::surface_row([
+                s.as_str(),
+                p.as_str(),
+                o.as_str(),
+            ]))
+            .map_err(crate::error::ShapesError::from)?;
+            if lowered.uses_base {
+                Arity::<N>::seed_base(&mut edb, [&s, &p, &o])
+                    .map_err(crate::error::ShapesError::from)?;
+            }
+            let [subject, predicate, object] = triple;
+            if matches!(&predicate, Term::NamedNode(p) if p.as_str() == rdf::REIFIES) {
+                *base_reifies.entry(subject).or_insert(false) |= matches!(object, Term::Triple(_));
+            }
+            Ok(())
+        })?;
+        if lowered.uses_base {
+            edb = Arity::<N>::capture_base(edb).map_err(crate::error::ShapesError::from)?;
+        }
+        let base_rows = edb.row_slots();
+        // Every label this evaluation mints — a head blank node, a blank node an assignment
+        // computes, a data block's blank node standardized apart from the base graph ("rdf
+        // merge") — starts with a prefix no base-graph or data-block label starts with.
+        for term in set.data.iter().flatten() {
+            labels.see(term);
+        }
+        let mint_prefix = labels.unused();
         let mut engine = Engine::<N> {
             shape: std::marker::PhantomData,
-            codec: Codec::default(),
+            codec,
             guards: lowered.guards,
             callback_failure: Cell::default(),
             base,
             original,
-            originals: FastSet::default(),
-            base_rows: 0,
-            base_reifies: FastMap::default(),
+            base_rows,
+            base_reifies,
             shapes: admitted,
             class_supplement: crate::engine::request_subclasses(shapes),
             shapes_graph_iri,
@@ -584,43 +654,6 @@ where
             reexecution,
             records: RefCell::new(FastMap::default()),
         };
-        // Every constant a clause mentions enters the store through its head or a probe, so
-        // each is registered with the codec first.
-        for rule in &set.rules {
-            if let IrRuleBody::Elements(element_rule) = &rule.body {
-                register_constants(&engine.codec, element_rule)
-                    .map_err(crate::error::ShapesError::Storage)?;
-            }
-        }
-        let mut edb = RuleStore::<N>::with_dictionary(TermInterner::default());
-        for triple in base_triples {
-            let [s, p, o] = engine
-                .codec
-                .triple(&triple)
-                .map_err(crate::error::ShapesError::Storage)?;
-            edb.insert_row(Arity::<N>::surface_row([
-                s.as_str(),
-                p.as_str(),
-                o.as_str(),
-            ]))
-            .map_err(crate::error::ShapesError::from)?;
-            if lowered.uses_base {
-                Arity::<N>::seed_base(&mut edb, [&s, &p, &o])
-                    .map_err(crate::error::ShapesError::from)?;
-            }
-            if matches!(&triple[1], Term::NamedNode(p) if p.as_str() == rdf::REIFIES) {
-                let quoted = matches!(triple[2], Term::Triple(_));
-                *engine
-                    .base_reifies
-                    .entry(triple[0].clone())
-                    .or_insert(false) |= quoted;
-            }
-            engine.originals.insert(triple);
-        }
-        if lowered.uses_base {
-            edb = Arity::<N>::capture_base(edb).map_err(crate::error::ShapesError::from)?;
-        }
-        engine.base_rows = edb.row_slots();
         for triple in &set.data {
             let triple = triple
                 .each_ref()
@@ -1155,8 +1188,6 @@ struct Engine<'r, 'a, const N: usize> {
     base: Option<Arc<RdfDataset>>,
     /// The raw input before projection, when the caller supplied one.
     original: Option<rules::OriginalRuleBase<'a>>,
-    /// The base graph's triples.
-    originals: FastSet<[Term; 3]>,
     /// The append boundary of the base graph in the store: every row below it is a base
     /// triple or its mirror. No base row is ever retracted, so every live row from it on
     /// was added by the evaluation.
@@ -1181,7 +1212,7 @@ struct Engine<'r, 'a, const N: usize> {
     /// Executions numbered so far, for blank-node minting.
     mints: Cell<u64>,
     /// The label prefix of every blank node an element rule mints (see
-    /// [`unused_label_prefix`]).
+    /// [`LabelPrefixes::unused`]).
     mint_prefix: String,
     /// The expected predicates of each layer.
     expectations: Vec<Vec<String>>,
@@ -1369,14 +1400,14 @@ where
     ) -> Result<Option<Rc<ShaclData>>, crate::error::ShapesError> {
         let rows = model.row_slots();
         let reifies = Term::NamedNode(NamedNode::from(rdf::REIFIES));
-        let mut triples = self.new_triples(model, view.rows)?;
+        // Rows from the view's boundary on: none is a base row.
+        let triples = self.new_triples(model, view.rows)?;
         if triples
             .iter()
             .any(|triple| triple[1] == reifies || triple.iter().any(rules::term_mentions_blank))
         {
             return Ok(None);
         }
-        triples.retain(|triple| !self.originals.contains(triple));
         // Each extension re-freezes the whole delta; a compaction re-freezes the whole
         // store. Once the extensions since the last compaction have cost as much as one
         // more would, compact instead: the rent-or-buy rule, which keeps the total within
@@ -1907,28 +1938,44 @@ fn rdf_triple_check(triple: &[Term; 3]) -> Result<(), InvalidPosition<&Term>> {
     Ok(())
 }
 
-/// A blank-node label prefix no label among `terms` (nested triple terms included)
-/// starts with: `srl-` lengthened with `x` until none does.
-fn unused_label_prefix<'t>(terms: impl Iterator<Item = &'t Term>) -> String {
-    fn labels<'t>(term: &'t Term, out: &mut Vec<&'t str>) {
+/// The blank-node label prefixes the terms seen so far rule out. A candidate prefix is
+/// `srl-` behind some number of `x`, and a label starts with at most one of them: the one
+/// with as many `x` as the label has in front.
+#[derive(Default)]
+struct LabelPrefixes {
+    /// The numbers of leading `x` a seen label has in front of `srl-`.
+    taken: FastSet<usize>,
+}
+
+impl LabelPrefixes {
+    /// Rule out the prefix each blank-node label of `term` starts with, nested triple
+    /// terms included.
+    fn see(&mut self, term: &Term) {
         match term {
-            Term::BlankNode(label) => out.push(label),
+            Term::BlankNode(label) => {
+                let stem = label.trim_start_matches('x');
+                if stem.starts_with("srl-") {
+                    self.taken.insert(label.len() - stem.len());
+                }
+            }
             Term::Triple(inner) => {
-                labels(&inner.subject, out);
-                labels(&inner.object, out);
+                self.see(&inner.subject);
+                self.see(&inner.object);
             }
             Term::NamedNode(_) | Term::Literal(_) => {}
         }
     }
-    let mut all = Vec::new();
-    for term in terms {
-        labels(term, &mut all);
+
+    /// A prefix no seen label starts with: `srl-` lengthened with `x` until none does.
+    fn unused(&self) -> String {
+        let mut leading = 0;
+        while self.taken.contains(&leading) {
+            leading += 1;
+        }
+        let mut prefix = "x".repeat(leading);
+        prefix.push_str("srl-");
+        prefix
     }
-    let mut prefix = String::from("srl-");
-    while all.iter().any(|label| label.starts_with(prefix.as_str())) {
-        prefix.insert(0, 'x');
-    }
-    prefix
 }
 
 /// A data-block term with its blank nodes standardized apart from the base graph's: the
@@ -2021,6 +2068,9 @@ where
         if marked.is_empty() {
             return Ok(Vec::new());
         }
+        // A reified triple goes only when the evaluation added it: one the base graph
+        // asserts stays, and one the store does not hold has nothing to delete.
+        let inferred: FastSet<&[Term; 3]> = added.iter().collect();
         let mut doomed: Vec<[Term; 3]> = Vec::new();
         for fact in &added {
             if !marked.contains(&fact[0]) {
@@ -2034,7 +2084,7 @@ where
                     Term::NamedNode(reified.predicate.clone()),
                     reified.object.clone(),
                 ];
-                if !self.engine.originals.contains(&triple) {
+                if inferred.contains(&triple) {
                     doomed.push(triple);
                 }
             }

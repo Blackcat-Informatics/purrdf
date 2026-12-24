@@ -2563,26 +2563,6 @@ pub(crate) fn push_projection(
     Ok(())
 }
 
-/// The base default-graph triples as owned terms — the RDF 1.2 statement layer
-/// included, as `r rdf:reifies <<( s p o )>>` and annotation rows — in the dataset's
-/// order.
-pub(crate) fn base_triples(base: &RdfDataset) -> Vec<[Term; 3]> {
-    let statement_layer = base
-        .reifier_quads()
-        .chain(base.annotation_quads())
-        .filter(|quad| quad.g.is_none());
-    quads_for_pattern_ids(base, None, None, None, GraphFilter::DefaultGraph)
-        .chain(statement_layer)
-        .map(|quad| {
-            [
-                term_id_to_native(base, quad.s),
-                term_id_to_native(base, quad.p),
-                term_id_to_native(base, quad.o),
-            ]
-        })
-        .collect()
-}
-
 /// Every subject of a `r rdf:reifies <<( s p o )>>` fact: the reifiers of the graph,
 /// whose other triples are their annotations.
 pub(crate) fn reifier_subjects<'t>(facts: impl Iterator<Item = &'t [Term; 3]>) -> FastSet<Term> {
