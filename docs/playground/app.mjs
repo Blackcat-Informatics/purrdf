@@ -401,11 +401,10 @@ async function doSerializeAll() {
         : null;
       grid.append(el("div", { class: "ser-card" }, [header, refusal, pre, comparison, diagnosticCode]));
     }
-    // Canonical form (the canonical line sequence) — the graph's deterministic identity.
     const canonCard = el("div", { class: "ser-card" }, [
       el("div", { class: "ser-head" }, [
-        el("h4", { localeText: ["canonical (line-sequence N-Quads)", "规范形式（逐行 N-Quads）"], class: "ser-title" }),
-        el("span", { class: "badge badge-ok", localeText: ["identity", "标识"] }),
+        el("h4", { localeText: ["Canonical N-Quads", "规范化 N-Quads"], class: "ser-title" }),
+        el("span", { class: "badge badge-info", localeText: ["quads only", "仅四元组"] }),
       ]),
       el("pre", { id: "ser-canonical", class: "code-out", text: res.canonical }),
     ]);
@@ -627,7 +626,7 @@ function renderDiff(a, b) {
   const onlyB = b.split("\n").filter((l) => l && !setA.has(l));
   if (onlyA.length === 0 && onlyB.length === 0) {
     container.append(
-      el("p", { class: "ask-result", localeText: ["Canonical forms are byte-identical.", "规范形式逐字节相同。"] }),
+      el("p", { class: "ask-result", localeText: ["The N-Quads lines match.", "N-Quads 各行相同。"] }),
     );
     return;
   }
