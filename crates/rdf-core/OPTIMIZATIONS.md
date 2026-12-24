@@ -54,7 +54,18 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Canonical labelling.** Both directions of the incidence graph use
   contiguous rows shared across initial searches. Splitting a cell moves only
   touched vertices. Untouched vertices keep their colour. The branch visit
-  order still comes from source identifiers.
+  order still comes from source identifiers. Lowering reuses one token
+  buffer for every line, and a dataset view also reuses one byte buffer for
+  every leaf. The line set copies out each line at its own length and each
+  new constant or node once. It stores a graph term that many rows carry
+  once. The fresh start of a component orders its lines by comparing their
+  tokens, so it builds no encoding. The twin test borrows each line as its
+  key. Each labelled line and each list of certificate entries is reserved
+  at its exact size, and the certificate of a component moves into the
+  result. Labelling a view of 51,153 quads takes 325,419 allocations and
+  requests 52,541,898 bytes when a few components hold most lines. It takes
+  1,569,423 allocations and requests 157,176,578 bytes when 17,051 small
+  components hold them.
 - **Pack dictionaries.** The encoder stores scalar text in one arena and
   represents nested terms by child ids. Equal child tuples share an identity.
   A sorted sequence of tuples already gives canonical order. For unordered
@@ -131,9 +142,9 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   value quads, with no frozen copy of the view first. `canonical_relabel` and
   `RdfDataset::flat_default_graph_quads` delegate to them. With one removal and
   32 additions to a 4,608-row base, relabelling the view directly requests
-  7,582,751 bytes in 70,719 allocations. Freezing first and relabelling the
-  copy requests 8,756,385 bytes in 70,955 allocations. Both paths retain
-  351,694 bytes. Labelling alone takes 70,045 allocations on either input.
+  5,134,147 bytes in 20,705 allocations. Freezing first and relabelling the
+  copy requests 6,181,749 bytes in 20,941 allocations. Both paths retain
+  351,694 bytes. Labelling alone takes 20,031 allocations on either input.
 - **Consume the input of a canonical relabel.**
   `ir::canon::canonical_relabel_consuming` takes the dataset by value and
   returns what `ir::canon::canonical_relabel` returns, byte for byte. It copies
@@ -158,6 +169,9 @@ above, and `cargo bench -p purrdf-core --bench consuming_relabel_alloc` for the
 peak of a borrowing relabel against a consuming one. For the table, run `cargo bench -p purrdf-core --bench core_counts -- --counts`
 at its default size of 256. The chain row uses
 `PURRDF_LABELLING_COUNT_NODES=10000 cargo bench -p purrdf-core --bench canonical_labelling -- --counts chain`.
+The dataset-view figures of the canonical labelling are the rows
+`view_repeated_terms` and `view_small_components` of
+`cargo bench -p purrdf-core --bench canonical_labelling`.
 For the consuming fold and composite view use `PURRDF_CORE_ROWS=4096`
 with `core_counts -- --counts consume compose`.
 For visibility use `cargo bench -p purrdf-core --bench source_change_counts -- --counts removal_visibility`.
@@ -175,7 +189,7 @@ Inputs are ready before measurement. Instruction counts are medians of three run
 | Consume a term 4,096 levels deep | 24 | 393,096 | 1,147,012 | 5,138,557 |
 | Compose two copies of 4,096 rows | 42 | 1,247,452 | 763,024 | 11,077,192 |
 | Check removal visibility for 2,048 rows | 50,866 | 10,531,304 | 4,325,059 | 259,642,081 |
-| Label 10,000 nested triple terms | 551,991 | 68,648,294 | 27,489,341 | 412,584,470 |
+| Label 10,000 nested triple terms | 220,319 | 43,268,487 | 23,624,005 | 295,842,993 |
 | Register 256 distinct origins | 307 | 54,812 | 29,512 | 289,823 |
 | Register 256 origins across four identities | 266 | 2,620 | 29,004 | 196,257 |
 | Resolve 256 linked imports listed twice | 2,588 | 288,879 | 162,246 | 2,999,227 |
