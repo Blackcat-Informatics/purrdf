@@ -2038,3 +2038,40 @@ fn a_partial_load_mints_the_labels_of_a_full_load() {
     assert_eq!(partial.lines().count(), 2 * COUNT, "{partial}");
     assert_eq!(partial, inferred(&full));
 }
+
+/// The join steps of an evaluation, and so the least join-step limit it completes under, do
+/// not depend on how much of the base graph the rule store holds. Here no base row has a
+/// predicate a rule reads, and the rule that joins runs before the rule that supplies its
+/// rows. A third rule that can read every triple makes the store hold them all; no term is
+/// its subject, so it matches no row and takes no join step.
+#[test]
+fn a_partial_load_takes_the_join_steps_of_a_full_load() {
+    let partial = format!(
+        "PREFIX : <{EX}>\nRULE {{ ?x :d3 ?z }} WHERE {{ ?x :d1 ?y . ?y :d2 ?z }}\nRULE {{ :a :d1 :b . :b :d2 :c }} WHERE {{ }}\n"
+    );
+    let full = format!("{partial}RULE {{ ?o :never ?p }} WHERE {{ :absent ?p ?o }}\n");
+    let base = format!("{PREFIXES}\nex:s ex:unread ex:o , ex:p , ex:q .");
+    let base = parse_turtle_to_dataset(&base, None).expect("the base parses");
+    let run = |document: &str, options: &srl::InferOptions| {
+        let document = srl::parse_and_check(document, None).expect("checks");
+        srl::infer(&document, &base, options)
+    };
+    let outcome = |document: &str| {
+        let inference = run(document, &srl::InferOptions::default()).expect("evaluates");
+        let steps = inference.usage().join_steps();
+        let limited = |steps| {
+            let options = srl::InferOptions::default().with_max_join_steps(steps);
+            run(document, &options).map(|inference| inference.inferred_ntriples())
+        };
+        assert_eq!(
+            limited(steps).expect("completes at its own count"),
+            inference.inferred_ntriples()
+        );
+        let refusal = limited(steps - 1)
+            .expect_err("refused one step below it")
+            .to_string();
+        assert!(refusal.contains("the join-step limit"), "{refusal}");
+        (inference.inferred_ntriples(), *inference.usage(), refusal)
+    };
+    assert_eq!(outcome(&partial), outcome(&full));
+}

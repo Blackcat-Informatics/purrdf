@@ -14,6 +14,11 @@
 //! rule set's constants and data blocks name, are numbered in that same order before
 //! any row is inserted.
 //!
+//! The evaluation counts join steps by what is new to a rule since it last ran, and takes
+//! everything for new to a rule that last ran on a store without a row. So where a body
+//! reads the store and no base row has a predicate one reads, the store receives the first
+//! base row: it starts without a row only where a full load would.
+//!
 //! [`Lowered::base_reads`]: crate::srl::lower::Lowered::base_reads
 
 use std::collections::BTreeSet;
@@ -122,9 +127,22 @@ const NUMBERED: u8 = 1 << 2;
 pub(super) struct Selection {
     /// The predicates whose rows it receives.
     loaded: FastSet<TermId>,
+    /// The one row it receives where no base row has such a predicate and a body reads the
+    /// store.
+    first: Option<QuadIds>,
     /// Whether a body reads the store at all, and so can observe the order of its rows.
     /// The rows can all be derived or from a data block: `loaded` may be empty.
     ordered: bool,
+}
+
+impl Selection {
+    /// Whether the store receives this row.
+    fn holds(&self, row: &QuadIds) -> bool {
+        self.loaded.contains(&row.p)
+            || self
+                .first
+                .is_some_and(|first| (first.s, first.p, first.o) == (row.s, row.p, row.o))
+    }
 }
 
 /// The rows of `base` the store receives when its bodies read the predicates `reads`, or
@@ -139,9 +157,17 @@ pub(super) fn selection(base: &RdfDataset, reads: &BTreeSet<String>) -> Option<S
         total += 1;
         left_out += usize::from(!loaded.contains(&row.p));
     }
+    let ordered = !reads.is_empty();
+    let first = if ordered && left_out == total {
+        rows(base).next()
+    } else {
+        None
+    };
+    left_out -= usize::from(first.is_some());
     (left_out > 0 && left_out >= total / LEFT_OUT_SHARE).then_some(Selection {
         loaded,
-        ordered: !reads.is_empty(),
+        first,
+        ordered,
     })
 }
 
@@ -149,7 +175,7 @@ pub(super) fn selection(base: &RdfDataset, reads: &BTreeSet<String>) -> Option<S
 /// `base_reifies` what a full load would.
 pub(super) fn load<const N: usize>(
     base: &Arc<RdfDataset>,
-    Selection { loaded, ordered }: &Selection,
+    selection: &Selection,
     data: &[[Term; 3]],
     codec: &Codec,
     labels: &mut LabelPrefixes,
@@ -185,6 +211,7 @@ where
         .chain(statements)
     {
         row_count += 1;
+        let held = selection.holds(&row);
         for id in [row.s, row.p, row.o] {
             let role = &mut roles[id.index()];
             if *role & SEEN == 0 {
@@ -204,7 +231,7 @@ where
                     labels.see(&term_id_to_native(&**base, id));
                 }
             }
-            if loaded.contains(&row.p) {
+            if held {
                 *role |= NEEDED;
             }
         }
@@ -222,7 +249,7 @@ where
     // Numbering a term also registers it with the codec, which decodes the terms of the
     // derived rows.
     let mut interner = TermInterner::default();
-    if *ordered {
+    if selection.ordered {
         for constant in codec.terms.borrow().keys() {
             if let Some(id) = facts.term(constant) {
                 roles[id.index()] |= NEEDED;
@@ -248,9 +275,9 @@ where
         }
     }
     let mut store = RuleStore::<N>::with_dictionary(interner);
-    if !loaded.is_empty() {
+    if !selection.loaded.is_empty() || selection.first.is_some() {
         let mut spelled = [String::new(), String::new(), String::new()];
-        for row in rows(base).filter(|row| loaded.contains(&row.p)) {
+        for row in rows(base).filter(|row| selection.holds(row)) {
             for (text, id) in spelled.iter_mut().zip([row.s, row.p, row.o]) {
                 text.clear();
                 write_term_id(base, id, text)?;

@@ -73,7 +73,9 @@ where
     /// one needs its row inserted instead. Insert every held input fact first; an
     /// insertion of a withheld fact afterwards is an insertion of a duplicate. Rows are
     /// enumerated by term number, so a program that observes the order needs the terms
-    /// interned in the order a store of all the facts would intern them.
+    /// interned in the order a store of all the facts would intern them. A rule that last
+    /// ran on a store without a row takes every row for new, so join steps equal those of
+    /// a store of all the facts only where this one starts with a row too.
     #[must_use]
     pub fn with_withheld(
         mut self,

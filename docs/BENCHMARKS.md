@@ -145,6 +145,9 @@ simply not narrated here:
 - `crates/shapes/benches/srl_closure.rs` — SPARQL 1.2 RL transitive closure
   through the public text API: the parse-and-check of the closure program, and
   `srl::infer` over chains of increasing length.
+- `crates/shapes/benches/rules_base_load.rs` — allocation traffic and time of rule
+  sets that read little of their base graph: validation with and without the rules
+  regime, and a join whose results are new or already in the base graph.
 - `crates/shapes/benches/shacl_product_reuse.rs` — the prepared-shapes product,
   phase by phase: the cold parse-and-prepare path a product replaces, the
   producer's encode, the three restore tiers (structural open, memo admit,
@@ -692,6 +695,7 @@ here.
 | `crates/shapes/benches/schema_surface.rs` | canonical-identity-keyed shaped-only compilation and sparse/dense/restricted/shared-restriction ontology-complete class/property relation, class-expression manifest, and JSON Schema/OpenAPI emission, up to a 4,000-deep subclass chain and a 50,000-class tree. |
 | `crates/shapes/benches/schema_surface_alloc.rs` | Allocation calls, requested, retained and peak bytes of the schema coverage relation on a generated ontology of 2,132 classes, 814 properties and 3,258 restrictions fanned out over a class tree: the dense report, the sparse report, the relation-only build, and a dense request refused by a memory limit. |
 | `crates/shapes/benches/srl_closure.rs` | SPARQL 1.2 RL transitive closure: parse-and-check of the closure program, then `srl::infer` over chains of 16, 64, and 128 `:link` edges, asserting the `n(n + 1)/2` inferred triples. |
+| `crates/shapes/benches/rules_base_load.rs` | Allocation calls, requested and peak bytes, and time over base graphs of 100,000 and 300,000 triples: validation without the rules regime and with a rule that reads no base triple, and a join over a tenth of the base graph that derives nine tenths of its size, once as new triples and once as triples it holds. |
 | `crates/shapes/benches/shacl_product_reuse.rs` | Prepared-shapes product phases reported separately: cold parse-and-prepare, producer encode, structural open, memo admit, memo-free rebuild, the reusable class-catalog derivation, per-dataset binding, and evaluation. Report-only; no ratio or threshold is asserted. |
 | `crates/shapes/benches/shacl_product_alloc.rs` | Allocation calls, requested bytes, retained-byte deltas, and live-byte high-water deltas for those same prepared-shapes-product phases, plus the encoded artifact's byte length. |
 | `crates/shapes/benches/shared_views.rs` | Native/shared view validation and named-graph view construction; matched compatibility/complete Core and SELECT cold binding and warm reporting over 128 focus nodes, with product restoration outside cold-bind timing. |

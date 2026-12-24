@@ -18,14 +18,18 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
-- Rule evaluation no longer copies the base graph. Validation under
-  `sh:entailment sh:RulesEntailment` reads the data graph itself with the inferred
-  triples as a delta over it, and the rule store holds only the base triples a rule
-  body can read. The rule store still holds the whole graph when a body has a variable
-  predicate or reads the base graph by name, when a computed term can reach a row a
-  body reads or a later pattern, and in `srl::infer_triples`. A rule set whose answers depend on
-  the order of its solutions, such as one that mints blank nodes, still reads a frozen
-  copy of the graph, so its inference is unchanged.
+- Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
+  read it with the inferred triples: it reads the data graph itself with those triples as
+  a delta over it. While rules run, a SHACL rule reads the growing graph the same way,
+  unless the answers of its rule set depend on the order of its solutions, as where a
+  rule mints blank nodes. Such a set still reads a frozen copy, so its inference is
+  unchanged. `srl::infer` and `rules::infer` still return a dataset that is a frozen copy
+  of the whole base graph with the inferred triples.
+- The rule store no longer receives every base triple. It holds those a rule body can
+  read, or one base triple where the base graph has none of them. It still holds the
+  whole graph when a body has a variable predicate or reads the base graph by name, when
+  a computed term can reach a row a body reads or a later pattern, when fewer than one
+  triple in eight would stay out, and in `srl::infer_triples`.
 - One result under `sh:RulesEntailment` differs. A constraint query that selects by an
   order it leaves open, for example with `LIMIT` and no `ORDER BY`, now follows the term
   numbering of the data graph, as it does without the regime. State an `ORDER BY` where

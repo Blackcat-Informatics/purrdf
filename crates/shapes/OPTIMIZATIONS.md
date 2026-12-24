@@ -50,12 +50,13 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 - **Semi-naive rules.** `srl::infer` evaluates a recursive rule by per-rule deltas, and skips
   a decomposition anchored at an atom that gained no row (`benches/srl_closure.rs`).
 - **Partial rule store.** The rule store receives only the base rows whose predicate a rule
-  body reads. The frozen base graph answers for the other rows, and the limits and the usage
-  count them as stored. The whole graph is loaded when a body has a variable predicate or
-  reads the base graph by name, when a computed term can reach a row a body reads or a later
-  pattern, and when fewer than one row in eight would stay out. `srl::infer_triples` always
-  loads the whole graph. `benches/rules_base_load.rs` reports time and allocations for a rule
-  that reads no base row, and for a join that derives nine tenths of the base size.
+  body reads, or the first base row where no base row has such a predicate. The frozen base
+  graph answers for the other rows, and the limits and the usage count them as stored. The
+  whole graph is loaded when a body has a variable predicate or reads the base graph by name,
+  when a computed term can reach a row a body reads or a later pattern, and when fewer than
+  one row in eight would stay out. `srl::infer_triples` always loads the whole graph.
+  `benches/rules_base_load.rs` reports time and allocations for a rule that reads no base
+  row, and for a join that derives nine tenths of the base size.
 - **Shared base graph under the rules regime.** Validation under `sh:RulesEntailment` reads the
   data graph itself with the inferred triples as a delta over it. A SHACL rule reads the same
   way when every rule of the set answers by the graph as a set of triples. A rule set that
