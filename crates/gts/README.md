@@ -165,8 +165,12 @@ to establish the registry of its members. Use `read_with_file_outcome`
 for that check even when the core read reports no nested files.
 `read_state` describes the selected run alone.
 Use `snapshot_projection` to check the source before replay and labelling.
-An earlier opener also fails the canonical header check. A sparse
-answer describes only the requested range and cannot validate a file.
+For a historical canonical claim the reader compares registry 1 and 2
+headers against the registry 1 construction. A registry 2 claim differs
+at the header. The storage check uses the original opener and frame
+chain, so storage can verify even when the header differs. Neither
+comparison grants authority to write a segment.
+A sparse answer describes only the requested range and cannot validate a file.
 Before publishing a canonical file, ensure that both the active and
 recovery validators accept registry 3. Keep the original bytes and trust
 evidence until the replacement passes validation. Verify its own root
@@ -677,6 +681,14 @@ For a claimed canonical form, the segment report compares ordinary
 frames and item placement against the canonical construction. It checks
 the stored labels as a renaming of its own fold, compares the eligible
 index digest, and reports the first difference.
+
+Call `SignatureInputs::with_marks` for a whole read or call
+`forward::Stream::honour_marks` before feeding bytes to apply hostile
+marks. A scope mark limits its frames and the labelling of its own fold
+and the file. A placed byte target limits file labelling and the own
+folds whose frames overlap the range. It leaves frame checks unchanged.
+Forward reads apply scope limits to payloads and formed terms. Sparse
+access ignores marks. The default is to ignore them on every access.
 
 The portable reader reports `EncoderNotHeld` when the storage comparison
 would otherwise run. A host with the exact

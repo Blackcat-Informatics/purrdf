@@ -11,7 +11,6 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-use purrdf_core::StopSignal;
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError};
@@ -39,16 +38,18 @@ use super::{
 };
 use crate::{FastMap, model::Graph};
 
+mod append;
 #[cfg(test)]
 mod append_tail_tests;
+pub(super) use append::{check_append_registry, read_for_append};
 pub(super) mod blob;
 pub(in crate::v2) mod bundle;
 pub use bundle::{BundleCheck, BundleWriteProblem, NestedBundleRead};
 mod entry;
 pub use entry::{
-    read_core_with_dispatch, read_core_with_file_outcome, read_profile_with_dispatch,
-    read_second_only_with_file_outcome, read_second_profile, read_v2_with_failed_source,
-    read_with_file_outcome,
+    read_core_with_dispatch, read_core_with_failed_source, read_core_with_file_outcome,
+    read_profile_with_dispatch, read_second_only_with_file_outcome, read_second_profile,
+    read_v2_with_failed_source, read_with_file_outcome,
 };
 mod error_inspection;
 pub(in crate::v2) mod file_findings;
@@ -118,8 +119,8 @@ pub(super) use references::VisibilityProgress;
 pub use report_file::ForwardSegmentReport;
 pub use report_frame::{FrameRecordFinding, FrameRecordParts, PayloadDamageReason};
 use resync::PastChecks;
-pub(super) use resync::past_outcome;
-pub use resync::{ResyncOpener, ResyncPast, ResyncReach};
+pub use resync::{MarkLimits, ResyncOpener, ResyncPast, ResyncReach};
+pub(super) use resync::{MarkedFolds, ScopeTotal, past_outcome};
 pub use state::StateFold;
 use state::{RunStart, StateSource};
 
@@ -273,12 +274,6 @@ pub struct ReadLabellingLimits {
     pub lines_per_fold: u64,
     /// Cumulative labelled weight across the own folds and the file fold.
     pub bytes_per_read: u64,
-    // A whole read walks every fold with the limit `2^64 - 1`: no walk limit is
-    // offered, because a lower one would refuse folds the capacity of the
-    // result does not state. The work of the read is bounded by the whole-read
-    // labelling credit `ReadLimits::work.labelling_units` ([`ReadWork`]), whose
-    // default is the finite `2^40`, chosen against the defaults of
-    // `lines_per_fold` (`2^26`) and `bytes_per_read` (`2^37`) of this type.
 }
 
 impl Default for ReadLabellingLimits {
@@ -529,6 +524,7 @@ pub struct RdfGraph<'a> {
     labelling_size: Option<u128>,
     read_labelling: Option<Box<ReadContentLabelling>>,
     pub(super) append_tail: AppendReadTail,
+    recovery_unchecked: bool,
     whole_read_charge: WholeReadCharge,
     whole_read_limits: ReadLimits,
     orphan_close: Option<Box<orphan::ClosingPrefix>>,
@@ -654,6 +650,16 @@ impl RdfGraph<'_> {
     #[must_use]
     pub const fn labelling_size(&self) -> Option<u128> {
         self.labelling_size
+    }
+
+    #[cfg(test)]
+    pub(in crate::v2) fn single_dictionary_candidates(
+        reservation: &super::TermReservation<'_>,
+        decoded: &super::DecodedTerms<'_>,
+    ) -> u128 {
+        let mut size = LabellingSize::default();
+        size.terms(reservation, decoded).unwrap();
+        size.size(0)
     }
 
     /// The canonical and labelling report collected with the read's limits.
@@ -807,8 +813,7 @@ pub fn read_with_signature_inputs<'a>(
             if let ReadGraph::Second(graph) = &mut result {
                 graph.whole_read_charge.cryptographic_units += evidence.key_input_spent;
             }
-            let result =
-                label_and_evaluate_profiles(result, limits, signatures.stop(), bytes.len())?;
+            let result = label_and_evaluate_profiles(result, limits, signatures, bytes.len())?;
             return evaluate_bundle(result, limits, signatures, None);
         }
     };
@@ -837,7 +842,7 @@ pub fn read_with_signature_inputs<'a>(
     if let ReadGraph::Second(graph) = &mut result {
         graph.whole_read_charge.cryptographic_units += evidence.key_input_spent;
     }
-    let result = label_and_evaluate_profiles(result, limits, signatures.stop(), bytes.len())?;
+    let result = label_and_evaluate_profiles(result, limits, signatures, bytes.len())?;
     evaluate_bundle(result, limits, signatures, None)
 }
 
@@ -917,6 +922,7 @@ fn evaluate_bundle<'a>(
 enum SelectionCapture {
     #[default]
     None,
+    Registry,
     SummaryRows,
     Substrings,
     SourceIndexes(binding_sources::SourceFamilies),
@@ -974,33 +980,6 @@ fn complete_whole_file<'a, 'keys>(
             bundle::evaluate(graph, &mut limits, signatures, sealing, readers)?;
     }
     Ok(result)
-}
-
-// Appending needs the original fold and tail observations, not Bundle traversal.
-pub(super) fn read_for_append<'a, 'keys>(
-    extended: &'a [u8],
-    length: usize,
-    limits: ReadLimits,
-    signatures: &'keys SignatureInputs<'keys>,
-    sealing: Option<&'a super::sealing::SealingInputs>,
-    source_failure: Option<SourceReadFailure>,
-) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
-    let append_extension =
-        (source_failure.is_none() && length != extended.len()).then_some(extended);
-    let evidence = InitialReadEvidence {
-        source_failure,
-        readers: report_header::ReaderClaim::SecondOnly,
-        append_extension,
-        ..InitialReadEvidence::default()
-    };
-    file_outcome_with_evidence(
-        &extended[..length],
-        limits,
-        signatures,
-        sealing,
-        evidence,
-        None,
-    )
 }
 
 fn shallow_file_outcome<'a, 'keys>(
@@ -1095,6 +1074,7 @@ fn file_outcome_with_evidence<'a, 'keys>(
     let header = report_header::ReportHeader {
         readers,
         read: limits.second_generation,
+        marks: signatures.marks.copied(),
         labelling,
         work,
         signatures,
@@ -1169,7 +1149,7 @@ fn read_and_label<'a>(
         ReadGraph::First(_) => 0,
     };
     let input_length = bytes.len() + extra;
-    let mut result = label_and_evaluate_profiles(result, limits, signatures.stop(), input_length)?;
+    let mut result = label_and_evaluate_profiles(result, limits, signatures, input_length)?;
     if let ReadGraph::Second(graph) = &mut result {
         graph.whole_read_charge.cryptographic_units += evidence.key_input_spent;
     }
@@ -1179,12 +1159,13 @@ fn read_and_label<'a>(
 fn label_and_evaluate_profiles<'a>(
     mut result: ReadGraph<'a>,
     limits: ReadLimits,
-    stop: Option<&dyn StopSignal>,
+    signatures: &SignatureInputs<'_>,
     input_length: usize,
 ) -> Result<ReadGraph<'a>, ReadError> {
     if let ReadGraph::Second(graph) = &mut result {
         graph.whole_read_limits = limits;
     }
+    let stop = signatures.stop();
     let labelling = limits.labelling.or_else(|| {
         matches!(&result, ReadGraph::Second(graph) if bundle::reporting_segment(graph).is_some())
             .then(ReadLabellingLimits::default)
@@ -1203,7 +1184,11 @@ fn label_and_evaluate_profiles<'a>(
             LabellingCapacity::new(fold_limits.lines_per_fold, fold_limits.bytes_per_read)
                 .with_credit(credit, stop);
         let report = graph
-            .label_read(Limit::new(u64::MAX), &mut capacity)
+            .label_read_with_marks(
+                Limit::new(u64::MAX),
+                &mut capacity,
+                signatures.marks.copied(),
+            )
             .map_err(|cause| {
                 let offset = match &cause {
                     ReadLabellingError::Segment(error) => error.offset,
@@ -1785,7 +1770,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             state_commit_witness: None,
             visibility: VisibilityProgress::default(),
             skipped_registry: None,
-            payload: PayloadBudget::new(capacity.payload),
+            payload: {
+                let mut budget = PayloadBudget::new(capacity.payload);
+                budget.marks = signature_inputs.marks.copied();
+                budget
+            },
             past: PastChecks::new(capacity.payload.decoded_bytes_per_read),
             formed: FormedBudget::new(capacity.formed_bytes),
             items: 0,
@@ -1822,6 +1811,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         match capture {
             SelectionCapture::None | SelectionCapture::Substrings => {}
+            SelectionCapture::Registry => self.payload.recovery_only(),
             SelectionCapture::SummaryRows => self.graph.summary_rows = Some(Vec::new()),
             SelectionCapture::SourceIndexes(family) => {
                 self.graph.source_indexes = Some((family, Vec::new()));
@@ -2081,10 +2071,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     }
 
     fn note_unchecked_recovery(&mut self, start: usize, end: usize) {
-        if start < end
-            && let Some(proof) = &mut self.proof_observation
-        {
-            proof.recovery_unchecked = true;
+        if start < end {
+            self.graph.recovery_unchecked = true;
+            if let Some(proof) = &mut self.proof_observation {
+                proof.recovery_unchecked = true;
+            }
         }
     }
 
@@ -2269,6 +2260,35 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             let detached = segment
                 .verifier
                 .resume_parity(candidate.anchor, &candidate.table)?;
+            // The scan selects the parity item and charges THE TOTAL before
+            // the scope judges it. P7 §1.3 keeps its fold at not_content.
+            let refusal = self
+                .payload
+                .admit_scope(
+                    [
+                        candidate.decoded_length,
+                        candidate.content_length,
+                        candidate.signatures_length,
+                    ],
+                    candidate.decoded_length,
+                )
+                .err();
+            let payload = if let Some(reason) = refusal {
+                super::fields::push(
+                    &mut self.graph.frame_wire_findings,
+                    FrameWireFindings {
+                        segment: segment.file_ordinal,
+                        position: segment.parity.item_count(),
+                        malformed: None,
+                        unknown_type: None,
+                        payload: Some(super::forward::PayloadVerdict::Unchecked(reason)),
+                    },
+                )?;
+                PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity)
+            } else {
+                PayloadOutcome::Verified
+            };
+
             self.retain_frame_wire(FrameWireResult {
                 class: super::link::FrameClass::Transparent,
                 closing_index: false,
@@ -2291,7 +2311,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     stored_payload_length: Some(candidate.decoded_length),
                 },
                 link: LinkState::Linked,
-                payload: PayloadOutcome::Verified,
+                payload,
                 stored: None,
                 fold: FrameFold::NotContent,
             })?;
@@ -2302,9 +2322,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             segment.parity.observe(
                 offset,
                 offset + candidate.payload_end,
-                ParityCheck::Table {
-                    table: candidate.table,
-                    payload_damaged: false,
+                match refusal {
+                    Some(reason) => ParityCheck::Unchecked(reason),
+                    None => ParityCheck::Table {
+                        table: candidate.table,
+                        payload_damaged: false,
+                    },
                 },
             )?;
             super::fields::push(
@@ -2421,6 +2444,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         items_at_opener: u64,
     ) -> Result<Option<Segment<'a>>, ReadError> {
         let offset = extent.start;
+        let scope = self.payload.begin_scope(header, &mut self.formed);
+        self.rebuilt.begin_scope(scope);
         let registry = header.registry_version();
         let file_ordinal = self.next_segment_ordinal();
         if !self.stop_after_segment
@@ -3472,6 +3497,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         payload: ObservedPayload::of(&f.checked.payload.state),
                     }),
                 };
+                self.payload.at_frame(
+                    segment.verifier.next_term(),
+                    segment.summaries.summary_window(position),
+                );
                 let checked = envelope
                     .check_prepared_with(&wire, &mut self.payload, &targets)
                     .map_err(|error| ReadError {

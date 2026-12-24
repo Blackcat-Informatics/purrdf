@@ -1009,6 +1009,45 @@ fn stop_stages(file: &SealedAndSigned, sealing: &SealingInputs) -> Vec<StageTag>
     stages
 }
 
+/// A scanned opener and all its following frames first appear inside one
+/// complete lost byte string. The later opening precedes the earlier
+/// signature only when the records first appear at the same boundary.
+#[test]
+fn a_recovered_segment_debits_all_openings_before_its_first_signature() {
+    use purrdf_gts::v2::SegmentWriter;
+    let mut source = SealedAndSigned::repeated();
+    let sealing = source.sealing();
+    let before_signature = (0..1 << 12)
+        .find(|&credit| {
+            source.forward(&[], credit, &sealing).stop == Some(StageTag::SignatureVerification)
+        })
+        .unwrap();
+    let mut prefix = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let at = prefix.len() as u64 + 3;
+    let mut body = SegmentWriter::append_resync(
+        Vec::new(),
+        at,
+        std::num::NonZeroUsize::MIN,
+        |bytes, opener| {
+            bytes.extend_from_slice(opener);
+            Ok(at + opener.len() as u64)
+        },
+    )
+    .unwrap()
+    .into_inner();
+    body.extend_from_slice(&source.wire);
+    cbor::head::write_bytes(&mut prefix, &body).unwrap();
+    assert_eq!(prefix.len() - body.len(), at as usize);
+    source.wire = prefix;
+    for cuts in [&[][..], &[at as usize, source.wire.len() - 1]] {
+        assert_eq!(
+            source.forward(cuts, before_signature, &sealing).stop,
+            Some(StageTag::SealedOpening)
+        );
+        assert_eq!(source.forward(cuts, 1 << 12, &sealing).stop, None);
+    }
+}
+
 /// A boundary that decides two frames makes the openings of both before the
 /// signature checks of either, in frame order: a held signed commit that the
 /// next frame heals is verified after that sealed frame opens, and before the

@@ -324,12 +324,48 @@ impl<'a> RdfGraph<'a> {
         limit: Limit,
         capacity: &mut LabellingCapacity<'_>,
     ) -> Result<ReadContentLabelling, ReadLabellingError> {
+        self.label_read_with_marks(limit, capacity, None)
+    }
+    pub(super) fn label_read_with_marks(
+        &self,
+        limit: Limit,
+        capacity: &mut LabellingCapacity<'_>,
+        marks: Option<super::MarkLimits>,
+    ) -> Result<ReadContentLabelling, ReadLabellingError> {
         let mut segments = Vec::new();
         segments
             .try_reserve_exact(self.segment_durability.len() + self.skipped_segments.len())
             .map_err(ReadLabellingError::Resource)?;
         let file = if self.labelling_size().is_some() {
-            self.label_read_folds(limit, capacity, &mut segments)?
+            let marked = if marks.is_some() {
+                self.marked_folds().map_err(ReadLabellingError::Segment)?
+            } else {
+                super::read::MarkedFolds::default()
+            };
+            let walk = |ordinal: Option<u64>| {
+                if ordinal.map_or_else(
+                    || marked.any(),
+                    |n| {
+                        marked.any()
+                            && marked.covers(
+                                n,
+                                self.frame_wire
+                                    .binary_search_by_key(&n, |frame| frame.segment)
+                                    .is_ok(),
+                            )
+                    },
+                ) {
+                    let limits = marks.unwrap_or_default();
+                    (
+                        Limit::new(limits.labelling_units),
+                        limits.labelled_lines,
+                        limits.labelled_bytes,
+                    )
+                } else {
+                    (limit, u64::MAX, u64::MAX)
+                }
+            };
+            self.label_read_folds(walk, capacity, &mut segments)?
                 .map(Some)
         } else {
             let mut claims = self.claimed_segments.iter().copied().peekable();
@@ -354,7 +390,7 @@ impl<'a> RdfGraph<'a> {
 
     fn label_read_folds(
         &self,
-        limit: Limit,
+        walk: impl Fn(Option<u64>) -> (Limit, u64, u64),
         capacity: &mut LabellingCapacity<'_>,
         segments: &mut Vec<SegmentContentLabelling>,
     ) -> Result<Result<ContentLabelling, ContentLabellingRefusal>, ReadLabellingError> {
@@ -365,8 +401,11 @@ impl<'a> RdfGraph<'a> {
         let mut checks = Vec::new();
         self.for_segment_folds(None, |segment, fold| {
             let before = capacity.remaining_credit();
+            let (walk, lines, weight) = walk(Some(segment.ordinal));
             let labelled = read_labelling(
-                fold.label_scoped(limit, capacity, Some(0)),
+                capacity.with_input_limits(lines, weight, |capacity| {
+                    fold.label_scoped(walk, capacity, Some(0))
+                }),
                 StageTag::OwnFoldLabelling,
             )?;
             if let (true, Some(before), Some(after)) =
@@ -405,7 +444,12 @@ impl<'a> RdfGraph<'a> {
             });
             Ok(())
         })?;
-        let file = read_labelling(self.label_content(limit, capacity), StageTag::FoldLabelling)?;
+        let (walk, lines, weight) = walk(None);
+        let file = read_labelling(
+            capacity
+                .with_input_limits(lines, weight, |capacity| self.label_content(walk, capacity)),
+            StageTag::FoldLabelling,
+        )?;
         for units in checks {
             match capacity.charge_repeat::<io::Error>(units) {
                 Ok(()) => {}
@@ -560,6 +604,25 @@ impl<'a> RdfGraph<'a> {
                 .iter()
                 .any(|finding| finding.opaque_term)
     }
+}
+
+#[cfg(test)]
+pub(super) fn inspect_fold(
+    graph: &RdfGraph<'_>,
+    capacity: super::ReadLabellingLimits,
+    hashed: impl FnMut(&[u8], [u8; 32]),
+) -> purrdf_core::canonical_labelling::reference::FoldInspection {
+    let limits = graph.scoped_limits(Limit::ENGINE).unwrap();
+    purrdf_core::canonical_labelling::reference::inspect_fold(
+        graph.rdf.lines().map(fold_line),
+        content_records(&graph.rdf, &graph.references, graph.blob_set.iter()),
+        |index| fold_term(&graph.rdf, index, |_, segment, label| (segment, label)),
+        limits,
+        capacity.lines_per_fold,
+        capacity.bytes_per_read,
+        hashed,
+    )
+    .unwrap()
 }
 
 fn content_records<'a>(

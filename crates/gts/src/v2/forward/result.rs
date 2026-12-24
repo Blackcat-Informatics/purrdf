@@ -201,7 +201,7 @@ pub enum ContentFinding {
     Malformed(WireError),
     /// A newer enumeration value occurs in the content.
     Unknown {
-        /// Kind of record or unrecognized value.
+        /// Enclosing frame type and its critical flag (P2-62).
         kind: UnknownFrameType,
         /// File-relative or record-relative byte offset, according to the finding.
         offset: usize,
@@ -211,13 +211,14 @@ pub enum ContentFinding {
 }
 
 impl ContentFinding {
-    pub(super) fn read(error: ReadFailure, critical: bool) -> Result<Self, ReadFailure> {
+    pub(super) fn read(error: ReadFailure, frame: FrameType) -> Result<Self, ReadFailure> {
         Ok(match error {
             ReadFailure::Wire(cause) | ReadFailure::Content(ContentError::Malformed(cause)) => {
                 Self::Malformed(cause)
             }
-            ReadFailure::Content(ContentError::UnknownEnumeration { code, offset }) => {
-                let kind = if critical {
+            ReadFailure::Content(ContentError::UnknownEnumeration { offset, .. }) => {
+                let code = frame as u64;
+                let kind = if frame.critical() {
                     UnknownFrameType::Critical(code)
                 } else {
                     UnknownFrameType::Noncritical(code)

@@ -104,6 +104,7 @@ pub(super) struct PendingPayload {
     stored: Option<StoredState>,
     malformed: Option<WireError>,
     state: State,
+    deferred: bool,
 }
 
 #[derive(Debug)]
@@ -115,6 +116,53 @@ enum State {
 }
 
 impl PendingPayload {
+    pub(super) fn deferred(checked: PayloadCheck<'_>) -> Self {
+        Self {
+            deferred: true,
+            ..Self::save(checked)
+        }
+    }
+
+    /// The link and prefix now stand. Check any deferred depth and, on
+    /// a final break, discard precedence based on interpreting content.
+    pub(super) fn settled_refusal(
+        &self,
+        frame: &FrameEnvelope<'_>,
+        wire: crate::v2::payload::PayloadWire<'_>,
+        budget: &crate::v2::PayloadBudget,
+    ) -> Result<Option<Self>, ReadFailure> {
+        if (self.deferred || wire.link == Some(LinkState::Broken))
+            && let Some(bytes) = self.verified_bytes(frame)?
+            && matches!(
+                frame
+                    .refuse_nesting(PayloadState::Verified(Cow::Borrowed(bytes)), wire, budget)
+                    .map_err(SegmentCheckError::Payload)
+                    .map_err(ReadFailure::Segment)?,
+                PayloadState::Unchecked(_)
+            )
+        {
+            return Ok(Some(Self {
+                stored: self.stored,
+                malformed: self.malformed,
+                state: State::Unchecked(PayloadRefusal::NestingDepth),
+                deferred: false,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn after_prefix(
+        mut self,
+        frame: &FrameEnvelope<'_>,
+        registry: NonZeroU64,
+        budget: &crate::v2::PayloadBudget,
+    ) -> Result<Self, ReadFailure> {
+        if let Some(refusal) = self.settled_refusal(frame, frame.payload_wire(registry), budget)? {
+            return Ok(refusal);
+        }
+        self.deferred = false;
+        Ok(self)
+    }
     pub(super) fn save(checked: PayloadCheck<'_>) -> Self {
         let state = match checked.state {
             PayloadState::Verified(Cow::Borrowed(_)) => State::Plain,
@@ -125,6 +173,7 @@ impl PendingPayload {
         Self {
             stored: checked.stored,
             malformed: checked.malformed,
+            deferred: false,
             state,
         }
     }

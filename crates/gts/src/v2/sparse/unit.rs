@@ -29,8 +29,11 @@ pub(super) fn loose_unit(
     kind: FrameType,
     target: &Digest,
     position: usize,
+    registry: NonZeroU64,
 ) -> Result<RangeUnit, Stop> {
-    let declaration = UnitDeclaration::read(&mut frame.content(), kind == FrameType::Blob)?;
+    let declaration =
+        UnitDeclaration::read(&mut frame.content(), kind == FrameType::Blob, registry)
+            .map_err(Stop::content)?;
     let bytes = frame.payload();
     if declaration.digest != *target {
         return Err(Stop::Unknown(RangeReason::Contradiction));

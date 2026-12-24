@@ -7,10 +7,10 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
-use super::fields::{Fields, OptionShape, push};
+use super::fields::{Fields, push};
 use super::{
     ContentError, DIGEST_LENGTH, FrameCheck, FrameEnvelope, FrameField, FrameType, LinkState,
-    MalformedReason, PayloadState, REGISTRY_VERSION, Range, WireError,
+    PayloadState, Range, WireError,
 };
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -245,21 +245,10 @@ pub(super) fn read_content_digest(
     fields: &mut Fields<'_>,
     registry: NonZeroU64,
 ) -> Result<Option<Digest>, ContentError> {
-    Ok(match fields.option_shape()? {
-        OptionShape::Absent => None,
-        OptionShape::Present => Some(*fields.fixed_bytes::<DIGEST_LENGTH>()?),
-        OptionShape::Unknown {
-            code, tag_offset, ..
-        } if code != 0 && registry.get() > REGISTRY_VERSION => {
-            return Err(ContentError::UnknownEnumeration {
-                code,
-                offset: tag_offset,
-            });
-        }
-        OptionShape::Unknown { tag_offset, .. } => {
-            return Err(WireError::new(MalformedReason::UnregisteredValue, tag_offset).into());
-        }
-    })
+    Ok(fields
+        .content_present(registry)?
+        .then(|| fields.fixed_bytes::<DIGEST_LENGTH>().copied())
+        .transpose()?)
 }
 
 /// An accelerator item outside the frame chain and parity stream.

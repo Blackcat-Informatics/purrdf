@@ -174,7 +174,7 @@ pub enum ViewError<E> {
     /// ([`compare_view_with_memory`]); nothing was labelled.
     Storage(StorageError),
     /// The lowering refused to hand the input to the labelling: its size or
-    /// its weight exceeds the capacity of the read, or two different nested
+    /// its weight exceeds an input or read limit, or two different nested
     /// terms have one digest.
     Lowering(LoweringRefusal),
 }
@@ -185,17 +185,26 @@ pub enum ViewError<E> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LoweringRefusal {
-    /// The size of the input exceeds the capacity of the read in lines
-    /// ([`LabellingCapacity::new`]). Nothing is weighed or digested.
+    /// The size exceeds the line limit in force for this input.
+    /// Nothing is weighed or digested.
     Size {
         /// The size of the input ([`Labelling::size`]).
         size: u64,
         /// The capacity in lines.
         capacity: u64,
     },
-    /// The total labelled weight of the read with the weight of this input
-    /// exceeds the capacity of the read in bytes, or an earlier input of the
-    /// read was refused by weight. The weight is not added to the total.
+    /// The input exceeds the local allowance set by
+    /// [`LabellingCapacity::with_input_limits`]. The read retains its
+    /// previous total and can still admit later inputs if it has room.
+    InputWeight {
+        /// The weight of the input ([`Labelling::weight`]).
+        weight: u64,
+        /// The local limit in bytes for a single input.
+        capacity: u64,
+    },
+    /// Adding this input would exceed the read's cumulative byte limit,
+    /// or an earlier input exhausted that limit. The read admits no more
+    /// weight and retains its previous total.
     Weight {
         /// The weight of the input ([`Labelling::weight`]).
         weight: u64,
@@ -219,6 +228,10 @@ impl fmt::Display for LoweringRefusal {
             Self::Size { size, capacity } => write!(
                 f,
                 "the size {size} of the input exceeds the capacity of {capacity} lines"
+            ),
+            Self::InputWeight { weight, capacity } => write!(
+                f,
+                "the weight {weight} of the input exceeds the per-input limit of {capacity} bytes"
             ),
             Self::Weight {
                 weight,
@@ -252,6 +265,10 @@ impl purrdf_hash::error::StructuredError for LoweringRefusal {
             "size" => Unsigned(u128::from(*size)),
             "capacity" => Unsigned(u128::from(*capacity)),
         },
+        InputWeight { weight, capacity } => "labelling-lowering-input-weight" {
+            "weight" => Unsigned(u128::from(*weight)),
+            "capacity" => Unsigned(u128::from(*capacity)),
+        },
         Weight { weight, total, capacity } => "labelling-lowering-weight" {
             "weight" => Unsigned(u128::from(*weight)),
             "total" => Unsigned(u128::from(*total)),
@@ -269,10 +286,10 @@ impl purrdf_hash::error::StructuredError for LoweringRefusal {
 #[derive(Clone, Debug)]
 pub struct LabellingCapacity<'a> {
     lines: u64,
+    input_bytes: u64,
     bytes: u64,
     total: u64,
-    /// Whether an input of the read was refused by weight, after which every
-    /// input whose size is admitted is refused by weight.
+    /// Whether the cumulative weight limit refused an input.
     spent: bool,
     /// The labelling credit of the read still unspent, when the read has one,
     /// and the caller's signal observed at every debit against it.
@@ -287,6 +304,7 @@ impl<'a> LabellingCapacity<'a> {
     pub const fn new(lines: u64, bytes: u64) -> Self {
         Self {
             lines,
+            input_bytes: u64::MAX,
             bytes,
             total: 0,
             spent: false,
@@ -305,6 +323,26 @@ impl<'a> LabellingCapacity<'a> {
     pub const fn with_credit(mut self, credit: u64, stop: Option<&'a dyn StopSignal>) -> Self {
         self.work = Some((credit, stop));
         self
+    }
+
+    /// Apply stricter per-input line and weight limits within a labelling
+    /// operation. Each input refused by the local weight limit leaves the
+    /// cumulative allowance unchanged. Admitted weights and work debits
+    /// remain charged to the read when the operation returns.
+    pub fn with_input_limits<T>(
+        &mut self,
+        lines: u64,
+        bytes: u64,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let mut local = self.clone();
+        local.lines = local.lines.min(lines);
+        local.input_bytes = local.input_bytes.min(bytes);
+        let result = run(&mut local);
+        self.work = local.work;
+        self.spent = local.spent;
+        self.total = local.total;
+        result
     }
 
     /// The labelling credit still unspent, `None` for a read with no credit.
@@ -373,6 +411,12 @@ impl<'a> LabellingCapacity<'a> {
     }
 
     pub(super) fn admit_exact_weight(&mut self, weight: u128) -> Result<(), LoweringRefusal> {
+        if self.input_bytes < u64::MAX && weight > u128::from(self.input_bytes) {
+            return Err(LoweringRefusal::InputWeight {
+                weight: u64::try_from(weight).unwrap_or(u64::MAX),
+                capacity: self.input_bytes,
+            });
+        }
         match u64::try_from(weight)
             .ok()
             .and_then(|weight| self.total.checked_add(weight))
@@ -1247,7 +1291,7 @@ pub(super) fn finish_nested<E>(
     admitter: &mut Admitter,
     nested: &NestedTerms,
     term_nodes: &[usize],
-    hash: NestedHash,
+    hash: impl FnMut(&[u8]) -> [u8; 32],
     stop: Option<&dyn StopSignal>,
     meter: &mut Option<&mut Meter<'_>>,
 ) -> Result<(), ViewError<E>> {
@@ -1775,13 +1819,13 @@ pub fn label_view<D: DatasetView>(
 
 /// [`label_view`] as one input of a read with the capacities of `capacity`:
 /// the size of the input is judged against its lines, and then its weight
-/// against the bytes the read has left, before any digest of a term node is
-/// formed, any nested-term record is built or the engine runs. An admitted
+/// against the per-input limit and the bytes the read has left, before any
+/// term node digest, nested-term record or engine run. An admitted
 /// weight stays in the read's total whatever refusal follows it.
 ///
 /// The refusals are judged in one order, and the first that applies is the
-/// one returned: [`LoweringRefusal::Size`], [`LoweringRefusal::Weight`],
-/// [`LoweringRefusal::TermNode`], then the refusals of the definition by
+/// one returned: [`LoweringRefusal::Size`], [`LoweringRefusal::InputWeight`],
+/// [`LoweringRefusal::Weight`], [`LoweringRefusal::TermNode`], then the refusals by
 /// their code. One definition refusal is judged first: a triple term in the
 /// subject or the predicate of a triple term is refused with
 /// [`Refusal::Input`] while the record is read, because no lowered set exists

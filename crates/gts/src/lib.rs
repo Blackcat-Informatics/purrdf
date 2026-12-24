@@ -112,6 +112,12 @@ pub mod verify;
 pub mod wire;
 pub mod writer;
 
+#[cfg(test)]
+extern crate self as purrdf_gts;
+#[cfg(test)]
+#[path = "../examples/certification/openssl.rs"]
+mod observation_trust;
+
 /// A [`std::collections::HashMap`] keyed by the workspace's fixed-key
 /// [`purrdf_hash::fixed::FixedHasher`]: no per-process seed, so the same inserts
 /// iterate in the same order on every run of a build, and no runtime RNG, so it

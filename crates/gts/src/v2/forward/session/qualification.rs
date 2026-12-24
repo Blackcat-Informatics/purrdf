@@ -23,9 +23,19 @@ use crate::v2::forward::{
 use crate::v2::parity::qualification as parity;
 use crate::v2::sealing::qualification as sealing;
 use crate::v2::{
-    HeldKey, PayloadCapacity, ProfileViolation, ReadCapacity, ReadLabellingLimits, ReadStopped,
-    ReadWork, SignatureInputs,
+    HeldKey, PayloadCapacity, ProfileViolation, RdfGraph, ReadCapacity, ReadGraph,
+    ReadLabellingLimits, ReadStopped, ReadWork, SignatureInputs, WholeFileRead,
 };
+
+fn graph<'a, 'file>(file: &'a WholeFileRead<'file, '_>) -> &'a RdfGraph<'file> {
+    let WholeFileRead::Opened(opened) = file else {
+        panic!("opener")
+    };
+    let ReadGraph::Second(graph) = &opened.graph else {
+        panic!("generation 2")
+    };
+    graph
+}
 
 fn digest(bytes: &[u8]) -> String {
     hex::encode(&Sha256::digest(bytes))
@@ -683,6 +693,9 @@ fn observe_job(
         assert_eq!(access, "whole");
         return storage::conversions(entry, case, job, &input, suite, &measured);
     }
+    if matches!(selection, Selection::Registry) {
+        return registry::observe(frozen, job, suite, case, &input, &measured);
+    }
     if matches!(entry, storage::CHUNKER | storage::CHOICE) {
         assert_eq!(access, "operation");
         assert_eq!(array(&job["fields"]), &[Json::from("result")]);
@@ -695,6 +708,18 @@ fn observe_job(
     }
     if entry == publication::ENTRY {
         return publication::observe(job, case, suite, &measured);
+    }
+    if entry == STATE_OPERATIONS {
+        assert_eq!(access, "operation");
+        assert_eq!(array(&job["fields"]), &[Json::from("result")]);
+        assert_eq!(text(&job["input_file"]), entry);
+        let result = crate::v2::state::observe_state_operation(case, |path| frozen.bytes(path));
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+            ("result", result),
+        ]);
     }
     if entry == "P12/executables.json" {
         assert_eq!(access, "operation");
@@ -996,6 +1021,8 @@ enum Selection<'a> {
     Publication,
     Admission,
     Collection,
+    StateOperations,
+    Registry,
 }
 
 fn settings(key: &str) -> PathBuf {
@@ -1005,6 +1032,7 @@ fn settings(key: &str) -> PathBuf {
 struct Frozen {
     root: PathBuf,
     manifest: String,
+    registry: std::sync::OnceLock<Json>,
 }
 
 impl Frozen {
@@ -1034,7 +1062,14 @@ fn vectors() -> (Frozen, String) {
         suite, "e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13",
         "GTS suite manifest"
     );
-    (Frozen { root, manifest }, suite)
+    (
+        Frozen {
+            root,
+            manifest,
+            registry: std::sync::OnceLock::new(),
+        },
+        suite,
+    )
 }
 
 const CURRENT: &str = "1299ac18eb816ab5c1cfb764b701a7252f43841cf34ad82626233457e2ea91d2";
@@ -1089,6 +1124,14 @@ fn registry_three_primitive_observations() {
 #[ignore = "requires the authenticated external GTS suite and publication jobs"]
 fn registry_three_publication_observations() {
     run_selection(Selection::Publication);
+}
+
+const STATE_OPERATIONS: &str = "P12/state-operations.json";
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and current job list"]
+fn registry_three_state_operations_observations() {
+    run_selection(Selection::StateOperations);
 }
 
 fn run_selection(selection: Selection<'_>) {
@@ -1148,6 +1191,7 @@ fn run_selection(selection: Selection<'_>) {
     let mut writer = BufWriter::new(File::create_new(&output).expect("new observation output"));
     let mut count = 0;
     let mut differences = Vec::new();
+    let mut failed = Vec::new();
     let mut description = None;
     let authority =
         matches!(selection, Selection::Authority).then(|| authority::Inputs::load(&frozen));
@@ -1158,6 +1202,8 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Publication if text(&job["input_file"]) != entry => continue,
             Selection::Admission if !admission::JOBS.contains(&id) => continue,
             Selection::Collection if entry != collection::ENTRY => continue,
+            Selection::StateOperations if entry != STATE_OPERATIONS => continue,
+            Selection::Registry if !registry::selected(job) => continue,
             Selection::DirectForward if !forward_result(job) => continue,
             Selection::Whole if !whole::requested(job) => continue,
             Selection::Storage
@@ -1215,6 +1261,17 @@ fn run_selection(selection: Selection<'_>) {
             };
             &array(&document["cases"])[row.parse::<usize>().expect("numeric row")]
         };
+        if matches!(selection, Selection::Registry)
+            && whole::requested(job)
+            && id != "P7/read__read-failed.json#0"
+            && case
+                .get("read")
+                .and_then(|r| r.get("holds_reference_encoder"))
+                .and_then(Json::as_bool)
+                != Some(true)
+        {
+            continue;
+        }
         let inputs = match selection {
             Selection::Storage if storage::READS.contains(&id) => {
                 Some(whole::reader_inputs(case, true).expect("storage inputs"))
@@ -1253,15 +1310,33 @@ fn run_selection(selection: Selection<'_>) {
             }
             _ => None,
         };
-        let observed = observe_job(
-            selection,
-            &frozen,
-            job,
-            &suite,
-            case,
-            inputs.as_ref(),
-            document,
-        );
+        let observe = || {
+            observe_job(
+                selection,
+                &frozen,
+                job,
+                &suite,
+                case,
+                inputs.as_ref(),
+                document,
+            )
+        };
+        // Independent supplier jobs share immutable inputs. Report all failed
+        // jobs in one run and never qualify a partial output.
+        let observed = match std::panic::catch_unwind(observe) {
+            Ok(row) => row,
+            Err(cause) => {
+                let message = if let Some(s) = cause.downcast_ref::<String>() {
+                    s.clone()
+                } else if let Some(s) = cause.downcast_ref::<&str>() {
+                    (*s).to_owned()
+                } else {
+                    std::panic::resume_unwind(cause)
+                };
+                failed.push((id, message));
+                continue;
+            }
+        };
         if matches!(
             selection,
             Selection::Storage | Selection::Admission | Selection::Publication
@@ -1284,6 +1359,8 @@ fn run_selection(selection: Selection<'_>) {
         writeln!(writer, "{}", json::write_compact(&observed)).expect("write observation");
         count += 1;
     }
+    writer.flush().expect("flush observations");
+    assert!(failed.is_empty(), "observation failures {failed:?}");
     assert_eq!(
         count,
         match selection {
@@ -1298,12 +1375,13 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Admission => admission::JOBS.len(),
             Selection::Publication => 19,
             Selection::Collection => 9,
+            Selection::StateOperations => 62,
+            Selection::Registry => 531,
             Selection::Primitives => PRIMITIVE_JOBS,
             Selection::Indexed => INDEXED_JOBS,
         },
         "selected observation count"
     );
-    writer.flush().expect("flush observations");
     assert!(
         differences.is_empty(),
         "observation differences {differences:?}"
@@ -1320,23 +1398,38 @@ fn registry_three_forward_work_observations() {
     ]);
 }
 
+#[test]
+#[ignore = "requires the authenticated external GTS suite and current job list"]
+fn registry_three_registry_observations() {
+    run_selection(Selection::Registry);
+}
+
 mod admission;
 mod authority;
 mod budget;
 mod collection;
 mod compound;
 mod decisions;
+mod dependencies;
 mod descriptors;
 mod discovery;
+mod folds;
+mod framing;
 mod indexes;
 mod locator;
+mod lowering;
 mod paged;
 mod payload;
 mod prefix;
 mod primitives;
+mod projection;
 mod proofs;
 mod publication;
 mod recipient;
+mod recovery;
+mod registry;
+mod seals;
+mod signatures;
 mod sources;
 mod sparse;
 mod storage;

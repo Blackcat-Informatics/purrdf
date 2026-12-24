@@ -263,14 +263,31 @@ pub(super) fn reserve_content(
         observed.content = Some(
             if u128::from(claimed_base.expect("the first field was read")) != start {
                 Err(WireError::new(MalformedReason::InconsistentCounts, base_offset).into())
-            } else if let Some((code, offset)) = unknown_run {
-                Err(ContentError::UnknownEnumeration { code, offset })
             } else {
-                read_content(runs, &mut fields, registry)
+                read_content(runs, unknown_run, &mut fields, registry)
             },
         );
     }
     Ok(observed)
+}
+
+/// Check base, runs, order and group in P3 section 1.4 order before
+/// considering a decoded payload prefix. An isolated frame has no base
+/// to compare with its claim.
+pub(super) fn check_header_values(
+    mut fields: Fields<'_>,
+    expected: Option<u128>,
+    registry: NonZeroU64,
+) -> Result<(), ContentError> {
+    fields.record(4)?;
+    let offset = fields.offset();
+    let base = fields.uint()?;
+    if expected.is_some_and(|expected| u128::from(base) != expected) {
+        return Err(WireError::new(MalformedReason::InconsistentCounts, offset).into());
+    }
+    let mut unknown = None;
+    let runs = read_runs(&mut fields, u128::from(base), registry, &mut unknown);
+    read_content(runs, unknown, &mut fields, registry).map(drop)
 }
 
 fn read_runs<'a>(
@@ -315,9 +332,13 @@ fn read_runs<'a>(
 
 fn read_content<'a>(
     runs: Result<Runs<'a>, WireError>,
+    unknown: Option<(u64, usize)>,
     fields: &mut Fields<'a>,
     registry: NonZeroU64,
 ) -> Result<TermsHeader<'a>, ContentError> {
+    if let Some((code, offset)) = unknown {
+        return Err(ContentError::UnknownEnumeration { code, offset });
+    }
     let runs = runs?;
     let order = read_enum(fields, 2, registry)?;
     let order = if order == 1 {

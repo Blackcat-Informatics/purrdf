@@ -11,7 +11,7 @@ use purrdf_hash::blake3::Hasher;
 use purrdf_lex::cbor::{DecodeErrorKind, Limits, StructuralError, StructuralRange, head};
 
 use crate::v2::rdf::UNIT_CONTEXT;
-use crate::v2::read::read_for_append;
+use crate::v2::read::{check_append_registry, read_for_append};
 use crate::v2::sealing::SealingInputs;
 use crate::v2::{
     FileFinding, FramingDamage, Generation, Item, ItemKind, Lineage, RESYNC_MAX_BYTES, ReadError,
@@ -145,6 +145,15 @@ pub enum AppendOutcome {
     RefusedGeneration = 3,
     /// The physical read failed before the outcome could be decided.
     RefusedRead = 4,
+}
+
+#[cfg(test)]
+impl AppendOutcome {
+    /// P1 §2.1a tests the non-recovering walk independently of the
+    /// registry and lineage checks needed to publish a segment.
+    pub(in crate::v2) fn inspect(bytes: &[u8], read_failed: bool) -> Result<Self, StructuralError> {
+        check(bytes, read_failed, None, bytes.len())
+    }
 }
 
 /// A checked append either opens a segment or returns its sink untouched.
@@ -404,11 +413,18 @@ pub fn append_dedicated_checked<W: Write>(
 /// caller's correction budget, which excludes the first write.
 /// The opener groups observed framing defects from the original read and
 /// records any filler and the tear it completed as separate marks.
+/// A torn first item consistent with a generation 2 opener can end before
+/// its registry field. In that case the writer appends a registry 3 resync
+/// opener without filler or lineage.
 /// A caller that must keep subsequent frames in this scope needs exclusive
 /// appending across those writes.
 ///
 /// # Errors
-/// A native read or allocation error leaves the sink untouched. A sink or
+/// A read failure leaves the sink untouched. Each delimited segment opener
+/// in the prefix or a Bundle member must declare the current registry.
+/// Damage after a readable current declaration can permit filler without
+/// supplying lineage.
+/// An allocation error also leaves the sink untouched. A sink or
 /// position error can leave a partial or displaced opener in the file. After
 /// confirmed displacement, the write error carries a [`super::DisplacedAppend`].
 /// A spent correction budget returns `WouldBlock` as the write error kind.
@@ -626,6 +642,8 @@ fn read_tail(
 ) -> Result<Tail, CheckedAppendError> {
     let result = read_for_append(bytes, length, limits, signatures, sealing, failure)
         .map_err(CheckedAppendError::Read)?;
+    check_append_registry(&result, &bytes[..length], limits, signatures)
+        .map_err(CheckedAppendError::Read)?;
     Ok(match result {
         WholeFileRead::Opened(file) => match file.graph {
             ReadGraph::Second(graph) => {
@@ -669,6 +687,9 @@ fn read_tail(
         },
         WholeFileRead::Unopened(file) => {
             let mut tail = Tail::default();
+            if let FileFinding::ItemCount(_) = file.finding() {
+                tail.item_limited = true;
+            }
             if let Some(damage) = file.framing_before_failure() {
                 tail.observed.record(damage, length);
             }

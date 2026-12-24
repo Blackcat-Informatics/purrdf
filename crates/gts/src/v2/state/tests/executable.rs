@@ -12,7 +12,7 @@ use crate::v2::{self, ReadCapacity, ReadGraph, fields::Fields};
 use purrdf_hash::hex;
 use purrdf_lex::json::Value as Json;
 
-fn definition(input: &[u8]) -> ValueName {
+pub(super) fn definition(input: &[u8]) -> ValueName {
     let ReadGraph::Second(graph) = v2::read(input, ReadCapacity::default()).unwrap() else {
         panic!("expected a generation 2 release");
     };
@@ -88,7 +88,7 @@ pub(in crate::v2) fn observe_executable(case: &Json, input: &[u8]) -> Json {
     Json::object(fields)
 }
 
-fn crate_grant(op: &Operation<'_>) -> guest::Grant<'static> {
+pub(super) fn crate_grant(op: &Operation<'_>) -> guest::Grant<'static> {
     const RANGE: &[FieldRange] = &[FieldRange {
         field: 2,
         first: 7,
@@ -817,7 +817,7 @@ fn invoking_a_stale_descriptor_requires_available_code_before_pin_comparison() {
         let program = super::Program {
             runtime: "lua-5.4",
             code: b"return {}",
-            stale_schema: true,
+            descriptor: super::Descriptor::StaleSchema,
             missing,
             ..Default::default()
         };

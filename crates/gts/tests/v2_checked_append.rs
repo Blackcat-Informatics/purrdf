@@ -709,7 +709,7 @@ fn an_item_refusal_does_not_bind_a_head_from_the_observed_prefix() {
     let prefix = second.into_inner();
     let placement = prefix.len();
     let keys = SignatureInputs::default();
-    for (items, expected) in [(1, None), (3, Some(expected_head))] {
+    for (items, expected) in [(0, None), (1, None), (3, Some(expected_head))] {
         let mut limits = ReadLimits::default();
         limits.second_generation.items = items;
         let CheckedAppend::Opened { outcome, writer } = append_checked(
@@ -1065,6 +1065,7 @@ fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_en
     for (prefix, expected, expected_head) in [
         (&[][..], AppendOutcome::Appended, None),
         (readable, AppendOutcome::Appended, Some(readable_head)),
+        (&[0x87, 1, 2], AppendOutcome::AppendedResync, None),
         (&[0x8b, 5, 0x1a], AppendOutcome::AppendedResync, None),
         (torn, AppendOutcome::AppendedResync, None),
         (later_unreadable.as_slice(), AppendOutcome::Appended, None),
@@ -1089,11 +1090,138 @@ fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_en
         assert_eq!(outcome, expected);
         let file = writer.into_inner();
         assert_eq!(&file[..prefix.len()], prefix);
-        let lineage = placed_head_lineage(&file, prefix.len());
+        let header = placed_header(&file, prefix.len());
+        assert_eq!(header.registry_version().get(), 3);
+        let lineage = header.lineage();
         assert_eq!(
             lineage.map(|link| (link.previous_head, link.ordinal.get())),
             expected_head.as_ref().map(|head| (head.as_slice(), 1))
         );
+    }
+}
+
+/// P1-100 exposes embedded candidates only inside a loss window. An
+/// item-limited read must retain this distinction at the append boundary.
+#[test]
+fn checked_append_scans_the_preceding_blob_only_after_framing_loss() {
+    use purrdf_gts::v2::{CheckedAppendError, ReadFailure};
+    let source = include_bytes!("fixtures/v2/P1/resync-cosigned-not-scanned.bin");
+    let mut candidate = source[542..608].to_vec();
+    candidate[20] = 2;
+    let mut hash = purrdf_hash::blake3::Hasher::new_derive_key("gts2 header");
+    hash.update(&[0x8a]);
+    hash.update(&candidate[1..32]);
+    candidate[34..].copy_from_slice(hash.finalize().as_bytes());
+
+    let blob = |data: &[u8]| {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(data, None).unwrap();
+        writer.into_inner()
+    };
+    let mut payload = [0x42; 640];
+    let template = blob(&payload);
+    let start = template
+        .windows(payload.len())
+        .position(|w| w == payload)
+        .unwrap();
+    payload[542 - start..608 - start].copy_from_slice(&candidate);
+    let mut file = blob(&payload);
+    assert_eq!(placed_header(&file, 542).registry_version().get(), 2);
+    let mut limits = ReadLimits::default();
+    limits.second_generation.items = 1;
+    let append = |prefix: Vec<u8>| {
+        append_checked(
+            prefix.clone(),
+            prefix,
+            None,
+            limits,
+            &SignatureInputs::default(),
+            None,
+            NonZeroUsize::MIN,
+            |sink, item| {
+                sink.write_all(item)?;
+                Ok(sink.len() as u64)
+            },
+        )
+        .map_err(Box::new)
+    };
+    assert!(matches!(
+        append(file.clone()).unwrap(),
+        CheckedAppend::Opened { .. }
+    ));
+    file.push(0xff);
+    let CheckedAppendError::Read(error) = *append(file).unwrap_err() else {
+        panic!("the lost item exposes the previous blob")
+    };
+    assert_eq!(error.offset, 542);
+    assert!(matches!(error.failure, ReadFailure::Registry(2)));
+}
+
+/// A readable later opener cannot restore publication authority after
+/// an unreadable or noncurrent registry declaration, including across a recovery.
+#[test]
+fn checked_appends_refuse_noncurrent_prefixes_before_writing() {
+    use purrdf_gts::v2::{CheckedAppendError, ReadFailure, append_dedicated_checked};
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let (file, offset) = publication();
+    let mut damaged = MINIMAL;
+    damaged[3] = 0;
+    let mut previous = MINIMAL;
+    previous[3] = 2;
+    let mut recovered = recovered_writer().into_inner();
+    recovered[3] = 1;
+    for (prefix, at, registry, items) in [
+        ([MINIMAL, damaged].concat(), MINIMAL.len(), None, 3),
+        ([MINIMAL, previous].concat(), MINIMAL.len(), Some(2), 1),
+        (previous.to_vec(), 0, Some(2), 0),
+        (
+            [MINIMAL, previous, MINIMAL].concat(),
+            MINIMAL.len(),
+            Some(2),
+            3,
+        ),
+        (recovered, 0, Some(1), 3),
+    ] {
+        let mut limits = limits;
+        limits.second_generation.items = items;
+        let refuse = |_: &mut Vec<u8>, _: &[u8]| -> std::io::Result<u64> {
+            panic!("must refuse before publication")
+        };
+        let ordinary = append_checked(
+            Vec::new(),
+            prefix.clone(),
+            None,
+            limits,
+            &keys,
+            None,
+            NonZeroUsize::MIN,
+            refuse,
+        )
+        .unwrap_err();
+        let dedicated = append_dedicated_checked(
+            Vec::new(),
+            prefix,
+            None,
+            limits,
+            &keys,
+            None,
+            &file[offset..],
+            refuse,
+        )
+        .unwrap_err();
+        for error in [ordinary, dedicated] {
+            let CheckedAppendError::Read(error) = error else {
+                panic!("expected typed read failure")
+            };
+            assert_eq!(error.offset, at);
+            match registry {
+                Some(version) => {
+                    assert!(matches!(error.failure, ReadFailure::Registry(v) if v == version));
+                }
+                None => assert!(matches!(error.failure, ReadFailure::Wire(_))),
+            }
+        }
     }
 }
 
@@ -1445,6 +1573,13 @@ fn a_dedicated_segment_needs_the_whole_read_to_reach_the_prefix_end() {
         )
         .unwrap()
     };
+    assert!(matches!(
+        attempt(0),
+        DedicatedAppend::Refused {
+            outcome: AppendOutcome::RefusedRead,
+            ..
+        }
+    ));
     let reaching = (1..256)
         .find(|&items| matches!(attempt(items), DedicatedAppend::Appended { .. }))
         .expect("some limit reaches the end of the prefix");

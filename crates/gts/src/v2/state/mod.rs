@@ -33,6 +33,8 @@ mod transaction;
 #[cfg(test)]
 pub(in crate::v2) use tests::executable::{observe_executable, observe_publication};
 #[cfg(test)]
+pub(in crate::v2) use tests::operations::observe_state_operation;
+#[cfg(test)]
 pub(in crate::v2) use tests::page::observe_directory;
 #[cfg(test)]
 pub(in crate::v2) use tests::working_pair;
@@ -257,7 +259,7 @@ purrdf_lex::variant_from!(Error {
     Layout(purrdf_model::layout::LayoutError),Access(purrdf_model::layout::AccessError)
 });
 
-fn unopened(file: crate::v2::UnopenedFile<'_>) -> Error {
+fn unopened(file: &crate::v2::UnopenedFile<'_>) -> Error {
     use crate::v2::{FileFinding, ReadFailure};
     match file.recovery_finding().unwrap_or_else(|| file.finding()) {
         FileFinding::ItemCount(item) => ReadError::from(item).into(),

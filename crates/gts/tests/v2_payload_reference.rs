@@ -1161,4 +1161,15 @@ fn a_referring_frame_is_charged_before_its_target_is_resolved() {
     assert_eq!(answer(&valid, enough - 1), Err(RangeReason::Capacity));
     assert_eq!(answer(&unusable, enough - 1), Err(RangeReason::Capacity));
     assert_eq!(answer(&unusable, enough), Err(RangeReason::Payload));
+
+    // Keep every offset intact. A one-field reference has no target,
+    // and the old position byte becomes a one-byte payload head.
+    let mut malformed = valid;
+    malformed[reference] = 0x81;
+    malformed[reference + 2] = 0x41;
+    assert_eq!(answer(&malformed, enough), Err(RangeReason::Payload));
+    // P7 section 3.9 checks the opener before the index or its targets.
+    assert_eq!(malformed[3], 3);
+    malformed[3] = 4;
+    assert_eq!(answer(&malformed, enough), Err(RangeReason::Header));
 }

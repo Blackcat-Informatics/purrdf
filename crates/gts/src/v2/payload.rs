@@ -54,6 +54,12 @@ pub struct PayloadBudget {
     capacity: PayloadCapacity,
     charged: u64,
     refused: bool,
+    recovery_only: bool,
+    pub(super) marks: Option<super::MarkLimits>,
+    scope: Option<super::read::ScopeTotal>,
+    // P3 and P5 field values decided before the payload's first byte.
+    next_term: Option<u128>,
+    summaries: std::ops::Range<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +77,44 @@ impl PayloadBudget {
             capacity,
             charged: 0,
             refused: false,
+            recovery_only: false,
+            marks: None,
+            scope: None,
+            next_term: None,
+            summaries: 0..u64::MAX,
         }
+    }
+
+    pub(super) fn begin_scope(
+        &mut self,
+        header: super::Header<'_>,
+        formed: &mut super::FormedBudget,
+    ) -> Option<super::MarkLimits> {
+        let limits = self.marks.filter(|_| {
+            header
+                .resync()
+                .is_some_and(|declaration| declaration.hostile_scope)
+        });
+        self.scope = limits.map(|m| super::read::ScopeTotal::new(m.payload.decoded_bytes_per_read));
+        formed.begin_scope(limits);
+        limits
+    }
+
+    pub(super) const fn recovery_only(&mut self) {
+        self.recovery_only = true;
+    }
+
+    /// Supply the segment prefix for precedence within this frame, including
+    /// its sealed inner content. A standalone frame has only local checks.
+    pub(super) const fn at_frame(&mut self, next_term: u128, summaries: std::ops::Range<u64>) {
+        self.next_term = Some(next_term);
+        self.summaries = summaries;
+    }
+
+    pub(super) const fn accept_charges(&mut self, checked: &Self) {
+        self.charged = checked.charged;
+        self.refused = checked.refused;
+        self.scope = checked.scope;
     }
 
     /// The bytes charged to the read before its first total refusal.
@@ -84,15 +127,54 @@ impl PayloadBudget {
         length <= self.capacity.stored_bytes_per_frame
     }
 
-    fn admit(&mut self, lengths: [u64; 3], decoded: u64) -> Result<u64, PayloadRefusal> {
+    // A structural append walk admits no ordinary frame data. P5 parity
+    // candidates still use the declared per-frame limits and recovery total.
+    fn admit_frame(&mut self, lengths: [u64; 3], decoded: u64) -> Result<u64, PayloadRefusal> {
+        if self.recovery_only {
+            return Err(PayloadRefusal::StoredSize(lengths[1]));
+        }
+        let charge = self.admit(lengths, decoded)?;
+        self.admit_scope(lengths, decoded).inspect_err(|_| {
+            // THE TOTAL stands even when the mark refuses this frame.
+            self.charged = charge;
+        })?;
+        Ok(charge)
+    }
+
+    // P7 §2.1. Only an accepted frame belongs to the scope, including
+    // a parity resumption that already paid the global charge in the scan.
+    pub(super) fn admit_scope(
+        &mut self,
+        lengths: [u64; 3],
+        decoded: u64,
+    ) -> Result<(), PayloadRefusal> {
+        if let (Some(mark), Some(scope)) = (self.marks, &mut self.scope) {
+            Self::sizes(mark.payload, lengths, decoded)?;
+            scope
+                .charge(decoded)
+                .map_err(PayloadRefusal::TotalDecoded)?;
+        }
+        Ok(())
+    }
+
+    fn sizes(
+        capacity: PayloadCapacity,
+        lengths: [u64; 3],
+        decoded: u64,
+    ) -> Result<(), PayloadRefusal> {
         for count in lengths {
-            if count > self.capacity.stored_bytes_per_frame {
+            if count > capacity.stored_bytes_per_frame {
                 return Err(PayloadRefusal::StoredSize(count));
             }
         }
-        if decoded > self.capacity.decoded_bytes_per_frame {
+        if decoded > capacity.decoded_bytes_per_frame {
             return Err(PayloadRefusal::DecodedSize(decoded));
         }
+        Ok(())
+    }
+
+    fn admit(&mut self, lengths: [u64; 3], decoded: u64) -> Result<u64, PayloadRefusal> {
+        Self::sizes(self.capacity, lengths, decoded)?;
         self.admit_total(decoded)
             .map_err(PayloadRefusal::TotalDecoded)
     }
@@ -112,7 +194,7 @@ impl PayloadBudget {
     }
 
     pub(super) fn charge_inner(&mut self, decoded: u64) -> Result<(), PayloadRefusal> {
-        self.charged = self.admit([0; 3], decoded)?;
+        self.charged = self.admit_frame([0; 3], decoded)?;
         Ok(())
     }
     fn admit_total(&mut self, decoded: u64) -> Result<u64, u64> {
@@ -292,9 +374,17 @@ pub(super) struct PayloadWire<'a> {
     stored: Option<(NonZeroU64, &'a [u8; STORED_CHECK_LENGTH], &'a [u8])>,
     forbidden: Option<WireError>,
     registry: NonZeroU64,
+    pub(super) link: Option<super::LinkState>,
 }
 
 impl PayloadWire<'_> {
+    /// Charge and verify the bytes before an adjacent frame is settled.
+    /// Its delivery can advance the term base or summary interval.
+    pub(super) const fn before_prefix(mut self) -> Self {
+        self.link = None;
+        self
+    }
+
     pub(super) fn compressed_length(&self) -> Option<u64> {
         self.fields.as_ref().ok().and_then(|fields| {
             matches!(fields.storage, Storage::Compressed { .. }).then_some(fields.length)
@@ -473,6 +563,7 @@ impl<'a> FrameEnvelope<'a> {
             stored,
             forbidden,
             registry,
+            link: Some(super::LinkState::Linked),
         }
     }
 
@@ -538,7 +629,7 @@ impl<'a> FrameEnvelope<'a> {
             self.field_length(FrameField::Content),
             self.field_length(FrameField::Signatures),
         ];
-        let state = match budget.admit(lengths, decoded) {
+        let state = match budget.admit_frame(lengths, decoded) {
             Err(refusal) => PayloadState::Unchecked(refusal),
             Ok(charge) => {
                 debug_assert_eq!(payload.bytes.len() as u64, payload.length);
@@ -580,7 +671,7 @@ impl<'a> FrameEnvelope<'a> {
                     }
                 };
                 budget.charged = charge;
-                self.refuse_nesting(state, wire.registry)
+                self.refuse_nesting(state, wire, budget)?
             }
         };
         Ok(PayloadCheck {
@@ -593,55 +684,111 @@ impl<'a> FrameEnvelope<'a> {
 
 impl<'a> FrameEnvelope<'a> {
     // P1 §6.3a, form 2, for the stored payload of this frame.
-    fn refuse_nesting(&self, state: PayloadState<'a>, registry: NonZeroU64) -> PayloadState<'a> {
+    pub(super) fn refuse_nesting(
+        &self,
+        state: PayloadState<'a>,
+        wire: PayloadWire<'_>,
+        budget: &PayloadBudget,
+    ) -> Result<PayloadState<'a>, PayloadResourceError> {
         let Ok(kind) = self.read_field(FrameField::FrameType).uint() else {
-            return state;
+            return Ok(state);
         };
-        nesting_refusal(kind, self.read_field(FrameField::Content), state, registry)
+        let Some(link) = wire.link else {
+            return Ok(state);
+        };
+        if link == super::LinkState::Broken {
+            if let PayloadState::Verified(bytes) = &state
+                && let Some(kind) = super::FrameType::from_registry(kind, wire.registry)
+                && unlinked_depth(kind, bytes)
+            {
+                return Ok(PayloadState::Unchecked(PayloadRefusal::NestingDepth));
+            }
+            return Ok(state);
+        }
+        nesting_refusal(
+            kind,
+            self.read_field(FrameField::Content),
+            state,
+            wire.registry,
+            budget,
+        )
     }
 }
 
-/// P1 §6.3a, form 2: a verified payload of a frame type whose grammar nests
-/// (bindings, suppressions, snapshots; terms are walked too and a typed
-/// failure always precedes), measured after decompression
-/// and, for a sealed frame, after the cipher and the commitment accept it,
-/// is left unchecked when an item stands at depth 1025, unless a typed
-/// failure of a shallower item is decided before that item's first byte: that
-/// failure is the frame's finding. Any other framing failure is the content
-/// decoder's to judge.
-///
-/// `kind` is the type code of the frame whose payload this is and `content`
-/// its content record.
+/// A broken link precludes any content judgement (P3-74). The payload
+/// check still measures CBOR roots, even for fixed-depth grammars.
+fn unlinked_depth(kind: super::FrameType, bytes: &[u8]) -> bool {
+    use super::FrameType;
+    bytes.len() > super::NESTING_LIMIT
+        && !matches!(
+            kind,
+            FrameType::Chunk
+                | FrameType::Blob
+                | FrameType::External
+                | FrameType::Commit
+                | FrameType::Parity
+                | FrameType::Sealed
+                | FrameType::StatePage
+        )
+        && nesting_refusal_at(bytes, super::NESTING_LIMIT).is_some()
+}
+
+/// P1 §6.3a, form 2, after decompression and authentication. Only
+/// grammars with nested values or an extension point can reach depth
+/// 1025 before a typed failure. Binary payloads have no CBOR root.
 pub(super) fn nesting_refusal<'a>(
     kind: u64,
     content: Fields<'_>,
     state: PayloadState<'a>,
     registry: NonZeroU64,
-) -> PayloadState<'a> {
-    let PayloadState::Verified(bytes) = &state else {
-        return state;
+    budget: &PayloadBudget,
+) -> Result<PayloadState<'a>, PayloadResourceError> {
+    use super::FrameType;
+    let PayloadState::Verified(mut bytes) = state else {
+        return Ok(state);
     };
-    if !matches!(kind, 1 | 6 | 7 | 19) || bytes.len() <= super::NESTING_LIMIT {
-        return state;
-    }
-    let mut rest: &[u8] = bytes;
-    loop {
-        match Item::first_with_depth(rest, super::NESTING_LIMIT) {
-            Ok(Some(item)) => rest = &rest[item.bytes().len()..],
-            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
-                let point = bytes.len() - rest.len() + error.offset() as usize;
-                return if typed_failure_before(kind, content, (bytes, point), registry) {
-                    state
-                } else {
-                    if let PayloadState::Verified(mut bytes) = state {
-                        super::read::Plaintext::wipe_owned(&mut bytes);
-                    }
-                    PayloadState::Unchecked(PayloadRefusal::NestingDepth)
-                };
-            }
-            Ok(None) | Err(_) => return state,
+    let Some(kind) = FrameType::from_registry(kind, registry) else {
+        return Ok(PayloadState::Verified(bytes));
+    };
+    let nested = matches!(
+        kind,
+        FrameType::Bindings | FrameType::Suppress | FrameType::Snapshot
+    );
+    let extensible = registry.get() > REGISTRY_VERSION
+        && matches!(
+            kind,
+            FrameType::Terms
+                | FrameType::Quads
+                | FrameType::ReifierBindings
+                | FrameType::Annotations
+                | FrameType::Recipe
+                | FrameType::Pack
+                | FrameType::Index
+                | FrameType::StructuralIndex
+                | FrameType::Summary
+                | FrameType::Executable
+                | FrameType::StringIndex
+                | FrameType::SourceIndex
+        );
+    if bytes.len() > super::NESTING_LIMIT
+        && (nested || extensible)
+        && let Some(point) = nesting_refusal_at(&bytes, super::NESTING_LIMIT)
+    {
+        let prior = typed_failure_before(
+            kind,
+            content,
+            &bytes[..point],
+            bytes.len(),
+            registry,
+            budget,
+        );
+        if !matches!(prior, Ok(true)) {
+            super::read::Plaintext::wipe_owned(&mut bytes);
+            prior?;
+            return Ok(PayloadState::Unchecked(PayloadRefusal::NestingDepth));
         }
     }
+    Ok(PayloadState::Verified(bytes))
 }
 
 /// Whether no root item of `bytes` holds an item at depth `limit + 1`.
@@ -668,47 +815,80 @@ pub(super) fn nesting_refusal_at(bytes: &[u8], limit: usize) -> Option<usize> {
     None
 }
 
+/// The prefix ends immediately before an item head. A decoder asking
+/// for that head fails at the end of the prefix. A newer enumeration
+/// value needs verified content (P2-62), so only a malformed value
+/// decided within the prefix can take precedence.
 fn typed_failure_before(
-    kind: u64,
+    kind: super::FrameType,
     mut content: Fields<'_>,
-    (payload, point): (&[u8], usize),
+    prefix: &[u8],
+    length: usize,
     registry: NonZeroU64,
-) -> bool {
+    budget: &PayloadBudget,
+) -> Result<bool, PayloadResourceError> {
     use super::{ContentError, FrameType};
     let failure = match kind {
-        k if k == FrameType::Snapshot as u64 => super::snapshot::transport::payload_role(payload)
+        FrameType::Snapshot => super::snapshot::transport::payload_role(prefix)
             .err()
             .map(ContentError::from),
-        k if k == FrameType::Terms as u64 => super::terms::first_payload_fault(payload, registry),
-        k if k == FrameType::Bindings as u64 || k == FrameType::Suppress as u64 => {
-            let Ok(()) = content.record(1) else {
-                return false;
+        FrameType::Terms => {
+            if let Err(error) =
+                super::terms::check_header_values(content, budget.next_term, registry)
+            {
+                return Ok(matches!(error, ContentError::Malformed(_)));
+            }
+            super::terms::first_payload_fault(prefix, registry)
+        }
+        FrameType::Index | FrameType::StructuralIndex => {
+            super::forward::index::read_claims(prefix, registry, kind == FrameType::StructuralIndex)
+                .err()
+        }
+        FrameType::Recipe | FrameType::Pack => {
+            return super::read::blob::precedes_depth(kind, content, prefix, registry);
+        }
+        FrameType::Executable => {
+            return Ok(matches!(
+                super::working::check_descriptor(content, Fields::cut(prefix), registry),
+                Err(super::working::Working::Malformed(_))
+            ));
+        }
+        FrameType::Summary => {
+            return Ok(matches!(
+                super::summary::check_header(content, length, budget.summaries.clone())
+                    .and_then(|_| super::summary::entries(prefix, registry)),
+                Err(super::working::Working::Malformed(_))
+            ));
+        }
+        FrameType::StringIndex | FrameType::SourceIndex => {
+            // These payloads have fixed depth. Only an unknown value in
+            // the content record can prevent the shallow grammar error.
+            let mut shape = super::frame::ContentShape::of_kind(kind, content.offset());
+            let value = shape
+                .feed(content.remaining())
+                .and_then(|()| shape.finish_valued());
+            return Ok(!matches!(value, Ok(Some(refusal)) if refusal.above));
+        }
+        FrameType::Bindings | FrameType::Suppress => {
+            let Ok(count) = content.record(1).and_then(|()| content.uint()) else {
+                return Ok(true);
             };
-            let Ok(count) = content.uint() else {
-                return false;
-            };
-            if k == FrameType::Bindings as u64 {
-                super::references::decode_bindings(payload, count, registry).err()
+            if kind == FrameType::Bindings {
+                super::references::decode_bindings(prefix, count, registry).err()
             } else {
-                super::references::decode_suppressions(payload, count, registry).err()
+                super::references::decode_suppressions(prefix, count, registry).err()
             }
         }
-        _ => None,
+        _ => match super::RowHeader::read_verified(kind, content, registry) {
+            Some(Ok(header)) => header.decode(prefix).err(),
+            Some(Err(ContentError::Malformed(_))) => return Ok(true),
+            _ => None,
+        },
     };
     match failure {
-        // The count and the forbidden combination are decided only after the
-        // last entry, so the byte at `point` precedes neither.
-        Some(ContentError::Malformed(error))
-            if matches!(
-                error.reason,
-                MalformedReason::InconsistentCounts | MalformedReason::ForbiddenCombination
-            ) && !matches!(kind, k if k == FrameType::Terms as u64) =>
-        {
-            false
-        }
-        Some(ContentError::Malformed(error)) => error.offset < point,
-        Some(ContentError::UnknownEnumeration { offset, .. }) => offset < point,
-        _ => false,
+        Some(ContentError::Malformed(error)) => Ok(error.offset < prefix.len()),
+        Some(ContentError::Resource(error)) => Err(PayloadResourceError::Reserve(error)),
+        _ => Ok(false),
     }
 }
 
@@ -738,10 +918,6 @@ fn read_storage<'a>(
         }),
         1 | 2 => Err(wrong_length),
         3 if !framing => {
-            if count != 2 {
-                return Err(wrong_length);
-            }
-            let position = fields.uint()?;
             if !stored_reference::registry_allows(registry) {
                 // P1-40b: a known tag in a segment declaring an earlier registry.
                 return Err(WireError::new(
@@ -749,7 +925,10 @@ fn read_storage<'a>(
                     offset,
                 ));
             }
-            Ok(Storage::Reference(position))
+            if count != 2 {
+                return Err(wrong_length);
+            }
+            Ok(Storage::Reference(fields.uint()?))
         }
         tag if tag != 0 && registry.get() > reader => {
             if let Some(closed) = closed {

@@ -170,6 +170,7 @@ fn registry_three_certification_accepts_its_exact_checkpoint() {
     );
     let report = certification::verify(&file, scope, LIMITS, &trust).unwrap();
     assert_eq!(report.status, Status::Certified);
+    assert_eq!(report.carrier_status, Status::Certified);
     let pin = report.head.unwrap();
     let mut checked = Stream::new(scope, LIMITS, &trust)
         .unwrap()
@@ -282,6 +283,7 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
                 );
                 let report = scan.report().unwrap();
                 assert_eq!(report.status, Status::Invalid);
+                assert_eq!(report.carrier_status, Status::Invalid);
                 assert_eq!(report.head.as_ref(), Some(&head));
                 assert_eq!(report.suffix, Suffix::Uncertified);
                 assert_eq!(report.length, (raw.len() + invalid.len()) as u64);
@@ -332,6 +334,7 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
         }
         assert_eq!(checked.digests.len(), checked.signers.len());
         assert_eq!(verified.status, Status::Invalid);
+        assert_eq!(verified.carrier_status, Status::Certified);
         let expected_usage =
             &manifest["infrastructure_usage"][if aligned { "aligned" } else { "archival" }];
         for (role, oid) in &checked.infrastructure {
@@ -398,12 +401,14 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             };
             let result = certification::inspect(&raw, scope, limited, &trust, None).unwrap();
             assert_eq!(result.status, Status::Refused);
+            assert_eq!(result.carrier_status, Status::Refused);
             assert_eq!(result.head.as_ref(), Some(p));
         }
         assert!(matches!(base.into_prefix(), Err(Error::Registry(_))));
         let truncated =
             certification::verify(&raw[..raw.len() - 1], scope, LIMITS, &trust).unwrap();
         assert_eq!(truncated.suffix, Suffix::Torn);
+        assert_eq!(truncated.carrier_status, Status::Torn);
         assert_eq!(truncated.head, prior);
 
         // The signed statement commits to the source header. A fresh registry 3
@@ -607,7 +612,11 @@ fn negative_cases(bad: &json::Value) -> Vec<(String, json::Value)> {
                 "{name}"
             );
         }
-        let status = match report.status {
+        if report.carrier_status == Status::Certified {
+            assert_eq!(report.status, Status::Invalid);
+            assert!(matches!(report.failure, Some(Error::Registry(_))));
+        }
+        let status = match report.carrier_status {
             Status::Invalid => "invalid",
             Status::Refused => "refused",
             Status::Untrusted => "untrusted",
@@ -661,21 +670,12 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
         .iter()
         .zip(negative_cases(&bad))
     {
-        let expected = &case["expect"];
-        if matches!(
-            case["name"].as_str(),
-            Some("verified-ancestor" | "exact-checkpoint")
-        ) {
-            assert_eq!(expected["status"].as_str(), Some("certified"));
-            assert_eq!(outcome["status"].as_str(), Some("invalid"));
-            assert_eq!(
-                outcome["checkpoint_relation"],
-                expected["checkpoint_relation"]
-            );
-            assert_eq!(outcome["head"], expected["head"]);
-        } else {
-            assert_eq!(&outcome, expected, "{}", case["name"].as_str().unwrap());
-        }
+        assert_eq!(
+            outcome,
+            case["expect"],
+            "{}",
+            case["name"].as_str().unwrap()
+        );
     }
 }
 
@@ -824,7 +824,10 @@ fn observe_heads(suite: &str, writer: &mut impl std::io::Write) {
                 "timestamp",
                 proof.timestamp.as_ref().map_or(Json::Null, observed_time),
             ),
-            ("valid", Json::Bool(report.status == Status::Certified)),
+            (
+                "valid",
+                Json::Bool(report.carrier_status == Status::Certified),
+            ),
         ]);
         writeln!(writer, "{}", json::write_compact(&row)).unwrap();
     }

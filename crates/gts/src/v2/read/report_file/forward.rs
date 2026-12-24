@@ -499,6 +499,7 @@ mod tests {
         let labelling = ReadLabellingLimits::default();
         let mut envelope = Vec::new();
         ReportHeader {
+            marks: None,
             readers: ReaderClaim::FirstAndSecond,
             read: ReadCapacity::default(),
             labelling,

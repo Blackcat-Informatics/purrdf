@@ -169,6 +169,7 @@ impl<'a> Item<'a> {
             6 if registry_version.get() >= super::snapshot::transport::REGISTRY.get() => {
                 Ok(ItemKind::SnapshotLocator)
             }
+            6 => Err(MalformedReason::ForbiddenCombination),
             kind if registry_version.get() > REGISTRY_VERSION => Ok(ItemKind::Unknown(kind)),
             _ => Err(MalformedReason::UnregisteredValue),
         }

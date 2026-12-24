@@ -72,9 +72,6 @@ struct Account<'a> {
     meter: &'a Meter<'a>,
     /// The sum of the counted debits.
     spent: u128,
-    /// The checks of the exchange maps that a walk of the component would make
-    /// where the search-free run did not form them.
-    tied: u128,
     /// The debits of the refinement of the fresh start.
     fresh: u128,
 }
@@ -85,7 +82,6 @@ impl<'a> Debits<'a> {
             Box::new(Account {
                 meter,
                 spent: 0,
-                tied: 0,
                 fresh: 0,
             })
         }))
@@ -112,6 +108,14 @@ impl<'a> Debits<'a> {
             .map_or(Ok(()), |account| account.meter.debit(units))
     }
 
+    /// Replaying the complete charge is equivalent only if no individual
+    /// debit can fail or observe a caller signal.
+    pub(crate) fn can_replay(&self, units: u128) -> bool {
+        self.0.as_deref().is_none_or(|account| {
+            account.meter.stop.is_none() && units <= u128::from(account.meter.remaining())
+        })
+    }
+
     /// The sum of the counted debits.
     pub(crate) fn spent(&self) -> u128 {
         self.0.as_deref().map_or(0, |account| account.spent)
@@ -127,19 +131,6 @@ impl<'a> Debits<'a> {
     /// The counted debits of the fresh start.
     pub(crate) fn fresh(&self) -> u128 {
         self.0.as_deref().map_or(0, |account| account.fresh)
-    }
-
-    /// Add the check of exchange maps a walk would make and the search-free
-    /// run did not.
-    pub(crate) fn add_tied(&mut self, units: u128) {
-        if let Some(account) = self.0.as_deref_mut() {
-            account.tied = account.tied.saturating_add(units);
-        }
-    }
-
-    /// The checks added by [`Self::add_tied`].
-    pub(crate) fn tied(&self) -> u128 {
-        self.0.as_deref().map_or(0, |account| account.tied)
     }
 }
 

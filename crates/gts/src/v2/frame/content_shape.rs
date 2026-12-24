@@ -362,7 +362,13 @@ impl ContentShape {
                     OptionShape::Present => {
                         self.pending = Some(if matches!(tag, MediaTag) { Text } else { Uint });
                     }
-                    OptionShape::Unknown { .. } => self.closed = u128::from(count - 1),
+                    OptionShape::Unknown { code, tag_offset } => {
+                        self.value.get_or_insert(ValueRefusal {
+                            offset: tag_offset,
+                            above: code != 0,
+                        });
+                        self.closed = u128::from(count - 1);
+                    }
                 }
             }
             Some(Text) if major == head::TEXT => {}

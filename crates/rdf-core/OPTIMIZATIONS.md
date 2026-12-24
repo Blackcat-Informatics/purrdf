@@ -137,6 +137,11 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   admitted lines of the first dataset while labelling the second. The strict
   RDFC-1.0 path screens the domain before labelling and streams digest output
   without interpreting blank labels inside typed literals.
+
+- **Inspect a bounded fold.** `reference::inspect_fold` keeps the lowered
+  lines, initial cells and labelled result together for small diagnostic
+  inputs. Source entries borrow their constant bytes. Regular reads retain
+  no copy of these partitions.
 - **Digest without a document.** `try_canonical_digest_view` hashes the canonical
   line sequence with the document never built. For an already folded input,
   `canonical_labelling::digest_fold` returns placements and a canonical digest.
@@ -348,12 +353,20 @@ let ds = b.freeze()?;
   over a frozen dataset keeps its locations. The shared rewrite resolves each
   term through the view's guard and copies each declaration-only blank graph
   label once to order the continuation numbering.
+- `LabellingCapacity::with_input_limits` bounds individual inputs by size
+  and weight while retaining the cumulative byte count and work credit.
+  A local weight refusal leaves later inputs eligible. The additional
+  weight bound occupies one word and requires no allocation.
 - A `LabellingCapacity` that carries a labelling credit (`with_credit`) meters
   the canonical labelling walk. Each event of the labelling debit schedule makes
   one observation of the caller's signal and one checked debit before the
   operation it measures, and a split or a sort debits its charge once for the
   whole operation, not once per element. The sizes a debit needs are computed
-  only when the run is metered. A run with no credit tests one `Option` per
+  only when the run is metered. The search-free pass counts consecutive
+  equal certificates to debit exchange checks without materializing maps.
+  Replaying that pass includes the same charge for the walk. A short
+  credit or a caller signal requires individual checks during the walk.
+  A run with no credit tests one `Option` per
   event and computes no size and observes no signal; the cost of that test is not
   measured. `charge_repeat` debits a run that is a function of an input already
   labelled, as the canonical check of a claiming segment is, without running the

@@ -247,7 +247,19 @@ impl Stream<'_> {
             }
             _ => None,
         };
-        let mut next_decided = if held_again {
+        // The held frame can reserve terms or a summary interval. Charge
+        // the witness signatures here, then check its payload after delivery.
+        let waits_for_prefix = held_frame.is_some()
+            && segment.registry.get() > REGISTRY_VERSION
+            && matches!(
+                envelope
+                    .read_field(FrameField::FrameType)
+                    .uint()
+                    .ok()
+                    .and_then(|n| FrameType::from_registry(n, segment.registry)),
+                Some(FrameType::Terms | FrameType::Summary)
+            );
+        let mut next_decided = if held_again || waits_for_prefix {
             None
         } else {
             let stored = capture.and_then(|capture| capture.stored_check(segment.registry));
@@ -444,10 +456,6 @@ impl Segment {
             })
             .map(|_| ()),
         };
-        let critical = decided
-            .envelope
-            .read_field(FrameField::Critical)
-            .boolean()?;
         match result {
             Ok(()) => Ok(false),
             Err(error) if kind == FrameType::Sealed => {
@@ -456,8 +464,9 @@ impl Segment {
                 let fold = sealing::refusal(error, &mut findings, &mut verdict)?;
                 Ok(fold == FrameFold::Opaque(OpaqueReason::UnsupportedCritical))
             }
-            Err(error) => Ok(ContentFinding::read(error, critical)?.reason()
-                == OpaqueReason::UnsupportedCritical),
+            Err(error) => Ok(
+                ContentFinding::read(error, kind)?.reason() == OpaqueReason::UnsupportedCritical
+            ),
         }
     }
 
@@ -497,8 +506,16 @@ impl Segment {
         } = location;
         let wire = envelope.check_wire_with_link(link, self.registry);
         let reference = wire.payload.reference_position();
+        self.content.position_payload(
+            &mut context.payload,
+            &self.summaries,
+            self.chain.next_ordinary(),
+        );
         let payload = match evidence {
-            FramePayload::Checked(prepared) => prepared.restore(&envelope)?,
+            FramePayload::Checked(prepared) => prepared
+                .settled_refusal(&envelope, wire.payload, &context.payload)?
+                .unwrap_or(prepared)
+                .restore(&envelope)?,
             FramePayload::Stored(stored) => context.payload_mode.checked(
                 envelope.check_decoded_payload(
                     wire.payload,
@@ -638,6 +655,9 @@ impl Segment {
         decided: &mut Decided<'_, '_>,
         context: &mut Context<'_>,
     ) -> Result<(), ReadFailure> {
+        if context.work.openings_only {
+            return Ok(());
+        }
         let Some(id) = decided.link.effective_identifier else {
             return Ok(());
         };
@@ -699,6 +719,10 @@ impl Segment {
             counted,
             notices,
         } = decided;
+        if unsealed.is_some() && inner_budget.is_none() {
+            self.content
+                .position_payload(&mut context.payload, &self.summaries, ordinary);
+        }
         let judged = self.judge_placement(admission::closing_commit(&envelope), emit);
         let authenticates = counted.is_some_and(|counted| counted.trusted());
         let mut folded_stop = false;
@@ -926,8 +950,12 @@ impl Segment {
             }
             Ok(None) => {}
             Err(error) => {
-                let finding =
-                    self.reject_content(&envelope, position, ReadFailure::Content(error), emit)?;
+                let finding = self.reject_content(
+                    kind.expect("only a resolved closing index has index claims"),
+                    position,
+                    ReadFailure::Content(error),
+                    emit,
+                )?;
                 findings.content = Some(finding);
                 folded_stop |= finding.reason() == OpaqueReason::UnsupportedCritical;
                 if !stopped || finding.reason() == OpaqueReason::Malformed {
@@ -949,7 +977,7 @@ impl Segment {
             && let Some(failure) =
                 envelope.index_error(kind, payload, ordinary, self.registry, &mut self.summaries)
         {
-            let finding = self.reject_content(&envelope, position, failure, emit)?;
+            let finding = self.reject_content(kind, position, failure, emit)?;
             findings.content = Some(finding);
             fold = FrameFold::Opaque(finding.reason());
         }
@@ -1019,7 +1047,7 @@ impl Segment {
             && let Some(failure) =
                 envelope.working_state_error(kind, inner.unwrap_or_default(), self.registry)
         {
-            let finding = self.reject_content(&envelope, position, failure, emit)?;
+            let finding = self.reject_content(kind, position, failure, emit)?;
             findings.content = Some(finding);
             fold = FrameFold::Opaque(finding.reason());
         }
@@ -1036,7 +1064,7 @@ impl Segment {
                 Ok(()) => armed = true,
                 Err(cause) => {
                     let finding = self.reject_content(
-                        &envelope,
+                        FrameType::Certification,
                         position,
                         ReadFailure::Content(cause),
                         emit,
@@ -1163,7 +1191,7 @@ impl Segment {
                     self.content_stopped |= folded_stop;
                 }
                 Err(error) => {
-                    let finding = self.reject_content(&envelope, position, error, emit)?;
+                    let finding = self.reject_content(kind, position, error, emit)?;
                     findings.content = Some(finding);
                     folded_stop |= finding.reason() == OpaqueReason::UnsupportedCritical;
                     fold = FrameFold::Opaque(finding.reason());

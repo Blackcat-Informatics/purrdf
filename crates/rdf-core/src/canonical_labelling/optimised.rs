@@ -1286,20 +1286,19 @@ impl<'a> Engine<'a> {
         sourced.sort_by(|a, b| a.1.cert.cmp(&b.1.cert));
         let nested: Vec<Tree> = sourced.into_iter().map(|(_, tree)| tree).collect();
         let mut carried = nest.carried;
+        // L1 §8.6 charges each exchange in both passes. A failed check
+        // leaves the credit spent by earlier exchanges untouched.
+        if self.ledger.metered() {
+            for pair in nested.windows(2) {
+                if pair[0].cert == pair[1].cert {
+                    self.ledger
+                        .debit(u128::from(nest.line_cost))
+                        .map_err(spent)?;
+                }
+            }
+        }
         if self.walking {
-            // MAP-CHECK: each exchange is checked once, when it is formed.
-            let exchanges = tied_exchanges(&nested);
-            self.ledger
-                .debit(exchanges.len() as u128 * u128::from(nest.line_cost))
-                .map_err(spent)?;
-            carried.extend(exchanges);
-        } else if self.ledger.metered() {
-            let tied = nested
-                .windows(2)
-                .filter(|pair| pair[0].cert == pair[1].cert)
-                .count();
-            self.ledger
-                .add_tied(tied as u128 * u128::from(nest.line_cost));
+            carried.extend(tied_exchanges(&nested));
         }
         // CERTIFICATE: `1 + ceil(lambda(c) / 8)` for the logical size
         // `24 + sum of (8 + |line|) over the entries + the nested sizes`.
@@ -1479,11 +1478,9 @@ impl ComponentRun for Run<'_> {
             let mut totals = std::mem::take(&mut self.engine.walk).totals();
             totals.add(Kind::Start, self.record.units.start);
             totals.add(Kind::Refine, self.record.units.refine);
-            if walk.absorb(&totals) {
-                // The walk pass makes the debits of the search-free pass,
-                // by the same formulas, and the checks of the exchanges it
-                // forms.
-                let replay = self.engine.ledger.spent() + self.engine.ledger.tied();
+            let replay = self.engine.ledger.spent();
+            if self.engine.ledger.can_replay(replay) && walk.absorb(&totals) {
+                // The two passes charge the same exchanges.
                 let debited = self.engine.ledger.debit_uncounted(replay).map_err(spent);
                 return (walk, debited);
             }
@@ -1496,12 +1493,16 @@ impl ComponentRun for Run<'_> {
             .charge(Kind::Start, self.record.units.start)
             .and_then(|()| self.engine.charge(Kind::Refine, self.record.units.refine))
             .and_then(|()| {
-                self.engine
-                    .ledger
-                    .debit_uncounted(self.engine.ledger.fresh())
-                    .map_err(spent)
+                let units = self.engine.ledger.fresh();
+                if self.engine.ledger.can_replay(units) {
+                    self.engine.ledger.debit_uncounted(units).map_err(spent)?;
+                    Ok(self.fresh.clone())
+                } else {
+                    // A short credit can fail between a pop and its split.
+                    self.engine.fresh().map(|(fresh, _)| fresh)
+                }
             })
-            .and_then(|()| self.engine.run(self.fresh.clone(), 0));
+            .and_then(|fresh| self.engine.run(fresh, 0));
         let outcome = result.map(|tree| {
             if label {
                 self.tree = Some(tree);

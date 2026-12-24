@@ -67,6 +67,26 @@ pub(super) fn check<'a>(
     range: &Range,
 ) -> Result<IndexChecks<'a>, ContentError> {
     let (count, claimed_head) = frame.read_field(FrameField::Content).count_and_digest()?;
+    let claims = read_claims(payload, registry, structural)?;
+    Ok(IndexChecks {
+        frame_count_matches: count == range.count().get() - 1,
+        head_matches: claimed_head == head,
+        range_root_matches: *claims.range_root == range.root(),
+        unverified: claims.unverified,
+    })
+}
+
+pub(in crate::v2) struct Claims<'a> {
+    range_root: &'a [u8; DIGEST_LENGTH],
+    unverified: [Option<(Claim, &'a [u8])>; 5],
+}
+
+/// Check the index grammar independently of the prefix it describes.
+pub(in crate::v2) fn read_claims(
+    payload: &[u8],
+    registry: NonZeroU64,
+    structural: bool,
+) -> Result<Claims<'_>, ContentError> {
     let mut fields = Fields::new(payload);
     fields.record(if structural { 4 } else { 6 })?;
     let runs = fields.offset();
@@ -96,10 +116,8 @@ pub(super) fn check<'a>(
     }
     let pack_end = fields.offset();
     fields.finish()?;
-    Ok(IndexChecks {
-        frame_count_matches: count == range.count().get() - 1,
-        head_matches: claimed_head == head,
-        range_root_matches: *range_root == range.root(),
+    Ok(Claims {
+        range_root,
         unverified: [
             Some((Claim::TypeRuns, &payload[runs..graphs])),
             Some((Claim::GraphDirectory, &payload[graphs..statistics])),
