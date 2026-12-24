@@ -1400,7 +1400,7 @@ mod tests {
             r#"#[cfg(unix)] #[cfg_attr(not(unix), path="missing.rs")] mod alt;"#,
             r#"#[cfg_attr(unix, path="outer/alt.rs")] #[cfg(unix)] mod other;"#,
             r#"#[cfg_attr(unix, cfg(false), path="missing.rs")] mod alt;"#,
-            r#"#[cfg(false)] mod missing;"#,
+            "#[cfg(false)] mod missing;",
             r#"#[cfg_attr(unix, cfg_attr(not(unix), path="missing.rs"))] mod alt;"#,
             r#"#[cfg_attr(all(unix, target_pointer_width="64"), cfg_attr(not(unix), path="missing.rs"))] mod alt;"#,
             r#"#[cfg_attr(any(unix, windows), cfg_attr(not(any(windows, unix)), path="missing.rs"))] mod alt;"#,
