@@ -46,18 +46,26 @@ fn attachment_refusal_keeps_part_and_absolute_offset() {
     )
     .unwrap();
     assert_eq!(valid.decoded_attachment(0).unwrap().bytes, b"a");
-    for (source, code) in [
+    for (source, code, token) in [
         (
             b"Content-Transfer-Encoding: quoted-printable\r\n\r\n=ZZ".as_slice(),
             "hex-invalid-digit",
+            None,
         ),
         (
             b"Content-Transfer-Encoding: quoted-printable\r\n\r\n=\xffA",
             "std-utf8",
+            None,
         ),
         (
-            b"Content-Transfer-Encoding: X-Unknown\r\n\r\nx",
+            b"Content-Transfer-Encoding: (comment) X-Unknown\r\n\t(end)\r\n\r\nx",
             "mime-transfer-unknown",
+            Some(b"X-Unknown".as_slice()),
+        ),
+        (
+            b"Content-Transfer-Encoding: X-Unknown extra\r\n\r\nx",
+            "mime-transfer-unknown",
+            Some(b" X-Unknown extra".as_slice()),
         ),
     ] {
         let error = analyze(
@@ -71,11 +79,11 @@ fn attachment_refusal_keeps_part_and_absolute_offset() {
         .decoded_attachment(0)
         .unwrap_err();
         let cause = Capture::read(&error).child("cause");
-        if code == "mime-transfer-unknown" {
+        if let Some(token) = token {
             assert_eq!(cause.code, code);
             assert!(matches!(
                 cause.field("token"),
-                ErrorValue::Bytes(b"X-Unknown")
+                ErrorValue::Bytes(bytes) if bytes == token
             ));
         } else {
             assert_eq!(cause.child("cause").code, code);

@@ -22,7 +22,8 @@ pub enum TransferFailure {
     LongLine(usize),
     /// A base64 group or its padding is invalid.
     Base64(purrdf_xsd::binary::BinaryReadError),
-    /// A declared token is unsupported.
+    /// Unsupported token in its original case, or the entire unfolded field
+    /// value when the declaration is malformed.
     Unknown(Vec<u8>),
     /// Transfer declarations conflict.
     Ambiguous,
