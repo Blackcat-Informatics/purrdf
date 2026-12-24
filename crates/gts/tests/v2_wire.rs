@@ -314,7 +314,9 @@ fn segment_classification_keeps_malformed_openers_and_complete_envelopes() {
         (&[0x81, 4], Ok(ItemKind::Offsets)),
         (&[0x80], Err(MalformedReason::WrongType)),
         (&[0x81, 0], Err(MalformedReason::UnregisteredValue)),
-        (&[0x81, 6], Err(MalformedReason::UnregisteredValue)),
+        // P2-57 distinguishes a later assignment from an unknown code.
+        (&[0x81, 6], Err(MalformedReason::ForbiddenCombination)),
+        (&[0x81, 7], Err(MalformedReason::UnregisteredValue)),
     ];
     for &(bytes, expected) in cases {
         assert_eq!(
@@ -323,6 +325,11 @@ fn segment_classification_keeps_malformed_openers_and_complete_envelopes() {
             "{bytes:02x?}"
         );
     }
+    // P1 §2.2 classifies the locator before checking its distance.
+    assert_eq!(
+        first(&[0x81, 6]).classify(REGISTRY),
+        Ok(ItemKind::SnapshotLocator)
+    );
     let newer_registry = NonZeroU64::new(4).unwrap();
     assert_eq!(
         first(&[0x81, 7]).classify(newer_registry),

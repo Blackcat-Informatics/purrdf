@@ -1017,13 +1017,15 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
         (
             second(refused),
             CanonicalLabellingUnchecked::LabellingRefused,
+            // The registry 1 opener matches the historical construction.
+            // The first terms frame stores its dictionary out of order.
             CanonicalStructureCheck::Failed {
-                offset: 0,
-                position: 0,
-                difference: purrdf_gts::v2::CanonicalStructureDifference::Header,
+                offset: 12,
+                position: 1,
+                difference: purrdf_gts::v2::CanonicalStructureDifference::Terms,
             },
             CanonicalStorageCheck::EncoderNotHeld,
-            "85f581038202038202048202820100",
+            "85f581038202038202048202820301",
         ),
     ] {
         let report = graph
