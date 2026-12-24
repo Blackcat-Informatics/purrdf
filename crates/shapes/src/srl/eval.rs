@@ -16,6 +16,10 @@
 //! has no graph position: an explicit Base read selects the retained immutable store,
 //! whose original dictionary IDs are shared with the growing evaluation store.
 //!
+//! Where the base is a frozen dataset, the store holds only the base triples a rule body
+//! can read ([`Lowered::base_reads`](lower::Lowered::base_reads)), and the dataset
+//! answers for the others ([`base`]).
+//!
 //! # The graph a SHACL rule reads
 //!
 //! A SHACL rule is executed by the SHACL machinery over a frozen view of the evaluation
@@ -97,7 +101,7 @@ type RuleFact<const N: usize> = ShapeFact<N>;
 use super::ir::{IrRuleBody, RuleSet, Scheduling};
 use super::lower::{self, GuardImpl, LoweredPosition, LoweredTriple, RuleShape};
 use super::reads::{ReadPattern, RuleReads};
-use crate::data::{GraphFilter, ShaclData, quads_for_pattern_ids};
+use crate::data::ShaclData;
 use crate::data_view::ShaclDatasetView;
 use crate::model::{rdf, sh};
 use crate::rules;
@@ -105,6 +109,7 @@ use crate::shapes::Shapes;
 use crate::shapes::link::GrammarAdmittedShapes;
 use crate::term::{NamedNode, Term, Triple, term_id_to_native};
 
+mod base;
 mod group;
 
 /// The explanation of one inferred triple: the rule that derived it and the facts its
@@ -369,9 +374,11 @@ pub(crate) fn evaluate_from<D: rules::Entailed>(
                 || rules::OriginalRuleBase::View(data.core_view()),
                 rules::OriginalRuleBase::Dataset,
             )),
-            load: move |sink: &mut BaseSink<'_>| -> Result<_, rules::RulesError> {
-                for triple in base_triples(&base) {
-                    sink(triple)?;
+            load: move |sink: Option<&mut BaseSink<'_>>| -> Result<_, rules::RulesError> {
+                if let Some(sink) = sink {
+                    for triple in base_triples(&base) {
+                        sink(triple)?;
+                    }
                 }
                 Ok(
                     move |inferred: &[[Term; 3]],
@@ -389,19 +396,7 @@ pub(crate) fn evaluate_from<D: rules::Entailed>(
 /// included, as `r rdf:reifies <<( s p o )>>` and annotation rows — in the dataset's
 /// order, one at a time.
 fn base_triples(base: &RdfDataset) -> impl Iterator<Item = [Term; 3]> + '_ {
-    let statement_layer = base
-        .reifier_quads()
-        .chain(base.annotation_quads())
-        .filter(|quad| quad.g.is_none());
-    quads_for_pattern_ids(base, None, None, None, GraphFilter::DefaultGraph)
-        .chain(statement_layer)
-        .map(|quad| {
-            [
-                term_id_to_native(base, quad.s),
-                term_id_to_native(base, quad.p),
-                term_id_to_native(base, quad.o),
-            ]
-        })
+    base::rows(base).map(|quad| [quad.s, quad.p, quad.o].map(|id| term_id_to_native(base, id)))
 }
 
 /// Evaluate a checked parsed RL program directly over its graph-free read owner.
@@ -427,7 +422,7 @@ pub(crate) fn evaluate_triples(
                 data: None,
                 base: None,
                 original: None,
-                load: move |sink: &mut BaseSink<'_>| -> Result<_, rules::RulesError> {
+                load: move |mut sink: Option<&mut BaseSink<'_>>| -> Result<_, rules::RulesError> {
                     let mut builder = TripleDatasetBuilder::default();
                     let rows = base
                         .quads()
@@ -450,7 +445,9 @@ pub(crate) fn evaluate_triples(
                         };
                         let triple = [convert(row.s)?, convert(row.p)?, convert(row.o)?];
                         rules::push_rule_row(&mut builder, &triple, role)?;
-                        sink(triple)?;
+                        if let Some(sink) = &mut sink {
+                            sink(triple)?;
+                        }
                     }
                     Ok(
                         move |inferred: &[[Term; 3]],
@@ -473,8 +470,8 @@ struct PreparedRuleSource<'a, L> {
     data: Option<&'a ShaclData>,
     base: Option<Arc<RdfDataset>>,
     original: Option<rules::OriginalRuleBase<'a>>,
-    /// Hands every base triple to the sink, in the source's order and one at a time,
-    /// and returns the publication of the result.
+    /// Hands every base triple to the sink, where there is one, in the source's order
+    /// and one at a time, and returns the publication of the result.
     load: L,
 }
 
@@ -489,7 +486,7 @@ fn evaluate_shape<'a, const N: usize, D, L, F>(
 ) -> Result<Inference<D>, rules::RulesError>
 where
     Arity<N>: RuleShape<N>,
-    L: FnOnce(&mut BaseSink<'_>) -> Result<F, rules::RulesError>,
+    L: FnOnce(Option<&mut BaseSink<'_>>) -> Result<F, rules::RulesError>,
     F: FnOnce(
         &[[Term; 3]],
         &[[Term; 3]],
@@ -537,6 +534,9 @@ where
             None
         };
         let lowered = lower::lower::<N>(set, now.as_ref())?;
+        let base_reads = lowered
+            .base_reads()
+            .map_err(crate::error::ShapesError::Storage)?;
         let schedule = match set.scheduling {
             Scheduling::Declared => declared_schedule(set),
             Scheduling::Stratified => {
@@ -604,34 +604,57 @@ where
                     .map_err(crate::error::ShapesError::Storage)?;
             }
         }
-        // The base graph enters the store one triple at a time: no second copy of it is
-        // held, only what the store and the codec keep of each term.
-        let mut edb = RuleStore::<N>::with_dictionary(TermInterner::default());
         let mut labels = LabelPrefixes::default();
         let mut base_reifies: FastMap<Term, bool> = FastMap::default();
-        let finish = load(&mut |triple: [Term; 3]| {
-            for term in &triple {
-                labels.see(term);
+        // The base rows no body can read stay in the frozen base graph, which answers for
+        // them. A parsed RL program has no frozen base graph: its load consumes the rows
+        // as it publishes them, so its store holds them all.
+        let partial = match (&base, &base_reads) {
+            (Some(base), Some(reads)) => {
+                base::selection(base, reads).map(|selection| (base, selection))
             }
-            let [s, p, o] = codec
-                .triple(&triple)
-                .map_err(crate::error::ShapesError::Storage)?;
-            edb.insert_row(Arity::<N>::surface_row([
-                s.as_str(),
-                p.as_str(),
-                o.as_str(),
-            ]))
-            .map_err(crate::error::ShapesError::from)?;
-            if lowered.uses_base {
-                Arity::<N>::seed_base(&mut edb, [&s, &p, &o])
-                    .map_err(crate::error::ShapesError::from)?;
-            }
-            let [subject, predicate, object] = triple;
-            if matches!(&predicate, Term::NamedNode(p) if p.as_str() == rdf::REIFIES) {
-                *base_reifies.entry(subject).or_insert(false) |= matches!(object, Term::Triple(_));
-            }
-            Ok(())
-        })?;
+            _ => None,
+        };
+        let (mut edb, finish) = if let Some((base, selection)) = partial {
+            let edb = base::load::<N>(
+                base,
+                &selection,
+                &set.data,
+                &codec,
+                &mut labels,
+                &mut base_reifies,
+            )?;
+            (edb, load(None)?)
+        } else {
+            // The base graph enters the store one triple at a time: no second copy of it
+            // is held, only what the store and the codec keep of each term.
+            let mut edb = RuleStore::<N>::with_dictionary(TermInterner::default());
+            let finish = load(Some(&mut |triple: [Term; 3]| {
+                for term in &triple {
+                    labels.see(term);
+                }
+                let [s, p, o] = codec
+                    .triple(&triple)
+                    .map_err(crate::error::ShapesError::Storage)?;
+                edb.insert_row(Arity::<N>::surface_row([
+                    s.as_str(),
+                    p.as_str(),
+                    o.as_str(),
+                ]))
+                .map_err(crate::error::ShapesError::from)?;
+                if lowered.uses_base {
+                    Arity::<N>::seed_base(&mut edb, [&s, &p, &o])
+                        .map_err(crate::error::ShapesError::from)?;
+                }
+                let [subject, predicate, object] = triple;
+                if matches!(&predicate, Term::NamedNode(p) if p.as_str() == rdf::REIFIES) {
+                    *base_reifies.entry(subject).or_insert(false) |=
+                        matches!(object, Term::Triple(_));
+                }
+                Ok(())
+            }))?;
+            (edb, finish)
+        };
         if lowered.uses_base {
             edb = Arity::<N>::capture_base(edb).map_err(crate::error::ShapesError::from)?;
         }
@@ -1211,8 +1234,9 @@ struct Engine<'r, 'a, const N: usize> {
     /// reads the base graph with a delta over it, any other one a frozen copy.
     by_set: OnceCell<bool>,
     /// The append boundary of the base graph in the store: every row below it is a base
-    /// triple or its mirror. No base row is ever retracted, so every live row from it on
-    /// was added by the evaluation.
+    /// triple or its mirror. No base row is ever retracted, and the store takes no base
+    /// triple it does not hold for a new one, so every live row from it on was added by
+    /// the evaluation.
     base_rows: u64,
     /// Every subject of a base `rdf:reifies` triple, with whether one of those triples
     /// has a triple term as its object and so declares the subject a reifier.

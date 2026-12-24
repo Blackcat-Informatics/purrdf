@@ -266,6 +266,14 @@ name = "srl_closure"
 harness = false
 
 [[bench]]
+# Allocations and time of rule sets over a base graph they read little of: validation
+# with and without the rules regime over 100,000 and 300,000 triples, and a join deriving
+# nine tenths of the base size, once as new triples and once as triples the base holds.
+# Report-only; `make bench` lane only — excluded from `make check`.
+name = "rules_base_load"
+harness = false
+
+[[bench]]
 # Time to refusal of runaway rule sets under the default rule-evaluation limits (16,384
 # term-generating rounds, and a generated-term budget of max(65,536, 4 × N)) — a SHACL
 # SPARQL rule minting a longer IRI, a string extended and a counter stepped every pass,

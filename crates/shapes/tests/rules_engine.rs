@@ -1973,3 +1973,68 @@ fn data_blocks_join_the_inference_graph() {
         "{inferred:?}"
     );
 }
+
+/// A derived triple the base graph already holds is not inferred, though no rule body
+/// reads its predicate; its neighbour the base graph lacks is.
+#[test]
+fn a_derived_base_triple_no_body_reads_is_not_inferred() {
+    let set = RuleSet {
+        rules: vec![element_rule(
+            "tag",
+            vec![pattern(var("x"), "tagged", constant(iri("yes")))],
+            vec![Element::Pattern(pattern(
+                var("x"),
+                "type",
+                constant(iri("Thing")),
+            ))],
+        )],
+        data: vec![],
+        scheduling: Scheduling::Stratified,
+    };
+    let inference = srl::evaluate(
+        &set,
+        &data("ex:a ex:type ex:Thing ; ex:tagged ex:yes . ex:b ex:type ex:Thing ."),
+        &Shapes::default(),
+        &RuleOptions::default(),
+    )
+    .expect("evaluates");
+    assert_eq!(
+        inference.inferred(),
+        [[iri("b"), iri("tagged"), iri("yes")]]
+    );
+}
+
+/// The labels of minted blank nodes do not depend on how much of the base graph the rule
+/// store holds. They follow the order of the matched rows, which the store sorts by term
+/// number once a predicate has more than 64 of them, and a term is numbered where the base
+/// graph first names it, whether or not a rule reads the row that does. Here only a data
+/// block supplies the predicate the rule reads, so the store holds no base row. A second
+/// rule that can read every triple makes the store hold them all, and infers nothing.
+#[test]
+fn a_partial_load_mints_the_labels_of_a_full_load() {
+    const COUNT: usize = 100;
+    let mut partial = format!(
+        "PREFIX : <{EX}>\nRULE {{ ?s :minted ?b }} WHERE {{ ?s :mark ?o SET(?b := BNODE()) }}\nDATA {{\n"
+    );
+    let mut base = String::new();
+    for i in 0..COUNT {
+        writeln!(partial, ":n{i} :mark :n{} .", (i * 7 + 3) % COUNT).expect("write to String");
+        let (s, o) = ((i * 37 + 11) % COUNT, (i * 61 + 5) % COUNT);
+        writeln!(base, "<{EX}n{s}> <{EX}unread> <{EX}n{o}> .").expect("write to String");
+    }
+    partial.push_str("}\n");
+    let full = format!("{partial}RULE {{ ?s :never ?o }} WHERE {{ ?s ?p ?o FILTER(false) }}\n");
+    let base = purrdf_rdf::parse_dataset(base.as_bytes(), "application/n-triples", None)
+        .expect("the base parses");
+    let inferred = |document: &str| {
+        let document = srl::parse_and_check(document, None).expect("checks");
+        srl::infer(&document, &base, &srl::InferOptions::default())
+            .expect("evaluates")
+            .inferred_ntriples()
+    };
+
+    let partial = inferred(&partial);
+    // The data block and one minted triple for each of its rows.
+    assert_eq!(partial.lines().count(), 2 * COUNT, "{partial}");
+    assert_eq!(partial, inferred(&full));
+}

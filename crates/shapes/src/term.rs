@@ -1488,6 +1488,89 @@ pub fn term_id_to_native(dataset: &impl ShaclRead, id: TermId) -> Term {
     term_ref_to_native(dataset, dataset.resolve_term(id))
 }
 
+/// Append to `out` the rendering of the dataset term `id`: the bytes
+/// [`Term::try_spelling`] gives for [`term_id_to_native`], without an owned copy of an
+/// IRI or a literal.
+pub(crate) fn write_term_id(
+    dataset: &::purrdf_rdf::RdfDataset,
+    id: TermId,
+    out: &mut String,
+) -> Result<(), purrdf_lex::allocation::StorageError> {
+    let mut resident = purrdf_lex::allocation::Resident;
+    let mut written = Ok(());
+    purrdf_lex::allocation::Memory::new(&mut resident)
+        .append_text(out, |out| written = render_term_id(dataset, id, out))?;
+    written
+}
+
+/// Whether [`write_term_id`] renders the dataset term `id` as exactly `surface`. An IRI
+/// or a literal is compared as it is rendered, in no storage.
+pub(crate) fn term_id_is_spelled(
+    dataset: &::purrdf_rdf::RdfDataset,
+    id: TermId,
+    surface: &str,
+) -> bool {
+    let mut unmatched = Unmatched(Some(surface));
+    render_term_id(dataset, id, &mut unmatched).is_ok() && unmatched.0 == Some("")
+}
+
+/// Compares the text written to it with an expected text: what of that text is still to
+/// be written, or `None` once the two differ.
+struct Unmatched<'t>(Option<&'t str>);
+
+impl std::fmt::Write for Unmatched<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        TextOut::push_str(self, text);
+        self.0.map(|_| ()).ok_or(std::fmt::Error)
+    }
+}
+
+impl TextOut for Unmatched<'_> {
+    fn push_str(&mut self, text: &str) {
+        self.0 = self.0.and_then(|rest| rest.strip_prefix(text));
+    }
+
+    fn push(&mut self, ch: char) {
+        TextOut::push_str(self, ch.encode_utf8(&mut [0; 4]));
+    }
+
+    fn failed(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+/// Render the dataset term `id` into `out` in its canonical form.
+fn render_term_id<W: TextOut + ?Sized>(
+    dataset: &::purrdf_rdf::RdfDataset,
+    id: TermId,
+    out: &mut W,
+) -> Result<(), purrdf_lex::allocation::StorageError> {
+    match dataset.resolve(id) {
+        TermRef::Iri(iri) => term_syntax::write_iri(iri, out),
+        TermRef::Literal {
+            lexical,
+            datatype,
+            language,
+            direction,
+        } => {
+            let TermRef::Iri(datatype) = dataset.resolve(datatype) else {
+                unreachable!("a literal datatype remains an IRI")
+            };
+            term_syntax::write_literal(
+                lexical,
+                datatype,
+                language,
+                direction.map(RdfTextDirection::as_str),
+                out,
+            );
+        }
+        TermRef::Blank { .. } | TermRef::Triple { .. } => {
+            return term_id_to_native(dataset, id).write_canonical(out);
+        }
+    }
+    Ok(())
+}
+
 /// Consume an egress cell, admitting nested triples and scope-qualified blank labels.
 pub(crate) fn try_term_value_into_native<S: purrdf_lex::allocation::Admission + ?Sized>(
     value: TermValue,

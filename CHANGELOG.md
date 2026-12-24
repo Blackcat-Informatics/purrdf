@@ -8,6 +8,32 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ## [Unreleased]
 
+### Added
+
+- `purrdf_datalog::store::WithheldFacts` and `RelationStore::with_withheld` let a store
+  assert input facts that stay with their owner. An evaluation treats a derivation of
+  one as a derivation of a stored fact and counts its row, terms and term bytes in the
+  usage and against the limits. It never enumerates one, so a program that reads such a
+  fact needs its row inserted.
+
+### Changed
+
+- Rule evaluation no longer copies the base graph. Validation under
+  `sh:entailment sh:RulesEntailment` reads the data graph itself with the inferred
+  triples as a delta over it, and the rule store holds only the base triples a rule
+  body can read. The rule store still holds the whole graph when a body has a variable
+  predicate or reads the base graph by name, when a computed term can reach a row a
+  body reads or a later pattern, and in `srl::infer_triples`. A rule set whose answers depend on
+  the order of its solutions, such as one that mints blank nodes, still reads a frozen
+  copy of the graph, so its inference is unchanged.
+- One result under `sh:RulesEntailment` differs. A constraint query that selects by an
+  order it leaves open, for example with `LIMIT` and no `ORDER BY`, now follows the term
+  numbering of the data graph, as it does without the regime. State an `ORDER BY` where
+  the selection matters.
+- The entailed graph that validation reads has no ceiling of its own on terms, rows or
+  bytes. The rule limits bound its growth: 16,384 term-generating rounds, and a
+  generated-term budget of `max(65,536, 4 × N)` for `N` distinct terms of the base graph.
+
 ## [5.1.3] - 2026-12-23
 
 ### Added

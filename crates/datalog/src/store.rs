@@ -116,6 +116,9 @@ use terms::TermArena;
 pub use terms::{ReclaimingInterner, TermExpired};
 mod directory;
 use directory::{Directory, Position};
+mod withheld;
+use withheld::Withheld;
+pub use withheld::WithheldFacts;
 
 use purrdf_core::hash::table::HashTable;
 
@@ -1816,6 +1819,8 @@ where
     interner: D,
     /// Explicit immutable native base; capture strips any older base, so depth is one.
     base: Option<Box<Self>>,
+    /// Input facts asserted without a row ([`Self::with_withheld`]).
+    withheld: Option<Withheld<N>>,
     /// Physical partition slots; maintained logical IDs resolve through `order`.
     relations: Vec<Relation<D::Id>>,
     /// `keys[slot]` retains the original partition id and `(predicate, graph)` key.
@@ -1861,6 +1866,7 @@ where
         Self {
             interner: self.interner.clone(),
             base: self.base.clone(),
+            withheld: self.withheld.clone(),
             relations: self.relations.clone(),
             keys: self.keys.clone(),
             by_key: self
@@ -1980,17 +1986,24 @@ where
         self.base.is_some()
     }
 
-    /// All retained rows, including the immutable base's separate arrangements.
-    pub(crate) fn retained_rows(&self) -> usize {
+    /// All rows held, including the immutable base's separate arrangements.
+    pub(crate) fn held_rows(&self) -> usize {
         self.row_log
             .retained()
             .saturating_add(self.base.as_ref().map_or(0, |base| base.row_log.retained()))
     }
 
-    /// Live facts in the evaluation and explicitly captured base authorities.
+    /// [`Self::held_rows`] and the facts asserted without a row.
+    pub(crate) fn retained_rows(&self) -> usize {
+        self.held_rows().saturating_add(self.withheld_rows())
+    }
+
+    /// Live facts in the evaluation and explicitly captured base authorities, withheld
+    /// facts included.
     pub(crate) fn retained_live_rows(&self) -> usize {
         self.row_count
             .saturating_add(self.base.as_ref().map_or(0, |base| base.row_count))
+            .saturating_add(self.withheld_rows())
     }
 
     /// Construct an empty store using the original dictionary and identity space.
@@ -1999,6 +2012,7 @@ where
         Self {
             interner,
             base: None,
+            withheld: None,
             relations: Vec::new(),
             keys: Vec::new(),
             by_key: OrderedTable::default(),
@@ -2266,6 +2280,9 @@ where
             !self.row_log.is_supplemental(),
             "supplemental insertion lends its original memory"
         );
+        if self.withholds_row(terms).map_err(DictionaryError::Source)? {
+            return Ok(None);
+        }
         self.insert_terms_in(terms, &mut Memory::new(&mut Resident))
     }
 
@@ -2319,6 +2336,7 @@ where
         {
             return Ok(core::ops::ControlFlow::Continue(None));
         }
+        let withheld = self.withheld_admission(&known, &terms)?;
         let admission = self.admit_row(existing, known[1], memory)?;
         let relation = existing.map_or(&mut self.spare_relation, |slot| &mut self.relations[slot]);
         if !relation.prepare_row_work(allow)? {
@@ -2369,6 +2387,7 @@ where
             },
         )?;
         let position = position.map(|prepared| prepared.publish(partition_id, partition_slot));
+        self.admit_withheld(withheld);
         Ok(core::ops::ControlFlow::Continue(Some(
             self.publish_row(ids, existing, position, admission, memory),
         )))
@@ -2754,12 +2773,16 @@ where
     ///
     /// Predicate and graph surfaces are terms too, so they are counted here exactly like a
     /// subject or an object: the ceiling measures the whole dictionary, not a subset of it.
+    /// The terms of facts asserted without a row count as if the store held them.
     pub fn term_bytes(&self) -> usize {
-        self.interner.resident_bytes().saturating_add(
-            self.base
-                .as_ref()
-                .map_or(0, |base| base.interner.resident_bytes()),
-        )
+        self.interner
+            .resident_bytes()
+            .saturating_add(
+                self.base
+                    .as_ref()
+                    .map_or(0, |base| base.interner.resident_bytes()),
+            )
+            .saturating_add(self.withheld.as_ref().map_or(0, Withheld::term_bytes))
     }
 }
 
@@ -2961,6 +2984,7 @@ where
         Ok(RelationStore {
             interner: ReclaimingInterner::from_permanent(self.interner)?,
             base,
+            withheld: self.withheld,
             relations: self.relations,
             keys: self.keys,
             by_key: self.by_key,
@@ -2994,8 +3018,17 @@ where
         self.interner.lookup(surface)
     }
 
-    /// Whether this shape's complete row is present, without interning any surface.
+    /// Whether this shape's complete row is present, without interning any surface. A
+    /// fact asserted without a row ([`Self::with_withheld`]) is present.
     pub fn contains_row(&self, terms: [&str; N]) -> bool {
+        self.holds_row(terms)
+            || match self.withholds_row(terms.map(DictionaryTerm::Surface)) {
+                Ok(withheld) => withheld,
+                Err(never) => match never {},
+            }
+    }
+
+    fn holds_row(&self, terms: [&str; N]) -> bool {
         let (Some(subject), Some(object)) = (self.term_id(terms[0]), self.term_id(terms[2])) else {
             return false;
         };
