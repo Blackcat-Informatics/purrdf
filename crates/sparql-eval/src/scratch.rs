@@ -127,28 +127,49 @@ const _: () = assert!(
     "Option<SolutionTerm<TermId>> must stay niche-packed to SolutionTerm<TermId>'s size"
 );
 
+/// One shared table of default-scope blank labels. The handle is one pointer wide: two of
+/// them sit in every evaluation context, and so in every nested evaluation's frame.
+type BlankLabelTable = crate::workspace::NativeSharedWorkspace<
+    crate::AdmittedMap<purrdf_lex::allocation::SharedText, ()>,
+>;
+
 /// Default-scope blank identities share immutable spellings and a native table.
-/// Forking shares the original table; the first mutation admits a real copy.
+/// Copying shares the original table; the first mutation admits a real copy of it.
+/// A forked worker reads its parent's table and adds to its own ([`Self::extending`]).
 #[derive(Debug, Default, Clone)]
 struct BlankLabels {
-    owner: Option<
-        crate::workspace::SharedWorkspace<
-            crate::AdmittedMap<purrdf_lex::allocation::SharedText, ()>,
-        >,
-    >,
+    /// The labels of the arena this one extends, which this one never changes. Disjoint
+    /// from [`Self::owner`]'s.
+    inherited: Option<BlankLabelTable>,
+    owner: Option<BlankLabelTable>,
 }
 impl BlankLabels {
+    /// Labels that hold `parent`'s without copying them, however many are then added.
+    /// A parent that itself extends another shares both its tables, and only its own is
+    /// copied by the first addition.
+    fn extending(parent: &Self) -> Self {
+        if parent.inherited.is_some() {
+            return parent.clone();
+        }
+        Self {
+            inherited: parent.owner.clone(),
+            owner: None,
+        }
+    }
     fn contains(&self, label: &str) -> bool {
-        self.owner
-            .as_ref()
-            .is_some_and(|owner| owner.get(label).is_some())
+        [&self.inherited, &self.owner]
+            .into_iter()
+            .flatten()
+            .any(|table| table.get(label).is_some())
     }
     fn iter(&self) -> impl Iterator<Item = &purrdf_lex::allocation::SharedText> {
-        self.owner
+        self.inherited
             .iter()
-            .flat_map(|owner| owner.iter().map(|(label, ())| label))
+            .chain(&self.owner)
+            .flat_map(|table| table.iter().map(|(label, ())| label))
     }
     fn clear(&mut self) {
+        self.inherited = None;
         if let Some(owner) = &mut self.owner
             && let Some(table) = owner.get_mut()
         {
@@ -180,7 +201,7 @@ impl BlankLabels {
         let unique = self
             .owner
             .as_mut()
-            .and_then(crate::workspace::SharedWorkspace::get_mut)
+            .and_then(BlankLabelTable::get_mut)
             .is_some();
         if !unique {
             let mut replacement = crate::AdmittedMap::default();
@@ -189,10 +210,7 @@ impl BlankLabels {
                     replacement.insert_admitted(label.clone(), (), workspace)?;
                 }
             }
-            self.owner = Some(crate::workspace::SharedWorkspace::new_admitted(
-                replacement,
-                workspace,
-            )?);
+            self.owner = Some(BlankLabelTable::new_admitted(replacement, workspace)?);
         }
         self.owner
             .as_mut()
@@ -1228,14 +1246,22 @@ impl ScratchInterner {
     pub(crate) fn over(shared: &std::sync::Arc<Self>) -> Self {
         let shared_len = shared.computed_count();
         Self {
-            // No id can reach an ancestor with zero terms. Retain its byte/blank-label
-            // state below, but avoid that empty lookup layer. Keep the local tables
-            // fresh even if the snapshot has a large index retained after clear().
+            // No id can reach an ancestor with zero terms, so an empty one is no lookup
+            // layer.
             shared: (shared_len > 0).then(|| std::sync::Arc::clone(shared)),
             shared_len,
-            blank_labels: shared.blank_labels.clone(),
-            track_blank_labels: shared.track_blank_labels,
-            minted_bytes: shared.minted_bytes,
+            ..Self::after_empty(shared)
+        }
+    }
+
+    /// An arena that mints after `parent`, which holds no value for it to read: only the
+    /// parent's byte and blank-label state carries over. The tables start fresh even if
+    /// the parent retains a large index after [`Self::clear`].
+    pub(crate) fn after_empty(parent: &Self) -> Self {
+        Self {
+            blank_labels: BlankLabels::extending(&parent.blank_labels),
+            track_blank_labels: parent.track_blank_labels,
+            minted_bytes: parent.minted_bytes,
             ..Self::default()
         }
     }

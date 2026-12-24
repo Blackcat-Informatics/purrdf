@@ -63,6 +63,13 @@ contract; this file covers cost.
 - **Ordered parallel fold.** Row loops fork over the `purrdf-par` pool with a chunk plan from
   `chunk_len_for_threads`; results keep a deterministic order. `EvalOptions::force_sequential`
   exists only as a measurement seam.
+- **Lent term arena.** Workers of a row loop, a parallel `UNION` or a seeded
+  `OPTIONAL` extend the evaluation's computed terms without copying them.
+  The evaluation lends its arena until the last worker ends, then takes it
+  back. A worker reads the evaluation's blank labels in place and keeps its
+  own additions apart. Its cost does not grow with the terms, labels or
+  `EXISTS` answers that earlier loops left, so a `FILTER` inside `GRAPH ?g` costs the same
+  for each graph however many graphs there are.
 - **Pre-binding fast path.** A query that only reads pre-bound variables from the seed row
   skips the expression walk (`benches/prebind_seed_fast_path.rs`).
 - **Inline solution rows.** A solution row is a `SmallVec` with inline capacity 4, so the

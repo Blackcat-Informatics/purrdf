@@ -421,6 +421,94 @@ fn a_forked_exact_filter_group_fold_and_optional_trip_where_the_direct_loops_do(
     );
 }
 
+/// A fork-join over a context that already holds `EXISTS` answers, whose workers start
+/// without them, keeps the rows, their order and the fuel and scratch bytes of the
+/// evaluation run in order, on any number of threads.
+///
+/// Every fork gate excludes an expression or pattern that reaches an `EXISTS`, so no
+/// worker can ask for an answer the evaluation holds. Each query here is the nearest one
+/// a gate admits: a sub-`SELECT` answers a `NOT EXISTS`, and the loop or `UNION` over its
+/// rows then forks. The last query asks an `EXISTS` in that loop too and must not fork.
+/// A governed evaluation runs `UNION` arms and a pattern `OPTIONAL` in order, so those two
+/// fork only without governors.
+#[test]
+fn a_fork_after_exists_answers_keeps_the_in_order_rows_and_consumption() {
+    const ANSWERED: &str =
+        "{ SELECT ?s ?v WHERE { ?s ex:v ?v FILTER NOT EXISTS { ?s ex:missing ?m } } }";
+    let dataset = dataset(ROWS);
+    let pools = [1, 2, 4].map(|threads| {
+        purrdf_par::Pool::builder()
+            .threads(threads)
+            .build()
+            .expect("a pool")
+    });
+    // The rest of the query, and whether it forks without governors and with them.
+    for (projection, rest, ungoverned, governed) in [
+        ("?s ?v", "FILTER(?v > 10)", true, true),
+        ("?s ?w", "BIND(?v + 1 AS ?w)", true, true),
+        (
+            "?s ?y",
+            "OPTIONAL { { SELECT ?s ?y WHERE { ?s ex:v ?y } } FILTER(?v + ?y > 20) }",
+            true,
+            true,
+        ),
+        ("?s ?l", "OPTIONAL { ?s ex:l ?l }", true, false),
+        (
+            "?s ?x",
+            "{ { ?s ex:v ?x } UNION { ?s ex:l ?x } ?s ex:v ?y }",
+            true,
+            false,
+        ),
+        (
+            "?s ?v",
+            "FILTER(?v > 10 && EXISTS { ?s ex:l ?l })",
+            false,
+            false,
+        ),
+    ] {
+        let pattern = select(&format!(
+            "SELECT {projection} WHERE {{ {ANSWERED} {rest} }}"
+        ));
+        assert_forks_over_exists_answers(&pattern, &dataset, &pools, [ungoverned, governed]);
+    }
+    let grouped = select(&format!(
+        "SELECT ?s (SUM(?v) AS ?t) WHERE {{ {ANSWERED} }} GROUP BY ?s"
+    ));
+    assert_forks_over_exists_answers(&grouped, &dataset, &pools, [true, true]);
+}
+
+/// Evaluate `pattern` in order and forked on each of `pools`, without governors and then
+/// metered, asserting that they agree and whether each forked run started a fork-join
+/// over `EXISTS` answers (`forks`).
+fn assert_forks_over_exists_answers(
+    pattern: &GraphPattern,
+    dataset: &RdfDataset,
+    pools: &[purrdf_par::Pool],
+    forks: [bool; 2],
+) {
+    for (governors, forks) in [QueryGovernors::UNBOUNDED, QueryGovernors::METERED]
+        .iter()
+        .zip(forks)
+    {
+        let in_order = run_spent(pattern, dataset, governors, false);
+        assert_eq!(in_order.run.tripped, None, "nothing refuses the run");
+        assert!(in_order.run.rows.len() > PARALLEL_MIN_ROWS, "{pattern:?}");
+        for pool in pools {
+            let (forked, started) = pool
+                .install(|| {
+                    crate::eval::FORK_OVER_EXISTS_ANSWERS_COUNT.with(|count| count.set(0));
+                    let spent = run_spent(pattern, dataset, governors, true);
+                    let started =
+                        crate::eval::FORK_OVER_EXISTS_ANSWERS_COUNT.with(std::cell::Cell::get);
+                    (spent, started)
+                })
+                .expect("the pool is installed from outside every pool");
+            assert!(forked == in_order, "{governors:?}: {pattern:?}");
+            assert_eq!(started > 0, forks, "{governors:?}: {pattern:?}");
+        }
+    }
+}
+
 /// `ex:s{i} ex:t t_{i mod 10}`, ten long strings repeated across the rows.
 fn repeating_dataset(rows: usize) -> Arc<RdfDataset> {
     let mut builder = RdfDatasetBuilder::new();

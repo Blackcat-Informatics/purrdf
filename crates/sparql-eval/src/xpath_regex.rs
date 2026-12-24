@@ -713,7 +713,7 @@ mod tests {
         let limits = Limits::new().with(Resource::MatchSteps, 0);
         let ctx = EvalCtx::new(&*data).with_xpath_regex(Profile::Xpath31, limits);
         for mut child in [
-            ctx.fork_for_worker()
+            ctx.fork_copy_for_test()
                 .expect("resident worker owner admission"),
             ctx.child_for_user_fn().unwrap().unwrap(),
         ] {

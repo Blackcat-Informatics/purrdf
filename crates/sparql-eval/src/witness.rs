@@ -75,7 +75,7 @@ pub struct RelationAttestations {
     ///
     /// The lane where it moves is an expression-embedded `EXISTS` under the parallel row
     /// loop. Each chunk of driving rows is evaluated on a forked child whose
-    /// `exists_inner_cache` is a snapshot taken at fork time, so the inner pattern — and
+    /// `exists_inner_cache` starts empty, so the inner pattern — and
     /// therefore any relation inside it — is re-entered once per chunk, and the chunk
     /// count is derived from the runtime's thread count. A thousand driving rows can
     /// charge this relation once or once per worker for exactly the same index and exactly

@@ -3167,7 +3167,7 @@ mod tests {
                                 &queries,
                                 || {
                                     parent
-                                        .fork_for_worker()
+                                        .fork_copy_for_test()
                                         .expect("resident worker owner admission")
                                 },
                                 |child, _rows, query| {
@@ -3236,7 +3236,7 @@ mod tests {
                             &queries,
                             || {
                                 parent
-                                    .fork_for_worker()
+                                    .fork_copy_for_test()
                                     .expect("resident worker owner admission")
                             },
                             |child, _rows, query| {

@@ -441,8 +441,8 @@ pub(crate) fn is_parallel_safe_with(
 /// before the loop, at the operator's own `row-expression-evaluation` charge point on the
 /// main thread. Exactly one construct escapes that: an expression-embedded `EXISTS`, which
 /// calls back into `eval_evaluated` and charges the full per-node schedule for its inner
-/// pattern. And because each *chunk* forks its own child — whose `exists_inner_cache` is a
-/// snapshot taken at fork time — the inner pattern is evaluated once per chunk, and the
+/// pattern. And because each *chunk* forks its own child — whose `exists_inner_cache`
+/// starts empty — the inner pattern is evaluated once per chunk, and the
 /// chunk count is derived from `purrdf_par::current_num_threads()`. The reported fuel would
 /// then be a function of the machine's thread count, which is exactly the dependence the
 /// ordered fold exists to remove; measured on a 1500-row `FILTER EXISTS`, one worker
@@ -1139,7 +1139,7 @@ pub(crate) fn index_in<T>(items: &[T], item: &T) -> usize {
 /// `EvalCtx::fork_for_worker` child), then folds `push` over every item of its
 /// chunk into one `Vec<R>` accumulator, short-circuiting the chunk on the
 /// first `Err`. This forks one child per CHUNK, not per item — the fork
-/// (cloning the scratch interner, the `exists_inner_cache`, etc.) is real, if
+/// (the child's own tables and its shares of the parent's state) is real, if
 /// cheap, work that should happen a handful of times, not once per row — and
 /// gives the chunk exactly one output allocation instead of one per item.
 ///
@@ -1608,14 +1608,14 @@ where
 /// One cell of a minting node's output row, materialized to a form that
 /// survives the forked child (and its scratch) being dropped.
 ///
-/// A forked child's scratch is a **clone** of the parent's at fork time (see
+/// A forked child's scratch **extends** the parent's as it is at fork time (see
 /// [`crate::eval::EvalCtx::fork_for_worker`]), so a [`crate::scratch::SolutionTerm::Computed`]
 /// id already carries meaning independent of *which* scratch resolves it, as
 /// long as that id was minted before the fork: `base` (the parent's
 /// [`ScratchInterner::computed_count`] at fork time) is the dividing line.
 ///
-/// - `sid < base` — already a valid PARENT id (the child inherited it via the
-///   clone); pass it through unchanged as [`PortableTerm::Parent`].
+/// - `sid < base` — already a valid PARENT id (the child reads it in the
+///   parent's arena); pass it through unchanged as [`PortableTerm::Parent`].
 /// - `sid >= base` — a term the CHILD freshly minted after the fork; the
 ///   parent has never seen it, so it is captured as its dataset-independent
 ///   [`TermValue`] ([`PortableTerm::Fresh`]) while the child (and its scratch)
@@ -1689,8 +1689,8 @@ pub(crate) fn reintern_portable_row<D: DatasetView>(
 /// child's scratch is still alive.
 ///
 /// This is the "no-mint fast path": a `Computed(sid)` cell with `sid < base`
-/// is already a valid parent id (the child inherited it via the fork-time
-/// scratch clone — see [`PortableTerm`]'s doc comment for the exact rule), so
+/// is already a valid parent id (the child reads it in the arena the
+/// parent lent — see [`PortableTerm`]'s doc comment for the exact rule), so
 /// a row none of whose cells is a POST-fork mint needs no remap at all — the
 /// [`portable_row`]/[`reintern_portable_row`] round trip would be a correct
 /// no-op that still pays a per-cell match and a `Vec<Option<PortableTerm>>`
@@ -2782,7 +2782,7 @@ mod tests {
         let base = parent.scratch.computed_count();
 
         let mut child = parent
-            .fork_for_worker()
+            .fork_copy_for_test()
             .expect("resident worker owner admission");
         assert_eq!(
             child.scratch.value_of(&ds, pre_fork_term),
@@ -2825,10 +2825,10 @@ mod tests {
         let base = parent.scratch.computed_count();
 
         let mut child_a = parent
-            .fork_for_worker()
+            .fork_copy_for_test()
             .expect("resident worker owner admission");
         let mut child_b = parent
-            .fork_for_worker()
+            .fork_copy_for_test()
             .expect("resident worker owner admission");
         let shared_value = lit("same value from two workers");
         let term_a = child_a.scratch.intern(&ds, shared_value.clone());
