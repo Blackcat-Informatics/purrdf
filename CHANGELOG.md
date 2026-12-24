@@ -8,6 +8,18 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ## [Unreleased]
 
+### Added
+
+- The loss registry lists the `itp` archive codec and the exports of a logical
+  unit. `itp` is a syntax codec that carries named graphs, triple terms and
+  declared empty graphs, and it adds 29 rows to
+  `generated/transcode-loss-matrix.json`. The source `unit` adds 31 rows:
+  thirteen codes for each of the targets `csv` and `json`, and
+  `source-cover-omitted` for each of `trig12`, `turtle12`, `ntriples12`,
+  `nquads12` and `rdf-1.2-dataset`. The new module
+  `purrdf_core::loss::conversion` names the thirteen codes with their notes.
+  No existing row, code or public item changes.
+
 ## [5.1.3] - 2026-12-23
 
 ### Added
