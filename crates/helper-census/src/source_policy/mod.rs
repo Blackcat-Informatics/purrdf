@@ -20,7 +20,7 @@ mod storage;
 
 use crate::{
     ledger::Ledger,
-    source::{Disk, Tree, Workspace},
+    source::{Discovery, Disk, Tree, Workspace},
 };
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
@@ -44,13 +44,15 @@ struct Policy<'a> {
 }
 
 impl Policy<'_> {
-    fn scan(&mut self, path: &str, file: &syn::File) {
+    fn scan(&mut self, path: &str, file: &syn::File) -> Result<(), Discovery> {
         if !self.files.insert(path.to_owned()) {
-            self.findings.push(format!("{path}: duplicate source read"));
-            return;
+            return Err(Discovery::Invalid {
+                path: path.into(),
+                message: "duplicate source read".into(),
+            });
         }
         if self.tracked.sources.remove(path) {
-            self.domains.scan(path, file, &mut self.findings);
+            self.domains.scan(path, file)?;
             if self.selected.contains(SHARED) {
                 self.tracked.includes(path, file, &mut self.findings);
             }
@@ -69,6 +71,7 @@ impl Policy<'_> {
             self.selected.contains(REWINDS),
             &mut self.findings,
         );
+        Ok(())
     }
 
     fn extra(
@@ -76,8 +79,8 @@ impl Policy<'_> {
         tree: &dyn Tree,
         directory: &str,
         workspace: &mut Workspace,
-    ) -> Result<(), String> {
-        for (entry, is_dir) in tree.list(directory).map_err(|error| error.to_string())? {
+    ) -> Result<(), Discovery> {
+        for (entry, is_dir) in tree.list(directory)? {
             let path = if directory.is_empty() {
                 entry.clone()
             } else {
@@ -96,12 +99,8 @@ impl Policy<'_> {
                     || self.tracked.sources.contains(&path)
                     || self.selected.contains(REWINDS) && storage::rewind_source(&path))
             {
-                let text = tree.read_source(&path).map_err(|error| error.to_string())?;
-                let source = workspace
-                    .counts
-                    .parse(&path, text)
-                    .map_err(|cause| cause.to_string())?;
-                self.scan(&path, &source.syntax);
+                let source = workspace.counts.parse(&path, tree.read_source(&path)?)?;
+                self.scan(&path, &source.syntax)?;
             }
         }
         Ok(())
@@ -157,11 +156,10 @@ pub(crate) fn run(
         files: BTreeSet::new(),
         findings: Vec::new(),
     };
-    let mut workspace = Workspace::inspect(
-        tree,
-        policy.selected.contains(SHARED),
-        &mut |path, _, file| policy.scan(path, file),
-    )?;
+    let mut workspace =
+        Workspace::inspect(tree, policy.selected.contains(SHARED), &mut |path, file| {
+            policy.scan(path, file)
+        })?;
     policy.findings.append(&mut workspace.errors);
     policy.extra(tree, "", &mut workspace)?;
     policy.grammar.finish(

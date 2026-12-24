@@ -143,8 +143,8 @@ pub enum SrlError {
     /// The document is not a SPARQL-RL Document: §7 "A conforming SRL document is an RDF
     /// string that conforms to the grammar starting with the RuleSet production".
     Syntax {
-        /// The document the error is in: `None` for the document parsed, the import IRI
-        /// for an imported one.
+        /// The import IRI for an imported document or the retrieval IRI for a root
+        /// parsed with [`RuleSetDocument::parse_retrieved`]. An anonymous root has no IRI.
         document: Option<String>,
         /// Byte offset in the original document.
         offset: usize,
@@ -376,7 +376,8 @@ pub struct RuleLocation {
     pub index: usize,
     /// Explicit rule IRI, absent for an anonymous rule.
     pub iri: Option<NamedNode>,
-    /// Import IRI, absent for the root document.
+    /// The import IRI for an imported document or the retrieval IRI for a root
+    /// parsed with [`RuleSetDocument::parse_retrieved`]. An anonymous root has no IRI.
     pub document: Option<String>,
     /// 1-based line of its `RULE` keyword.
     pub line: u64,
@@ -1373,30 +1374,34 @@ fn parse_document(
                 .unwrap_or_else(SrlError::storage)
         }
     })?;
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let retain_document =
+        |memory: &mut Memory<'_, Resident>| document.map(|iri| memory.string(iri)).transpose();
     Ok(RuleSetDocument {
         draft,
-        rules: parsed
-            .rules
-            .into_iter()
-            .enumerate()
-            .map(|(index, rule)| {
-                let position = lines.locate(text, rule.offset);
-                SrlRule {
-                    location: RuleLocation {
-                        index,
-                        iri: rule.iri,
-                        document: document.map(ToOwned::to_owned),
-                        line: position.line,
-                        column: position.column,
-                    },
-                    rule: rule.rule,
-                }
-            })
-            .collect(),
+        rules: memory
+            .try_map(
+                parsed.rules.into_iter().enumerate(),
+                |(index, rule), memory| {
+                    let position = lines.locate(text, rule.offset);
+                    Ok::<_, StorageError>(SrlRule {
+                        location: RuleLocation {
+                            index,
+                            iri: rule.iri,
+                            document: retain_document(memory)?,
+                            line: position.line,
+                            column: position.column,
+                        },
+                        rule: rule.rule,
+                    })
+                },
+            )
+            .map_err(SrlError::storage)?,
         data: parsed.data,
         imports: parsed.imports,
         versions: parsed.versions,
-        location: document.map(ToOwned::to_owned),
+        location: retain_document(&mut memory).map_err(SrlError::storage)?,
     })
 }
 

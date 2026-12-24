@@ -1447,8 +1447,8 @@ and strata, and a one-line summary every host prints alike. A refused rule set
 fails with the error of the stage that refused it. The frozen September SPARQL 1.2 RL suite's
 syntax, well-formedness and stratification tests are graded through this check.
 A positive syntax test is valid "regardless of well-formedness and
-stratification", so it is graded at `syntax`. Fifteen of them fail the full
-check, by a later stage.
+stratification", so it is graded at `syntax`. In the full check, one positive
+syntax case fails well-formedness and fifteen fail stratification.
 
 The default December Working Draft treats `VERSION` as a hint. Each
 directive applies to the following part of the document until the next
@@ -1463,6 +1463,14 @@ September rules in an embedded host, replace `WHERE DATA` with `WHERE GROUND`
 and `NOT DATA` with `NOT GROUND` in the root and every imported document.
 Keep standalone `DATA` blocks unchanged. Check the converted rule set with
 the December draft before running it.
+
+Embedded hosts treat the input text as anonymous. The base IRI resolves
+relative references. If an imported rule set refers back to the root,
+put the root text in the import table under its absolute IRI and pass
+only `IMPORTS <https://example.org/root>` as input, using that same IRI.
+The loader now reads the root once, even through a cycle. If the root
+needs a different resolution base, give it a `BASE` directive. Check
+the import list and rule count on the host before running inference.
 
 ```sh
 purrdf rules --srl closure.srl --check              # every static check

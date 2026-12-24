@@ -1,6 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+# The conformance inventory pins the bytes of Rust and Python test sources.
+# Keep those bytes stable in checkouts and staged snapshots on every host.
+crates/**/*.rs text eol=lf
+bindings/python/tests/**/*.py text eol=lf
+docs/conformance-cases.tsv text eol=lf
+
 # TOML conformance payloads exercise exact CRLF, invalid bytes and whitespace.
 # Keep the frozen upstream bytes independent of checkout line-ending settings.
 crates/toml/tests/suite/** -text -diff
