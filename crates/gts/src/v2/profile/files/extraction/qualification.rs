@@ -129,7 +129,7 @@ fn explain(problem: Problem, path: &[&[u8]]) -> Json {
         }
         Problem::Name(name) => (
             match name {
-                NameError::Forbidden => "host_forbidden_byte",
+                NameError::Forbidden { .. } => "host_forbidden_byte",
                 NameError::Device => "host_reserved_name",
                 NameError::Control => "adapter_reserved_name",
                 _ => panic!("unexpected refusal {name:?}"),
@@ -137,7 +137,7 @@ fn explain(problem: Problem, path: &[&[u8]]) -> Json {
             hex::encode(path.last().unwrap()),
         ),
         Problem::Escape => ("symlink_escape", String::new()),
-        Problem::Target => ("symlink_target_not_plain", String::new()),
+        Problem::Target | Problem::TargetUtf8(_) => ("symlink_target_not_plain", String::new()),
         Problem::HardLink => ("hardlink_target_not_regular", String::new()),
         _ => panic!("unexpected problem {problem:?}"),
     };
@@ -274,7 +274,7 @@ fn operation(input: &Json) -> &'static str {
             flag(input, "no_follow"),
             flag(input, "child_is_symlink"),
         ) {
-            Err(GuardError::Changed) => "directory_changed",
+            Err(GuardError::Changed { .. }) => "directory_changed",
             Err(GuardError::Link) => "symlink_encountered",
             _ => panic!("unexpected resolution"),
         };

@@ -26,9 +26,89 @@ fn lift(bundle: &OkfBundle, config: &OkfConfig) -> std::sync::Arc<RdfDataset> {
 }
 
 #[test]
+fn failures_retain_native_causes_document_identity_and_limits() {
+    let config = config();
+    let invalid = OkfConfig::new("relative#", "https://example.org/doc/", ["type"]).unwrap_err();
+    let original = std::error::Error::source(&invalid)
+        .unwrap()
+        .downcast_ref::<purrdf_iri::IriError>()
+        .unwrap();
+    let fields = purrdf_testkit::error_capture::Capture::read(&invalid);
+    assert_eq!(fields.child("cause").code, original.diagnostic_code());
+    assert!(matches!(
+        fields.field("value"),
+        purrdf_hash::error::ErrorValue::Iri("relative#")
+    ));
+    let missing = OkfBundle::from_documents([("missing.md", "---\ntitle: Events\n---\n")]).unwrap();
+    let invalid = lift_okf_bundle(&missing, &config, &mut DatasetSink::new()).unwrap_err();
+    let fields = purrdf_testkit::error_capture::Capture::read(&invalid);
+    assert_eq!(fields.code, "okf-missing-field");
+    assert!(matches!(
+        fields.field("key"),
+        purrdf_hash::error::ErrorValue::Text("type")
+    ));
+    for (markdown, code) in [
+        ("No header", "okf-missing-frontmatter"),
+        (
+            "---\ntype: Schema\nunknown: value\n---\n",
+            "okf-unknown-key",
+        ),
+        (
+            "---\ntype: Schema\n---\n[link](other.md#here)",
+            "okf-dangling-link",
+        ),
+    ] {
+        let invalid = OkfBundle::from_documents([("missing.md", markdown)]).unwrap();
+        let error = lift_okf_bundle(&invalid, &config, &mut DatasetSink::new()).unwrap_err();
+        let fields = purrdf_testkit::error_capture::Capture::read(&error);
+        assert_eq!(fields.code, code);
+        assert!(matches!(
+            fields.field("path"),
+            purrdf_hash::error::ErrorValue::Text("missing.md")
+        ));
+        if code == "okf-dangling-link" {
+            assert!(matches!(
+                fields.field("target"),
+                purrdf_hash::error::ErrorValue::Text("other.md#here")
+            ));
+            assert!(matches!(
+                fields.field("resolved"),
+                purrdf_hash::error::ErrorValue::Text("other.md")
+            ));
+        }
+    }
+    let mut paths = OkfBundle::default();
+    let limit = purrdf_rdf::native_codecs::okf::MAX_OKF_PATH_BYTES;
+    paths
+        .insert(format!("{}.md", "a".repeat(limit - 3)), "")
+        .unwrap();
+    let error = paths
+        .insert(format!("{}.md", "a".repeat(limit - 2)), "")
+        .unwrap_err();
+    let fields = purrdf_testkit::error_capture::Capture::read(&error);
+    assert!(
+        matches!(fields.field("actual"),purrdf_hash::error::ErrorValue::ByteCount(n) if n==limit as u128+1)
+    );
+    assert!(
+        matches!(fields.field("maximum"),purrdf_hash::error::ErrorValue::ByteCount(n) if n==limit as u128)
+    );
+    let duplicates =
+        OkfBundle::from_documents([("bad.md", "---\ntype: Schema\ntype: Table\n---\n")]).unwrap();
+    let invalid = lift_okf_bundle(&duplicates, &config, &mut DatasetSink::new()).unwrap_err();
+    let fields = purrdf_testkit::error_capture::Capture::read(&invalid);
+    assert_eq!(
+        fields.child("cause").child("kind").code,
+        "yaml-duplicate-key"
+    );
+    assert!(matches!(
+        fields.field("path"),
+        purrdf_hash::error::ErrorValue::Text("bad.md")
+    ));
+}
+#[test]
 fn public_visitor_and_sink_surfaces_are_bidirectional_and_stable() {
     let config = config();
-    let bundle = OkfBundle::from_documents([
+    let bundle=OkfBundle::from_documents([
         (
             "schema.md",
             "---\ntype: Schema\ntitle: Events\n---\nColumns.\n",

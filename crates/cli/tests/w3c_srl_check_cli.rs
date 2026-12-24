@@ -16,9 +16,9 @@
 //! level to stdout. A negative entry must exit 1 under bare `--check`, refused by the
 //! stage its type names, and write nothing to stdout.
 //!
-//! The level is observable, not decoration: sixteen positive syntax entries are not
-//! stratifiable and one is not well formed, so bare `--check` refuses exactly those
-//! seventeen — by a later stage, never the grammar — while `--check=syntax` accepts them.
+//! Bare `--check` refuses fifteen positive syntax entries during stratification
+//! and one during well-formedness. In template 16 a triple term in subject
+//! position cannot produce an RDF triple, so §4.3 adds no self-dependency.
 
 use purrdf_shacl_conformance as shacl_corpora;
 
@@ -39,16 +39,21 @@ const EXPECTED: [(SrlKind, usize); 7] = [
     (SrlKind::Eval, 46),
 ];
 
-/// The positive syntax entries bare `--check` refuses: not stratifiable (sixteen) or not
-/// well formed (one).
-const SYNTAX_ONLY: usize = 17;
-
 fn check(case: &SrlCase, level: Option<&str>) -> Result<Output, String> {
     let file = case.ruleset.to_str().ok_or("a non-UTF-8 corpus path")?;
     let base = file_iri(&case.ruleset);
     let flag = level.map_or_else(|| "--check".to_owned(), |level| format!("--check={level}"));
     Command::new(env!("CARGO_BIN_EXE_purrdf"))
-        .args(["rules", "--srl", file, "--srl-base", &base, &flag])
+        .args([
+            "rules",
+            "--srl",
+            file,
+            "--srl-base",
+            &base,
+            "--srl-draft",
+            "2026-09-19",
+            &flag,
+        ])
         .output()
         .map_err(|e| format!("spawn purrdf: {e}"))
 }
@@ -121,7 +126,8 @@ fn every_w3c_srl_entry_is_graded_through_rules_check() {
     }
 
     let mut errors: Vec<String> = Vec::new();
-    let mut syntax_only = 0usize;
+    let mut ill_formed = 0usize;
+    let mut unstratifiable = 0usize;
     for (id, tc) in &srl {
         let graded = match tc.kind {
             SrlKind::PositiveSyntax => {
@@ -139,11 +145,13 @@ fn every_w3c_srl_entry_is_graded_through_rules_check() {
                                          grammar: {stderr}"
                                     ));
                                 }
-                                if !stderr.contains(ILL_FORMED) && !stderr.contains(UNSTRATIFIABLE)
-                                {
+                                if stderr.contains(ILL_FORMED) {
+                                    ill_formed += 1;
+                                } else if stderr.contains(UNSTRATIFIABLE) {
+                                    unstratifiable += 1;
+                                } else {
                                     return Err(format!("an unexpected refusal: {stderr}"));
                                 }
-                                syntax_only += 1;
                                 Ok(())
                             }
                             other => Err(format!("bare --check exited {other:?}")),
@@ -174,7 +182,11 @@ fn every_w3c_srl_entry_is_graded_through_rules_check() {
         errors.join("\n\n")
     );
     assert_eq!(
-        syntax_only, SYNTAX_ONLY,
-        "the positive syntax entries bare --check refuses by a later stage"
+        ill_formed, 1,
+        "positive syntax entries failing well-formedness"
+    );
+    assert_eq!(
+        unstratifiable, 15,
+        "positive syntax entries failing stratification"
     );
 }

@@ -353,21 +353,18 @@ in Rust, Python, WebAssembly, C and the CLI route to the labelling
 `nested-refinement-labelling` version 1. A search runs only on a cell that
 refinement cannot split, a finite search bound is a typed `limit` refusal, and a
 triple term nested in another lowers to one term node, so the lowered set grows
-linearly with nesting. The canonical document is the canonical line sequence
-spelled as N-Quads 1.2 with decimal blank-node labels (`_:0`, `_:1`); the
-canonical digest is its 32-byte BLAKE3 digest and moves for every dataset. The
-5.0 document writes U+FFFE and U+FFFF as `\uFFFE` and `\uFFFF`, as section 3 of
-RDF 1.2 N-Quads requires. See
+linearly with nesting. The 32-byte BLAKE3 digest covers the binary line
+sequence, including declared empty graphs. The N-Quads 1.2 document uses
+decimal blank-node labels (`_:0`, `_:1`) and omits empty graph declarations.
+It writes U+FFFE and U+FFFF as `\uFFFE` and `\uFFFF`. See
 [canonical labelling of blank nodes](./docs/design/purrdf-canonical-labelling.md).
 
-**The 4.x algorithm stays callable.** RDFC-1.0 remains a named entry point and the
-W3C suite passes unchanged. The 4.x algorithm lives under `purrdf_core::rdfc12`
-(also `purrdf_rdf::rdfc12`, profile version 3) as the read-side recompute of
-stored digests. It writes U+FFFE and U+FFFF raw, as 4.0.2 did, so every stored
-4.x digest recomputes; the one exception is an IRI holding U+007F or U+0080 to
-U+009F that a caller's own `DatasetView` supplies. No writer records a 4.x digest
-in a new artifact: PACK and PURREMB write format 2, GTS compaction certificates
-carry `refold_canon`, and the readers accept both generations. See the
+**Choose the algorithm when verifying an attestation.** For standard
+RDFC-1.0 use `purrdf_rdf::canonical_rdfc10` on its admitted domain. To
+check a 4.x digest use the recorded presentation of the version 3 profile
+under `purrdf_core::rdfc12` or `purrdf_rdf::rdfc12`. This profile preserves
+raw U+FFFE and U+FFFF in literals and escapes DEL and C1 controls in IRIs.
+See the
 [profile](./docs/RDF12-CANON-PROFILE.md) and the
 [migration guide](./docs/MIGRATION-5.0.md#stored-digests).
 

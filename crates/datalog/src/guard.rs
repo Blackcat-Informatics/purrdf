@@ -445,6 +445,31 @@ where
         &self,
         call: &GuardCall<'_, D, N>,
     ) -> Result<GuardRows<D::Id>, CallbackError<D::Error>>;
+
+    /// Evaluate a guard which may enumerate candidates internally. Call
+    /// `charge` once per candidate before expanding it. On `false`, stop
+    /// immediately and return an empty batch. The evaluator discards that
+    /// invocation and reports the latched stop or join limit. A resumable
+    /// caller can retry an interrupted invocation, so any internal progress
+    /// needed across pauses belongs to the guard.
+    ///
+    /// Guards with no internal enumeration use [`Self::evaluate`]. The
+    /// evaluator still charges every returned row separately.
+    /// When `premises` is present, a model guard can append one list of
+    /// matching model row IDs per output row, in output order. An empty
+    /// outer list means the guard reports no premises.
+    ///
+    /// # Errors
+    ///
+    /// Returns the source, storage or evaluation failures of [`Self::evaluate`].
+    fn evaluate_with_charge(
+        &self,
+        call: &GuardCall<'_, D, N>,
+        _charge: &mut dyn FnMut() -> bool,
+        _premises: Option<&mut Vec<Vec<crate::id::RowId>>>,
+    ) -> Result<GuardRows<D::Id>, CallbackError<D::Error>> {
+        self.evaluate(call)
+    }
 }
 
 /// A refusal from caller-supplied guard or layer-boundary evaluation.
@@ -463,6 +488,25 @@ pub enum CallbackError<E = core::convert::Infallible> {
 /// The diagnostic contextualized by a guard or layer boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallbackDiagnostic {
+    /// A compiled rule references a guard with no implementation.
+    MissingImplementation {
+        /// Original rule index.
+        rule: usize,
+        /// Guard position in the rule.
+        site: GuardSite,
+    },
+    /// A guard supplied a different number of premise lists and output rows.
+    PremiseCount {
+        /// Number of premise lists.
+        actual: usize,
+        /// Number of returned rows.
+        expected: usize,
+    },
+    /// A guard cited a row outside the live model.
+    MissingPremise {
+        /// Model row identity.
+        index: u64,
+    },
     /// An actual caller-authored callback message.
     Message(String),
     /// A rule requires an evaluator that was not supplied.
@@ -484,8 +528,11 @@ pub enum CallbackDiagnostic {
 impl purrdf_hash::error::StructuredError for CallbackDiagnostic {
     purrdf_hash::error_visit! {
         Message(message) => "datalog-callback-message" { "message" => Message(message) },
+        MissingImplementation{rule,site}=>"datalog-callback-missing-implementation"{"rule"=>Unsigned(*rule as u128),"site"=>Record(site)},
         NoEvaluator { rule, guard } => "datalog-callback-no-evaluator" { "rule" => Unsigned(*rule as u128), "guard" => Text(guard) },
         RowWidth { actual, expected } => "datalog-callback-row-width" { "actual" => Unsigned(*actual as u128), "expected" => Unsigned(*expected as u128) },
+        PremiseCount { actual, expected } => "datalog-callback-premise-count" { "actual" => Unsigned(*actual as u128), "expected" => Unsigned(*expected as u128) },
+        MissingPremise { index } => "datalog-callback-missing-premise" { "index" => Unsigned(u128::from(*index)) },
     }
 }
 
@@ -493,6 +540,9 @@ impl fmt::Display for CallbackDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Message(message) => f.write_str(message),
+            Self::MissingImplementation { site, .. } => {
+                write!(f, "internal error: no implementation for {site}")
+            }
             Self::NoEvaluator { rule, guard } => write!(
                 f,
                 "rule {rule} carries guard {guard:?}, but the evaluation was given no guard evaluator"
@@ -501,6 +551,11 @@ impl fmt::Display for CallbackDiagnostic {
                 f,
                 "the evaluator answered a row of {actual} values for {expected} outputs"
             ),
+            Self::PremiseCount { actual, expected } => write!(
+                f,
+                "the evaluator supplied {actual} premise lists for {expected} rows"
+            ),
+            Self::MissingPremise { index } => write!(f, "the evaluator cited missing row {index}"),
         }
     }
 }

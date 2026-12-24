@@ -135,6 +135,15 @@ pub struct Rejection {
     pub read: Option<ReadError>,
 }
 
+impl purrdf_hash::error::StructuredError for Rejection {
+    purrdf_hash::error_visit! {
+        @record self {acceptance,read}=>"gts-state-rejection"{
+            "acceptance"=>Record(&self.acceptance),
+            "read"=>Value(self.read.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,|cause|purrdf_hash::error::ErrorValue::Cause(cause))),
+        }
+    }
+}
+
 impl fmt::Debug for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Rejection")
@@ -170,8 +179,23 @@ pub enum Error {
     Cancelled,
     /// The adapter trapped before publication.
     Trap,
-    /// The guest returned a nonzero status or an incomplete or invalid result.
+    /// The guest did not return an integer from its declared entry point.
     InvalidResult,
+    /// The guest returned nonzero or supplied the wrong number of outputs.
+    GuestStatus {
+        /// Signed result from the guest entry point.
+        status: i64,
+        /// Number of outputs received.
+        actual: usize,
+        /// Number of outputs declared.
+        expected: usize,
+    },
+    /// The Lua chunk contains invalid UTF-8.
+    GuestLuaUtf8(std::str::Utf8Error),
+    /// A WebAssembly name contains invalid UTF-8.
+    GuestWasmUtf8(std::str::Utf8Error),
+    /// A Lua numeral lies outside the supported integer representation.
+    GuestLuaInteger(std::num::ParseIntError),
     /// The guest meter refused the next debit.
     GuestCapacity {
         /// First exhausted guest resource.
@@ -238,15 +262,7 @@ purrdf_lex::variant_from!(Error {
 fn unopened(file: &crate::v2::UnopenedFile<'_>) -> Error {
     use crate::v2::{FileFinding, ReadFailure};
     match file.recovery_finding().unwrap_or_else(|| file.finding()) {
-        FileFinding::ItemCount(item) => ReadError {
-            offset: item.offset,
-            failure: if item.nesting {
-                ReadFailure::NestingBound { limit: item.limit }
-            } else {
-                ReadFailure::ItemCapacity(item.limit)
-            },
-        }
-        .into(),
+        FileFinding::ItemCount(item) => ReadError::from(item).into(),
         FileFinding::ReadFailed(source) => ReadError {
             offset: source.offset as usize,
             failure: ReadFailure::SourceRead(source),
@@ -284,6 +300,8 @@ impl std::error::Error for Error {
             Self::Carrier(e) => Some(e.as_ref()),
             Self::Release(e) => Some(e.as_ref()),
             Self::Rejected(e) => e.read.as_ref().map(|cause| cause as _),
+            Self::GuestLuaUtf8(e) | Self::GuestWasmUtf8(e) => Some(e),
+            Self::GuestLuaInteger(e) => Some(e),
             Self::Wire(e) => Some(e),
             Self::Storage(e) | Self::Usage(e) | Self::ShortRead(e) => Some(e),
             Self::Entropy(e) => Some(e),
@@ -318,16 +336,22 @@ impl fmt::Display for Error {
                 e.acceptance.decision
             ),
             Self::Wire(e) => write!(f, "invalid working record ({e})"),
-            Self::Unsupported => f.write_str("unsupported working-state operation"),
+            Self::Unsupported | Self::GuestLuaInteger(_) => {
+                f.write_str("unsupported working-state operation")
+            }
             Self::Cancelled => f.write_str("working-state invocation cancelled"),
             Self::Trap => f.write_str("working-state guest trap"),
-            Self::InvalidResult => f.write_str("invalid working-state guest result"),
+            Self::InvalidResult | Self::GuestStatus { .. } => {
+                f.write_str("invalid working-state guest result")
+            }
             Self::GuestCapacity { cost, requested } => {
                 write!(f, "guest {cost:?} requires {requested} units")
             }
             Self::Incomplete => f.write_str("required state extent missing"),
             Self::ShortRead(e) => write!(f, "incomplete state extent ({e})"),
-            Self::Invalid => f.write_str("invalid working state"),
+            Self::Invalid | Self::GuestWasmUtf8(_) | Self::GuestLuaUtf8(_) => {
+                f.write_str("invalid working state")
+            }
             Self::Overflow => f.write_str("working-state arithmetic overflow"),
             Self::Capacity {
                 resource,
@@ -392,21 +416,27 @@ impl purrdf_hash::error::StructuredError for Failure {
 impl purrdf_hash::error::StructuredError for Error {
     purrdf_hash::error_visit! {
         RecoveryCapacity {offset,length,requested_total} => "gts-state-recovery-capacity" {
-            "offset" => Unsigned(*offset as u128),
-            "length" => Unsigned(*length as u128),
-            "requested" => Unsigned(u128::from(*requested_total))
+            "offset" => ByteCount(*offset as u128),
+            "length" => ByteCount(*length as u128),
+            "requested" => ByteCount(u128::from(*requested_total))
         },
         Carrier(cause) => "gts-state-carrier" { "cause" => Cause(cause.as_ref()) },
         Release(cause) => "gts-state-release" { "cause" => Cause(cause.as_ref()) },
         Rejected(e) => "gts-state-rejected" {
             "decision" => Unsigned(u128::from(e.acceptance.decision as u8)),
-            "findings" => Unsigned(e.acceptance.findings.len() as u128)
+            "findings" => Unsigned(e.acceptance.findings.len() as u128), "rejection"=>Record(e.as_ref())
         },
         Wire(cause) => "gts-state-wire" { "cause" => Cause(cause) },
         Unsupported => "gts-state-unsupported" {},
         Cancelled => "gts-state-cancelled" {},
         Trap => "gts-state-guest-trap" {},
         InvalidResult => "gts-state-guest-result" {},
+        GuestStatus{status,actual,expected}=>"gts-state-guest-status"{
+            "status"=>Signed(i128::from(*status)), "actual"=>Unsigned(*actual as u128),"expected"=>Unsigned(*expected as u128),
+        },
+        GuestLuaUtf8(cause)=>"gts-state-invalid-lua-utf8"{"cause"=>Cause(cause)},
+        GuestWasmUtf8(cause)=>"gts-state-invalid-wasm-utf8"{"cause"=>Cause(cause)},
+        GuestLuaInteger(cause)=>"gts-state-unsupported-lua-integer"{"cause"=>Cause(cause)},
         GuestCapacity { cost, requested } => "gts-state-guest-capacity" {
             "resource" => Record(cost),
             "requested" => Unsigned(u128::from(*requested))

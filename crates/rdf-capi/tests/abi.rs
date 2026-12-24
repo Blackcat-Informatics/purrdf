@@ -881,6 +881,47 @@ fn yaml_source_pair_owns_outputs_and_retains_original_native_failures() {
     }
 }
 
+/// A lexical refusal leaves the output untouched and preserves the input for inspection.
+#[test]
+fn xsd_abi_preserves_the_lexical_refusal_and_output_slot() {
+    use purrdf::error::purrdf_error_native_cause_json;
+    use purrdf::xsd::purrdf_xsd_canonical_lexical;
+    let datatype = CString::new(purrdf_rs::xsd::datatype::XSD_INTEGER).unwrap();
+    let mut output = std::ptr::dangling_mut();
+    let mut error = std::ptr::null_mut();
+    // SAFETY: Inputs live through both calls. The error owns the borrowed record
+    // until its release, and only a successful call transfers an output buffer.
+    unsafe {
+        let status = purrdf_xsd_canonical_lexical(
+            c"12x".as_ptr(),
+            datatype.as_ptr(),
+            &raw mut output,
+            &raw mut error,
+        );
+        assert_eq!(status, PurrdfStatus::ParseError as i32);
+        assert_eq!(output, std::ptr::dangling_mut());
+        assert!(!error.is_null());
+        let json = purrdf_error_native_cause_json(error);
+        assert!(!json.is_null());
+        let record =
+            purrdf_lex::json::read(std::ffi::CStr::from_ptr(json).to_str().unwrap()).unwrap();
+        assert_eq!(record["code"].as_str(), Some("xsd-invalid-lexical"));
+        assert_eq!(record["fields"]["lexical"]["value"].as_str(), Some("12x"));
+        purrdf_error_free(error);
+        error = std::ptr::null_mut();
+        let status = purrdf_xsd_canonical_lexical(
+            c"+012".as_ptr(),
+            datatype.as_ptr(),
+            &raw mut output,
+            &raw mut error,
+        );
+        assert_eq!(status, PurrdfStatus::Ok as i32);
+        assert!(error.is_null());
+        assert_eq!(buffer_bytes(output), b"12");
+        purrdf_buffer_free(output);
+    }
+}
+
 /// A codec refusal crosses the C ABI with the original IRI error's typed fields:
 /// an unusable base IRI names the IRI error in the native cause, and a usable one
 /// parses the same document.
@@ -1133,7 +1174,7 @@ fn abi_version_is_the_current_minor() {
     // from the previous, differently-shaped one. `tests/abi_signatures.rs` holds the
     // exact prototype list this triple describes, so *which* signature moved is
     // reported there rather than as an opaque digest mismatch.
-    assert_eq!((version.major, version.minor, version.patch), (0, 23, 0));
+    assert_eq!((version.major, version.minor, version.patch), (0, 24, 0));
 }
 
 /// Every place this crate SPELLS the ABI version in prose agrees with the constants.

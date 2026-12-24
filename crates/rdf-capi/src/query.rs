@@ -64,7 +64,9 @@ pub(crate) unsafe fn decode_coordinates(
 ) -> Result<CoordinateInputs, PurrdfError> {
     unsafe {
         CoordinateInputs::from_time_and_seed(opt_cstr_to_str(now)?, entropy_seed.as_ref().copied())
-            .map_err(|error| PurrdfError::new(PurrdfStatus::InvalidArgument, error.to_string()))
+            .map_err(|error| {
+                PurrdfError::native(PurrdfStatus::InvalidArgument, "query-coordinates", error)
+            })
     }
 }
 
@@ -217,7 +219,7 @@ pub unsafe extern "C" fn purrdf_dataset_set_division_policy(
             let parsed = cstr_to_str(policy)?
                 .parse::<DivisionPolicy>()
                 .map_err(|error| {
-                    PurrdfError::new(PurrdfStatus::InvalidArgument, error.to_string())
+                    PurrdfError::native(PurrdfStatus::InvalidArgument, "division-policy", error)
                 })?;
             (*dataset).1 = parsed;
             Ok(PurrdfStatus::Ok)
@@ -290,9 +292,9 @@ unsafe fn run_query(
                 )
             })
             .map_err(query_error);
-        let receipt = capture
-            .into_coordinates()
-            .map_err(|error| PurrdfError::new(PurrdfStatus::QueryError, error.to_string()))?;
+        let receipt = capture.into_coordinates().map_err(|error| {
+            PurrdfError::native(PurrdfStatus::QueryError, "execution-coordinates", error)
+        })?;
         result
             .map(|result| (result, receipt.clone()))
             .map_err(|error| {
@@ -355,7 +357,7 @@ pub unsafe extern "C" fn purrdf_execution_receipt_bind(
                     }
                     _ => PurrdfStatus::InvalidArgument,
                 };
-                PurrdfError::new(status, error.to_string())
+                PurrdfError::native(status, "receipt-binding", error)
             })?;
             *out_receipt = into_handle(PurrdfBuffer::from(bound.into_bytes()));
             Ok(PurrdfStatus::Ok)
@@ -383,7 +385,7 @@ fn captured_error(
         Ok(coordinates) => error.with_execution_receipt(
             &purrdf_validate::query::execution_receipt_json(&coordinates),
         ),
-        Err(error) => PurrdfError::new(PurrdfStatus::QueryError, error.to_string()),
+        Err(error) => PurrdfError::native(PurrdfStatus::QueryError, "execution-coordinates", error),
     }
 }
 
@@ -728,15 +730,40 @@ unsafe fn decode_provenance_namespace(
             (None, None) => Ok(None),
             (Some(prefix), Some(iri)) => {
                 let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri)
-                    .map_err(|e| PurrdfError::new(PurrdfStatus::ParseError, e.to_string()))?;
+                    .map_err(|e| {
+                        PurrdfError::native(PurrdfStatus::ParseError, "provenance-namespace", e)
+                    })?;
                 Ok(Some(namespace))
             }
-            _ => Err(PurrdfError::new(
-                PurrdfStatus::NullPointer,
-                "provenance_prefix and provenance_iri must be both null or both non-null",
+            (Some(prefix), None) => Err(incomplete_namespace(
+                prefix,
+                purrdf_sparql_results::NamespaceRefusal::MissingIri,
+            )),
+            (None, Some(iri)) => Err(incomplete_namespace(
+                iri,
+                purrdf_sparql_results::NamespaceRefusal::MissingPrefix,
             )),
         }
     }
+}
+
+fn incomplete_namespace(
+    value: &str,
+    refusal: fn(String) -> purrdf_sparql_results::NamespaceRefusal,
+) -> PurrdfError {
+    use purrdf_lex::allocation::{Memory, Resident};
+
+    let diagnostic = Memory::new(&mut Resident)
+        .string(value)
+        .and_then(|value| {
+            purrdf_core::RdfDiagnostic::from_native_error(
+                "provenance-namespace",
+                "provenance_prefix and provenance_iri must be both null or both non-null",
+                refusal(value),
+            )
+        })
+        .unwrap_or_else(Into::into);
+    PurrdfError::from_owned_diagnostic_plain(PurrdfStatus::NullPointer, diagnostic)
 }
 
 /// Execute a SPARQL query and serialize the result to the SPARQL 1.1 Query
@@ -921,9 +948,13 @@ unsafe fn query_json_entry(
         let provenance = purrdf_validate::query::provenance(namespace.as_ref(), query_text);
         let outcome = purrdf_sparql_results::to_json(&result, &provenance, namespace.as_ref())
             .map_err(|e| {
-                PurrdfError::new(
+                let message = format!("SPARQL results JSON serialization failed: {e}");
+                let diagnostic =
+                    purrdf_validate::native_error::diagnostic("sparql-results-serialize", e, None);
+                PurrdfError::from_owned_diagnostic_with_message(
                     PurrdfStatus::QueryError,
-                    format!("SPARQL results JSON serialization failed: {e}"),
+                    diagnostic,
+                    &message,
                 )
                 .with_execution_receipt(&purrdf_validate::query::execution_receipt_json(&receipt))
             })?;
@@ -1477,22 +1508,12 @@ unsafe fn query_entailment_governed_entry(
                     error,
                 );
                 let diagnostic = error.into_diagnostic();
-                let message = diagnostic.message.clone();
-                PurrdfError::from_owned_diagnostic_with_message(
-                    PurrdfStatus::QueryError,
-                    diagnostic,
-                    &message,
-                )
+                PurrdfError::from_owned_diagnostic_plain(PurrdfStatus::QueryError, diagnostic)
             }
             other => {
                 let diagnostic =
                     purrdf_validate::native_error::diagnostic("reasoning-refused", other, None);
-                let message = diagnostic.message.clone();
-                PurrdfError::from_owned_diagnostic_with_message(
-                    PurrdfStatus::QueryError,
-                    diagnostic,
-                    &message,
-                )
+                PurrdfError::from_owned_diagnostic_plain(PurrdfStatus::QueryError, diagnostic)
             }
         })
         .map_err(|error| captured_error(error, &capture))?;
@@ -2115,6 +2136,32 @@ mod tests {
         let mut out = MaybeUninit::uninit();
         assert_eq!(unsafe { purrdf_query_governors_init(out.as_mut_ptr()) }, 0);
         unsafe { out.assume_init() }
+    }
+
+    /// A zero logical depth is a real limit, including in conflicting options.
+    #[test]
+    fn governor_conflict_keeps_the_zero_depth_in_native_fields() {
+        let mut config = initialized_governors();
+        config.enabled = PurrdfGovernorFlag::MaxUdfDepth as u32;
+        // SAFETY: The initialized carrier lives through both reads and has no handles.
+        assert!(unsafe { decode_governors(&raw const config) }.is_ok());
+        config.enabled |= PurrdfGovernorFlag::UnlimitedUdfDepth as u32;
+        let Err(error) = (unsafe { decode_governors(&raw const config) }) else {
+            panic!("finite and unlimited depth are incompatible");
+        };
+        // SAFETY: The error owns its inspection bytes until the end of this scope.
+        let ptr = unsafe { crate::error::purrdf_error_native_cause_json(&raw const error) };
+        assert!(!ptr.is_null());
+        let fields = purrdf_lex::json::record::read_document(
+            unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes(),
+        )
+        .expect("native fields");
+        assert_eq!(
+            fields["code"].as_str(),
+            Some("governor-parts-udf-depth-conflict")
+        );
+        assert_eq!(fields["fields"]["limit"]["kind"].as_str(), Some("unsigned"));
+        assert_eq!(fields["fields"]["limit"]["value"].as_str(), Some("0"));
     }
 
     fn query_dataset() -> *mut PurrdfDataset {

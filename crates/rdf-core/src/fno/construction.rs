@@ -65,7 +65,10 @@ impl<N: purrdf_hash::error::StructuredError, R: purrdf_hash::error::StructuredEr
     fn visit<'a>(&'a self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'a>) {
         use purrdf_hash::error::ErrorValue;
         match self {
-            Self::Source(cause) => cause.visit(visitor),
+            Self::Source(cause) => {
+                visitor.variant("fno-construction-source");
+                visitor.value(Some("cause"), ErrorValue::Cause(cause));
+            }
             Self::Storage(cause) => {
                 visitor.variant("fno-construction-storage");
                 visitor.value(Some("cause"), ErrorValue::Cause(cause));

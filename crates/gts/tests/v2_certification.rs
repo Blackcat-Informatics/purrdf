@@ -240,7 +240,10 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             deep.feed(&[0x81; 1024]).unwrap();
             assert_eq!(deep.report().unwrap().status, Status::Torn);
             // An initial byte at depth 1025 is refused even before its argument arrives.
-            assert!(matches!(deep.feed(&[0x19]), Err(Error::Capacity)));
+            assert!(matches!(
+                deep.feed(&[0x19]),
+                Err(Error::StructureCapacity(_))
+            ));
             assert_eq!(deep.report().unwrap().status, Status::Refused);
             // A walked P1 resync with a mismatching stored identifier is still an opener.
             let mut resync = SegmentWriter::append_resync(
@@ -272,7 +275,12 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
                 let mut scan = Stream::new(scope, LIMITS, &trust).unwrap();
                 scan.feed(&raw).unwrap();
                 scan.feed(&invalid[..split]).unwrap();
-                assert!(matches!(scan.feed(&invalid[split..]), Err(Error::Framing)));
+                let failure = scan.feed(&invalid[split..]).unwrap_err();
+                let refusal = purrdf_testkit::error_capture::Capture::read(&failure);
+                assert_eq!(refusal.code, "gts-v2-certification-structure");
+                assert!(
+                    matches!(refusal.child("cause").field("offset"),purrdf_hash::error::ErrorValue::ByteCount(offset) if offset == (raw.len()+invalid.len()-1) as u128)
+                );
                 let report = scan.report().unwrap();
                 assert_eq!(report.status, Status::Invalid);
                 assert_eq!(report.carrier_status, Status::Invalid);

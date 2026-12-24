@@ -9,10 +9,33 @@ The contract is in the [README](README.md).
 
 ## Automatic
 
+- **Public shard exports.** `Release::publish` retains one immutable
+  object per distinct member and one for the set. A table keyed by
+  state and projected dataset shares member selections across intervals
+  while preserving each bound and blank map. The builder selects each
+  member from its locator, close and manifest. It charges all
+  representations and discovery against one output budget. Discovery
+  keeps binary digests and lengths in one reserved member vector. The
+  compact writer borrows this vector and the Rete metadata and reports
+  storage refusals before the host activates the site.
+  Site admission checks each ASCII hostname under a fallible storage
+  account. It releases normalization scratch after each A-label and
+  retains the active routes if a replacement cannot be checked.
+
 - **Public GTS shards.** `ShardInputs` checks the combined encoded
   size of the set, members and sources before allocating each pair.
   `ShardQueries` reuses the certified archive with fresh range and
-  workspace accounts per operation.
+  workspace accounts per operation. A prepared `ShardPlan` retains
+  query terms across executions. Its scans keep witnesses and
+  consulted blocks so a caller can inspect incomplete coverage.
+  A VALUES table selects a driving triple that binds every column.
+  Equal restrictions share one consultation, preserving input order
+  and multiplicity before the remaining joins.
+  Supply member ranges through `query_evidence_ranges` after certification
+  to release resident publications at the cost of per-query reads.
+  Shard requests and reopening approvals share one allocation account
+  per document across the JSON tree, record fields and arrays. Decoding
+  preserves the original members so duplicate names remain detectable.
 - **Byte-deterministic reports.** The same inputs always produce the same SARIF
   JSON; the crate samples no clock (invocation times are caller-supplied).
 - **One implementation for every host.** Python, WebAssembly, C and the command
@@ -111,6 +134,9 @@ shared view. Matching validation options reuse the preparation. A request
 with different options creates its own configured preparation.
 
 ## Validation refusals and reasoning limits
+
+Rule preflight keeps the native refusal in a fallibly allocated box. The
+visitor borrows its import table errors and stratification cycle directly.
 
 Product validation retains the original request refusal in shared storage.
 Structured inspection borrows it before any host formatting. Positive

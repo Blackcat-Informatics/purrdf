@@ -150,14 +150,9 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	python3 scripts/check-gate-parity.py
 	python3 scripts/check-stream-chunk.py --self-test
 	python3 scripts/check-stream-chunk.py
-	python3 scripts/check-iri-resolver-singleton.py
-	python3 scripts/check-serializer-rewinds.py --self-test
-	python3 scripts/check-serializer-rewinds.py
+	cargo run -q --locked -p helper-census -- --source-policy
+	cargo run -q --locked -p helper-census -- --conformance-sources
 	cargo run -q --locked -p helper-census -- --python-binding-tests
-	python3 scripts/check-terminal-predicates.py --self-test
-	python3 scripts/check-terminal-predicates.py
-	python3 scripts/check-thread-locals.py --self-test
-	python3 scripts/check-thread-locals.py
 	python3 scripts/check-shapes-parser-drops.py --self-test
 	python3 scripts/check-shapes-parser-drops.py
 	python3 scripts/check-licenses.py --self-test
@@ -169,10 +164,6 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	python3 scripts/package-licenses.py --check
 	cargo run -q --locked -p helper-census -- --self-test
 	cargo run -q --locked -p helper-census -- --non-rust-ratchet --merge-base-with $(PURRDF_RATCHET_BASE) --target worktree
-	python3 scripts/check-shared-helpers.py --self-test
-	python3 scripts/check-shared-helpers.py
-	python3 scripts/check-hash-domains.py --self-test
-	python3 scripts/check-hash-domains.py
 	python3 scripts/check-corpus-frozen.py
 	bash scripts/check-generated.sh
 	$(MAKE) check-shared-job-homes
@@ -641,7 +632,7 @@ conformance-cases-regenerate: ## Run every matrix shard into a fresh directory, 
 	cargo run -q --locked -p helper-census -- --conformance-cases "$$run" --write
 
 iri-resolver-hygiene: ## Prove the resolver ring-fence: RFC 3986 reference resolution only in crates/iri/src.
-	python3 scripts/check-iri-resolver-singleton.py
+	cargo run -q --locked -p helper-census -- --source-policy iri-resolver-singleton
 
 .PHONY: cargo-source-policy
 cargo-source-policy: ## Check locked dependency versions and admitted sources.
@@ -748,26 +739,20 @@ layer-hygiene: ## Prove every first-party crate edge is one layers.toml allows, 
 
 helpers-hygiene: ## Prove helpers-ledger.toml holds (one home per job, no forbidden copy, no stale exemption, no cross-crate #[path]) and every hash domain is a unique, prefix-free purrdf_hash::Domain.
 	cargo run -q --locked -p helper-census -- --self-test
-	python3 scripts/check-shared-helpers.py --self-test
-	python3 scripts/check-shared-helpers.py
-	python3 scripts/check-hash-domains.py --self-test
-	python3 scripts/check-hash-domains.py
+	cargo run -q --locked -p helper-census -- --source-policy shared-helpers hash-domains
 
 serializer-rewind-hygiene: ## Prove no serializer takes back output it already produced.
-	python3 scripts/check-serializer-rewinds.py --self-test
-	python3 scripts/check-serializer-rewinds.py
+	cargo run -q --locked -p helper-census -- --source-policy serializer-rewinds
 
 python-binding-hygiene: ## Prove no Rust test module hides in the PyO3 extension crate (it would never compile or run).
 	cargo run -q --locked -p helper-census -- --self-test
 	cargo run -q --locked -p helper-census -- --python-binding-tests
 
 terminal-hygiene: ## Prove no scanner decides a token boundary with a Unicode property.
-	python3 scripts/check-terminal-predicates.py --self-test
-	python3 scripts/check-terminal-predicates.py
+	cargo run -q --locked -p helper-census -- --source-policy terminal-predicates
 
 thread-local-hygiene: ## Prove every thread_local! in crates/ is in the wasm interleaving ledger with its reason, and nothing stale is.
-	python3 scripts/check-thread-locals.py --self-test
-	python3 scripts/check-thread-locals.py
+	cargo run -q --locked -p helper-census -- --source-policy thread-locals
 
 build-profile-hygiene: ## Prove the gate really compiles at opt-level 3 with debug-assertions and overflow-checks on.
 	cargo run -q --locked -p helper-census -- --self-test

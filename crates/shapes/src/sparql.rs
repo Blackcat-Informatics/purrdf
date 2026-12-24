@@ -17,7 +17,8 @@
 pub(crate) mod coordinates;
 mod operation;
 
-pub use operation::OperationError;
+pub(crate) use operation::QuerySite;
+pub use operation::{OperationError, SyntaxError};
 
 use std::cell::RefCell;
 use std::marker::PhantomData;

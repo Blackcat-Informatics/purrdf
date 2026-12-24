@@ -125,16 +125,7 @@ fn check_remaining_registry(
         });
     }
     if let Some(refusal) = graph.item_refusal {
-        return Err(ReadError {
-            offset: refusal.offset,
-            failure: if refusal.nesting {
-                ReadFailure::NestingBound {
-                    limit: refusal.limit,
-                }
-            } else {
-                ReadFailure::ItemCapacity(refusal.limit)
-            },
-        });
+        return Err(refusal.into());
     }
     Ok(())
 }

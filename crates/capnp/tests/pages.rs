@@ -415,7 +415,7 @@ fn fallible_select_preserves_the_provider_fault_instead_of_certifying_eof() {
     assert!(matches!(provider.field("page"), ErrorValue::Unsigned(0)));
     assert!(matches!(
         provider.field("message"),
-        ErrorValue::Text("backing page disappeared")
+        ErrorValue::Message("backing page disappeared")
     ));
     let CursorPageError::Source(FallibleSparqlError::Operational { error, evidence }) = failure
     else {

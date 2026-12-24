@@ -423,7 +423,8 @@ fn caller_limits_are_exact_neighbors_and_no_depth_cap_is_inserted() {
         ),
         Err(MimeError::Limit {
             resource: "part depth",
-            limit: 256
+            limit: 256,
+            actual: 257
         })
     ));
 }
@@ -450,7 +451,7 @@ fn different_profile_and_unknown_parts_refuse_publication() {
     let other = Profile::new("other", profile.vocabulary().clone(), Limits::unbounded()).unwrap();
     assert!(matches!(
         project(&model, &other),
-        Err(MimeError::ProfileMismatch)
+        Err(MimeError::ProfileMismatch { .. })
     ));
 }
 
@@ -647,7 +648,8 @@ fn large_original_source_and_header_multiset_have_only_caller_limits() {
         ),
         Err(MimeError::Limit {
             resource: "headers",
-            limit: 65_536
+            limit: 65_536,
+            actual: 65_537
         })
     ));
 }

@@ -419,7 +419,7 @@ _SRL_CYCLIC = (
 )
 _SRL_ACYCLIC = (
     "PREFIX ex: <http://example.org/ns#>\n"
-    "RULE { ?x ex:p ex:z } WHERE { ?x ex:q ex:o NOT { ?x ex:r ex:z } }\n"
+    "RULE { ex:x ex:p ?n } WHERE GROUND { GROUP { ?s ex:p ?o } [ ?n := COUNT(*) ] }\n"
 )
 
 
@@ -440,10 +440,10 @@ def test_py_check_rules() -> None:
         "SPARQL 1.2 RL rule set is well formed and stratified (level stratified): 2 rules, "
         "0 data triples, 1 imported rule set, 1 stratum, no VERSION"
     )
-    # The same unresolved import a rules run refuses, with the same message.
     with pytest.raises(ValueError) as unresolved:
         purrdf.shapes.check_rules(_SRL_IMPORTING)
     assert str(unresolved.value) == _SRL_UNRESOLVED
+    assert unresolved.value.native_cause["fields"]["cause"]["value"]["code"] == "srl-import"
     with pytest.raises(ValueError) as unreached:
         purrdf.shapes.check_rules(
             _SRL_LONE, imports=[("http://example.org/more", _SRL_IMPORTED)]

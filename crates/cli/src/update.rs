@@ -61,16 +61,7 @@ pub(crate) fn run(
 ) -> Result<CliOutcome, CliError> {
     let coordinates =
         purrdf_validate::query::CoordinateInputs::from_parts(options.now, options.entropy_seed)
-            .map_err(|error| {
-                let flag = match &error {
-                    purrdf_validate::query::CoordinateInputError::Now(_) => "--now",
-                    purrdf_validate::query::CoordinateInputError::EntropySeed(_) => {
-                        "--entropy-seed"
-                    }
-                    _ => "update coordinates",
-                };
-                CliError::Usage(format!("{flag}: {error}"))
-            })?;
+            .map_err(|error| CliError::coordinates("update coordinates", error))?;
     let source_format = format::resolve(options.from, options.data)?;
     let target_format = format::resolve_target(options.to, options.output, "the --to target")?;
     let input_options = options

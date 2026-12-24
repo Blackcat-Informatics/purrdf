@@ -122,6 +122,7 @@ mod query;
 mod rdf_imports;
 mod reason;
 mod report;
+mod serve;
 mod shacl;
 mod shape;
 mod shape_suppress;
@@ -129,6 +130,7 @@ mod shapes_source;
 mod shapes_tools;
 mod shex;
 mod sink;
+mod snapshot_query;
 mod source;
 mod update;
 mod validate;
@@ -295,7 +297,16 @@ fn refuse_shape_outputs(cli: &Cli) -> Result<(), CliError> {
 fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
     use purrdf::gts::reader::GtsReadLimits;
 
-    if !cli.gts_safe_read && cli.gts_read_limit.is_empty() {
+    let snapshot = matches!(cli.cmd, Command::SnapshotQuery(_));
+    let publication = snapshot || matches!(cli.cmd, Command::Serve(_));
+    if publication
+        && (cli.loss_ledger.is_some() || cli.jsonld_options.is_some() || cli.geo_profile.is_some())
+    {
+        return Err(CliError::Usage(
+            "serve and snapshot-query accept no loss ledger, JSON-LD or geographic profile".into(),
+        ));
+    }
+    if !publication && !cli.gts_safe_read && cli.gts_read_limit.is_empty() {
         return Ok(source::GtsInputLimits::default());
     }
     let mut limits = GtsReadLimits::DEFAULT;
@@ -326,6 +337,26 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
         if maximum == usize::MAX {
             return Err(CliError::Usage(format!(
                 "--gts-read-limit {resource} must be finite"
+            )));
+        }
+        if publication
+            && !matches!(
+                resource,
+                "encoded-input-bytes" | "items" | "total-decoded-bytes" | "work"
+            )
+            && !(snapshot
+                && matches!(
+                    resource,
+                    "encoded-frame-bytes" | "decoded-frame-bytes" | "metadata-entries" | "rows"
+                ))
+        {
+            let extra = if snapshot {
+                ", encoded-frame-bytes, decoded-frame-bytes, metadata-entries, rows"
+            } else {
+                ""
+            };
+            return Err(CliError::Usage(format!(
+                "unsupported --gts-read-limit {resource} for this command. Supported resources are encoded-input-bytes, items, total-decoded-bytes, work{extra}"
             )));
         }
         match resource {
@@ -506,7 +537,7 @@ fn dispatch_with_request(
                 .ok_or_else(|| CliError::Usage("--geo-profile path is not UTF-8".to_owned()))?;
             let text = source::read_text(path, "geographic profile")?;
             purrdf_validate::geo::profile_from_str(&text)
-                .map_err(|error| CliError::Usage(format!("--geo-profile: {error}")))
+                .map_err(|error| CliError::usage(Some("--geo-profile"), error))
         })
         .transpose()?;
     let selected_geo = geo
@@ -703,12 +734,12 @@ fn dispatch_with_request(
                     profile,
                     purrdf::geo::ExecutionPolicy::geometry(),
                 )
-                .map_err(|error| CliError::Runtime(format!("geographic profile: {error}")))?,
+                .map_err(|error| CliError::native_in("geographic profile: ", error))?,
                 None => purrdf_validate::geo::GeoSession::default(),
             };
             let (response, success) = session
                 .try_response(&text)
-                .map_err(|error| CliError::Runtime(format!("geographic operation: {error}")))?;
+                .map_err(|error| CliError::native_in("geographic operation: ", error))?;
             sink::write_out(output, response.as_bytes())?;
             if success {
                 Ok(CliOutcome::Complete)
@@ -1004,6 +1035,12 @@ fn dispatch_with_request(
             jsonld_options.as_ref(),
             canonical,
         ),
+        Command::Serve(args) => {
+            serve::run(args, canonical.gts_read_limits().legacy).map(|()| CliOutcome::Complete)
+        }
+        Command::SnapshotQuery(query) => query
+            .execute(canonical.gts_read_limits().legacy)
+            .map(|()| CliOutcome::Complete),
         Command::Validate(ValidateArgs {
             yamlld_input_options,
             shapes_yamlld_input_options,
@@ -1235,6 +1272,7 @@ fn dispatch_with_request(
             rule_dataset_law,
             srl,
             srl_base,
+            srl_draft,
             import,
             import_yamlld_input_options,
             check,
@@ -1262,6 +1300,7 @@ fn dispatch_with_request(
                 dataset_law: rule_dataset_law.map(cli::CliRuleDatasetLaw::law),
                 srl: srl.as_deref(),
                 srl_base: srl_base.as_deref(),
+                srl_draft: srl_draft.0,
                 imports: import,
                 import_yamlld_input_options,
                 check: check.map(cli::CliSrlCheckLevel::level),

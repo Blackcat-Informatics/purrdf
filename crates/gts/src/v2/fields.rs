@@ -89,6 +89,12 @@ impl purrdf_hash::error::StructuredError for WireError {
     }
 }
 
+impl purrdf_hash::error::StructuredError for MalformedReason {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        visitor.variant(self.code());
+    }
+}
+
 impl MalformedReason {
     pub(super) const fn code(self) -> &'static str {
         match self {

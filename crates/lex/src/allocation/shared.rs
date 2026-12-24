@@ -292,6 +292,13 @@ impl<T> Deref for Shared<T> {
     }
 }
 
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_ref() == other.as_ref()
+    }
+}
+impl<T: Eq> Eq for Shared<T> {}
+
 impl<T> AsRef<T> for Shared<T> {
     fn as_ref(&self) -> &T {
         self

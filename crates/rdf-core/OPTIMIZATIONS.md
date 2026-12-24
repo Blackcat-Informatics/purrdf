@@ -9,6 +9,17 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 
 ## Automatic
 
+- **Ledger comparison.** `LossLedger::first_difference` compares
+  entries directly. When insertion order or values differ it sorts two
+  arrays of references by canonical key and insertion position. Only
+  the first differing entries need owned copies.
+
+- **Graph names.** `distinct_graph_names` keeps one term and one
+  N-Triples spelling per distinct graph identifier while it sorts the
+  names. The term preserves the original blank scope during inspection.
+  Use `has_named_graphs` on a frozen result to stop at the first name
+  without copying terms or rendering them.
+
 - **Certified probes.** A dataset view can prove a bound positive path
   absent or narrow a planned quad scan with an object value range.
   Views without that evidence keep the original traversal and scan order.
@@ -121,6 +132,12 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **SSSOM TSV.** The writer borrows cells and writes each record into the
   output string. It retains the stable sort of row references and reuses a
   buffer for numeric confidence values.
+- **Dataset isomorphism.** Compare complete canonical lines under one global
+  blank-node assignment, including empty graph names. This retains the
+  admitted lines of the first dataset while labelling the second. The strict
+  RDFC-1.0 path screens the domain before labelling and streams digest output
+  without interpreting blank labels inside typed literals.
+
 - **Inspect a bounded fold.** `reference::inspect_fold` keeps the lowered
   lines, initial cells and labelled result together for small diagnostic
   inputs. Source entries borrow their constant bytes. Regular reads retain
@@ -249,6 +266,11 @@ describe the fixtures on this host. They impose no performance limits.
 - **Segmented snapshots.** `SegmentedBuilder` (`intern_batch`) seals a front-coded
   dictionary and row streams; `SegmentedSession` reopens it for sparse reads under
   explicit budgets (STORAGE.md).
+- **Summary refusals.** `PageSummaryError` keeps row positions, dictionary
+  lengths and graph identifiers inline. Query and freeze failures can be
+  inspected without constructing diagnostic text. A `PageFault` also keeps
+  its provider-facing message.
+
 - **Persisted page metadata.** `PagePart::seal` builds a closed page's translation
   and summary once; `PagePart::encode` and `GlobalDictionary::encode` write them
   and `PagePart::decode` and `GlobalDictionary::decode` read them back, so

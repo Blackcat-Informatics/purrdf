@@ -53,19 +53,47 @@ pub enum CompactionOutcome<W> {
 #[non_exhaustive]
 pub enum CompactionStop {
     /// A terms frame exceeded the total formed-byte capacity.
-    TotalFormed,
+    TotalFormed {
+        /// File offset of the first refused frame in the selected fold.
+        offset: usize,
+        /// Requested formed bytes.
+        total: u64,
+    },
     /// A held RDF row or reference withholds the fold's content digest.
     OpaqueTerm,
     /// The fold's canonical labelling was refused.
     Labelling(ContentLabellingRefusal),
     /// A present blob had a declaration refused by total rebuild capacity.
-    TotalRebuilt,
+    TotalRebuilt {
+        /// The selected blob name.
+        name: ValueName,
+        /// The refused declaration, whose length can differ.
+        declaration: ValueName,
+        /// Requested rebuilt bytes.
+        count: u64,
+    },
     /// No declaration of a present blob has all of its units.
-    MissingChunk,
+    MissingChunk(ValueName),
     /// A present blob's length disagrees with its verified bytes or units.
-    BlobLength,
+    BlobLength(ValueName),
     /// A present blob's declared digest disagrees with its rebuilt bytes.
-    BlobDigest,
+    BlobDigest(ValueName),
+}
+
+impl purrdf_hash::error::StructuredError for CompactionStop {
+    purrdf_hash::error_visit! {
+        TotalFormed {offset,total} => "gts-v2-compaction-total-formed" {
+            "offset" => ByteCount(*offset as u128), "total" => ByteCount(u128::from(*total)),
+        },
+        OpaqueTerm => "gts-v2-compaction-opaque-term" {},
+        TotalRebuilt {name,declaration,count} => "gts-v2-compaction-total-rebuilt" {
+            "name" => Record(name), "declaration" => Record(declaration), "count" => ByteCount(u128::from(*count)),
+        },
+        MissingChunk(name) => "gts-v2-compaction-missing-chunk" { "name" => Record(name) },
+        BlobLength(name) => "gts-v2-compaction-blob-length" { "name" => Record(name) },
+        BlobDigest(name) => "gts-v2-compaction-blob-digest" { "name" => Record(name) },
+        Labelling(cause) => "gts-v2-compaction-labelling" { "cause" => Cause(cause) },
+    }
 }
 
 /// Compact the fold of a whole-file read as GTS v2 canonical form 1.
@@ -294,13 +322,13 @@ fn compact_fold<W: Write>(
         left_out: source.left_out,
         end: source.end,
     };
-    if graph.frame_failures.iter().any(|item| {
-        matches!(
-            item.failure,
-            ReadFailure::Content(ContentError::FormedCapacity(_))
-        )
-    }) {
-        return Ok(report(Stopped(CompactionStop::TotalFormed)));
+    for item in &graph.frame_failures {
+        if let ReadFailure::Content(ContentError::FormedCapacity(total)) = item.failure {
+            return Ok(report(Stopped(CompactionStop::TotalFormed {
+                offset: item.offset,
+                total,
+            })));
+        }
     }
     if graph.rdf.has_held_rows()
         || graph
@@ -537,7 +565,13 @@ fn blob_stop(graph: &RdfGraph<'_>, entry: &BlobEntry<'_>, mut length: bool) -> C
         .filter(|recipe| !recipe.is_value && recipe.name.digest == entry.name.digest)
     {
         match recipe.state {
-            RebuildState::Refused { .. } => return CompactionStop::TotalRebuilt,
+            RebuildState::Refused { count } => {
+                return CompactionStop::TotalRebuilt {
+                    name: entry.name,
+                    declaration: recipe.name,
+                    count,
+                };
+            }
             RebuildState::MissingUnit => missing = true,
             RebuildState::BlobLength => {
                 length |= recipe.has_all_units;
@@ -548,11 +582,11 @@ fn blob_stop(graph: &RdfGraph<'_>, entry: &BlobEntry<'_>, mut length: bool) -> C
         }
     }
     if length {
-        CompactionStop::BlobLength
+        CompactionStop::BlobLength(entry.name)
     } else if missing && !digest {
-        CompactionStop::MissingChunk
+        CompactionStop::MissingChunk(entry.name)
     } else {
-        CompactionStop::BlobDigest
+        CompactionStop::BlobDigest(entry.name)
     }
 }
 

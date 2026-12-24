@@ -117,6 +117,97 @@ struct Row {
     log: String,
 }
 
+/// Verify the source pins without running the conformance matrix.
+pub(crate) fn check_sources(root: &Path) -> Result<ExitCode, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", root.display()))?;
+    let text = std::fs::read_to_string(plain_file(&root, INVENTORY)?)
+        .map_err(|error| format!("{INVENTORY}: {error}"))?;
+    let inventory = Inventory::parse(&text).map_err(|error| format!("{INVENTORY}: {error}"))?;
+    let (count, files) = verify_sources(&root, inventory.cases())?;
+    println!("{INVENTORY}: verified {count} cases from {files} test sources");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn verify_sources<'a>(
+    root: &Path,
+    cases: impl Iterator<Item = &'a CaseRecord>,
+) -> Result<(usize, usize), String> {
+    let mut pins = BTreeMap::new();
+    let mut count = 0;
+    for case in cases {
+        let path = case.manifest.as_str();
+        let extension = Path::new(path).extension().and_then(|part| part.to_str());
+        let required = match case.kind.as_str() {
+            "pytest-node" => Some("py"),
+            "test function" | "inventory-tripwire" => Some("rs"),
+            _ => None,
+        };
+        if required.is_some() && required != extension {
+            return Err(format!(
+                "{INVENTORY}: {} case {} lacks its test source",
+                case.slice, case.id
+            ));
+        }
+        if !matches!(extension, Some("rs" | "py")) || (required.is_none() && case.digest.is_empty())
+        {
+            continue;
+        }
+        if case.digest.is_empty() {
+            return Err(format!("{INVENTORY}: {path} lacks a source digest"));
+        }
+        if pins
+            .insert(path, case.digest.as_str())
+            .is_some_and(|old| old != case.digest)
+        {
+            return Err(format!(
+                "{INVENTORY}: conflicting source digests for {path}"
+            ));
+        }
+        count += 1;
+    }
+    if pins.is_empty() {
+        return Err(format!("{INVENTORY}: no test sources"));
+    }
+    let mut stale = Vec::new();
+    for (path, expected) in &pins {
+        let bytes =
+            std::fs::read(plain_file(root, path)?).map_err(|error| format!("{path}: {error}"))?;
+        let actual = purrdf_testkit::vectors::sha256_hex(&bytes);
+        if actual != *expected {
+            stale.push(format!("{path} expects {expected}, found {actual}"));
+        }
+    }
+    if !stale.is_empty() {
+        return Err(format!(
+            "{INVENTORY}: stale test sources\n{}\nRegrade the affected cases before updating their pins.",
+            stale.join("\n")
+        ));
+    }
+    Ok((count, pins.len()))
+}
+
+fn plain_file(root: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
+    let path = root.join(relative);
+    let resolved = path
+        .canonicalize()
+        .map_err(|error| format!("{relative}: {error}"))?;
+    if resolved != path || !resolved.starts_with(root) {
+        return Err(format!(
+            "{relative}: expected a plain file in the workspace"
+        ));
+    }
+    if !resolved
+        .metadata()
+        .map_err(|error| format!("{relative}: {error}"))?
+        .is_file()
+    {
+        return Err(format!("{relative}: expected a regular file"));
+    }
+    Ok(resolved)
+}
+
 /// Run the mode over `results`, a directory of shard result files.
 pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCode, String> {
     let rows = read_rows(results)?;
@@ -1121,6 +1212,50 @@ mod tests {
 
     fn succeeded(code: ExitCode) -> bool {
         format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS)
+    }
+
+    /// Two cases can pin one source. Neither an omitted pin nor a stale
+    /// second claim for the same file may hide behind the first claim.
+    #[test]
+    fn test_sources_must_match_every_case() {
+        let root = purrdf_testkit::paths::workspace_root!();
+        let pin = super::pin_of(&root.join("crates/helper-census/src/main.rs"));
+        let source = Source {
+            origin: "unit",
+            root: "crates",
+            revision: "first-party",
+            profile: "native",
+        };
+        let first = CaseRecord::new("demo", &source, &pin, "one").kind("test function");
+        let mut second = CaseRecord::new("demo", &source, &pin, "two").kind("test function");
+        let verify = |cases: &[&CaseRecord]| super::verify_sources(&root, cases.iter().copied());
+        let inline =
+            CaseRecord::new("demo", &source, &Pin::inline(&pin.path), "inline").kind("fixture");
+        assert_eq!(verify(&[&first, &second, &inline]).unwrap(), (2, 1));
+        second.digest = "0".repeat(64);
+        assert!(verify(&[&second]).unwrap_err().contains("stale"));
+        assert!(
+            verify(&[&first, &second])
+                .unwrap_err()
+                .contains("conflicting")
+        );
+        second.digest.clear();
+        assert!(
+            verify(&[&second])
+                .unwrap_err()
+                .contains("lacks a source digest")
+        );
+        second.digest = pin.digest;
+        second.manifest = "absent.rs".to_owned();
+        assert!(verify(&[&second]).unwrap_err().contains("absent.rs"));
+        second.kind = "inventory-tripwire".to_owned();
+        second.manifest = "suite.ttl".to_owned();
+        assert!(
+            verify(&[&second])
+                .unwrap_err()
+                .contains("lacks its test source")
+        );
+        assert!(verify(&[]).unwrap_err().contains("no test sources"));
     }
 
     /// Multiple observations can cover one Annex A test, even when a

@@ -399,9 +399,9 @@ where
                             guard: &probe.clause.negations()[runtime.index].guards()[guard.index],
                             model: probe.rel,
                         };
-                        let result = invocation.advance_with(&context, governor, || {
+                        let result = invocation.advance_with(&context, governor, |charge| {
                             let inputs = inputs(lowered, probe, &self.locals)?;
-                            context.invoke(probe.guards, &inputs)
+                            context.invoke(probe.guards, &inputs, charge, None)
                         });
                         match result {
                             Err(EvalError::ComparisonUndetermined { site, evidence, .. }) => {

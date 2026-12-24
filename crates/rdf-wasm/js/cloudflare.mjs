@@ -636,7 +636,8 @@ function protocolStep(step, headers, cors) {
   try {
     return { value: step() };
   } catch (error) {
-    if (error instanceof Error && typeof error.status === "number") {
+    // Storage failures go through the endpoint's sanitized server error path.
+    if (error instanceof Error && typeof error.status === "number" && error.status < 500) {
       return { response: protocolProblem(error, headers, cors) };
     }
     throw error;

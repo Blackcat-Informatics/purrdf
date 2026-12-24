@@ -1,50 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Native **full W3C RDFC-1.0** RDF Dataset Canonicalization.
+//! Canonicalization for standard attestations and the PurRDF RDF 1.2 profile.
 //!
-//! This module is the canonicalization authority for the purrdf family. It
-//! supersedes the simplified FNV signature comparator that `compare.rs` used to
-//! carry: it implements the real algorithm — *Hash First Degree Quads* (§4.6),
-//! initial canonical assignment (§4.4), and *Hash N-Degree Quads* (§4.8) with
-//! *Hash Related Blank Node* (§4.7) and **permutation backtracking** — so it
-//! resolves blank-node automorphisms instead of conceding a false negative.
+//! [`crate::canonical_rdfc10`] checks the domain of the supplied dataset
+//! before producing W3C canonical N-Quads. [`try_canonicalize`] produces
+//! the versioned overlay. Both label blank nodes by hashing their
+//! first-degree quads (§4.6). Ties use n-degree hashing (§4.8) and
+//! permutation backtracking.
 //!
-//! ## What it produces
+//! The profile reads terms, quads and statement tables from [`DatasetView`].
+//! [`try_canonicalize_view`] and [`try_canonicalize_graph_view`] therefore
+//! work directly on composite and delta views. Their text presentations
+//! omit empty graph declarations. [`crate::datasets_isomorphic`] compares
+//! the complete binary line sequence under nested refinement.
 //!
-//! [`try_canonicalize`] assigns every blank node a **stable canonical label**
-//! (`c14n0`, `c14n1`, …) purely from graph structure and emits the **canonical
-//! N-Quads** form (lines bytewise-sorted, deduplicated). Two datasets are
-//! RDF-isomorphic **iff** their canonical N-Quads strings are byte-equal — an
-//! exact oracle (no false positives *and* no false negatives), which is what
-//! [`super::compare::datasets_isomorphic`] is rebuilt on.
+//! ## The RDF 1.2 overlay
 //!
-//! ## The working seam is VIEW-generic
-//!
-//! Nothing in the algorithm needs a materialized [`RdfDataset`]: it reads quads,
-//! the RDF 1.2 side tables and the term table, all of which
-//! [`DatasetView`] already offers. So the whole seam —
-//! component collection, the blank sweep, the admissibility sweep, the first- and
-//! n-degree hashes and the canonical writer — is generic over `D: DatasetView` and
-//! keyed on `D::Id`, and the view entry points ([`try_canonicalize_view`],
-//! [`check_admissible_view`], [`blank_count_view`],
-//! [`try_canonicalize_graph_view`]) run it directly on a composite or delta view with
-//! **no intermediate dataset built anywhere**.
-//!
-//! The `&RdfDataset` entry points ([`try_canonicalize`], [`try_canonicalize_with`],
-//! [`check_admissible`],
-//! [`blank_count`]) are thin wrappers over that same core — `RdfDataset` IS a
-//! `DatasetView`, so they are the `D = RdfDataset` instantiation and their output is
-//! byte-identical to what it was before the seam existed, not merely equivalent.
-//!
-//! Identity is therefore comparable ACROSS view kinds: a composite view and the flat
-//! dataset holding the same content canonicalize to the same bytes, so
-//! [`super::compare::datasets_isomorphic`] compares them without materializing
-//! either.
-//!
-//! ## SUBSUME + EXTEND: the RDF-1.2 overlay
-//!
-//! RDFC-1.0 is specified over triples/quads. purrdf's IR additionally carries a
+//! RDFC-1.0 operates on RDF 1.1 quads. PurRDF also carries a
 //! **reifier** overlay (`reifier → triple-term` bindings) and an **annotation**
 //! overlay (`reifier, predicate, object`), plus quoted **triple terms**. This
 //! implementation folds all three into both the hashing and the canonical output
@@ -54,12 +27,10 @@
 //! - reifier `(r, t)` → `r <urn:purrdf:rdfc:reifies> t .` (`t` is the triple term)
 //! - annotation `(r, p, o)` → `r p o <urn:purrdf:rdfc:annotation> .`
 //!
-//! Because the sentinels are disjoint from genuine quads, the **reifier COUNT**
-//! and **annotation presence** stay observable in the canonical form — preserving
-//! the lossless identity contract (two datasets differing only in reifier
-//! count or an annotation compare UNEQUAL). RDFC-1.0 canonicalizes blank labels
-//! **only**: literal lexical forms, datatypes, language tags and base directions
-//! are emitted verbatim (`0.70` ≠ `0.7`, `@en--ltr` ≠ `@en--rtl`).
+//! The overlay preserves reifier counts and annotation presence. It
+//! relabels blanks in composite literals. Ordinary literal spellings,
+//! language tags and directions remain distinct, including `0.70` and
+//! `0.7`, or `@en--ltr` and `@en--rtl`.
 //!
 //! ### The sentinels are reserved by REFUSAL, not by assertion
 //!
@@ -125,23 +96,18 @@
 //! blank graphs). The caller explicitly selects finite or unlimited search through [`CanonicalizationControl`]. Exhaustion is
 //! returned as [`CanonError::BudgetExceeded`]; no partial identity is published.
 //!
-//! ## This is NOT RDFC-1.0
+//! ## Profile identity
 //!
-//! The overlay means a dataset carrying reifiers or annotations canonicalizes to
-//! bytes an RDFC-1.0 implementation would not produce, and the refusal rule means
-//! this implementation rejects inputs RDFC-1.0 accepts. On the RDF 1.1 subset —
-//! no reifiers, no annotations, no triple terms, no reserved IRIs — the two agree
-//! byte for byte, which is what the vendored W3C `rdf-canon` suite gates.
-//!
-//! Everything beyond that subset belongs to a NAMED, VERSIONED profile so a
-//! consumer can pin it: see [`CANON_PROFILE_ID`] / [`CANON_PROFILE_VERSION`], and
-//! `docs/RDF12-CANON-PROFILE.md` for the normative specification. A digest taken
-//! over this output must never be labelled "RDFC-1.0".
+//! [`CANON_PROFILE_ID`] and [`CANON_PROFILE_VERSION`] identify the extended
+//! algorithm specified in `docs/RDF12-CANON-PROFILE.md`. Its reserved
+//! vocabulary, composite literal treatment and escaping rules can affect
+//! even RDF 1.1 inputs. Keep the profile identifier with the digest.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::convert::Infallible;
 
+pub mod attestation;
 mod state;
 pub use state::{DatasetStateDigest, DatasetStateError};
 mod ownership;
@@ -308,13 +274,10 @@ pub const CANON_CORPUS_DIGEST: &str =
 /// default canonical document follows section 3.
 pub const CANON_PROFILE_VERSION: u32 = 3;
 
-/// The identifier of the RDFC-1.0 overlay presentation: the RDF 1.2 statement layer
-/// (reifiers, annotations) rendered through this profile's reserved sentinel IRIs
-/// ([`RESERVED_NAMESPACE`]) — see [`CanonPresentation::Overlay`] for the exact shape.
-/// Every entry point in this module named WITHOUT a `flat` infix ([`try_canonicalize`],
-/// [`try_canonicalize_view`], [`try_canonicalize_graph_view`], …) pins this presentation;
-/// it is the only presentation this module offered before
-/// [`CANON_PRESENTATION_FLAT_ASSERTION_ID`] existed.
+/// Identifier for the PurRDF overlay presentation. Reifiers and annotations
+/// use the reserved sentinel IRIs in [`RESERVED_NAMESPACE`].
+/// [`try_canonicalize`], [`try_canonicalize_view`] and
+/// [`try_canonicalize_graph_view`] select [`CanonPresentation::Overlay`].
 ///
 /// A consumer minting identity from this module's output pins FOUR coordinates
 /// together: [`CANON_PROFILE_ID`] and [`CANON_PROFILE_VERSION`] say which algorithm
@@ -875,13 +838,11 @@ type FlatViewResult<D> = Result<
 /// [`CANON_PRESENTATION_FLAT_ASSERTION_VERSION`]), with an explicit hash algorithm —
 /// the flat-presentation, fault-aware sibling of [`try_canonicalize_view`].
 ///
-/// Where [`try_canonicalize_view`] emits the RDFC-1.0 overlay — a reifier or
-/// annotation row rendered through the profile's reserved sentinel IRIs — this entry
-/// point emits every statement-layer row as an ORDINARY quad carrying its row's own
-/// real predicate (`rdf:reifies`, or the annotation's own predicate); a row that
-/// already exists as a genuine base quad is emitted exactly once (the id-level dedup
-/// law). What is ADMITTED is unchanged from the overlay — only what is EMITTED
-/// differs — so the refusals below are exactly [`try_canonicalize_view`]'s.
+/// [`try_canonicalize_view`] renders reifiers and annotations through the
+/// PurRDF overlay's reserved IRIs. This function emits ordinary quads with
+/// `rdf:reifies` or the annotation's own predicate. It emits a quad only
+/// once if the same statement is already asserted. Both presentations
+/// enforce the same admission rules.
 ///
 /// [`Canonicalized::nquads`] is isomorphism-invariant, exactly as under the overlay:
 /// two isomorphic views produce byte-equal flat documents. [`Canonicalized::labels`]
@@ -1668,7 +1629,7 @@ pub(super) fn blank_count_with_stop<D: DatasetView>(
             CanonPresentation::Overlay,
             stop,
             &mut |comp| {
-                comp.try_for_each_blank(view, stop, &mut |id| {
+                comp.try_for_each_blank(view, CanonScope::Dataset, stop, &mut |id| {
                     insert_blank(&mut set, id, memory)
                         .map(|_| ())
                         .map_err(|cause| memory.admission_mut().restore(CanonError::Storage(cause)))
@@ -1688,6 +1649,8 @@ pub(super) fn blank_count_with_stop<D: DatasetView>(
 /// cannot drift apart in their handling of the RDF 1.2 overlay.
 #[derive(Clone, Copy)]
 enum CanonScope<Id> {
+    /// Ordinary quads after strict RDF 1.1 admission. Every IRI is data.
+    Rdf11,
     /// Every quad, reifier row and annotation row the view carries, each keeping its
     /// own graph slot.
     Dataset,
@@ -1696,34 +1659,20 @@ enum CanonScope<Id> {
     Graph(Id),
 }
 
-/// How the RDF 1.2 statement layer (reifiers, annotations) is EXPRESSED in the
-/// component collector's output — a second axis, orthogonal to the internal
-/// canonicalization scope's SELECTION axis: scope picks which rows are admitted,
-/// presentation picks how an admitted statement-layer row is shaped.
+/// How a document renders reifiers and annotations. The version 3 profile
+/// supports both [`Self::Overlay`] and [`Self::FlatAssertion`]. Its
+/// [`try_canonicalize_view`] and [`try_canonicalize_flat_view`] functions
+/// select the corresponding presentation. [`crate::AttestationAlgorithm::Rdfc12`]
+/// records that selection explicitly.
 ///
-/// Exhaustive, deliberately with NO [`Default`]: every caller states which one it
-/// means, so a presentation can never be reached by omission. Public as an
-/// identity/documentation vocabulary ONLY: it names the two presentations and
-/// anchors their normative docs, but NO function — public or private — accepts it as
-/// a parameter, so a caller never threads this enum across an API boundary INTO
-/// canonicalization. That parameter-position ban stands unchanged; it does not
-/// extend to the result — every [`Canonicalized`] REPORTS which presentation
-/// produced it, via [`Canonicalized::presentation`], so a caller can read back
-/// which one it got without having to remember which entry point it called. A
-/// caller SELECTS a presentation by which entry point it calls instead: each
-/// presentation gets its own explicitly-named entry points. [`try_canonicalize`],
-/// [`try_canonicalize_view`], [`try_canonicalize_graph_view`] and their kin pin
-/// [`Overlay`](Self::Overlay); [`try_canonicalize_flat_view`],
-/// [`try_canonicalize_flat_graph_view`], [`check_admissible_flat_view`] and
-/// [`try_flat_digest_view`] pin [`FlatAssertion`](Self::FlatAssertion). See
-/// [`CANON_PRESENTATION_OVERLAY_ID`] / [`CANON_PRESENTATION_FLAT_ASSERTION_ID`] for
-/// the stable, versioned identifiers a consumer pins for each.
+/// [`crate::canonical_rdfc10`] admits only ordinary RDF 1.1 quads and
+/// reports [`Self::FlatAssertion`]. A presentation alone cannot identify
+/// the algorithm. Save the full [`crate::CanonicalAttestation`] to verify
+/// a digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanonPresentation {
-    /// The RDFC-1.0 overlay this module has always emitted: a reifier row becomes a
-    /// `Component::Reifier` and an annotation row becomes a `Component::Annotation`,
-    /// each rendered through the profile's reserved sentinel IRIs
-    /// (`SENTINEL_REIFIES`/`SENTINEL_ANNOTATION_GRAPH`).
+    /// The PurRDF overlay renders a reifier binding or an annotation with
+    /// its corresponding sentinel IRI in [`RESERVED_NAMESPACE`].
     Overlay,
     /// The flat assertion presentation: a reifier or annotation row lowers to an
     /// ORDINARY quad carrying its row's own real predicate id (`rdf:reifies`, or the
@@ -1846,6 +1795,7 @@ impl<Id: ViewTermId> Component<Id> {
     fn try_for_each_blank<D: DatasetView<Id = Id>>(
         self,
         ds: &D,
+        scope: CanonScope<Id>,
         stop: Option<&dyn crate::StopSignal>,
         f: &mut impl FnMut(Id) -> Result<(), CanonError<D::ReadError>>,
     ) -> Result<(), CanonError<D::ReadError>> {
@@ -1853,7 +1803,19 @@ impl<Id: ViewTermId> Component<Id> {
         for slot in [Some(s), Some(p), Some(o), g].into_iter().flatten() {
             match slot {
                 Slot::Term(id) | Slot::AnnotationGraph(Some(id)) => {
-                    blanks_in_term(ds, id, stop, f)?;
+                    if matches!(scope, CanonScope::Rdf11) {
+                        // Strict admission excludes triple terms. RDF 1.1
+                        // treats every datatype's lexical form as opaque.
+                        check_stop(stop).map_err(CanonError::with_read_error)?;
+                        if matches!(
+                            ds.resolve(id).map_err(CanonError::Read)?.term(),
+                            TermRef::Blank { .. }
+                        ) {
+                            f(id)?;
+                        }
+                    } else {
+                        blanks_in_term(ds, id, stop, f)?;
+                    }
                 }
                 Slot::Sentinel(_) | Slot::AnnotationGraph(None) => {}
             }
@@ -2137,7 +2099,7 @@ fn scope_emits<Id: ViewTermId>(
     emitted: Option<Id>,
 ) -> bool {
     match scope {
-        CanonScope::Dataset => row == emitted,
+        CanonScope::Dataset | CanonScope::Rdf11 => row == emitted,
         CanonScope::Graph(graph) => emitted.is_none() && row == Some(graph),
     }
 }
@@ -2276,6 +2238,17 @@ fn collect_components_after_stop<D: DatasetView, E>(
 ) -> Result<(), CanonError<E>> {
     let sentinels = Sentinels::of(ds);
     match scope {
+        CanonScope::Rdf11 => {
+            for q in ds.quads() {
+                check_stop(stop).map_err(CanonError::with_read_error)?;
+                f(Component::Quad {
+                    s: q.s,
+                    p: q.p,
+                    o: q.o,
+                    g: q.g,
+                })?;
+            }
+        }
         CanonScope::Dataset => {
             for q in ds.quads() {
                 check_stop(stop).map_err(CanonError::with_read_error)?;
@@ -3460,7 +3433,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             self.stop,
             &mut |comp| {
                 mentioned.clear();
-                comp.try_for_each_blank(self.ds, self.stop, &mut |b| {
+                comp.try_for_each_blank(self.ds, self.scope, self.stop, &mut |b| {
                     // Restore this account's cause before the nested term
                     // walk cleans up and interprets its own storage marker.
                     memory
@@ -3627,8 +3600,9 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         ) -> Result<T, CanonError<D::ReadError>>,
     ) -> Result<T, CanonError<D::ReadError>> {
         self.check_stop().map_err(CanonError::with_read_error)?;
-        if let Some(violation) =
-            reserved_vocabulary_with_stop(self.ds, self.scope, self.presentation, self.stop)?
+        if !matches!(self.scope, CanonScope::Rdf11)
+            && let Some(violation) =
+                reserved_vocabulary_with_stop(self.ds, self.scope, self.presentation, self.stop)?
         {
             return Err(CanonError::ReservedVocabulary(violation));
         }
@@ -4444,6 +4418,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     let (s_at, s_end) = paths.child(start, end, ".s")?;
                     next = Some((s, s_at, s_end));
                 }
+                TermRef::Literal { .. } if matches!(self.scope, CanonScope::Rdf11) => {}
                 TermRef::Literal {
                     lexical, datatype, ..
                 } => {
@@ -5181,7 +5156,13 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         match term {
             TermRef::Iri(iri) => {
                 let before = out.len();
-                memory.append_text(out, |out| write_iri_rdfc12_v3(iri, out))?;
+                memory.append_text(out, |out| {
+                    if matches!(self.scope, CanonScope::Rdf11) {
+                        purrdf_lex::term_syntax::write_iri(iri, out);
+                    } else {
+                        write_iri_rdfc12_v3(iri, out);
+                    }
+                })?;
                 // Every escape lengthens the text, so exactly `<` and `>` around
                 // the unchanged IRI means nothing was escaped.
                 let clean = out.len() - before == iri.len() + 2;
@@ -5200,7 +5181,8 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 language,
                 direction,
             } => {
-                let rendered = if between.is_some() {
+                let strict = matches!(self.scope, CanonScope::Rdf11);
+                let rendered = if between.is_some() && !strict {
                     self.render_composite_lexical(lexical, datatype, render, memory)?
                 } else {
                     Cow::Borrowed(lexical)
@@ -5219,6 +5201,10 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     return Err(refuse_inconsistent_datatype(rendered, memory));
                 };
                 memory.append_text(out, |out| {
+                    if strict {
+                        purrdf_lex::term_syntax::write_literal(&rendered, dt, language, None, out);
+                        return;
+                    }
                     write_literal_rdfc12_v3(
                         &rendered,
                         dt,

@@ -48,17 +48,25 @@ use crate::imports::ShapesImportError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ShapesError {
+    /// An RDF or IRI validation failure with the original diagnostic and cause.
+    Rdf(Box<purrdf_core::RdfDiagnostic>),
     /// Original shape-file discovery or read failure, including its native path and cause.
     ShapeFiles(Box<crate::shape_union::ShapeFilesError>),
     /// Original native aggregate, environment or function-binding failure.
     SparqlOperation(Box<crate::sparql::OperationError>),
+    /// The query and declaration refused by the native SPARQL parser.
+    SparqlSyntax(Box<crate::sparql::SyntaxError>),
+    /// Original declaration, result annotation and rejected RDF terms.
+    ResultAnnotation(Box<crate::result_annotations::AnnotationError>),
     /// Original SPARQL-RL document refusal and native condition.
     Srl(Box<crate::srl::SrlError>),
     /// Original failure while executing the selected rules entailment regime.
     RulesEntailment(Box<Self>),
     /// Original rule well-formedness condition and operands.
     RuleWellFormedness(crate::srl::ir::WellFormednessError),
-    /// Original rule-set or processor admission operands.
+    /// An instantiated head or data triple that cannot enter an RDF graph.
+    RuleTriple(Box<crate::srl::InvalidTriple>),
+    /// Original rule source, check level, rule set or processor admission operands.
     RuleAdmission(crate::rules::RuleAdmissionError),
     /// Original explicit profile request failure.
     ProfileRequest(crate::profile::ProfileRequestError),
@@ -120,8 +128,12 @@ impl purrdf_hash::error::StructuredError for ShapesError {
     purrdf_hash::error_visit! {
         ShapeFiles(cause) => "shapes-shape-files" { "cause" => Cause(cause.as_ref()) },
         SparqlOperation(cause) => "shapes-sparql-operation" { "cause" => Cause(cause.as_ref()) },
+        SparqlSyntax(cause) => "shapes-sparql-syntax" { "cause" => Cause(cause.as_ref()) },
+        ResultAnnotation(cause) => "shapes-result-annotation" { "cause" => Cause(cause.as_ref()) },
         ViewAdmission(cause) => "shapes-view-admission" { "cause" => Cause(cause) },
         ProfileRequest(cause) => "shapes-profile-request" { "cause" => Cause(cause) },
+        Rdf(cause) => "shapes-rdf" { "cause" => Cause(cause.as_ref()) },
+        RuleTriple(cause) => "shapes-rule-triple" { "cause" => Cause(cause.as_ref()) },
         RuleAdmission(cause) => "shapes-rule-admission" { "cause" => Cause(cause) },
         Srl(cause) => "shapes-srl" { "cause" => Cause(cause.as_ref()) },
         RulesEntailment(cause) => "shapes-rules-entailment" { "cause" => Cause(cause.as_ref()) },
@@ -194,8 +206,12 @@ impl ShapesError {
             | Self::Binding(_)
             | Self::ShapeFiles(_)
             | Self::SparqlOperation(_)
+            | Self::SparqlSyntax(_)
+            | Self::ResultAnnotation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -232,8 +248,12 @@ impl ShapesError {
             | Self::Binding(_)
             | Self::ShapeFiles(_)
             | Self::SparqlOperation(_)
+            | Self::SparqlSyntax(_)
+            | Self::ResultAnnotation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -270,8 +290,12 @@ impl ShapesError {
             | Self::Binding(_)
             | Self::ShapeFiles(_)
             | Self::SparqlOperation(_)
+            | Self::SparqlSyntax(_)
+            | Self::ResultAnnotation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -308,8 +332,12 @@ impl ShapesError {
             | Self::Binding(_)
             | Self::ShapeFiles(_)
             | Self::SparqlOperation(_)
+            | Self::SparqlSyntax(_)
+            | Self::ResultAnnotation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -346,8 +374,12 @@ impl ShapesError {
             | Self::Binding(_)
             | Self::ShapeFiles(_)
             | Self::SparqlOperation(_)
+            | Self::SparqlSyntax(_)
+            | Self::ResultAnnotation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -384,8 +416,12 @@ impl ShapesError {
             | Self::Binding(_)
             | Self::ShapeFiles(_)
             | Self::SparqlOperation(_)
+            | Self::SparqlSyntax(_)
+            | Self::ResultAnnotation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -436,8 +472,12 @@ impl ShapesError {
             | Self::Selector(_)
             | Self::Binding(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
+            | Self::SparqlSyntax(_)
+            | Self::ResultAnnotation(_)
             | Self::SparqlCall(_) => FailureClass::Evaluation,
             Self::SparqlOperation(error) => error.failure_class(),
             Self::ShapeFiles(error) => error.failure_class(),
@@ -504,8 +544,12 @@ impl ShapesError {
             | Self::Binding(_)
             | Self::ShapeFiles(_)
             | Self::SparqlOperation(_)
+            | Self::SparqlSyntax(_)
+            | Self::ResultAnnotation(_)
             | Self::ViewAdmission(_)
             | Self::ProfileRequest(_)
+            | Self::Rdf(_)
+            | Self::RuleTriple(_)
             | Self::RuleAdmission(_)
             | Self::RuleWellFormedness(_)
             | Self::Srl(_)
@@ -523,6 +567,8 @@ impl ShapesError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProcessorFailure {
+    /// The datatype of the evaluator's NOW literal is invalid.
+    NowDatatype(Box<purrdf_sparql_algebra::ParseError>),
     /// The stack floor needed for a processing frame could not be measured.
     UnknownStackFloor {
         /// The processing operation whose next frame was refused.
@@ -595,6 +641,13 @@ pub enum ProcessorFailure {
         /// The engine's diagnostic.
         what: String,
     },
+    /// The evaluator diagnostic could not acquire shared ownership.
+    RuleCoordinateStorage(purrdf_lex::allocation::SharedAllocError),
+    /// Rule coordinate recording failed during program binding or publication.
+    RuleCoordinates {
+        /// The original evaluator invariant failure.
+        cause: purrdf_lex::allocation::Shared<purrdf_sparql_eval::EvalError>,
+    },
     /// The dated query law refused a query. The refusal is also recorded on the request's
     /// law runtime, which the dated entry re-reports as the typed cause; the call that met it
     /// has no SPARQL-error reading, because the query was never admitted to run.
@@ -649,6 +702,7 @@ impl purrdf_hash::error::StructuredError for ProcessorFailure {
     purrdf_hash::error_visit! {
         UnknownStackFloor { construct, cause } => "shapes-processor-stack-floor" { "construct" => Code(construct), "cause" => Cause(cause) },
         ExpressionStackMargin => "shapes-processor-expression-stack" {},
+        NowDatatype(cause)=>"shapes-processor-now-datatype"{"cause"=>Cause(cause.as_ref())},
         CallStackMargin { iri } => "shapes-processor-call-stack" { "iri" => Iri(iri) },
         ReentryStackMargin { shape } => "shapes-processor-reentry-stack" { "shape" => Term(shape.as_ref()) },
         ValidationStackMargin { shape } => "shapes-processor-validation-stack" { "shape" => Term(shape.as_ref()) },
@@ -671,6 +725,8 @@ impl purrdf_hash::error::StructuredError for ProcessorFailure {
             "shape" => Term(shape), "focus" => Term(focus.as_ref()),
         },
         Internal { what } => "shapes-processor-internal" { "what" => Text(what) },
+        RuleCoordinateStorage(cause)=>"shapes-processor-rule-coordinate-storage"{"cause"=>Cause(cause)},
+        RuleCoordinates { cause } => "shapes-processor-rule-coordinates" { "cause" => Cause(cause.as_ref()) },
         Admission { cause } => "shapes-processor-admission" { "cause" => Cause(cause.as_ref()) },
         Query { cause } => "shapes-processor-query" { "cause" => Cause(cause.as_ref()) },
     }
@@ -744,6 +800,11 @@ impl fmt::Display for ProcessorFailure {
                 "recursive node expression detected: shape {shape} re-entered for focus {focus}"
             ),
             Self::Internal { what } => f.write_str(what),
+            Self::NowDatatype(cause) => {
+                write!(f, "NOW() returned an invalid datatype IRI: {cause}")
+            }
+            Self::RuleCoordinateStorage(cause) => cause.fmt(f),
+            Self::RuleCoordinates { cause } => cause.fmt(f),
             Self::Admission { cause } => cause.fmt(f),
             Self::Query { cause } => write!(f, "query evaluation error: {cause}"),
         }
@@ -754,6 +815,9 @@ impl std::error::Error for ProcessorFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::UnknownStackFloor { cause, .. } => Some(cause),
+            Self::RuleCoordinateStorage(cause) => Some(cause),
+            Self::RuleCoordinates { cause } => Some(cause.as_ref()),
+            Self::NowDatatype(cause) => Some(cause.as_ref()),
             Self::Admission { cause } => Some(cause.as_ref()),
             Self::Query { cause } => Some(cause.as_ref()),
             _ => None,
@@ -765,6 +829,8 @@ impl fmt::Display for ShapesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SparqlOperation(error) => error.fmt(f),
+            Self::SparqlSyntax(error) => error.fmt(f),
+            Self::ResultAnnotation(error) => error.fmt(f),
             Self::ShapeFiles(error) => error.fmt(f),
             Self::Srl(cause) => cause.fmt(f),
             Self::RulesEntailment(cause) => write!(
@@ -791,6 +857,8 @@ impl fmt::Display for ShapesError {
             Self::Binding(error) => error.fmt(f),
             Self::ViewAdmission(error) => error.fmt(f),
             Self::ProfileRequest(error) => error.fmt(f),
+            Self::Rdf(error) => error.fmt(f),
+            Self::RuleTriple(error) => error.fmt(f),
             Self::RuleAdmission(error) => error.fmt(f),
             Self::RuleWellFormedness(error) => error.fmt(f),
             Self::SparqlCall(error) => error.fmt(f),
@@ -803,6 +871,8 @@ impl std::error::Error for ShapesError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::SparqlOperation(error) => Some(error.as_ref()),
+            Self::SparqlSyntax(error) => Some(error.as_ref()),
+            Self::ResultAnnotation(error) => Some(error.as_ref()),
             Self::ShapeFiles(error) => Some(error.as_ref()),
             Self::Srl(cause) => Some(cause.as_ref()),
             Self::RulesEntailment(cause) => Some(cause.as_ref()),
@@ -826,6 +896,8 @@ impl std::error::Error for ShapesError {
             Self::Binding(error) => Some(error),
             Self::ViewAdmission(error) => Some(error),
             Self::ProfileRequest(error) => Some(error),
+            Self::Rdf(error) => Some(error.as_ref()),
+            Self::RuleTriple(error) => Some(error.as_ref()),
             Self::RuleAdmission(error) => Some(error),
             Self::RuleWellFormedness(error) => Some(error),
             Self::SparqlCall(error) => Some(error.as_ref()),
@@ -1392,20 +1464,16 @@ purrdf_lex::variant_from!(ShapesError {
     Processor(ProcessorFailure),
 });
 
-impl From<ShapesError> for purrdf_datalog::guard::CallbackError {
-    fn from(error: ShapesError) -> Self {
-        match error {
-            ShapesError::Storage(error) => Self::Storage(error),
-            error => Self::Evaluation(error.to_string()),
-        }
-    }
-}
-
 impl From<purrdf_core::RdfDiagnostic> for ShapesError {
     fn from(error: purrdf_core::RdfDiagnostic) -> Self {
-        error
-            .storage_error()
-            .map_or_else(|| Self::Invalid(error.to_string()), Self::Storage)
+        error.storage_error().map_or_else(
+            || {
+                purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .boxed(error)
+                    .map_or_else(Self::Storage, Self::Rdf)
+            },
+            Self::Storage,
+        )
     }
 }
 
@@ -1413,7 +1481,9 @@ impl From<purrdf_iri::IriReadError> for ShapesError {
     fn from(error: purrdf_iri::IriReadError) -> Self {
         match error {
             purrdf_iri::IriReadError::Storage(error) => Self::Storage(error),
-            error @ purrdf_iri::IriReadError::Lexical(_) => Self::Invalid(error.to_string()),
+            purrdf_iri::IriReadError::Lexical(cause) => {
+                purrdf_core::RdfDiagnostic::from_iri_cause(cause).into()
+            }
         }
     }
 }
@@ -1640,12 +1710,147 @@ impl std::error::Error for SparqlTargetDisagreement {}
 /// is named: the id of the rule, when a numbered rule states it, and the diagnostic.
 pub(crate) type RuleViolation = (Option<&'static str>, String);
 
+/// Preserve parser failures until the caller attaches the declaration name.
+/// Restore reports a single declaration. Graph loading collects all of them.
+pub(crate) struct DeclarationFailure {
+    detail: RuleViolation,
+    syntax: Result<Option<DeclarationSyntax>, purrdf_lex::allocation::StorageError>,
+}
+
+impl From<RuleViolation> for DeclarationFailure {
+    fn from(detail: RuleViolation) -> Self {
+        Self {
+            detail,
+            syntax: Ok(None),
+        }
+    }
+}
+
+impl DeclarationFailure {
+    pub(crate) fn annotation(
+        cause: Result<
+            Box<crate::result_annotations::AnnotationError>,
+            purrdf_lex::allocation::StorageError,
+        >,
+    ) -> Self {
+        let detail = match &cause {
+            Ok(error) => (error.rule(), error.to_string()),
+            Err(_) => (None, String::new()),
+        };
+        Self {
+            detail,
+            syntax: cause.map(DeclarationSyntax::Annotation).map(Some),
+        }
+    }
+    pub(crate) fn syntax(
+        rule: Option<&'static str>,
+        message: impl FnOnce(&purrdf_sparql_algebra::ParseError) -> String,
+        query: String,
+        cause: purrdf_sparql_algebra::ParseError,
+        site: impl FnOnce() -> Result<crate::sparql::QuerySite, purrdf_lex::allocation::StorageError>,
+    ) -> Self {
+        let syntax = crate::sparql::SyntaxError::capture(query, cause, site);
+        let message = match &syntax {
+            Ok(error) => message(error.input().1),
+            Err(_) => String::new(),
+        };
+        Self {
+            detail: (rule, message),
+            syntax: syntax.map(DeclarationSyntax::Query).map(Some),
+        }
+    }
+
+    pub(crate) fn named(
+        self,
+        declaration: impl FnOnce() -> String,
+    ) -> Result<IllFormedDeclaration, purrdf_lex::allocation::StorageError> {
+        let syntax = self.syntax?;
+        let (rule, message) = self.detail;
+        Ok(IllFormedDeclaration {
+            declaration: declaration(),
+            rule,
+            message,
+            syntax,
+        })
+    }
+
+    pub(crate) fn restore(
+        self,
+        parser: &crate::shapes::Parser<'_>,
+        declaration: impl FnOnce() -> String,
+    ) -> String {
+        match self.syntax {
+            Err(cause) => parser.retain_native_refusal(ShapesError::Storage(cause)),
+            Ok(Some(DeclarationSyntax::Query(error))) => {
+                parser.retain_native_refusal(ShapesError::SparqlSyntax(error))
+            }
+            Ok(Some(DeclarationSyntax::Annotation(error))) => {
+                parser.retain_native_refusal(ShapesError::ResultAnnotation(error))
+            }
+            Ok(None) => {
+                let (rule, message) = self.detail;
+                IllFormedDeclaration::new(declaration(), rule, message).to_string()
+            }
+        }
+    }
+}
+
+/// Original query or annotation input disambiguates identical presentation.
+#[derive(Debug, Clone)]
+enum DeclarationSyntax {
+    Query(Box<crate::sparql::SyntaxError>),
+    Annotation(Box<crate::result_annotations::AnnotationError>),
+}
+
+impl DeclarationSyntax {
+    fn key(
+        &self,
+    ) -> (
+        Option<&str>,
+        Option<&crate::result_annotations::AnnotationError>,
+    ) {
+        match self {
+            Self::Query(result) => (Some(result.input().0), None),
+            Self::Annotation(result) => (None, Some(result.as_ref())),
+        }
+    }
+
+    fn cause(&self) -> &dyn purrdf_hash::error::StructuredError {
+        match self {
+            Self::Query(result) => result.as_ref(),
+            Self::Annotation(result) => result.as_ref(),
+        }
+    }
+}
+impl PartialEq for DeclarationSyntax {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+impl Eq for DeclarationSyntax {}
+impl std::hash::Hash for DeclarationSyntax {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.key(), state);
+    }
+}
+impl PartialOrd for DeclarationSyntax {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for DeclarationSyntax {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
 /// One violation of a syntax rule by one SHACL-SPARQL or SHACL-AF declaration.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IllFormedDeclaration {
     declaration: String,
     rule: Option<&'static str>,
     message: String,
+    syntax: Option<DeclarationSyntax>,
 }
 
 impl IllFormedDeclaration {
@@ -1658,7 +1863,17 @@ impl IllFormedDeclaration {
             declaration: declaration.into(),
             rule,
             message: message.into(),
+            syntax: None,
         }
+    }
+
+    /// The query, including its prefix header, and its native parse failure.
+    #[must_use]
+    pub fn query_failure(&self) -> Option<(&str, &purrdf_sparql_algebra::ParseError)> {
+        let DeclarationSyntax::Query(result) = self.syntax.as_ref()? else {
+            return None;
+        };
+        Some(result.input())
     }
 
     /// The declaration, as the engine renders it: e.g. `validator _:b0 of the
@@ -1759,14 +1974,46 @@ impl std::error::Error for IllFormedShapesGraph {}
 pub struct PrebindingViolation {
     declaration: String,
     message: String,
+    cause: PrebindingCause,
+    rule: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum PrebindingCause {
+    Legacy(crate::prebinding::Violation),
+    Dated(crate::profile::AdmissionRefusal),
+}
+
+impl PrebindingCause {
+    fn original(&self) -> &(dyn purrdf_hash::error::NativeError + 'static) {
+        match self {
+            Self::Legacy(cause) => cause,
+            Self::Dated(cause) => cause,
+        }
+    }
 }
 
 impl PrebindingViolation {
-    pub(crate) fn new(declaration: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        declaration: impl Into<String>,
+        refusal: crate::shapes::QueryRefusal,
+    ) -> Self {
+        use crate::shapes::QueryRefusal;
+        let (message, cause) = match refusal {
+            QueryRefusal::Legacy { message, cause } => (message, PrebindingCause::Legacy(cause)),
+            QueryRefusal::Dated(cause) => (cause.to_string(), PrebindingCause::Dated(cause)),
+        };
         Self {
             declaration: declaration.into(),
-            message: message.into(),
+            message,
+            cause,
+            rule: false,
         }
+    }
+
+    pub(crate) const fn for_rule(mut self) -> Self {
+        self.rule = true;
+        self
     }
 
     /// The declaration whose query violates the restriction, as the engine renders it.
@@ -1784,6 +2031,9 @@ impl PrebindingViolation {
 
 impl fmt::Display for PrebindingViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.rule {
+            return write!(f, "{}: {}", self.declaration, self.message);
+        }
         write!(
             f,
             "{}: its query violates a pre-binding restriction [syntax rule \
@@ -1793,7 +2043,11 @@ impl fmt::Display for PrebindingViolation {
     }
 }
 
-impl std::error::Error for PrebindingViolation {}
+impl std::error::Error for PrebindingViolation {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause.original())
+    }
+}
 
 impl From<ShapesImportError> for ShapesError {
     fn from(error: ShapesImportError) -> Self {
@@ -1853,7 +2107,8 @@ impl purrdf_hash::error::StructuredError for SparqlTargetDisagreement {
 
 impl purrdf_hash::error::StructuredError for IllFormedDeclaration {
     purrdf_hash::error_visit! {
-        @record self { declaration, rule, message } => "shacl-ill-formed-declaration" {
+        @record self { declaration, rule, message, syntax } => "shacl-ill-formed-declaration" {
+            "syntax" => Value(self.syntax.as_ref().map(DeclarationSyntax::cause).map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Cause)),
             "declaration" => Text(&self.declaration),
             "rule" => Value(self.rule.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)),
             "message" => Text(&self.message),
@@ -1871,8 +2126,9 @@ impl purrdf_hash::error::StructuredError for IllFormedShapesGraph {
 
 impl purrdf_hash::error::StructuredError for PrebindingViolation {
     purrdf_hash::error_visit! {
-        @record self { declaration, message } => "shacl-prebinding-violation" {
+        @record self { declaration, message, cause, rule } => "shacl-prebinding-violation" {
             "declaration" => Text(&self.declaration), "message" => Text(&self.message),
+            "cause" => Cause(self.cause.original()), "rule" => Boolean(self.rule),
         }
     }
 }

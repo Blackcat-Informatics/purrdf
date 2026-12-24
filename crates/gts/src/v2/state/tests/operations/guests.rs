@@ -356,9 +356,10 @@ fn run(
             assert_eq!(file.writes, 0);
             Json::from(match error {
                 Error::Trap => "trap",
-                Error::Unsupported => "unsupported",
+                Error::Unsupported | Error::GuestLuaInteger(_) => "unsupported",
                 Error::GuestCapacity { .. } => "capacity",
-                Error::InvalidResult => "invalid_result",
+                Error::InvalidResult | Error::GuestStatus { .. } => "invalid_result",
+                Error::GuestLuaUtf8(_) | Error::GuestWasmUtf8(_) => "invalid",
                 other => return super::refusal(other),
             })
         }

@@ -57,9 +57,9 @@ export type QueryResultsFormat =
 export type QueryRawFormat = QueryGraphFormat | QueryResultsFormat;
 
 /**
- * One execution governor's ceiling. The engine's ceilings are 64-bit integers, so the
- * boundary type is `bigint`; a `number` (or an integral numeric string) is coerced for
- * you. Every ceiling is INCLUSIVE — consumption equal to it is admitted — and `0` is a
+ * One execution governor's ceiling. Supply a bigint, a safe integer or a decimal
+ * integer string. Values outside the signed 64-bit range throw a `RangeError`
+ * before conversion to WebAssembly. Every ceiling is inclusive, and `0` is a
  * valid ceiling that trips on the first charged unit of work. Omit the key (or pass
  * `null`/`undefined`) to leave the dimension metered without a reachable ceiling.
  * A negative value is refused.
@@ -901,9 +901,9 @@ export class Dataset implements Iterable<Quad> {
    */
   bindExecutionReceipt(receiptJson: string): string;
   /**
-   * Canonical N-Quads of the dataset (the canonical line
-   * sequence of the nested-refinement labelling, with decimal blank-node
-   * labels).
+   * Canonical N-Quads of the statements, with decimal blank-node labels.
+   * Empty named graphs have no N-Quads representation. Equal strings
+   * can therefore describe different datasets.
    *
    * Throws when canonicalization refuses the dataset — the labelling's typed
    * `input`, `graph`, `width` or `limit` refusal, the last when the caller's
@@ -912,6 +912,7 @@ export class Dataset implements Iterable<Quad> {
    * module.
    */
   canonicalize(canonicalSearch: string, cancel?: CancellationToken): CanonicalResult<string>;
+  /** Compare the complete datasets under one blank-node relabeling, including remembered empty named graphs. */
   isomorphic(other: Dataset, canonicalSearch: string, cancel?: CancellationToken): CanonicalResult<boolean>;
   toStream(): AsyncIterableIterator<Quad>;
   [Symbol.iterator](): IterableIterator<Quad>;
@@ -1900,11 +1901,14 @@ export type ProtocolFormat =
  * The `Error` `SparqlProtocolRequest` throws for a request that is not a SPARQL 1.1
  * Protocol operation: `name` is the refusal's stable identifier (e.g.
  * `"MissingOperation"`, `"UnsupportedContentType"`, `"MalformedOperation"`), `status`
- * the HTTP status it maps to (`405` for a method, `415` for a `Content-Type`, `400`
+ * the HTTP status it maps to (`500` for storage failure, `405` for a method, `415` for a `Content-Type`, `400`
  * otherwise), and `parameter` the protocol parameter at fault, when there is one.
  */
 export interface SparqlProtocolError extends Error {
-  readonly status: 400 | 405 | 415;
+  readonly status: 400 | 405 | 415 | 500;
+  /** Typed protocol fields, or the secondary failure while capturing them. */
+  readonly nativeCauseJson?: string;
+  readonly nativeCauseJsonError?: unknown;
   readonly parameter?: string;
 }
 
@@ -3909,7 +3913,13 @@ export class GtsShardInputs {
 /** A certified public set with independent transport accounting per query. */
 export class GtsShardSet {
   private constructor();
+  static reopen(set: Uint8Array, receipt: Uint8Array, approval: Uint8Array, limits: GtsReadLimits): GtsShardSet;
+  receipt(): Uint8Array;
   free(): void;
+  releaseMember(publication: Uint8Array): boolean;
+  queryEvidenceJson(query: string, workspace: bigint, mode?: "core" | "accelerator" | "required",
+    read?: ((pin: Uint8Array, start: bigint, length: bigint) => Uint8Array | null) | null): string;
+  queryGovernedJson(query: string, mode: "core" | "accelerator" | "required", workspace: bigint, options?: GovernorOptions): string;
   queryJson(query: string, mode: "core" | "accelerator" | "required", workspace: bigint): string;
 }
 
@@ -4277,7 +4287,8 @@ export function probeGtsSubstrings(
  * three component handles and annotation predicate and object handles.
  * A 32-byte binding digest selects one blob for both bindings and hits.
  * The dictionary tuple selects a term by handle. The value tuple selects
- * an inclusive stored range with equal endpoints for octets. */
+ * an inclusive stored range with equal endpoints for octets.
+ * Pass governors for a governed outcome with execution and relation receipts. */
 export function queryGtsAttachments(
   bytes: Uint8Array,
   audience: Uint8Array,
@@ -4304,6 +4315,7 @@ export function queryGtsAttachments(
     | readonly [string, "octets", Uint8Array, Uint8Array]
     | readonly [string, "time", readonly [bigint, bigint], readonly [bigint, bigint]]
     | null,
+  governors?: GovernorOptions | null,
 ): string;
 
 /** An owned search result for one ordered stream of exact GTS occurrences. */

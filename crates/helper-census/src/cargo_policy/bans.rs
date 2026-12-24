@@ -1454,7 +1454,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         "docs/Cargo.lock.md",
         "vendor/Cargo.lock.bak",
         "notes/not-a-Cargo.lock-really.txt",
-        "scripts/check-shared-helpers.py",
+        "scripts/check-gate-parity.py",
     ];
     let manifests = [
         "Cargo.toml",

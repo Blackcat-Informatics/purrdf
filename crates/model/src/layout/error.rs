@@ -188,6 +188,8 @@ pub enum LayoutError {
     },
     /// Descriptor storage was refused.
     Storage(StorageError),
+    /// Sharing the layout failed.
+    Shared(purrdf_lex::allocation::SharedAllocError),
 }
 
 impl purrdf_hash::error::StructuredError for LayoutError {
@@ -248,6 +250,7 @@ impl purrdf_hash::error::StructuredError for LayoutError {
             "space" => Code(space), "expected" => Bytes(expected.as_bytes()),
             "actual" => Bytes(actual.as_bytes())
         },
+        Shared(cause)=>"layout-shared"{"cause"=>Cause(cause)},
         Storage(cause) => "layout-storage" { "cause" => Cause(cause) },
     }
 }
@@ -317,11 +320,12 @@ impl fmt::Display for LayoutError {
                 actual,
             } => write!(f, "{space} pin {actual} differs from the pinned {expected}"),
             Self::Storage(error) => error.fmt(f),
+            Self::Shared(error) => error.fmt(f),
         }
     }
 }
 
-purrdf_hash::error_sources!(LayoutError, Storage);
+purrdf_hash::error_sources!(LayoutError, Storage, Shared);
 
 purrdf_lex::variant_from!(LayoutError { Storage(StorageError) });
 
@@ -455,6 +459,8 @@ pub enum AccessError {
     },
     /// Image or patch storage was refused.
     Storage(StorageError),
+    /// Sharing the layout failed.
+    Shared(purrdf_lex::allocation::SharedCloneError),
 }
 
 impl purrdf_hash::error::StructuredError for AccessError {
@@ -511,6 +517,7 @@ impl purrdf_hash::error::StructuredError for AccessError {
             "reason" => Text(reason)
         },
         Incompatible { field } => "layout-incompatible" { "field" => Unsigned(u128::from(*field)) },
+        Shared(cause)=>"layout-access-shared"{"cause"=>Cause(cause)},
         Storage(cause) => "layout-access-storage" { "cause" => Cause(cause) },
     }
 }
@@ -585,10 +592,11 @@ impl fmt::Display for AccessError {
                 write!(f, "field {field} changes its domain between layouts")
             }
             Self::Storage(error) => error.fmt(f),
+            Self::Shared(error) => error.fmt(f),
         }
     }
 }
 
-purrdf_hash::error_sources!(AccessError, Storage);
+purrdf_hash::error_sources!(AccessError, Storage, Shared);
 
 purrdf_lex::variant_from!(AccessError { Storage(StorageError) });

@@ -610,6 +610,26 @@ fn hostname_is_ascii_ldh_only() {
 }
 
 #[test]
+fn hostname_storage_refusal_is_distinct_from_an_invalid_a_label() {
+    use purrdf_iri::idna::is_hostname_with_memory;
+    use purrdf_lex::allocation::{Ceiling, Memory, StorageError};
+
+    let mut grant = Ceiling(0);
+    let mut memory = Memory::new(&mut grant);
+    assert!(is_hostname_with_memory("site.example", &mut memory).unwrap());
+    assert!(!is_hostname_with_memory("site.xn--x", &mut memory).unwrap());
+    assert!(matches!(
+        is_hostname_with_memory("site.xn--p1ai", &mut memory),
+        Err(StorageError::AdmissionFailed)
+    ));
+    assert_eq!(memory.admitted_bytes(), 0);
+    let mut grant = Ceiling("рф".len());
+    let mut memory = Memory::new(&mut grant);
+    assert!(is_hostname_with_memory("xn--p1ai.xn--p1ai", &mut memory).unwrap());
+    assert_eq!(memory.admitted_bytes(), 0);
+}
+
+#[test]
 fn a_labels_refuse_beside_accepted_neighbours() {
     assert!(is_hostname("xn--bcher-kva.example"));
     // RFC 5891 §5.3: an A-label is lower-cased before it is decoded.

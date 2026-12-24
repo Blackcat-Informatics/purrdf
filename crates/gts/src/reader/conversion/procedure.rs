@@ -1129,7 +1129,7 @@ fn read_result(
 fn result_capacity_failure(failure: &ReadFailure) -> bool {
     matches!(
         failure,
-        ReadFailure::ItemCapacity(_)
+        ReadFailure::ItemCapacity { .. }
             | ReadFailure::DetectionBytes { .. }
             | ReadFailure::PayloadRefusal(
                 v2::PayloadRefusal::StoredSize(_)

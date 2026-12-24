@@ -120,19 +120,93 @@ fn is_blank_json_line(line: &str) -> bool {
     line.as_bytes().iter().all(|&byte| is_ws(byte))
 }
 
-/// The strings of one line's JSON array, or why the line is not an array of strings.
-fn line_fields(line: &str) -> Result<Vec<String>, String> {
-    let mut value = purrdf_lex::json::read(line).map_err(|error| error.to_string())?;
+#[derive(Debug)]
+enum LineError {
+    BlankLabel {
+        line: u64,
+        label: String,
+    },
+    Json {
+        line: u64,
+        cause: purrdf_lex::json::Error,
+    },
+    ExpectedArray {
+        line: u64,
+        kind: purrdf_lex::json::Kind,
+    },
+    ExpectedString {
+        line: u64,
+        index: usize,
+        kind: purrdf_lex::json::Kind,
+    },
+    FieldCount {
+        line: u64,
+        actual: usize,
+    },
+}
+
+impl std::fmt::Display for LineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BlankLabel { label, .. } => write!(f, "invalid blank-node identifier {label:?}"),
+            Self::Json { line, cause } => write!(f, "line {line}: invalid JSON array: {cause}"),
+            Self::ExpectedArray { line, .. } => {
+                write!(f, "line {line}: invalid JSON array: expected an array")
+            }
+            Self::ExpectedString { line, kind, .. } => write!(
+                f,
+                "line {line}: invalid JSON array: expected a string, found {}",
+                kind.name()
+            ),
+            Self::FieldCount { line, actual } => {
+                write!(f, "line {line}: expected 6 fields, found {actual}")
+            }
+        }
+    }
+}
+
+purrdf_hash::error_sources!(LineError, patterns Self::Json { cause, .. } => cause);
+
+impl purrdf_hash::error::StructuredError for LineError {
+    purrdf_hash::error_visit! {
+        BlankLabel {line,label} => "hextuples-blank-label" {"line"=>Unsigned(u128::from(*line)),"label"=>Text(label)},
+        Json { line, cause } => "hextuples-json" { "line" => Unsigned(u128::from(*line)), "cause" => Cause(cause) },
+        ExpectedArray { line, kind } => "hextuples-expected-array" { "line" => Unsigned(u128::from(*line)), "kind" => Record(kind) },
+        ExpectedString { line, index, kind } => "hextuples-expected-string" {
+            "line" => Unsigned(u128::from(*line)), "index" => Unsigned(*index as u128), "kind" => Record(kind),
+        },
+        FieldCount { line, actual } => "hextuples-field-count" { "line" => Unsigned(u128::from(*line)), "actual" => Unsigned(*actual as u128) },
+    }
+}
+
+/// The six strings of one line's JSON array.
+fn line_fields(text: &str, line: u64) -> Result<[String; 6], LineError> {
+    let mut value =
+        purrdf_lex::json::read(text).map_err(|cause| LineError::Json { line, cause })?;
     let Some(items) = value.as_array_mut() else {
-        return Err("expected an array".to_owned());
+        return Err(LineError::ExpectedArray {
+            line,
+            kind: value.kind(),
+        });
     };
-    std::mem::take(items)
+    let fields = std::mem::take(items)
         .into_iter()
-        .map(|mut item| match &mut item {
+        .enumerate()
+        .map(|(index, mut item)| match &mut item {
             purrdf_lex::json::Value::String(text) => Ok(std::mem::take(text)),
-            other => Err(format!("expected a string, found {}", other.kind().name())),
+            other => Err(LineError::ExpectedString {
+                line,
+                index,
+                kind: other.kind(),
+            }),
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    fields
+        .try_into()
+        .map_err(|fields: Vec<_>| LineError::FieldCount {
+            line,
+            actual: fields.len(),
+        })
 }
 
 /// Decode ONE physical HexTuples line, or `None` when the line is blank.
@@ -149,23 +223,15 @@ fn parse_hextuples_line(
     if is_blank_json_line(line) {
         return Ok(None);
     }
-    let fields = line_fields(line)
-        .map_err(|e| HEXTUPLES.parse_err(format!("line {lineno}: invalid JSON array: {e}")))?;
-    if fields.len() != 6 {
-        return Err(HEXTUPLES.parse_err(format!(
-            "line {lineno}: expected 6 fields, found {}",
-            fields.len()
-        )));
-    }
-    let [subject, predicate, value, datatype, language, graph] = <[String; 6]>::try_from(fields)
-        .map_err(|_| HEXTUPLES.parse_err("internal: field count mismatch"))?;
-    let subject = node_term(&subject, base)?;
+    let [subject, predicate, value, datatype, language, graph] = line_fields(line, lineno)
+        .map_err(|cause| super::syntax::with_parse_cause(HEXTUPLES.parse_err(&cause), cause))?;
+    let subject = node_term(&subject, base, lineno)?;
     validate_iri(&predicate, base)?;
     let object = object_term(&value, &datatype, &language, base, lineno)?;
     let graph = if graph.is_empty() {
         None
     } else {
-        Some(node_term(&graph, base)?)
+        Some(node_term(&graph, base, lineno)?)
     };
     Ok(Some((subject, predicate, object, graph)))
 }
@@ -215,9 +281,13 @@ impl HexTuplesStreamParser {
 }
 
 /// A subject / graph node: an IRI or a `_:`-prefixed blank node.
-fn node_term(value: &str, base: &purrdf_iri::BaseScope) -> Result<ClassicTerm, RdfDiagnostic> {
+fn node_term(
+    value: &str,
+    base: &purrdf_iri::BaseScope,
+    lineno: u64,
+) -> Result<ClassicTerm, RdfDiagnostic> {
     if let Some(label) = value.strip_prefix("_:") {
-        validate_blank_label(label)?;
+        validate_blank_label(label, lineno)?;
         Ok(ClassicTerm::Blank(label.to_owned()))
     } else {
         validate_iri(value, base)?;
@@ -253,12 +323,12 @@ fn validate_language_tag(language: &str, lineno: u64) -> Result<(), RdfDiagnosti
     check_language_tag(language, |error| {
         format!("HexTuples: line {lineno}: invalid language tag {language:?}: {error}")
     })
+    .map_err(|error| error.with_location(crate::RdfLocation::default().with_line(lineno)))
 }
 
 /// The object term, keyed by the `datatype` sentinel / IRI and the language field.
 ///
-/// `lineno` is carried for the language-tag DIAGNOSTIC only — see
-/// [`validate_language_tag`].
+/// Language and blank-node refusals retain the input line.
 fn object_term(
     value: &str,
     datatype: &str,
@@ -273,7 +343,7 @@ fn object_term(
         }
         LOCAL_ID => {
             let label = value.strip_prefix("_:").unwrap_or(value);
-            validate_blank_label(label)?;
+            validate_blank_label(label, lineno)?;
             Ok(ClassicTerm::Blank(label.to_owned()))
         }
         // The empty-language guard stays where it was: an empty field 5 means "no
@@ -322,11 +392,17 @@ fn validate_iri(value: &str, base: &purrdf_iri::BaseScope) -> Result<(), RdfDiag
 /// Blank-node label contract for a `_:`-prefixed HexTuples identifier: the same
 /// [`LabelAlphabet::BlankNodeLabel`] alphabet this codec EMITS, so every document
 /// the HexTuples serializer writes re-parses here.
-fn validate_blank_label(label: &str) -> Result<(), RdfDiagnostic> {
+fn validate_blank_label(label: &str, line: u64) -> Result<(), RdfDiagnostic> {
     if is_valid_label(label, LabelAlphabet::BlankNodeLabel) {
         Ok(())
     } else {
-        Err(HEXTUPLES.parse_err(format!("invalid blank-node identifier {label:?}")))
+        let label = purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .string(label)?;
+        let cause = LineError::BlankLabel { line, label };
+        Err(
+            super::syntax::with_parse_cause(HEXTUPLES.parse_err(&cause), cause)
+                .with_location(crate::RdfLocation::default().with_line(line)),
+        )
     }
 }
 
@@ -510,12 +586,37 @@ mod tests {
             serialize_dataset(&ds, "application/x-hextuples", SerializeGraph::Dataset).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         let line = text.lines().next().expect("one line");
-        let fields = line_fields(line).expect("json array");
-        assert_eq!(fields.len(), 6);
+        let fields = line_fields(line, 1).expect("json array");
         assert_eq!(fields[2], "v");
         assert_eq!(fields[3], RDF_LANG_STRING);
         assert_eq!(fields[4], "en");
         assert_eq!(fields[5], "");
+        let malformed = format!("\n{}", line.replace("\"en\"", "\"toolongprimary\""));
+        let error =
+            parse_dataset(malformed.as_bytes(), "application/x-hextuples", None).unwrap_err();
+        assert_eq!(
+            error.location.as_deref().and_then(|location| location.line),
+            Some(2)
+        );
+        let attachments = purrdf_testkit::error_capture::Capture::read(&error).child("attachments");
+        assert!(matches!(
+            attachments.field("language_tag"),
+            purrdf_hash::error::ErrorValue::Text("toolongprimary")
+        ));
+        assert_eq!(
+            attachments.child("native_cause").code,
+            "langtag-subtag-length-over-eight"
+        );
+        let malformed = line.replace("https://example.org/s", "_:has space");
+        let error =
+            parse_dataset(malformed.as_bytes(), "application/x-hextuples", None).unwrap_err();
+        let cause = purrdf_testkit::error_capture::Capture::read(&error)
+            .child("attachments")
+            .child("native_cause");
+        assert!(matches!(
+            cause.field("label"),
+            purrdf_hash::error::ErrorValue::Text("has space")
+        ));
     }
 
     #[test]
@@ -555,6 +656,15 @@ mod tests {
         let error = parse_dataset(offending.as_bytes(), "application/x-hextuples", None)
             .expect_err("a U+00A0-only line carries no JSON value and is not blank");
         assert_eq!(error.code, "native-codec-parse");
+        let cause = purrdf_testkit::error_capture::Capture::read(&error)
+            .child("attachments")
+            .child("native_cause");
+        assert_eq!(cause.code, "hextuples-json");
+        assert!(matches!(
+            cause.field("line"),
+            purrdf_hash::error::ErrorValue::Unsigned(2)
+        ));
+        assert_eq!(cause.child("cause").code, "json-document");
         assert!(
             error.message.contains("line 2") && error.message.contains("invalid JSON"),
             "the refusal must name the line and what is wrong with it: {}",

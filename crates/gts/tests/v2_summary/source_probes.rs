@@ -536,7 +536,14 @@ fn check_binding_selection(signatures: &purrdf_gts::v2::SignatureInputs<'_>, ori
         assert_eq!(selected.terms.len(), hits);
         assert_eq!(selected.coverage.examined, examined);
         assert_eq!(selected.coverage.restrictions.len(), 1);
-        assert_eq!(selected.coverage.restrictions[0].index.segment, 0);
+        let restriction = &selected.coverage.restrictions[0];
+        assert_eq!(restriction.index.segment, 0);
+        let fields = purrdf_testkit::error_capture::Capture::read(restriction);
+        assert!(
+            matches!(fields.field("revision"),purrdf_hash::error::ErrorValue::Unsigned(n) if n==u128::from(restriction.index.revision))
+        );
+        assert_eq!(fields.child("law").code, "gts-summary-exclusion-attested");
+        assert_eq!(fields.child("comparison").code, "gts-summary-verified");
         assert_eq!(scan.coverage.restrictions, [] as [SourceRestriction; 0]);
         assert_eq!(scan.coverage.examined, 3);
         assert_eq!(
@@ -1673,7 +1680,7 @@ fn statement_selection_intersects_one_row_and_preserves_duplicate_occurrences() 
 #[test]
 fn statement_source_operands_admit_exact_capacity_and_keep_handles_after_refusal() {
     use purrdf_gts::reader::GtsReadLimits;
-    use purrdf_gts::v2::{SourceQueryTerms, SourceTermsError, Term};
+    use purrdf_gts::v2::{SourceQueryTerms, SourceTermProbe, SourceTermsError, Term};
 
     let mut terms = SourceQueryTerms::new(GtsReadLimits {
         terms: 2,
@@ -1688,7 +1695,18 @@ fn statement_source_operands_admit_exact_capacity_and_keep_handles_after_refusal
         terms.add_iri(&[0xff; 5]),
         Err(SourceTermsError::Utf8(_))
     ));
+    let error = SourceTermProbe::Binding(u64::MAX)
+        .resolve(&terms)
+        .unwrap_err();
+    let probe = purrdf_testkit::error_capture::Capture::read(&error);
+    assert_eq!(probe.child("family").code, "gts-source-binding");
+    assert!(
+        matches!(probe.child("cause").field("handle"),purrdf_hash::error::ErrorValue::Unsigned(number) if number == u128::from(u64::MAX))
+    );
     let first = terms.add_iri(b"urn:s").unwrap();
+    assert!(
+        matches!(SourceTermProbe::Binding(first).resolve(&terms),Ok(SourceTermProbe::Binding(term)) if term==terms.handle(first).unwrap())
+    );
     assert!(matches!(
         terms.add_blank(7, b"x"),
         Err(SourceTermsError::Capacity(_))

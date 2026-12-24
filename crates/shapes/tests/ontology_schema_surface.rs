@@ -131,6 +131,51 @@ fn generated_definition_block<'a>(source: &'a str, start: &str, next: &str) -> &
     &tail[..end]
 }
 
+/// A duplicate decoded key must retain the reader's offset through every
+/// standalone emitter after the original schema has been dropped.
+#[test]
+fn catalog_failure_reaches_every_language_emitter() {
+    use purrdf_hash::error::{ErrorValue, NativeError};
+    use purrdf_testkit::error_capture::Capture;
+
+    let input = purrdf_shapes::json_schema::CompiledSchema {
+        schema_json: r#"{"$defs":{},"\u0024defs":{}}"#.to_owned(),
+        openapi_json: String::new(),
+        losses: purrdf_rdf::loss::LossLedger::new(),
+    };
+    let graphql = emit_graphql(&input, &graphql_config()).expect_err("duplicate");
+    let pydantic = emit_pydantic(&input, &pydantic_config()).expect_err("duplicate");
+    let typescript = emit_typescript(&input, &typescript_config()).expect_err("duplicate");
+    let linkml = emit_linkml(&input, &linkml_config()).expect_err("duplicate");
+    let imported =
+        purrdf_shapes::import_compiled_schema(&input, &import_config()).expect_err("duplicate");
+    drop(input);
+    let record = Capture::read(&imported);
+    assert_eq!(record.code, "schema-import-json");
+    let json = record.child("cause");
+    assert!(matches!(json.field("offset"), ErrorValue::ByteCount(12)));
+    assert_eq!(json.child("kind").code, "json-duplicate-member");
+    assert_eq!(imported.detail(), imported.to_string());
+    let errors: [&dyn NativeError; 4] = [&graphql, &pydantic, &typescript, &linkml];
+    for error in errors {
+        let catalog = error.source().expect("catalog refusal");
+        assert!(catalog.is::<purrdf_shapes::SchemaCatalogError>());
+        assert!(
+            catalog
+                .source()
+                .expect("reader")
+                .is::<purrdf_lex::json::Error>()
+        );
+        let record = Capture::read(error).child("cause");
+        assert_eq!(record.code, "schema-catalog-json");
+        let json = record.child("cause");
+        assert!(matches!(json.field("offset"), ErrorValue::ByteCount(12)));
+        assert_eq!(json.child("kind").code, "json-duplicate-member");
+        assert_eq!(error.to_string(), catalog.to_string());
+    }
+    assert_eq!(linkml.detail(), graphql.to_string());
+}
+
 #[test]
 fn ontology_property_surface_reaches_every_language_emitter() {
     let compilation = compiled_surface();
@@ -2617,6 +2662,23 @@ fn enumeration_expansion_is_bounded_by_the_configured_limit() {
         purrdf_shapes::import_json_schema(&text, &limited)
     };
     let refused = import(51).expect_err("51 thousand copied members exceed the limit");
+    use purrdf_hash::error::ErrorValue;
+    let fields = purrdf_testkit::error_capture::Capture::read(&refused);
+    assert_eq!(fields.code, "schema-import-expansion");
+    assert!(matches!(fields.field("key"), ErrorValue::Text("Colors")));
+    assert!(matches!(
+        fields.field("dimension"),
+        ErrorValue::Code("enumeration-members")
+    ));
+    assert!(matches!(
+        fields.field("limit"),
+        ErrorValue::Unsigned(50_000)
+    ));
+    assert!(matches!(fields.field("remaining"), ErrorValue::Unsigned(0)));
+    assert!(matches!(
+        fields.field("requested"),
+        ErrorValue::Unsigned(1_000)
+    ));
     assert!(
         refused.to_string().contains("configured limit of 50000"),
         "{refused}"

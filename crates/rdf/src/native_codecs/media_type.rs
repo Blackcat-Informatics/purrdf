@@ -432,6 +432,31 @@ fn trim_ows(value: &str) -> &str {
     &value[start..end]
 }
 
+#[derive(Debug)]
+struct UnsupportedFormat {
+    supplied: String,
+    normalized: String,
+}
+
+impl std::fmt::Display for UnsupportedFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unsupported RDF media type or format id `{}`",
+            self.normalized
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedFormat {}
+impl purrdf_hash::error::StructuredError for UnsupportedFormat {
+    purrdf_hash::error_visit! {
+        @record self {supplied,normalized} => "rdf-unsupported-format" {
+            "supplied" => Text(&self.supplied), "normalized" => Text(&self.normalized),
+        }
+    }
+}
+
 /// Resolve a media type or local format id to a [`NativeRdfFormat`].
 ///
 /// The input has its surrounding `OWS = *( SP / HTAB )` (RFC 9110 §5.6.3) removed — and
@@ -454,10 +479,17 @@ pub fn classify(media_type: &str) -> Result<NativeRdfFormat, RdfDiagnostic> {
         })
         .map(|d| d.format)
         .ok_or_else(|| {
-            RdfDiagnostic::error(
-                "native-codec-unsupported-format",
-                format!("unsupported RDF media type or format id `{normalized}`"),
-            )
+            use purrdf_lex::allocation::{Memory, Resident};
+            match Memory::new(&mut Resident).string(media_type) {
+                Ok(supplied) => RdfDiagnostic::from_native_cause(
+                    "native-codec-unsupported-format",
+                    UnsupportedFormat {
+                        supplied,
+                        normalized,
+                    },
+                ),
+                Err(cause) => cause.into(),
+            }
         })
 }
 

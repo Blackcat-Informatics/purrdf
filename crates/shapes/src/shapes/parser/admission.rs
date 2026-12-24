@@ -16,7 +16,10 @@ use crate::term::Term;
 #[derive(Clone, Debug)]
 pub(crate) enum QueryRefusal {
     /// The compatibility wrapper's original diagnostic, including its context.
-    Legacy(String),
+    Legacy {
+        message: String,
+        cause: crate::prebinding::Violation,
+    },
     /// A dated policy's structural refusal, independent of diagnostic wording.
     Dated(AdmissionRefusal),
 }
@@ -26,7 +29,10 @@ impl QueryRefusal {
     #[must_use]
     pub(crate) fn legacy_context(self, context: impl FnOnce(String) -> String) -> Self {
         match self {
-            Self::Legacy(message) => Self::Legacy(context(message)),
+            Self::Legacy { message, cause } => Self::Legacy {
+                message: context(message),
+                cause,
+            },
             dated @ Self::Dated(_) => dated,
         }
     }
@@ -36,7 +42,7 @@ impl QueryRefusal {
     /// REC20170720 additionally requires graph-wide Core/component admission.
     pub(crate) fn requires_parse_failure(&self) -> bool {
         match self {
-            Self::Legacy(_) => true,
+            Self::Legacy { .. } => true,
             Self::Dated(refusal) => {
                 matches!(
                     refusal.reason(),
@@ -56,7 +62,7 @@ impl QueryRefusal {
 impl fmt::Display for QueryRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Legacy(message) => f.write_str(message),
+            Self::Legacy { message, .. } => f.write_str(message),
             Self::Dated(refusal) => refusal.fmt(f),
         }
     }
@@ -68,10 +74,13 @@ pub(crate) fn audit_query(
     purpose: QueryPurpose,
     query: &Query,
     parameters: &[&str],
-    compatibility: impl FnOnce() -> Result<(), String>,
+    compatibility: impl FnOnce() -> Result<(), crate::prebinding::Violation>,
 ) -> Result<(), QueryRefusal> {
     if profile == ShaclProfile::LEGACY {
-        compatibility().map_err(QueryRefusal::Legacy)
+        compatibility().map_err(|cause| QueryRefusal::Legacy {
+            message: cause.legacy_message(),
+            cause,
+        })
     } else {
         profile
             .admit_query(purpose, query, parameters)
@@ -87,15 +96,12 @@ impl Parser<'_> {
 
     /// Record an actual failure under the selected law's applicability rule.
     pub(crate) fn refuse_query(&self, declaration: String, refusal: QueryRefusal) -> String {
-        let message = match refusal {
-            QueryRefusal::Legacy(message) => message,
-            QueryRefusal::Dated(refusal) => {
-                let message = refusal.to_string();
-                self.admission_refusal.borrow_mut().get_or_insert(refusal);
-                message
-            }
-        };
-        self.refuse_prebinding(crate::error::PrebindingViolation::new(declaration, message))
+        if let QueryRefusal::Dated(cause) = &refusal {
+            self.admission_refusal
+                .borrow_mut()
+                .get_or_insert_with(|| cause.clone());
+        }
+        self.refuse_prebinding(crate::error::PrebindingViolation::new(declaration, refusal))
     }
 
     /// Parse and audit one recognized `sh:sparql` constraint. The owning shape
@@ -151,9 +157,12 @@ impl Parser<'_> {
             Ok(_) => Err(format!(
                 "sh:sparql constraint on shape {owner} must be a SELECT query (ASK/CONSTRUCT/DESCRIBE are not valid SHACL-SPARQL)"
             )),
-            Err(error) => Err(format!(
-                "sh:sparql constraint on shape {owner} has an unparsable sh:select query: {error}"
-            )),
+            Err(error) => Err(self.refuse_syntax(&select, error, || {
+                Ok(crate::sparql::QuerySite::Constraint {
+                    shape: owner.try_clone()?,
+                    node: constraint.try_clone()?,
+                })
+            })),
         }
     }
 

@@ -44,8 +44,12 @@ impl StructuredError for ReadFailure {
             "required" => ByteCount(*required as u128), "available" => ByteCount(*available as u128),
         },
         FirstGenerationCapacity(cause) => "gts-read-first-generation-capacity" { "cause" => Cause(cause) },
-        ItemCapacity(limit) => "gts-v2-read-item-capacity" { "limit" => Unsigned(u128::from(*limit)) },
-        NestingBound { limit } => "gts-v2-read-nesting-bound" { "limit" => Unsigned(u128::from(*limit)) },
+        ItemCapacity{limit,boundary,length} => "gts-v2-read-item-capacity" {
+            "limit"=>Unsigned(u128::from(*limit)), "boundary"=>ByteCount(*boundary as u128), "length"=>ByteCount(*length as u128),
+        },
+        NestingBound{limit,boundary,length} => "gts-v2-read-nesting-bound" {
+            "limit"=>Unsigned(u128::from(*limit)), "boundary"=>ByteCount(*boundary as u128), "length"=>ByteCount(*length as u128),
+        },
         SourceRead(failure) => "gts-v2-source-read-failed" { "extent" => Record(failure) },
         InvalidSourceReadExtent { failure, prefix_length } => "gts-v2-invalid-source-read-extent" {
             "extent" => Record(failure), "prefix_length" => ByteCount(*prefix_length as u128),

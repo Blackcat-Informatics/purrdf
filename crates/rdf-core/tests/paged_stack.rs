@@ -133,6 +133,12 @@ impl PageProvider for ProbeProvider {
             1 => return Err(PageFault::provider(id, "provider refusal")),
             2 => return Err(PageFault::cancelled(id, "cancelled")),
             3 => return Err(PageFault::deadline_exceeded(id, "deadline")),
+            8 => {
+                return Err(PageFault::provider_read(
+                    id,
+                    Box::new(std::io::Error::from(std::io::ErrorKind::NotFound)),
+                ));
+            }
             _ => {}
         }
         let dataset = if mode == 5 {
@@ -145,7 +151,7 @@ impl PageProvider for ProbeProvider {
         }
         Ok(PageMaterialization::new(
             Arc::clone(dataset),
-            PageGeneration(7),
+            PageGeneration(if mode == 7 { 8 } else { 7 }),
             if mode == 4 { 11 } else { 10 },
         ))
     }
@@ -172,6 +178,12 @@ fn construction_append_and_snapshot_do_not_read_lower_pages() {
     a.reads.store(0, Ordering::Relaxed);
     b.reads.store(0, Ordering::Relaxed);
     let mut stack = PagedStack::new(vec![first]).unwrap();
+    b.generation.store(8, Ordering::Relaxed);
+    assert!(matches!(stack.append(second.clone(),vec![]),
+        Err(PagedStackError::Read(PagedQueryError::SourceSnapshot{source:1,error}))
+            if matches!(*error,PagedQueryError::StaleGeneration{expected:PageGeneration(7),actual:PageGeneration(8),page:None})
+    ));
+    b.generation.store(7, Ordering::Relaxed);
     stack.append(second, vec![]).unwrap();
     let snapshot = stack.snapshot().unwrap();
     assert_eq!(a.reads.load(Ordering::Relaxed), 0);
@@ -578,14 +590,17 @@ fn page_count_drift_is_checked_without_materialization_and_is_sticky() {
 
 #[test]
 fn typed_faults_changed_charges_and_layouts_refuse_reads_mutation_and_fold() {
-    for mode in 1..=6 {
+    use purrdf_core::PageFaultKind;
+    use std::error::Error;
+    for mode in 1..=8 {
         let provider = Arc::new(ProbeProvider::new(
             vec![page(&[row("a", "b")])],
             Some(page(&[row("x", "y")])),
         ));
-        let mut stack = PagedStack::new(vec![Arc::new(
-            PagedDataset::from_provider(provider.clone()).unwrap(),
-        )])
+        let mut stack = PagedStack::new(vec![
+            sealed(vec![page(&[]), page(&[])]),
+            Arc::new(PagedDataset::from_provider(provider.clone()).unwrap()),
+        ])
         .unwrap();
         stack.insert(row("head", "o")).unwrap();
         let snapshot = stack.snapshot().unwrap();
@@ -614,36 +629,58 @@ fn typed_faults_changed_charges_and_layouts_refuse_reads_mutation_and_fold() {
                 )
                 .is_err()
         );
-        assert_eq!(
-            matches!(
-                status,
-                ViewOperationStatus::Failed {
-                    error: PagedQueryError::Provider { .. },
-                    ..
+        let ViewOperationStatus::Failed { error, .. } = &status else {
+            unreachable!()
+        };
+        match (mode, error) {
+            (4 | 5, PagedQueryError::InvalidData { .. })
+            | (6, PagedQueryError::SourceSnapshot { .. }) => {}
+            (_, PagedQueryError::SourcePage(fault)) => {
+                assert_eq!(fault.page, PageId(2));
+                let captured = Capture::read(error).child("cause");
+                assert!(matches!(captured.field("page"), ErrorValue::Unsigned(2)));
+                let kind = captured.child("kind");
+                assert!(matches!(kind.field("source"), ErrorValue::Unsigned(1)));
+                assert!(matches!(kind.field("original"), ErrorValue::Unsigned(0)));
+                assert!(matches!(
+                    kind.child("cause").field("page"),
+                    ErrorValue::Unsigned(0)
+                ));
+                let PageFaultKind::SourcePage {
+                    source: 1,
+                    original: PageId(0),
+                    cause: Ok(inner),
+                } = &fault.kind
+                else {
+                    panic!("{fault:?}")
+                };
+                assert_eq!(inner.page, PageId(0));
+                match (mode, &inner.kind) {
+                    (1, PageFaultKind::Provider) => assert_eq!(&*inner.message, "provider refusal"),
+                    (2, PageFaultKind::Stopped(purrdf_core::StopCause::Cancelled))
+                    | (3, PageFaultKind::Stopped(purrdf_core::StopCause::Deadline))
+                    | (
+                        7,
+                        PageFaultKind::StaleGeneration {
+                            expected: PageGeneration(7),
+                            actual: PageGeneration(8),
+                        },
+                    ) => {}
+                    (8, PageFaultKind::ProviderRead(_)) => {
+                        assert_eq!(
+                            inner
+                                .source()
+                                .unwrap()
+                                .downcast_ref::<std::io::Error>()
+                                .map(std::io::Error::kind),
+                            Some(std::io::ErrorKind::NotFound)
+                        );
+                    }
+                    _ => panic!("{mode}: {fault:?}"),
                 }
-            ),
-            mode == 1
-        );
-        assert_eq!(
-            matches!(
-                status,
-                ViewOperationStatus::Failed {
-                    error: PagedQueryError::Stopped { .. },
-                    ..
-                }
-            ),
-            mode == 2 || mode == 3
-        );
-        assert_eq!(
-            matches!(
-                status,
-                ViewOperationStatus::Failed {
-                    error: PagedQueryError::InvalidData { .. },
-                    ..
-                }
-            ),
-            mode == 4 || mode == 5
-        );
+            }
+            _ => panic!("{mode}: {error:?}"),
+        }
     }
 }
 
@@ -1213,9 +1250,16 @@ fn summary_drift_is_refused_even_with_equal_local_values_counts_and_charges() {
     provider.mode.store(5, Ordering::Relaxed);
     let view = snapshot.query_view(PagedQueryLimits::UNBOUNDED);
     assert_eq!(view.quads().count(), 0);
-    assert!(
-        matches!(view.operation_status(), ViewOperationStatus::Failed { error: PagedQueryError::InvalidData { message, .. }, .. } if message.contains("summary"))
-    );
+    assert!(matches!(
+        view.operation_status(),
+        ViewOperationStatus::Failed {
+            error: PagedQueryError::InvalidData {
+                cause: purrdf_core::PageDataError::Drift(purrdf_core::PageDrift::Digest { .. }),
+                ..
+            },
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -1720,9 +1764,9 @@ fn declaration_faults_only_gate_rows_that_need_annotation_classification() {
         assert!(matches!(
             view.operation_status(),
             ViewOperationStatus::Failed {
-                error: PagedQueryError::Provider { .. },
+                error: PagedQueryError::SourcePage(fault),
                 ..
-            }
+            } if matches!(fault.kind,purrdf_core::PageFaultKind::SourcePage{source:0, original:PageId(0),cause:Ok(ref failure)} if matches!(failure.kind,purrdf_core::PageFaultKind::Provider))
         ));
     }
 }

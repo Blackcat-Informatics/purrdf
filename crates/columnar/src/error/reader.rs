@@ -91,7 +91,14 @@ pub enum ReaderReason {
         bytes: Vec<u8>,
     },
     /// Blob rows are not in strict digest order.
-    DigestOrder,
+    DigestOrder {
+        /// First out-of-order row.
+        row: usize,
+        /// Digest of the preceding row.
+        previous: purrdf_core::ContentDigest,
+        /// Digest in the rejected row.
+        actual: purrdf_core::ContentDigest,
+    },
     /// A reifier tuple has no corresponding triple-term dictionary entry.
     MissingTriple,
     /// A required logical column has a different physical representation.
@@ -197,7 +204,7 @@ impl purrdf_hash::error::StructuredError for ReaderReason {
         },
         DigestShape { row, bytes } => "columnar-digest-shape" { "row" => Unsigned(*row as u128), "bytes" => Bytes(bytes) },
         DigestCase { row, bytes } => "columnar-digest-case" { "row" => Unsigned(*row as u128), "bytes" => Bytes(bytes) },
-        DigestOrder => "columnar-digest-order" {},
+        DigestOrder { row,previous,actual } => "columnar-digest-order" { "row"=>Unsigned(*row as u128), "previous"=>Record(previous), "actual"=>Record(actual) },
         MissingTriple => "columnar-missing-triple" {},
         ColumnType { table, column, expected } => "columnar-column-type" {
             "table" => Code(table.name()), "column" => Unsigned(*column as u128),
@@ -270,7 +277,7 @@ impl fmt::Display for ReaderReason {
             Self::DigestCase { row, .. } => {
                 write!(output, "row {row} is not canonical lowercase hexadecimal")
             }
-            Self::DigestOrder => output.write_str("digests are not strictly increasing"),
+            Self::DigestOrder { .. } => output.write_str("digests are not strictly increasing"),
             Self::MissingTriple => {
                 output.write_str("component tuple has no corresponding triple term")
             }

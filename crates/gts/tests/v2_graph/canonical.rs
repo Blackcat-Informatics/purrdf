@@ -1256,12 +1256,14 @@ fn compaction_checks_formed_capacity_before_held_rows_and_keeps_stopped_sinks_em
         compact(&source, None, Limit::new(0), &mut capacity, &mut sink)
             .unwrap()
             .outcome,
-        CompactionOutcome::Stopped(CompactionStop::TotalFormed)
+        CompactionOutcome::Stopped(CompactionStop::TotalFormed { total, offset })
+        if total > 8 && source.frame_failures.iter().any(|frame| frame.offset == offset && matches!(frame.failure,ReadFailure::Content(purrdf_gts::v2::ContentError::FormedCapacity(count)) if count == total))
     ));
     assert_eq!(sink, [] as [u8; 0]);
+    let missing_graph = second(missing);
     assert!(matches!(
         compact(
-            &second(missing),
+            &missing_graph,
             None,
             Limit::new(0),
             &mut capacity,
@@ -1269,7 +1271,7 @@ fn compaction_checks_formed_capacity_before_held_rows_and_keeps_stopped_sinks_em
         )
         .unwrap()
         .outcome,
-        CompactionOutcome::Stopped(CompactionStop::MissingChunk)
+        CompactionOutcome::Stopped(CompactionStop::MissingChunk(name)) if missing_graph.blob_set.iter().any(|entry| entry.present && entry.name == name)
     ));
     assert_eq!(sink, [] as [u8; 0]);
     assert!(matches!(

@@ -256,7 +256,7 @@ replaced and refuses them on every edge.
   its `layers.toml` row lists (`make rdf-core-hygiene`,
   `helper-census --cargo-policy layers ring-fence`).
 * **One home per job.** Call the home `helpers-ledger.toml` names; never write
-  a second body. `scripts/check-shared-helpers.py` fails on an unresolvable
+  a second body. `helper-census --source-policy shared-helpers` fails on an unresolvable
   home, a forbidden copy, a stale exemption or a `#[path]` include that leaves
   its crate. `helper-census --cargo-policy home-for A B` names where an
   implementation shared by those callers belongs. Editing
@@ -268,8 +268,8 @@ replaced and refuses them on every edge.
   Unicode property in place of a production's enumerated set re-tokenizes
   documents both parsers accept. Every W3C terminal is spelled once, in
   `purrdf_lex::terminals`, with its production cited; scanners call it.
-  `scripts/check-terminal-predicates.py` refuses a Unicode-property test in a
-  file that holds a character cursor, and its `ALLOWLIST` records the
+  `helper-census --source-policy terminal-predicates` refuses a Unicode-property test in a
+  file that holds a character cursor, and `source_policy/exceptions.rs` records the
   productions that really name one. Judge the clause, not the specification:
   one specification answers this differently in different places.
 * **Everything is wasm-able.** Every publishable crate builds for

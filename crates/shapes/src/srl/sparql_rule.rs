@@ -62,6 +62,7 @@ pub(crate) fn elements(construct: &str) -> Option<ElementRule> {
         template,
         pattern,
         dataset,
+        base_iri,
         ..
     }) = SparqlParser::new().parse_query(construct)
     else {
@@ -98,6 +99,7 @@ pub(crate) fn elements(construct: &str) -> Option<ElementRule> {
                 }
             }
             Element::Filter(_) | Element::Negation { .. } => {}
+            Element::Group(_) => return None,
         }
     }
 
@@ -134,6 +136,8 @@ pub(crate) fn elements(construct: &str) -> Option<ElementRule> {
         return None;
     }
     let rule = ElementRule {
+        draft: super::Draft::default(),
+        base_iri,
         head,
         body,
         data: false,

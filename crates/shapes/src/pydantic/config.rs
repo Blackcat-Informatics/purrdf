@@ -49,9 +49,7 @@ impl PydanticModuleConfig {
             .split('.')
             .any(|component| component.eq_ignore_ascii_case("__init__"))
         {
-            return Err(PydanticError::new(format!(
-                "Pydantic module path {path:?} contains reserved package initializer component \"__init__\""
-            )));
+            return Err(crate::SchemaEmissionError::Initializer { path }.into());
         }
         let root = path
             .split('.')
@@ -61,9 +59,14 @@ impl PydanticModuleConfig {
             .iter()
             .any(|generated| root.eq_ignore_ascii_case(generated))
         {
-            return Err(PydanticError::new(format!(
-                "Pydantic module path {path:?} collides with generated root module {root:?}"
-            )));
+            return Err(crate::SchemaEmissionError::GeneratedRoot {
+                component: purrdf_lex::allocation::Memory::new(
+                    &mut purrdf_lex::allocation::Resident,
+                )
+                .string(root)?,
+                path,
+            }
+            .into());
         }
         validate_docstring(&docstring, "Pydantic module docstring")?;
         Ok(Self { path, docstring })
@@ -127,10 +130,12 @@ impl PydanticClassConfig {
             "Pydantic class configuration byte count",
         )?;
         if resource_bytes > MAX_CONFIG_BYTES {
-            return Err(PydanticError::new(format!(
-                "Pydantic class route {definition_key:?} uses {resource_bytes} configuration \
-                 bytes; limit is {MAX_CONFIG_BYTES}"
-            )));
+            return Err(crate::SchemaEmissionError::ClassBytes {
+                key: definition_key,
+                actual: resource_bytes,
+                limit: MAX_CONFIG_BYTES,
+            }
+            .into());
         }
 
         Ok(Self {
@@ -198,16 +203,11 @@ impl PydanticPackageTopology {
         for module in modules {
             let path = module.path.clone();
             if module_map.insert(path.clone(), module).is_some() {
-                return Err(PydanticError::new(format!(
-                    "Pydantic topology declares module {path:?} more than once"
-                )));
+                return Err(crate::SchemaEmissionError::DuplicateModule { path }.into());
             }
             let folded = path.to_ascii_lowercase();
             if let Some(previous) = folded_modules.insert(folded, path.clone()) {
-                return Err(PydanticError::new(format!(
-                    "Pydantic modules {previous:?} and {path:?} collide on a \
-                     case-insensitive filesystem"
-                )));
+                return Err(crate::SchemaEmissionError::CollidingModules { previous, path }.into());
             }
         }
         validate_module_prefixes(&module_map)?;
@@ -216,24 +216,24 @@ impl PydanticPackageTopology {
         let mut used_modules = BTreeSet::new();
         for class in classes {
             if !module_map.contains_key(class.module_path()) {
-                return Err(PydanticError::new(format!(
-                    "Pydantic class route {:?} names undeclared module {:?}",
-                    class.definition_key(),
-                    class.module_path()
-                )));
+                return Err(crate::SchemaEmissionError::UndeclaredModule {
+                    key: class.definition_key,
+                    path: class.module_path,
+                }
+                .into());
             }
             used_modules.insert(class.module_path.clone());
             let key = class.definition_key.clone();
             if class_map.insert(key.clone(), class).is_some() {
-                return Err(PydanticError::new(format!(
-                    "Pydantic topology routes $defs key {key:?} more than once"
-                )));
+                return Err(crate::SchemaEmissionError::DuplicateRoute { key }.into());
             }
         }
         if let Some(unused) = module_map.keys().find(|path| !used_modules.contains(*path)) {
-            return Err(PydanticError::new(format!(
-                "Pydantic topology declares leaf module {unused:?} with no routed class"
-            )));
+            return Err(crate::SchemaEmissionError::UnusedModule {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(unused)?,
+            }
+            .into());
         }
 
         let mut resource_bytes = 0usize;
@@ -262,16 +262,19 @@ impl PydanticPackageTopology {
             )?;
         }
         if resource_bytes > MAX_CONFIG_BYTES {
-            return Err(PydanticError::new(format!(
-                "Pydantic topology uses {resource_bytes} configuration bytes; limit is \
-                 {MAX_CONFIG_BYTES}"
-            )));
+            return Err(crate::SchemaEmissionError::TopologyBytes {
+                actual: resource_bytes,
+                limit: MAX_CONFIG_BYTES,
+            }
+            .into());
         }
         if metadata_nodes > MAX_METADATA_NODES {
-            return Err(PydanticError::new(format!(
-                "Pydantic topology contains {metadata_nodes} metadata nodes; limit is \
-                 {MAX_METADATA_NODES}"
-            )));
+            return Err(crate::SchemaEmissionError::MetadataNodes {
+                role: "Pydantic topology",
+                actual: metadata_nodes,
+                limit: MAX_METADATA_NODES,
+            }
+            .into());
         }
 
         validate_relative_artifacts(Some(&module_map), false)?;
@@ -322,21 +325,19 @@ impl PydanticVersionStamp {
         let version = version.into();
         let module_docstring = module_docstring.into();
         if version.len() > MAX_VERSION_BYTES {
-            return Err(PydanticError::new(format!(
-                "Pydantic package version uses {} bytes; limit is {MAX_VERSION_BYTES}",
-                version.len()
-            )));
+            return Err(crate::SchemaEmissionError::VersionBytes {
+                actual: version.len(),
+                version,
+                limit: MAX_VERSION_BYTES,
+            }
+            .into());
         }
         if !version.is_ascii() {
-            return Err(PydanticError::new(
-                "Pydantic package version must contain only ASCII PEP 440 syntax",
-            ));
+            return Err(crate::SchemaEmissionError::VersionAscii { version }.into());
         }
-        let local = validate_pep440(&version).ok_or_else(|| {
-            PydanticError::new(format!(
-                "Pydantic package version {version:?} is not a PEP 440 version"
-            ))
-        })?;
+        let Some(local) = validate_pep440(&version) else {
+            return Err(crate::SchemaEmissionError::VersionSyntax { version }.into());
+        };
         validate_docstring(&module_docstring, "Pydantic version-module docstring")?;
         Ok(Self {
             version,
@@ -403,11 +404,12 @@ pub(super) fn validate_full_config(
             "Pydantic configuration byte count",
         )?;
         if topology.metadata_nodes > MAX_METADATA_NODES {
-            return Err(PydanticError::new(format!(
-                "Pydantic configuration contains {} metadata nodes; limit is \
-                 {MAX_METADATA_NODES}",
-                topology.metadata_nodes
-            )));
+            return Err(crate::SchemaEmissionError::MetadataNodes {
+                role: "Pydantic configuration",
+                actual: topology.metadata_nodes,
+                limit: MAX_METADATA_NODES,
+            }
+            .into());
         }
     }
     if let Some(version) = version {
@@ -421,9 +423,11 @@ pub(super) fn validate_full_config(
         )?;
     }
     if config_bytes > MAX_CONFIG_BYTES {
-        return Err(PydanticError::new(format!(
-            "Pydantic configuration uses {config_bytes} bytes; limit is {MAX_CONFIG_BYTES}"
-        )));
+        return Err(crate::SchemaEmissionError::ConfigBytes {
+            actual: config_bytes,
+            limit: MAX_CONFIG_BYTES,
+        }
+        .into());
     }
 
     let relative =
@@ -435,59 +439,95 @@ pub(super) fn validate_full_config(
             "Pydantic generated artifact path byte count",
         )?;
         if full_len > MAX_ARTIFACT_PATH_BYTES {
-            return Err(PydanticError::new(format!(
-                "Pydantic generated artifact path {package_path}/{path} uses {full_len} bytes; \
-                 limit is {MAX_ARTIFACT_PATH_BYTES}"
-            )));
+            return Err(crate::SchemaEmissionError::GeneratedPath {
+                package: package_path,
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(path)?,
+                actual: full_len,
+                limit: MAX_ARTIFACT_PATH_BYTES,
+            }
+            .into());
         }
     }
     Ok(())
 }
 
-fn validate_docstring(value: &str, role: &str) -> Result<(), PydanticError> {
+fn validate_docstring(value: &str, role: &'static str) -> Result<(), PydanticError> {
     if value.trim().is_empty() {
-        return Err(PydanticError::new(format!(
-            "{role} must be caller-supplied non-whitespace text"
-        )));
+        return Err(crate::SchemaEmissionError::Docstring {
+            role,
+            text: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(value)?,
+        }
+        .into());
     }
     if value.len() > MAX_DOCSTRING_BYTES {
-        return Err(PydanticError::new(format!(
-            "{role} uses {} bytes; limit is {MAX_DOCSTRING_BYTES}",
-            value.len()
-        )));
+        return Err(crate::SchemaEmissionError::DocstringBytes {
+            role,
+            text: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(value)?,
+            actual: value.len(),
+            limit: MAX_DOCSTRING_BYTES,
+        }
+        .into());
     }
     Ok(())
 }
 
-fn validate_dotted_path(value: &str, role: &str) -> Result<(), PydanticError> {
+fn validate_dotted_path(value: &str, role: &'static str) -> Result<(), PydanticError> {
     if value.is_empty() || !value.is_ascii() {
-        return Err(PydanticError::new(format!(
-            "{role} {value:?} must be a non-empty dotted sequence of ASCII Python identifiers"
-        )));
+        return Err(crate::SchemaEmissionError::PathSyntax {
+            role,
+            path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(value)?,
+        }
+        .into());
     }
     if value.len() > MAX_DOTTED_PATH_BYTES {
-        return Err(PydanticError::new(format!(
-            "{role} {value:?} uses {} bytes; limit is {MAX_DOTTED_PATH_BYTES}",
-            value.len()
-        )));
+        return Err(crate::SchemaEmissionError::PathBytes {
+            role,
+            path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(value)?,
+            actual: value.len(),
+            limit: MAX_DOTTED_PATH_BYTES,
+        }
+        .into());
     }
     let component_count = value.bytes().filter(|byte| *byte == b'.').count() + 1;
     if component_count > MAX_DOTTED_PATH_COMPONENTS {
-        return Err(PydanticError::new(format!(
-            "{role} {value:?} has {component_count} components; limit is \
-             {MAX_DOTTED_PATH_COMPONENTS}"
-        )));
+        return Err(crate::SchemaEmissionError::PathComponents {
+            role,
+            path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(value)?,
+            actual: component_count,
+            limit: MAX_DOTTED_PATH_COMPONENTS,
+        }
+        .into());
     }
     for component in value.split('.') {
         if !is_python_identifier(component) || is_python_keyword(component) {
-            return Err(PydanticError::new(format!(
-                "{role} {value:?} contains invalid or keyword component {component:?}"
-            )));
+            return Err(crate::SchemaEmissionError::PathIdentifier {
+                role,
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(value)?,
+                component: purrdf_lex::allocation::Memory::new(
+                    &mut purrdf_lex::allocation::Resident,
+                )
+                .string(component)?,
+            }
+            .into());
         }
         if is_windows_device_stem(component) {
-            return Err(PydanticError::new(format!(
-                "{role} {value:?} contains Windows-reserved device component {component:?}"
-            )));
+            return Err(crate::SchemaEmissionError::PathDevice {
+                role,
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(value)?,
+                component: purrdf_lex::allocation::Memory::new(
+                    &mut purrdf_lex::allocation::Resident,
+                )
+                .string(component)?,
+            }
+            .into());
         }
     }
     Ok(())
@@ -517,10 +557,14 @@ fn validate_module_prefixes(
         prefix.reserve(path.len());
         for byte in path.bytes() {
             if byte == b'.' && folded.contains(prefix.as_str()) {
-                return Err(PydanticError::new(format!(
-                    "Pydantic module path {path:?} requires {prefix:?} to be a package, but it \
-                     is also declared as a module file"
-                )));
+                return Err(crate::SchemaEmissionError::ModulePrefix {
+                    path: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .string(path)?,
+                    prefix,
+                }
+                .into());
             }
             prefix.push(char::from(byte.to_ascii_lowercase()));
         }
@@ -577,23 +621,24 @@ fn insert_artifact(
         return Ok(());
     }
     if paths.len() == MAX_ARTIFACTS {
-        return Err(PydanticError::new(format!(
-            "Pydantic package exceeds the {MAX_ARTIFACTS}-artifact limit"
-        )));
+        return Err(crate::SchemaEmissionError::RelativeCount {
+            path,
+            current: paths.len(),
+            limit: MAX_ARTIFACTS,
+        }
+        .into());
     }
     if path.len() > MAX_ARTIFACT_PATH_BYTES {
-        return Err(PydanticError::new(format!(
-            "Pydantic relative artifact path {path:?} uses {} bytes; limit is \
-             {MAX_ARTIFACT_PATH_BYTES}",
-            path.len()
-        )));
+        return Err(crate::SchemaEmissionError::RelativeBytes {
+            actual: path.len(),
+            path,
+            limit: MAX_ARTIFACT_PATH_BYTES,
+        }
+        .into());
     }
     let key = path.to_ascii_lowercase();
     if let Some(previous) = folded.insert(key, path.clone()) {
-        return Err(PydanticError::new(format!(
-            "Pydantic artifact paths {previous:?} and {path:?} collide on a \
-             case-insensitive filesystem"
-        )));
+        return Err(crate::SchemaEmissionError::ArtifactCollision { previous, path }.into());
     }
     paths.insert(path);
     Ok(())
@@ -612,17 +657,23 @@ fn measure_metadata(
         .collect::<Vec<_>>();
     while let Some((key, value, depth)) = stack.pop() {
         if depth > MAX_METADATA_DEPTH {
-            return Err(PydanticError::new(format!(
-                "Pydantic class route {definition_key:?} metadata exceeds depth limit \
-                 {MAX_METADATA_DEPTH}"
-            )));
+            return Err(crate::SchemaEmissionError::ClassDepth {
+                key: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(definition_key)?,
+                actual: depth,
+                limit: MAX_METADATA_DEPTH,
+            }
+            .into());
         }
         nodes = checked_add(nodes, 1, "Pydantic metadata node count")?;
         if nodes > MAX_METADATA_NODES {
-            return Err(PydanticError::new(format!(
-                "Pydantic class route {definition_key:?} metadata exceeds node limit \
-                 {MAX_METADATA_NODES}"
-            )));
+            return Err(crate::SchemaEmissionError::ClassNodes {
+                key: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(definition_key)?,
+                actual: nodes,
+                limit: MAX_METADATA_NODES,
+            }
+            .into());
         }
         if let Some(key) = key {
             bytes = checked_add(bytes, key.len(), "Pydantic metadata byte count")?;
@@ -652,10 +703,13 @@ fn measure_metadata(
             }
         }
         if bytes > MAX_CONFIG_BYTES {
-            return Err(PydanticError::new(format!(
-                "Pydantic class route {definition_key:?} metadata exceeds byte limit \
-                 {MAX_CONFIG_BYTES}"
-            )));
+            return Err(crate::SchemaEmissionError::ClassMetadataBytes {
+                key: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(definition_key)?,
+                actual: bytes,
+                limit: MAX_CONFIG_BYTES,
+            }
+            .into());
         }
     }
     Ok((bytes, nodes))
@@ -663,16 +717,16 @@ fn measure_metadata(
 
 fn checked_sum(
     values: impl IntoIterator<Item = usize>,
-    role: &str,
+    role: &'static str,
 ) -> Result<usize, PydanticError> {
     values
         .into_iter()
         .try_fold(0usize, |sum, value| checked_add(sum, value, role))
 }
 
-fn checked_add(left: usize, right: usize, role: &str) -> Result<usize, PydanticError> {
+fn checked_add(left: usize, right: usize, role: &'static str) -> Result<usize, PydanticError> {
     left.checked_add(right)
-        .ok_or_else(|| PydanticError::new(format!("{role} exceeds the platform usize range")))
+        .ok_or_else(|| crate::SchemaEmissionError::ConfigOverflow { role, left, right }.into())
 }
 
 /// Validate PEP 440 without normalizing or parsing numeric fields into integers.

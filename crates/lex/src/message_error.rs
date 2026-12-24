@@ -71,7 +71,7 @@ macro_rules! message_error {
             ) {
                 let Self { detail } = self;
                 visitor.variant(concat!("message-", stringify!($name)));
-                visitor.value(Some("detail"), $crate::error::ErrorValue::Text(detail));
+                visitor.value(Some("detail"), $crate::error::ErrorValue::Message(detail));
             }
         }
     };

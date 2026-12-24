@@ -259,7 +259,19 @@ impl LossSoundnessError<&str> {
     /// Own the original operands so the refusal outlives its ledger and pair strings.
     #[must_use]
     pub fn into_owned(self) -> LossSoundnessError {
-        match self {
+        self.try_into_owned_with(|text| Ok::<_, std::convert::Infallible>(text.to_owned()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    /// Copy every operand with the caller's storage policy.
+    ///
+    /// # Errors
+    /// Returns the first refusal from `copy`.
+    pub fn try_into_owned_with<E>(
+        self,
+        mut copy: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<LossSoundnessError, E> {
+        Ok(match self {
             Self::PairMismatch {
                 code,
                 actual_from,
@@ -267,17 +279,17 @@ impl LossSoundnessError<&str> {
                 expected_from,
                 expected_to,
             } => LossSoundnessError::PairMismatch {
-                code: code.to_owned(),
-                actual_from: actual_from.to_owned(),
-                actual_to: actual_to.to_owned(),
-                expected_from: expected_from.to_owned(),
-                expected_to: expected_to.to_owned(),
+                code: copy(code)?,
+                actual_from: copy(actual_from)?,
+                actual_to: copy(actual_to)?,
+                expected_from: copy(expected_from)?,
+                expected_to: copy(expected_to)?,
             },
             Self::UnregisteredCode { code, from, to } => LossSoundnessError::UnregisteredCode {
-                code: code.to_owned(),
-                from: from.to_owned(),
-                to: to.to_owned(),
+                code: copy(code)?,
+                from: copy(from)?,
+                to: copy(to)?,
             },
-        }
+        })
     }
 }

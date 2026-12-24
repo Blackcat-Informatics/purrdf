@@ -87,8 +87,8 @@
 //!   before. A graph that owns only statement-layer rows is not declaration-only: it
 //!   gets no partition, and [`PackView`] enumerates it from the side tables.
 //!
-//! The `rdfc_digest` of version `1` is the SHA-256 of the RDFC-1.0 canonical N-Quads,
-//! which has no spelling for an empty graph, so a declaration never changes it there.
+//! Version `1` stores the SHA-256 of the `purrdf-rdfc12` overlay N-Quads.
+//! They omit empty graphs, so a declaration never changes that digest.
 //! Version `2` records the digest of the canonical line sequence, which holds one
 //! line for each declared empty graph, so a dataset and the same dataset with extra
 //! declared empty graphs have different digests. [`super::certify::verify_pack`]
@@ -158,9 +158,9 @@ const MAGIC: [u8; 8] = *b"PURRPCK1";
 const FORMAT_VERSION: u32 = 2;
 
 /// The earlier format version [`PackView::from_bytes`] still reads. Its
-/// `rdfc_digest` header field is the SHA-256 of the dataset's RDFC-1.0
-/// canonical N-Quads ([`crate::rdfc12`]); [`super::certify::verify_pack`]
-/// recomputes it with that function. The frame, the sections and every
+/// `rdfc_digest` header field is the SHA-256 of the dataset's canonical
+/// overlay N-Quads ([`crate::rdfc12`]). [`super::certify::verify_pack`]
+/// recomputes that digest. The frame, the sections and every
 /// structural check are the same as in [`FORMAT_VERSION`].
 const FORMAT_VERSION_RDFC12: u32 = 1;
 
@@ -941,15 +941,15 @@ impl<'a> PackView<'a> {
         })
     }
 
-    /// The header's format version: `2` for a pack whose `rdfc_digest` is the
-    /// canonical line-sequence digest, `1` for one recorded under RDFC-1.0.
+    /// The header identifies the digest by format version. Version `2` uses
+    /// the canonical line sequence and version `1` uses the `purrdf-rdfc12` overlay.
     #[must_use]
     pub const fn format_version(&self) -> u32 {
         self.format_version
     }
 
-    /// Whether the header's digest is the RDFC-1.0 SHA-256 of a pack written
-    /// before the canonical line sequence.
+    /// Whether the header specifies the version `1` SHA-256 digest of the
+    /// `purrdf-rdfc12` overlay.
     #[must_use]
     pub const fn is_rdfc12(&self) -> bool {
         self.format_version == FORMAT_VERSION_RDFC12
@@ -983,7 +983,7 @@ impl<'a> PackView<'a> {
 
     /// The canonical-identity digest recorded in the header at build time: the
     /// digest of the dataset's canonical line sequence for format version `2`, the
-    /// SHA-256 of its RDFC-1.0 canonical N-Quads for version `1`
+    /// SHA-256 of its `purrdf-rdfc12` overlay N-Quads for version `1`
     /// ([`Self::format_version`]). A caller can independently re-canonicalize and
     /// compare to certify the pack matches a claimed dataset identity.
     #[must_use]

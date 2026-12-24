@@ -224,7 +224,7 @@ Arg::new("canonicalization_receipts", Kind::Value, "DEST", "Required canonical-s
 Arg::new("gts_safe_read", Kind::Switch, "GTS_SAFE_READ", "Bound GTS input and transport expansion before parsing either generation.")
                 .long("gts-safe-read")
                 .global(),
-Arg::new("gts_read_limit", Kind::Multiple, "RESOURCE=MAX", "Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for\nmultiple resources; supplying any override selects bounded reading.\n`encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both\ngenerations. `rows` also applies to authenticated generation 2 reads;\nother overrides are for generation 1.\nResources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`,\n`decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`,\n`terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`.")
+Arg::new("gts_read_limit", Kind::Multiple, "RESOURCE=MAX", "Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override\nselects bounded reading. Repeat for multiple resources. Both generations\naccept `encoded-input-bytes`, `items` and `total-decoded-bytes`.\nAuthenticated generation 2 reads also accept `rows`. Both `serve` and\n`snapshot-query` accept `work`. `snapshot-query` also accepts `rows`,\n`encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`.\nGeneration 1 accepts all of these resources plus `decoded-blob-bytes`,\n`terms` and `diagnostics`.")
                 .long("gts-read-limit")
                 .global(),
 Arg::new("gts_trusted_key", Kind::Multiple, "KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX", "Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`.\nRepeat for key rotation. `ALGORITHM` is `ed25519` or `composite`.")
@@ -802,6 +802,8 @@ impl Node for GlobDescriptionRdfArgs {
 /// The pipeline subcommands.
 #[derive(Debug)]
 pub(crate) enum Command {
+    Serve(ServeArgs),
+    SnapshotQuery(crate::snapshot_query::Query),
     DocumentExpand(DocumentExpandArgs),
     DocumentCompact(DocumentCompactArgs),
     DocumentFlatten(DocumentFlattenArgs),
@@ -865,6 +867,8 @@ pub(crate) enum Command {
 impl Subcommands for Command {
     fn variants() -> Vec<Variant> {
         vec![
+            Variant { name: "snapshot-query", summary: "Certify a public shard set and return SPARQL witnesses.", details: "Read one trusted request with file names and immutable pins. Return structured evidence JSON on standard output.", spec: crate::snapshot_query::Query::spec() },
+            Variant { name: "serve", summary: "Serve a verified site release on a loopback listener.", details: "Require an independent JSON policy, publisher and SHACL contract. Read any declared segment key from the host pipe. A reload replaces the complete release only after verification.", spec: ServeArgs::spec() },
             Variant { name: "document-expand", summary: "Expand JSON-LD/YAML-LD document structure without creating an RDF dataset.", details: "Expand JSON-LD/YAML-LD document structure without creating an RDF dataset.", spec: <DocumentExpandArgs as Node>::spec() },
             Variant { name: "document-compact", summary: "Compact JSON-LD/YAML-LD document structure under an explicit output context.", details: "Compact JSON-LD/YAML-LD document structure under an explicit output context.", spec: <DocumentCompactArgs as Node>::spec() },
             Variant { name: "document-flatten", summary: "Flatten JSON-LD/YAML-LD, optionally compacting under an output context.", details: "Flatten JSON-LD/YAML-LD, optionally compacting under an output context.", spec: <DocumentFlattenArgs as Node>::spec() },
@@ -1014,6 +1018,8 @@ Arg::new("output", Kind::Positional, "OUT", "Answer path `OUT`, or `-` for stdou
             "consistency" => Ok(Self::Consistency(<ConsistencyArgs as Node>::build(p)?)),
             "project" => Ok(Self::Project(<ProjectArgs as Node>::build(p)?)),
             "lift" => Ok(Self::Lift(<LiftArgs as Node>::build(p)?)),
+            "serve" => Ok(Self::Serve(ServeArgs::build(p)?)),
+            "snapshot-query" => Ok(Self::SnapshotQuery(crate::snapshot_query::Query::build(p)?)),
             "validate" => Ok(Self::Validate(<ValidateArgs as Node>::build(p)?)),
             "shex" => Ok(Self::Shex(<ShexArgs as Node>::build(p)?)),
             "describe" => Ok(Self::Describe(<DescribeArgs as Node>::build(p)?)),
@@ -1205,6 +1211,55 @@ impl Node for DocumentFlattenArgs {
             request: m.string("request")?,
             input: m.string("input")?,
             output: m.string("output")?,
+        })
+    }
+}
+
+/// Operator inputs for one loopback site host.
+#[derive(Debug)]
+pub(crate) struct ServeArgs {
+    pub archive: String,
+    pub policy: String,
+    pub port: u16,
+}
+
+impl Node for ServeArgs {
+    fn args() -> Vec<Arg> {
+        vec![
+            Arg::new(
+                "archive",
+                Kind::Positional,
+                "ARCHIVE",
+                "Signed site release.",
+            )
+            .required(),
+            Arg::new(
+                "policy",
+                Kind::Value,
+                "FILE",
+                "Independent site policy JSON.",
+            )
+            .long("policy")
+            .required(),
+            Arg::new(
+                "port",
+                Kind::Value,
+                "PORT",
+                "Public IPv4 loopback port. Zero requests an assigned port.",
+            )
+            .long("port")
+            .required(),
+        ]
+    }
+    fn build(p: &Parsed) -> Result<Self, ArgError> {
+        let m = &p.matches;
+        Ok(Self {
+            archive: m.string("archive")?,
+            policy: m.string("policy")?,
+            port: m
+                .string("port")?
+                .parse()
+                .map_err(|_| ArgError("invalid listener port".into()))?,
         })
     }
 }
@@ -2597,6 +2652,7 @@ pub(crate) struct RulesArgs {
     pub rule_dataset_law: Option<CliRuleDatasetLaw>,
     pub srl: Option<String>,
     pub srl_base: Option<String>,
+    pub srl_draft: CliSrlDraft,
     pub import: Vec<String>,
     pub check: Option<CliSrlCheckLevel>,
     #[allow(clippy::option_option)]
@@ -2655,6 +2711,10 @@ Arg::new("srl_base", Kind::Value, "IRI", "Base IRI the rule set's relative IRI r
                 .long("srl-base")
                 .requires(&["srl"])
                 .checked(|raw| parse_base_iri(raw).map(drop)),
+Arg::new("srl_draft", Kind::Value, "DRAFT", "Select the SPARQL Rules grammar and scope for the rule set and every import. Defaults to 2026-12-22.")
+                .long("srl-draft")
+                .requires(&["srl"])
+                .choice::<CliSrlDraft>(),
 Arg::new("import", Kind::Multiple, "IRI=FILE", "Resolve an import of the rule source to a LOCAL document: an `owl:imports` of\nthe shapes graph, or an `IMPORTS` of the SPARQL 1.2 RL rule set. Repeatable and\nfollowed transitively. PurRDF fetches nothing, so an import no pair resolves is\nrefused by name (exit 1), and a pair the imports never reach is refused as\nunused (exit 2).")
                 .long("import"),
 Arg::new("check", Kind::Optional, "LEVEL", "Check the `--srl` rule set and evaluate NOTHING: no data graph is read and no\nrule runs. `LEVEL` is how far the check goes, each level including the ones\nbefore it: `syntax` (the SPARQL 1.2 RL grammar, the rule set and every document\nits imports read), `well-formed` (every rule, imported ones included, is well\nformed) or `stratified` (the combined rule set can be stratified — every static\ncheck a run applies before it evaluates). Bare `--check` is `--check=stratified`.\nOn success one summary line goes to stdout; a refusal names the stage and exits 1.\nThe data-graph, output, proof and limit flags configure an evaluation, which a\ncheck does not run, so they are refused beside it.")
@@ -2721,6 +2781,7 @@ Arg::new("output", Kind::Positional, "OUT", "Output path `OUT`, or `-` for stdou
             rule_dataset_law: m.choice::<CliRuleDatasetLaw>("rule_dataset_law")?,
             srl: m.opt_string("srl")?,
             srl_base: m.parsed("srl_base", parse_base_iri)?,
+            srl_draft: m.choice::<CliSrlDraft>("srl_draft")?.unwrap_or_default(),
             import: m.strings("import")?,
             check: m.choice::<CliSrlCheckLevel>("check")?,
             explain: m.opt_opt_path("explain"),
@@ -3569,6 +3630,26 @@ impl CliRuleDatasetLaw {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CliSrlDraft(pub(crate) purrdf::shapes::srl::Draft);
+
+impl ValueChoice for CliSrlDraft {
+    const NAMES: &'static [&'static str] = &["2026-12-22", "2026-09-19"];
+    const DOCS: &'static [&'static str] = &[
+        "Use GROUND, grouping and localized blank nodes",
+        "Use the historical DATA qualifier",
+    ];
+
+    fn from_choice(raw: &str) -> Option<Self> {
+        use purrdf::shapes::srl::Draft;
+        match raw {
+            "2026-12-22" => Some(Self(Draft::December2026)),
+            "2026-09-19" => Some(Self(Draft::September2026)),
+            _ => None,
+        }
+    }
+}
+
 impl CliSrlCheckLevel {
     /// The engine's level.
     pub(crate) const fn level(self) -> purrdf::shapes::srl::CheckLevel {
@@ -4233,6 +4314,11 @@ impl Cli {
                 paths.push(PathBuf::from(input));
                 paths.push(PathBuf::from(output));
             }
+            Command::Serve(args) => {
+                paths.push(PathBuf::from(&args.archive));
+                paths.push(PathBuf::from(&args.policy));
+            }
+            Command::SnapshotQuery(query) => paths.push(PathBuf::from(&query.request)),
             Command::Validate(ValidateArgs {
                 yamlld_input_options,
                 shapes_yamlld_input_options,

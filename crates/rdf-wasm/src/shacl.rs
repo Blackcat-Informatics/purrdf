@@ -1715,8 +1715,10 @@ macro_rules! shacl_job_entry {
             Ok(policy) => policy,
             Err(error) => {
                 return JobOutcome::Failed(
-                    JobError::message(SHACL_CODE, error.to_string())
-                        .with_canonicalization("[]".to_owned(), None),
+                    JobError::diagnostic_message(purrdf_validate::native_error::diagnostic(
+                        SHACL_CODE, error, None,
+                    ))
+                    .with_canonicalization("[]".to_owned(), None),
                 );
             }
         };
@@ -4421,7 +4423,7 @@ ex:S a sh:NodeShape ; sh:targetClass ex:Person ; ex:marker ex:secret ;
         let cyclic = "PREFIX ex: <http://example.org/ns#>\n\
             RULE { ?x ex:p ex:z } WHERE { ?x ex:q ex:o NOT { ?x ex:p ex:z } }\n";
         let acyclic = "PREFIX ex: <http://example.org/ns#>\n\
-            RULE { ?x ex:p ex:z } WHERE { ?x ex:q ex:o NOT { ?x ex:r ex:z } }\n";
+            RULE { ex:x ex:p ?n } WHERE GROUND { GROUP { ?s ex:p ?o } [ ?n := COUNT(*) ] }\n";
         for level in ["syntax", "well-formed"] {
             let checked = check_rules_impl(cyclic, None, &[], &[], Some(level)).expect(level);
             assert_eq!(checked.level().name(), level);
@@ -4429,7 +4431,7 @@ ex:S a sh:NodeShape ; sh:targetClass ex:Person ; ex:marker ex:secret ;
         }
         let refused = check_rules_impl(cyclic, None, &[], &[], None).expect_err("cyclic");
         assert!(
-            matches!(&refused, ShapesError::Invalid(message) if message.contains("is not stratifiable")),
+            matches!(&refused, ShapesError::Srl(cause) if matches!(cause.as_ref(), purrdf_shapes::srl::SrlError::Stratification { .. })),
             "{refused}"
         );
         let checked = check_rules_impl(acyclic, None, &[], &[], None).expect("acyclic");

@@ -60,7 +60,7 @@ mod xsd;
 pub(crate) use env::query_coordinates;
 pub(crate) use io::{PyRdfFormat, parse_quads};
 pub(crate) use quad_store::validation_snapshot;
-pub(crate) use query::PyCancellationToken;
+pub(crate) use query::{GovernorArgs, PyCancellationToken, run_governed};
 /// The mutable quad store itself, re-exported for the SHACL surface.
 ///
 /// `purrdf.shapes`'s incremental lane takes a `Store` and reads the copy-on-write
@@ -78,7 +78,7 @@ use pyo3::prelude::*;
 /// stable strings, so Python callers switch on the same code the CLI, the C ABI and
 /// wasm report for the same condition.
 pub(crate) fn iri_value_error(err: &purrdf_core::IriError) -> PyErr {
-    pyo3::exceptions::PyValueError::new_err(format!("{}: {err}", err.diagnostic_code()))
+    presentation::prefixed_refusal(err.diagnostic_code(), err)
 }
 
 /// Keep physical IRI ingress refusal distinct from invalid lexical input.

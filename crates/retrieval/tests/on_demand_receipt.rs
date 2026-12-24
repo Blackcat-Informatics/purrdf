@@ -86,6 +86,8 @@ enum Index {
     BeatsItsBound,
     /// Fails, for this stratum alone, after handing out [`MOVES_AFTER`] rows.
     FailsMidRead,
+    /// Refuses the first pull, before publishing any rows.
+    FailsBeforeRows,
 }
 
 /// The reason a producer that fails mid-read gives.
@@ -161,7 +163,9 @@ impl PfCursor for IndexedCursor {
         if self.emitted >= holds {
             return Ok(None);
         }
-        if matches!(self.index, Index::FailsMidRead) && self.emitted == MOVES_AFTER {
+        if (matches!(self.index, Index::FailsMidRead) && self.emitted == MOVES_AFTER)
+            || matches!(self.index, Index::FailsBeforeRows)
+        {
             return Err(EvalError::function(FAULT_REASON.to_owned()));
         }
         let row = vec![
@@ -466,8 +470,20 @@ fn an_index_that_moves_under_the_read_is_refused_when_the_read_settles() {
         panic!("expected the read's attestation to be refused, got {error:?}");
     };
     assert_eq!(stratum, strata()[0].as_str(), "the moving stratum is named");
+    let witness = purrdf_testkit::error_capture::Capture::read(&error).child("reason");
+    assert_eq!(witness.code, "retrieval-witness-generations");
+    let entries = witness.child("witness").records("attestations");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].records("generations").len(), 2);
     assert!(
-        reason.contains("2 distinct index generations"),
+        matches!(entries[0].field("invocations"),purrdf_hash::error::ErrorValue::Unsigned(n) if n>=2)
+    );
+    assert!(matches!(
+        witness.field("count"),
+        purrdf_hash::error::ErrorValue::Unsigned(2)
+    ));
+    assert!(
+        reason.to_string().contains("2 distinct index generations"),
         "the refusal is the sole-witness rule's own: {reason}"
     );
 
@@ -511,7 +527,7 @@ fn an_unweighted_stratum_whose_index_moves_under_its_read_is_refused_not_certifi
             "{index:?}: the unweighted stratum is named"
         );
         assert!(
-            reason.contains(rule),
+            reason.to_string().contains(rule),
             "{index:?}: the refusal names what moved: {reason}"
         );
     }
@@ -575,11 +591,24 @@ fn an_unweighted_stratum_that_beats_its_bound_fails_the_request_and_a_mid_read_f
     else {
         panic!("expected the breach to fail the request, got {error:?}");
     };
-    assert_eq!(stratum, left.as_str(), "the unweighted stratum is named");
+    assert_eq!(
+        stratum.as_ref(),
+        left.as_str(),
+        "the unweighted stratum is named"
+    );
     assert_eq!(*rows_before, ROWS, "after every row it declared");
     assert!(
-        reason.contains(&format!("returned {}", ROWS + 1)),
+        reason
+            .to_string()
+            .contains(&format!("returned {}", ROWS + 1)),
         "the refusal is the row-bound breach: {reason}"
+    );
+    let cause = purrdf_testkit::error_capture::Capture::read(&error)
+        .child("reason")
+        .child("cause");
+    assert_eq!(cause.code, "retrieval-execution-row-bound-breached");
+    assert!(
+        matches!(cause.field("pulled"), purrdf_hash::error::ErrorValue::Unsigned(n) if n == u128::from(ROWS + 1))
     );
     let registry = registry(Index::BeatsItsBound);
     let statistics = statistics();
@@ -600,6 +629,19 @@ fn an_unweighted_stratum_that_beats_its_bound_fails_the_request_and_a_mid_read_f
     searched(Index::BeatsItsBound, dataset)
         .expect("fused, the stratum is stopped long before the row that breaks its bound");
 
+    let early = searched_under(Index::FailsBeforeRows, &profile, dataset)
+        .expect("an isolated invocation failure keeps the other stratum live");
+    let status = &early.trailer.statuses[&left];
+    let cause = purrdf_testkit::error_capture::Capture::read(status)
+        .child("reason")
+        .child("cause")
+        .child("cause");
+    assert_eq!(cause.code, "sparql-eval-function-operational");
+    assert!(matches!(
+        cause.field("message"),
+        purrdf_hash::error::ErrorValue::Message(FAULT_REASON)
+    ));
+
     let failed = searched_under(Index::FailsMidRead, &profile, dataset)
         .expect("a fault confined to the unweighted stratum is its status, not a refusal");
     let Some(purrdf_retrieval::ProducerStatus::ExecutionFailed { reason }) =
@@ -614,6 +656,7 @@ fn an_unweighted_stratum_that_beats_its_bound_fails_the_request_and_a_mid_read_f
         reason.contains(FAULT_REASON),
         "with the producer's reason: {reason}"
     );
+    assert_eq!(early.rows, failed.rows);
     assert_eq!(
         failed.rows,
         searched_under(Index::Stable, &profile, dataset)
@@ -644,7 +687,7 @@ fn a_shortfall_found_after_the_announcement_is_refused_and_one_announced_is_carr
     };
     assert_eq!(stratum, strata()[0].as_str());
     assert!(
-        reason.contains(SHORT_REASON) && reason.contains("announced"),
+        reason.to_string().contains(SHORT_REASON) && reason.to_string().contains("announced"),
         "the refusal names both sides: {reason}"
     );
 
@@ -756,7 +799,7 @@ fn forged_announcement_under(schedule: ReadSchedule) {
     };
     assert_eq!(stratum, strata()[0].as_str(), "{schedule:?}");
     assert!(
-        reason.contains(MOVED_TO) && reason.contains(OPENED_ON),
+        reason.to_string().contains(MOVED_TO) && reason.to_string().contains(OPENED_ON),
         "{schedule:?}: the refusal names the forged announcement and the settled truth: \
          {reason}"
     );

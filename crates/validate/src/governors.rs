@@ -131,6 +131,8 @@ pub enum GovernorPartsError {
     CeilingWithNoCeiling {
         /// The dimension a ceiling was named on.
         dimension: ResourceDimension,
+        /// The first named ceiling, including zero.
+        limit: u64,
     },
     /// A finite logical depth ceiling and explicit removal were both supplied.
     UdfDepthConflict {
@@ -140,13 +142,16 @@ pub enum GovernorPartsError {
     /// An `UPDATE` was given an answer cap. An update has no answer sequence to
     /// bound, so the cap would be a governor the caller believes is set and that
     /// nothing can ever trip.
-    AnswerCapOnUpdate,
+    AnswerCapOnUpdate {
+        /// The answer cap supplied with the update.
+        limit: u64,
+    },
 }
 
 impl fmt::Display for GovernorPartsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CeilingWithNoCeiling { dimension } => write!(
+            Self::CeilingWithNoCeiling { dimension, .. } => write!(
                 f,
                 "a {dimension:?} ceiling was named together with no ceiling at all; name the \
                  ceiling, or ask for none"
@@ -155,7 +160,7 @@ impl fmt::Display for GovernorPartsError {
                 f,
                 "a finite UDF-depth ceiling of {limit} and an unlimited UDF-depth policy cannot both apply"
             ),
-            Self::AnswerCapOnUpdate => f.write_str(
+            Self::AnswerCapOnUpdate { .. } => f.write_str(
                 "an answer cap is not accepted by an UPDATE: an UPDATE has no answer sequence \
                  to bound. Bound the work that computes it with fuel, intermediate cells or \
                  scratch bytes instead",
@@ -189,8 +194,8 @@ pub fn from_parts(
         return Err(GovernorPartsError::UdfDepthConflict { limit });
     }
     let mut governors = if parts.no_ceiling {
-        if let Some(&(dimension, _)) = parts.named().first() {
-            return Err(GovernorPartsError::CeilingWithNoCeiling { dimension });
+        if let Some(&(dimension, limit)) = parts.named().first() {
+            return Err(GovernorPartsError::CeilingWithNoCeiling { dimension, limit });
         }
         QueryGovernors::UNBOUNDED
     } else {
@@ -236,21 +241,24 @@ pub fn from_update_parts(
     parts: &GovernorParts,
     stop: Option<Arc<dyn StopSignal>>,
 ) -> Result<QueryGovernors, GovernorPartsError> {
-    if parts.max_answers.is_some() {
-        return Err(GovernorPartsError::AnswerCapOnUpdate);
+    if let Some(limit) = parts.max_answers {
+        return Err(GovernorPartsError::AnswerCapOnUpdate { limit });
     }
     from_parts(parts, stop)
 }
 
 impl purrdf_hash::error::StructuredError for GovernorPartsError {
     purrdf_hash::error_visit! {
-        CeilingWithNoCeiling { dimension } => "governor-parts-ceiling-with-no-ceiling" {
+        CeilingWithNoCeiling { dimension, limit } => "governor-parts-ceiling-with-no-ceiling" {
+            "limit" => Unsigned(u128::from(*limit)),
             "dimension" => Record(dimension),
         },
         UdfDepthConflict { limit } => "governor-parts-udf-depth-conflict" {
             "limit" => Unsigned(u128::from(*limit)),
         },
-        AnswerCapOnUpdate => "governor-parts-answer-cap-on-update" {},
+        AnswerCapOnUpdate { limit } => "governor-parts-answer-cap-on-update" {
+            "limit" => Unsigned(u128::from(*limit)),
+        },
     }
 }
 
@@ -374,13 +382,14 @@ mod tests {
 
     #[test]
     fn a_ceiling_beside_no_ceiling_is_refused_naming_its_dimension() {
-        for (parts, dimension) in [
+        for (parts, dimension, limit) in [
             (
                 GovernorParts {
                     fuel: Some(1),
                     ..GovernorParts::default()
                 },
                 ResourceDimension::Fuel,
+                1,
             ),
             (
                 GovernorParts {
@@ -388,6 +397,7 @@ mod tests {
                     ..GovernorParts::default()
                 },
                 ResourceDimension::AnswerRows,
+                0,
             ),
             (
                 GovernorParts {
@@ -395,6 +405,7 @@ mod tests {
                     ..GovernorParts::default()
                 },
                 ResourceDimension::IntermediateCells,
+                u64::MAX,
             ),
             (
                 GovernorParts {
@@ -403,6 +414,7 @@ mod tests {
                     ..GovernorParts::default()
                 },
                 ResourceDimension::ScratchBytes,
+                7,
             ),
             (
                 GovernorParts {
@@ -410,6 +422,7 @@ mod tests {
                     ..GovernorParts::default()
                 },
                 ResourceDimension::RemoteRequests,
+                8,
             ),
         ] {
             // The same ceiling without `no_ceiling` is accepted.
@@ -420,7 +433,7 @@ mod tests {
             };
             assert_eq!(
                 from_parts(&contradictory, None).map(|governors| governors.limits()),
-                Err(GovernorPartsError::CeilingWithNoCeiling { dimension }),
+                Err(GovernorPartsError::CeilingWithNoCeiling { dimension, limit }),
                 "{contradictory:?}"
             );
         }
@@ -434,7 +447,7 @@ mod tests {
         };
         assert_eq!(
             from_update_parts(&capped, None).map(|governors| governors.limits()),
-            Err(GovernorPartsError::AnswerCapOnUpdate)
+            Err(GovernorPartsError::AnswerCapOnUpdate { limit: 10 })
         );
         assert!(
             from_parts(&capped, None).is_ok(),
@@ -466,14 +479,15 @@ mod tests {
     fn the_refusals_read_as_sentences() {
         assert_eq!(
             GovernorPartsError::CeilingWithNoCeiling {
-                dimension: ResourceDimension::Fuel
+                dimension: ResourceDimension::Fuel,
+                limit: 0,
             }
             .to_string(),
             "a Fuel ceiling was named together with no ceiling at all; name the ceiling, or ask \
              for none"
         );
         assert!(
-            GovernorPartsError::AnswerCapOnUpdate
+            GovernorPartsError::AnswerCapOnUpdate { limit: 0 }
                 .to_string()
                 .starts_with("an answer cap is not accepted by an UPDATE")
         );

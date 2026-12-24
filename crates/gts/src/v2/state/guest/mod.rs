@@ -316,7 +316,11 @@ impl Dispatch<'_> {
             lua::run(program, &mut handle)?
         };
         if status != 0 || handle.results.outputs.len() != handle.operation.outputs.len() {
-            return Err(Error::InvalidResult);
+            return Err(Error::GuestStatus {
+                status,
+                actual: handle.results.outputs.len(),
+                expected: handle.operation.outputs.len(),
+            });
         }
         handle.fuel.charge(Cost::Instructions, 0)?;
         handle.results.record.charges = handle.fuel.used;

@@ -153,6 +153,7 @@ import init, {
   selectGtsSummaries,
   GtsSummaryPlan,
   GtsShardInputs as WasmGtsShardInputs,
+  GtsQueryGovernors,
   GtsShardSet,
   selectGtsSourceIndex as wasmSelectGtsSourceIndex,
   accessGtsState as wasmAccessGtsState,
@@ -241,6 +242,44 @@ class GtsShardInputs extends WasmGtsShardInputs {
   }
 }
 
+const reopenShard = GtsShardSet.reopen;
+GtsShardSet.reopen = function (set, receipt, approval, limits) {
+  assertNotPoisoned();
+  return reopenShard(set, receipt, approval, limits);
+};
+const shardReceipt = GtsShardSet.prototype.receipt;
+GtsShardSet.prototype.receipt = function () {
+  assertNotPoisoned();
+  return shardReceipt.call(this);
+};
+
+const releaseShard = GtsShardSet.prototype.releaseMember;
+GtsShardSet.prototype.releaseMember = function (publication) {
+  assertNotPoisoned();
+  return releaseShard.call(this, shardPin(publication));
+};
+
+const shardEvidence = GtsShardSet.prototype.queryEvidenceJson;
+GtsShardSet.prototype.queryEvidenceJson = function (query, workspace, mode = "core", read = null) {
+  assertNotPoisoned();
+  return shardEvidence.call(this, query, workspace, mode, read);
+};
+
+function gtsGovernors(options) {
+  const o = normalizeGovernedOptions(options);
+  return new GtsQueryGovernors(
+    o.fuel, o.deadlineMs, o.maxAnswers,
+    o.maxIntermediateCells, o.maxScratchBytes, o.maxRemoteRequests,
+    o.maxLiveBytes, o.maxUdfDepth, o.unlimitedUdfDepth, o.noCeiling, o.cancel,
+  );
+}
+
+const governedShards = GtsShardSet.prototype.queryGovernedJson;
+GtsShardSet.prototype.queryGovernedJson = function (query, mode, workspace, options) {
+  assertNotPoisoned();
+  return governedShards.call(this, query, mode, workspace, gtsGovernors(options));
+};
+
 const queryShards = GtsShardSet.prototype.queryJson;
 GtsShardSet.prototype.queryJson = function (...args) {
   assertNotPoisoned();
@@ -285,10 +324,8 @@ function isDirectionalLanguage(value) {
   );
 }
 
-// A governor ceiling as the wasm boundary spells it: a 64-bit integer, i.e. a JS bigint.
-// `undefined` means the caller declined the dimension and is passed through as such —
-// this function invents no ceiling of its own. A negative value is NOT rejected here:
-// Rust refuses it, so the one refusal message lives with the one owner of the rule.
+// WebAssembly narrows a bigint to i64 before Rust can inspect it.
+// Keep representable negative values for Rust's negative-ceiling diagnostic.
 function governorCeiling(value, name) {
   if (value === undefined || value === null) return undefined;
   const valid =
@@ -300,13 +337,11 @@ function governorCeiling(value, name) {
       `query option ${name} must be an integer (number, bigint, or integral string)`,
     );
   }
-  try {
-    return BigInt(value);
-  } catch {
-    throw new TypeError(
-      `query option ${name} must be an integer (number, bigint, or integral string)`,
-    );
+  const ceiling = BigInt(value);
+  if (BigInt.asIntN(64, ceiling) !== ceiling) {
+    throw new RangeError(`query option ${name} must fit a signed 64-bit integer`);
   }
+  return ceiling;
 }
 
 // The option keys that only the GOVERNED entry points enforce. Rust never sees a JS
@@ -1834,6 +1869,7 @@ export function queryGtsAttachments(
   bindingDigest = null,
   dictionary = null,
   values = null,
+  governors = null,
 ) {
   assertNotPoisoned();
   if (typeof indexed !== "boolean") throw new TypeError("indexed must be a boolean");
@@ -1892,6 +1928,7 @@ export function queryGtsAttachments(
   return queryGtsAttachmentsNative(
     image, scope, query, bindingIri, indexed, readLimits, iri, needle, limit, ...keys,
     occurrence, count, pattern, digest, dictionaryIri, definition, valuesIri, range,
+    governors === null ? undefined : gtsGovernors(governors),
   );
 }
 

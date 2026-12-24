@@ -289,6 +289,7 @@ pub fn parse(
         media_type,
         base,
         &ParseOptions {
+            syntax: purrdf_rdf::SyntaxProfile::Rdf12,
             track_source_spans: false,
             yaml_ld: configuration.as_ref().map(|options| options.yaml_ld),
             yaml_ld_context: compiled.as_ref(),
@@ -591,6 +592,7 @@ mod tests {
             "application/ld+yaml",
             Some("https://example.org/"),
             &ParseOptions {
+                syntax: purrdf_rdf::SyntaxProfile::Rdf12,
                 track_source_spans: true,
                 yaml_ld: Some(options(ALL).unwrap().yaml_ld),
                 yaml_ld_context: None,

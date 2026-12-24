@@ -59,6 +59,18 @@ pub fn native_canonical_cause<'a>(
 pub enum CanonicalServiceError {
     /// An existing service diagnostic, unrelated to canonicalization.
     Text(String),
+    /// A policy outside the unsigned canonical decimal grammar.
+    PolicySyntax {
+        /// Exact rejected text.
+        input: String,
+    },
+    /// A syntactically valid decimal outside the unsigned 64-bit range.
+    PolicyOverflow {
+        /// Exact rejected decimal.
+        input: String,
+        /// Original integer parser refusal.
+        cause: std::num::ParseIntError,
+    },
     /// The actual native failure, with the operation that requested identity.
     Canonical {
         /// The operation's caller-facing context.
@@ -72,6 +84,9 @@ impl std::fmt::Display for CanonicalServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Text(message) => f.write_str(message),
+            Self::PolicySyntax { .. } | Self::PolicyOverflow { .. } => f.write_str(
+                "canonical search policy must be unlimited or an unsigned decimal u64 without leading zeros",
+            ),
             Self::Canonical { context, cause } => {
                 write!(f, "{context} was refused canonicalization: {cause}")
             }
@@ -82,7 +97,8 @@ impl std::fmt::Display for CanonicalServiceError {
 impl std::error::Error for CanonicalServiceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Text(_) => None,
+            Self::Text(_) | Self::PolicySyntax { .. } => None,
+            Self::PolicyOverflow { cause, .. } => Some(cause),
             Self::Canonical { cause, .. } => Some(cause.as_ref()),
         }
     }
@@ -91,6 +107,10 @@ impl std::error::Error for CanonicalServiceError {
 impl purrdf_hash::error::StructuredError for CanonicalServiceError {
     purrdf_hash::error_visit! {
         Text(message) => "canonical-service-message" { "message" => Message(message) },
+        PolicySyntax { input } => "canonical-policy-syntax" { "input" => Text(input) },
+        PolicyOverflow { input, cause } => "canonical-policy-overflow" {
+            "input" => Text(input), "cause" => Cause(cause),
+        },
         Canonical { context, cause } => "canonical-service-refused" {
             "context" => Text(context), "cause" => Cause(cause.as_ref()),
         },
@@ -108,16 +128,18 @@ pub fn parse_policy(text: &str) -> Result<SearchPolicy, CanonicalServiceError> {
     if text == "unlimited" {
         return Ok(SearchPolicy::Unlimited);
     }
-    if !text.is_empty()
-        && (text == "0" || !text.starts_with('0'))
-        && text.bytes().all(|byte| byte.is_ascii_digit())
-        && let Ok(limit) = text.parse()
+    if text.is_empty()
+        || (text != "0" && text.starts_with('0'))
+        || !text.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Ok(SearchPolicy::Finite(limit));
+        return Err(CanonicalServiceError::PolicySyntax { input: text.into() });
     }
-    Err(CanonicalServiceError::Text(
-        "canonical search policy must be unlimited or an unsigned decimal u64 without leading zeros".into(),
-    ))
+    text.parse()
+        .map(SearchPolicy::Finite)
+        .map_err(|cause| CanonicalServiceError::PolicyOverflow {
+            input: text.into(),
+            cause,
+        })
 }
 
 /// Exact host receipt snapshots. Integer coordinates and counters are decimal
@@ -147,12 +169,28 @@ const fn output_name(output: CanonOutput) -> &'static str {
         CanonOutput::Blake3Digest => "blake3-digest",
         CanonOutput::DocumentSha256Digest => "document-sha256-digest",
         CanonOutput::LinesDigest => "lines-digest",
+        CanonOutput::Lines => "lines",
         CanonOutput::DocumentLinesDigest => "document-lines-digest",
     }
 }
 
 fn receipt_json(receipt: &SearchReceipt) -> Value {
     let configuration = match &receipt.configuration {
+        SearchConfiguration::Rdfc10 { hash, output } => Value::object([
+            ("algorithm", Value::from("RDFC-1.0")),
+            ("version", Value::from("1")),
+            (
+                "label_hash",
+                Value::from(match hash {
+                    CanonHash::Sha256 => "sha256",
+                    CanonHash::Sha384 => "sha384",
+                }),
+            ),
+            ("presentation", Value::from("canonical-n-quads")),
+            ("presentation_version", Value::from("1")),
+            ("selection", selection_json(&CanonSelection::Dataset)),
+            ("output", Value::from(output_name(*output))),
+        ]),
         SearchConfiguration::Rdfc {
             profile_version,
             hash,
@@ -334,9 +372,23 @@ mod tests {
             "-1",
             "00",
             "01",
-            "18446744073709551616",
+            "18446744073709551616X",
         ] {
-            assert!(parse_policy(text).is_err(), "accepted {text:?}");
+            let error = parse_policy(text).unwrap_err();
+            assert!(
+                matches!(&error, CanonicalServiceError::PolicySyntax { input } if input == text)
+            );
+            let fields = crate::native_error::to_json(&error).unwrap().to_string();
+            assert!(fields.contains("canonical-policy-syntax"), "{fields}");
+        }
+        let overflow = parse_policy("18446744073709551616").unwrap_err();
+        let fields = crate::native_error::to_json(&overflow).unwrap().to_string();
+        for field in [
+            "18446744073709551616",
+            "canonical-policy-overflow",
+            "std-integer-parse",
+        ] {
+            assert!(fields.contains(field), "{fields}");
         }
         assert_eq!(parse_policy("unlimited").unwrap(), SearchPolicy::Unlimited);
         let dataset = purrdf_core::RdfDatasetBuilder::new().freeze().unwrap();

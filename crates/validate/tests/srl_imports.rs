@@ -5,7 +5,149 @@
 //! calls: resolved from the request's import table, refused by name when the table does
 //! not supply one, and refused as unused when the table supplies one nothing imports.
 
-use purrdf_validate::{RulesRequest, apply_rules_to_ntriples};
+use purrdf_hash::error::ErrorValue;
+use purrdf_testkit::error_capture::{Capture, Event};
+use purrdf_validate::{RulesRequest, ShapesError, apply_rules_to_ntriples};
+
+/// The syntax position belongs to the document. Native IRI or lexer
+/// coordinates stay local to the underlying operand.
+#[test]
+fn rule_syntax_retains_native_causes() {
+    use purrdf_validate::{CheckLevel, check_rules};
+    let refused = |text| check_rules(text, None, &[], CheckLevel::Syntax).unwrap_err();
+    let error = refused("DATA { ex:a ex:b ex:c }");
+    let prefix = Capture::read(&error).child("cause").child("cause");
+    assert_eq!(prefix.code, "srl-undeclared-prefix");
+    assert!(matches!(prefix.field("prefix"), ErrorValue::Text("ex")));
+    assert!(matches!(prefix.field("local"), ErrorValue::Text("a")));
+    let error = refused("PREFIX ex: DATA {}");
+    let grammar = Capture::read(&error).child("cause").child("cause");
+    assert!(matches!(grammar.field("found"), ErrorValue::Text("DATA")));
+    let rule = grammar.child("rule");
+    assert_eq!(rule.code, "srl-grammar-prefix-iri");
+    assert!(matches!(rule.field("prefix"), ErrorValue::Text("ex")));
+    check_rules(
+        "PREFIX ex: <http://example.org/> DATA {}",
+        None,
+        &[],
+        CheckLevel::Syntax,
+    )
+    .expect("complete namespace declaration");
+    let error = refused("RULE {} WHERE { FILTER(STR(1,2)) }");
+    let arity = Capture::read(&error).child("cause").child("cause");
+    assert_eq!(arity.code, "srl-function-arity");
+    assert!(matches!(arity.field("name"), ErrorValue::Text("STR")));
+    assert!(matches!(arity.field("min"), ErrorValue::Unsigned(1)));
+    assert!(matches!(arity.field("max"), ErrorValue::Unsigned(1)));
+    assert!(matches!(arity.field("actual"), ErrorValue::Unsigned(2)));
+    check_rules(
+        "RULE {} WHERE { FILTER(STR(1)) }",
+        None,
+        &[],
+        CheckLevel::Syntax,
+    )
+    .expect("single argument");
+    for (text, base, reason, native) in [
+        ("%", None, "srl-lexer", "sparql-parse-lex"),
+        (
+            "PREFIX : <http://example.org/> DATA { :s :p \"a\"@abcdefghi }",
+            None,
+            "srl-language",
+            "langtag-subtag-length-over-eight",
+        ),
+        (LONE, Some("relative"), "srl-base", "iri-non-absolute-base"),
+        (
+            "BASE <relative>",
+            None,
+            "srl-base-directive",
+            "iri-non-absolute-base",
+        ),
+        (
+            "IMPORTS <relative>",
+            None,
+            "srl-iri-reference",
+            "iri-relative-no-base",
+        ),
+    ] {
+        let error = check_rules(text, base, &[], CheckLevel::Syntax).expect_err("invalid document");
+        let syntax = Capture::read(&error).child("cause");
+        assert_eq!(syntax.code, "srl-syntax");
+        let detail = syntax.child("cause");
+        assert_eq!(detail.code, reason);
+        assert_eq!(detail.child("cause").code, native);
+    }
+    check_rules(
+        "BASE <relative>",
+        Some("http://example.org/"),
+        &[],
+        CheckLevel::Syntax,
+    )
+    .expect("resolved");
+    check_rules(
+        "PREFIX : <http://example.org/> DATA { :s :p \"a\"@abcdefgh }",
+        None,
+        &[],
+        CheckLevel::Syntax,
+    )
+    .expect("eight-letter language tag");
+}
+
+/// A named rule in an imported document keeps its combined index and
+/// source location at both ends of a closed self-dependency.
+#[test]
+fn imported_rule_cycle_keeps_its_locations() {
+    let importing = "http://example.org/more";
+    let cyclic = "PREFIX ex: <http://example.org/ns#>\nRULE ex:bad { ?x ex:p ex:z } WHERE { ?x ex:q ex:o NOT { ?x ex:p ex:z } }";
+    let error = run(IMPORTING, &[(importing, cyclic)]).expect_err("closed self-dependency");
+    let failure = Capture::read(&error).child("cause");
+    assert_eq!(failure.code, "srl-stratification");
+    let cycle = failure.records("cycle");
+    assert_eq!(cycle.len(), 1);
+    for location in [
+        &failure.child("rule"),
+        &failure.child("depends_on"),
+        &cycle[0],
+    ] {
+        assert!(matches!(location.field("index"), ErrorValue::Unsigned(1)));
+        assert!(matches!(
+            location.field("iri"),
+            ErrorValue::Iri("http://example.org/ns#bad")
+        ));
+        assert!(matches!(location.field("document"), ErrorValue::Iri(iri) if iri == importing));
+        assert!(matches!(location.field("line"), ErrorValue::Unsigned(2)));
+        assert!(matches!(location.field("column"), ErrorValue::Unsigned(1)));
+    }
+    assert!(error.to_string().contains(
+        "rule <http://example.org/ns#bad> (line 2 column 1 of <http://example.org/more>)"
+    ));
+}
+
+/// Selection failures must expose the supplied names before rule parsing.
+#[test]
+fn preflight_retains_the_unknown_level_and_misplaced_graph() {
+    let level = purrdf_validate::parse_check_level(Some("stratify")).expect_err("unknown level");
+    let refused = Capture::read(&level).child("cause");
+    assert!(matches!(
+        refused.field("level"),
+        ErrorValue::Text("stratify")
+    ));
+    assert!(matches!(
+        refused.events.get(1),
+        Some(Event::BeginList(Some("allowed"), 3))
+    ));
+    let graph = apply_rules_to_ntriples(&RulesRequest {
+        data_nt: DATA,
+        srl: Some(LONE),
+        shapes_graph: Some("http://example.org/shapes"),
+        ..RulesRequest::default()
+    })
+    .expect_err("SPARQL rules have no shapes graph");
+    let refused = Capture::read(&graph).child("cause");
+    assert!(matches!(
+        refused.field("graph"),
+        ErrorValue::Iri("http://example.org/shapes")
+    ));
+}
 
 /// `ex:a ex:n 1`.
 const DATA: &str = "<http://example.org/ns#a> <http://example.org/ns#n> \
@@ -38,7 +180,7 @@ remove it";
 const COUNTED: &str = "<http://example.org/ns#a> <http://example.org/ns#counted> \
 \"true\"^^<http://www.w3.org/2001/XMLSchema#boolean> .\n";
 
-fn run(srl: &str, imports: &[(&str, &str)]) -> Result<String, String> {
+fn run(srl: &str, imports: &[(&str, &str)]) -> Result<String, ShapesError> {
     apply_rules_to_ntriples(&RulesRequest {
         data_nt: DATA,
         srl: Some(srl),
@@ -46,11 +188,20 @@ fn run(srl: &str, imports: &[(&str, &str)]) -> Result<String, String> {
         ..RulesRequest::default()
     })
     .map(|outcome| outcome.inferred_ntriples)
-    .map_err(|error| error.to_string())
 }
 
 #[test]
 fn an_srl_import_resolves_from_the_import_table() {
+    let grouped = "PREFIX ex: <http://example.org/ns#> RULE { ex:a ex:count ?n } WHERE GROUND { GROUP { ?s ?p ?o } [ ?n := COUNT(*) ] }";
+    let counted = run(IMPORTING, &[("http://example.org/more", grouped)]).expect("grouped import");
+    assert!(
+        counted.contains("<http://example.org/ns#count> \"1\""),
+        "{counted}"
+    );
+    let legacy = grouped.replace("WHERE GROUND", "WHERE DATA");
+    let error =
+        run(IMPORTING, &[("http://example.org/more", &legacy)]).expect_err("historical qualifier");
+    assert_eq!(Capture::read(&error).child("cause").code, "srl-import");
     let inferred = run(IMPORTING, &[("http://example.org/more", IMPORTED)]).expect("resolves");
     assert!(
         inferred.contains(COUNTED),
@@ -64,18 +215,64 @@ fn an_srl_import_resolves_from_the_import_table() {
 
 #[test]
 fn an_srl_import_the_table_does_not_supply_is_refused_by_name() {
-    assert_eq!(run(IMPORTING, &[]), Err(UNRESOLVED.to_owned()));
+    let error = run(IMPORTING, &[]).expect_err("missing import");
+    assert_eq!(error.to_string(), UNRESOLVED);
+    assert!(
+        std::error::Error::source(&error)
+            .is_some_and(<dyn std::error::Error>::is::<purrdf_shapes::srl::SrlError>)
+    );
+    let cause = Capture::read(&error).child("cause");
+    assert_eq!(cause.code, "srl-import");
+    assert_eq!(cause.child("cause").code, "srl-import-missing-entry");
+    assert!(matches!(
+        cause.field("iri"),
+        ErrorValue::Iri("http://example.org/more")
+    ));
     // An entry under another IRI supplies nothing this import names.
     let other = run(IMPORTING, &[("http://example.org/other", IMPORTED)]);
-    assert_eq!(other, Err(UNRESOLVED.to_owned()));
+    assert_eq!(other.expect_err("wrong IRI").to_string(), UNRESOLVED);
+}
+
+/// Preserve table indices and syntax coordinates across both error wrappers.
+#[test]
+fn rejected_imports_keep_the_duplicate_positions_and_document_location() {
+    let key = "http://example.org/more";
+    let duplicate = run(IMPORTING, &[(key, IMPORTED), (key, LONE)]).expect_err("duplicate");
+    let reason = Capture::read(&duplicate).child("cause").child("cause");
+    assert!(matches!(reason.field("first"), ErrorValue::Unsigned(0)));
+    assert!(matches!(reason.field("duplicate"), ErrorValue::Unsigned(1)));
+    let broken = run(IMPORTING, &[(key, "\nRULE {")]).expect_err("malformed document");
+    let syntax = Capture::read(&broken)
+        .child("cause")
+        .child("cause")
+        .child("cause");
+    assert_eq!(syntax.code, "srl-syntax");
+    assert!(matches!(syntax.field("document"), ErrorValue::Iri(iri) if iri == key));
+    assert!(matches!(syntax.field("line"), ErrorValue::Unsigned(2)));
+    assert!(matches!(syntax.field("offset"), ErrorValue::ByteCount(7)));
+    let invalid = run(IMPORTING, &[("http://example.org/a b", IMPORTED)]).expect_err("invalid IRI");
+    let reason = Capture::read(&invalid).child("cause").child("cause");
+    assert_eq!(reason.code, "srl-import-invalid-key");
+    assert!(matches!(
+        reason.child("cause").field("character"),
+        ErrorValue::Character(' ')
+    ));
 }
 
 #[test]
 fn an_import_table_entry_nothing_imports_is_refused_as_unused() {
-    assert_eq!(
-        run(LONE, &[("http://example.org/more", IMPORTED)]),
-        Err(UNREACHED.to_owned())
-    );
+    let error = run(LONE, &[("http://example.org/more", IMPORTED)]).expect_err("unused entry");
+    assert_eq!(error.to_string(), UNREACHED);
+    let cause = Capture::read(&error).child("cause");
+    assert_eq!(cause.code, "srl-unreached-imports");
+    assert!(matches!(
+        cause.events.as_slice(),
+        [
+            Event::BeginList(Some("iris"), 1),
+            Event::Value(None, ErrorValue::Iri("http://example.org/more")),
+            Event::EndList,
+        ]
+    ));
     // The same rule set with no table runs, and derives nothing the import would have.
     let lone = run(LONE, &[]).expect("runs");
     assert!(!lone.contains(COUNTED), "{lone}");

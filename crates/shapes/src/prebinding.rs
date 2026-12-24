@@ -31,13 +31,13 @@ use crate::profile::{AdmissionReason, AdmissionRefusal, QueryPurpose, ShaclProfi
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming the offending construct.
-pub(crate) fn check_select(query: &Query, prebound: &[&str]) -> Result<(), String> {
+/// Returns the violation naming the offending construct.
+pub(crate) fn check_select(query: &Query, prebound: &[&str]) -> Result<(), Violation> {
     let Query::Select { pattern, .. } = query else {
         // Non-SELECT forms are rejected elsewhere (shape-load SELECT-form check).
         return Ok(());
     };
-    check_query_body(pattern, prebound, Rules::Strict).map_err(Violation::legacy_message)
+    check_query_body(pattern, prebound, Rules::Strict)
 }
 
 /// Which reading of the pre-binding restrictions a check applies.
@@ -79,15 +79,14 @@ const SERVICE_REFUSAL: &str = "a federated query (SERVICE) is not allowed in a S
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming the `SERVICE`.
-pub(crate) fn check_no_service(query: &Query) -> Result<(), String> {
+/// Returns the violation naming the `SERVICE`.
+pub(crate) fn check_no_service(query: &Query) -> Result<(), Violation> {
     match query {
         Query::Select { pattern, .. }
         | Query::Construct { pattern, .. }
         | Query::Describe { pattern, .. } => check_query_body(pattern, &[], Rules::ServiceOnly),
         Query::Ask { pattern, .. } => check_pattern(pattern, &[], Rules::ServiceOnly),
     }
-    .map_err(Violation::legacy_message)
 }
 
 /// Check a `sh:SPARQLTargetType`'s `sh:select` against the pre-binding restrictions,
@@ -102,14 +101,13 @@ pub(crate) fn check_no_service(query: &Query) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming the offending construct.
-pub(crate) fn check_target_type(query: &Query, parameters: &[&str]) -> Result<(), String> {
+/// Returns the violation naming the offending construct.
+pub(crate) fn check_target_type(query: &Query, parameters: &[&str]) -> Result<(), Violation> {
     if parameters.is_empty() {
         return check_no_service(query);
     }
     match query {
-        Query::Select { pattern, .. } => check_query_body(pattern, parameters, Rules::AppendixA)
-            .map_err(Violation::legacy_message),
+        Query::Select { pattern, .. } => check_query_body(pattern, parameters, Rules::AppendixA),
         _ => check_no_service(query),
     }
 }
@@ -130,17 +128,14 @@ pub(crate) fn check_target_type(query: &Query, parameters: &[&str]) -> Result<()
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming the offending construct.
-pub(crate) fn check_function_body(query: &Query, parameters: &[&str]) -> Result<(), String> {
+/// Returns the violation naming the offending construct.
+pub(crate) fn check_function_body(query: &Query, parameters: &[&str]) -> Result<(), Violation> {
     if parameters.is_empty() {
         return check_no_service(query);
     }
     match query {
-        Query::Select { pattern, .. } => check_query_body(pattern, parameters, Rules::AppendixA)
-            .map_err(Violation::legacy_message),
-        Query::Ask { pattern, .. } => {
-            check_pattern(pattern, parameters, Rules::AppendixA).map_err(Violation::legacy_message)
-        }
+        Query::Select { pattern, .. } => check_query_body(pattern, parameters, Rules::AppendixA),
+        Query::Ask { pattern, .. } => check_pattern(pattern, parameters, Rules::AppendixA),
         _ => Ok(()),
     }
 }
@@ -161,8 +156,8 @@ pub(crate) fn check_function_body(query: &Query, parameters: &[&str]) -> Result<
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming the offending construct.
-pub(crate) fn check_node_expression(query: &Query, prebound: &[&str]) -> Result<(), String> {
+/// Returns the violation naming the offending construct.
+pub(crate) fn check_node_expression(query: &Query, prebound: &[&str]) -> Result<(), Violation> {
     check_function_body(query, prebound)
 }
 
@@ -173,13 +168,13 @@ pub(crate) fn check_node_expression(query: &Query, prebound: &[&str]) -> Result<
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming the offending construct.
-pub(crate) fn check_construct(query: &Query, prebound: &[&str]) -> Result<(), String> {
+/// Returns the violation naming the offending construct.
+pub(crate) fn check_construct(query: &Query, prebound: &[&str]) -> Result<(), Violation> {
     let Query::Construct { pattern, .. } = query else {
         // Non-CONSTRUCT forms are rejected elsewhere (rule-load CONSTRUCT check).
         return Ok(());
     };
-    check_query_body(pattern, prebound, Rules::Strict).map_err(Violation::legacy_message)
+    check_query_body(pattern, prebound, Rules::Strict)
 }
 
 /// Build the actual purpose's potential bindings, then apply one dated policy.
@@ -236,13 +231,15 @@ pub(crate) fn admit<'a>(
 }
 
 /// A structural refusal retained independently of any diagnostic wording.
-struct Violation {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Violation {
     kind: ViolationKind,
     variable: Option<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum ViolationKind {
+    ShapeContext,
     ContextualApplication,
     Minus,
     Service,
@@ -253,6 +250,38 @@ enum ViolationKind {
     AggregateAssignment,
     SubqueryProjection,
 }
+
+impl purrdf_hash::error::StructuredError for ViolationKind {
+    purrdf_hash::error_visit! {
+        ShapeContext => "shacl-prebinding-shape-context" {},
+        ContextualApplication => "shacl-prebinding-contextual-application" {},
+        Minus => "shacl-prebinding-minus" {},
+        Service => "shacl-prebinding-service" {},
+        Values => "shacl-prebinding-values" {},
+        PreboundValues => "shacl-prebinding-prebound-values" {},
+        Assignment => "shacl-prebinding-assignment" {},
+        UnfoldAssignment => "shacl-prebinding-unfold-assignment" {},
+        AggregateAssignment => "shacl-prebinding-aggregate-assignment" {},
+        SubqueryProjection => "shacl-prebinding-subquery-projection" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Violation {
+    purrdf_hash::error_visit! {
+        @record self { kind, variable } => "shacl-prebinding-restriction" {
+            "kind" => Record(&self.kind),
+            "variable" => Value(self.variable.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+        }
+    }
+}
+
+impl std::fmt::Display for Violation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.legacy_message())
+    }
+}
+
+impl std::error::Error for Violation {}
 
 impl Violation {
     fn new(kind: ViolationKind) -> Self {
@@ -276,6 +305,7 @@ impl Violation {
             ViolationKind::Service => AdmissionReason::Service,
             ViolationKind::Values | ViolationKind::PreboundValues => AdmissionReason::Values,
             ViolationKind::Assignment
+            | ViolationKind::ShapeContext
             | ViolationKind::UnfoldAssignment
             | ViolationKind::AggregateAssignment => AdmissionReason::Assignment,
             ViolationKind::SubqueryProjection => AdmissionReason::SubqueryProjection,
@@ -283,10 +313,11 @@ impl Violation {
     }
 
     /// Preserve the exact existing String-based API's refusal text.
-    fn legacy_message(self) -> String {
+    pub(crate) fn legacy_message(&self) -> String {
         let name = self.variable.as_deref().unwrap_or("");
         match self.kind {
             ViolationKind::ContextualApplication => "contextual application algebra requires its typed preparation route; it cannot be pre-bound as ordinary SHACL algebra".to_owned(),
+            ViolationKind::ShapeContext => format!("the query assigns ?{name}, which SHACL-SPARQL pre-binds: a pre-bound variable may not be reassigned"),
             ViolationKind::Minus => {
                 "MINUS is not allowed in a query with pre-bound variables (SHACL 1.2 SPARQL \
              Extensions, Appendix A: Pre-binding of Variables in SPARQL Queries)"
@@ -374,13 +405,12 @@ fn check_query_body(
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming the assigned variable.
-pub(crate) fn check_shape_context_unassigned(query: &Query) -> Result<(), String> {
+/// Returns the violation naming the assigned variable.
+pub(crate) fn check_shape_context_unassigned(query: &Query) -> Result<(), Violation> {
     match query.assigned_prebound(&crate::sparql::THIS_AND_SHAPE_CONTEXT[1..]) {
-        Some(variable) => Err(format!(
-            "the query assigns ?{}, which SHACL-SPARQL pre-binds: a pre-bound variable may \
-             not be reassigned",
-            variable.as_str()
+        Some(variable) => Err(Violation::variable(
+            ViolationKind::ShapeContext,
+            variable.as_str(),
         )),
         None => Ok(()),
     }
@@ -392,12 +422,10 @@ pub(crate) fn check_shape_context_unassigned(query: &Query) -> Result<(), String
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming the offending construct.
-pub(crate) fn check_ask(query: &Query, prebound: &[&str]) -> Result<(), String> {
+/// Returns the violation naming the offending construct.
+pub(crate) fn check_ask(query: &Query, prebound: &[&str]) -> Result<(), Violation> {
     match query {
-        Query::Ask { pattern, .. } => {
-            check_pattern(pattern, prebound, Rules::Strict).map_err(Violation::legacy_message)
-        }
+        Query::Ask { pattern, .. } => check_pattern(pattern, prebound, Rules::Strict),
         _ => Ok(()),
     }
 }
@@ -646,7 +674,7 @@ mod tests {
     }
 
     fn check(q: &str) -> Result<(), String> {
-        check_select(&parse(q), &["this"])
+        check_select(&parse(q), &["this"]).map_err(|error| error.legacy_message())
     }
 
     #[test]
@@ -692,7 +720,9 @@ mod tests {
                     "contextual application algebra requires its typed preparation route"
                 ));
                 assert_eq!(
-                    check_ask(&query, &["this"]).expect_err("legacy route refusal"),
+                    check_ask(&query, &["this"])
+                        .expect_err("legacy route refusal")
+                        .legacy_message(),
                     "contextual application algebra requires its typed preparation route; it cannot be pre-bound as ordinary SHACL algebra"
                 );
             }
@@ -941,6 +971,12 @@ mod tests {
         let q = parse("ASK { BIND(true AS ?value) . FILTER(isLiteral(?value)) }");
         let err =
             check_ask(&q, &["this", "value"]).expect_err("ASK BIND AS ?value must be rejected");
-        assert!(err.contains("pre-bound"), "{err}");
+        assert!(err.legacy_message().contains("pre-bound"), "{err}");
+        let cause = purrdf_testkit::error_capture::Capture::read(&err);
+        assert_eq!(cause.child("kind").code, "shacl-prebinding-assignment");
+        assert!(matches!(
+            cause.field("variable"),
+            purrdf_hash::error::ErrorValue::Text("value")
+        ));
     }
 }

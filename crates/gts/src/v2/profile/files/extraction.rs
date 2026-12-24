@@ -65,7 +65,18 @@ impl fmt::Display for Error {
             Self::MissingBlob(id) => write!(f, "Files entry {id:?} needs verified embedded bytes"),
             Self::Control => f.write_str("invalid reserved host name"),
             Self::Entry { term, problem } => {
-                write!(f, "cannot extract Files entry {term:?} ({problem:?})")
+                write!(f, "cannot extract Files entry {term:?} (")?;
+                match problem {
+                    Problem::TargetUtf8(_) => f.write_str("Target")?,
+                    Problem::Name(NameError::Utf8(_)) => f.write_str("Name(Utf8)")?,
+                    Problem::Name(NameError::Length { .. }) => f.write_str("Name(Length)")?,
+                    Problem::Name(NameError::Forbidden { .. }) => f.write_str("Name(Forbidden)")?,
+                    Problem::Name(NameError::Hex(_) | NameError::Lowercase { .. }) => {
+                        f.write_str("Name(Encoding)")?;
+                    }
+                    _ => write!(f, "{problem:?}")?,
+                }
+                f.write_str(")")
             }
         }
     }
@@ -77,6 +88,14 @@ impl std::error::Error for Error {
             Self::Read(error) => Some(error),
             Self::Tree(error) => Some(error),
             Self::Capacity(error) => Some(error),
+            Self::Entry {
+                problem: Problem::TargetUtf8(error) | Problem::Name(NameError::Utf8(error)),
+                ..
+            } => Some(error),
+            Self::Entry {
+                problem: Problem::Name(NameError::Hex(error)),
+                ..
+            } => Some(error),
             _ => None,
         }
     }
@@ -112,6 +131,8 @@ pub enum Problem {
     Escape,
     /// A target is absent, traverses a link or names another symbolic link.
     Target,
+    /// A symbolic-link target is not valid UTF-8.
+    TargetUtf8(std::str::Utf8Error),
     /// Metadata is malformed or cannot be applied to a symbolic link.
     Metadata,
     /// A requested property requires authority outside the extraction contract.
@@ -141,6 +162,7 @@ impl purrdf_hash::error::StructuredError for Problem {
         SymbolicLink => "gts-files-symbolic-link" {},
         Escape => "gts-files-escape" {},
         Target => "gts-files-target" {},
+        TargetUtf8(cause)=>"gts-files-target-utf8"{"cause"=>Cause(cause)},
         Metadata => "gts-files-metadata" {},
         Authority(operation) => "gts-files-authority" { "operation" => Record(operation) },
     }
@@ -524,7 +546,8 @@ impl<'a> Plan<'a> {
                     if input.metadata != Metadata::default() {
                         return Err(fail(Problem::Metadata));
                     }
-                    let target = std::str::from_utf8(target).map_err(|_| fail(Problem::Target))?;
+                    let target = std::str::from_utf8(target)
+                        .map_err(|cause| fail(Problem::TargetUtf8(cause)))?;
                     check_link(&inputs, input, target)?;
                     Object::SymbolicLink(target)
                 }

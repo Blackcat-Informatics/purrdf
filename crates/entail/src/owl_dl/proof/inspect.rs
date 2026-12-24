@@ -91,7 +91,7 @@ impl<E: StructuredError> StructuredError for DlProofError<E> {
         CausalSupport { run, clash, kind, detail } => "owl-proof-causal-support" {
             "run" => Value(run.map_or(ErrorValue::Absent, |run| ErrorValue::Unsigned(run as u128))),
             "clash" => Value(clash.map_or(ErrorValue::Absent, |clash| ErrorValue::Unsigned(clash as u128))),
-            "kind" => Record(kind), "detail" => Message(detail),
+            "kind" => Record(kind), "detail" => Cause(detail),
         },
         Stopped => "owl-proof-stopped" {},
         SchemaRecording { obstruction } => "owl-proof-schema-recording" { "obstruction" => Record(obstruction) },
@@ -172,8 +172,8 @@ impl<E: StructuredError> StructuredError for DlProofError<E> {
         WrongQuestion { expected, stated } => "owl-proof-wrong-question" {
             "expected" => Text(expected), "stated" => Text(stated),
         },
-        AnswerNotCovered { detail } => "owl-proof-answer-not-covered" { "detail" => Message(detail) },
-        ReceiptMismatch { detail } => "owl-proof-receipt-mismatch" { "detail" => Message(detail) },
+        AnswerNotCovered { detail } => "owl-proof-answer-not-covered" { "detail" => Record(detail) },
+        ReceiptMismatch { detail } => "owl-proof-receipt-mismatch" { "detail" => Record(detail) },
         UnlicensedMerge { merge, detail } => "owl-proof-unlicensed-merge" {
             "merge" => Unsigned(*merge as u128), "detail" => Message(detail),
         },

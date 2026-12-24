@@ -23,7 +23,7 @@ enum CachedNext<'a> {
     Delimited(Option<Item<'a>>),
     Framing(usize, StructuralError),
     Depth(usize, usize, usize, StructuralError),
-    ItemCapacity(usize, u64),
+    ItemCapacity(super::ItemRefusal),
 }
 
 struct Lookahead<'a> {
@@ -45,7 +45,17 @@ impl<'a> Lookahead<'a> {
                     limit,
                     cause,
                 } => CachedNext::Depth(error.offset, *required, *limit, cause.clone()),
-                ReadFailure::ItemCapacity(limit) => CachedNext::ItemCapacity(error.offset, *limit),
+                ReadFailure::ItemCapacity {
+                    limit,
+                    boundary,
+                    length,
+                } => CachedNext::ItemCapacity(super::ItemRefusal {
+                    offset: error.offset,
+                    limit: *limit,
+                    boundary: *boundary,
+                    length: *length,
+                    nesting: false,
+                }),
                 _ => {
                     return Err(ReadError {
                         offset: error.offset,
@@ -81,10 +91,7 @@ impl<'a> Lookahead<'a> {
                     cause: cause.clone(),
                 },
             })),
-            CachedNext::ItemCapacity(offset, limit) => Some(Err(ReadError {
-                offset: *offset,
-                failure: ReadFailure::ItemCapacity(*limit),
-            })),
+            CachedNext::ItemCapacity(item) => Some(Err((*item).into())),
         };
         Ok(HeldItems {
             complete: copy_items(&self.complete)?,

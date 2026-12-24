@@ -11,7 +11,6 @@ use core::{fmt, mem::size_of, ops::Range};
 use purrdf_core::ir::pack::bits::{
     IntVector, IntVectorRef, bits_for, read_varint, write_varint, zigzag_decode, zigzag_encode,
 };
-use purrdf_lex::allocation::StorageError;
 
 use crate::{ColumnarError, PhysicalType, ValueBodyReason};
 
@@ -213,7 +212,11 @@ fn reserve_charged<T>(
     }
     let target = out.capacity().saturating_mul(2).max(needed).min(maximum);
     out.try_reserve_exact(target - out.len())
-        .map_err(|_| ColumnarError::Storage(StorageError::AllocationFailed))
+        .map_err(|cause| ColumnarError::Reserve {
+            target,
+            width: size_of::<T>(),
+            cause,
+        })
 }
 
 fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ColumnarError> {
@@ -569,7 +572,11 @@ fn grow_bounded<T>(
         if peak.is_some_and(|bytes| bytes <= budget) {
             values
                 .try_reserve_exact(target - values.len())
-                .map_err(|_| ColumnarError::Storage(StorageError::AllocationFailed))?;
+                .map_err(|cause| ColumnarError::Reserve {
+                    target,
+                    width: size_of::<T>(),
+                    cause,
+                })?;
             return Ok(true);
         }
     }

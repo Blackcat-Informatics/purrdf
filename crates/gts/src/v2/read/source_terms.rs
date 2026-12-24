@@ -237,7 +237,7 @@ impl std::error::Error for SourceTermsError {
 impl purrdf_hash::error::StructuredError for SourceTermsError {
     purrdf_hash::error_visit! {
         Unbound(handle) => "gts-source-term-unbound" { "handle" => Unsigned(u128::from(*handle)) },
-        Utf8(cause) => "gts-source-term-utf8" { "offset" => ByteCount(cause.valid_up_to() as u128) },
+        Utf8(cause) => "gts-source-term-utf8" { "cause"=>Cause(cause), "offset" => ByteCount(cause.valid_up_to() as u128) },
         Capacity(cause) => "gts-source-term-capacity" { "cause" => Cause(cause) },
         Fold(cause) => "gts-source-term-fold" { "cause" => Cause(cause) },
     }

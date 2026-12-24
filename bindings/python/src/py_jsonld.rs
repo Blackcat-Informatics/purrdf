@@ -11,6 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::py_store::PyRdfFormat;
+use crate::py_store::presentation::native_value_error;
 use crate::{
     CompiledJsonLdContext as EngineContext, JsonLdSerializeMode, JsonLdSerializeOptions,
     RdfDataset, classify, parse_dataset, serialize_dataset_to_format_with_jsonld_options,
@@ -121,7 +122,7 @@ impl PyCompiledJsonLdContext {
     #[staticmethod]
     fn from_prefixes(prefixes: BTreeMap<String, String>) -> PyResult<Self> {
         let context = EngineContext::from_prefixes(prefixes)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| native_value_error(error.to_string(), &error))?;
         Ok(Self {
             inner: Arc::new(context),
         })
@@ -153,14 +154,14 @@ fn serialize_jsonld(
     let options = options_from_inputs(options_json, context, yaml_schema_url)?;
     py.detach(|| {
         let dataset = parse_dataset(&input, format.to_native().media_type(), None)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| native_value_error(error.to_string(), &error))?;
         serialize_frozen(&dataset, output_format, &options)
     })
 }
 
 pub(crate) fn decode_options(options_json: &str) -> PyResult<JsonLdSerializeOptions> {
     JsonLdSerializeOptions::from_json(options_json.as_bytes())
-        .map_err(|error| PyValueError::new_err(error.to_string()))
+        .map_err(|error| native_value_error(error.to_string(), &error))
 }
 
 pub(crate) fn options_from_inputs(
@@ -185,7 +186,7 @@ pub(crate) fn options_from_inputs(
     if let Some(schema_url) = yaml_schema_url {
         options = options
             .with_yaml_schema_url(schema_url)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| native_value_error(error.to_string(), &error))?;
     }
     Ok(options)
 }
@@ -196,11 +197,17 @@ pub(crate) fn serialize_frozen(
     options: &JsonLdSerializeOptions,
 ) -> PyResult<String> {
     let format =
-        classify(output_format).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        classify(output_format).map_err(|error| native_value_error(error.to_string(), &error))?;
     let outcome = serialize_dataset_to_format_with_jsonld_options(dataset, format, None, options)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        .map_err(|error| native_value_error(error.to_string(), &error))?;
     String::from_utf8(outcome.bytes).map_err(|error| {
-        PyValueError::new_err(format!("serialization produced non-UTF-8: {error}"))
+        Python::attach(|py| {
+            crate::py_store::presentation::with_native_error(
+                py,
+                PyValueError::new_err(format!("serialization produced non-UTF-8: {error}")),
+                Some(&error.utf8_error()),
+            )
+        })
     })
 }
 

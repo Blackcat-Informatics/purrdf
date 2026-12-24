@@ -8,7 +8,7 @@
 //! host random draw (`Math.random`) are declared here once too: the asynchronous job
 //! clock reads the first, and `JsHostSource` is the source this crate installs in the
 //! evaluator, which imports nothing itself. A second declaration of `Date.now` or
-//! `Reflect.get` fails `scripts/check-shared-helpers.py`.
+//! `Reflect.get` fails `helper-census --source-policy shared-helpers`.
 //!
 //! Each call looks up the current global `Date.now` or `Math.random`. The wasm
 //! test runner temporarily replaces those globals inside its host seal, so a
@@ -163,6 +163,15 @@ extern "C" {
     /// Copy retained native output into an independent host Uint8Array.
     #[wasm_bindgen(catch, js_name = ownedBytes)]
     pub(crate) fn owned_bytes(source: &[u8]) -> Result<JsValue, JsValue>;
+
+    /// Invoke a synchronous member range provider with an independent pin.
+    #[wasm_bindgen(catch,js_name=readGtsRange)]
+    pub(crate) fn read_gts_range(
+        read: &JsValue,
+        pin: &[u8],
+        start: u64,
+        length: u64,
+    ) -> Result<JsValue, JsValue>;
 }
 
 /// `Reflect.get(target, key)`, with a throwing getter as an `Err` the caller maps to its

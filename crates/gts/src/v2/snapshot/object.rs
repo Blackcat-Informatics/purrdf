@@ -41,6 +41,36 @@ pub struct SnapshotMember {
     pub member: Option<usize>,
 }
 
+/// Physical callback for a declared object inside one logical snapshot read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ObjectRead {
+    /// Frame in the carrier, with the selected pack member when present.
+    Carrier(SnapshotMember, bool),
+    /// Authorized external object, start, length and exact response status.
+    External(ValueName, u64, u64, bool),
+}
+
+impl purrdf_hash::error::StructuredError for ObjectRead {
+    purrdf_hash::error_visit! {
+        Carrier(locator, served) => "gts-carrier-read" {
+            "segment" => Unsigned(u128::from(locator.frame.segment)),
+            "position" => Unsigned(u128::from(locator.frame.position)),
+            "start" => Unsigned(u128::from(locator.frame.start)),
+            "length" => ByteCount(u128::from(locator.frame.encoded)),
+            "decoded" => ByteCount(u128::from(locator.frame.decoded)),
+            "identifier" => Bytes(&locator.frame.identifier),
+            "predecessor" => Bytes(&locator.frame.predecessor),
+            "member" => Value(locator.member.map_or(purrdf_hash::error::ErrorValue::Absent, |index| purrdf_hash::error::ErrorValue::Unsigned(index as u128))),
+            "served" => Boolean(*served)
+        },
+        External(name, start, length, served) => "gts-external-read" {
+            "digest" => Bytes(&name.digest), "extent" => ByteCount(u128::from(name.length)),
+            "start" => Unsigned(u128::from(*start)), "length" => ByteCount(u128::from(*length)),
+            "served" => Boolean(*served)
+        }
+    }
+}
+
 /// The caller-resolved source of a physical range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotStorage {
@@ -178,10 +208,12 @@ where
 
     fn load(
         &mut self,
-        at: SnapshotOccurrence,
+        locator: SnapshotMember,
         limits: SnapshotBounds,
         usage: &mut SnapshotTraffic,
+        mut trace: Option<&mut Vec<ObjectRead>>,
     ) -> Result<Held, SnapshotError> {
+        let at = locator.frame;
         if at.encoded == 0
             || at
                 .start
@@ -193,10 +225,18 @@ where
         if at.encoded > limits.per_encoded_frame {
             return Err(SnapshotError::Capacity);
         }
+        if let Some(log) = trace.as_deref_mut() {
+            log.try_reserve(1)?;
+        }
         let preceding = *usage;
         usage.admit(limits, at.decoded)?;
         let mut read = |off, out: &mut [u8]| (self.read)(SnapshotStorage::Carrier, off, out);
         let raw = read.range(at.start, at.encoded, limits, usage);
+        if let Some(log) = trace
+            && usage.requests > preceding.requests
+        {
+            log.push(ObjectRead::Carrier(locator, raw.is_ok()));
+        }
         if raw.is_err() && usage.requests == preceding.requests {
             *usage = preceding;
         }
@@ -250,6 +290,7 @@ where
         length: u64,
         limits: SnapshotBounds,
         usage: &mut SnapshotTraffic,
+        mut trace: Option<&mut Vec<ObjectRead>>,
     ) -> Result<Vec<u8>, SnapshotError> {
         let record = decl.record(self.declaration.member)?;
         let end = start + length;
@@ -261,7 +302,17 @@ where
                 }
                 let mut read =
                     |off, out: &mut [u8]| (self.read)(SnapshotStorage::External(*name), off, out);
-                read.range(start, length, limits, usage)
+                if let Some(log) = trace.as_deref_mut() {
+                    log.try_reserve(1)?;
+                }
+                let preceding = usage.requests;
+                let result = read.range(start, length, limits, usage);
+                if let Some(log) = trace
+                    && usage.requests > preceding
+                {
+                    log.push(ObjectRead::External(*name, start, length, result.is_ok()));
+                }
+                result
             }
             Record::Unit {
                 blob: true, name, ..
@@ -290,7 +341,7 @@ where
                     } else {
                         if self.last.as_ref().is_none_or(|last| last.at != at.frame) {
                             self.last = None;
-                            self.last = Some(self.load(at.frame, limits, usage)?);
+                            self.last = Some(self.load(at, limits, usage, trace.as_deref_mut())?);
                         }
                         self.last.as_ref().ok_or(SnapshotError::Structure)?
                     };
@@ -321,6 +372,17 @@ where
         limits: SnapshotBounds,
         usage: &mut SnapshotTraffic,
     ) -> Result<Vec<u8>, SnapshotError> {
+        self.range_recorded(start, length, limits, usage, None)
+    }
+
+    fn range_recorded(
+        &mut self,
+        start: u64,
+        length: u64,
+        limits: SnapshotBounds,
+        usage: &mut SnapshotTraffic,
+        mut trace: Option<&mut Vec<ObjectRead>>,
+    ) -> Result<Vec<u8>, SnapshotError> {
         let end = start
             .checked_add(length)
             .filter(|&n| n <= self.object.length)
@@ -334,9 +396,9 @@ where
         let declaration = if let Some(d) = self.declared.take() {
             d
         } else {
-            self.load(self.declaration.frame, limits, usage)?
+            self.load(self.declaration, limits, usage, trace.as_deref_mut())?
         };
-        let result = self.slice(&declaration, start, length, limits, usage);
+        let result = self.slice(&declaration, start, length, limits, usage, trace);
         self.declared = Some(declaration);
         let bytes = result?;
         if bytes.len() as u64 != length

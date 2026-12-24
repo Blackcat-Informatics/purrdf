@@ -3,11 +3,12 @@
 
 //! Rule identities use the existing SHACL model codec and algebra token walk.
 
-use super::ir::{Element, IrRuleBody, PatternTerm, RuleSet, Scheduling, TriplePattern};
+use super::ir::{Aggregate, Element, IrRuleBody, PatternTerm, RuleSet, Scheduling, TriplePattern};
 use purrdf_hash::{blake3::Hasher, hex::Digest32};
 use purrdf_lex::allocation::{Memory, Resident};
 
-const PROGRAM: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-program/v1");
+const GUARD: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-guard/v2");
+const PROGRAM: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/rule-program/v2");
 
 struct Encoder(Hasher);
 impl Encoder {
@@ -17,8 +18,13 @@ impl Encoder {
     fn count(&mut self, count: usize) {
         self.field(&(count as u64).to_le_bytes());
     }
-    fn pattern(&mut self, pattern: &TriplePattern) {
-        let mut pending = vec![&pattern.object, &pattern.predicate, &pattern.subject];
+    fn pattern(
+        &mut self,
+        pattern: &TriplePattern,
+    ) -> Result<(), purrdf_lex::allocation::StorageError> {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut pending = memory.collect(pattern.positions().into_iter().rev())?;
         while let Some(term) = pending.pop() {
             match term {
                 PatternTerm::Variable(name) => {
@@ -31,14 +37,15 @@ impl Encoder {
                 }
                 PatternTerm::Term(term) => {
                     self.field(b"term");
-                    self.field(term.to_string().as_bytes());
+                    self.field(term.try_spelling()?.as_bytes());
                 }
                 PatternTerm::Triple(triple) => {
                     self.field(b"triple");
-                    pending.extend([&triple.object, &triple.predicate, &triple.subject]);
+                    memory.extend(&mut pending, triple.positions().into_iter().rev())?;
                 }
             }
         }
+        Ok(())
     }
     fn expression(
         &mut self,
@@ -53,12 +60,14 @@ impl Encoder {
     }
     fn elements(&mut self, elements: &[Element]) -> Result<(), crate::error::ShapesError> {
         self.count(elements.len());
-        let mut pending: Vec<_> = elements.iter().rev().collect();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut pending = memory.collect(elements.iter().rev())?;
         while let Some(element) = pending.pop() {
             match element {
                 Element::Pattern(pattern) => {
                     self.field(b"pattern");
-                    self.pattern(pattern);
+                    self.pattern(pattern)?;
                 }
                 Element::Filter(expression) => {
                     self.field(b"filter");
@@ -76,12 +85,57 @@ impl Encoder {
                     self.field(b"negation");
                     self.field(&[u8::from(*data)]);
                     self.count(elements.len());
-                    pending.extend(elements.iter().rev());
+                    memory.extend(&mut pending, elements.iter().rev())?;
+                }
+                Element::Group(group) => {
+                    self.field(b"group");
+                    self.count(group.keys.len());
+                    for key in &group.keys {
+                        self.field(key.as_bytes());
+                    }
+                    self.count(group.assignments.len());
+                    for (target, aggregate) in &group.assignments {
+                        self.field(target.as_bytes());
+                        self.field(match aggregate {
+                            Aggregate::Count {
+                                distinct: false, ..
+                            } => b"count",
+                            Aggregate::Count { distinct: true, .. } => b"count-distinct",
+                            Aggregate::Min(_) => b"min",
+                            Aggregate::Max(_) => b"max",
+                            Aggregate::Sum(_) => b"sum",
+                        });
+                        self.field(aggregate.variable().unwrap_or("*").as_bytes());
+                    }
+                    self.count(group.pattern.len());
+                    memory.extend(&mut pending, group.pattern.iter().rev())?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// A guard identity includes the graph, instructions and frozen clock value.
+pub(super) fn guard(
+    element: &Element,
+    base: bool,
+    base_iri: Option<&str>,
+    now: Option<&purrdf_sparql_algebra::Literal>,
+) -> Result<String, crate::error::ShapesError> {
+    let mut encoder = Encoder(Hasher::new());
+    encoder.field(GUARD.as_bytes());
+    encoder.field(base_iri.unwrap_or_default().as_bytes());
+    encoder.field(&[u8::from(base)]);
+    if let Some(value) = now {
+        encoder.field(value.value().as_bytes());
+        encoder.field(value.datatype().as_str().as_bytes());
+    }
+    encoder.elements(std::slice::from_ref(element))?;
+    Ok(Memory::new(&mut Resident).format(&format_args!(
+        "srl-model {}",
+        Digest32::from(*encoder.0.finalize().as_bytes())
+    ))?)
 }
 
 pub(super) fn program(
@@ -95,14 +149,13 @@ pub(super) fn program(
         Scheduling::Declared => b"declared",
         Scheduling::Stratified => b"stratified",
     });
-    let producers: Vec<_> = set
-        .rules
-        .iter()
-        .filter_map(|rule| match &rule.body {
-            IrRuleBody::Shacl(producer) => Some(producer),
-            IrRuleBody::Elements(_) => None,
-        })
-        .collect();
+    let producers =
+        Memory::new(&mut Resident).collect(set.rules.iter().filter_map(
+            |rule| match &rule.body {
+                IrRuleBody::Shacl(producer) => Some(producer),
+                IrRuleBody::Elements(_) => None,
+            },
+        ))?;
     let model = crate::product::ast::encode_rule_model(shapes, &producers).map_err(|error| {
         crate::error::ShapesError::internal(format!("rule model identity: {error}"))
     })?;
@@ -148,7 +201,7 @@ pub(super) fn program(
     }
     encoder.count(set.rules.len());
     for rule in &set.rules {
-        encoder.field(rule.id.to_string().as_bytes());
+        encoder.field(rule.id.try_spelling()?.as_bytes());
         encoder.field(&rule.schedule.layer.value().to_bits().to_le_bytes());
         encoder.field(&rule.schedule.order.value().to_bits().to_le_bytes());
         encoder.field(&[u8::from(rule.schedule.run_once)]);
@@ -160,10 +213,16 @@ pub(super) fn program(
             IrRuleBody::Shacl(_) => encoder.field(b"shacl"),
             IrRuleBody::Elements(rule) => {
                 encoder.field(b"elements");
+                encoder.field(
+                    rule.base_iri
+                        .as_ref()
+                        .map_or("", purrdf_sparql_algebra::NamedNode::as_str)
+                        .as_bytes(),
+                );
                 encoder.field(&[u8::from(rule.data)]);
                 encoder.count(rule.head.len());
                 for pattern in &rule.head {
-                    encoder.pattern(pattern);
+                    encoder.pattern(pattern)?;
                 }
                 encoder.elements(&rule.body)?;
             }
@@ -172,7 +231,7 @@ pub(super) fn program(
     encoder.count(set.data.len());
     for triple in &set.data {
         for term in triple {
-            encoder.field(term.to_string().as_bytes());
+            encoder.field(term.try_spelling()?.as_bytes());
         }
     }
     if dataset_law != crate::rules::RuleDatasetLaw::Legacy {

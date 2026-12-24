@@ -37,12 +37,30 @@ pub struct SourceRestriction {
     pub locations: usize,
 }
 
+impl StructuredError for crate::v2::SummaryClaim {
+    purrdf_hash::error_visit! {
+        Verified=>"gts-summary-verified"{},
+        Unverified=>"gts-summary-unverified"{},
+        Contradicted=>"gts-summary-contradicted"{},
+    }
+}
+
+impl StructuredError for crate::v2::SummaryLaw {
+    purrdf_hash::error_visit! {
+        Candidate=>"gts-summary-candidate"{},
+        ExclusionAttested=>"gts-summary-exclusion-attested"{},
+    }
+}
+
 impl StructuredError for SourceRestriction {
     purrdf_hash::error_visit! {
         @record self { index, signer, locations } => "gts-source-restriction" {
             "segment" => Unsigned(u128::from(self.index.segment)),
             "position" => Unsigned(u128::from(self.index.position)),
             "family" => Unsigned(self.index.family as u128),
+            "revision"=>Unsigned(u128::from(self.index.revision)),
+            "law"=>Record(&self.index.law),
+            "comparison"=>Record(&self.index.comparison),
             "first_frame" => Unsigned(u128::from(self.index.first_frame)),
             "frame_count" => Unsigned(u128::from(self.index.frame_count)),
             "index" => Bytes(&self.index.identifier),

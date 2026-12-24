@@ -185,14 +185,14 @@ impl GovernorFlags {
         let stop = self
             .deadline
             .map(|budget| Arc::new(WallDeadline::after(budget)) as Arc<dyn StopSignal>);
-        from_parts(&parts, stop).map_err(|error| CliError::Usage(refusal(error)))
+        from_parts(&parts, stop).map_err(CliError::Governor)
     }
 }
 
 /// The command line's wording of a [`GovernorPartsError`], in its own flag spelling.
-fn refusal(error: GovernorPartsError) -> String {
+pub(crate) fn refusal(error: GovernorPartsError) -> String {
     match error {
-        GovernorPartsError::CeilingWithNoCeiling { dimension } => format!(
+        GovernorPartsError::CeilingWithNoCeiling { dimension, .. } => format!(
             "--no-ceiling declines every ceiling, and {} names one: drop --no-ceiling to run \
              under the ceiling, or drop the ceiling to run with none",
             ceiling_flag(dimension)
@@ -641,9 +641,12 @@ mod tests {
             }
             .to_governors()
             .expect_err("a ceiling and no ceiling contradict");
-            let CliError::Usage(message) = refused else {
-                panic!("a usage error, not {refused:?}");
-            };
+            assert_eq!(refused.exit_code(), 2);
+            assert!(matches!(
+                refused,
+                CliError::Governor(GovernorPartsError::CeilingWithNoCeiling { limit: 1, .. })
+            ));
+            let message = refused.to_string();
             assert!(
                 message.contains("--no-ceiling") && message.contains(flag),
                 "{message}"

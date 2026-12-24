@@ -4,7 +4,7 @@
 //! Falsifiable acceptance tests for the certified-projection verifier
 //! (`purrdf_core::ir::pack::certify`): [`verify_pack`] must independently
 //! reconstruct a pack's dataset,
-//! recompute its RDFC-1.0 digest, and bind it to the SOURCE dataset's own
+//! recompute its versioned digest, and bind it to the source dataset's own
 //! canonical identity — catching a tampered digest header field that the
 //! per-section SHA-256 checks [`PackView::from_bytes`] already runs cannot see,
 //! while still deferring to those section checks for section-body corruption.
@@ -21,8 +21,7 @@ use purrdf_hash::sha2::Sha256;
 
 /// A rich fixture (default + named graphs, literals with facets, blanks,
 /// triple terms, reifiers, annotations) — deliberately varied so the
-/// reconstruction path exercises every component `canon.rs` folds into the
-/// RDFC-1.0 digest (base quads, reifier bindings, statement annotations).
+/// reconstruction path exercises base quads, reifier bindings and annotations.
 fn rich_fixture() -> Arc<RdfDataset> {
     let mut b = RdfDatasetBuilder::new();
 
@@ -389,8 +388,8 @@ fn reifier_target_must_be_a_triple_before_borrowed_queries() {
 /// The header's `version` field: offset 8, four little-endian bytes.
 const VERSION_HEADER_OFFSET: usize = 8;
 
-/// A pack recorded under the earlier format version carries the RDFC-1.0 SHA-256
-/// of the dataset, and `verify_pack` recomputes it with that function. The same
+/// A version 1 pack carries the SHA-256 of the `purrdf-rdfc12` overlay.
+/// `verify_pack` recomputes it with that function. The same
 /// pack carrying the line-sequence digest under version 1 is a mismatch, so the
 /// version selects the recompute rather than being ignored.
 fn verify_pack_reads_a_version_one_pack_by_its_rdfc12_digest() {
@@ -418,7 +417,7 @@ fn verify_pack_reads_a_version_one_pack_by_its_rdfc12_digest() {
         &v1,
         &mut purrdf_core::CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None),
     )
-    .expect("a version-1 pack verifies by its RDFC-1.0 digest");
+    .expect("a version 1 pack verifies by its overlay digest");
     assert_eq!(certified.as_bytes(), &legacy_digest);
 
     let mut mislabelled = current;

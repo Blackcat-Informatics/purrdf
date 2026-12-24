@@ -1181,7 +1181,7 @@ async fn read_to_its_end(
             // it.
             Err(error) if stream.run_invalidated() => return Err(error),
             Err(error) => {
-                return ProducerStatus::failed_admitted(&error, &workspace)
+                return ProducerStatus::protocol(error, &workspace)
                     .map_err(ProtocolError::NativeFailure);
             }
         }
@@ -1198,17 +1198,14 @@ async fn read_to_its_end(
             {
                 return Err(ProtocolError::AttestationMoved {
                     stratum: stratum.as_str().to_owned(),
-                    reason: format!(
-                        "announced {announced:?} before the first row, settled {settled:?} \
-                         when the read ended"
-                    ),
+                    reason: crate::WitnessError::changed(announced, &settled, None, &workspace)?,
                 });
             }
             receipt
         }
         Err(error @ ProtocolError::NativeFailure(_)) => return Err(error),
         Err(error) => {
-            return ProducerStatus::failed_admitted(&error, &workspace)
+            return ProducerStatus::protocol(error, &workspace)
                 .map_err(ProtocolError::NativeFailure);
         }
     };

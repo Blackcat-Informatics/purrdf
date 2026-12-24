@@ -58,8 +58,7 @@ pub(super) fn check_run(
 
 fn rejected() -> DlProofError {
     DlProofError::AnswerNotCovered {
-        detail: "prepared-clash assumptions are not the requested claim's refutation premises"
-            .to_owned(),
+        detail: super::AnswerDetail(super::Answer::Premises),
     }
 }
 

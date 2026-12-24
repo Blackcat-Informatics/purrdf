@@ -1203,7 +1203,7 @@ fn a_second_calls_lookup_from_a_moved_index_is_refused_and_one_at_the_pinned_gen
         "the refusal names the stratum: {refused}"
     );
     assert!(
-        reason.contains("gen-7") && reason.contains("gen-8"),
+        reason.to_string().contains("gen-7") && reason.to_string().contains("gen-8"),
         "and both generations: {reason}"
     );
 
@@ -1430,7 +1430,7 @@ fn an_operator_that_lets_the_candidate_escape_its_calls_is_refused_beside_its_ne
         };
         assert_eq!(*basis, "membership", "{name}");
         assert!(
-            reason.contains(named),
+            reason.to_string().contains(named),
             "{name}: the refusal names why: {reason}"
         );
     }
@@ -1712,6 +1712,19 @@ fn a_supplied_basis_the_registry_does_not_declare_fails_its_own_stratum() {
                 && reason.contains("the registry declares unavailable"),
             "{stratum}: naming both declarations: {reason}"
         );
+        let failure = purrdf_testkit::error_capture::Capture::read(reason).child("cause");
+        assert_eq!(failure.code, "retrieval-lookup-alternative");
+        assert!(matches!(
+            failure.field("ordinal"),
+            purrdf_hash::error::ErrorValue::Unsigned(1)
+        ));
+        let causes = failure.records("failures");
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes[0].code, "retrieval-lookup-basis");
+        assert_ne!(
+            causes[0].child("basis").code,
+            causes[0].child("declared").code
+        );
     }
     assert!(
         counters.iter().all(|reads| reads.rows().is_empty()),
@@ -1798,7 +1811,9 @@ fn a_group_by_condition_rebinding_the_candidate_is_refused_and_its_neighbours_an
             panic!("{name}: expected NotAQuery, got {refusal:?}");
         };
         assert!(
-            reason.contains("?candidate is already in scope"),
+            reason
+                .to_string()
+                .contains("?candidate is already in scope"),
             "{name}: the parser names the rebinding: {reason}"
         );
     }
@@ -1817,7 +1832,9 @@ fn a_group_by_condition_rebinding_the_candidate_is_refused_and_its_neighbours_an
     };
     assert_eq!(*basis, "membership");
     assert!(
-        reason.contains("a computed BIND, SELECT expression or GROUP BY condition"),
+        reason
+            .to_string()
+            .contains("a computed BIND, SELECT expression or GROUP BY condition"),
         "the refusal names the computed column: {reason}"
     );
     // The same text with no basis declared runs, and holds the intruder: the swap is
@@ -2000,7 +2017,10 @@ fn a_union_of_calls_asks_every_branch_and_answers_as_the_full_read() {
     let UnitError::ExclusionNotRenderable { reason, .. } = &refusal else {
         panic!("expected ExclusionNotRenderable, got {refusal:?}");
     };
-    assert!(reason.contains("a UNION"), "naming the UNION: {reason}");
+    assert!(
+        reason.to_string().contains("a UNION"),
+        "naming the UNION: {reason}"
+    );
 
     // Every alternative, not any: the other producer's first candidate. The
     // `"everything"` branch names nothing — its FILTER drops every row, which keeps

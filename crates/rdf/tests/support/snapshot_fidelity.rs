@@ -15,7 +15,7 @@ pub(super) fn cases(file: &str) -> Value {
     purrdf_lex::json::read(&std::fs::read_to_string(base.join(file)).unwrap()).unwrap()
 }
 
-pub(super) fn project(case: &Value, variant: ProjectionVariant) -> SnapshotProjection {
+pub(super) fn project(case: &Value, variant: ProjectionVariant) -> (SnapshotProjection, [u8; 32]) {
     let name = case["input_file"]
         .as_str()
         .unwrap()
@@ -72,12 +72,13 @@ pub(super) fn project(case: &Value, variant: ProjectionVariant) -> SnapshotProje
             capacity["labelled_bytes_per_read"].as_u64().unwrap(),
         )
     };
-    graph
+    let projection = graph
         .snapshot_projection(
             purrdf_hash::hex::decode_32(state).unwrap(),
             variant,
             Limit::new(units),
             &mut LabellingCapacity::new(lines, size),
         )
-        .unwrap()
+        .unwrap();
+    (projection, *purrdf_hash::blake3::hash(&bytes).as_bytes())
 }

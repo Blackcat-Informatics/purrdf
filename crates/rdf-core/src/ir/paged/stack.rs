@@ -154,6 +154,8 @@ pub enum PagedStackError {
     Storage(purrdf_lex::allocation::StorageError),
     /// Invalid RDF row or head declaration.
     Invalid(RdfDiagnostic),
+    /// The mutable stack head contains an invalid IRI or failed storage admission.
+    HeadIri(purrdf_iri::IriReadError),
     /// Sealed metadata construction failed.
     Freeze(PagedFreezeError),
     /// Effective membership could not be established.
@@ -172,6 +174,7 @@ impl std::fmt::Display for PagedStackError {
         match self {
             Self::Storage(error) => error.fmt(f),
             Self::Invalid(e) => write!(f, "invalid stack head: {e}"),
+            Self::HeadIri(e) => write!(f, "invalid stack head: {e}"),
             Self::Freeze(e) => write!(f, "stack metadata construction: {e}"),
             Self::Read(e) => write!(f, "stack membership: {e}"),
             Self::Seal(e) => write!(f, "stack head seal: {e}"),
@@ -186,6 +189,7 @@ impl std::error::Error for PagedStackError {
         match self {
             Self::Storage(error) => Some(error),
             Self::Invalid(error) => Some(error),
+            Self::HeadIri(error) => Some(error),
             Self::Freeze(error) => Some(error),
             Self::Read(error) => Some(error),
             Self::Seal(error) => Some(error),
@@ -291,16 +295,7 @@ impl PagedStack {
 
     fn check_sources(layers: &[Layer]) -> Result<(), PagedStackError> {
         for (source, layer) in layers.iter().enumerate() {
-            layer
-                .dataset
-                .provider
-                .check_snapshot(layer.dataset.generation(), layer.dataset.page_count())
-                .map_err(|error| {
-                    PagedStackError::Read(PagedQueryError::SourceSnapshot {
-                        source: source as u64,
-                        error: Box::new(error),
-                    })
-                })?;
+            check_source(source, &layer.dataset).map_err(PagedStackError::Read)?;
         }
         Ok(())
     }
@@ -320,10 +315,7 @@ impl PagedStack {
         if !self.head.is_empty() || !self.removals.is_empty() || !self.graphs.is_empty() {
             return Err(PagedStackError::PendingHead);
         }
-        dataset
-            .provider
-            .check_snapshot(dataset.generation(), dataset.page_count())
-            .map_err(PagedStackError::Read)?;
+        check_source(self.layers.len(), &dataset).map_err(PagedStackError::Read)?;
         let mut normalized = BTreeSet::new();
         for row in removals {
             normalized.insert(normalize_row(&row)?);
@@ -437,12 +429,9 @@ impl PagedStack {
                 .map_err(PagedStackError::Invalid)?,
         );
         for row in &self.head {
-            mutation.insert(row.clone()).map_err(|e| {
-                PagedStackError::Read(PagedQueryError::InvalidData {
-                    page: PageId(0),
-                    message: e.to_string(),
-                })
-            })?;
+            mutation
+                .insert(row.clone())
+                .map_err(PagedStackError::HeadIri)?;
         }
         let head = mutation.freeze().map_err(PagedStackError::Invalid)?;
         if self.graphs.is_empty() {
@@ -757,6 +746,13 @@ fn normalize_row(row: &QuadValues) -> Result<QuadValues, PagedStackError> {
     })
 }
 
+fn check_source(source: usize, dataset: &PagedDataset) -> Result<(), PagedQueryError> {
+    dataset
+        .provider
+        .check_snapshot(dataset.generation(), dataset.page_count())
+        .map_err(|error| PagedQueryError::source_snapshot(source, error))
+}
+
 struct StackProvider {
     sources: Vec<Arc<PagedDataset>>,
     origins: Vec<StackPageOrigin>,
@@ -770,13 +766,7 @@ impl PageProvider for StackProvider {
     }
     fn check_snapshot(&self, _: PageGeneration, _: u64) -> Result<(), PagedQueryError> {
         for (source, dataset) in self.sources.iter().enumerate() {
-            dataset
-                .provider
-                .check_snapshot(dataset.generation(), dataset.page_count())
-                .map_err(|error| PagedQueryError::SourceSnapshot {
-                    source: source as u64,
-                    error: Box::new(error),
-                })?;
+            check_source(source, dataset)?;
         }
         Ok(())
     }
@@ -790,20 +780,14 @@ impl PageProvider for StackProvider {
             StackPageOrigin::Head => (self.sources.len() - 1, PageId(0)),
         };
         let source = &self.sources[layer];
-        let mut materialization = source.provider.materialize(original).map_err(|mut fault| {
-            fault.message = format!(
-                "source {layer}, original page {}: {}",
-                original.0, fault.message
-            );
-            fault.page = page;
-            fault
-        })?;
+        let remap = |fault| PageFault::source_page(page, layer as u64, original, fault);
+        let mut materialization = source.provider.materialize(original).map_err(remap)?;
         if materialization.generation != source.generation() {
-            return Err(PageFault::stale_generation(
-                page,
+            return Err(remap(PageFault::stale_generation(
+                original,
                 source.generation(),
                 materialization.generation,
-            ));
+            )));
         }
         materialization.generation = PageGeneration::INITIAL;
         Ok(materialization)
@@ -1501,6 +1485,7 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
 impl purrdf_hash::error::StructuredError for PagedStackError {
     purrdf_hash::error_visit! {
         Storage(cause) => "paged-stack-storage" { "cause" => Cause(cause) },
+        HeadIri(cause)=>"paged-stack-head-iri" { "cause"=>Cause(cause) },
         Invalid(cause) => "paged-stack-invalid" { "cause" => Cause(cause) },
         Freeze(cause) => "paged-stack-freeze" { "cause" => Cause(cause) },
         Read(cause) => "paged-stack-read" { "cause" => Cause(cause) },

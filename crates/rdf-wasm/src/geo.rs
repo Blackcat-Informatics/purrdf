@@ -5,7 +5,11 @@
 
 use wasm_bindgen::prelude::*;
 
-use crate::operation::{OPTIONS_CODE, coded_error};
+use crate::operation::{OPTIONS_CODE, coded_native_error};
+
+pub(crate) fn geo_error(error: &purrdf_validate::geo::GeoCallError) -> JsValue {
+    coded_native_error(&error.to_string(), OPTIONS_CODE, error)
+}
 
 /// Immutable geographic profile and scalar/batch request session.
 #[wasm_bindgen(js_name = GeoSession)]
@@ -26,7 +30,7 @@ impl GeoSession {
         let inner = profile
             .map(|text| purrdf_validate::geo::GeoSession::from_profile_str(&text))
             .transpose()
-            .map_err(|error| coded_error(&error.to_string(), OPTIONS_CODE))?
+            .map_err(|error| geo_error(&error))?
             .unwrap_or_default();
         Ok(Self { inner })
     }
@@ -41,7 +45,7 @@ impl GeoSession {
             inner: self
                 .inner
                 .point_index(request)
-                .map_err(|error| coded_error(&error.to_string(), OPTIONS_CODE))?,
+                .map_err(|error| geo_error(&error))?,
         })
     }
 
@@ -52,7 +56,7 @@ impl GeoSession {
     /// Refuses a native custom parameter without an exact decimal representation.
     pub fn profile(&self) -> Result<String, JsValue> {
         purrdf_validate::geo::profile_to_string(self.inner.profile())
-            .map_err(|error| coded_error(&error.to_string(), OPTIONS_CODE))
+            .map_err(|error| geo_error(&error))
     }
 
     /// Execute a strict version-one scalar/batch request and return its response.
@@ -96,5 +100,5 @@ fn response_text(
 ) -> Result<String, JsValue> {
     result
         .map(|(text, _)| text)
-        .map_err(|error| coded_error(&error.to_string(), OPTIONS_CODE))
+        .map_err(|error| geo_error(&error))
 }

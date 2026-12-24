@@ -407,12 +407,13 @@ impl<'a> Projector<'a> {
                     .or_insert_with(|| DocumentAccumulator::new(quad.s))
                     .set_body(body)?;
             } else if predicate == self.config.links_predicate() {
-                let _ = self.iri(quad.o).map_err(|_| {
-                    OkfError::new(format!(
-                        "OKF link object term#{} must be an IRI",
-                        quad.o.index()
-                    ))
-                })?;
+                if !matches!(self.term(quad.o)?, OwnedTerm::Iri(_)) {
+                    return Err(OkfError::term(
+                        format!("OKF link object term#{} must be an IRI", quad.o.index()),
+                        quad.o.index(),
+                        "link-object",
+                    ));
+                }
                 link_quads.push((ordinal, quad));
             } else if let Some(key) = self.config.key_for_predicate(&predicate) {
                 let key = key.to_owned();
@@ -439,7 +440,12 @@ impl<'a> Projector<'a> {
                             .plain_literal(quad.o, XSD_DATETIME, "OKF timestamp")?
                             .to_owned();
                         parse_known_xsd(&timestamp, XSD_DATETIME).map_err(|error| {
-                            OkfError::new(format!("invalid OKF timestamp `{timestamp}`: {error}"))
+                            OkfError::literal(
+                                format!("invalid OKF timestamp `{timestamp}`: {error}"),
+                                XSD_DATETIME,
+                                &timestamp,
+                                error,
+                            )
                         })?;
                         documents
                             .entry(quad.s)
@@ -778,11 +784,17 @@ impl<'a> Projector<'a> {
                 document.fields.into_iter().collect::<Object>(),
             ));
             if yaml.len() > super::MAX_OKF_FRONTMATTER_BYTES {
-                return Err(OkfError::new(format!(
-                    "`{path}` YAML frontmatter is {} bytes; limit is {}",
+                return Err(OkfError::limit(
+                    format!(
+                        "`{path}` YAML frontmatter is {} bytes; limit is {}",
+                        yaml.len(),
+                        super::MAX_OKF_FRONTMATTER_BYTES
+                    ),
+                    super::LimitResource::Bytes("frontmatter-bytes"),
+                    &path,
                     yaml.len(),
-                    super::MAX_OKF_FRONTMATTER_BYTES
-                )));
+                    super::MAX_OKF_FRONTMATTER_BYTES,
+                ));
             }
             // A document marker ends the frontmatter early, so an emitted one
             // would silently truncate the block. The guard is on the MARKER,
@@ -836,38 +848,60 @@ impl<'a> Projector<'a> {
                 } else if let Ok(value) = parsed.parse::<u64>() {
                     Ok(YamlValue::from(value))
                 } else {
-                    Err(OkfError::new(format!(
-                        "OKF integer `{parsed}` exceeds YAML's exact 64-bit numeric domain"
-                    )))
+                    Err(OkfError::number(
+                        format!(
+                            "OKF integer `{parsed}` exceeds YAML's exact 64-bit numeric domain"
+                        ),
+                        "okf-integer-range",
+                        &parsed,
+                        None,
+                    ))
                 }
             }
             XSD_DECIMAL => {
                 let parsed = canonical_xsd(lexical, datatype)?;
                 let value = parsed.parse::<f64>().map_err(|error| {
-                    OkfError::new(format!(
-                        "OKF decimal `{parsed}` is not YAML-representable: {error}"
-                    ))
+                    OkfError::decimal(
+                        format!("OKF decimal `{parsed}` is not YAML-representable: {error}"),
+                        &parsed,
+                        error,
+                    )
                 })?;
                 if !value.is_finite() {
-                    return Err(OkfError::new(format!(
-                        "OKF decimal `{parsed}` is not finite"
-                    )));
+                    return Err(OkfError::number(
+                        format!("OKF decimal `{parsed}` is not finite"),
+                        "okf-nonfinite",
+                        &parsed,
+                        None,
+                    ));
                 }
                 let yaml_lexical = decimal_lexical_from_f64(value)?;
                 let round_trip = parse_known_xsd(&yaml_lexical, XSD_DECIMAL).map_err(|error| {
-                    OkfError::new(format!(
-                        "OKF decimal `{parsed}` cannot round-trip through YAML: {error}"
-                    ))
+                    OkfError::decimal(
+                        format!("OKF decimal `{parsed}` cannot round-trip through YAML: {error}"),
+                        &parsed,
+                        error,
+                    )
                 })?;
                 let original = parse_known_xsd(&parsed, XSD_DECIMAL)?;
                 if !purrdf_xsd::value_eq(&original, &round_trip) {
-                    return Err(OkfError::new(format!(
-                        "OKF decimal `{parsed}` would lose precision in YAML"
-                    )));
+                    return Err(OkfError::number(
+                        format!("OKF decimal `{parsed}` would lose precision in YAML"),
+                        "okf-precision",
+                        &parsed,
+                        Some(yaml_lexical),
+                    ));
                 }
                 Number::from_f64(value)
                     .map(YamlValue::Number)
-                    .ok_or_else(|| OkfError::new(format!("OKF decimal `{parsed}` is not finite")))
+                    .ok_or_else(|| {
+                        OkfError::number(
+                            format!("OKF decimal `{parsed}` is not finite"),
+                            "okf-nonfinite",
+                            &parsed,
+                            None,
+                        )
+                    })
             }
             datatype if datatype == self.config.json_datatype() => {
                 let json = crate::json_number::parse_strict(
@@ -876,7 +910,15 @@ impl<'a> Projector<'a> {
                     super::MAX_OKF_YAML_DEPTH,
                 )
                 .map_err(|error| {
-                    OkfError::new(format!("invalid OKF JSON literal `{lexical}`: {error}"))
+                    OkfError::native(
+                        format!("invalid OKF JSON literal `{lexical}`: {error}"),
+                        error,
+                        |memory| {
+                            Ok(super::Context::Json {
+                                lexical: memory.string(lexical)?,
+                            })
+                        },
+                    )
                 })?;
                 let canonical = json::write_compact(&json);
                 if canonical != lexical.as_str() {
@@ -946,10 +988,14 @@ impl<'a> Projector<'a> {
 
     fn term(&self, id: TermId) -> Result<&OwnedTerm, OkfError> {
         self.terms.get(id.index()).ok_or_else(|| {
-            OkfError::new(format!(
-                "OKF writer event references undeclared term index {}",
-                id.index()
-            ))
+            OkfError::term(
+                format!(
+                    "OKF writer event references undeclared term index {}",
+                    id.index()
+                ),
+                id.index(),
+                "declaration",
+            )
         })
     }
 
@@ -959,10 +1005,11 @@ impl<'a> Projector<'a> {
 
     fn iri(&self, id: TermId) -> Result<&str, OkfError> {
         let OwnedTerm::Iri(iri) = self.term(id)? else {
-            return Err(OkfError::new(format!(
-                "OKF writer expected term#{} to be an IRI",
-                id.index()
-            )));
+            return Err(OkfError::term(
+                format!("OKF writer expected term#{} to be an IRI", id.index()),
+                id.index(),
+                "iri",
+            ));
         };
         Ok(iri)
     }
@@ -984,9 +1031,12 @@ fn canonical_xsd(lexical: &str, datatype: &str) -> Result<String, OkfError> {
     let value = parse_known_xsd(lexical, datatype)?;
     let canonical = value.canonical_lexical();
     if canonical != lexical {
-        return Err(OkfError::new(format!(
-            "OKF numeric/boolean literal `{lexical}` must use canonical `{canonical}`"
-        )));
+        return Err(OkfError::number(
+            format!("OKF numeric/boolean literal `{lexical}` must use canonical `{canonical}`"),
+            "okf-canonical",
+            lexical,
+            Some(canonical),
+        ));
     }
     Ok(canonical)
 }
@@ -994,7 +1044,12 @@ fn canonical_xsd(lexical: &str, datatype: &str) -> Result<String, OkfError> {
 fn parse_known_xsd(lexical: &str, datatype: &str) -> Result<purrdf_xsd::XsdValue, OkfError> {
     purrdf_xsd::parse_by_iri(lexical, datatype)
         .map_err(|error| {
-            OkfError::new(format!("invalid `{datatype}` literal `{lexical}`: {error}"))
+            OkfError::literal(
+                format!("invalid `{datatype}` literal `{lexical}`: {error}"),
+                datatype,
+                lexical,
+                error,
+            )
         })?
         .ok_or_else(|| OkfError::new(format!("unrecognized internal XSD datatype `{datatype}`")))
 }
@@ -1007,19 +1062,31 @@ fn validate_yaml_fields(fields: &BTreeMap<String, YamlValue>, path: &str) -> Res
         path: &str,
     ) -> Result<(), OkfError> {
         if depth > super::MAX_OKF_YAML_DEPTH {
-            return Err(OkfError::new(format!(
-                "`{path}` YAML nesting exceeds depth {}",
-                super::MAX_OKF_YAML_DEPTH
-            )));
+            return Err(OkfError::limit(
+                format!(
+                    "`{path}` YAML nesting exceeds depth {}",
+                    super::MAX_OKF_YAML_DEPTH
+                ),
+                super::LimitResource::Count("yaml-depth"),
+                path,
+                depth,
+                super::MAX_OKF_YAML_DEPTH,
+            ));
         }
         *nodes = nodes
             .checked_add(1)
             .ok_or_else(|| OkfError::new(format!("`{path}` YAML node count overflow")))?;
         if *nodes > super::MAX_OKF_YAML_NODES {
-            return Err(OkfError::new(format!(
-                "`{path}` YAML tree exceeds {} nodes",
-                super::MAX_OKF_YAML_NODES
-            )));
+            return Err(OkfError::limit(
+                format!(
+                    "`{path}` YAML tree exceeds {} nodes",
+                    super::MAX_OKF_YAML_NODES
+                ),
+                super::LimitResource::Count("yaml-nodes"),
+                path,
+                *nodes,
+                super::MAX_OKF_YAML_NODES,
+            ));
         }
         match value {
             YamlValue::Array(values) => {

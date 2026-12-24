@@ -18,18 +18,16 @@ To adopt typed configuration and other model mappings in PurRDF 5.2, see
   `nested-refinement-labelling`, version `1` (frozen specification, revision
   3.12, SHA-256
   `088cb74fba0f5f733224157ab7c3a6e06f4a3f3447edf4c01bb15cf15c58809a`).
-- The canonical document is the canonical line sequence, spelled as N-Quads 1.2.
-  Blank nodes are `_:0`, `_:1`, and so on, in decimal. `_:c14nN` no longer
-  appears in canonical output.
-- The canonical digest is the 32-byte BLAKE3 digest of the line sequence, not
-  SHA-256 of N-Quads text. It moves for every dataset, including datasets with no
-  blank node.
-- RDFC-1.0 stays a named entry point and the W3C suite passes unchanged. Use the
-  retained `purrdf-rdfc12` overlay or flat form to recompute stored 4.x digests
-  with profile version 3. Both forms preserve their 4.0.2 output bytes, including
-  DEL and C1 escapes in custom-view IRIs (see "Stored digests"). A GTS
-  compaction certificate names the function that
-  recorded its refold digests (see "Containers").
+- The default canonical document spells the statement lines as N-Quads 1.2.
+  Blank nodes use decimal labels such as `_:0` and `_:1`. The text omits empty
+  named graph declarations and non-statement records.
+- The 32-byte BLAKE3 digest covers the complete binary line sequence, including
+  empty named graph declarations. Compute it from the original dataset.
+- Use `purrdf_core::canonical_rdfc10` for standard RDFC-1.0 on its admitted
+  domain. Recompute 4.x digests with the recorded overlay or flat presentation
+  of `purrdf-rdfc12` version 3. Both preserve their 4.0.2 output bytes,
+  including DEL and C1 escapes in custom-view IRIs (see "Stored digests").
+  A GTS compaction certificate identifies its refold algorithm (see "Containers").
 - The search bound is a limit on the walk of the specification (section 8.3), a
   function of the input as given and of the bound, so every engine refuses the
   same inputs with the same fields. Refusal is the labelling's typed `limit`
@@ -623,11 +621,11 @@ These items are no longer exported from the root of `purrdf_core`, `purrdf_rdf`
 or `purrdf`. Each keeps its name, signature and 4.x behaviour under
 `purrdf_core::rdfc12` (also `purrdf_rdf::rdfc12`). For 5.0 canonical output,
 use the default-family item in the third column, which is
-exported from the crate root. Two of the functions below keep the name of a
-default-family function: `purrdf_core::try_canonicalize` and
-`purrdf_core::ir::try_canonicalize` run the labelling, while
-`purrdf_core::rdfc12::try_canonicalize` (and `purrdf_core::ir::canon::try_canonicalize`)
-runs RDFC-1.0.
+exported from the crate root. `purrdf_core::try_canonicalize` and
+`purrdf_core::ir::try_canonicalize` run nested refinement.
+`purrdf_core::rdfc12::try_canonicalize` and
+`purrdf_core::ir::canon::try_canonicalize` produce the version 3 overlay.
+Use `purrdf_core::canonical_rdfc10` for standard canonical N-Quads.
 
 | 4.x item | Returned | Default family (5.0) |
 |---|---|---|
@@ -651,9 +649,9 @@ runs RDFC-1.0.
 The functions that kept their root names (`try_canonicalize`,
 `try_canonicalize_view`, `try_canonicalize_graph_view`, `try_graph_digest_view`,
 `check_admissible`, `check_admissible_view`, `canonical_relabel` and
-`canonical_relabel_with_mapping`) now run the labelling. Their RDFC-1.0
-counterparts of the same names are under `rdfc12`. Three of them changed
-signature, and one relaxed a bound:
+`canonical_relabel_with_mapping`) run nested refinement. The corresponding
+4.x functions retain their names under `rdfc12`. Three root functions change
+signature and one accepts a broader range of views.
 
 | Root function | 4.x signature | 5.0 signature | A 4.x caller |
 |---|---|---|---|
@@ -735,7 +733,7 @@ compiling until it handles the new variant. The enums themselves keep their
 | Enum (`purrdf_core`) | New variant | A 4.x caller |
 |---|---|---|
 | `CanonOutput` | `LinesDigest`, `DocumentLinesDigest` | Add arms for both. They are the digest of the canonical line sequence, alone and together with the document and label table; the 4.x arms keep their meaning |
-| `SearchConfiguration` | `Labelling { version, selection, output }` | Add an arm. It names the labelling run, where `Rdfc { .. }` names an RDFC-1.0 run; a caller that only inspects 4.x runs can bind it with a wildcard |
+| `SearchConfiguration` | `Labelling { version, selection, output }` | Match `Labelling` for nested refinement and `Rdfc` for the versioned PurRDF profile. Current callers also match `Rdfc10 { hash, output }` for standard RDFC-1.0. |
 | `SearchEvent` | `LabellingUnit` | Add an arm. It counts the limited units of the labelling, read through `SearchWork::count(SearchEvent::LabellingUnit)`; the running total of the walk of 8.3: its total when the labelling completes, and on a refusal with `limit` its value after the charge that passed the limit, the refusal's `units` |
 
 A variant payload that changed. `CanonError` is `#[non_exhaustive]`, but a
@@ -931,8 +929,8 @@ exists; the engine raises it itself.
   same pack without the declaration; under version `1` they were equal.
 - **GTS compaction certificates.** A certificate's canonical CBOR map carries a
   `refold_canon` text field naming the function that computed its refold digests:
-  `rdfc10-sha256` (the 4.x RDFC-1.0 flat form) or `nrl1-lines-sha256` (SHA-256 of
-  the default-family canonical document). An absent field means `rdfc10-sha256`,
+  `rdfc10-sha256` (SHA-256 of the 4.x overlay) or `nrl1-lines-sha256` (SHA-256
+  of the default canonical document). An absent field means `rdfc10-sha256`,
   so every certificate written by 4.x reads unchanged (its refold digests still
   recompute), and an `rdfc10-sha256` certificate is written without the field,
   byte for byte as 4.x wrote it.
@@ -946,10 +944,8 @@ exists; the engine raises it itself.
   functions (`rdf-certificate-canon-mismatch`) and composes those that agree.
   `CompactionCertificate::from_canonical_cbor` refuses a certificate that is not
   `rdfc10-sha256` (`rdf-certificate-cbor-unexpected-canon`); read a certificate of
-  either kind with `VersionedCertificate::from_canonical_cbor`. The digest the
-  pack embeds as `stream:contentRefoldDigest` stays the RDFC-1.0 digest, because
-  the GTS wire format is governed in `gmeow-gts`; both writers author the same
-  pack bytes.
+  either kind with `VersionedCertificate::from_canonical_cbor`. Both writers
+  embed the `rdfc10-sha256` digest as `stream:contentRefoldDigest` in the pack.
 - **Segmented images.** The 5.0 writer emits format version `8` (`PURRSEG8`), whose
   source checkpoint stream holds the canonical BLAKE3 Merkle node of every
   source-directory branch of at least 32 members instead of additive prefix
@@ -971,7 +967,7 @@ exists; the engine raises it itself.
   content digests of blobs and of the manifest. They are unchanged.
 - **Embedding (PURREMB).** The `SOURCE` section records a certified RDF digest
   and the blank-node target identities carry canonical labels. Format version `1`
-  means the 4.x run: the RDFC-1.0 SHA-256 digest and `c14nN` labels. The 5.0
+  uses the 4.x profile with a SHA-256 digest and `c14nN` labels. The 5.0
   writer emits format version `2`, whose digest is the line-sequence digest and
   whose labels are the labelling's decimal labels. Nothing else in the framing or
   the sections changes. The reader accepts both versions and refuses any other,

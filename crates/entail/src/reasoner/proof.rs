@@ -100,6 +100,9 @@ const POSITIVE_SERVICE_ENCODING_TAG: Domain = Domain::new(b"purrdf-dl-positive-s
 
 pub mod causal;
 mod current;
+mod mismatch;
+use mismatch::{Answer, Receipt};
+pub use mismatch::{AnswerDetail, ReceiptDetail};
 
 /// Wire kind for [`TermValue::Iri`].
 const TERM_IRI: u8 = 0;
@@ -953,7 +956,7 @@ impl ServiceProof {
     ///
     /// # Errors
     ///
-    /// [`DlProofError::AnswerNotCovered`].
+    /// [`DlProofError::AnswerNotCovered`] on disagreement or [`DlProofError::Storage`] if the differing subjects cannot be retained.
     pub fn covers(&self, reported: &[ClaimSubject]) -> Result<(), DlProofError> {
         let canonical = |subjects: &mut Vec<&ClaimSubject>| {
             subjects.sort_by_cached_key(|subject| {
@@ -973,19 +976,19 @@ impl ServiceProof {
             .find(|(_, (stated, reported))| stated != reported)
         {
             return Err(DlProofError::AnswerNotCovered {
-                detail: format!(
-                    "the proof establishes {stated:?} where the answer reports {reported:?} \
-                     (canonical position {at})"
-                ),
+                detail: AnswerDetail(Answer::Subject {
+                    at,
+                    stated: stated.retain()?,
+                    reported: reported.retain()?,
+                }),
             });
         }
         if stated.len() != reported.len() {
             return Err(DlProofError::AnswerNotCovered {
-                detail: format!(
-                    "the proof establishes {} claims and the answer reports {}",
-                    stated.len(),
-                    reported.len()
-                ),
+                detail: AnswerDetail(Answer::Count {
+                    stated: stated.len(),
+                    reported: reported.len(),
+                }),
             });
         }
         Ok(())
@@ -1001,6 +1004,7 @@ impl ServiceProof {
     /// # Errors
     ///
     /// [`DlProofError::AnswerNotCovered`] for a different subject, verdict or claim count.
+    /// [`DlProofError::Storage`] if the judgement cannot be retained.
     pub fn covers_verdict(
         &self,
         subject: &ClaimSubject,
@@ -1013,9 +1017,15 @@ impl ServiceProof {
             return Ok(());
         }
         Err(DlProofError::AnswerNotCovered {
-            detail: format!(
-                "the proof's signed judgement does not report {subject:?} as {verdict:?}"
-            ),
+            detail: AnswerDetail(Answer::Verdict {
+                subject: subject.retain()?,
+                actual: match self.claims.as_slice() {
+                    [claim] => Some((claim.subject().retain()?, claim.verdict())),
+                    _ => None,
+                },
+                verdict,
+                claims: self.claims.len(),
+            }),
         })
     }
 
@@ -1149,7 +1159,9 @@ impl ServiceProof {
                         index,
                         None,
                         crate::owl_dl::proof::source::causal::CausalSupportKind::Recording,
-                        "the selected run has no recorded native proof".to_owned(),
+                        crate::owl_dl::proof::source::causal::CausalSupportDetail(
+                            crate::owl_dl::proof::source::causal::Failure::Recording,
+                        ),
                     ));
                 }
                 // A run past the recording ceiling is accounted for but not traced. Never
@@ -1159,11 +1171,11 @@ impl ServiceProof {
             };
             if proof.answer() != run.answer {
                 return Err(DlProofError::AnswerNotCovered {
-                    detail: format!(
-                        "run {index} states answer {} but its trace is bound to {}",
-                        run.answer.as_str(),
-                        proof.answer().as_str()
-                    ),
+                    detail: AnswerDetail(Answer::Run {
+                        index,
+                        stated: run.answer,
+                        bound: proof.answer(),
+                    }),
                 });
             }
             if causal.is_some()
@@ -1213,7 +1225,9 @@ impl ServiceProof {
                             index,
                             None,
                             crate::owl_dl::proof::source::causal::CausalSupportKind::Undecided,
-                            "the selected run is undecided".to_owned(),
+                            crate::owl_dl::proof::source::causal::CausalSupportDetail(
+                                crate::owl_dl::proof::source::causal::Failure::Undecided,
+                            ),
                         ));
                     }
                     let assumptions = Assumptions {
@@ -1253,29 +1267,30 @@ impl ServiceProof {
 
     /// Check that every claim names a basis whose run exists and answers the right way.
     fn check_claims(&self, checks: &mut CheckReport) -> Result<(), DlProofError> {
-        let dangling = |detail: String| DlProofError::AnswerNotCovered { detail };
+        let dangling = |reason| DlProofError::AnswerNotCovered {
+            detail: AnswerDetail(reason),
+        };
         for (at, claim) in self.claims.iter().enumerate() {
             let expect = |run: usize, answer: ProofAnswer| {
                 let recorded = self
                     .runs
                     .get(run)
-                    .ok_or_else(|| {
-                        dangling(format!("claim {at} names run {run}, which is absent"))
-                    })?
+                    .ok_or_else(|| dangling(Answer::Absent { at, run }))?
                     .answer;
                 if recorded == answer {
                     return Ok(());
                 }
-                Err(dangling(format!(
-                    "claim {at} rests on run {run} answering {}, but that run answered {}",
-                    answer.as_str(),
-                    recorded.as_str()
-                )))
+                Err(dangling(Answer::Basis {
+                    at,
+                    run,
+                    expected: answer,
+                    recorded,
+                }))
             };
             match claim.basis {
                 ClaimBasis::ClosedRefutation { ref runs } => {
                     if runs.is_empty() {
-                        return Err(dangling(format!("claim {at} is refuted by no run at all")));
+                        return Err(dangling(Answer::Empty { at }));
                     }
                     for &run in runs {
                         expect(run, ProofAnswer::Inconsistent)?;
@@ -1319,44 +1334,37 @@ impl ServiceProof {
         certificate: Option<&DlCertificate>,
         checks: &mut CheckReport,
     ) -> Result<(), DlProofError> {
-        let mismatch = |detail: String| DlProofError::ReceiptMismatch { detail };
+        let mismatch = |reason| DlProofError::ReceiptMismatch {
+            detail: ReceiptDetail(reason),
+        };
         let undecided = self
             .runs
             .iter()
             .position(|run| run.answer == ProofAnswer::Undecided);
         let Some(receipt) = self.receipt.as_ref() else {
             if let Some(run) = undecided {
-                return Err(mismatch(format!(
-                    "run {run} did not decide, and the proof carries no stopping receipt"
-                )));
+                return Err(mismatch(Receipt::Missing { run }));
             }
             // A decided answer must also carry a COMPLETE trace: a truncated recording is a
             // trace with a hole in it, and presenting one beside a decided answer is exactly
             // the overclaim this check exists for.
             if self.truncated {
-                return Err(mismatch(
-                    "every run decided, but the recording was truncated, so the trace beside \
-                     the answer is partial"
-                        .to_owned(),
-                ));
+                return Err(mismatch(Receipt::Truncated));
             }
             checks.attest(1);
             return Ok(());
         };
         // THE RUN THAT STOPPED is a fact about the search, not a slot a forger fills: it has to
         // be a run this proof carries, and it has to be one that did not decide.
-        let run = self.runs.get(receipt.run).ok_or_else(|| {
-            mismatch(format!(
-                "the receipt names run {}, which is absent",
-                receipt.run
-            ))
-        })?;
+        let run = self
+            .runs
+            .get(receipt.run)
+            .ok_or_else(|| mismatch(Receipt::Absent { run: receipt.run }))?;
         if run.answer != ProofAnswer::Undecided {
-            return Err(mismatch(format!(
-                "the receipt names run {} as the one that stopped, but that run answered {}",
-                receipt.run,
-                run.answer.as_str()
-            )));
+            return Err(mismatch(Receipt::Decided {
+                run: receipt.run,
+                answer: run.answer,
+            }));
         }
         // THE RECEIPT IS THE CERTIFICATE'S, READING FOR READING.
         //
@@ -1366,125 +1374,96 @@ impl ServiceProof {
         // derived cause honest rather than self-certifying — a receipt free to state a budget
         // of its own could widen the one it claims to have exhausted until the claim was
         // unfalsifiable.
-        let certificate = certificate.ok_or_else(|| {
-            mismatch(
-                "the proof carries a stopping receipt, and no certificate accompanies it for \
-                 the receipt to be a receipt of"
-                    .to_owned(),
-            )
-        })?;
-        if receipt.schema_obstruction != certificate.schema_obstruction() {
-            return Err(mismatch(
-                "schema-preparation obstruction differs from the original certificate".to_owned(),
-            ));
+        let certificate = certificate.ok_or_else(|| mismatch(Receipt::MissingCertificate))?;
+        let reported = certificate.schema_obstruction();
+        if receipt.schema_obstruction != reported {
+            return Err(mismatch(Receipt::Obstruction {
+                stated: receipt.schema_obstruction,
+                reported,
+            }));
         }
-        let bounded: Vec<String> = certificate
+        let reported = certificate.completeness();
+        if reported != DlCompleteness::BudgetExhausted {
+            return Err(mismatch(Receipt::Completeness {
+                stated: DlCompleteness::BudgetExhausted,
+                reported,
+            }));
+        }
+        for (field, stated, reported) in [
+            ("round cap", receipt.budget, certificate.budget()),
+            ("work cap", receipt.work_budget, certificate.work_budget()),
+            ("round total", receipt.session_steps, certificate.steps()),
+            ("work total", receipt.session_work, certificate.work()),
+            ("decision count", receipt.decisions, certificate.decisions()),
+            ("node peak", receipt.peak_nodes, certificate.peak_nodes()),
+            (
+                "disjunction count",
+                receipt.disjunctions,
+                certificate.disjunctions(),
+            ),
+            ("depth peak", receipt.peak_depth, certificate.peak_depth()),
+        ] {
+            if stated != reported {
+                return Err(mismatch(Receipt::Reading {
+                    field,
+                    stated,
+                    reported,
+                }));
+            }
+        }
+        if receipt.stopped != certificate.stopped() {
+            return Err(mismatch(Receipt::Cancelled {
+                stated: receipt.stopped,
+                reported: certificate.stopped(),
+            }));
+        }
+        let bounded = certificate
             .boundaries()
             .iter()
-            .map(|boundary| boundary.construct().as_str().to_owned())
-            .collect();
-        let stated = [
-            (
-                "the completeness".to_owned(),
-                DlCompleteness::BudgetExhausted.to_string(),
-            ),
-            ("the round cap".to_owned(), receipt.budget.to_string()),
-            ("the work cap".to_owned(), receipt.work_budget.to_string()),
-            (
-                "the round total".to_owned(),
-                receipt.session_steps.to_string(),
-            ),
-            (
-                "the work total".to_owned(),
-                receipt.session_work.to_string(),
-            ),
-            (
-                "the decision count".to_owned(),
-                receipt.decisions.to_string(),
-            ),
-            ("the node peak".to_owned(), receipt.peak_nodes.to_string()),
-            (
-                "the disjunction count".to_owned(),
-                receipt.disjunctions.to_string(),
-            ),
-            ("the depth peak".to_owned(), receipt.peak_depth.to_string()),
-            (
-                "the cancellation flag".to_owned(),
-                receipt.stopped.to_string(),
-            ),
-            ("the boundary set".to_owned(), receipt.boundaries.join(",")),
-        ];
-        let reported = [
-            (
-                "the completeness".to_owned(),
-                certificate.completeness().to_string(),
-            ),
-            ("the round cap".to_owned(), certificate.budget().to_string()),
-            (
-                "the work cap".to_owned(),
-                certificate.work_budget().to_string(),
-            ),
-            (
-                "the round total".to_owned(),
-                certificate.steps().to_string(),
-            ),
-            ("the work total".to_owned(), certificate.work().to_string()),
-            (
-                "the decision count".to_owned(),
-                certificate.decisions().to_string(),
-            ),
-            (
-                "the node peak".to_owned(),
-                certificate.peak_nodes().to_string(),
-            ),
-            (
-                "the disjunction count".to_owned(),
-                certificate.disjunctions().to_string(),
-            ),
-            (
-                "the depth peak".to_owned(),
-                certificate.peak_depth().to_string(),
-            ),
-            (
-                "the cancellation flag".to_owned(),
-                certificate.stopped().to_string(),
-            ),
-            ("the boundary set".to_owned(), bounded.join(",")),
-        ];
-        if let Some((name, mine, theirs)) =
-            stated
-                .iter()
-                .zip(&reported)
-                .find_map(|((name, mine), (_, theirs))| {
-                    (mine != theirs).then_some((name, mine, theirs))
-                })
+            .map(|boundary| boundary.construct().as_str());
+        if !receipt
+            .boundaries
+            .iter()
+            .map(String::as_str)
+            .eq(bounded.clone())
         {
-            return Err(mismatch(format!(
-                "the receipt states {name} as {mine}, and the certificate reports {theirs}"
-            )));
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            let mut stated = Vec::new();
+            for value in &receipt.boundaries {
+                let value = memory.string(value)?;
+                memory.push(&mut stated, value)?;
+            }
+            return Err(mismatch(Receipt::Boundaries {
+                stated,
+                reported: memory.collect(bounded)?,
+            }));
         }
         // A run's own cost cannot exceed the whole service's.
         if receipt.steps > receipt.session_steps || receipt.work > receipt.session_work {
-            return Err(mismatch(
-                "the stopped run states a cost larger than the whole service's".to_owned(),
-            ));
+            return Err(mismatch(Receipt::Cost {
+                steps: receipt.steps,
+                work: receipt.work,
+                session_steps: receipt.session_steps,
+                session_work: receipt.session_work,
+            }));
         }
         // THE PARTIAL TRACE IS THE REAL RECORDED PREFIX. A receipt that claims more branch
         // points or clashes than the trace carries is describing a search that did not happen.
         if let Some(proof) = run.proof.as_ref() {
             if receipt.branches_reached != proof.branches().len() {
-                return Err(mismatch(format!(
-                    "the receipt states {} branch points reached, and the trace carries {}",
-                    receipt.branches_reached,
-                    proof.branches().len()
-                )));
+                return Err(mismatch(Receipt::Trace {
+                    field: "branch points reached",
+                    stated: receipt.branches_reached,
+                    recorded: proof.branches().len(),
+                }));
             }
             if receipt.clashes_found != proof.clashes().len() {
-                return Err(mismatch(format!(
-                    "the receipt states {} clashes found, and the trace carries {}",
-                    receipt.clashes_found,
-                    proof.clashes().len()
-                )));
+                return Err(mismatch(Receipt::Trace {
+                    field: "clashes found",
+                    stated: receipt.clashes_found,
+                    recorded: proof.clashes().len(),
+                }));
             }
             checks.attest(2);
         } else {
@@ -2966,7 +2945,7 @@ mod tests {
         decoded
             .covers_verdict(&ClaimSubject::Consistent, Verdict::True)
             .expect("same judgement");
-        decoded
+        let error = decoded
             .covers_verdict(
                 &ClaimSubject::ClassSatisfiable {
                     class: TermValue::iri(EX_CAT),
@@ -2974,6 +2953,11 @@ mod tests {
                 Verdict::True,
             )
             .expect_err("a true judgement about another subject is not covered");
+        drop(decoded);
+        let detail = purrdf_testkit::error_capture::Capture::read(&error).child("detail");
+        assert_eq!(detail.child("subject").child("class").code, "rdf-term-iri");
+        assert_eq!(detail.child("actual_subject").code, "owl-claim-consistent");
+        assert_eq!(detail.child("actual_verdict").code, "owl-verdict-true");
     }
 
     /// A BOOLEAN answer binds through [`verdict_claims`]: a `True` reports its claim, and a
@@ -3217,7 +3201,17 @@ mod tests {
             .expect("the fixture establishes subsumptions");
         proof.claims.remove(last);
         match proof.covers(&reported) {
-            Err(DlProofError::AnswerNotCovered { .. }) => {}
+            Err(error @ DlProofError::AnswerNotCovered { .. }) => {
+                use purrdf_hash::error::ErrorValue;
+                let detail = purrdf_testkit::error_capture::Capture::read(&error).child("detail");
+                assert_eq!(detail.code, "owl-claim-count");
+                assert!(
+                    matches!(detail.field("stated"),ErrorValue::Unsigned(count) if count+1==reported.len() as u128)
+                );
+                assert!(
+                    matches!(detail.field("reported"),ErrorValue::Unsigned(count) if count==reported.len() as u128)
+                );
+            }
             other => panic!("a reported subsumption with nothing behind it: {other:?}"),
         }
     }
@@ -3638,7 +3632,7 @@ mod tests {
         let receipt = proof.receipt.as_mut().expect("undecided");
         // The honest receipt reports steps == budget == 0. Widening the cap without moving the
         // counter is exactly "a budget that was not exhausted".
-        receipt.budget = 4_096;
+        receipt.budget = u64::MAX;
         let question = Question::Consistency;
         let ctx = context(&ontology, &question);
         match proof.verify(
@@ -3648,7 +3642,19 @@ mod tests {
             &ctx,
             &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
         ) {
-            Err(DlProofError::ReceiptMismatch { .. }) => {}
+            Err(error @ DlProofError::ReceiptMismatch { .. }) => {
+                use purrdf_hash::error::ErrorValue;
+                let detail = purrdf_testkit::error_capture::Capture::read(&error).child("detail");
+                assert_eq!(detail.code, "owl-receipt-reading");
+                assert!(matches!(
+                    detail.field("field"),
+                    ErrorValue::Code("round cap")
+                ));
+                assert!(
+                    matches!(detail.field("stated"),ErrorValue::Unsigned(value) if value==u128::from(u64::MAX))
+                );
+                assert!(matches!(detail.field("reported"), ErrorValue::Unsigned(0)));
+            }
             other => panic!("an unreached cap is not a stopping reason: {other:?}"),
         }
     }
