@@ -901,9 +901,9 @@ export class Dataset implements Iterable<Quad> {
    */
   bindExecutionReceipt(receiptJson: string): string;
   /**
-   * Canonical N-Quads of the dataset (the canonical line
-   * sequence of the nested-refinement labelling, with decimal blank-node
-   * labels).
+   * Canonical N-Quads of the statements, with decimal blank-node labels.
+   * Empty named graphs have no N-Quads representation. Equal strings
+   * can therefore describe different datasets.
    *
    * Throws when canonicalization refuses the dataset — the labelling's typed
    * `input`, `graph`, `width` or `limit` refusal, the last when the caller's
@@ -912,6 +912,7 @@ export class Dataset implements Iterable<Quad> {
    * module.
    */
   canonicalize(canonicalSearch: string, cancel?: CancellationToken): CanonicalResult<string>;
+  /** Compare the complete datasets under one blank-node relabeling, including remembered empty named graphs. */
   isomorphic(other: Dataset, canonicalSearch: string, cancel?: CancellationToken): CanonicalResult<boolean>;
   toStream(): AsyncIterableIterator<Quad>;
   [Symbol.iterator](): IterableIterator<Quad>;

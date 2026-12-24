@@ -27,12 +27,16 @@ impl Admission<'_> {
         let result = || {
             let text = std::str::from_utf8(self.source.bytes)
                 .map_err(|error| crate::native_codecs::stream::utf8_error(&error, 0))?;
-            let offset = if let Some(options) = self.source.yaml {
-                yaml_offset(text, options, self.root, value)?
-            } else {
-                json_offset(text, self.root, value)?
+            let Some(options) = self.source.yaml else {
+                return Ok(production.in_source(text, json_offset(text, self.root, value)?));
             };
-            Ok(production.in_source(text, offset))
+            let position = yaml_position(text, options, self.root, value)?;
+            Ok(production
+                .at(
+                    u64::try_from(position.line).unwrap_or(u64::MAX),
+                    u32::try_from(position.column).unwrap_or(u32::MAX),
+                )
+                .into())
         };
         result().unwrap_or_else(std::convert::identity)
     }
@@ -129,12 +133,12 @@ fn json_offset(source: &str, root: &Value, target: &Value) -> Result<usize, RdfD
     }
 }
 
-fn yaml_offset(
+fn yaml_position(
     source: &str,
     options: YamlLdOptions,
     root: &Value,
     target: &Value,
-) -> Result<usize, RdfDiagnostic> {
+) -> Result<yaml::Position, RdfDiagnostic> {
     use purrdf_lex::allocation::{Memory, Resident};
     let stream =
         yaml::read_syntax_stream_with(source, options.syntax, yaml::SyntaxKeyPolicy::Deferred)
@@ -150,24 +154,24 @@ fn yaml_offset(
     for (doc, value) in stream.documents().iter().zip(roots) {
         memory.push(&mut pending, (doc.root, value))?;
     }
+    let resolved = |id| {
+        stream
+            .resolve_alias(id)
+            .and_then(|target| stream.node(target))
+            .ok_or_else(missing)
+    };
     while let Some((id, value)) = pending.pop() {
-        let node = stream.node(id).ok_or_else(missing)?;
-        match (&node.kind, value) {
-            (yaml::NodeKind::Alias { target, .. }, _) => {
-                memory.push(&mut pending, (*target, value))?;
-            }
+        match (&resolved(id)?.kind, value) {
             (yaml::NodeKind::Mapping { entries, .. }, Value::Object(object)) => {
                 for entry in entries {
-                    let mut key = stream.node(entry.key).ok_or_else(missing)?;
-                    while let yaml::NodeKind::Alias { target, .. } = &key.kind {
-                        key = stream.node(*target).ok_or_else(missing)?;
-                    }
-                    let yaml::NodeKind::Scalar(name) = &key.kind else {
+                    let yaml::NodeKind::Scalar(name) = &resolved(entry.key)?.kind else {
                         return Err(missing());
                     };
                     let child = object.get(&name.text).ok_or_else(missing)?;
                     if std::ptr::eq(child, target) {
-                        return Ok(key.span.start);
+                        // The anchor supplies the name. Diagnose the use of that name here.
+                        let key = stream.node(entry.key).ok_or_else(missing)?;
+                        return stream.position(key.span.start).ok_or_else(missing);
                     }
                     memory.push(&mut pending, (entry.value, child))?;
                 }

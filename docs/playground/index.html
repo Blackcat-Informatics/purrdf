@@ -116,9 +116,9 @@
       <!-- ROUND-TRIP -->
       <section id="pane-roundtrip" class="pane" role="tabpanel" aria-labelledby="tab-roundtrip" hidden>
         <h2 data-zh-text="往返转换与差异比较">Round-trip &amp; differential</h2>
-        <p class="muted" data-zh-html="并排显示当前图的各种序列化格式。规范化逐行 N-Quads 形式是图的确定性标识。">
-          Render the current graph in all nine serialize formats side-by-side. The
-          canonical line-sequence N-Quads form is the graph's deterministic identity.
+        <p class="muted" data-zh-text="并排比较各种序列化格式。往返转换标记会检查整个数据集，包括空命名图。规范化 N-Quads 只显示四元组。">
+          Compare formats side by side. The round-trip badges check the whole dataset,
+          including empty named graphs. Canonical N-Quads shows only quads.
         </p>
         <div class="actions">
           <button id="btn-serialize-all" type="button" class="btn btn-primary" data-zh-text="序列化为所有格式">
@@ -174,9 +174,10 @@
       <!-- IDENTITY -->
       <section id="pane-identity" class="pane" role="tabpanel" aria-labelledby="tab-identity" hidden>
         <h2 data-zh-text="图标识与差异">Graph identity &amp; diff</h2>
-        <p class="muted" data-zh-html="当且仅当两个图的规范化逐行形式逐字节相同，两者才表示同一个 RDF 图。空节点改名或重排不影响结果。">
-          Two graphs denote the same RDF graph iff their canonical line-sequence forms
-          are byte-identical — even after blank-node relabeling and reordering.
+        <p class="muted" data-zh-text="请以同构判定为准。比较会考虑空命名图，忽略空节点标签和四元组顺序。下方的 N-Quads 不显示空命名图，因此两个不同的数据集也可能显示相同的文本。">
+          Use the isomorphism verdict. It includes empty named graphs and ignores
+          blank node labels and quad order. The N-Quads below omit empty named
+          graphs, so different datasets can have identical text.
         </p>
         <div class="two-col">
           <div>
@@ -222,11 +223,11 @@
         <p id="identity-result" class="identity-verdict" aria-live="polite"></p>
         <div class="two-col">
           <div>
-            <h3 data-zh-text="图 A 的规范形式">Canonical A</h3>
+            <h3 data-zh-text="图 A 的规范化 N-Quads">Canonical N-Quads A</h3>
             <pre id="canon-a" class="code-out"></pre>
           </div>
           <div>
-            <h3 data-zh-text="图 B 的规范形式">Canonical B</h3>
+            <h3 data-zh-text="图 B 的规范化 N-Quads">Canonical N-Quads B</h3>
             <pre id="canon-b" class="code-out"></pre>
           </div>
         </div>

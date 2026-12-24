@@ -26,6 +26,10 @@ fn check(media: &str, document: &str, marker: &str, production: RdfProduction, n
         line: before.split('\n').count() as u64,
         column: u32::try_from(before.rsplit('\n').next().unwrap().chars().count()).unwrap() + 1,
     };
+    check_at(media, document, expected, neighbor);
+}
+
+fn check_at(media: &str, document: &str, expected: SyntaxRefusal, neighbor: &str) {
     let bytes = document.as_bytes();
     parse_dataset(bytes, media, None).unwrap_or_else(|e| panic!("{media} {document}: {e}"));
     for error in [
@@ -126,6 +130,34 @@ fn strict_text_rejects_before_directives_and_sugar_disappear() {
             matches!(refusal.cause(), purrdf_lex::control::ControlledError::Native(
             NativeParseError::Syntax(reason)) if reason.production == production)
         );
+    }
+}
+
+#[test]
+fn yaml_refusals_locate_the_key_occurrence_across_line_endings() {
+    // The anchor is ordinary data in a JSON literal. Only the later
+    // occurrence acts as a direction on an RDF literal.
+    let plain = r#""@context": {j: {"@id": "urn:j", "@type": "@json"}}
+"@id": "urn:s"
+j:
+  &dir "@direction": "opaque"
+"urn:p":
+  "@value": "x"
+  "@language": "en""#;
+    for newline in ["\n", "\r\n", "\r"] {
+        let neighbor = plain.replace('\n', newline);
+        for key in [r#""@direction""#, "*dir"] {
+            check_at(
+                "application/ld+yaml",
+                &format!("{neighbor}{newline}  {key} : rtl"),
+                SyntaxRefusal {
+                    production: RdfProduction::BaseDirection,
+                    line: 8,
+                    column: 3,
+                },
+                &neighbor,
+            );
+        }
     }
 }
 
