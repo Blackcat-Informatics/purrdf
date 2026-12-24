@@ -60,10 +60,25 @@ fn content_enum(
     last: u64,
     registry: NonZeroU64,
 ) -> Result<u64, ReadFailure> {
-    read_enum(fields, last, registry).map_err(|error| match error {
+    read_enum(fields, last, registry).map_err(content_failure)
+}
+
+fn media_type<'a>(
+    fields: &mut Fields<'a>,
+    registry: NonZeroU64,
+) -> Result<Option<&'a str>, ReadFailure> {
+    Ok(fields
+        .content_present(registry)
+        .map_err(content_failure)?
+        .then(|| fields.text())
+        .transpose()?)
+}
+
+fn content_failure(error: ContentError) -> ReadFailure {
+    match error {
         ContentError::Malformed(error) => ReadFailure::Wire(error),
         error => ReadFailure::Content(error),
-    })
+    }
 }
 
 /// The name, length and media type of an external blob declaration.
@@ -294,6 +309,7 @@ impl purrdf_hash::error::StructuredError for RebuildState {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RebuildBudget {
+    scope: Option<super::ScopeTotal>,
     remaining: Option<u64>,
     admitted: u64,
 }
@@ -302,6 +318,7 @@ impl RebuildBudget {
     pub(super) const fn new(limit: u64) -> Self {
         Self {
             remaining: Some(limit),
+            scope: None,
             admitted: 0,
         }
     }
@@ -314,14 +331,20 @@ impl RebuildBudget {
         self.admitted
     }
 
+    pub(super) fn begin_scope(&mut self, limits: Option<super::MarkLimits>) {
+        self.scope = limits.map(|m| super::ScopeTotal::new(m.rebuilt_bytes));
+    }
+
     fn charge(&mut self, length: u64) -> Result<(), u64> {
-        self.remaining = self
-            .remaining
-            .and_then(|remaining| remaining.checked_sub(length));
         let total = self.admitted.saturating_add(length);
-        if self.remaining.is_none() {
+        let Some(remaining) = self.remaining.and_then(|n| n.checked_sub(length)) else {
+            self.remaining = None;
             return Err(total);
+        };
+        if let Some(scope) = &mut self.scope {
+            scope.charge(length)?;
         }
+        self.remaining = Some(remaining);
         self.admitted = total;
         Ok(())
     }
@@ -351,11 +374,15 @@ impl<'a> UnitDeclaration<'a> {
         matches!(self.kind, UnitKind::Blob(_))
     }
 
-    pub(in crate::v2) fn read(fields: &mut Fields<'a>, blob: bool) -> Result<Self, WireError> {
+    pub(in crate::v2) fn read(
+        fields: &mut Fields<'a>,
+        blob: bool,
+        registry: NonZeroU64,
+    ) -> Result<Self, ReadFailure> {
         fields.record(if blob { 2 } else { 1 })?;
         let digest = *fields.fixed_bytes()?;
         let kind = if blob {
-            UnitKind::Blob(fields.option(Fields::text)?)
+            UnitKind::Blob(media_type(fields, registry)?)
         } else {
             UnitKind::Chunk
         };
@@ -393,12 +420,16 @@ impl<'a> RecipeDeclaration<'a> {
     pub(in crate::v2) const fn is_blob(self) -> bool {
         matches!(self.kind, RecipeKind::Blob(_))
     }
-    pub(in crate::v2) fn read(fields: &mut Fields<'a>, blob: bool) -> Result<Self, WireError> {
+    pub(in crate::v2) fn read(
+        fields: &mut Fields<'a>,
+        blob: bool,
+        registry: NonZeroU64,
+    ) -> Result<Self, ReadFailure> {
         fields.record(if blob { 4 } else { 3 })?;
         let digest = *fields.fixed_bytes()?;
         let length = fields.uint()?;
         let kind = if blob {
-            RecipeKind::Blob(fields.option(Fields::text)?)
+            RecipeKind::Blob(media_type(fields, registry)?)
         } else {
             RecipeKind::Value
         };
@@ -487,7 +518,8 @@ impl<'a> GraphReader<'a, '_> {
     ) -> Result<(), ReadFailure> {
         match kind {
             FrameType::Chunk | FrameType::Blob => {
-                let declared = UnitDeclaration::read(&mut content, kind == FrameType::Blob)?;
+                let declared =
+                    UnitDeclaration::read(&mut content, kind == FrameType::Blob, segment.registry)?;
                 segment.unit_usage.unit(declared, location.0, None)?;
                 if let UnitKind::Blob(media_type) = declared.kind {
                     self.claim_blob(
@@ -522,7 +554,11 @@ impl<'a> GraphReader<'a, '_> {
                 self.store_unit(location.0, target, media, || Ok(bytes), segment)?;
             }
             FrameType::Recipe | FrameType::Value => {
-                let recipe = RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
+                let recipe = RecipeDeclaration::read(
+                    &mut content,
+                    kind == FrameType::Recipe,
+                    segment.registry,
+                )?;
                 let entries = recipe.entries(&bytes, 0)?;
                 self.rebuild_and_store(
                     recipe.name,
@@ -1065,6 +1101,29 @@ pub(in crate::v2) enum Member<'a, E> {
     Recipe(RecipeDeclaration<'a>, E),
 }
 
+/// Only a future media option can leave a recipe without a shallow
+/// grammar error. A value has no such option. Pack members also carry
+/// their own tags and declarations before their opaque bodies.
+pub(in crate::v2) fn precedes_depth(
+    kind: FrameType,
+    mut content: Fields<'_>,
+    prefix: &[u8],
+    registry: NonZeroU64,
+) -> Result<bool, crate::v2::PayloadResourceError> {
+    let error = if kind == FrameType::Recipe {
+        RecipeDeclaration::read(&mut content, true, registry).err()
+    } else {
+        Pack::from_frame(content, prefix, registry).err()
+    };
+    match error {
+        Some(ReadFailure::Content(ContentError::UnknownEnumeration { .. })) => Ok(false),
+        Some(ReadFailure::Fold(FoldError::Resource(error))) => {
+            Err(crate::v2::PayloadResourceError::Reserve(error))
+        }
+        _ => Ok(true),
+    }
+}
+
 pub(in crate::v2) struct Pack<'a> {
     directory: Vec<DirectoryEntry<'a>>,
     bodies: &'a [u8],
@@ -1103,10 +1162,10 @@ impl<'a> Pack<'a> {
         for _ in 0..count {
             fields.record(3)?;
             let declaration = match content_enum(&mut fields, 4, registry)? {
-                1 => Declaration::Unit(UnitDeclaration::read(&mut fields, false)?),
-                2 => Declaration::Unit(UnitDeclaration::read(&mut fields, true)?),
-                3 => Declaration::Recipe(RecipeDeclaration::read(&mut fields, true)?),
-                4 => Declaration::Recipe(RecipeDeclaration::read(&mut fields, false)?),
+                1 => Declaration::Unit(UnitDeclaration::read(&mut fields, false, registry)?),
+                2 => Declaration::Unit(UnitDeclaration::read(&mut fields, true, registry)?),
+                3 => Declaration::Recipe(RecipeDeclaration::read(&mut fields, true, registry)?),
+                4 => Declaration::Recipe(RecipeDeclaration::read(&mut fields, false, registry)?),
                 _ => unreachable!("content enum admits only member kinds 1 through 4"),
             };
             let length_offset = fields.offset();
@@ -1234,7 +1293,7 @@ pub(in crate::v2) fn read_external(
     content_enum(&mut content, BLAKE3_256, registry)?;
     let digest = *content.fixed_bytes()?;
     let length = content.uint()?;
-    let media_type = content.option(Fields::text)?;
+    let media_type = media_type(&mut content, registry)?;
     Ok((ValueName { digest, length }, media_type))
 }
 

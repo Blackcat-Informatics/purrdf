@@ -98,3 +98,29 @@ fn an_input_with_symmetry_charges_a_stable_total_and_labels_as_unmetered() {
     assert_eq!(left, 0);
     assert!(matches!(run(&lines, total - 1).0, Err(Halt::Exhausted)));
 }
+
+// Three equal nested certificates make two exchanges. L1 §8.6 items
+// 11 and 12 debit both checks in each pass, including a replayed walk.
+#[test]
+fn exchanges_spend_credit_in_both_passes() {
+    let lines = [b"b01", b"b02", b"b03"].map(|leaf| Line::Quad {
+        subject: Term::blank(b"b00"),
+        predicate: Term::iri(b"p"),
+        object: Term::blank(leaf),
+        graph: None,
+    });
+    // Rank, input split, start and final emission cost 77. Each pass
+    // costs 368, including two map checks of nine units each.
+    // The first map spends the nine units left after 354. The second
+    // cannot be checked and the successful debit stays spent.
+    // Credit 406 pays the first replay pop but cannot cover its split.
+    for credit in [363, 406, 363 + 368] {
+        let (partial, left) = run(&lines, credit);
+        assert!(matches!(partial, Err(Halt::Exhausted)));
+        assert_eq!(left, 0);
+    }
+    let (result, left) = run(&lines, 813);
+    assert!(result.is_ok());
+    assert_eq!(left, 0);
+    assert!(matches!(run(&lines, 812).0, Err(Halt::Exhausted)));
+}

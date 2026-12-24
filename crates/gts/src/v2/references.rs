@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use purrdf_lex::cbor::head;
 use purrdf_lex::walk::WorkList;
 
-use super::fields::{Fields, OptionShape, push};
+use super::fields::{Fields, push};
 use super::terms::read_enum;
 use super::{BLAKE3_256, ContentError, DIGEST_LENGTH, MalformedReason, WireError};
 
@@ -275,13 +275,10 @@ impl<'a> Decoder<'a> {
     }
 
     fn graph(&mut self) -> Result<Option<Leaf<'a>>, ContentError> {
-        match self.fields.option_shape()? {
-            OptionShape::Absent => Ok(None),
-            OptionShape::Present => self.leaf().map(Some),
-            OptionShape::Unknown { tag_offset, .. } => {
-                Err(WireError::new(MalformedReason::UnregisteredValue, tag_offset).into())
-            }
-        }
+        self.fields
+            .content_present(self.registry)?
+            .then(|| self.leaf())
+            .transpose()
     }
 
     fn leaf(&mut self) -> Result<Leaf<'a>, ContentError> {

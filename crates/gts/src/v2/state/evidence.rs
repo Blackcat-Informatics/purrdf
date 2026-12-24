@@ -25,7 +25,7 @@ pub(super) fn read<'a>(
         .map_err(Error::from)
         .and_then(|whole| match whole {
             WholeFileRead::Opened(file) => Ok(file.graph),
-            WholeFileRead::Unopened(file) => Err(super::unopened(file)),
+            WholeFileRead::Unopened(file) => Err(super::unopened(&file)),
         });
     budget.finish()?;
     let ReadGraph::Second(graph) = result? else {
@@ -135,7 +135,16 @@ pub(super) fn visit<'a>(
             .ok_or(Error::Invalid)?;
         let mut content = envelope.read_field(FrameField::Content);
         let name = ValueName {
-            digest: UnitDeclaration::read(&mut content, true)?.digest,
+            digest: UnitDeclaration::read(
+                &mut content,
+                true,
+                crate::v2::snapshot::transport::REGISTRY,
+            )
+            .map_err(|failure| crate::v2::ReadError {
+                offset: frame.offset,
+                failure,
+            })?
+            .digest,
             length: frame.decoded_length.ok_or(Error::Invalid)?,
         };
         while signatures.next_if(|s| s.offset < frame.offset).is_some() {}

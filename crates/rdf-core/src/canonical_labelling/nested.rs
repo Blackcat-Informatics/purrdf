@@ -169,7 +169,7 @@ impl NestedTerms {
     pub(crate) fn digests(
         &self,
         nodes: &[Box<[u8]>],
-        hash: NestedHash,
+        mut hash: impl FnMut(&[u8]) -> [u8; 32],
         stop: Option<&dyn StopSignal>,
     ) -> Result<Vec<[u8; 32]>, DigestRefusal> {
         let mut digests: Vec<[u8; 32]> = Vec::with_capacity(self.parts.len());

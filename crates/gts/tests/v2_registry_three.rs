@@ -29,6 +29,7 @@ const SOURCE_INDEX: u64 = 26;
 /// A frame with its optional predecessors.
 struct Frame {
     code: u64,
+    critical: bool,
     transparent: bool,
     content: Value,
     payload: Vec<u8>,
@@ -44,6 +45,7 @@ impl Frame {
     fn new(code: u64, content: Value, payload: Vec<u8>) -> Self {
         Self {
             code,
+            critical: false,
             transparent: code == STATE_PAGE,
             content,
             payload,
@@ -58,7 +60,10 @@ impl Frame {
     fn bytes(&self, predecessor: &[u8; 32]) -> (Vec<u8>, [u8; 32]) {
         let mut bytes = vec![0x8b, 2];
         head::write_head(&mut bytes, head::UNSIGNED, self.code).unwrap();
-        bytes.extend([0xf4, 0xf4 + u8::from(self.transparent)]);
+        bytes.extend([
+            0xf4 + u8::from(self.critical),
+            0xf4 + u8::from(self.transparent),
+        ]);
         bytes.extend(cbor::encode(&self.content));
         head::write_head(&mut bytes, head::UNSIGNED, self.payload.len() as u64).unwrap();
         let mut covered = self.payload.clone();
@@ -215,16 +220,269 @@ fn clean(graph: &RdfGraph<'_>) -> bool {
 
 /// The fold state a forward read gives the one frame of a file.
 fn forward_fold(file: &[u8]) -> FrameFold {
+    forward_fold_chunked(file, file.len()).0
+}
+
+fn forward_fold_chunked(file: &[u8], chunk: usize) -> (FrameFold, Option<UnknownFrameType>) {
     let mut stream = Stream::new(ReadCapacity::default());
     let mut folds = Vec::new();
-    stream
-        .feed(file, |event| {
-            if let Event::Fold(frame) = event {
-                folds.push(frame.state);
+    let mut unknown = None;
+    for bytes in file.chunks(chunk) {
+        stream
+            .feed(bytes, |event| {
+                if let Event::Fold(frame) = event {
+                    folds.push(frame.state);
+                } else if let Event::UnknownContent { kind, .. } = event {
+                    unknown = Some(kind);
+                }
+            })
+            .unwrap();
+    }
+    (*folds.last().expect("the frame folds"), unknown)
+}
+
+/// P1 §6.3a keeps an earlier malformed tag. A future tag is only
+/// judged after payload verification (P2-62), so depth can still refuse it.
+#[test]
+fn a_later_tag_does_not_hide_a_payload_depth_refusal() {
+    use purrdf_gts::v2::forward::OpaqueReason;
+    for (registry, tag, depth, reason) in [
+        (3, 3, 1025, OpaqueReason::Malformed),
+        (4, 0, 1025, OpaqueReason::Malformed),
+        (4, 3, 1024, OpaqueReason::UnsupportedCritical),
+        (4, 3, 1025, OpaqueReason::ExceedsCapacity),
+    ] {
+        // The run length follows the graph at depth four.
+        let mut rows = vec![0x84, 0x81, 0x82, 0x81, tag];
+        rows.extend(std::iter::repeat_n(0x81, depth - 4));
+        rows.extend([0, 0x80, 0x80, 0x80]);
+        // Suppression of a reifier binding has two term leaves and
+        // a graph option. Its second option field stands at depth five.
+        let mut suppress = vec![0x81, 0x82, 6, 0x83, 0x82, 1, 0, 0x82, 1, 1, 0x82, tag];
+        suppress.extend(std::iter::repeat_n(0x81, depth - 5));
+        suppress.push(0);
+        // A recipe can meet a later media type option in its content
+        // record before reaching the payload's first entry.
+        let media = Value::Array(vec![Value::from(u64::from(tag))]);
+        let recipe = Value::Array(vec![digest(), Value::from(2), media, Value::from(2)]);
+        let mut entries = vec![0x81; depth - 1];
+        entries.push(0);
+        // Pack member kinds precede their declarations at depth four.
+        let mut pack = vec![0x82, 0x81, 0x83, if tag == 0 { 0 } else { 5 }];
+        pack.extend(std::iter::repeat_n(0x81, depth - 4));
+        pack.extend([0, 0, 0x40]);
+        for mut frame in [
+            Frame::new(2, Value::Array(vec![Value::from(1), Value::from(1)]), rows),
+            Frame::new(7, Value::Array(vec![Value::from(1)]), suppress),
+            Frame::new(10, recipe, entries),
+            Frame::new(13, Value::Array(vec![Value::from(1), Value::from(1)]), pack),
+        ] {
+            frame.critical = true;
+            let file = frame.file(registry);
+            let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+                panic!("a generation 2 file")
+            };
+            assert_eq!(graph.require_current_registry().is_ok(), registry == 3);
+            let expected = FrameFold::Opaque(reason);
+            assert_eq!(
+                graph.frame_wire.first().unwrap().fold,
+                expected,
+                "frame type {}, registry {registry}, tag {tag}, depth {depth}",
+                frame.code
+            );
+            let subject = (reason == OpaqueReason::UnsupportedCritical)
+                .then_some(UnknownFrameType::Critical(frame.code));
+            for chunk in [1, file.len()] {
+                assert_eq!(
+                    forward_fold_chunked(&file, chunk),
+                    (expected, subject),
+                    "type {}, registry {registry}, depth {depth}",
+                    frame.code
+                );
             }
-        })
-        .unwrap();
-    *folds.last().expect("the frame folds")
+        }
+    }
+}
+
+/// Noncritical later values in content headers cannot stop a depth
+/// refusal. State pages hold binary bytes with no CBOR depth.
+#[test]
+fn only_cbor_payloads_are_refused_when_the_header_uses_a_future_value() {
+    use purrdf_gts::v2::forward::OpaqueReason;
+    for (depth, expected) in [
+        (1024, OpaqueReason::UnknownFrameType),
+        (1025, OpaqueReason::ExceedsCapacity),
+    ] {
+        let mut bytes = vec![0x81; depth - 1];
+        bytes.push(0);
+        for mut frame in [
+            string_index(2, 1),
+            source_index(7, 1, 1),
+            Descriptor::valid().frame(2),
+            page(3, 0, 0, depth as u64, depth),
+        ] {
+            frame.payload.clone_from(&bytes);
+            let file = frame.file(4);
+            let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+                panic!("a generation 2 file")
+            };
+            let reason = if frame.code == STATE_PAGE {
+                OpaqueReason::UnknownFrameType
+            } else {
+                expected
+            };
+            let fold = FrameFold::Opaque(reason);
+            assert_eq!(
+                graph.frame_wire.iter().next_back().unwrap().fold,
+                fold,
+                "type {} depth {depth}",
+                frame.code
+            );
+            assert_eq!(forward_fold_chunked(&file, 1).0, fold);
+        }
+    }
+}
+
+/// P5-23a checks the interval and decoded size before a later summary
+/// kind. Only a valid interval and size leave the depth refusal in place.
+#[test]
+fn summary_header_and_size_errors_precede_a_deep_future_entry() {
+    use purrdf_gts::v2::forward::OpaqueReason;
+    for (count, size, reason) in [
+        (0, 1027, OpaqueReason::Malformed),
+        (2, 1027, OpaqueReason::Malformed),
+        (1, 65_537, OpaqueReason::Malformed),
+        (1, 65_536, OpaqueReason::ExceedsCapacity),
+    ] {
+        let mut frame = summary();
+        frame.lead.push(string_index(1, 1));
+        frame.content = Value::Array(vec![Value::from(0), Value::from(count)]);
+        frame.payload = vec![0x81, 0x83, 3, 1];
+        frame.payload.resize(size - 1, 0x81);
+        frame.payload.push(0);
+        let file = frame.file(4);
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation 2 file")
+        };
+        let fold = FrameFold::Opaque(reason);
+        assert_eq!(graph.frame_wire.iter().next_back().unwrap().fold, fold);
+        assert_eq!(forward_fold_chunked(&file, 7).0, fold);
+        drop(graph);
+        if count == 2 {
+            // A healing witness must not make the summary itself part of
+            // the earlier interval against which coverage is checked.
+            let mut file = file;
+            let end = file.len() - 1;
+            let head = file[end - 32..end].try_into().unwrap();
+            file[end - 1] ^= 1;
+            file.extend(string_index(1, 1).bytes(&head).0);
+            let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+                panic!("generation 2")
+            };
+            assert_eq!(graph.frame_wire[1].link, LinkState::Healed);
+            assert_eq!(graph.frame_wire[1].fold, fold);
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut observed = None;
+            for part in file.chunks(1) {
+                stream
+                    .feed(part, |event| {
+                        if let Event::Fold(event) = event
+                            && event.position == 2
+                        {
+                            observed = Some(event.state);
+                        }
+                    })
+                    .unwrap();
+            }
+            assert_eq!(observed, Some(fold));
+        }
+    }
+}
+
+/// P3-74 allows an earlier order or base violation to precede a depth refusal
+/// only on a frame whose link admits the content record.
+#[test]
+fn only_linked_terms_judge_base_and_order_before_a_deep_future_block() {
+    use purrdf_gts::v2::forward::{FrameFoldChange, PayloadVerdict, ResultCursor};
+    use purrdf_gts::v2::{PayloadOutcome, PayloadUnchecked};
+    let header = |base: u64, order: u64| {
+        Value::Array(vec![
+            Value::from(base),
+            Value::Array(vec![Value::Array(vec![Value::from(1), Value::from(1)])]),
+            Value::from(order),
+            Value::from(1),
+        ])
+    };
+    for (lead, base, order, prior) in [
+        (false, 0, 0, Some(MalformedReason::UnregisteredValue)),
+        (false, 1, 1, Some(MalformedReason::InconsistentCounts)),
+        (false, 0, 1, None),
+        (true, 1, 1, None),
+    ] {
+        let mut bytes = vec![0x82, 0x81, 0x82, 8];
+        bytes.extend(std::iter::repeat_n(0x81, 1025 - 4));
+        bytes.extend([0, 0x80]);
+        let mut frame = Frame::new(1, header(base, order), bytes);
+        frame.critical = true;
+        if lead {
+            // A failed block still reserves the declared ID.
+            let mut preceding = Frame::new(1, header(0, 1), vec![0x80]);
+            preceding.critical = true;
+            frame.lead.push(preceding);
+            frame.signatures = signed_by(2);
+        }
+        for broken in [false, true] {
+            let mut file = frame.file(4);
+            if broken {
+                let last_identifier_byte = file.len() - frame.signatures.len() - 1;
+                file[last_identifier_byte] ^= 1;
+            } else if lead {
+                // A signed witness heals the ID before judging its own term base.
+                let prior_end = HEADER.len() + frame.lead[0].bytes(&[0; 32]).0.len();
+                file[prior_end - 2] ^= 1;
+            }
+            let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+                panic!("a generation 2 file")
+            };
+            let wire = graph.frame_wire.iter().next_back().unwrap();
+            if lead && !broken {
+                assert_eq!(graph.frame_wire[0].link, LinkState::Healed);
+            }
+            let refused = broken || prior.is_none();
+            assert_eq!(judge(&file).content, if broken { None } else { prior });
+            let expected = if refused {
+                PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity)
+            } else {
+                PayloadOutcome::Verified
+            };
+            assert_eq!(wire.link == LinkState::Broken, broken);
+            assert_eq!(wire.payload, expected);
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut verdict = None;
+            for byte in file.chunks(1) {
+                stream
+                    .feed(byte, |event| {
+                        if let Event::Fold(fold) = event {
+                            verdict = Some(fold.checks.payload);
+                        }
+                    })
+                    .unwrap();
+            }
+            stream
+                .result_delta(true, &mut ResultCursor::default(), |change| {
+                    if let FrameFoldChange::Set(fold) = change {
+                        verdict = Some(fold.checks.payload);
+                    }
+                })
+                .unwrap();
+            let expected = if refused {
+                PayloadVerdict::Unchecked(PayloadRefusal::NestingDepth)
+            } else {
+                PayloadVerdict::Verified
+            };
+            assert_eq!(verdict, Some(expected));
+        }
+    }
 }
 
 fn digest() -> Value {

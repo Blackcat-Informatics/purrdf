@@ -159,3 +159,72 @@ pub(super) fn observe(
     }
     Json::object(fields)
 }
+
+// P5 §3.5. Read both operands under the same request used to verify the
+// extension. The detached-frame job supplies the later file as its primary.
+fn file_finding(case: &Json, source: &[u8], later: &[u8], proof: &[u8]) -> Finding {
+    use super::whole;
+    let core = case.get("read_result").map(|_| {
+        let inputs = whole::reader_inputs(case, false).expect("Core proof reader");
+        assert!(!inputs.readers.reads_first());
+        inputs
+    });
+    assert_eq!(text(&case["capacity"]["access"]), "whole");
+    let (second_generation, work, labelling) = super::limits(&case["capacity"]);
+    let (public, sealing) = whole::operands(case, false);
+    let signatures = whole::keys(case, &public, core.as_ref().map(|v| &v.keys));
+    let inputs = proof::file::ReadInputs {
+        limits: crate::v2::ReadLimits {
+            second_generation,
+            work,
+            labelling: Some(labelling),
+            ..crate::v2::ReadLimits::default()
+        },
+        signatures: &signatures,
+        sealing: sealing.as_ref(),
+    };
+    proof::file::verify(source, later, inputs, proof).unwrap()
+}
+
+pub(super) fn companion(
+    frozen: &Frozen,
+    name: &str,
+    case: &Json,
+    input: &[u8],
+) -> Vec<(&'static str, Json)> {
+    let bytes = |key: &str| frozen.bytes(&format!("P5/{}", text(&case[key])));
+    let detached = bytes("proof_file");
+    let proof = proof::admit_detached_proof(&detached).unwrap();
+    let mut fields = Vec::new();
+    let record = |file: &[u8]| encode(&super::registry::report(case, file).unwrap());
+    let finding = if name == "proof-file-detached-frame" {
+        file_finding(case, &bytes("source_file"), input, proof)
+    } else {
+        fields.push(("read_result", record(input)));
+        let finding = if name.starts_with("proof-consistency-") {
+            let roots = &case["roots"];
+            proof::verify_consistency(
+                commitment(roots, "old_count", "old_root"),
+                commitment(roots, "new_count", "new_root"),
+                proof,
+            )
+        } else {
+            let later = bytes("later_file");
+            fields.push(("later_read_result", record(&later)));
+            file_finding(case, input, &later, proof)
+        };
+        let mut wire = Vec::new();
+        finding.write(&mut wire).unwrap();
+        fields.push(("verify", encode(&wire)));
+        finding
+    };
+    let key = match name {
+        "proof-file-empty-source-one-entry"
+        | "proof-file-empty-source-one-segment"
+        | "proof-file-equal-heads" => "case",
+        "proof-file-source-broken" => "source-broken",
+        _ => text(&case["label"]),
+    };
+    fields.push(("result", Json::object([(key, label(finding))])));
+    fields
+}

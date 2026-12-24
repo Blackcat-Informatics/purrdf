@@ -16,6 +16,8 @@ mod members;
 mod open;
 mod table;
 mod wrap;
+#[cfg(test)]
+pub(super) use wrap::wrap_known_answer;
 mod xwing;
 
 pub use cipher::{SealAddress, SealError, SealedPayload, SegmentKey};

@@ -104,10 +104,12 @@ fn judge_target_content(
     let payload = frame.payload();
     match kind {
         FrameType::Chunk | FrameType::Blob => {
-            UnitDeclaration::read(&mut content, kind == FrameType::Blob)?;
+            UnitDeclaration::read(&mut content, kind == FrameType::Blob, registry)
+                .map_err(Stop::content)?;
         }
         FrameType::Recipe | FrameType::Value => {
-            RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
+            RecipeDeclaration::read(&mut content, kind == FrameType::Recipe, registry)
+                .map_err(Stop::content)?;
         }
         FrameType::Pack => {
             Pack::from_frame(content, payload, registry).map_err(Stop::content)?;
@@ -815,7 +817,7 @@ where
                 FrameType::Chunk | FrameType::Blob => {
                     push(
                         &mut units,
-                        loose_unit(frame, covered.kind, digest, covered.item)?,
+                        loose_unit(frame, covered.kind, digest, covered.item, placed.registry)?,
                     )?;
                 }
                 FrameType::Pack => {

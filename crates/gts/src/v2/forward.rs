@@ -75,7 +75,7 @@ mod chain;
 mod content;
 mod dictionary;
 mod frame_at;
-mod index;
+pub(super) mod index;
 mod offsets;
 mod opener;
 mod payload;

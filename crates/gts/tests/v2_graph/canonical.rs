@@ -1606,6 +1606,28 @@ fn the_item_limit_retains_canonical_claims_without_forming_a_fold() {
         CanonicalStructureCheck::Verified
     );
 
+    // Historical comparison still visits every eligible payload. The
+    // header difference cannot hide the supplied encoder's failure.
+    let historical = include_bytes!(
+        "../fixtures/v2/P7/canonical__check__first-difference__header.registry-version-two.bin"
+    );
+    let ReadGraph::Second(mut graph) = read_with_limits(historical, whole).unwrap() else {
+        panic!("historical claim")
+    };
+    assert!(graph.require_current_registry().is_err());
+    let error = graph
+        .check_reference_storage(|_| Err(std::io::ErrorKind::Interrupted.into()))
+        .unwrap_err();
+    assert!(
+        matches!(error, fixture_v2::ReadLabellingError::CanonicalStorage(cause) if cause.kind()==std::io::ErrorKind::Interrupted)
+    );
+    assert_eq!(
+        graph.read_labelling().unwrap().segments[0]
+            .canonical
+            .storage,
+        CanonicalStorageCheck::EncoderNotHeld
+    );
+
     // A future registry has no reference storage verdict in this reader.
     let foreign = registry::linked_segment(bytes, 4);
     let ReadGraph::Second(mut graph) = read_with_limits(&foreign, whole).unwrap() else {

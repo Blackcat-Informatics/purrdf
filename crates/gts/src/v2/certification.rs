@@ -387,7 +387,11 @@ pub struct Report<V = Verified> {
     pub length: u64,
     /// Relation of the remaining bytes to the last accepted link.
     pub suffix: Suffix,
-    /// Current complete operation outcome.
+    /// P11 verdict for the carrier walk, including the checkpoint and suffix.
+    /// A certified carrier can cover bytes from an ineligible registry.
+    /// Use [`Self::status`] for whole-file acceptance.
+    pub carrier_status: Status,
+    /// Complete operation outcome including registry eligibility.
     pub status: Status,
     /// Relationship of the caller-supplied checkpoint to the retained head.
     pub checkpoint: CheckpointRelation,
@@ -1472,16 +1476,21 @@ impl<'a, P: Evidence> Stream<'a, P> {
             _ if self.checkpoint_seen => CheckpointRelation::Ancestor,
             _ => CheckpointRelation::Unseen,
         };
-        let status = match (&self.failure, suffix, checkpoint) {
+        let carrier_status = match (&self.failure, suffix, checkpoint) {
             (Some(error), _, _) => error.status(),
             (_, Suffix::Torn, _) => Status::Torn,
             (_, _, CheckpointRelation::Unseen) => Status::CheckpointMismatch,
             (_, _, _) if self.verified.is_none() => Status::Absent,
-            (_, Suffix::Certified, _) if self.opener_failure.is_some() => Status::Invalid,
             (_, Suffix::Certified, _) => Status::Certified,
             (_, Suffix::Uncertified, _) => Status::UncertifiedSuffix,
         };
+        let status = if carrier_status == Status::Certified && self.opener_failure.is_some() {
+            Status::Invalid
+        } else {
+            carrier_status
+        };
         Report {
+            carrier_status,
             status,
             checkpoint,
             requested_checkpoint: self.checkpoint.clone(),

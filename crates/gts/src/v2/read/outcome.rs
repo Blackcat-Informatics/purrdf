@@ -119,8 +119,17 @@ impl super::RdfGraph<'_> {
     /// member is relative to that member and zero if no opener can be located.
     /// Outer framing, omitted content and signatures require their own checks.
     pub fn require_current_registry(&self) -> Result<(), ReadError> {
-        if let Some(offset) = self.current_openers()?
-            && !self.bundle_checked
+        self.check_registry(None)
+    }
+
+    pub(in crate::v2) fn check_registry(
+        &self,
+        append_prefix: Option<&[u8]>,
+    ) -> Result<(), ReadError> {
+        if let Some(offset) = self.check_openers(append_prefix)?
+            && (!self.bundle_checked
+                || self.item_refusal.is_some()
+                || self.recovery_refusal.is_some())
         {
             return Err(ReadError {
                 offset,
@@ -140,10 +149,23 @@ impl super::RdfGraph<'_> {
     // A shallow read establishes the outer openers only. Nested reads
     // share the traversal of their root and cannot start another one.
     pub(in crate::v2) fn current_openers(&self) -> Result<Option<usize>, ReadError> {
+        self.check_openers(None)
+    }
+
+    fn check_openers(&self, append_prefix: Option<&[u8]>) -> Result<Option<usize>, ReadError> {
         let mut bundle_offset = None;
         for segment in self.segments_with_extents() {
             let failure = match segment.opener {
-                Some(OpenerState::Unreadable(cause)) => ReadFailure::Wire(cause),
+                Some(OpenerState::Unreadable(cause)) => {
+                    if let Some(prefix) = append_prefix
+                        && let Some(bytes) = prefix.get(segment.bytes.start..)
+                        && let Ok(registry) = crate::v2::header::registry_before_damage(bytes)
+                        && registry.get() == crate::v2::REGISTRY_VERSION
+                    {
+                        continue;
+                    }
+                    ReadFailure::Wire(cause)
+                }
                 Some(
                     OpenerState::Readable {
                         registry, profile, ..

@@ -178,3 +178,50 @@ impl RecipientSecretKey {
         Ok(material)
     }
 }
+
+// P8's public wrap known answer uses the fixed 00..1f seed and segment
+// material and 80..bf encapsulation randomness. Expose its intermediate
+// values only for this deterministic test, never for a caller's key.
+#[cfg(test)]
+pub(in crate::v2) fn wrap_known_answer(
+    opener: &[u8; 32],
+    target: &[u8; 32],
+    packet: &WrappedKey,
+) -> purrdf_lex::json::Value {
+    use purrdf_hash::hex;
+    use purrdf_lex::json::Value as Json;
+    let seed = std::array::from_fn(|i| u8::try_from(i).unwrap());
+    let eseed = std::array::from_fn(|i| 0x80 + u8::try_from(i).unwrap());
+    let secret = RecipientSecretKey::from_seed(&seed);
+    let public = secret.public_key();
+    let id = public.identifier();
+    let (enc, shared) = public.encapsulate(&eseed);
+    let computed = public
+        .wrap(opener, target, &SegmentKey::from_bytes(seed), &eseed)
+        .unwrap();
+    assert_eq!(computed.encapsulation, enc);
+    assert_eq!(&computed, packet);
+    let unwrapped = secret.unwrap_material(opener, target, &computed).unwrap();
+    let (key, nonce) = key_and_nonce(&shared, opener, &id, target);
+    let info = [
+        &[0x84, 0x58, 0x20][..],
+        opener,
+        &[1, 0x58, 0x20],
+        &id,
+        &[0x58, 0x20],
+        target,
+    ]
+    .concat();
+    let encode = |bytes: &[u8]| Json::String(hex::encode(bytes));
+    Json::object([
+        ("pk", encode(public.as_bytes())),
+        ("recipient_key_id", encode(&id)),
+        ("info", encode(&info)),
+        ("shared_secret", encode(&*shared)),
+        ("key", encode(&*key)),
+        ("base_nonce", encode(&nonce)),
+        ("encapsulation", encode(&computed.encapsulation)),
+        ("wrapped", encode(&computed.wrapped)),
+        ("unwrapped_sk", encode(&*unwrapped)),
+    ])
+}

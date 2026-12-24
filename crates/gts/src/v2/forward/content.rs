@@ -132,6 +132,18 @@ impl Content<'_> {
         self.units.take()
     }
 
+    pub(super) fn position_payload(
+        &self,
+        budget: &mut PayloadBudget,
+        summaries: &crate::v2::summary::Intervals,
+        ordinary: u64,
+    ) {
+        budget.at_frame(
+            self.dictionary.terms().next_id(),
+            summaries.summary_window(ordinary),
+        );
+    }
+
     /// The dictionary and fold a summary comparison resolves rows in.
     pub(super) fn comparison_context(
         &self,

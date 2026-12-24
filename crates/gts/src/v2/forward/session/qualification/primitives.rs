@@ -169,10 +169,21 @@ fn hash_context(label: &str, bytes: &[u8]) -> Json {
     }
 }
 
-fn lengths(mut input: &[u8]) -> Json {
+pub(super) fn paired(bytes: &[u8]) -> Json {
+    Json::object([
+        ("one_byte", lengths(bytes)),
+        ("two_byte", lengths_by(bytes, writer::paired_cut)),
+    ])
+}
+
+fn lengths(input: &[u8]) -> Json {
+    lengths_by(input, writer::cut)
+}
+
+fn lengths_by(mut input: &[u8], cut: fn(&[u8]) -> usize) -> Json {
     let mut chunks = Vec::new();
     while !input.is_empty() {
-        let length = writer::cut(input);
+        let length = cut(input);
         assert!(length > 0);
         chunks.push(Json::from(length));
         input = &input[length..];

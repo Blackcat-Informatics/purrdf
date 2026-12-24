@@ -333,6 +333,28 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// P2-62 applies to an option tag in a verified content record or payload.
+    pub(super) fn content_present(
+        &mut self,
+        registry: NonZeroU64,
+    ) -> Result<bool, super::ContentError> {
+        match self.option_shape()? {
+            OptionShape::Absent => Ok(false),
+            OptionShape::Present => Ok(true),
+            OptionShape::Unknown { code, tag_offset }
+                if code != 0 && registry.get() > REGISTRY_VERSION =>
+            {
+                Err(super::ContentError::UnknownEnumeration {
+                    code,
+                    offset: tag_offset,
+                })
+            }
+            OptionShape::Unknown { tag_offset, .. } => {
+                Err(WireError::new(MalformedReason::UnregisteredValue, tag_offset).into())
+            }
+        }
+    }
+
     pub(super) fn option_shape(&mut self) -> Result<OptionShape, WireError> {
         let offset = self.offset();
         let length = self.array()?;

@@ -57,6 +57,7 @@ impl ReaderClaim {
 pub(in crate::v2) struct ReportHeader<'keys> {
     pub(in crate::v2) readers: ReaderClaim,
     pub(in crate::v2) read: ReadCapacity,
+    pub(in crate::v2) marks: Option<crate::v2::MarkLimits>,
     pub(in crate::v2) labelling: ReadLabellingLimits,
     /// The credits of the work budget when the read begins, before its key
     /// input schedule: for a nested read, what the reads before it left.
@@ -98,7 +99,22 @@ impl ReportHeader<'_> {
 
         write_capacity(sink, self.read, self.labelling, self.work, access)?;
 
-        sink.write_all(&[0x81, 1])?; // This entry point honors no marks.
+        crate::v2::fields::write_option(sink, self.marks, |sink, limit| {
+            array(sink, 8)?;
+            for value in [
+                limit.payload.stored_bytes_per_frame,
+                limit.payload.decoded_bytes_per_frame,
+                limit.labelling_units,
+                limit.labelled_lines,
+                limit.payload.decoded_bytes_per_read,
+                limit.rebuilt_bytes,
+                limit.formed_bytes,
+                limit.labelled_bytes,
+            ] {
+                uint(sink, value)?;
+            }
+            Ok::<(), io::Error>(())
+        })?;
         array(sink, 2)?;
         let trusted = self.signatures.trusted_keys();
         array(sink, trusted.len() as u64)?;
@@ -124,9 +140,8 @@ pub(in crate::v2) enum ReportAccess {
     Sparse = 3,
 }
 
-/// Write the P7 `capacity` record. The walk limit of the labelling is not a
-/// field of it: no entry point offers one, so every fold of a read is walked
-/// with the limit `2^64 - 1` and the labelling work is bounded by the credit.
+/// Write the P7 `capacity` record. An L1 walk limit belongs to the
+/// mark input. This record carries the separate work credit.
 pub(in crate::v2) fn write_capacity<W: Write + ?Sized>(
     sink: &mut W,
     read: ReadCapacity,

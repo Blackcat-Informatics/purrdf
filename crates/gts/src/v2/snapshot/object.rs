@@ -357,7 +357,7 @@ fn decode(
     let mut records = Vec::new();
     let record = match kind {
         FrameType::Chunk | FrameType::Blob => {
-            let decl = UnitDeclaration::read(&mut content, kind == FrameType::Blob)?;
+            let decl = UnitDeclaration::read(&mut content, kind == FrameType::Blob, REGISTRY)?;
             Record::Unit {
                 blob: decl.is_blob(),
                 name: ValueName {
@@ -369,7 +369,7 @@ fn decode(
             }
         }
         FrameType::Recipe => {
-            let decl = RecipeDeclaration::read(&mut content, true)?;
+            let decl = RecipeDeclaration::read(&mut content, true, REGISTRY)?;
             Record::Recipe {
                 blob: true,
                 name: decl.name,

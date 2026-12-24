@@ -15,7 +15,7 @@ use purrdf_lex::cbor;
 
 type Fields = Vec<(&'static str, Json)>;
 
-fn report(input: UnopenedFile<'_>) -> Json {
+fn report(input: &UnopenedFile<'_>) -> Json {
     let mut wire = Vec::new();
     input.write_read_result(&mut wire).unwrap();
     Json::String(hex::encode(&wire))
@@ -67,7 +67,7 @@ fn reading(bytes: &[u8], finding: FileFinding) -> Json {
     ])
 }
 
-fn depth(input: UnopenedFile<'_>) -> Json {
+fn depth(input: &UnopenedFile<'_>) -> Json {
     let FileFinding::ItemCount(refusal) = input.finding() else {
         panic!("missing depth refusal")
     };
@@ -102,17 +102,17 @@ pub(super) fn observe(frozen: &Frozen, job: &Json, case: &Json, bytes: &[u8]) ->
         result
     };
     let input = inspect(bytes);
-    let mut fields = vec![("read_result", report(input))];
+    let mut fields = vec![("read_result", report(&input))];
     let id = text(&job["id"]);
     let result = if id.starts_with("P2/finding__") {
         reading(bytes, input.finding())
     } else if id == "P1/nesting-wire.json#19" {
-        depth(input)
+        depth(&input)
     } else {
         assert_eq!(id, "P5/proof-file-empty-source-empty-target.json#0");
         let companion = |key: &str| frozen.bytes(text(&job["references"][key]));
         let later = companion("later_file");
-        fields.push(("later_read_result", report(inspect(&later))));
+        fields.push(("later_read_result", report(&inspect(&later))));
         let inputs = file::ReadInputs {
             limits,
             signatures: &signatures,

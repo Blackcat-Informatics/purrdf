@@ -191,14 +191,14 @@ impl RdfGraph<'_> {
     /// separately with [`Self::require_current_registry`].
     ///
     /// # Errors
-    /// Returns an opener error if a pending claim lacks a registry 3
-    /// header. A missing report, resource failure or encoder error also
+    /// Returns an opener error for an unreadable or future declaration.
+    /// A missing report, resource failure or encoder error also
     /// leaves every segment result unchanged.
     pub fn check_reference_storage(
         &mut self,
         mut encode: impl FnMut(&[u8]) -> std::io::Result<Vec<u8>>,
     ) -> Result<(), crate::v2::ReadLabellingError> {
-        use crate::v2::writer::storage::{Comparison, reconstruct};
+        use crate::v2::writer::storage::compare_observed;
         use crate::v2::{CanonicalStorageCheck as Check, ReadLabellingError as Error};
 
         let labels = self.read_labelling().ok_or(Error::MissingFold)?;
@@ -218,9 +218,7 @@ impl RdfGraph<'_> {
                 .frame_wire
                 .get(segment.wire.clone())
                 .ok_or(Error::MissingFold)?;
-            let mut comparison = Comparison(Some(source.1));
-            let complete = reconstruct(source, frames, &mut encode, &mut comparison)?;
-            let verdict = if complete && comparison.0 == Some(&[]) {
+            let verdict = if compare_observed(source, frames, &mut encode)? {
                 Check::Verified
             } else {
                 Check::Differs

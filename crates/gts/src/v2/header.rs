@@ -14,8 +14,8 @@ pub(super) const HEADER_CONTEXT: &str = "gts2 header";
 mod resync;
 
 pub(in crate::v2) use resync::{
-    OversizedResync, RESYNC_PLACE_BYTES, ResyncMarker, forward_place, forward_tail,
-    resync_offset_from_prefix,
+    ApplicableMark, MarkTarget, OversizedResync, RESYNC_PLACE_BYTES, ResyncMarker, forward_place,
+    forward_tail, inspect_marks, resync_offset_from_prefix,
 };
 pub use resync::{
     ResyncCandidate, ResyncDiagnostic, ResyncRefusal, ResyncScan, inspect_resync_diagnostics,
@@ -75,6 +75,7 @@ pub(in crate::v2) struct ResyncDeclaration<'a> {
     pub(in crate::v2) offset: u64,
     pub(in crate::v2) past: Option<&'a [u8]>,
     pub(in crate::v2) marks_ignored: u64,
+    pub(in crate::v2) hostile_scope: bool,
 }
 
 /// An accepted P1 §2.4 header and its original lineage digest bytes.
@@ -110,9 +111,7 @@ impl<'a> Header<'a> {
     }
 
     fn read_fixed_fields(reader: &mut Fields<'_>) -> Result<Self, WireError> {
-        reader.record(7)?;
-        reader.fixed_uint(HEADER_KIND, MalformedReason::WrongType)?;
-        reader.fixed_uint(GENERATION, MalformedReason::OutOfRange)?;
+        read_header_prefix(reader)?;
         let (registry_version, hash_algorithm) = read_registry_hash(reader, false)?;
         let profile = read_profile(reader)?;
         let canonical = reader.option(|reader| {
@@ -265,6 +264,25 @@ impl ElidedHeader {
         }
         Ok(ordinal)
     }
+}
+
+fn read_header_prefix(reader: &mut Fields<'_>) -> Result<(), WireError> {
+    reader.record(7)?;
+    reader.fixed_uint(HEADER_KIND, MalformedReason::WrongType)?;
+    reader.fixed_uint(GENERATION, MalformedReason::OutOfRange)
+}
+
+// Recovery may encounter damage after the registry declaration. Establish
+// the declaration from the supplied bytes alone, before any filler.
+pub(super) fn registry_before_damage(bytes: &[u8]) -> Result<NonZeroU64, WireError> {
+    let mut fields = if let Some(rest) = bytes.strip_prefix(ResyncMarker::BYTES) {
+        Fields::new(rest)
+    } else {
+        let mut fields = Fields::new(bytes);
+        read_header_prefix(&mut fields)?;
+        fields
+    };
+    fields.positive(MalformedReason::OutOfRange)
 }
 
 fn read_registry_hash(

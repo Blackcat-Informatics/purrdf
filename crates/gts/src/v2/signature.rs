@@ -70,6 +70,7 @@ struct KeyLists<'a> {
 pub struct SignatureInputs<'a> {
     lists: OwnedOrBorrowed<'a, KeyLists<'a>>,
     stop: Option<&'a dyn StopSignal>,
+    pub(super) marks: Option<&'a super::MarkLimits>,
     pub(super) verification: Option<&'a dyn VerificationBudget>,
 }
 
@@ -78,6 +79,7 @@ impl Default for SignatureInputs<'_> {
         Self {
             lists: OwnedOrBorrowed::Owned(KeyLists::default()),
             stop: None,
+            marks: None,
             verification: None,
         }
     }
@@ -184,6 +186,7 @@ impl<'a> SignatureInputs<'a> {
                 offered_held,
             }),
             stop: None,
+            marks: None,
             verification: None,
         }
     }
@@ -192,8 +195,17 @@ impl<'a> SignatureInputs<'a> {
         SignatureInputs {
             lists: OwnedOrBorrowed::Borrowed(&self.lists),
             stop: self.stop,
+            marks: self.marks,
             verification: Some(budget),
         }
+    }
+
+    /// Honour hostile marks under these limits on a whole read and its nested reads.
+    /// Sparse reads ignore marks. Set the limits on the stream for a forward read.
+    #[must_use]
+    pub const fn with_marks(mut self, limits: &'a super::MarkLimits) -> Self {
+        self.marks = Some(limits);
+        self
     }
 
     /// These inputs with the caller's cancellation signal, which a read

@@ -648,6 +648,168 @@ fn observed_defect_advice_does_not_judge_content_or_own_the_scope() {
     assert_eq!(first.segment_durability, second_count.segment_durability);
 }
 
+// Attach a single hostile mark to a fresh resync and rebind the supplied
+// ordinary frames to its computed header identifier.
+fn hostile(source: &[u8], declared: u64, target: &[u8]) -> Vec<u8> {
+    let marker = purrdf_hash::blake3::derive_key("gts2 header", &[0x81, 5]);
+    let mut bytes = vec![0x8b, 5, 2];
+    head::write_bytes(&mut bytes, &marker[..16]).unwrap();
+    bytes.extend([3, 1, 0x81, 1, 0x81, 1]);
+    head::write_head(&mut bytes, 0, declared).unwrap();
+    bytes.extend([0x81, 1, 0x81, 0x84, 1]);
+    bytes.extend_from_slice(target);
+    bytes.extend([1, 0x80]);
+    let mut hash = purrdf_hash::blake3::Hasher::new_derive_key("gts2 header");
+    hash.update(&[0x8a]);
+    hash.update(&bytes[1..]);
+    let mut previous = *hash.finalize().as_bytes();
+    head::write_bytes(&mut bytes, &previous).unwrap();
+    if let Some(opener) = Item::first(source).unwrap() {
+        let mut rest = &source[opener.bytes().len()..];
+        while let Some(item) = Item::first(rest).unwrap() {
+            let start = bytes.len();
+            bytes.extend_from_slice(item.bytes());
+            previous = relink_frame(&mut bytes[start..], &previous);
+            rest = &rest[item.bytes().len()..];
+        }
+    }
+    bytes
+}
+
+#[test]
+fn a_displaced_hostile_scope_limits_the_walk_only_outside_the_guarantee() {
+    use super::{ContentLabellingRefusal, Refusal};
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+    let marks = fixture_v2::MarkLimits {
+        labelling_units: 0,
+        ..fixture_v2::MarkLimits::default()
+    };
+    for (source, refused) in [
+        (
+            include_bytes!("../fixtures/v2/P3/labelling-held-fold.bin").as_slice(),
+            true,
+        ),
+        (
+            include_bytes!("../fixtures/v2/P3/lowering-shared-nested-term.bin").as_slice(),
+            false,
+        ),
+    ] {
+        let bytes = hostile(source, 10, &[0x81, 1]);
+        let ReadGraph::Second(graph) = fixture_v2::read_with_limits_and_signature_inputs(
+            &bytes,
+            limits,
+            &fixture_v2::SignatureInputs::default().with_marks(&marks),
+        )
+        .unwrap() else {
+            panic!("generation two")
+        };
+        let labels = graph.read_labelling().unwrap();
+        assert_eq!(
+            matches!(
+                labels.segments[0].content_digest,
+                Err(ContentLabellingRefusal::Engine(Refusal::Limit { .. }))
+            ),
+            refused
+        );
+        assert_eq!(
+            matches!(
+                labels.file,
+                Err(ContentLabellingRefusal::Engine(Refusal::Limit { .. }))
+            ),
+            refused
+        );
+        if !refused {
+            assert!(matches!(labels.file, Ok(Some(_))));
+        }
+    }
+}
+
+#[test]
+fn a_hostile_byte_target_covering_only_a_header_limits_only_the_file_fold() {
+    use super::{ContentLabellingRefusal, LoweringRefusal};
+    let mut file = registry::linked_segment(
+        include_bytes!("../fixtures/v2/P3/lowering-shared-nested-term.bin"),
+        3,
+    );
+    let mark = hostile(&[], file.len() as u64, &[0x83, 2, 0, 1]);
+    file.extend_from_slice(&mark);
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+    for weight in [269, 270] {
+        let marks = fixture_v2::MarkLimits {
+            labelled_bytes: weight,
+            ..fixture_v2::MarkLimits::default()
+        };
+        let ReadGraph::Second(graph) = fixture_v2::read_with_limits_and_signature_inputs(
+            &file,
+            limits,
+            &fixture_v2::SignatureInputs::default().with_marks(&marks),
+        )
+        .unwrap() else {
+            panic!("generation two")
+        };
+        assert_eq!(graph.left_out, 0);
+        let labels = graph.read_labelling().unwrap();
+        assert!(matches!(labels.segments[0].content_digest, Ok(Some(_))));
+        assert!(labels.segments[1].content_digest.is_ok());
+        if weight == 269 {
+            assert!(matches!(
+                labels.file,
+                Err(ContentLabellingRefusal::Lowering(LoweringRefusal::Weight {
+                    weight: 270,
+                    ..
+                }))
+            ));
+        } else {
+            assert!(matches!(labels.file, Ok(Some(_))));
+        }
+    }
+}
+
+#[test]
+fn marked_payloads_still_spend_the_total_and_only_scope_limits_reset() {
+    use fixture_v2::forward::{Event, FrameFold, OpaqueReason, Stream};
+    let blob = |data: &[u8]| {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(data, None).unwrap();
+        writer.into_inner()
+    };
+    let mut file = hostile(&blob(b"one"), 0, &[0x81, 1]);
+    file.extend_from_slice(&blob(b"two"));
+    let mut marks = fixture_v2::MarkLimits::default();
+    marks.payload.decoded_bytes_per_read = 2;
+    let mut limits = ReadLimits::default();
+    let opaque = FrameFold::Opaque(OpaqueReason::ExceedsCapacity);
+    for (total, last) in [(5, opaque), (6, FrameFold::Folded)] {
+        limits.second_generation.payload.decoded_bytes_per_read = total;
+        let ReadGraph::Second(graph) = fixture_v2::read_with_limits_and_signature_inputs(
+            &file,
+            limits,
+            &fixture_v2::SignatureInputs::default().with_marks(&marks),
+        )
+        .unwrap() else {
+            panic!("generation two")
+        };
+        assert_eq!(
+            graph.frame_wire.iter().map(|f| f.fold).collect::<Vec<_>>(),
+            [opaque, last]
+        );
+        let mut stream = Stream::new(limits.second_generation);
+        assert!(stream.honour_marks(marks));
+        let mut states = Vec::new();
+        stream
+            .feed(&file, |e| {
+                if let Event::Fold(frame) = e {
+                    states.push(frame.state);
+                }
+            })
+            .unwrap();
+        assert!(!stream.honour_marks(fixture_v2::MarkLimits::default()));
+        assert_eq!(states, [opaque, last]);
+    }
+}
+
 #[test]
 fn walked_resync_past_uses_its_own_decoded_byte_count() {
     let bytes = include_bytes!("../fixtures/v2/P1/resync-past-not-checked-count.bin");

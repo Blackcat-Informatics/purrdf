@@ -681,7 +681,8 @@ impl<'a> FrameEnvelope<'a> {
             _ => None,
         };
         let signature_error = self.check_signatures(registry).err();
-        let payload = self.payload_wire(registry);
+        let mut payload = self.payload_wire(registry);
+        payload.link = Some(link.state);
         let envelope_error = outer
             .err()
             .or(link.identity_error)
