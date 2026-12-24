@@ -829,8 +829,8 @@ impl LexRules<'_> {
     }
 }
 
-/// Visit a macro call's comma-separated expression arguments (so a rule sees
-/// inside `assert!`, `format!` and the like), then the macro itself.
+/// Visit a macro's expression list or both operands of a repeat expression,
+/// then the macro itself.
 pub(crate) fn visit_macro_arguments<V: for<'a> Visit<'a>>(visitor: &mut V, node: &syn::Macro) {
     if let Ok(arguments) = node
         .parse_body_with(syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
@@ -838,6 +838,15 @@ pub(crate) fn visit_macro_arguments<V: for<'a> Visit<'a>>(visitor: &mut V, node:
         for argument in &arguments {
             visitor.visit_expr(argument);
         }
+    } else if let Ok((element, count)) =
+        node.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+            let element = input.parse::<syn::Expr>()?;
+            input.parse::<syn::Token![;]>()?;
+            Ok((element, input.parse::<syn::Expr>()?))
+        })
+    {
+        visitor.visit_expr(&element);
+        visitor.visit_expr(&count);
     }
     syn::visit::visit_macro(visitor, node);
 }

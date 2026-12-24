@@ -50,7 +50,7 @@ impl Policy<'_> {
             return;
         }
         if self.tracked.sources.remove(path) {
-            self.domains.scan(path, file);
+            self.domains.scan(path, file, &mut self.findings);
             if self.selected.contains(SHARED) {
                 self.tracked.includes(path, file, &mut self.findings);
             }
@@ -86,6 +86,7 @@ impl Policy<'_> {
             if is_dir {
                 if (!entry.starts_with('.') && entry != "node_modules")
                     || path.starts_with("crates/") && self.selected.contains(THREADS)
+                    || self.tracked.contains_source_under(&path)
                 {
                     self.extra(tree, &path, workspace)?;
                 }
@@ -107,12 +108,16 @@ impl Policy<'_> {
     }
 }
 
-pub(crate) fn run(tree: &Disk, ledger: &Ledger, selected: &[String]) -> Result<ExitCode, String> {
+pub(crate) fn run(
+    tree: &Disk,
+    ledger: &Ledger,
+    selected: &[String],
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let [family, report] = selected
         && family == TERMINALS
         && matches!(report.as_str(), "--census" | "--census-refusals")
     {
-        return reports::run(tree, report == "--census-refusals");
+        return Ok(reports::run(tree, report == "--census-refusals")?);
     }
     let mut rules = BTreeSet::new();
     let mut action = None;
@@ -127,7 +132,8 @@ pub(crate) fn run(tree: &Disk, ledger: &Ledger, selected: &[String]) -> Result<E
             return Err(format!(
                 "unknown source policy {name}. Expected {}",
                 RULES.join(", ")
-            ));
+            )
+            .into());
         }
         rules.insert(name.as_str());
     }
@@ -155,8 +161,7 @@ pub(crate) fn run(tree: &Disk, ledger: &Ledger, selected: &[String]) -> Result<E
         tree,
         policy.selected.contains(SHARED),
         &mut |path, _, file| policy.scan(path, file),
-    )
-    .map_err(|cause| cause.to_string())?;
+    )?;
     policy.findings.append(&mut workspace.errors);
     policy.extra(tree, "", &mut workspace)?;
     policy.grammar.finish(
@@ -171,7 +176,7 @@ pub(crate) fn run(tree: &Disk, ledger: &Ledger, selected: &[String]) -> Result<E
         &mut policy.findings,
     );
     if let Some(path) = policy.tracked.sources.first() {
-        return Err(format!("{path}: git source absent from inventory"));
+        return Err(format!("{path}: git source absent from inventory").into());
     }
     if policy.selected.contains(HASH) || policy.selected.contains(SHARED) {
         let mut hits = Vec::new();
@@ -200,7 +205,8 @@ pub(crate) fn run(tree: &Disk, ledger: &Ledger, selected: &[String]) -> Result<E
             "{} source policy findings:\n{}",
             policy.findings.len(),
             policy.findings.join("\n")
-        ));
+        )
+        .into());
     }
     eprintln!(
         "source-policy: {} rules, {} files, {} source reads, {} syntax parses, {} capacity token scans",

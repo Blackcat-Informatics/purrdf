@@ -199,10 +199,8 @@ fn shared_helper_evidence(evidence: &mut Evidence) -> Result<String, Error> {
 
 pub(crate) fn job_evidence(
     root: &std::path::Path,
-) -> Result<(Vec<String>, Vec<&'static str>), String> {
-    Evidence::new(root)
-        .and_then(|mut evidence| bench_and_bans(&mut evidence))
-        .map_err(|e| e.to_string())
+) -> Result<(Vec<String>, Vec<&'static str>), Error> {
+    bench_and_bans(&mut Evidence::new(root)?)
 }
 
 fn bench_and_bans(evidence: &mut Evidence) -> Result<(Vec<String>, Vec<&'static str>), Error> {

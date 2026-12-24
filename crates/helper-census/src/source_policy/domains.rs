@@ -45,7 +45,7 @@ struct Function {
 }
 
 #[derive(Default)]
-struct Collect {
+struct Collect<'a> {
     facts: Facts,
     constant: Option<String>,
     call: Option<(usize, String)>,
@@ -53,6 +53,11 @@ struct Collect {
     current: Option<Function>,
     uses: BTreeMap<String, (usize, BTreeSet<String>)>,
     children: Vec<(String, bool)>,
+    file: &'a str,
+    explicit_base: Option<&'a str>,
+    directories: Vec<String>,
+    test_module: bool,
+    errors: Vec<String>,
 }
 
 fn literal(expr: &Expr) -> Option<Vec<u8>> {
@@ -70,7 +75,42 @@ fn literal(expr: &Expr) -> Option<Vec<u8>> {
     }
 }
 
-impl Collect {
+impl Collect<'_> {
+    fn module(&mut self, module: &syn::ItemMod, test: bool) {
+        let mut nested = Vec::new();
+        for directory in &self.directories {
+            let base = self.explicit_base.unwrap_or(directory);
+            let paths = match source::module_paths(directory, base, module, self.file) {
+                Ok(paths) => paths,
+                Err(error) => {
+                    self.errors.push(error.to_string());
+                    return;
+                }
+            };
+            for (path, explicit) in paths {
+                if module.content.is_some() {
+                    nested.push(path);
+                } else if explicit {
+                    self.children.push((path, test));
+                } else {
+                    self.children.push((format!("{path}.rs"), test));
+                    self.children.push((format!("{path}/mod.rs"), test));
+                }
+            }
+        }
+        if let Some((_, items)) = &module.content {
+            let outer = std::mem::replace(&mut self.directories, nested);
+            let base = self.explicit_base.take();
+            let previous = std::mem::replace(&mut self.test_module, test);
+            for item in items {
+                self.visit_item(item);
+            }
+            self.test_module = previous;
+            self.explicit_base = base;
+            self.directories = outer;
+        }
+    }
+
     fn function(&mut self, sig: &syn::Signature, body: &syn::Block) {
         let old = self.current.replace(Function {
             name: sig.ident.to_string(),
@@ -135,15 +175,12 @@ impl Collect {
     }
 }
 
-impl Visit<'_> for Collect {
+impl Visit<'_> for Collect<'_> {
     fn visit_item(&mut self, item: &syn::Item) {
-        let test = source::is_test_only(source::item_attrs(item));
-        if let syn::Item::Mod(module) = item
-            && module.content.is_none()
-        {
-            self.children.push((module.ident.to_string(), test));
-        }
-        if !test {
+        let test = self.test_module || source::is_test_only(source::item_attrs(item));
+        if let syn::Item::Mod(module) = item {
+            self.module(module, test);
+        } else if !test {
             visit::visit_item(self, item);
         }
     }
@@ -349,12 +386,10 @@ fn iri(data: &[u8]) -> bool {
 }
 
 impl Domains {
-    pub(super) fn scan(&mut self, path: &str, syntax: &syn::File) {
+    pub(super) fn scan(&mut self, path: &str, syntax: &syn::File, findings: &mut Vec<String>) {
         if !path.contains("/src/") {
             return;
         }
-        let mut collect = Collect::default();
-        collect.visit_file(syntax);
         let Some((dir, leaf)) = path.rsplit_once('/') else {
             return;
         };
@@ -363,14 +398,18 @@ impl Domains {
         } else {
             path.trim_end_matches(".rs").to_owned()
         };
-        for (child, test) in collect.children.drain(..) {
-            for file in [
-                format!("{directory}/{child}.rs"),
-                format!("{directory}/{child}/mod.rs"),
-            ] {
-                if test {
-                    self.tests.insert(file.clone());
-                }
+        let mut collect = Collect {
+            file: path,
+            explicit_base: Some(dir),
+            directories: vec![directory],
+            ..Collect::default()
+        };
+        collect.visit_file(syntax);
+        findings.append(&mut collect.errors);
+        for (file, test) in collect.children.drain(..) {
+            if test {
+                self.tests.insert(file);
+            } else {
                 self.children.entry(path.into()).or_default().push(file);
             }
         }
@@ -392,11 +431,28 @@ impl Domains {
         hits: &mut Vec<RuleHit>,
         findings: &mut Vec<String>,
     ) -> Result<String, String> {
+        // A path may serve both a test module and a shipping module. Propagate
+        // test scope through descendants, then retain every file reachable
+        // through a non-test edge from outside that scope.
+        let mut excluded = BTreeSet::new();
         while let Some(test) = self.tests.pop_first() {
-            self.files.remove(&test);
-            self.tests
-                .extend(self.children.remove(&test).into_iter().flatten());
+            if excluded.insert(test.clone())
+                && let Some(children) = self.children.get(&test)
+            {
+                self.tests.extend(children.iter().cloned());
+            }
         }
+        let mut live = self
+            .children
+            .keys()
+            .filter(|path| !excluded.contains(*path))
+            .collect::<Vec<_>>();
+        while let Some(parent) = live.pop() {
+            if let Some(children) = self.children.get(parent) {
+                live.extend(children.iter().filter(|path| excluded.remove(*path)));
+            }
+        }
+        self.files.retain(|path, _| !excluded.contains(path));
         let mut rows = Vec::new();
         for (path, file) in &self.files {
             for (data, line, name) in &file.registered {

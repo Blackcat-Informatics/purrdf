@@ -1066,45 +1066,105 @@ fn predicate_needs_test(meta: &syn::Meta) -> bool {
 
 type Attributes = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
 
-/// Preserve platform choices independent of the host running the census.
-/// A constant condition removes one branch. Opposite predicates cover both
-/// choices and need no additional implicit module file.
+/// Each explicit module file needs all its enclosing conditions. The
+/// conventional file is reachable if every explicit choice can be off at
+/// once. Keep the decisions independent of the host running the census.
+#[derive(Clone)]
+enum Predicate {
+    Flag(String),
+    Not(Box<Self>),
+    Group { all: bool, terms: Vec<Self> },
+}
+
+impl Predicate {
+    fn parse(meta: &syn::Meta) -> syn::Result<Self> {
+        let Some(name) = meta.path().get_ident() else {
+            return Err(syn::Error::new_spanned(
+                meta,
+                "expected a configuration key",
+            ));
+        };
+        match meta {
+            syn::Meta::Path(_) => Ok(Self::Flag(name.to_string())),
+            syn::Meta::NameValue(pair) => {
+                let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(value),
+                    ..
+                }) = &pair.value
+                else {
+                    return Err(syn::Error::new_spanned(
+                        meta,
+                        "expected a configuration string",
+                    ));
+                };
+                Ok(Self::Flag(format!("{name}={}", value.value())))
+            }
+            syn::Meta::List(list) if name == "all" || name == "any" || name == "not" => {
+                let children = list.parse_args_with(Attributes::parse_terminated)?;
+                if name == "not" {
+                    let mut children = children.iter();
+                    if let (Some(child), None) = (children.next(), children.next()) {
+                        return Ok(Self::Not(Box::new(Self::parse(child)?)));
+                    }
+                    return Err(syn::Error::new_spanned(
+                        meta,
+                        "expected one negated predicate",
+                    ));
+                }
+                Ok(Self::Group {
+                    all: name == "all",
+                    terms: children
+                        .iter()
+                        .map(Self::parse)
+                        .collect::<syn::Result<_>>()?,
+                })
+            }
+            syn::Meta::List(list) => Ok(Self::Flag(format!("{name}({})", list.tokens))),
+        }
+    }
+
+    /// Return an undecided flag only when no other term settles the result.
+    fn evaluate<'a>(&'a self, flags: &BTreeMap<&str, bool>) -> Result<bool, &'a str> {
+        match self {
+            Self::Flag(name) => flags.get(name.as_str()).copied().ok_or(name.as_str()),
+            Self::Not(child) => child.evaluate(flags).map(|value| !value),
+            Self::Group { all, terms } => {
+                let mut result = Ok(*all);
+                for term in terms {
+                    match term.evaluate(flags) {
+                        Ok(value) if value != *all => return Ok(value),
+                        Err(flag) => result = Err(flag),
+                        Ok(_) => {}
+                    }
+                }
+                result
+            }
+        }
+    }
+
+    fn can_be<'a>(&'a self, expected: bool, flags: &mut BTreeMap<&'a str, bool>) -> bool {
+        match self.evaluate(flags) {
+            Ok(value) => value == expected,
+            Err(flag) => {
+                let possible = [true, false].into_iter().any(|value| {
+                    flags.insert(flag, value);
+                    self.can_be(expected, flags)
+                });
+                flags.remove(flag);
+                possible
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct ModuleChoices {
     paths: BTreeSet<Option<String>>,
-    required: bool,
-    predicates: BTreeSet<(String, bool)>,
-}
-
-fn condition(meta: &syn::Meta) -> Option<bool> {
-    let syn::Meta::List(list) = meta else {
-        return None;
-    };
-    let children = list.parse_args_with(Attributes::parse_terminated).ok()?;
-    if list.path.is_ident("not") && children.len() == 1 {
-        return condition(children.first()?).map(|value| !value);
-    }
-    let all = list.path.is_ident("all");
-    if !all && !list.path.is_ident("any") {
-        return None;
-    }
-    let mut result = Some(all);
-    for child in &children {
-        match condition(child) {
-            Some(value) if value != all => return Some(value),
-            None => result = None,
-            _ => {}
-        }
-    }
-    result
+    explicit: Vec<Predicate>,
 }
 
 impl ModuleChoices {
-    fn cover(&mut self, key: String, positive: bool) {
-        self.required |= self.predicates.contains(&(key.clone(), !positive));
-        self.predicates.insert((key, positive));
-    }
-    fn record(&mut self, meta: &syn::Meta) -> syn::Result<()> {
+    fn record(&mut self, meta: &syn::Meta, enclosing: &mut Vec<Predicate>) -> syn::Result<()> {
         if meta.path().is_ident("path") {
             let syn::Meta::NameValue(pair) = meta else {
                 return Err(syn::Error::new_spanned(
@@ -1122,8 +1182,14 @@ impl ModuleChoices {
                     "expected a literal module path",
                 ));
             };
-            self.paths.insert(Some(text.value()));
-            self.required = true;
+            let when = Predicate::Group {
+                all: true,
+                terms: enclosing.clone(),
+            };
+            if when.can_be(true, &mut BTreeMap::new()) {
+                self.paths.insert(Some(text.value()));
+                self.explicit.push(when);
+            }
         } else if let syn::Meta::List(list) = meta
             && list.path.is_ident("cfg_attr")
         {
@@ -1133,34 +1199,11 @@ impl ModuleChoices {
             let Some(first) = elements.next() else {
                 return Err(syn::Error::new_spanned(meta, "empty cfg_attr"));
             };
-            let enabled = condition(&first);
-            if enabled == Some(false) {
-                return Ok(());
-            }
-            // Complementary members cover only the nested attributes.
-            // The parent needs a default when the outer predicate can be false.
-            let mut branch = Self::default();
+            enclosing.push(Predicate::parse(&first)?);
             for member in elements {
-                branch.record(&member)?;
+                self.record(&member, enclosing)?;
             }
-            self.paths.extend(branch.paths);
-            if enabled == Some(true) {
-                self.required |= branch.required;
-                for (key, positive) in branch.predicates {
-                    self.cover(key, positive);
-                }
-            } else if branch.required {
-                if let syn::Meta::List(test) = &first
-                    && test.path.is_ident("not")
-                {
-                    self.cover(test.tokens.to_string(), false);
-                } else {
-                    let key: TokenStream = list.tokens.clone().into_iter()
-                        .take_while(|token| !matches!(token, proc_macro2::TokenTree::Punct(p) if p.as_char() == ','))
-                        .collect();
-                    self.cover(key.to_string(), true);
-                }
-            }
+            enclosing.pop();
         }
         Ok(())
     }
@@ -1178,13 +1221,17 @@ pub(crate) fn module_paths(
     let mut choices = ModuleChoices::default();
     for attr in &item.attrs {
         choices
-            .record(&attr.meta)
+            .record(&attr.meta, &mut Vec::new())
             .map_err(|cause| Discovery::Syntax {
                 path: file.into(),
                 cause,
             })?;
     }
-    if !choices.required {
+    let explicit = Predicate::Group {
+        all: false,
+        terms: choices.explicit,
+    };
+    if explicit.can_be(false, &mut BTreeMap::new()) {
         choices.paths.insert(None);
     }
     let name = item.ident.to_string();
@@ -1279,9 +1326,10 @@ mod tests {
         for (path, text) in [
             (
                 "Cargo.toml",
-                "[package]\nname='demo'\nautobins=false\n[lib]\npath='src/root.inc'\n[[test]]\nname='special'\npath='tests/one.rs'\n[[test]]\nname='second'\npath='tests/one.rs'",
+                "[package]\nname='demo'\nautobins=false\n[lib]\npath='src/root.inc'\n[[test]]\nname='special'\npath='tests/one.rs'\n[[test]]\nname='second'\npath='tests/one.rs'\n[[example]]\nname='demo'\npath='tests/check.rs'",
             ),
             ("tests/one.rs", "pub fn shared() {}"),
+            ("tests/check.rs", "pub fn probe() {}"),
             (
                 "src/root.inc",
                 "mod outer { #[path=\"alt.rs\"] mod inner; }",
@@ -1303,7 +1351,13 @@ mod tests {
             );
         }
         assert!(!found.crates.contains("demo::test_crate::one"));
+        assert!(found.resolve("demo::test_crate::check::probe").is_some());
+        assert!(found.resolve("demo::example_crate::demo::probe").is_some());
         for module in [
+            r#"#[cfg_attr(unix, cfg_attr(not(unix), path="missing.rs"))] mod alt;"#,
+            r#"#[cfg_attr(all(unix, target_pointer_width="64"), cfg_attr(not(unix), path="missing.rs"))] mod alt;"#,
+            r#"#[cfg_attr(any(unix, windows), cfg_attr(not(any(windows, unix)), path="missing.rs"))] mod alt;"#,
+            r#"#[cfg_attr(unix, cfg_attr(unix, path="alt.rs"))] #[cfg_attr(not(unix), path="outer/alt.rs")] mod other;"#,
             "#[cfg_attr(any(),path=\"missing.rs\")] mod alt;",
             "#[cfg_attr(all(),path=\"outer/alt.rs\")] mod alt;",
             "#[cfg_attr(unix,path=\"outer/alt.rs\")] mod alt;",
@@ -1327,6 +1381,10 @@ mod tests {
             .insert("crates/example/src/platform.rs".into(), String::new());
         Workspace::walk(&tree).expect("non-Unix module present");
         for (module, expected) in [
+            (
+                r#"#[cfg_attr(unix, cfg_attr(target_pointer_width="64",path="missing.rs"))] mod platform;"#,
+                "missing.rs",
+            ),
             (
                 "#[cfg_attr(all(), path=\"missing.rs\")] mod alt;",
                 "missing.rs",

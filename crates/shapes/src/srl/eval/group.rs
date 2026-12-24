@@ -59,7 +59,7 @@ where
                 LoweredPosition::Triple(_) => None,
             };
             if let Some(value) = value {
-                let Some(id) = model.term_id(&Memory::new(&mut Resident).format(value)?) else {
+                let Some(id) = model.term_id(&value.try_spelling()?) else {
                     return Ok(None);
                 };
                 *slot = Some(id);
@@ -107,8 +107,12 @@ fn count_distinct<T: Eq + std::hash::Hash>(
 }
 
 fn binding<'a>(row: &'a Row<'_>, name: &str) -> Result<&'a Term, CallbackError> {
-    row.get(name)
-        .ok_or_else(|| format!("unbound group variable {name}").into())
+    let Some(value) = row.get(name) else {
+        return Err(CallbackError::Evaluation(
+            Memory::new(&mut Resident).format(&format_args!("unbound group variable {name}"))?,
+        ));
+    };
+    Ok(value)
 }
 
 impl<const N: usize> Engine<'_, '_, N>
@@ -117,7 +121,7 @@ where
 {
     pub(super) fn sequence(
         &self,
-        plan: &SequencePlan,
+        plan: &SequencePlan<'_>,
         call: &GuardCall<'_, TermInterner, N>,
         inputs: &[&str],
         charge: &mut dyn FnMut() -> bool,
@@ -263,7 +267,7 @@ where
 
     fn group<'n>(
         &self,
-        group: &'n Grouping,
+        group: &'n Grouping<'_>,
         rows: Vec<Solution<'n>>,
     ) -> Result<Vec<Solution<'n>>, CallbackError> {
         let mut buckets = Vec::new();
@@ -333,14 +337,14 @@ where
             let count = if !distinct {
                 rows.len()
             } else if let Some(name) = operand {
-                let name = variable(name);
+                let name = variable(name)?;
                 count_distinct(rows.iter().map(|solution| binding(&solution.row, &name)))?
             } else {
                 count_distinct(rows.iter().map(|solution| Ok(&solution.row)))?
             };
             return Ok(Some(Term::Literal(Literal::new_typed_literal(
-                count.to_string(),
-                NamedNode::from(crate::model::xsd::INTEGER),
+                Memory::new(&mut Resident).format(&count)?,
+                NamedNode::try_from_iri(crate::model::xsd::INTEGER)?,
             ))));
         }
         let (function, name) = match aggregate {
@@ -349,7 +353,7 @@ where
             Aggregate::Sum(name) => ("SUM", name),
             Aggregate::Count { .. } => unreachable!("count returns above"),
         };
-        let name = variable(name);
+        let name = variable(name)?;
         let values = Memory::new(&mut Resident).try_map(rows, |solution, _| {
             Ok::<_, CallbackError>(binding(&solution.row, &name)?.try_clone()?)
         })?;

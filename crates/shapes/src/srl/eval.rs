@@ -66,7 +66,6 @@
 
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1024,7 +1023,7 @@ impl Codec {
     fn surface(&self, term: &Term) -> Result<String, StorageError> {
         let mut resident = Resident;
         let mut memory = Memory::new(&mut resident);
-        let surface = memory.format(term)?;
+        let surface = term.try_spelling()?;
         let mut terms = self.terms.borrow_mut();
         if !terms.contains_key(&surface) {
             terms
@@ -1139,7 +1138,7 @@ struct Engine<'r, 'a, const N: usize> {
     /// Surface ↔ term.
     codec: Codec,
     /// How every guard is evaluated.
-    guards: BTreeMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
+    guards: FastMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
     /// Original domain failure of the synchronous guard or layer hook which
     /// aborted this invocation of the Datalog scheduler.
     callback_failure: Cell<Option<crate::error::ShapesError>>,

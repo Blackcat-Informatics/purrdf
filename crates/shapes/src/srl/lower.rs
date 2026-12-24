@@ -25,17 +25,17 @@
 //! base partition and no-output marker, preserving existing quad contract identities.
 //! Neither internal quad partition reaches RDF output.
 
-use std::collections::BTreeMap;
-
+use crate::error::ShapesError;
+use purrdf_core::FastMap;
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
 use purrdf_datalog::guard::{Guard, GuardReads, GuardSite};
 use purrdf_datalog::store::{Arity, RelationStore, ShapeFact, StoreShape, TermInterner};
-use purrdf_lex::allocation::StorageError;
+use purrdf_lex::allocation::{Memory, Resident, SharedText, StorageError};
+use purrdf_sparql_algebra::walk::{MutationError, for_each_expression_mut_with_memory};
 use purrdf_sparql_algebra::{Child, Expression, Function, GraphPattern, Variable};
 
 use super::ir::{
     Element, ElementRule, IrRuleBody, PatternTerm, RuleSet, ShaclProducer, TriplePattern,
-    expression_variables,
 };
 use crate::term::Term;
 
@@ -156,7 +156,7 @@ impl RuleShape<4> for Arity<4> {
 #[derive(Debug, Clone)]
 pub(crate) enum GuardImpl<'r, 'a> {
     /// Group or subsequent indexed probe whose inputs follow authored order.
-    Sequence(SequencePlan),
+    Sequence(SequencePlan<'r>),
     /// A SHACL rule's execution.
     Producer(&'r ShaclProducer<'a>),
     /// A filter: `query` binds `?result` to `true` or `false`, reading `variables`.
@@ -197,23 +197,23 @@ pub(crate) enum GuardImpl<'r, 'a> {
 
 /// A model-reading guard over a sequence of group pattern elements.
 #[derive(Debug, Clone)]
-pub(crate) struct SequencePlan {
+pub(crate) struct SequencePlan<'r> {
     pub(super) base: bool,
     pub(super) steps: Vec<Step>,
-    pub(super) result: SequenceResult,
+    pub(super) result: SequenceResult<'r>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) enum SequenceResult {
+pub(super) enum SequenceResult<'r> {
     Bindings,
     Negative,
-    Groups(Grouping),
+    Groups(Grouping<'r>),
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Grouping {
+pub(super) struct Grouping<'r> {
     pub(super) keys: Vec<String>,
-    pub(super) assignments: Vec<(String, super::ir::Aggregate)>,
+    pub(super) assignments: Vec<(String, &'r super::ir::Aggregate)>,
 }
 
 #[derive(Debug, Clone)]
@@ -244,18 +244,19 @@ pub(crate) enum LoweredPosition {
 
 impl LoweredTriple {
     /// The clause variables of the pattern, in first-occurrence order.
-    pub(crate) fn variables(&self, out: &mut Vec<String>) {
+    fn variables(&self, out: &mut Vec<String>) -> Result<(), StorageError> {
         for position in &self.0 {
             match position {
                 LoweredPosition::Variable(name) => {
                     if !out.contains(name) {
-                        out.push(name.clone());
+                        Resident::push(out, Memory::new(&mut Resident).string(name)?)?;
                     }
                 }
-                LoweredPosition::Triple(inner) => inner.variables(out),
+                LoweredPosition::Triple(inner) => inner.variables(out)?,
                 LoweredPosition::Constant(_) => {}
             }
         }
+        Ok(())
     }
 }
 
@@ -265,7 +266,7 @@ pub(crate) struct Lowered<'r, 'a, const N: usize> {
     /// One clause per IR rule, at the IR rule's index.
     pub(crate) clauses: Vec<DlClause<N>>,
     /// How every guard is evaluated, by `(clause, site)`.
-    pub(crate) guards: BTreeMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
+    pub(crate) guards: FastMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
     /// Whether some atom reads the immutable base.
     pub(crate) uses_base: bool,
 }
@@ -276,19 +277,24 @@ pub(crate) struct Lowered<'r, 'a, const N: usize> {
 pub(crate) fn lower<'r, 'a, const N: usize>(
     set: &'r RuleSet<'a>,
     now: Option<&purrdf_sparql_algebra::Literal>,
-) -> Result<Lowered<'r, 'a, N>, crate::error::ShapesError>
+) -> Result<Lowered<'r, 'a, N>, ShapesError>
 where
     Arity<N>: RuleShape<N>,
 {
     let mut lowered = Lowered {
-        clauses: Vec::with_capacity(set.rules.len()),
-        guards: BTreeMap::new(),
+        clauses: Vec::new(),
+        guards: FastMap::default(),
         uses_base: false,
     };
+    Memory::new(&mut Resident).reserve(&mut lowered.clauses, set.rules.len())?;
     for (index, rule) in set.rules.iter().enumerate() {
         let clause = match &rule.body {
             IrRuleBody::Shacl(producer) => {
                 let outputs = vec!["?s".to_owned(), "?p".to_owned(), "?o".to_owned()];
+                lowered
+                    .guards
+                    .try_reserve(1)
+                    .map_err(|_| StorageError::AllocationFailed)?;
                 lowered
                     .guards
                     .insert((index, GuardSite::Body(0)), GuardImpl::Producer(producer));
@@ -335,29 +341,36 @@ where
 }
 
 /// The clause variable of an SRL variable.
-pub(super) fn variable(name: &str) -> String {
-    format!("?{name}")
+pub(super) fn variable(name: &str) -> Result<String, StorageError> {
+    Memory::new(&mut Resident).format(&format_args!("?{name}"))
 }
 
 /// The clause variable of a BODY blank node: "each blank node in a triple pattern in
 /// R.body is replaced by a variable which is not used in the rule". `.` never starts a
 /// SPARQL variable name, so no generated name collides with an authored one.
-fn body_blank(label: &str) -> String {
-    format!("?.b{label}")
+fn body_blank(label: &str) -> Result<String, StorageError> {
+    Memory::new(&mut Resident).format(&format_args!("?.b{label}"))
 }
 
 /// The clause variable a HEAD blank node's fresh-node guard binds.
-fn head_blank(label: &str) -> String {
-    format!("?.h{label}")
+fn head_blank(label: &str) -> Result<String, StorageError> {
+    Memory::new(&mut Resident).format(&format_args!("?.h{label}"))
 }
 
 /// The clause-term constant of an RDF term: an IRI as an IRI, everything else by its
 /// lexical surface — the same surface the store interns the term by.
-pub(crate) fn constant(term: &Term) -> ClauseTerm {
-    match term {
-        Term::NamedNode(iri) => ClauseTerm::iri(iri.as_str()),
-        other => ClauseTerm::literal(other.to_string()),
-    }
+fn constant(term: &Term) -> Result<ClauseTerm, StorageError> {
+    Ok(match term {
+        Term::NamedNode(iri) => ClauseTerm::iri(Memory::new(&mut Resident).string(iri.as_str())?),
+        other => ClauseTerm::literal(other.try_spelling()?),
+    })
+}
+
+/// Canonical query parameters correspond to the clause inputs in first-use order.
+struct ScalarQuery {
+    query: String,
+    variables: Vec<String>,
+    inputs: Vec<String>,
 }
 
 /// Lowers one element rule.
@@ -373,7 +386,7 @@ struct ClauseBuilder<'m, 'r, 'a, const N: usize> {
     /// The body guards, in order.
     guards: Vec<Guard>,
     /// The guard implementation table.
-    impls: &'m mut BTreeMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
+    impls: &'m mut FastMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
     /// Generated-variable counter.
     generated: usize,
     /// Whether an atom reads the immutable base.
@@ -384,20 +397,23 @@ struct ClauseBuilder<'m, 'r, 'a, const N: usize> {
 /// it moved into guards.
 struct PendingTriples(Vec<(String, LoweredTriple)>);
 
-impl<const N: usize> ClauseBuilder<'_, '_, '_, N>
+impl<'r, 'a, const N: usize> ClauseBuilder<'_, 'r, 'a, N>
 where
     Arity<N>: RuleShape<N>,
 {
-    /// A body triple term pattern over clause variable names in the current scope.
-    fn body_triple(pattern: &TriplePattern) -> LoweredTriple {
-        LoweredTriple(pattern.positions().map(|position| match position {
-            PatternTerm::Variable(name) => LoweredPosition::Variable(variable(name)),
-            PatternTerm::BlankNode(label) => LoweredPosition::Variable(body_blank(label)),
-            PatternTerm::Term(term) => LoweredPosition::Constant(term.clone()),
-            PatternTerm::Triple(inner) => {
-                LoweredPosition::Triple(Box::new(Self::body_triple(inner)))
-            }
-        }))
+    /// Associate the implementation with its position in the ordered body.
+    fn add_guard(
+        &mut self,
+        guard: Guard,
+        implementation: GuardImpl<'r, 'a>,
+    ) -> Result<(), StorageError> {
+        let site = GuardSite::Body(self.guards.len());
+        self.impls
+            .try_reserve(1)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        Resident::push(&mut self.guards, guard)?;
+        self.impls.insert((self.index, site), implementation);
+        Ok(())
     }
 
     /// A fresh generated variable.
@@ -412,17 +428,23 @@ where
         &mut self,
         position: &PatternTerm,
         pending: &mut PendingTriples,
-    ) -> ClauseTerm {
-        match position {
-            PatternTerm::Variable(name) => ClauseTerm::var(variable(name)),
-            PatternTerm::BlankNode(label) => ClauseTerm::var(body_blank(label)),
-            PatternTerm::Term(term) => constant(term),
+    ) -> Result<ClauseTerm, StorageError> {
+        Ok(match position {
+            PatternTerm::Variable(name) => ClauseTerm::var(variable(name)?),
+            PatternTerm::BlankNode(label) => ClauseTerm::var(body_blank(label)?),
+            PatternTerm::Term(term) => constant(term)?,
             PatternTerm::Triple(inner) => {
                 let name = self.fresh();
-                pending.0.push((name.clone(), Self::body_triple(inner)));
+                Resident::push(
+                    &mut pending.0,
+                    (
+                        Memory::new(&mut Resident).string(&name)?,
+                        lower_triple(inner, body_blank)?,
+                    ),
+                )?;
                 ClauseTerm::var(name)
             }
-        }
+        })
     }
 
     /// Lower a body pattern to an atom in `graph`.
@@ -431,12 +453,15 @@ where
         pattern: &TriplePattern,
         base: bool,
         pending: &mut PendingTriples,
-    ) -> ClauseAtom<N> {
-        let [s, p, o] = pattern
-            .positions()
-            .map(|position| self.body_position(position, pending));
+    ) -> Result<ClauseAtom<N>, StorageError> {
+        let [s, p, o] = pattern.positions();
+        let terms = [
+            self.body_position(s, pending)?,
+            self.body_position(p, pending)?,
+            self.body_position(o, pending)?,
+        ];
         self.uses_base |= base;
-        Arity::<N>::atom([s, p, o], base)
+        Ok(Arity::<N>::atom(terms, base))
     }
 
     /// Lower an expression to a SPARQL scalar query over canonical variable names, and
@@ -445,38 +470,69 @@ where
         &self,
         expression: &Expression,
         filter: bool,
-    ) -> (String, Vec<String>, Vec<String>) {
-        let names = expression_variables(expression);
-        let canonical: Vec<String> = (0..names.len()).map(|i| format!("v{i}")).collect();
-        let mut rewritten = expression.clone();
-        rewrite_expression(&mut rewritten, &names, &canonical, self.now);
+    ) -> Result<ScalarQuery, ShapesError> {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut rewritten = expression.clone_with_memory(&mut memory)?;
+        let mut inputs = Vec::<String>::new();
+        let mut variables = Vec::new();
+        let mut canonical = Vec::<Variable>::new();
+        for_each_expression_mut_with_memory([&mut rewritten], &mut memory, |expr, memory| {
+            match expr {
+                Expression::Variable(v) | Expression::Bound(v) => {
+                    let index = if let Some(index) = inputs
+                        .iter()
+                        .position(|name| name.strip_prefix('?') == Some(v.as_str()))
+                    {
+                        index
+                    } else {
+                        let index = inputs.len();
+                        let name = memory.format(&format_args!("v{index}"))?;
+                        memory.add_bytes(SharedText::allocation_layout::<Resident>().size())?;
+                        let text = SharedText::try_from_admitted(memory.string(&name)?, Resident)
+                            .map_err(|_| StorageError::AllocationFailed)?;
+                        memory.push(&mut canonical, Variable::from_admitted(text))?;
+                        memory.push(&mut variables, name)?;
+                        memory.push(&mut inputs, variable(v.as_str())?)?;
+                        index
+                    };
+                    *v = canonical[index].clone();
+                }
+                Expression::FunctionCall(Function::Now, args) if args.is_empty() => {
+                    if let Some(now) = self.now {
+                        *expr = Expression::Literal(now.clone());
+                    }
+                }
+                _ => {}
+            }
+            Ok::<_, StorageError>(())
+        })
+        .map_err(|error| match error {
+            MutationError::Visitor(cause) | MutationError::Storage(cause) => cause,
+        })?;
         let expression = if filter {
-            // The effective boolean value, with an evaluation error read as false: IF
-            // raises the error, the projection is then unbound, and the solution drops.
+            // IF raises an evaluation error, leaving the projection unbound and dropping the solution.
             Expression::If(
-                Child::new(rewritten),
-                Child::new(Expression::Literal(boolean(true))),
-                Child::new(Expression::Literal(boolean(false))),
+                Child::try_new(rewritten, &mut memory)?,
+                Child::try_new(Expression::Literal(boolean(true)), &mut memory)?,
+                Child::try_new(Expression::Literal(boolean(false)), &mut memory)?,
             )
         } else {
             rewritten
         };
-        let mut query = pattern_query(expression);
+        let mut query = pattern_query(expression, &mut memory)?;
         if let Some(base) = self.base_iri {
-            query.insert_str(0, &format!("BASE <{base}>\n"));
+            query = memory.format(&format_args!("BASE <{base}>\n{query}"))?;
         }
-        (
+        Ok(ScalarQuery {
             query,
-            canonical,
-            names.iter().map(|name| variable(name)).collect(),
-        )
+            variables,
+            inputs,
+        })
     }
 
     /// Lower an element rule.
-    fn element_rule(
-        &mut self,
-        rule: &ElementRule,
-    ) -> Result<DlClause<N>, crate::error::ShapesError> {
+    fn element_rule(&mut self, rule: &'r ElementRule) -> Result<DlClause<N>, ShapesError> {
         let mut atoms: Vec<ClauseAtom<N>> = Vec::new();
         let mut pending = PendingTriples(Vec::new());
         // A later join must not multiply the inputs of an assignment or group.
@@ -485,7 +541,7 @@ where
                 break;
             }
             if let Element::Pattern(pattern) = element {
-                let atom = self.body_atom(pattern, rule.data, &mut pending);
+                let atom = self.body_atom(pattern, rule.data, &mut pending)?;
                 atoms.push(atom);
             }
         }
@@ -501,7 +557,7 @@ where
         }
         // The take-apart guards of the positive patterns' triple terms.
         for (name, pattern) in std::mem::take(&mut pending.0) {
-            self.take_apart(name, pattern, &mut bound);
+            self.take_apart(name, pattern, &mut bound)?;
         }
         // Filters, assignments and negations, in authored order. `authored` is SPARQL 1.2
         // RL's V(i-1) at each element: the variables of the elements BEFORE it. A
@@ -520,36 +576,42 @@ where
                     self.sequence(element, rule.data, &mut authored)?;
                 }
                 Element::Pattern(pattern) => {
-                    let mut names = Vec::new();
-                    pattern_clause_variables(pattern, &mut names);
-                    for name in names {
-                        if !authored.contains(&name) {
-                            authored.push(name);
-                        }
-                    }
+                    pattern_clause_variables(pattern, &mut authored)?;
                 }
                 Element::Filter(expression) => {
                     ordered = true;
-                    let (query, variables, inputs) = self.expression_query(expression, true);
-                    let site = GuardSite::Body(self.guards.len());
-                    let name = format!("srl-filter {query}");
-                    self.impls
-                        .insert((self.index, site), GuardImpl::Filter { query, variables });
-                    self.guards.push(Guard::filter(name, inputs));
+                    let ScalarQuery {
+                        query,
+                        variables,
+                        inputs,
+                    } = self.expression_query(expression, true)?;
+                    let name =
+                        Memory::new(&mut Resident).format(&format_args!("srl-filter {query}"))?;
+                    self.add_guard(
+                        Guard::filter(name, inputs),
+                        GuardImpl::Filter { query, variables },
+                    )?;
                 }
                 Element::Assign {
                     variable: target,
                     expression,
                 } => {
-                    let (query, variables, inputs) = self.expression_query(expression, false);
-                    let site = GuardSite::Body(self.guards.len());
-                    let name = format!("srl-assign {query}");
-                    self.impls
-                        .insert((self.index, site), GuardImpl::Assign { query, variables });
-                    let target = variable(target);
-                    self.guards
-                        .push(Guard::assign(name, inputs, target.clone()));
-                    authored.push(target);
+                    let ScalarQuery {
+                        query,
+                        variables,
+                        inputs,
+                    } = self.expression_query(expression, false)?;
+                    let mut resident = Resident;
+                    let mut memory = Memory::new(&mut resident);
+                    let name = memory.format(&format_args!("srl-assign {query}"))?;
+                    let target = variable(target)?;
+                    let output = memory.string(&target)?;
+                    let outputs = memory.collect([output])?;
+                    self.add_guard(
+                        Guard::new(name, inputs, outputs, GuardReads::Bindings),
+                        GuardImpl::Assign { query, variables },
+                    )?;
+                    Resident::push(&mut authored, target)?;
                     ordered = true;
                 }
                 Element::Negation { data, .. } => {
@@ -565,25 +627,29 @@ where
             collect_head_blanks(template, &mut head_blanks);
         }
         for label in &head_blanks {
-            let site = GuardSite::Body(self.guards.len());
-            self.impls.insert((self.index, site), GuardImpl::FreshBlank);
-            self.guards.push(Guard::new(
-                format!("srl-bnode {label}"),
-                Vec::new(),
-                vec![head_blank(label)],
-                GuardReads::Bindings,
-            ));
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            self.add_guard(
+                Guard::new(
+                    memory.format(&format_args!("srl-bnode {label}"))?,
+                    Vec::new(),
+                    memory.collect([head_blank(label)?])?,
+                    GuardReads::Bindings,
+                ),
+                GuardImpl::FreshBlank,
+            )?;
         }
-        let head: Vec<ClauseAtom<N>> = rule
-            .head
-            .iter()
-            .map(|template| {
-                let [s, p, o] = template
-                    .positions()
-                    .map(|position| self.head_position(position));
-                Arity::<N>::atom([s, p, o], false)
-            })
-            .collect();
+        let head = Memory::new(&mut Resident).try_map(&rule.head, |template, _| {
+            let [s, p, o] = template.positions();
+            Ok::<_, StorageError>(Arity::<N>::atom(
+                [
+                    self.head_position(s)?,
+                    self.head_position(p)?,
+                    self.head_position(o)?,
+                ],
+                false,
+            ))
+        })?;
         let clause = if head.is_empty() {
             Arity::<N>::empty_head(atoms)
         } else if head.len() == 1 {
@@ -597,10 +663,12 @@ where
     /// Later triples cannot bind a group key or result before the group runs.
     fn sequence(
         &mut self,
-        element: &Element,
+        element: &'r Element,
         base: bool,
         authored: &mut Vec<String>,
-    ) -> Result<(), crate::error::ShapesError> {
+    ) -> Result<(), ShapesError> {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
         let mut steps = Vec::new();
         let mut outputs = Vec::new();
         let mut inputs = Vec::new();
@@ -608,73 +676,81 @@ where
             Element::Group(group) => {
                 let mut keys = Vec::new();
                 for name in &group.keys {
-                    let key = variable(name);
+                    let key = variable(name)?;
                     if keys.contains(&key) {
                         continue;
                     }
-                    if authored.contains(&key) {
-                        inputs.push(key.clone());
+                    let names = if authored.contains(&key) {
+                        &mut inputs
                     } else {
-                        outputs.push(key.clone());
-                    }
-                    keys.push(key);
+                        &mut outputs
+                    };
+                    Resident::push(names, memory.string(&key)?)?;
+                    memory.push(&mut keys, key)?;
                 }
-                steps = self.steps(&group.pattern);
-                let assignments = group
-                    .assignments
-                    .iter()
-                    .map(|(name, agg)| {
-                        let name = variable(name);
-                        outputs.push(name.clone());
-                        (name, agg.clone())
-                    })
-                    .collect();
+                steps = self.steps(&group.pattern)?;
+                let assignments =
+                    memory.try_map(&group.assignments, |(name, aggregate), memory| {
+                        let name = variable(name)?;
+                        Resident::push(&mut outputs, memory.string(&name)?)?;
+                        Ok::<_, StorageError>((name, aggregate))
+                    })?;
                 SequenceResult::Groups(Grouping { keys, assignments })
             }
             Element::Pattern(pattern) => {
-                let pattern = Self::body_triple(pattern);
+                let pattern = lower_triple(pattern, body_blank)?;
                 let mut names = Vec::new();
-                pattern.variables(&mut names);
-                (inputs, outputs) = names.into_iter().partition(|name| authored.contains(name));
-                steps.push(Step::Pattern(pattern));
+                pattern.variables(&mut names)?;
+                for name in names {
+                    Resident::push(
+                        if authored.contains(&name) {
+                            &mut inputs
+                        } else {
+                            &mut outputs
+                        },
+                        name,
+                    )?;
+                }
+                memory.push(&mut steps, Step::Pattern(pattern))?;
                 SequenceResult::Bindings
             }
             Element::Negation { elements, .. } => {
-                inputs.clone_from(authored);
-                steps = self.steps(elements);
+                inputs = memory.try_map(&*authored, |name, memory| memory.string(name))?;
+                steps = self.steps(elements)?;
                 SequenceResult::Negative
             }
             _ => unreachable!("sequence guards implement grouping and subsequent probes"),
         };
-        authored.extend(outputs.iter().cloned());
+        for output in &outputs {
+            Resident::push(authored, memory.string(output)?)?;
+        }
         let name = super::identity::guard(element, base, self.base_iri, self.now)?;
-        let site = GuardSite::Body(self.guards.len());
-        self.impls.insert(
-            (self.index, site),
+        self.add_guard(
+            Guard::new(name, inputs, outputs, GuardReads::Model),
             GuardImpl::Sequence(SequencePlan {
                 base,
                 steps,
                 result,
             }),
-        );
-        self.guards
-            .push(Guard::new(name, inputs, outputs, GuardReads::Model));
+        )?;
         Ok(())
     }
 
-    fn steps(&self, elements: &[Element]) -> Vec<Step> {
-        elements
-            .iter()
-            .map(|step| match step {
-                Element::Pattern(pattern) => Step::Pattern(Self::body_triple(pattern)),
+    fn steps(&self, elements: &[Element]) -> Result<Vec<Step>, ShapesError> {
+        Memory::new(&mut Resident).try_map(elements, |step, _| {
+            Ok(match step {
+                Element::Pattern(pattern) => Step::Pattern(lower_triple(pattern, body_blank)?),
                 Element::Filter(expression) | Element::Assign { expression, .. } => {
                     let target = if let Element::Assign { variable: name, .. } = step {
-                        Some(variable(name))
+                        Some(variable(name)?)
                     } else {
                         None
                     };
-                    let (query, parameters, inputs) =
-                        self.expression_query(expression, target.is_none());
+                    let ScalarQuery {
+                        query,
+                        variables: parameters,
+                        inputs,
+                    } = self.expression_query(expression, target.is_none())?;
                     Step::Expression {
                         query,
                         parameters,
@@ -686,43 +762,50 @@ where
                     "well-formed group and negation bodies contain no nested groups or negations"
                 ),
             })
-            .collect()
+        })
     }
 
     /// Lower a head position: a triple term with variables becomes a built triple term.
-    fn head_position(&mut self, position: &PatternTerm) -> ClauseTerm {
-        match position {
-            PatternTerm::Variable(name) => ClauseTerm::var(variable(name)),
-            PatternTerm::BlankNode(label) => ClauseTerm::var(head_blank(label)),
-            PatternTerm::Term(term) => constant(term),
+    fn head_position(&mut self, position: &PatternTerm) -> Result<ClauseTerm, StorageError> {
+        Ok(match position {
+            PatternTerm::Variable(name) => ClauseTerm::var(variable(name)?),
+            PatternTerm::BlankNode(label) => ClauseTerm::var(head_blank(label)?),
+            PatternTerm::Term(term) => constant(term)?,
             PatternTerm::Triple(inner) => {
-                let template = head_triple(inner);
+                let template = lower_triple(inner, head_blank)?;
                 let mut inputs = Vec::new();
-                template.variables(&mut inputs);
+                template.variables(&mut inputs)?;
                 let output = self.fresh();
-                let site = GuardSite::Body(self.guards.len());
-                self.impls.insert(
-                    (self.index, site),
+                let mut resident = Resident;
+                let mut memory = Memory::new(&mut resident);
+                let names = memory.try_map(&inputs, |name, memory| memory.string(name))?;
+                let output_name = memory.string(&output)?;
+                self.add_guard(
+                    Guard::new(
+                        memory.format(&format_args!("srl-triple {inner:?}"))?,
+                        inputs,
+                        memory.collect([output_name])?,
+                        GuardReads::Bindings,
+                    ),
                     GuardImpl::BuildTriple {
                         template,
-                        inputs: inputs.clone(),
+                        inputs: names,
                     },
-                );
-                self.guards.push(Guard::new(
-                    format!("srl-triple {inner:?}"),
-                    inputs,
-                    vec![output.clone()],
-                    GuardReads::Bindings,
-                ));
+                )?;
                 ClauseTerm::var(output)
             }
-        }
+        })
     }
 
     /// Bind a positive pattern's triple-term components before its guard sequence.
-    fn take_apart(&mut self, name: String, pattern: LoweredTriple, bound: &mut Vec<String>) {
+    fn take_apart(
+        &mut self,
+        name: String,
+        pattern: LoweredTriple,
+        bound: &mut Vec<String>,
+    ) -> Result<(), StorageError> {
         let mut variables = Vec::new();
-        pattern.variables(&mut variables);
+        pattern.variables(&mut variables)?;
         let (inputs, outputs): (Vec<String>, Vec<String>) =
             variables.into_iter().partition(|v| bound.contains(v));
         bound.extend(outputs.iter().cloned());
@@ -739,33 +822,50 @@ where
             inputs,
             outputs,
         };
-        let site = GuardSite::Body(self.guards.len());
-        self.impls.insert((self.index, site), implementation);
-        self.guards.push(guard);
+        self.add_guard(guard, implementation)
     }
 }
 
 /// The clause variables a body pattern binds outside any negation: its variables and
 /// its blank nodes, triple terms included.
-fn pattern_clause_variables(pattern: &TriplePattern, out: &mut Vec<String>) {
+fn pattern_clause_variables(
+    pattern: &TriplePattern,
+    out: &mut Vec<String>,
+) -> Result<(), StorageError> {
     for position in pattern.positions() {
-        match position {
-            PatternTerm::Variable(name) => out.push(variable(name)),
-            PatternTerm::BlankNode(label) => out.push(body_blank(label)),
-            PatternTerm::Triple(inner) => pattern_clause_variables(inner, out),
-            PatternTerm::Term(_) => {}
+        let name = match position {
+            PatternTerm::Variable(name) => variable(name)?,
+            PatternTerm::BlankNode(label) => body_blank(label)?,
+            PatternTerm::Triple(inner) => {
+                pattern_clause_variables(inner, out)?;
+                continue;
+            }
+            PatternTerm::Term(_) => continue,
+        };
+        if !out.contains(&name) {
+            Resident::push(out, name)?;
         }
     }
+    Ok(())
 }
 
-/// A HEAD triple term template over clause variable names.
-fn head_triple(pattern: &TriplePattern) -> LoweredTriple {
-    LoweredTriple(pattern.positions().map(|position| match position {
-        PatternTerm::Variable(name) => LoweredPosition::Variable(variable(name)),
-        PatternTerm::BlankNode(label) => LoweredPosition::Variable(head_blank(label)),
-        PatternTerm::Term(term) => LoweredPosition::Constant(term.clone()),
-        PatternTerm::Triple(inner) => LoweredPosition::Triple(Box::new(head_triple(inner))),
-    }))
+/// Lower nested triple terms using the blank-node scope of their containing pattern.
+fn lower_triple(
+    pattern: &TriplePattern,
+    blank: fn(&str) -> Result<String, StorageError>,
+) -> Result<LoweredTriple, StorageError> {
+    let lower = |position: &PatternTerm| -> Result<_, StorageError> {
+        Ok(match position {
+            PatternTerm::Variable(name) => LoweredPosition::Variable(variable(name)?),
+            PatternTerm::BlankNode(label) => LoweredPosition::Variable(blank(label)?),
+            PatternTerm::Term(term) => LoweredPosition::Constant(term.try_clone()?),
+            PatternTerm::Triple(inner) => LoweredPosition::Triple(
+                Memory::new(&mut Resident).boxed(lower_triple(inner, blank)?)?,
+            ),
+        })
+    };
+    let [s, p, o] = pattern.positions();
+    Ok(LoweredTriple([lower(s)?, lower(p)?, lower(o)?]))
 }
 
 /// Record the head blank-node labels of `template`, in first-occurrence order.
@@ -785,82 +885,41 @@ fn collect_head_blanks(template: &TriplePattern, out: &mut Vec<String>) {
 
 /// An `xsd:boolean` literal.
 fn boolean(value: bool) -> purrdf_sparql_algebra::Literal {
-    purrdf_sparql_algebra::Literal::new_typed(
-        if value { "true" } else { "false" },
-        purrdf_sparql_algebra::NamedNode::new(crate::model::xsd::BOOLEAN)
-            .expect("xsd:boolean is an absolute IRI"),
+    purrdf_sparql_algebra::Literal::from_admitted(
+        SharedText::from_static(if value { "true" } else { "false" }),
+        purrdf_sparql_algebra::NamedNode::from_admitted(SharedText::from_static(
+            crate::model::xsd::BOOLEAN,
+        )),
+        None,
+        None,
     )
 }
 
 /// The single-row scalar SELECT binding `?result` to `expression`.
-pub(crate) fn pattern_query(expression: Expression) -> String {
-    purrdf_sparql_algebra::pattern_to_select_query(&GraphPattern::Extend {
-        inner: Child::new(GraphPattern::Bgp {
-            patterns: Vec::new(),
-        }),
-        variable: Variable::new("result"),
-        expression,
+fn pattern_query(
+    expression: Expression,
+    memory: &mut Memory<'_, Resident>,
+) -> Result<String, ShapesError> {
+    use purrdf_sparql_algebra::CarrierError;
+    purrdf_sparql_algebra::try_pattern_to_select_query_with_memory(
+        &GraphPattern::Extend {
+            inner: Child::try_new(
+                GraphPattern::Bgp {
+                    patterns: Vec::new(),
+                },
+                memory,
+            )?,
+            variable: Variable::from_admitted(SharedText::from_static("result")),
+            expression,
+        },
+        memory,
+    )
+    .map_err(|error| match error {
+        CarrierError::Storage(cause) => ShapesError::Storage(cause),
+        CarrierError::Parse(cause) => {
+            purrdf_core::RdfDiagnostic::from_native_cause("srl-expression", cause).into()
+        }
     })
-}
-
-/// Rename `names[i]` to `canonical[i]` throughout `expression`, and replace every `NOW()`
-/// by `now` when given.
-fn rewrite_expression(
-    expression: &mut Expression,
-    names: &[String],
-    canonical: &[String],
-    now: Option<&purrdf_sparql_algebra::Literal>,
-) {
-    let rename = |variable: &mut Variable| {
-        if let Some(position) = names.iter().position(|name| name == variable.as_str()) {
-            *variable = Variable::new(canonical[position].clone());
-        }
-    };
-    // An explicit work list of the sub-expressions still to rewrite, so a taller
-    // expression needs no more machine stack. An `EXISTS` pattern is not entered.
-    let mut pending: Vec<&mut Expression> = vec![expression];
-    while let Some(expression) = pending.pop() {
-        match expression {
-            Expression::Variable(v) | Expression::Bound(v) => rename(v),
-            Expression::FunctionCall(Function::Now, args) if args.is_empty() => {
-                if let Some(now) = now {
-                    *expression = Expression::Literal(now.clone());
-                }
-            }
-            Expression::NamedNode(_) | Expression::Literal(_) | Expression::Exists(_) => {}
-            Expression::Or(operands) | Expression::And(operands) => {
-                pending.extend(operands.iter_mut());
-            }
-            Expression::Equal(a, b)
-            | Expression::SameTerm(a, b)
-            | Expression::Greater(a, b)
-            | Expression::GreaterOrEqual(a, b)
-            | Expression::Less(a, b)
-            | Expression::LessOrEqual(a, b) => {
-                pending.push(&mut **a);
-                pending.push(&mut **b);
-            }
-            Expression::Arithmetic(first, steps) => {
-                pending.push(&mut **first);
-                pending.extend(steps.iter_mut().map(|(_, operand)| operand));
-            }
-            Expression::UnaryPlus(a) | Expression::UnaryMinus(a) | Expression::Not(a) => {
-                pending.push(&mut **a);
-            }
-            Expression::In(a, list) => {
-                pending.push(&mut **a);
-                pending.extend(list.iter_mut());
-            }
-            Expression::If(a, b, c) => {
-                pending.push(&mut **a);
-                pending.push(&mut **b);
-                pending.push(&mut **c);
-            }
-            Expression::Coalesce(list) | Expression::FunctionCall(_, list) => {
-                pending.extend(list.iter_mut());
-            }
-        }
-    }
 }
 
 /// Whether any element expression of `set` calls `NOW()`.

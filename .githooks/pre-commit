@@ -32,21 +32,10 @@ for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
     fi
 done
 
-# Repository tooling and tests are Rust: the non-Rust ratchet in helper-census
-# (crates/helper-census/src/non_rust.rs; AGENTS.md states the rules) compares the
-# staged index with the merge-base of HEAD (and any MERGE_HEAD) and the
-# integration branch, PURRDF_RATCHET_BASE or origin/main. `make check` runs it on
-# the working tree and CI on the pull request. It runs before GIT_DIR and
-# GIT_WORK_TREE are pointed at the snapshot below, so it reads the real index.
-# `cargo run` builds the tool from the working tree the first time (or after it
-# changes) and reuses the built binary afterwards.
-if ! cargo run -q --locked -p helper-census -- \
-    --root "$(git rev-parse --show-toplevel)" --non-rust-ratchet \
-    --merge-base-with "${PURRDF_RATCHET_BASE:-origin/main}" --target index; then
-    echo "pre-commit: the non-Rust ratchet refused the staged index (see above)." >&2
-    exit 1
-fi
-
+# Keep Cargo's warm checkout only when it matches the index. With partial
+# staging, build the checker and its dependencies from the same snapshot
+# that supplies the policy inputs. Include untracked modules and manifests.
+unstaged=$(git ls-files --modified --deleted --others --exclude-standard)
 snapshot=$(mktemp -d)
 logs=$(mktemp -d)
 trap 'rm -rf "$snapshot" "$logs"' EXIT
@@ -58,6 +47,24 @@ GIT_DIR=$(git rev-parse --absolute-git-dir)
 GIT_INDEX_FILE=${GIT_INDEX_FILE:-$GIT_DIR/index}
 case "$GIT_INDEX_FILE" in /*) ;; *) GIT_INDEX_FILE=$(git rev-parse --show-toplevel)/$GIT_INDEX_FILE ;; esac
 export GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE="$snapshot"
+
+if [[ -n "$unstaged" ]]; then
+    # Keep partial builds separate from normal Cargo output and reusable
+    # across snapshots, including when the checkout uses a managed target.
+    if [[ -d "$PWD/target" ]]; then
+        export CARGO_TARGET_DIR="$PWD/target/staged-checker"
+        export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR/build"
+    fi
+    cd "$snapshot"
+fi
+
+# The ratchet reads the original index and includes all merge parents.
+if ! cargo run -q --locked -p helper-census -- \
+    --root "$snapshot" --non-rust-ratchet \
+    --merge-base-with "${PURRDF_RATCHET_BASE:-origin/main}" --target index; then
+    echo "pre-commit: the non-Rust ratchet refused the staged index (see above)." >&2
+    exit 1
+fi
 
 failed=0
 
