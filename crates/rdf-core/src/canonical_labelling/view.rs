@@ -93,8 +93,8 @@ use super::document::{
 };
 use super::lines::Interner;
 use super::lines::{
-    Admission, Admitter, Direction, Facts, GraphTokens, Kind, Leaf, TAG_ABSENT, TAG_PRESENT,
-    TAG_TRIPLE, Tok, iri_encoding, literal_encoding, push_bytes,
+    Admission, Admitter, Direction, Facts, Kind, Leaf, TAG_ABSENT, TAG_PRESENT, TAG_TRIPLE, Tok,
+    iri_encoding_into, literal_encoding_into, push_bytes,
 };
 use super::nested::{
     DigestRefusal, NESTED_TERM_PAYLOAD, NestedHash, NestedTerms, Part, is_term_node_source,
@@ -495,12 +495,13 @@ const fn variant_of(value: ShallowTermKey<'_>) -> GraphTerm {
     }
 }
 
-/// The source identifier of the blank node `(label, scope)`.
-fn blank_source(label: &str, scope: BlankScope) -> Vec<u8> {
-    let mut source = Vec::with_capacity(4 + label.len());
+/// Replace the contents of `source` with the source identifier of the blank
+/// node `(label, scope)`. The lowering keeps one buffer for every leaf.
+fn blank_source_into(label: &str, scope: BlankScope, source: &mut Vec<u8>) {
+    source.clear();
+    source.reserve(4 + label.len());
     source.extend_from_slice(&scope.ordinal().to_be_bytes());
     source.extend_from_slice(label.as_bytes());
-    source
 }
 
 /// Which statements of a view become lines.
@@ -545,6 +546,13 @@ struct Lowering<'a, 's, 'm, D: DatasetView> {
     /// The `record` lines of composite nodes a line just reached, pushed after
     /// that line.
     pending: Vec<Vec<Tok>>,
+    /// The tokens of the line being lowered. One buffer serves every line,
+    /// and the admitter copies each line out at its own length.
+    tokens: Vec<Tok>,
+    /// The encoding or the source identifier of the leaf being lowered. One
+    /// buffer serves every leaf, and the interner copies only a new one out.
+    /// It is not metered: the meter admits what the set keeps.
+    leaf_bytes: Vec<u8>,
     /// The caller's admission of the bytes a new constant or node adds.
     meter: Option<&'m mut Meter<'m>>,
     /// The distinct nested terms reached, by their lowered components.
@@ -641,11 +649,12 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
     fn leaf(&mut self, value: ShallowTermKey<'_>) -> Result<Option<Part>, ViewError<D::ReadError>> {
         let interner = &mut self.admitter.interner;
         let meter = &mut self.meter;
+        let encoding = &mut self.leaf_bytes;
         let part = match value {
             ShallowTermKey::Iri(iri) => {
-                let encoding = iri_encoding(iri.as_bytes());
-                admit_constant(meter, interner, &encoding)?;
-                Part::Const(interner.constant(&encoding))
+                iri_encoding_into(iri.as_bytes(), encoding);
+                admit_constant(meter, interner, encoding)?;
+                Part::Const(interner.constant(encoding))
             }
             ShallowTermKey::Literal {
                 lexical,
@@ -657,18 +666,20 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                     RdfTextDirection::Ltr => Direction::Ltr,
                     RdfTextDirection::Rtl => Direction::Rtl,
                 });
-                let encoding = literal_encoding(
+                literal_encoding_into(
                     lexical.as_bytes(),
                     datatype.as_bytes(),
                     language.map(str::as_bytes),
                     direction,
+                    encoding,
                 );
-                let cut = cdt_blank_segments(lexical, datatype).map_err(ViewError::Storage)?;
-                if cut.blanks.is_empty() {
-                    admit_constant(meter, interner, &encoding)?;
-                    Part::Const(interner.constant(&encoding))
-                } else {
-                    let source = composite_source(&encoding);
+                // Only a composite form that names a blank node is lowered
+                // as a node.
+                let cut = cdt_blank_segments(lexical, datatype)
+                    .map_err(ViewError::Storage)?
+                    .filter(|cut| !cut.blanks.is_empty());
+                if let Some(cut) = cut {
+                    let source = composite_source(encoding);
                     admit_node(meter, interner, &source)?;
                     let node = interner.node(&source);
                     if self.composites.insert(node) {
@@ -676,23 +687,32 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                         let mut encoded = Vec::with_capacity(8 + payload.len());
                         push_bytes(&mut encoded, &payload);
                         admit_constant(meter, interner, &encoded)?;
-                        let mut record = Vec::new();
+                        // The head is three tokens, then the node and one
+                        // token for each embedded blank node.
+                        let mut record = Vec::with_capacity(4 + cut.blanks.len());
                         interner.record_head(&payload, cut.blanks.len() + 1, &mut record);
                         record.push(Tok::Blank(node));
+                        // The literal's encoding is read for the last time
+                        // above, so its buffer serves the embedded blanks.
+                        let source = encoding;
                         for (label, scope) in &cut.blanks {
-                            let source = blank_source(label, *scope);
-                            admit_node(meter, interner, &source)?;
-                            record.push(Tok::Blank(interner.node(&source)));
+                            blank_source_into(label, *scope, source);
+                            admit_node(meter, interner, source)?;
+                            record.push(Tok::Blank(interner.node(source)));
                         }
                         self.pending.push(record);
                     }
                     Part::Blank(node)
+                } else {
+                    admit_constant(meter, interner, encoding)?;
+                    Part::Const(interner.constant(encoding))
                 }
             }
             ShallowTermKey::Blank { label, scope } => {
-                let source = blank_source(label, scope);
-                admit_node(meter, interner, &source)?;
-                return Ok(Some(Part::Blank(interner.node(&source))));
+                let source = encoding;
+                blank_source_into(label, scope, source);
+                admit_node(meter, interner, source)?;
+                return Ok(Some(Part::Blank(interner.node(source))));
             }
             ShallowTermKey::Triple { .. } => return Ok(None),
         };
@@ -811,7 +831,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
     fn flush_composites(&mut self) {
         for tokens in std::mem::take(&mut self.pending) {
             self.admitter.push(
-                tokens,
+                &tokens,
                 Facts {
                     slots_ok: true,
                     zero_count: false,
@@ -968,21 +988,22 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         Ok(GraphTerm::Triple)
     }
 
-    /// The graph slot of a line: its tokens, and the graph term it carries.
+    /// The graph slot of a line: its tokens, and where in `out` the tokens of
+    /// the graph term it carries begin. They run to the end of `out`.
     fn graph(
         &mut self,
         g: Option<D::Id>,
         out: &mut Vec<Tok>,
-    ) -> Result<Option<GraphTokens>, ViewError<D::ReadError>> {
+    ) -> Result<Option<usize>, ViewError<D::ReadError>> {
         let Some(g) = g else {
             out.push(Tok::Tag(TAG_ABSENT));
             return Ok(None);
         };
         out.push(Tok::Tag(TAG_PRESENT));
         let start = out.len();
-        let variant = self.term(g, out)?;
+        self.term(g, out)?;
         self.carried.insert(g);
-        Ok(Some((out[start..].to_vec(), variant)))
+        Ok(Some(start))
     }
 
     /// One statement line: the kind, the optional count, the terms `ids`, of
@@ -996,7 +1017,8 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         g: Option<D::Id>,
     ) -> Result<(), ViewError<D::ReadError>> {
         self.poll()?;
-        let mut tokens = vec![Tok::Tag(kind as u8)];
+        let mut tokens = self.line_tokens();
+        tokens.push(Tok::Tag(kind as u8));
         tokens.extend(count.map(Tok::Count));
         let mut slots_ok = true;
         for (i, &id) in ids.iter().enumerate() {
@@ -1007,16 +1029,26 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         }
         let carried = self.graph(g, &mut tokens)?;
         self.admitter.push(
-            tokens,
+            &tokens,
             Facts {
                 slots_ok,
                 zero_count: count == Some(0),
-                carried,
+                carried: carried.map(|start| &tokens[start..]),
                 held: None,
             },
         );
+        self.tokens = tokens;
         self.flush_composites();
         Ok(())
+    }
+
+    /// The token buffer of the lowering, empty, for the next line. The line's
+    /// lowering puts it back once the line is stored. A lowering that fails
+    /// leaves it out, and no line follows a failure.
+    fn line_tokens(&mut self) -> Vec<Tok> {
+        let mut tokens = std::mem::take(&mut self.tokens);
+        tokens.clear();
+        tokens
     }
 
     /// The graph slot a row of graph `g` is lowered with, or [`Slot::Left`]
@@ -1034,7 +1066,8 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         // A view may visit a physical row more than once; a statement and a
         // reifier binding are set members, so each is lowered once. An
         // annotation row is not a set member: its multiplicity is its count.
-        let mut statements = BTreeSet::new();
+        // Both sets are only inserted into, so neither is ordered.
+        let mut statements = FastSet::default();
         for q in view.quads() {
             if let Slot::Kept(g) = self.slot(q.g)
                 && statements.insert((q.s, q.p, q.o, g))
@@ -1043,7 +1076,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
             }
         }
         // A reifier row is `(reifier, rdf:reifies, triple term, graph)`.
-        let mut bindings = BTreeSet::new();
+        let mut bindings = FastSet::default();
         for q in view.reifier_quads() {
             if let Slot::Kept(g) = self.slot(q.g)
                 && bindings.insert((q.s, q.o, g))
@@ -1080,23 +1113,24 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                 continue;
             }
             self.poll()?;
-            let mut tokens = vec![Tok::Tag(Kind::EmptyGraph as u8)];
+            let mut tokens = self.line_tokens();
+            tokens.push(Tok::Tag(Kind::EmptyGraph as u8));
             let variant = self.term(g, &mut tokens)?;
-            let held = Some((tokens[1..].to_vec(), variant));
             self.admitter.push(
-                tokens,
+                &tokens,
                 Facts {
                     slots_ok: true,
                     zero_count: false,
                     carried: None,
-                    held,
+                    held: Some((&tokens[1..], variant)),
                 },
             );
+            self.tokens = tokens;
             self.flush_composites();
         }
         for record in records {
             self.poll()?;
-            let mut tokens = Vec::new();
+            let mut tokens = self.line_tokens();
             let mut payload = Vec::with_capacity(8 + record.payload.len());
             push_bytes(&mut payload, record.payload);
             admit_constant(&mut self.meter, &self.admitter.interner, &payload)?;
@@ -1107,7 +1141,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                 self.value(term, &mut tokens)?;
             }
             self.admitter.push(
-                tokens,
+                &tokens,
                 Facts {
                     slots_ok: true,
                     zero_count: false,
@@ -1115,6 +1149,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                     held: None,
                 },
             );
+            self.tokens = tokens;
             self.flush_composites();
         }
         Ok(())
@@ -1211,6 +1246,8 @@ pub(super) fn lowered<D: DatasetView>(
         carried: BTreeSet::new(),
         composites: BTreeSet::new(),
         pending: Vec::new(),
+        tokens: Vec::new(),
+        leaf_bytes: Vec::new(),
         meter,
         nested: NestedTerms::default(),
         term_nodes: Vec::new(),
@@ -1229,8 +1266,13 @@ pub(super) fn lowered<D: DatasetView>(
         nested,
         term_nodes,
         candidates,
+        tokens,
+        leaf_bytes,
         ..
     } = lowering;
+    // The walk is over, so its two buffers are released before the nested
+    // terms are finished.
+    drop((tokens, leaf_bytes));
     // A stop observed at the end of the walk is the outcome, not a capacity
     // refusal of the input it interrupted. Without a capacity nothing is judged
     // here, and the engine polls next.
@@ -1320,11 +1362,13 @@ pub(super) fn finish_nested<E>(
         admit(meter, interned_bytes(source.len()))?;
         interner.set.nodes[term_nodes[n]] = Box::new(source);
     }
+    // A nested-term record is seven tokens: its head, its node and its parts.
+    let mut tokens = Vec::with_capacity(7);
     for (n, &node) in term_nodes.iter().enumerate() {
         if is_stopped(stop) {
             return Err(ViewError::Stopped);
         }
-        let mut tokens = Vec::with_capacity(7);
+        tokens.clear();
         admitter
             .interner
             .record_head(&NESTED_TERM_PAYLOAD, 4, &mut tokens);
@@ -1335,7 +1379,7 @@ pub(super) fn finish_nested<E>(
             Part::Nested(m) => Tok::Blank(term_nodes[m]),
         }));
         admitter.push(
-            tokens,
+            &tokens,
             Facts {
                 slots_ok: true,
                 zero_count: false,
@@ -1570,9 +1614,14 @@ fn grant<E, S: StorageAdmission + ?Sized>(
 /// [`ViewError::Storage`] and nothing is labelled. On success the grant stays
 /// with the returned [`Comparison`], whose `admitted_bytes` states it: release that many bytes
 /// when the comparison is dropped. On any other error the grant is returned
-/// before the error is. Not metered: the present canonical form, the temporary
-/// encoding of one literal while it is interned, the indexes of interned
-/// bytes and repeated lines, the spare capacity of the
+/// before the error is. Not metered: the present canonical form, one buffer
+/// for the encoding of the leaf being lowered and one for the tokens of the
+/// line being lowered (each grows to the longest it has held, with the spare
+/// capacity of a growing vector, and both are released when the walk of the
+/// view and the records ends), the temporary copies of the source
+/// identifier, the payload and the record line of a composite literal while
+/// it is lowered, the indexes of interned bytes and repeated lines, the spare
+/// capacity of the
 /// nested-term tables and the work lists and message buffers of the nested
 /// walks and digests, and the certificates and nested instances held while a
 /// search runs. The admission is the bound of the
