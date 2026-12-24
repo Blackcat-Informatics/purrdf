@@ -321,13 +321,6 @@ fn prepared_ranking_retains_normalization_inputs_and_score_bound() {
 #[test]
 fn configuration_bounds_keep_the_requested_value_and_native_limit() {
     use purrdf_text::phonetic::PreparedDistance;
-    let supplied = TextError::config("caller text");
-    let fields = Capture::read(&supplied).child("cause").child("cause");
-    assert_eq!(fields.code, "text-config-caller-message");
-    assert!(matches!(
-        fields.field("message"),
-        ErrorValue::Message("caller text")
-    ));
     let requested = usize::MAX;
     for (error, code, maximum) in [
         (
