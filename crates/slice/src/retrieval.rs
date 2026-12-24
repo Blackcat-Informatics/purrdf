@@ -69,27 +69,44 @@ use crate::error::SliceError;
 /// [`SliceError::InvalidPath`] when `path` cannot be canonicalized, is not valid UTF-8,
 /// or does not yield a parseable absolute IRI.
 pub fn retrieval_base_iri(path: &Path) -> Result<BaseIri, SliceError> {
+    retrieval_path_and_base_iri(path).map(|(_, base)| base)
+}
+
+/// Return the canonical UTF-8 filename and its RFC-8089 retrieval IRI.
+///
+/// Open the returned filename to read the document. Resolving the original
+/// argument again can follow a symlink to a different document.
+///
+/// # Errors
+///
+/// Returns [`SliceError::InvalidPath`] if the path cannot be canonicalized,
+/// contains non-UTF-8 bytes or does not yield a valid absolute IRI.
+pub fn retrieval_path_and_base_iri(path: &Path) -> Result<(String, BaseIri), SliceError> {
     let absolute = std::fs::canonicalize(path).map_err(|error| {
         SliceError::InvalidPath(crate::error::PathRefusal::Canonicalize {
             path: path.to_path_buf(),
             cause: error.into(),
         })
     })?;
-    let text = absolute.to_str().ok_or_else(|| {
-        SliceError::InvalidPath(crate::error::PathRefusal::NonUtf8 {
-            path: path.to_path_buf(),
-            absolute: absolute.clone(),
-        })
-    })?;
+    let text = absolute
+        .into_os_string()
+        .into_string()
+        .map_err(|absolute| {
+            SliceError::InvalidPath(crate::error::PathRefusal::NonUtf8 {
+                path: path.to_path_buf(),
+                absolute: absolute.into(),
+            })
+        })?;
 
-    let iri = file_iri_for_absolute_path(text);
-    BaseIri::parse(&iri).map_err(|error| {
+    let iri = file_iri_for_absolute_path(&text);
+    let base = BaseIri::parse(&iri).map_err(|error| {
         SliceError::InvalidPath(crate::error::PathRefusal::Iri {
             path: path.to_path_buf(),
-            iri: iri.clone(),
+            iri,
             cause: error,
         })
-    })
+    })?;
+    Ok((text, base))
 }
 
 /// The RFC-8089 `file://` IRI of an ALREADY-ABSOLUTE platform path, touching no
@@ -293,6 +310,28 @@ mod tests {
             !direct.as_str().contains("/./"),
             "canonicalization must remove dot segments, got {direct}"
         );
+    }
+
+    /// A rotating alias cannot select a different document after the retrieval
+    /// IRI has been assigned.
+    #[cfg(unix)]
+    #[test]
+    fn rotating_an_alias_keeps_its_retrieval_path_and_iri_together() {
+        use std::os::unix::fs::symlink;
+        let dir = purrdf_testkit::TempDir::for_unit_test().expect("tempdir");
+        let first = dir.path().join("first.srl");
+        let second = dir.path().join("second.srl");
+        let alias = dir.path().join("active.srl");
+        let next = dir.path().join("next.srl");
+        std::fs::write(&first, b"first").unwrap();
+        std::fs::write(&second, b"second").unwrap();
+        symlink(&first, &alias).unwrap();
+        let (resolved, iri) = retrieval_path_and_base_iri(&alias).unwrap();
+        symlink(&second, &next).unwrap();
+        std::fs::rename(next, &alias).unwrap();
+        assert_eq!(std::fs::read(&alias).unwrap(), b"second");
+        assert_eq!(std::fs::read(resolved).unwrap(), b"first");
+        assert_eq!(iri, retrieval_base_iri(&first).unwrap());
     }
 
     #[test]

@@ -15,8 +15,8 @@
 //! libraries. Their units are marked as not [`Unit::shipping`]. What the walk
 //! never enters:
 //!
-//! * an item or module under a test-only `#[cfg]` (`test`, or an `all(…)` holding
-//!   it) and every `#[test]` function — a test case is not a helper;
+//! * an item or module whose configuration requires `test` and every
+//!   `#[test]` function — a test case is not a helper;
 //! * from a library, binary or build script, a file under a `tests/`, `benches/`
 //!   or `examples/` directory of its package, and from any root a file under
 //!   `generated/` or outside its package, however it is reached.
@@ -54,9 +54,15 @@ const TEST_TARGETS: [(&str, &str); 3] = [
 
 mod inventory;
 mod manifest;
-use inventory::{Discovery, Inventory};
-pub(crate) use inventory::{Disk, Memory, Tree};
+use inventory::Inventory;
+pub(crate) use inventory::{Discovery, Disk, Memory, Tree};
 use manifest::Manifest;
+
+/// Each directory through which the file is loaded, and the configurations
+/// that reach it. An explicit path can change the directory of child modules.
+pub(crate) type FileScopes = BTreeMap<String, ModuleScope>;
+type InspectSource<'a> =
+    dyn FnMut(&str, &syn::File, Option<FileScopes>) -> Result<(), Discovery> + 'a;
 
 /// What kind of unit a fingerprinted item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,13 +176,13 @@ pub(crate) struct Workspace {
 impl Workspace {
     /// Walk every package under `crates/` and `bindings/` of `tree`.
     pub(crate) fn walk(tree: &dyn Tree) -> Result<Self, Discovery> {
-        Self::inspect(tree, true, &mut |_, _, _| {})
+        Self::inspect(tree, true, &mut |_, _, _| Ok(()))
     }
 
     pub(crate) fn inspect(
         tree: &dyn Tree,
         structural: bool,
-        inspect: &mut dyn FnMut(&str, &str, &syn::File),
+        inspect: &mut InspectSource<'_>,
     ) -> Result<Self, Discovery> {
         let mut workspace = Self::default();
         for parent in ["crates", "bindings"] {
@@ -206,7 +212,7 @@ impl Workspace {
         package_dir: &str,
         entries: Vec<(String, bool)>,
         structural: bool,
-        inspect: &mut dyn FnMut(&str, &str, &syn::File),
+        inspect: &mut InspectSource<'_>,
     ) -> Result<(), Discovery> {
         let path = format!("{package_dir}/Cargo.toml");
         let Some(document) = manifest::read(&path, &tree.read_source(&path)?)? else {
@@ -216,6 +222,7 @@ impl Workspace {
         parsed.collect(tree, package_dir, entries)?;
         let manifest = Manifest::roots(tree, package_dir, &path, &document, &parsed)?;
         let package = manifest.package;
+        let mut origins = BTreeMap::new();
         for (roots, shipping) in [(manifest.shipping, true), (manifest.tests, false)] {
             for (ident, root) in roots {
                 parsed.load(tree, &root)?;
@@ -227,15 +234,17 @@ impl Workspace {
                     shipping,
                     structural,
                     parsed: &mut parsed,
+                    origins: &mut origins,
                     active: BTreeSet::new(),
                 };
-                self.walk_file(&mut context, &root, &ident, &parent_dir(&root))?;
+                let scope = ModuleScope::default();
+                self.walk_file(&mut context, &root, &ident, &parent_dir(&root), &scope)?;
             }
         }
         self.counts.reads += parsed.counts.reads;
         self.counts.parses += parsed.counts.parses;
         for (path, source) in parsed.files() {
-            inspect(path, &source.text, &source.syntax);
+            inspect(path, &source.syntax, origins.remove(path))?;
             if !structural {
                 continue;
             }
@@ -273,6 +282,7 @@ impl Workspace {
         file: &str,
         module: &str,
         directory: &str,
+        enclosing: &ModuleScope,
     ) -> Result<(), Discovery> {
         let excluded = if context.shipping {
             is_excluded(context.package_dir, file)
@@ -280,11 +290,19 @@ impl Workspace {
             is_outside_or_generated(context.package_dir, file)
         };
         if excluded {
-            if context.shipping && crate::capacity::frozen_owner_domain(context.package, module) {
+            if context.shipping
+                && !enclosing.test_only()
+                && crate::capacity::frozen_owner_domain(context.package, module)
+            {
                 self.errors.push(format!(
                     "{file}: shipping frozen-owner module {module} is outside the audited source domain"
                 ));
             }
+            return Ok(());
+        }
+        // Only already inventoried test sources contribute paths to policy
+        // checks. They supply no units, capacity checks or required roots.
+        if enclosing.test_only() && !context.parsed.contains(file) {
             return Ok(());
         }
         if !context.active.insert(file.to_owned()) {
@@ -296,14 +314,30 @@ impl Workspace {
         let current = context.parsed.load(context.tree, file)?;
         let source = &current.text;
         let parsed = &current.syntax;
+        // An empty set records a declared file whose inner attributes
+        // contradict every incoming path. An unreferenced file has no entry.
+        let origins = context.origins.entry(file.into()).or_default();
+        let Some(scope) = enclosing.with_attrs(file, &parsed.attrs)? else {
+            context.active.remove(file);
+            return Ok(());
+        };
+        origins
+            .entry(directory.into())
+            .and_modify(|current| current.include(&scope))
+            .or_insert_with(|| scope.clone());
         let place = Place {
             file,
             source,
             module,
             directory,
             explicit_base: &parent_dir(file),
+            scope: &scope,
         };
-        if context.structural && context.shipping && self.capacity_files.insert(file.to_owned()) {
+        if context.structural
+            && context.shipping
+            && !scope.test_only()
+            && self.capacity_files.insert(file.to_owned())
+        {
             let tokens = TokenStream::from_str(source).map_err(|cause| Discovery::Lex {
                 path: file.into(),
                 cause,
@@ -334,15 +368,28 @@ impl Workspace {
         // FrozenTerms' fields are visible to ir and its descendants. Pin that
         // entire shipping owner domain, including inline and #[path] modules,
         // so a new sibling writer cannot bypass the constructor-token closure.
-        if context.shipping && crate::capacity::frozen_owner_domain(context.package, place.module) {
+        let test_only = place.scope.test_only();
+        if !test_only
+            && context.shipping
+            && crate::capacity::frozen_owner_domain(context.package, place.module)
+        {
             self.capacity_constructors.insert(place.file.to_owned());
         }
         for item in items {
-            if (!context.structural && !matches!(item, syn::Item::Mod(_)))
-                || is_test_only(item_attrs(item))
-            {
+            if let syn::Item::Mod(module) = item {
+                self.walk_mod(context, place, module)?;
                 continue;
             }
+            if !context.structural || test_only {
+                continue;
+            }
+            let Some(scope) = place.scope.production_item(place.file, item_attrs(item))? else {
+                continue;
+            };
+            let place = &Place {
+                scope: &scope,
+                ..*place
+            };
             match item {
                 syn::Item::Fn(function) => {
                     let unit = self.function_unit(
@@ -437,7 +484,6 @@ impl Workspace {
                     }
                     self.walk_impl(context, place, item);
                 }
-                syn::Item::Mod(item) => self.walk_mod(context, place, item)?,
                 syn::Item::Use(item) => self.record_use(place.module, &item.tree, &mut Vec::new()),
                 syn::Item::Macro(item) => {
                     if context.shipping
@@ -483,7 +529,7 @@ impl Workspace {
         let owner = format!("{}::{}", place.module, item.ident);
         for trait_item in &item.items {
             match trait_item {
-                syn::TraitItem::Fn(method) if !is_test_only(&method.attrs) => {
+                syn::TraitItem::Fn(method) if !place.scope.excludes(&method.attrs) => {
                     self.define(context, place, &method.sig.ident, &method.attrs, &owner);
                     if let Some(block) = &method.default {
                         let unit = self.function_unit(
@@ -496,7 +542,7 @@ impl Workspace {
                         self.keep(unit, block.brace_token.span.join().byte_range().start);
                     }
                 }
-                syn::TraitItem::Const(constant) if !is_test_only(&constant.attrs) => {
+                syn::TraitItem::Const(constant) if !place.scope.excludes(&constant.attrs) => {
                     self.define(context, place, &constant.ident, &constant.attrs, &owner);
                 }
                 _ => {}
@@ -516,7 +562,7 @@ impl Workspace {
         };
         for impl_item in &item.items {
             match impl_item {
-                syn::ImplItem::Fn(method) if !is_test_only(&method.attrs) => {
+                syn::ImplItem::Fn(method) if !place.scope.excludes(&method.attrs) => {
                     let unit = self.function_unit(
                         context,
                         place,
@@ -542,7 +588,7 @@ impl Workspace {
                         unit,
                     });
                 }
-                syn::ImplItem::Const(constant) if !is_test_only(&constant.attrs) => {
+                syn::ImplItem::Const(constant) if !place.scope.excludes(&constant.attrs) => {
                     let mut unit = self.constant(context, place, &constant.ident, &constant.expr);
                     unit.symbol = String::new();
                     let unit = self.keep(unit, constant.ident.span().byte_range().start);
@@ -571,10 +617,19 @@ impl Workspace {
         place: &Place<'_>,
         item: &syn::ItemMod,
     ) -> Result<(), Discovery> {
-        self.define(context, place, &item.ident, &item.attrs, place.module);
+        let paths =
+            place
+                .scope
+                .module_paths(place.directory, place.explicit_base, item, place.file)?;
+        if paths.iter().any(|path| !path.scope.test_only()) {
+            self.define(context, place, &item.ident, &item.attrs, place.module);
+        }
         let module = format!("{}::{}", place.module, item.ident);
-        for (child_directory, explicit) in
-            module_paths(place.directory, place.explicit_base, item, place.file)?
+        for ModulePath {
+            directory: child_directory,
+            explicit,
+            scope,
+        } in paths
         {
             if let Some((_, items)) = &item.content {
                 let inner = Place {
@@ -583,6 +638,7 @@ impl Workspace {
                     module: &module,
                     directory: &child_directory,
                     explicit_base: &child_directory,
+                    scope: &scope,
                 };
                 self.walk_items(context, &inner, items)?;
                 continue;
@@ -594,7 +650,13 @@ impl Workspace {
             } else {
                 let flat = format!("{child_directory}.rs");
                 let nested = format!("{child_directory}/mod.rs");
-                if context.parsed.available(context.tree, &flat)? {
+                if scope.test_only() {
+                    if context.parsed.contains(&flat) {
+                        (flat, child_directory)
+                    } else {
+                        (nested, child_directory)
+                    }
+                } else if context.parsed.available(context.tree, &flat)? {
                     if context.parsed.available(context.tree, &nested)? {
                         return Err(Discovery::Invalid {
                             path: place.file.into(),
@@ -608,7 +670,7 @@ impl Workspace {
                     (nested, child_directory)
                 }
             };
-            self.walk_file(context, &file, &module, &directory)?;
+            self.walk_file(context, &file, &module, &directory, &scope)?;
         }
         Ok(())
     }
@@ -954,6 +1016,7 @@ struct Context<'a> {
     shipping: bool,
     /// Every `.rs` file of the package, by path: its text and syntax tree.
     parsed: &'a mut Inventory,
+    origins: &'a mut BTreeMap<String, FileScopes>,
     active: BTreeSet<String>,
 }
 
@@ -962,6 +1025,7 @@ struct Place<'a> {
     file: &'a str,
     source: &'a str,
     module: &'a str,
+    scope: &'a ModuleScope,
     /// The directory a child `mod x;` of this module is looked up in.
     directory: &'a str,
     /// Explicit paths use the physical file parent except inside inline modules.
@@ -1028,40 +1092,24 @@ pub(crate) fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
     }
 }
 
-/// Whether the attributes make an item test-only: `#[test]`, or a `#[cfg]` whose
-/// predicate can only hold under `cfg(test)`.
+/// Whether this is a test or the item's configuration requires `cfg(test)`.
 pub(crate) fn is_test_only(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        if attr.path().is_ident("test") {
-            return true;
-        }
-        if !attr.path().is_ident("cfg") {
+    if attrs.iter().any(|attr| attr.path().is_ident("test")) || helper_census::is_cfg_test(attrs) {
+        return true;
+    }
+    // An unrecognised attribute cannot exempt an item from inspection.
+    // Module discovery reports invalid configuration with its source path.
+    ItemConfig::parse(attrs).is_ok_and(|config| {
+        if config.conditions.is_empty() {
             return false;
         }
-        attr.parse_args::<syn::Meta>()
-            .is_ok_and(|meta| predicate_needs_test(&meta))
+        let guard = Predicate::Group {
+            all: true,
+            terms: config.conditions,
+        };
+        let possible = |test| guard.can_be(true, &mut BTreeMap::from([("test", test)]));
+        !possible(false) && possible(true)
     })
-}
-
-fn predicate_needs_test(meta: &syn::Meta) -> bool {
-    match meta {
-        syn::Meta::Path(_) => helper_census::is_test_predicate(meta),
-        syn::Meta::List(list) => {
-            let Ok(children) = list.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            ) else {
-                return false;
-            };
-            if list.path.is_ident("all") {
-                children.iter().any(predicate_needs_test)
-            } else {
-                list.path.is_ident("any")
-                    && !children.is_empty()
-                    && children.iter().all(predicate_needs_test)
-            }
-        }
-        syn::Meta::NameValue(_) => false,
-    }
 }
 
 type Attributes = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
@@ -1069,15 +1117,20 @@ type Attributes = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
 /// Each explicit module file needs all its enclosing conditions. The
 /// conventional file is reachable if every explicit choice can be off at
 /// once. Keep the decisions independent of the host running the census.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Predicate {
+    Constant(bool),
     Flag(String),
     Not(Box<Self>),
     Group { all: bool, terms: Vec<Self> },
 }
 
-impl Predicate {
-    fn parse(meta: &syn::Meta) -> syn::Result<Self> {
+impl syn::parse::Parse for Predicate {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(syn::LitBool) {
+            return Ok(Self::Constant(input.parse::<syn::LitBool>()?.value));
+        }
+        let meta = &input.parse::<syn::Meta>()?;
         let Some(name) = meta.path().get_ident() else {
             return Err(syn::Error::new_spanned(
                 meta,
@@ -1100,11 +1153,13 @@ impl Predicate {
                 Ok(Self::Flag(format!("{name}={}", value.value())))
             }
             syn::Meta::List(list) if name == "all" || name == "any" || name == "not" => {
-                let children = list.parse_args_with(Attributes::parse_terminated)?;
+                let children = list.parse_args_with(
+                    syn::punctuated::Punctuated::<Self, syn::Token![,]>::parse_terminated,
+                )?;
                 if name == "not" {
-                    let mut children = children.iter();
+                    let mut children = children.into_iter();
                     if let (Some(child), None) = (children.next(), children.next()) {
-                        return Ok(Self::Not(Box::new(Self::parse(child)?)));
+                        return Ok(Self::Not(Box::new(child)));
                     }
                     return Err(syn::Error::new_spanned(
                         meta,
@@ -1113,19 +1168,19 @@ impl Predicate {
                 }
                 Ok(Self::Group {
                     all: name == "all",
-                    terms: children
-                        .iter()
-                        .map(Self::parse)
-                        .collect::<syn::Result<_>>()?,
+                    terms: children.into_iter().collect(),
                 })
             }
             syn::Meta::List(list) => Ok(Self::Flag(format!("{name}({})", list.tokens))),
         }
     }
+}
 
+impl Predicate {
     /// Return an undecided flag only when no other term settles the result.
     fn evaluate<'a>(&'a self, flags: &BTreeMap<&str, bool>) -> Result<bool, &'a str> {
         match self {
+            Self::Constant(value) => Ok(*value),
             Self::Flag(name) => flags.get(name.as_str()).copied().ok_or(name.as_str()),
             Self::Not(child) => child.evaluate(flags).map(|value| !value),
             Self::Group { all, terms } => {
@@ -1158,12 +1213,20 @@ impl Predicate {
 }
 
 #[derive(Default)]
-struct ModuleChoices {
-    paths: BTreeSet<Option<String>>,
-    explicit: Vec<Predicate>,
+struct ItemConfig {
+    conditions: Vec<Predicate>,
+    explicit: Vec<(String, Predicate)>,
 }
 
-impl ModuleChoices {
+impl ItemConfig {
+    fn parse(attrs: &[syn::Attribute]) -> syn::Result<Self> {
+        let mut config = Self::default();
+        for attr in attrs {
+            config.record(&attr.meta, &mut Vec::new())?;
+        }
+        Ok(config)
+    }
+
     fn record(&mut self, meta: &syn::Meta, enclosing: &mut Vec<Predicate>) -> syn::Result<()> {
         if meta.path().is_ident("path") {
             let syn::Meta::NameValue(pair) = meta else {
@@ -1186,74 +1249,182 @@ impl ModuleChoices {
                 all: true,
                 terms: enclosing.clone(),
             };
-            if when.can_be(true, &mut BTreeMap::new()) {
-                self.paths.insert(Some(text.value()));
-                self.explicit.push(when);
+            self.explicit.push((text.value(), when));
+        } else if let syn::Meta::List(list) = meta {
+            if list.path.is_ident("cfg") {
+                // A conditional cfg only constrains the module when every
+                // enclosing cfg_attr is active.
+                let condition = list.parse_args_with(|input: syn::parse::ParseStream<'_>| {
+                    let predicate = input.parse::<Predicate>()?;
+                    input.parse::<Option<syn::Token![,]>>()?;
+                    Ok(predicate)
+                })?;
+                self.conditions.push(if enclosing.is_empty() {
+                    condition
+                } else {
+                    Predicate::Group {
+                        all: false,
+                        terms: vec![
+                            Predicate::Not(Box::new(Predicate::Group {
+                                all: true,
+                                terms: enclosing.clone(),
+                            })),
+                            condition,
+                        ],
+                    }
+                });
+            } else if list.path.is_ident("cfg_attr") {
+                let (condition, attributes) =
+                    list.parse_args_with(|input: syn::parse::ParseStream<'_>| {
+                        let predicate = input.parse::<Predicate>()?;
+                        input.parse::<syn::Token![,]>()?;
+                        Ok((predicate, Attributes::parse_terminated(input)?))
+                    })?;
+                enclosing.push(condition);
+                for member in attributes {
+                    self.record(&member, enclosing)?;
+                }
+                enclosing.pop();
             }
-        } else if let syn::Meta::List(list) = meta
-            && list.path.is_ident("cfg_attr")
-        {
-            let mut elements = list
-                .parse_args_with(Attributes::parse_terminated)?
-                .into_iter();
-            let Some(first) = elements.next() else {
-                return Err(syn::Error::new_spanned(meta, "empty cfg_attr"));
-            };
-            enclosing.push(Predicate::parse(&first)?);
-            for member in elements {
-                self.record(&member, enclosing)?;
-            }
-            enclosing.pop();
         }
         Ok(())
     }
 }
 
-/// The normalised file or directory for each possible module branch.
-/// The second field identifies an explicit path, which bypasses the
-/// conventional flat and nested filename search.
-pub(crate) fn module_paths(
-    base: &str,
-    explicit_base: &str,
-    item: &syn::ItemMod,
-    file: &str,
-) -> Result<Vec<(String, bool)>, Discovery> {
-    let mut choices = ModuleChoices::default();
-    for attr in &item.attrs {
-        choices
-            .record(&attr.meta, &mut Vec::new())
-            .map_err(|cause| Discovery::Syntax {
-                path: file.into(),
-                cause,
-            })?;
+/// The configurations in which the selected path and all its parents exist.
+#[derive(Clone)]
+pub(crate) struct ModuleScope(Predicate);
+
+impl Default for ModuleScope {
+    fn default() -> Self {
+        Self(Predicate::Constant(true))
     }
-    let explicit = Predicate::Group {
-        all: false,
-        terms: choices.explicit,
-    };
-    if explicit.can_be(false, &mut BTreeMap::new()) {
-        choices.paths.insert(None);
+}
+
+pub(crate) struct ModulePath {
+    pub(crate) directory: String,
+    pub(crate) explicit: bool,
+    pub(crate) scope: ModuleScope,
+}
+
+impl ModuleScope {
+    fn include(&mut self, other: &Self) {
+        if self.0 == other.0 || matches!(self.0, Predicate::Constant(true)) {
+            return;
+        }
+        if matches!(other.0, Predicate::Constant(true)) {
+            self.0 = Predicate::Constant(true);
+        } else if let Predicate::Group { all: false, terms } = &mut self.0 {
+            terms.push(other.0.clone());
+        } else {
+            self.0 = Predicate::Group {
+                all: false,
+                terms: vec![self.0.clone(), other.0.clone()],
+            };
+        }
     }
-    let name = item.ident.to_string();
-    let directory = name.strip_prefix("r#").unwrap_or(&name);
-    choices
-        .paths
-        .into_iter()
-        .map(|path| match path {
-            Some(path) => Ok((
-                join_normalised(
-                    if item.content.is_some() {
-                        base
-                    } else {
-                        explicit_base
-                    },
-                    &path,
-                )?,
-                true,
-            )),
-            None => Ok((join_normalised(base, directory)?, false)),
-        })
-        .collect()
+
+    pub(crate) fn test_only(&self) -> bool {
+        if let Predicate::Constant(value) = &self.0 {
+            return !value;
+        }
+        !self.0.can_be(true, &mut BTreeMap::from([("test", false)]))
+    }
+
+    fn restrict(&self, mut terms: Vec<Predicate>) -> Option<Self> {
+        if terms.is_empty() {
+            return Some(self.clone());
+        }
+        terms.push(self.0.clone());
+        let guard = Predicate::Group { all: true, terms };
+        guard
+            .can_be(true, &mut BTreeMap::new())
+            .then_some(Self(guard))
+    }
+
+    pub(crate) fn with_attrs(
+        &self,
+        file: &str,
+        attrs: &[syn::Attribute],
+    ) -> Result<Option<Self>, Discovery> {
+        let config = ItemConfig::parse(attrs).map_err(|cause| Discovery::Syntax {
+            path: file.into(),
+            cause,
+        })?;
+        Ok(self.restrict(config.conditions))
+    }
+
+    /// Intersect a non-module item with its owner before classifying it.
+    pub(crate) fn production_item(
+        &self,
+        file: &str,
+        attrs: &[syn::Attribute],
+    ) -> Result<Option<Self>, Discovery> {
+        if attrs.iter().any(|attr| attr.path().is_ident("test")) {
+            return Ok(None);
+        }
+        Ok(self
+            .with_attrs(file, attrs)?
+            .filter(|scope| !scope.test_only()))
+    }
+
+    /// Retain an unrecognised associated item for inspection.
+    pub(crate) fn excludes(&self, attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(|attr| attr.path().is_ident("test"))
+            || ItemConfig::parse(attrs).is_ok_and(|config| {
+                self.restrict(config.conditions)
+                    .is_none_or(|scope| scope.test_only())
+            })
+    }
+
+    /// Resolve each reachable path under the guard that selects it. Several
+    /// alternatives can select one file. The default requires all to be off.
+    pub(crate) fn module_paths(
+        &self,
+        base: &str,
+        explicit_base: &str,
+        item: &syn::ItemMod,
+        file: &str,
+    ) -> Result<Vec<ModulePath>, Discovery> {
+        let config = ItemConfig::parse(&item.attrs).map_err(|cause| Discovery::Syntax {
+            path: file.into(),
+            cause,
+        })?;
+        let Some(parent) = self.restrict(config.conditions) else {
+            return Ok(Vec::new());
+        };
+        let mut choices = BTreeMap::<String, Vec<Predicate>>::new();
+        let mut conventional = Vec::new();
+        for (path, when) in config.explicit {
+            conventional.push(Predicate::Not(Box::new(when.clone())));
+            choices.entry(path).or_default().push(when);
+        }
+        let mut paths = Vec::new();
+        if let Some(scope) = parent.restrict(conventional) {
+            let name = item.ident.to_string();
+            let directory = name.strip_prefix("r#").unwrap_or(&name);
+            paths.push(ModulePath {
+                directory: join_normalised(base, directory)?,
+                explicit: false,
+                scope,
+            });
+        }
+        let root = if item.content.is_some() {
+            base
+        } else {
+            explicit_base
+        };
+        for (path, terms) in choices {
+            if let Some(scope) = parent.restrict(vec![Predicate::Group { all: false, terms }]) {
+                paths.push(ModulePath {
+                    directory: join_normalised(root, &path)?,
+                    explicit: true,
+                    scope,
+                });
+            }
+        }
+        Ok(paths)
+    }
 }
 
 fn parent_dir(file: &str) -> String {
@@ -1335,6 +1506,20 @@ mod tests {
                 "mod outer { #[path=\"alt.rs\"] mod inner; }",
             ),
             ("src/outer/alt.rs", "pub fn selected() {}"),
+            (
+                "src/unix.rs",
+                r#"#[cfg_attr(not(unix), path="missing.rs")] mod alt;"#,
+            ),
+            (
+                "src/portable.rs",
+                r#"#[cfg_attr(unix, path="missing.rs")] mod alt;"#,
+            ),
+            ("src/portable/alt.rs", "pub fn portable() {}"),
+            (
+                "src/guarded.rs",
+                r#"#![cfg(unix)] #[cfg_attr(not(unix), path="missing.rs")] mod alt;"#,
+            ),
+            ("src/guarded/alt.rs", "pub fn guarded() {}"),
             ("src/alt.rs", "pub fn decoy() {}"),
             ("src/bin/unbuilt.rs", "mod absent;"),
         ] {
@@ -1354,6 +1539,15 @@ mod tests {
         assert!(found.resolve("demo::test_crate::check::probe").is_some());
         assert!(found.resolve("demo::example_crate::demo::probe").is_some());
         for module in [
+            r#"#[cfg(unix)] mod outer { #[cfg_attr(not(unix), path="missing.rs")] mod alt; }"#,
+            r#"#[cfg_attr(unix, path="unix.rs")] mod portable;"#,
+            "mod guarded;",
+            r#"#[cfg_attr(all(false), path="missing.rs")] mod alt;"#,
+            r#"#[cfg_attr(true, path="outer/alt.rs")] mod other;"#,
+            r#"#[cfg(unix)] #[cfg_attr(not(unix), path="missing.rs")] mod alt;"#,
+            r#"#[cfg_attr(unix, path="outer/alt.rs")] #[cfg(unix)] mod other;"#,
+            r#"#[cfg_attr(unix, cfg(false), path="missing.rs")] mod alt;"#,
+            "#[cfg(false)] mod missing;",
             r#"#[cfg_attr(unix, cfg_attr(not(unix), path="missing.rs"))] mod alt;"#,
             r#"#[cfg_attr(all(unix, target_pointer_width="64"), cfg_attr(not(unix), path="missing.rs"))] mod alt;"#,
             r#"#[cfg_attr(any(unix, windows), cfg_attr(not(any(windows, unix)), path="missing.rs"))] mod alt;"#,
@@ -1381,6 +1575,18 @@ mod tests {
             .insert("crates/example/src/platform.rs".into(), String::new());
         Workspace::walk(&tree).expect("non-Unix module present");
         for (module, expected) in [
+            (
+                r#"#[cfg(unix)] mod outer { #[cfg_attr(unix, path="missing.rs")] mod alt; }"#,
+                "missing.rs",
+            ),
+            (
+                r#"#[cfg_attr(all(true),path="missing.rs")] mod alt;"#,
+                "missing.rs",
+            ),
+            (
+                r#"#[cfg(unix)] #[cfg_attr(unix,path="missing.rs")] mod alt;"#,
+                "missing.rs",
+            ),
             (
                 r#"#[cfg_attr(unix, cfg_attr(target_pointer_width="64",path="missing.rs"))] mod platform;"#,
                 "missing.rs",
@@ -1547,7 +1753,12 @@ mod tests {
             ("crates/a/Cargo.toml", "[package]\nname = \"demo-a\"\n"),
             (
                 "crates/a/src/lib.rs",
-                "#[test]\nfn t() {}\n#[cfg(all(test, unix))]\nfn u() {}\n#[cfg(any(test, unix))]\nfn shipped() {}\n#[cfg(not(test))]\nfn also_shipped() {}\n#[path = \"../tests/support.rs\"]\nmod support;\n",
+                "#[test]\nfn t() {}\n#[cfg(all(test, unix))]\nfn u() {}\n#[cfg(any(test, unix))]\nfn shipped() {}\n#[cfg(not(test))]\nfn also_shipped() {}\n#[path = \"../tests/support.rs\"]\nmod support;\n#[cfg_attr(test, path=\"oracle.rs\")] mod imp;\n",
+            ),
+            ("crates/a/src/oracle.rs", "pub fn oracle() {}"),
+            (
+                "crates/a/src/imp.rs",
+                "pub fn production() {} #[cfg(any(unix, test))] mod outer { #[cfg(not(unix))] fn oracle() {} #[cfg(unix)] fn live() {} }",
             ),
             ("crates/a/tests/support.rs", "pub fn helper() {}\n"),
         ]);
@@ -1557,7 +1768,9 @@ mod tests {
             .filter(|unit| unit.shipping)
             .map(|unit| unit.name.as_str())
             .collect();
-        assert_eq!(shipping, ["shipped", "also_shipped"]);
+        assert_eq!(shipping, ["shipped", "also_shipped", "production", "live"]);
+        assert!(walked.capacity_files.contains("crates/a/src/imp.rs"));
+        assert!(!walked.capacity_files.contains("crates/a/src/oracle.rs"));
         // The library's `#[path]` into `tests/` is not followed; the file is a test
         // target of its own, walked as test code.
         let tests: Vec<&str> = walked

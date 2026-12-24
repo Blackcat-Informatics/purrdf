@@ -6,7 +6,7 @@
 use crate::{
     ledger::Ledger,
     rules::RuleHit,
-    source::{self, Tree},
+    source::{self, Discovery, Tree},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -55,9 +55,8 @@ struct Collect<'a> {
     children: Vec<(String, bool)>,
     file: &'a str,
     explicit_base: Option<&'a str>,
-    directories: Vec<String>,
-    test_module: bool,
-    errors: Vec<String>,
+    directories: Vec<(String, source::ModuleScope)>,
+    failure: Option<Discovery>,
 }
 
 fn literal(expr: &Expr) -> Option<Vec<u8>> {
@@ -76,20 +75,26 @@ fn literal(expr: &Expr) -> Option<Vec<u8>> {
 }
 
 impl Collect<'_> {
-    fn module(&mut self, module: &syn::ItemMod, test: bool) {
+    fn module(&mut self, module: &syn::ItemMod) {
         let mut nested = Vec::new();
-        for directory in &self.directories {
+        for (directory, scope) in &self.directories {
             let base = self.explicit_base.unwrap_or(directory);
-            let paths = match source::module_paths(directory, base, module, self.file) {
+            let paths = match scope.module_paths(directory, base, module, self.file) {
                 Ok(paths) => paths,
                 Err(error) => {
-                    self.errors.push(error.to_string());
+                    self.failure = Some(error);
                     return;
                 }
             };
-            for (path, explicit) in paths {
+            for source::ModulePath {
+                directory: path,
+                explicit,
+                scope,
+            } in paths
+            {
+                let test = scope.test_only();
                 if module.content.is_some() {
-                    nested.push(path);
+                    nested.push((path, scope));
                 } else if explicit {
                     self.children.push((path, test));
                 } else {
@@ -98,14 +103,14 @@ impl Collect<'_> {
                 }
             }
         }
-        if let Some((_, items)) = &module.content {
+        if let Some((_, items)) = &module.content
+            && !nested.is_empty()
+        {
             let outer = std::mem::replace(&mut self.directories, nested);
             let base = self.explicit_base.take();
-            let previous = std::mem::replace(&mut self.test_module, test);
             for item in items {
                 self.visit_item(item);
             }
-            self.test_module = previous;
             self.explicit_base = base;
             self.directories = outer;
         }
@@ -177,11 +182,35 @@ impl Collect<'_> {
 
 impl Visit<'_> for Collect<'_> {
     fn visit_item(&mut self, item: &syn::Item) {
-        let test = self.test_module || source::is_test_only(source::item_attrs(item));
+        if self.failure.is_some() {
+            return;
+        }
         if let syn::Item::Mod(module) = item {
-            self.module(module, test);
-        } else if !test {
+            self.module(module);
+            return;
+        }
+        let attrs = source::item_attrs(item);
+        if attrs.is_empty() {
+            if self.directories.iter().any(|(_, scope)| !scope.test_only()) {
+                visit::visit_item(self, item);
+            }
+            return;
+        }
+        let mut active = Vec::new();
+        for (directory, scope) in &self.directories {
+            match scope.production_item(self.file, attrs) {
+                Ok(Some(scope)) => active.push((directory.clone(), scope)),
+                Ok(None) => {}
+                Err(error) => {
+                    self.failure = Some(error);
+                    return;
+                }
+            }
+        }
+        if !active.is_empty() {
+            let outer = std::mem::replace(&mut self.directories, active);
             visit::visit_item(self, item);
+            self.directories = outer;
         }
     }
     fn visit_item_const(&mut self, node: &syn::ItemConst) {
@@ -190,6 +219,43 @@ impl Visit<'_> for Collect<'_> {
     fn visit_item_static(&mut self, node: &syn::ItemStatic) {
         self.constant(&node.ident, &node.ty, &node.expr);
     }
+    fn visit_impl_item(&mut self, item: &syn::ImplItem) {
+        let attrs = match item {
+            syn::ImplItem::Const(node) => &node.attrs,
+            syn::ImplItem::Fn(node) => &node.attrs,
+            syn::ImplItem::Type(node) => &node.attrs,
+            syn::ImplItem::Macro(node) => &node.attrs,
+            _ => return visit::visit_impl_item(self, item),
+        };
+        if self
+            .directories
+            .iter()
+            .any(|(_, scope)| !scope.excludes(attrs))
+        {
+            visit::visit_impl_item(self, item);
+        }
+    }
+    fn visit_trait_item(&mut self, item: &syn::TraitItem) {
+        let attrs = match item {
+            syn::TraitItem::Const(node) => &node.attrs,
+            syn::TraitItem::Fn(node) => &node.attrs,
+            syn::TraitItem::Type(node) => &node.attrs,
+            syn::TraitItem::Macro(node) => &node.attrs,
+            _ => return visit::visit_trait_item(self, item),
+        };
+        if self
+            .directories
+            .iter()
+            .any(|(_, scope)| !scope.excludes(attrs))
+        {
+            visit::visit_trait_item(self, item);
+        }
+    }
+    fn visit_trait_item_const(&mut self, node: &syn::TraitItemConst) {
+        if let Some((_, value)) = &node.default {
+            self.constant(&node.ident, &node.ty, value);
+        }
+    }
     fn visit_impl_item_const(&mut self, node: &syn::ImplItemConst) {
         self.constant(&node.ident, &node.ty, &node.expr);
     }
@@ -197,9 +263,7 @@ impl Visit<'_> for Collect<'_> {
         self.function(&node.sig, &node.block);
     }
     fn visit_impl_item_fn(&mut self, node: &syn::ImplItemFn) {
-        if !source::is_test_only(&node.attrs) {
-            self.function(&node.sig, &node.block);
-        }
+        self.function(&node.sig, &node.block);
     }
     fn visit_trait_item_fn(&mut self, node: &syn::TraitItemFn) {
         if let Some(body) = &node.default {
@@ -386,26 +450,28 @@ fn iri(data: &[u8]) -> bool {
 }
 
 impl Domains {
-    pub(super) fn scan(&mut self, path: &str, syntax: &syn::File, findings: &mut Vec<String>) {
+    pub(super) fn scan(
+        &mut self,
+        path: &str,
+        syntax: &syn::File,
+        scopes: source::FileScopes,
+    ) -> Result<(), Discovery> {
         if !path.contains("/src/") {
-            return;
+            return Ok(());
         }
-        let Some((dir, leaf)) = path.rsplit_once('/') else {
-            return;
-        };
-        let directory = if matches!(leaf, "lib.rs" | "main.rs" | "mod.rs") {
-            dir.to_owned()
-        } else {
-            path.trim_end_matches(".rs").to_owned()
+        let Some((dir, _)) = path.rsplit_once('/') else {
+            return Ok(());
         };
         let mut collect = Collect {
             file: path,
             explicit_base: Some(dir),
-            directories: vec![directory],
+            directories: scopes.into_iter().collect(),
             ..Collect::default()
         };
         collect.visit_file(syntax);
-        findings.append(&mut collect.errors);
+        if let Some(error) = collect.failure {
+            return Err(error);
+        }
         for (file, test) in collect.children.drain(..) {
             if test {
                 self.tests.insert(file);
@@ -414,6 +480,7 @@ impl Domains {
             }
         }
         self.files.insert(path.into(), collect.finish());
+        Ok(())
     }
 
     pub(super) fn matched(&self, path: &str, detector: &str, item: &str) -> bool {

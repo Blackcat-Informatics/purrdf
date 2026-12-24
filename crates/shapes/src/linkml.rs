@@ -1056,7 +1056,7 @@ mod tests {
         ));
         let fields = Capture::read(&retained);
         let imported = fields.child("cause");
-        assert_eq!(imported.code, "message-SchemaImportError");
+        assert_eq!(imported.code, "schema-import-loss");
         assert!(matches!(
             imported.child("cause").field("code"),
             ErrorValue::Code("undeclared")

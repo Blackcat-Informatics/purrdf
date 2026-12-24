@@ -32,14 +32,14 @@ for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
     fi
 done
 
-# Keep Cargo's warm checkout only when it matches the index. With partial
-# staging, build the checker and its dependencies from the same snapshot
-# that supplies the policy inputs. Include untracked modules and manifests.
-unstaged=$(git ls-files --modified --deleted --others --exclude-standard)
+# A regular cached entry has tag H. A modified, missing, untracked or
+# skip-worktree path needs a complete index snapshot for Cargo as well as
+# the policy inputs, including the pinned conformance sources.
+differences=$(git ls-files -t --cached --modified --deleted --others --exclude-standard | sed '/^H /d')
 snapshot=$(mktemp -d)
 logs=$(mktemp -d)
 trap 'rm -rf "$snapshot" "$logs"' EXIT
-git checkout-index --all --force --prefix="$snapshot/"
+git checkout-index --all --force --ignore-skip-worktree-bits --prefix="$snapshot/"
 
 # Gates that ask git which paths are tracked must see the index the snapshot
 # was taken from, with the snapshot as the work tree.
@@ -48,7 +48,7 @@ GIT_INDEX_FILE=${GIT_INDEX_FILE:-$GIT_DIR/index}
 case "$GIT_INDEX_FILE" in /*) ;; *) GIT_INDEX_FILE=$(git rev-parse --show-toplevel)/$GIT_INDEX_FILE ;; esac
 export GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE="$snapshot"
 
-if [[ -n "$unstaged" ]]; then
+if [[ -n "$differences" ]]; then
     # Keep partial builds separate from normal Cargo output and reusable
     # across snapshots, including when the checkout uses a managed target.
     if [[ -d "$PWD/target" ]]; then

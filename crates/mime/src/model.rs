@@ -79,7 +79,7 @@ pub enum TransferEncoding {
     Base64,
     /// RFC2045 quoted-printable.
     QuotedPrintable,
-    /// Unsupported token, retained unchanged.
+    /// Unfolded field value of an unsupported or malformed declaration.
     Unknown(Vec<u8>),
     /// Conflicting singleton declarations.
     Ambiguous,

@@ -412,12 +412,6 @@ fn cli_limit_knobs() -> purrdf::shapes::LimitKnobs {
     )
 }
 
-/// Read `path` (or stdin) as UTF-8 text.
-fn utf8_text(path: &str, flag: &str) -> Result<String, CliError> {
-    String::from_utf8(source::read_bytes(path)?)
-        .map_err(|error| CliError::Runtime(format!("{flag} {path}: not UTF-8 text: {error}")))
-}
-
 /// `rules --srl FILE --check[=LEVEL]`: check the rule set to `level` through the one
 /// check-only entry point every PurRDF host exposes (`purrdf_shapes::srl::check`), with
 /// the `--import` table a run would use, read no data graph, evaluate nothing, and write
@@ -457,20 +451,26 @@ fn check_srl(
     draft: srl::Draft,
     level: srl::CheckLevel,
 ) -> Result<srl::CheckedRuleSet, CliError> {
-    let text = utf8_text(path, "--srl")?;
+    let (text, retrieval) = if path == "-" {
+        (source::read_text(path, "--srl")?, None)
+    } else {
+        let (resolved, location) =
+            purrdf::slice::retrieval_path_and_base_iri(std::path::Path::new(path))
+                .map_err(|error| CliError::native_in(&format_args!("--srl {path}: "), error))?;
+        (
+            source::read_text_at(&resolved, path, "--srl")?,
+            Some(location),
+        )
+    };
     let texts = pairs
         .iter()
-        .map(|pair| utf8_text(pair.path, &format!("--import {}", pair.iri)))
+        .map(|pair| source::read_text(pair.path, &format!("--import {}", pair.iri)))
         .collect::<Result<Vec<String>, CliError>>()?;
     let table: Vec<(&str, &str)> = pairs
         .iter()
         .zip(&texts)
         .map(|(pair, text)| (pair.iri, text.as_str()))
         .collect();
-    let retrieval = (path != "-")
-        .then(|| purrdf::slice::retrieval_base_iri(std::path::Path::new(path)))
-        .transpose()
-        .map_err(|error| CliError::native_in(&format_args!("--srl {path}: "), error))?;
     draft.check_source(&text, base, retrieval.as_ref(), &table, level).map_err(|error| {
         let message = match &error {
             srl::SrlError::UnreachedImports { iris } => {

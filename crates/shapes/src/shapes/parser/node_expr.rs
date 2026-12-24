@@ -1941,6 +1941,7 @@ impl Parser<'_> {
                             Ok(crate::sparql::QuerySite::Expression {
                                 node: node.try_clone()?,
                                 key,
+                                owner: None,
                             })
                         })
                     })?;

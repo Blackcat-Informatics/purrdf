@@ -15,12 +15,15 @@ impl DecodeError<'_> {
     // Only an escaping attachment error needs its own copy.
     pub(crate) fn retain(self, part: usize, start: usize) -> crate::MimeError {
         let (offset, cause) = match self {
-            Self::Unsupported(token) => (
-                0,
-                purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
-                    .collect(token.iter().copied())
-                    .map_or_else(TransferFailure::Storage, TransferFailure::Unknown),
-            ),
+            Self::Unsupported(field) => {
+                let token = crate::parse::transfer_token(field).unwrap_or(field);
+                (
+                    0,
+                    purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                        .collect(token.iter().copied())
+                        .map_or_else(TransferFailure::Storage, TransferFailure::Unknown),
+                )
+            }
             Self::Syntax { at, cause } => (at, cause),
         };
         crate::MimeError::Transfer {

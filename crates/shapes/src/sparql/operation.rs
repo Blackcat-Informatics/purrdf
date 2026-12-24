@@ -8,6 +8,7 @@ use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_sparql_eval::EvalError;
 
 use crate::error::{FailureClass, ShapesError};
+use crate::shapes::ExpressionField;
 use crate::term::Term;
 
 /// The query rejected while loading a SHACL declaration. Byte offsets in the
@@ -56,6 +57,7 @@ pub(crate) enum QuerySite {
     Expression {
         node: Term,
         key: &'static str,
+        owner: Option<(ExpressionField, Term)>,
     },
 }
 
@@ -69,7 +71,12 @@ impl StructuredError for QuerySite {
         TargetType { node } => "shacl-query-target-declaration" { "node" => Term(node) },
         Instance { shape, node, target_type } => "shacl-query-target-instance" { "shape" => Term(shape), "node" => Term(node), "target_type" => Term(target_type) },
         Rule { node, has_focus } => "shacl-query-rule" { "node" => Term(node), "has_focus" => Boolean(*has_focus) },
-        Expression { node, key } => "shacl-query-expression" { "node" => Term(node), "key" => Code(key) },
+        Expression { node, key, owner } => "shacl-query-expression" {
+            "node" => Term(node),
+            "key" => Code(key),
+            "predicate" => Value(owner.as_ref().map_or(ErrorValue::Absent, |(field, _)| ErrorValue::Code(field.key()))),
+            "owner" => Value(owner.as_ref().map_or(ErrorValue::Absent, |(_, term)| ErrorValue::Term(term))),
+        },
     }
 }
 
@@ -92,6 +99,13 @@ impl SyntaxError {
 
     pub(crate) fn input(&self) -> (&str, &purrdf_sparql_algebra::ParseError) {
         (&self.query, &self.cause)
+    }
+
+    pub(crate) fn attach_expression_owner(&mut self, field: ExpressionField, shape: Term) {
+        if let QuerySite::Expression { owner, .. } = &mut self.declaration {
+            // Nested expressions keep the innermost declaration that owns the query.
+            owner.get_or_insert((field, shape));
+        }
     }
 }
 
@@ -152,7 +166,10 @@ impl std::fmt::Display for SyntaxError {
             QuerySite::Rule { node, .. } => {
                 write!(f, "SPARQL rule {node} has an unparsable sh:construct query")?;
             }
-            QuerySite::Expression { node, key } => {
+            QuerySite::Expression { node, key, owner } => {
+                if let Some((field, shape)) = owner {
+                    write!(f, "{field} {shape} is not a well-formed node expression: ")?;
+                }
                 write!(f, "{key} node expression on {node} has an unparsable query")?;
             }
         }

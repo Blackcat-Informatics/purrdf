@@ -166,7 +166,15 @@ fn select_expression_with_an_unparsable_query_is_a_load_error() {
         .and_then(|cause| cause.downcast_ref::<purrdf_sparql_algebra::ParseError>())
         .expect("the native parser cause survives shapes loading");
     let syntax = Capture::read(&failure).child("cause");
-    assert!(matches!(syntax.field("query"), ErrorValue::Text(value) if value == query));
+    let parser_input = format!(
+        "PREFIX ex: <http://example.org/ns#>\n\
+         PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\n\
+         PREFIX sh: <http://www.w3.org/ns/shacl#>\n\
+         PREFIX sparql: <http://www.w3.org/ns/sparql#>\n\
+         PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n\
+         {query}"
+    );
+    assert!(matches!(syntax.field("query"), ErrorValue::Text(value) if value == parser_input));
     let declaration = syntax.child("declaration");
     assert!(matches!(
         declaration.field("key"),
