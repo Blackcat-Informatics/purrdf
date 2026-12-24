@@ -415,6 +415,7 @@ pub(super) fn lower_fold<'a, R: FoldRecord>(
         term_nodes: Vec::new(),
         nested_ids: FastMap::default(),
         leaves: FastMap::default(),
+        tokens: Vec::new(),
     };
     for line in measured_lines {
         lower.line(line)?;
@@ -451,6 +452,8 @@ struct Lower<'a> {
     term_nodes: Vec<usize>,
     nested_ids: FastMap<usize, usize>,
     leaves: FastMap<usize, Part>,
+    /// The tokens of the line being lowered, reused for every line.
+    tokens: Vec<Tok>,
 }
 
 impl<'a> Lower<'a> {
@@ -491,12 +494,12 @@ impl<'a> Lower<'a> {
             {
                 return Err(slot_error());
             }
-            let mut tokens = Vec::new();
+            let mut tokens = Vec::with_capacity(3 + body.len());
             self.admitter
                 .interner
                 .record_head(&payload.bytes, end - start, &mut tokens);
             tokens.append(&mut body);
-            self.admitter.push(tokens, facts(None, None, true, false));
+            self.admitter.push(&tokens, facts(None, None, true, false));
             start = end;
         }
         if records.next().is_some() {
@@ -621,14 +624,19 @@ impl<'a> Lower<'a> {
 
     fn line<E>(&mut self, line: FoldLine) -> Result<(), ViewError<E>> {
         let (kind, ids, count, graph) = line.parts();
-        let mut tokens = vec![Tok::Tag(kind as u8)];
+        // One token buffer serves every line; a line that fails leaves it
+        // out, and no line follows a failure.
+        let mut tokens = std::mem::take(&mut self.tokens);
+        tokens.clear();
+        tokens.push(Tok::Tag(kind as u8));
         tokens.extend(count.map(Tok::Count));
         let mut slots_ok = true;
         let mut held = None;
         for (index, handle) in ids.into_iter().flatten().enumerate() {
             let variant = self.term(handle, &mut tokens)?;
             if kind == Kind::EmptyGraph {
-                held = Some((tokens[1..].to_vec(), variant));
+                // The held graph term is the tokens after the kind, up to here.
+                held = Some((tokens.len(), variant));
             }
             if index == 1 {
                 slots_ok = variant
@@ -642,26 +650,35 @@ impl<'a> Lower<'a> {
         let carried = if let Some(handle) = graph {
             tokens.push(Tok::Tag(TAG_PRESENT));
             let start = tokens.len();
-            let variant = self.term(handle, &mut tokens)?;
-            Some((tokens[start..].to_vec(), variant))
+            self.term(handle, &mut tokens)?;
+            // The carried graph term is the tokens from here to the end.
+            Some(start)
         } else {
             if kind != Kind::EmptyGraph {
                 tokens.push(Tok::Tag(TAG_ABSENT));
             }
             None
         };
-        self.admitter
-            .push(tokens, facts(held, carried, slots_ok, count == Some(0)));
+        self.admitter.push(
+            &tokens,
+            facts(
+                held.map(|(end, variant)| (&tokens[1..end], variant)),
+                carried.map(|start| &tokens[start..]),
+                slots_ok,
+                count == Some(0),
+            ),
+        );
+        self.tokens = tokens;
         Ok(())
     }
 }
 
-fn facts(
-    held: Option<super::lines::GraphTokens>,
-    carried: Option<super::lines::GraphTokens>,
+fn facts<'a>(
+    held: Option<super::lines::GraphTokens<'a>>,
+    carried: Option<&'a [Tok]>,
     slots_ok: bool,
     zero_count: bool,
-) -> Facts {
+) -> Facts<'a> {
     Facts {
         slots_ok,
         zero_count,

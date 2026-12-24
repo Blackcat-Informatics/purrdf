@@ -714,21 +714,20 @@ pub(crate) struct CdtBlankSegments<'a> {
 /// labelling's lowering reads a composite literal through this, so the blank
 /// nodes it names take part in the labelling.
 ///
-/// One segment and no blank for a non-composite datatype or a form that names
-/// no blank node.
+/// `None` for a non-composite datatype. One segment and no blank for a
+/// composite form that names no blank node.
 ///
 /// # Errors
 /// The scanner's storage refusal.
 pub(crate) fn cdt_blank_segments<'a>(
     lexical: &'a str,
     datatype: &str,
-) -> Result<CdtBlankSegments<'a>, StorageError> {
+) -> Result<Option<CdtBlankSegments<'a>>, StorageError> {
+    if !is_cdt_datatype(datatype) {
+        return Ok(None);
+    }
     let mut segments = Vec::new();
     let mut blanks = Vec::new();
-    if !is_cdt_datatype(datatype) {
-        segments.push(lexical);
-        return Ok(CdtBlankSegments { segments, blanks });
-    }
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
     let spans = scan_tokens_with_memory(lexical, &mut memory)?;
@@ -750,7 +749,7 @@ pub(crate) fn cdt_blank_segments<'a>(
     }
     segments.push(&lexical[cursor..]);
     release_spans(spans, &mut memory)?;
-    Ok(CdtBlankSegments { segments, blanks })
+    Ok(Some(CdtBlankSegments { segments, blanks }))
 }
 
 /// Parse `lexical` as a value of the composite `datatype`, mapping every

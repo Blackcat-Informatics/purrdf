@@ -23,12 +23,12 @@
 //! whose class of `~` holds a completed child equal to the best.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 use std::rc::Rc;
 
 use super::budget::{Debits, Meter, Spent, certificate_size, per_item, rounds};
 use super::certificate::{Certificate, Entry, entry_of};
-use super::lines::{Leaf, LineSet};
+use super::lines::LineSet;
 use super::reference::{
     Child, Classes, Comp, ComponentRun, Labelling, LabellingParts, Prepared, Static, Stop, Tree,
     TwinTest, component_count, drive, failure_diagnostics, finish_labelling, fragments_to_queue,
@@ -161,8 +161,13 @@ struct Side {
 }
 
 impl Side {
-    /// The cells in the order given.
-    fn from_cells(cells: impl IntoIterator<Item = Vec<usize>>, vertices: usize) -> Self {
+    /// The cells in the order given, each with its vertices in the order
+    /// given. A cell is any sequence of vertices, so a caller passes a range
+    /// or a slice without building a vector for it.
+    fn from_cells<C>(cells: impl IntoIterator<Item = C>, vertices: usize) -> Self
+    where
+        C: IntoIterator<Item = usize>,
+    {
         let mut side = Self {
             elems: Vec::with_capacity(vertices),
             pos: vec![0; vertices].into_boxed_slice(),
@@ -171,12 +176,12 @@ impl Side {
         };
         for cell in cells {
             let c = side.elems.len();
-            side.size[c] = cell.len();
             for v in cell {
                 side.pos[v] = side.elems.len();
                 side.start[v] = c;
                 side.elems.push(v);
             }
+            side.size[c] = side.elems.len() - c;
         }
         side
     }
@@ -551,7 +556,7 @@ struct Engine<'a> {
     comp: &'a Comp,
     index: &'a Index,
     /// The twin test and the twin classes of the search-free run.
-    twin: TwinTest,
+    twin: TwinTest<'a>,
     /// Whether the calls run are the walk's, or the search-free run's.
     walking: bool,
     /// The walk while this component's step 2 runs. Before it, the walk of
@@ -646,20 +651,27 @@ impl<'a> Engine<'a> {
     fn fresh(&mut self) -> Result<(Inst, u64), Stop> {
         let comp = self.comp;
         let (n, m) = (comp.nodes.len(), comp.lines.len());
-        let mut by_encoding: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
-        for (j, &l) in comp.lines.iter().enumerate() {
-            let mut enc = Vec::with_capacity(self.set.free_len(l) as usize);
-            self.set.encode(l, |_| Leaf::Free, &mut enc);
-            by_encoding.entry(enc).or_default().push(j);
-        }
+        // The line cells: the lines grouped by their encoding with every
+        // leaf free, the groups ascending by encoding and each group
+        // ascending by line. The lines are ordered by comparing their tokens,
+        // so no encoding is built.
+        let line_cells = {
+            let free = |a: usize, b: usize| self.set.cmp_free(comp.lines[a], comp.lines[b]);
+            let mut order: Vec<usize> = (0..m).collect();
+            order.sort_unstable_by(|&a, &b| free(a, b).then(a.cmp(&b)));
+            Side::from_cells(
+                order
+                    .chunk_by(|&a, &b| free(a, b).is_eq())
+                    .map(|cell| cell.iter().copied()),
+                m,
+            )
+        };
         let mut inst = Inst {
             node_g: (0..n).collect(),
             line_g: (0..m).collect(),
             adj: self.index.adj.clone(),
-            pair: [
-                Side::from_cells([(0..n).collect()], n),
-                Side::from_cells(by_encoding.into_values(), m),
-            ],
+            // The node side starts as one cell of every node.
+            pair: [Side::from_cells(std::iter::once(0..n), n), line_cells],
         };
         let mut queue = Queue::new([n, m]);
         for (side, part) in inst.pair.iter().enumerate() {
@@ -794,7 +806,19 @@ impl<'a> Engine<'a> {
         }
         let s = fixed.len() as u64;
         let mut units = Units::default();
-        let mut entries = Vec::new();
+        // The complete lines are counted first, so the entries take one
+        // allocation of their final length and the certificate holds no
+        // spare capacity.
+        let complete = call
+            .line_g
+            .iter()
+            .filter(|&&lg| {
+                self.comp.occ[lg]
+                    .iter()
+                    .all(|&x| self.fixed_pos[x].is_some())
+            })
+            .count();
+        let mut entries = Vec::with_capacity(complete);
         let mut positions = Vec::new();
         for &lg in call.line_g {
             // A line is complete when every occurrence has a path position.
@@ -1643,11 +1667,13 @@ pub(super) fn label_assembly(
 
 /// An upper bound, in bytes, of the arrays the engine builds for the top
 /// components and their first calls over `set`: the incidences and their
-/// labels, the partitions, the line index of the twin test and the encodings
-/// of the lines with every leaf free, proportional to the blank occurrences
-/// (each one counted, so a record that repeats a node is charged for every
-/// repetition), the line tokens, the vertices (7.12) and the structs each top
-/// component holds. It is the admission of
+/// labels, the partitions and the line index of the twin test. The bound is
+/// proportional to the blank occurrences (each one counted, so a record that
+/// repeats a node is charged for every repetition), the line tokens, the
+/// bytes of the lines' encodings with every leaf free, the vertices (7.12)
+/// and the structs each top component holds. Each amount is a fixed part of
+/// the admission, and the engine may hold less than one of them allows. It
+/// is the admission of
 /// [`compare_view_with_memory`](super::compare_view_with_memory); the
 /// certificates and nested instances held while a search runs are not metered
 /// beyond it. `None` when the bound passes the word.
@@ -1665,8 +1691,11 @@ pub(crate) fn working_bytes(set: &LineSet) -> Option<usize> {
     // Per occurrence: an incidence at each end (three words each), the label
     // number and refinement scratch (sixteen words in all). The top-level
     // adjacency is shared across calls. Charge its header once per component.
-    // per token: the line as a key of the twin test (four words); per vertex:
-    // the two partitions, the maps and the queue (thirty-two words).
+    // Per token: four words. Per byte of a line's free encoding: four bytes.
+    // Both are fixed parts of the admission. The twin test borrows each line
+    // as its key and the fresh start compares lines by their tokens, so
+    // neither is the size of a copy. Per vertex: the two partitions, the maps
+    // and the queue (thirty-two words).
     // Per top component: the structs held for it while the engine runs.
     let per_component = size_of::<Comp>()
         .checked_add(size_of::<Index>())?
