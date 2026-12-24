@@ -7,6 +7,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 
 ## Automatic
 
+- **Projection diagnostics.** Attaching a path moves owned text.
+  A borrowed path takes a fallible copy. If that copy fails, an existing
+  storage failure keeps priority.
+
 - **Visible attachments.** `gts::AttachmentView` charges one search
   per distinct selected digest. An exact blob selection retains one
   handle per matching binding and one record per applied interval

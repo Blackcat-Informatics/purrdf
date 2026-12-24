@@ -160,7 +160,7 @@ fn transfer_allocation_tracks_outputs_rather_than_escape_density() {
             );
             assert!(extraction.requested_bytes <= 2 * u64::try_from(expected.len()).unwrap());
             let window = CurrentThreadWindow::open();
-            let digest = document.decoded_digest(0).unwrap();
+            let digest = document.decoded_digest(part).unwrap();
             let digest_work = window.close();
             assert_eq!(digest, attachment.digest);
             assert_eq!(
@@ -186,6 +186,27 @@ fn transfer_failures_discard_partial_payloads_and_digests_at_original_offsets() 
         Limits::unbounded(),
     )
     .unwrap();
+    let unknown = analyze(
+        SourceDocument {
+            id: "urn:example:unknown",
+            bytes: b"Content-Transfer-Encoding:X-Unknown\r\n\r\nbody",
+        },
+        &profile,
+    )
+    .unwrap();
+    let window = CurrentThreadWindow::open();
+    let rejected = unknown.decoded_digest(&unknown.parts()[0]).unwrap_err();
+    assert_eq!(window.close(), Measurement::default());
+    assert!(matches!(
+        rejected,
+        crate::transfer::DecodeError::Unsupported(_)
+    ));
+    assert!(
+        unknown
+            .problems()
+            .iter()
+            .any(|problem| problem.kind == crate::ProblemKind::InvalidTransferEncoding)
+    );
     for (encoding, body, at, reason) in [
         (
             Encoding::QuotedPrintable,
@@ -237,15 +258,16 @@ fn transfer_failures_discard_partial_payloads_and_digests_at_original_offsets() 
         .unwrap();
         for failure in [
             document.decoded_attachment(0).map(|_| ()),
-            document.decoded_digest(0).map(|_| ()),
+            document
+                .decoded_digest(&document.parts()[0])
+                .map(|_| ())
+                .map_err(|error| error.retain(0, document.parts()[0].body.start)),
         ] {
             match failure.unwrap_err() {
                 MimeError::Transfer {
-                    at: actual,
-                    reason: actual_reason,
-                    ..
+                    at: actual, cause, ..
                 } => assert_eq!(
-                    (actual, actual_reason),
+                    (actual, cause.reason()),
                     (document.parts()[0].body.start + at, reason)
                 ),
                 other => panic!("unexpected transfer failure: {other}"),

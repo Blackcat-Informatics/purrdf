@@ -9,6 +9,11 @@ cost is mostly the producers' and the evaluator's.
 
 ## Automatic
 
+- **Exclusion probes.** An alternative borrows each relation's modes
+  while it looks for a qualifying call. The workspace admits the
+  probe array and retains mode copies only for a rejected alternative.
+  Missing column diagnostics keep the projected names in admitted order.
+
 - **Producer failures.** A failure receipt charges both its canonical text
   and its native cause to the execution workspace. Cloned receipts share
   the cause. If the workspace refuses either charge, the stream stays

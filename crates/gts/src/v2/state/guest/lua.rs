@@ -74,7 +74,7 @@ impl<'a> Scanner<'a> {
             {
                 return Err(Error::Unsupported);
             }
-            Token::Number(input[..length].parse().map_err(|_| Error::Unsupported)?)
+            Token::Number(input[..length].parse().map_err(Error::GuestLuaInteger)?)
         } else {
             if matches!(
                 bytes.get(..2),
@@ -434,7 +434,7 @@ impl<'a> Compiler<'a> {
         if bytes.starts_with(b"\x1bLua") {
             return Err(Error::Unsupported);
         }
-        let source = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+        let source = std::str::from_utf8(bytes).map_err(Error::GuestLuaUtf8)?;
         let mut compiler = Self {
             scan: Scanner {
                 source,

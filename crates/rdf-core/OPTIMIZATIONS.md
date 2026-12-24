@@ -9,6 +9,17 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 
 ## Automatic
 
+- **Ledger comparison.** `LossLedger::first_difference` compares
+  entries directly. When insertion order or values differ it sorts two
+  arrays of references by canonical key and insertion position. Only
+  the first differing entries need owned copies.
+
+- **Graph names.** `distinct_graph_names` keeps one term and one
+  N-Triples spelling per distinct graph identifier while it sorts the
+  names. The term preserves the original blank scope during inspection.
+  Use `has_named_graphs` on a frozen result to stop at the first name
+  without copying terms or rendering them.
+
 - **Certified probes.** A dataset view can prove a bound positive path
   absent or narrow a planned quad scan with an object value range.
   Views without that evidence keep the original traversal and scan order.

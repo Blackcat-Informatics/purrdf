@@ -147,7 +147,10 @@ pub fn decode_document(
         "profile",
     )?;
     if declared_profile != profile.identity().to_hex() {
-        return Err(MimeError::ProfileMismatch);
+        return Err(MimeError::DeclaredProfile {
+            expected: profile.identity(),
+            declared: declared_profile,
+        });
     }
     let digest = literal(
         one(

@@ -470,34 +470,38 @@ pub fn import_graphql_package(
     config: &SchemaImportConfig,
 ) -> Result<ImportedShapes, GraphqlError> {
     if package.names.dialect != GRAPHQL_DIALECT {
-        return Err(GraphqlError::new(format!(
-            "GraphQL package dialect must be {GRAPHQL_DIALECT:?}, got {:?}",
-            package.names.dialect
-        )));
+        return Err(crate::SchemaEmissionError::Dialect {
+            surface: "GraphQL",
+            expected: GRAPHQL_DIALECT,
+            actual: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(&package.names.dialect)?,
+        }
+        .into());
     }
     {
         let expected = CompiledSchemaCatalog::reparse(&package.catalog.source)?
             .emit_graphql(&package.config)?;
         if package.schema_name != expected.schema_name {
-            return Err(GraphqlError::new(
-                "GraphQL package identity differs from deterministic re-emission",
-            ));
+            return Err(crate::SchemaEmissionError::Identity {
+                surface: "GraphQL",
+                expected: expected.schema_name,
+                actual: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(&package.schema_name)?,
+            }
+            .into());
         }
-        if package.artifacts != expected.artifacts {
-            return Err(GraphqlError::new(
-                "GraphQL package artifacts differ from deterministic re-emission",
-            ));
-        }
-        if package.names != expected.names {
-            return Err(GraphqlError::new(
-                "GraphQL package typed name map differs from deterministic re-emission",
-            ));
-        }
-        if package.losses.render_json() != expected.losses.render_json() {
-            return Err(GraphqlError::new(
-                "GraphQL package forward loss ledger differs from deterministic re-emission",
-            ));
-        }
+        crate::SchemaEmissionError::check_artifacts(
+            "GraphQL",
+            &expected.artifacts,
+            &package.artifacts,
+        )?;
+        crate::SchemaEmissionError::check_map(
+            "GraphQL",
+            "typed name map",
+            &expected.names,
+            &package.names,
+        )?;
+        crate::SchemaEmissionError::check_losses("GraphQL", &expected.losses, &package.losses)?;
     }
     import_json_schema_from(GRAPHQL_DIALECT, &package.catalog.source, config)
         .map_err(|error| GraphqlError::import("GraphQL", error))
@@ -592,6 +596,30 @@ enum CodecDirection {
 }
 
 impl CodecDirection {
+    fn wrong_value(self, path: &SchemaPath, value: &Value, expected: &'static str) -> GraphqlError {
+        let direction = match self {
+            Self::EncodeInput => "encode-input",
+            Self::DecodeInput => "decode-input",
+            Self::EncodeOutput => "encode-output",
+            Self::DecodeOutput => "decode-output",
+        };
+        let path = match purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .format(path)
+        {
+            Ok(path) => path,
+            Err(error) => return GraphqlError::Storage(error),
+        };
+        match crate::SchemaEmissionError::retain_value(value) {
+            Ok(value) => crate::SchemaEmissionError::GraphqlValue {
+                path,
+                direction,
+                expected,
+                value,
+            }
+            .into(),
+            Err(error) => GraphqlError::Storage(error),
+        }
+    }
     const fn encodes(self) -> bool {
         matches!(self, Self::EncodeInput | Self::EncodeOutput)
     }
@@ -774,10 +802,17 @@ impl<'a> Planner<'a> {
                 if matches!(object.get("additionalProperties"), Some(Value::Bool(false))) {
                     let property_names = properties.keys().cloned().collect::<BTreeSet<_>>();
                     if let Some(name) = required.difference(&property_names).next() {
-                        return Err(GraphqlError::new(format!(
-                            "{path}/required names {name:?}, but the closed object has no matching \
-                             property schema"
-                        )));
+                        return Err(crate::SchemaEmissionError::ClosedObjectProperty {
+                            path: purrdf_lex::allocation::Memory::new(
+                                &mut purrdf_lex::allocation::Resident,
+                            )
+                            .format(&format_args!("{path}/required"))?,
+                            name: purrdf_lex::allocation::Memory::new(
+                                &mut purrdf_lex::allocation::Resident,
+                            )
+                            .string(name)?,
+                        }
+                        .into());
                     }
                 }
                 let source_fields: BTreeSet<String> = properties
@@ -1835,9 +1870,9 @@ impl GraphqlPackage {
             Representation::Enum => self.translate_enum(path, value, direction),
             Representation::Object => self.translate_object(schema, path, value, direction, depth),
             Representation::Array => {
-                let values = value.as_array().ok_or_else(|| {
-                    GraphqlError::new(format!("GraphQL value at {path} must be a JSON array"))
-                })?;
+                let values = value
+                    .as_array()
+                    .ok_or_else(|| direction.wrong_value(path, value, "a JSON array"))?;
                 let object = schema
                     .as_object()
                     .expect("array representation comes from an object schema");
@@ -1882,18 +1917,14 @@ impl GraphqlPackage {
                 if value.is_string() {
                     Ok(value.clone())
                 } else {
-                    Err(GraphqlError::new(format!(
-                        "GraphQL value at {path} must be a JSON string"
-                    )))
+                    Err(direction.wrong_value(path, value, "a JSON string"))
                 }
             }
             Representation::Boolean => {
                 if value.is_boolean() {
                     Ok(value.clone())
                 } else {
-                    Err(GraphqlError::new(format!(
-                        "GraphQL value at {path} must be a JSON boolean"
-                    )))
+                    Err(direction.wrong_value(path, value, "a JSON boolean"))
                 }
             }
             Representation::Int => {
@@ -1906,9 +1937,7 @@ impl GraphqlPackage {
                 {
                     Ok(value.clone())
                 } else {
-                    Err(GraphqlError::new(format!(
-                        "GraphQL value at {path} must be a signed 32-bit integer"
-                    )))
+                    Err(direction.wrong_value(path, value, "a signed 32-bit integer"))
                 }
             }
             Representation::Union => self.translate_union(schema, path, value, direction, depth),
@@ -2118,9 +2147,9 @@ impl GraphqlPackage {
         direction: CodecDirection,
         depth: usize,
     ) -> Result<Value, GraphqlError> {
-        let value = value.as_object().ok_or_else(|| {
-            GraphqlError::new(format!("GraphQL value at {path} must be a JSON object"))
-        })?;
+        let value = value
+            .as_object()
+            .ok_or_else(|| direction.wrong_value(path, value, "a JSON object"))?;
         let schema = schema
             .as_object()
             .expect("object representation comes from an object schema");
@@ -2194,7 +2223,10 @@ fn classify_schema(
     }
     if let Some(reference) = pure_reference(object) {
         let key = reference_key(reference).ok_or_else(|| {
-            GraphqlError::new(format!("{path}/$ref is not a direct #/$defs reference"))
+            GraphqlError::from(crate::SchemaEmissionError::indirect_reference(
+                &format_args!("{path}/$ref"),
+                reference,
+            ))
         })?;
         return Ok((Representation::Reference(key), None));
     }
@@ -2561,23 +2593,32 @@ fn declared_types(
                     .as_str()
                     .map(|value| (value, path.child("type").child_index(index)))
                     .ok_or_else(|| {
-                        GraphqlError::new(format!("{path}/type/{index} must be a string"))
+                        GraphqlError::from(crate::SchemaEmissionError::keyword(
+                            &format_args!("{path}/type/{index}"),
+                            "a string",
+                            value,
+                        ))
                     })
             })
             .collect::<Result<Vec<_>, _>>()?,
         Value::Array(_) => {
-            return Err(GraphqlError::new(format!(
-                "{path}/type array cannot be empty"
-            )));
+            return Err(crate::SchemaEmissionError::EmptyType {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&format_args!("{path}/type"))?,
+            }
+            .into());
         }
         _ => {
-            return Err(GraphqlError::new(format!(
-                "{path}/type must be a string or non-empty array of strings"
-            )));
+            return Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/type"),
+                "a string or non-empty array of strings",
+                value,
+            )
+            .into());
         }
     };
     let mut kinds = BTreeSet::new();
-    for (value, value_path) in values {
+    for (index, (value, value_path)) in values.into_iter().enumerate() {
         let kind = match value {
             "null" => JsonKind::Null,
             "boolean" => JsonKind::Boolean,
@@ -2587,15 +2628,28 @@ fn declared_types(
             "array" => JsonKind::Array,
             "object" => JsonKind::Object,
             _ => {
-                return Err(GraphqlError::new(format!(
-                    "{value_path} names unsupported JSON Schema type {value:?}"
-                )));
+                return Err(crate::SchemaEmissionError::UnknownType {
+                    path: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .format(&value_path)?,
+                    name: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .string(value)?,
+                }
+                .into());
             }
         };
         if !kinds.insert(kind) {
-            return Err(GraphqlError::new(format!(
-                "{path}/type repeats type {value:?}"
-            )));
+            return Err(crate::SchemaEmissionError::RepeatedType {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(path)?,
+                name: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(value)?,
+                index,
+            }
+            .into());
         }
     }
     Ok(Some(kinds))
@@ -2644,31 +2698,52 @@ fn validate_schema_keywords(
         return if schema.is_boolean() {
             Ok(())
         } else {
-            Err(GraphqlError::new(format!(
-                "{path} must be an object or boolean JSON Schema"
-            )))
+            Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}"),
+                "an object or boolean JSON Schema",
+                schema,
+            )
+            .into())
         };
     };
     let _ = declared_types(object, path)?;
     if let Some(value) = object.get("enum") {
-        let values = value
-            .as_array()
-            .ok_or_else(|| GraphqlError::new(format!("{path}/enum must be an array")))?;
+        let values = value.as_array().ok_or_else(|| {
+            GraphqlError::from(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/enum"),
+                "an array",
+                value,
+            ))
+        })?;
         if values.is_empty() {
-            return Err(GraphqlError::new(format!("{path}/enum cannot be empty")));
+            return Err(crate::SchemaEmissionError::EmptyKeyword {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&format_args!("{path}/enum"))?,
+            }
+            .into());
         }
         if values.len() > MAX_ENUM_VALUES {
-            return Err(GraphqlError::new(format!(
-                "{path}/enum exceeds the {MAX_ENUM_VALUES}-value limit"
-            )));
+            return Err(crate::SchemaEmissionError::EnumLimit {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(path)?,
+                actual: values.len(),
+                limit: MAX_ENUM_VALUES,
+            }
+            .into());
         }
         let mut seen = BTreeSet::new();
         for (index, value) in values.iter().enumerate() {
             let canonical = crate::json_model::write_compact(value);
             if !seen.insert(canonical) {
-                return Err(GraphqlError::new(format!(
-                    "{path}/enum repeats value at index {index}"
-                )));
+                return Err(crate::SchemaEmissionError::RepeatedEnum {
+                    path: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .format(path)?,
+                    index,
+                    value: crate::SchemaEmissionError::retain_value(value)?,
+                }
+                .into());
             }
         }
     }
@@ -2678,9 +2753,11 @@ fn validate_schema_keywords(
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty)
         {
-            return Err(GraphqlError::new(format!(
-                "{path}/{keyword} cannot be empty"
-            )));
+            return Err(crate::SchemaEmissionError::EmptyKeyword {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&format_args!("{path}/{keyword}"))?,
+            }
+            .into());
         }
     }
     for keyword in [
@@ -2691,10 +2768,13 @@ fn validate_schema_keywords(
         "contentEncoding",
         "contentMediaType",
     ] {
-        if object.get(keyword).is_some_and(|value| !value.is_string()) {
-            return Err(GraphqlError::new(format!(
-                "{path}/{keyword} must be a string"
-            )));
+        if let Some(value) = object.get(keyword).filter(|value| !value.is_string()) {
+            return Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/{keyword}"),
+                "a string",
+                value,
+            )
+            .into());
         }
     }
     for keyword in [
@@ -2704,20 +2784,25 @@ fn validate_schema_keywords(
         "exclusiveMaximum",
         "multipleOf",
     ] {
-        if object.get(keyword).is_some_and(|value| !value.is_number()) {
-            return Err(GraphqlError::new(format!(
-                "{path}/{keyword} must be a number"
-            )));
+        if let Some(value) = object.get(keyword).filter(|value| !value.is_number()) {
+            return Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/{keyword}"),
+                "a number",
+                value,
+            )
+            .into());
         }
     }
-    if object
+    if let Some(value) = object
         .get("multipleOf")
-        .and_then(Value::as_f64)
-        .is_some_and(|value| value <= 0.0)
+        .filter(|value| value.as_f64().is_some_and(|number| number <= 0.0))
     {
-        return Err(GraphqlError::new(format!(
-            "{path}/multipleOf must be greater than zero"
-        )));
+        return Err(crate::SchemaEmissionError::keyword(
+            &format_args!("{path}/multipleOf"),
+            "greater than zero",
+            value,
+        )
+        .into());
     }
     for keyword in [
         "minLength",
@@ -2739,37 +2824,60 @@ fn validate_schema_keywords(
         }
     }
     for keyword in ["uniqueItems", "deprecated", "readOnly", "writeOnly"] {
-        if object.get(keyword).is_some_and(|value| !value.is_boolean()) {
-            return Err(GraphqlError::new(format!(
-                "{path}/{keyword} must be a boolean"
-            )));
+        if let Some(value) = object.get(keyword).filter(|value| !value.is_boolean()) {
+            return Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/{keyword}"),
+                "a boolean",
+                value,
+            )
+            .into());
         }
     }
     let _ = required_names(object, path)?;
     if let Some(dependencies) = object.get("dependentRequired") {
         let dependencies = dependencies.as_object().ok_or_else(|| {
-            GraphqlError::new(format!("{path}/dependentRequired must be an object"))
+            GraphqlError::from(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/dependentRequired"),
+                "an object",
+                dependencies,
+            ))
         })?;
         for (property, names) in dependencies {
             let names = names.as_array().ok_or_else(|| {
-                GraphqlError::new(format!(
-                    "{path}/dependentRequired/{} must be an array",
-                    pointer_escape(property)
+                GraphqlError::from(crate::SchemaEmissionError::keyword(
+                    &format_args!("{path}/dependentRequired/{}", pointer_escape(property)),
+                    "an array",
+                    names,
                 ))
             })?;
             let mut seen = BTreeSet::new();
             for (index, name) in names.iter().enumerate() {
                 let name = name.as_str().ok_or_else(|| {
-                    GraphqlError::new(format!(
-                        "{path}/dependentRequired/{}/{index} must be a string",
-                        pointer_escape(property)
+                    GraphqlError::from(crate::SchemaEmissionError::keyword(
+                        &format_args!(
+                            "{path}/dependentRequired/{}/{index}",
+                            pointer_escape(property)
+                        ),
+                        "a string",
+                        name,
                     ))
                 })?;
                 if !seen.insert(name) {
-                    return Err(GraphqlError::new(format!(
-                        "{path}/dependentRequired/{} repeats property {name:?}",
-                        pointer_escape(property)
-                    )));
+                    return Err(crate::SchemaEmissionError::RepeatedProperty {
+                        path: purrdf_lex::allocation::Memory::new(
+                            &mut purrdf_lex::allocation::Resident,
+                        )
+                        .format(&format_args!(
+                            "{path}/dependentRequired/{}",
+                            pointer_escape(property)
+                        ))?,
+                        index,
+                        name: purrdf_lex::allocation::Memory::new(
+                            &mut purrdf_lex::allocation::Resident,
+                        )
+                        .string(name)?,
+                    }
+                    .into());
                 }
             }
         }
@@ -2809,9 +2917,12 @@ fn validate_nonnegative_integer(value: &Value, path: &SchemaPath) -> Result<(), 
     {
         Ok(())
     } else {
-        Err(GraphqlError::new(format!(
-            "{path} must be a non-negative integer"
-        )))
+        Err(crate::SchemaEmissionError::keyword(
+            &format_args!("{path}"),
+            "a non-negative integer",
+            value,
+        )
+        .into())
     }
 }
 
@@ -2819,18 +2930,31 @@ fn required_names(object: &Object, path: &SchemaPath) -> Result<BTreeSet<String>
     let Some(value) = object.get("required") else {
         return Ok(BTreeSet::new());
     };
-    let values = value
-        .as_array()
-        .ok_or_else(|| GraphqlError::new(format!("{path}/required must be an array")))?;
+    let values = value.as_array().ok_or_else(|| {
+        GraphqlError::from(crate::SchemaEmissionError::keyword(
+            &format_args!("{path}/required"),
+            "an array",
+            value,
+        ))
+    })?;
     let mut required = BTreeSet::new();
     for (index, value) in values.iter().enumerate() {
         let name = value.as_str().ok_or_else(|| {
-            GraphqlError::new(format!("{path}/required/{index} must be a string"))
+            GraphqlError::from(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/required/{index}"),
+                "a string",
+                value,
+            ))
         })?;
         if !required.insert(name.to_owned()) {
-            return Err(GraphqlError::new(format!(
-                "{path}/required repeats property {name:?}"
-            )));
+            return Err(crate::SchemaEmissionError::RepeatedProperty {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&format_args!("{path}/required"))?,
+                index,
+                name: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(name)?,
+            }
+            .into());
         }
     }
     Ok(required)
@@ -3357,7 +3481,18 @@ mod tests {
             .next()
             .expect("field map")
             .insert("ex:drift".to_owned(), "drift".to_owned());
-        assert!(import_graphql_package(&bad, &import_config()).is_err());
+        let error = import_graphql_package(&bad, &import_config()).unwrap_err();
+        drop(bad);
+        let difference = purrdf_testkit::error_capture::Capture::read(&error)
+            .child("cause")
+            .child("difference");
+        let expected = difference.child("expected").records("fields");
+        let actual = difference.child("actual").records("fields");
+        assert_eq!(actual.len(), expected.len() + 1);
+        assert!(actual.iter().any(|entry| matches!(
+            entry.field("property"),
+            purrdf_hash::error::ErrorValue::Text("ex:drift")
+        )));
     }
 
     #[test]

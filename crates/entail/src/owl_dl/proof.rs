@@ -1766,7 +1766,7 @@ pub enum DlProofError<E = std::convert::Infallible> {
         /// Stable category, distinct from physical refusal and semantic verdicts.
         kind: source::causal::CausalSupportKind,
         /// Complete native refusal context, including original local keys.
-        detail: String,
+        detail: source::causal::CausalSupportDetail,
     },
     /// The consumer's own latched stop signal interrupted native proof checking.
     Stopped,
@@ -2005,7 +2005,7 @@ pub enum DlProofError<E = std::convert::Infallible> {
     /// names a basis nothing supports.
     AnswerNotCovered {
         /// What is wrong with the binding.
-        detail: String,
+        detail: crate::reasoner::proof::AnswerDetail,
     },
     /// The STOPPING RECEIPT and the runs it describes disagree.
     ///
@@ -2014,7 +2014,7 @@ pub enum DlProofError<E = std::convert::Infallible> {
     /// carrying a truncated trace all land here.
     ReceiptMismatch {
         /// What is wrong with the receipt.
-        detail: String,
+        detail: crate::reasoner::proof::ReceiptDetail,
     },
     /// A merge names a LICENCE whose clause instance grounds to no atom at the cited position,
     /// or names no licence at all.
@@ -2511,10 +2511,10 @@ impl<E: std::fmt::Display> std::fmt::Display for DlProofError<E> {
 }
 
 impl<E: std::error::Error + 'static> std::error::Error for DlProofError<E> {
-    /// [`Self::Canonicalization`] wraps a real cause ([`purrdf_core::CanonError`]); every
-    /// other variant is a rejection this checker computed itself and has none to name.
+    /// Return the original cause when a native operation refused this proof.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::CausalSupport { detail, .. } => Some(detail),
             Self::Canonicalization(error) => Some(error),
             Self::SourceRead(error) => Some(error),
             Self::Storage(error) => Some(error),
@@ -3445,7 +3445,9 @@ impl DlProof {
                 run: None,
                 clash: Some(index),
                 kind: source::causal::CausalSupportKind::CurrentSupport,
-                detail: "causal recording requires checked current support".to_owned(),
+                detail: source::causal::CausalSupportDetail(
+                    source::causal::Failure::CurrentSupport,
+                ),
             });
         }
         let clauses = ctx.clauses.count();

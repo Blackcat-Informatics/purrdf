@@ -8,6 +8,86 @@ use purrdf_sparql_eval::{
 use purrdf_xsd::numeric::NumericReadError;
 
 #[derive(Debug)]
+pub(crate) enum MissingColumn {
+    Candidate,
+    Rank,
+}
+
+#[derive(Debug)]
+struct ColumnRefusal {
+    missing: MissingColumn,
+    variables: purrdf_sparql_eval::AdmittedVec<purrdf_lex::allocation::SharedText>,
+    stratum: Option<super::Iri>,
+}
+
+impl purrdf_hash::error::StructuredError for ColumnRefusal {
+    purrdf_hash::error_visit! {
+        @record self {missing,variables,stratum}=>"retrieval-missing-column"{
+            "missing"=>Code(match self.missing {MissingColumn::Candidate=>CANDIDATE_NAME, MissingColumn::Rank=>crate::compile::RANK_NAME}),
+            "variables"=>List(self.variables.iter().map(|name|purrdf_hash::error::ErrorValue::Text(name.as_str()))),
+            "stratum"=>Value(self.stratum.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,|iri|purrdf_hash::error::ErrorValue::Iri(iri.as_str()))),
+        }
+    }
+}
+
+impl std::fmt::Display for ColumnRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(stratum) = &self.stratum {
+            write!(f, "stratum {stratum}: ")?;
+        }
+        match self.missing {
+            MissingColumn::Candidate => write!(
+                f,
+                "the unit's solutions project no ?{CANDIDATE_NAME} column: {:?}",
+                self.variables.as_slice()
+            ),
+            MissingColumn::Rank => {
+                f.write_str("a shared-rank unit must project its producer's ?rank column")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ColumnRefusal {}
+
+impl MissingColumn {
+    pub(crate) fn error(
+        self,
+        variables: &[impl AsRef<str>],
+        stratum: Option<&super::Iri>,
+        workspace: &WorkspaceCapability,
+    ) -> EvalError {
+        let retain = || -> Result<ColumnRefusal, EvalError> {
+            Ok(ColumnRefusal {
+                missing: self,
+                variables: purrdf_sparql_eval::AdmittedVec::try_from_iter_admitted(
+                    variables
+                        .iter()
+                        .map(|name| workspace.authored_text(name.as_ref())),
+                    workspace,
+                )?,
+                stratum: stratum
+                    .map(|iri| iri.clone_admitted(workspace))
+                    .transpose()?,
+            })
+        };
+        let refusal = match retain() {
+            Ok(refusal) => refusal,
+            Err(error) => return error,
+        };
+        if stratum.is_some() {
+            return purrdf_sparql_eval::RetainedDiagnostic::from_admitted_cause(
+                "native-sparql-query-eval",
+                refusal,
+                workspace,
+            )
+            .map_or_else(std::convert::identity, EvalError::RetainedDiagnostic);
+        }
+        RetainedNativeFailure::error(NativeDiagnosticKind::Data, refusal, workspace)
+    }
+}
+
+#[derive(Debug)]
 pub(super) enum CellProblem {
     UnboundCandidate,
     UnboundBlock,

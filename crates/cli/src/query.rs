@@ -587,7 +587,7 @@ fn emit_result(
             // Refused BEFORE the serializer runs: a result the requested syntax would
             // silently empty out never reaches stdout. See
             // `refuse_uncarriable_named_graphs`.
-            refuse_uncarriable_named_graphs(&**graph, fmt, results_format)?;
+            refuse_uncarriable_named_graphs(graph, fmt, results_format)?;
             // The universal sink: a star-incapable target (RDF/XML, TriX, HexTuples)
             // projects the RDF-1.2 statement layer and records the drop in the ledger.
             // The graph is freshly constructed, so there is no source codec to seed the
@@ -642,15 +642,15 @@ const QUAD_CAPABLE_REMEDY: &str =
 /// A result carrying ONLY default-graph triples is untouched: the plain
 /// SPARQL 1.1 `CONSTRUCT`/`DESCRIBE` lane serializes to Turtle, N-Triples and RDF/XML
 /// exactly as it always has.
-fn refuse_uncarriable_named_graphs<D: DatasetView>(
-    graph: &D,
+fn refuse_uncarriable_named_graphs(
+    graph: &purrdf_core::RdfDataset,
     fmt: NativeRdfFormat,
     results_format: QueryFormat,
 ) -> Result<(), CliError> {
     if fmt.supports_datasets() {
         return Ok(());
     }
-    let names = distinct_graph_names(graph);
+    let names = distinct_graph_names(graph)?;
     match NamedGraphRefusal::for_names(names, results_format.token(), QUAD_CAPABLE_REMEDY) {
         Some(cause) => Err(CliError::NamedGraphs(cause)),
         None => Ok(()),

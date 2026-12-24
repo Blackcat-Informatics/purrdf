@@ -91,7 +91,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use purrdf::{GovernedEntailment, JsonLdSerializeOptions, SerializeGraph, serialize_dataset};
-use purrdf_core::named_graph::{NamedGraphRefusal, distinct_graph_names};
+use purrdf_core::named_graph::{NamedGraphRefusal, distinct_graph_names, has_named_graphs};
 use purrdf_core::{SparqlRequest, SparqlResult};
 use purrdf_sparql_eval::protocol::FailureCode;
 use purrdf_sparql_eval::{
@@ -1319,9 +1319,7 @@ pub(crate) fn negotiable_result_kind(
 ) -> purrdf_sparql_eval::protocol::ResultKind {
     use purrdf_sparql_eval::protocol::ResultKind;
     match result {
-        SparqlResult::Graph(graph) if !distinct_graph_names(&**graph).is_empty() => {
-            ResultKind::Dataset
-        }
+        SparqlResult::Graph(graph) if has_named_graphs(graph) => ResultKind::Dataset,
         SparqlResult::Graph(_) => ResultKind::Graph,
         SparqlResult::Solutions { .. } => ResultKind::Solutions,
         SparqlResult::Boolean(_) => ResultKind::Boolean,
@@ -2758,7 +2756,7 @@ const QUAD_CAPABLE_REMEDY: &str =
 /// answering with TriG would hand a triple-only consumer bytes it cannot read. That
 /// case throws — see [`refuse_uncarriable_named_graphs`].
 fn default_graph_format(graph: &purrdf::RdfDataset) -> &'static str {
-    if distinct_graph_names(graph).is_empty() {
+    if !has_named_graphs(graph) {
         "turtle"
     } else {
         "trig"
@@ -2786,7 +2784,7 @@ fn refuse_uncarriable_named_graphs(
     if fmt.supports_datasets() {
         return Ok(());
     }
-    let names = distinct_graph_names(graph);
+    let names = distinct_graph_names(graph).map_err(JobError::diagnostic)?;
     if names.is_empty() {
         return Ok(());
     }

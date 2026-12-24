@@ -87,7 +87,8 @@ pub use read::binding_sources::{
 };
 pub use read::dictionary_sources::{DictionarySourceProbe, DictionarySourceRead};
 pub use read::source_selection::{
-    SourceIndexRequest, SourceSelection, SourceSelectionProbe, SourceTermProbe, select_source_index,
+    SourceIndexRequest, SourceProbeError, SourceSelection, SourceSelectionProbe, SourceTermProbe,
+    select_source_index,
 };
 pub use read::source_terms::{SourceQueryTerms, SourceTermsError};
 pub use read::statement_sources::{

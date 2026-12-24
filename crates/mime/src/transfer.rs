@@ -3,28 +3,51 @@
 
 //! Exact RFC2045 transfer decoding; malformed input never yields partial bytes.
 
-use crate::TransferEncoding;
+use crate::{TransferEncoding, TransferFailure};
 
 #[derive(Debug)]
-pub(crate) struct DecodeError {
-    pub(crate) at: usize,
-    pub(crate) reason: &'static str,
+pub(crate) enum DecodeError<'a> {
+    Unsupported(&'a [u8]),
+    Syntax { at: usize, cause: TransferFailure },
+}
+impl DecodeError<'_> {
+    // Validation and digest calculation borrow an unrecognized declaration.
+    // Only an escaping attachment error needs its own copy.
+    pub(crate) fn retain(self, part: usize, start: usize) -> crate::MimeError {
+        let (offset, cause) = match self {
+            Self::Unsupported(token) => (
+                0,
+                purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .collect(token.iter().copied())
+                    .map_or_else(TransferFailure::Storage, TransferFailure::Unknown),
+            ),
+            Self::Syntax { at, cause } => (at, cause),
+        };
+        crate::MimeError::Transfer {
+            part,
+            at: start + offset,
+            cause,
+        }
+    }
 }
 
-pub(crate) fn validate_identity(source: &[u8], seven_bit: bool) -> Result<(), DecodeError> {
+pub(crate) fn validate_identity(
+    source: &[u8],
+    seven_bit: bool,
+) -> Result<(), DecodeError<'static>> {
     let mut at = 0;
     let mut line_bytes = 0;
     while at < source.len() {
         let byte = source[at];
-        let reason = if byte == 0 {
-            Some("NUL in line-oriented transfer body")
+        let cause = if byte == 0 {
+            Some(TransferFailure::Null)
         } else if seven_bit && byte >= 128 {
-            Some("non-7bit byte under 7bit declaration")
+            Some(TransferFailure::HighByte(byte))
         } else if byte == b'\n' {
-            Some("bare LF in line-oriented transfer body")
+            Some(TransferFailure::BareLf)
         } else if byte == b'\r' {
             if source.get(at + 1) != Some(&b'\n') {
-                Some("bare CR in line-oriented transfer body")
+                Some(TransferFailure::BareCr)
             } else {
                 line_bytes = 0;
                 at += 2;
@@ -32,17 +55,20 @@ pub(crate) fn validate_identity(source: &[u8], seven_bit: bool) -> Result<(), De
             }
         } else {
             line_bytes += 1;
-            (line_bytes > 998).then_some("line exceeds RFC2045's 998-octet transfer syntax")
+            (line_bytes > 998).then_some(TransferFailure::LongLine(line_bytes))
         };
-        if let Some(reason) = reason {
-            return Err(DecodeError { at, reason });
+        if let Some(cause) = cause {
+            return Err(DecodeError::Syntax { at, cause });
         }
         at += 1;
     }
     Ok(())
 }
 
-pub(crate) fn decode(source: &[u8], encoding: &TransferEncoding) -> Result<Vec<u8>, DecodeError> {
+pub(crate) fn decode<'a>(
+    source: &[u8],
+    encoding: &'a TransferEncoding,
+) -> Result<Vec<u8>, DecodeError<'a>> {
     let mut length = 0;
     visit(source, encoding, |bytes| length += bytes.len())?;
     let mut output = Vec::with_capacity(length);
@@ -51,11 +77,11 @@ pub(crate) fn decode(source: &[u8], encoding: &TransferEncoding) -> Result<Vec<u
 }
 
 /// Parse one transfer law. A failing parse never publishes its provisional sink.
-pub(crate) fn visit(
+pub(crate) fn visit<'a>(
     source: &[u8],
-    encoding: &TransferEncoding,
+    encoding: &'a TransferEncoding,
     mut emit: impl FnMut(&[u8]),
-) -> Result<(), DecodeError> {
+) -> Result<(), DecodeError<'a>> {
     match encoding {
         TransferEncoding::SevenBit | TransferEncoding::EightBit => {
             validate_identity(source, *encoding == TransferEncoding::SevenBit)?;
@@ -75,19 +101,16 @@ pub(crate) fn visit(
                 }),
                 emit,
             )
-            .map_err(|_| DecodeError {
+            .map_err(|cause| DecodeError::Syntax {
                 at: 0,
-                reason: "malformed base64 groups or padding",
+                cause: TransferFailure::Base64(cause),
             })
         }
         TransferEncoding::QuotedPrintable => visit_quoted_printable(source, false, emit),
-        TransferEncoding::Unknown(_) => Err(DecodeError {
+        TransferEncoding::Unknown(token) => Err(DecodeError::Unsupported(token)),
+        TransferEncoding::Ambiguous => Err(DecodeError::Syntax {
             at: 0,
-            reason: "unsupported declared transfer encoding",
-        }),
-        TransferEncoding::Ambiguous => Err(DecodeError {
-            at: 0,
-            reason: "conflicting transfer encoding declarations",
+            cause: TransferFailure::Ambiguous,
         }),
     }
 }
@@ -96,7 +119,7 @@ fn visit_quoted_printable(
     source: &[u8],
     encoded_word: bool,
     mut emit: impl FnMut(&[u8]),
-) -> Result<(), DecodeError> {
+) -> Result<(), DecodeError<'static>> {
     let mut at = 0;
     while at < source.len() {
         let byte = source[at];
@@ -106,20 +129,22 @@ fn visit_quoted_printable(
                 continue;
             }
             let Some(pair) = source.get(at + 1..at + 3) else {
-                return Err(DecodeError {
+                return Err(DecodeError::Syntax {
                     at,
-                    reason: "truncated quoted-printable escape",
+                    cause: TransferFailure::Truncated(source.len() - at - 1),
                 });
             };
             // Base16 decoding is the existing native home, not a second nibble table.
-            let lexical = core::str::from_utf8(pair).map_err(|_| DecodeError {
+            let lexical = core::str::from_utf8(pair).map_err(|cause| DecodeError::Syntax {
                 at,
-                reason: "non-ASCII quoted-printable escape",
+                cause: TransferFailure::Utf8(cause),
             })?;
             let mut decoded = [0_u8; 1];
-            purrdf_hash::hex::decode_to_slice(lexical, &mut decoded).map_err(|_| DecodeError {
-                at,
-                reason: "invalid quoted-printable hexadecimal escape",
+            purrdf_hash::hex::decode_to_slice(lexical, &mut decoded).map_err(|cause| {
+                DecodeError::Syntax {
+                    at,
+                    cause: TransferFailure::Hex(cause),
+                }
             })?;
             emit(&decoded);
             at += 3;
@@ -152,9 +177,9 @@ fn visit_quoted_printable(
             }
             emit(&source[start..at]);
         } else {
-            return Err(DecodeError {
+            return Err(DecodeError::Syntax {
                 at,
-                reason: "illegal unencoded quoted-printable byte or bare line ending",
+                cause: TransferFailure::Unescaped(byte),
             });
         }
     }

@@ -39,7 +39,7 @@
 //!
 //! # A pack source is described zero-copy
 //!
-//! [`Describer`] is generic over [`DatasetView`], so the
+//! [`Describer`] is generic over [`purrdf_core::DatasetView`], so the
 //! extraction runs over whichever concrete view the input resolved to — a parsed `RdfDataset`
 //! for a text source, or a verified `PackView` for a pack, with no `dataset_from_view` rebuild
 //! in between. The extracted subgraph is always a fresh, frozen `RdfDataset`.
@@ -102,7 +102,7 @@
 use std::sync::Arc;
 
 use purrdf_core::named_graph::{NamedGraphRefusal, distinct_graph_names};
-use purrdf_core::{DatasetView, RdfDataset, describe::Describer};
+use purrdf_core::{RdfDataset, describe::Describer};
 use purrdf_iri::{BaseIri, BaseOrigin, BaseScope};
 use purrdf_rdf::{JsonLdSerializeOptions, SourceFormat};
 
@@ -187,8 +187,8 @@ const QUAD_CAPABLE_REMEDY: &str =
 ///
 /// [`SourceFormat::Pack`] carries a full RDF-1.2 dataset, and [`SourceFormat::Gts`] is
 /// refused by name at format-resolution time, so only the native syntaxes are tested.
-fn refuse_uncarriable_named_graphs<D: DatasetView>(
-    description: &D,
+fn refuse_uncarriable_named_graphs(
+    description: &RdfDataset,
     target: SourceFormat,
 ) -> Result<(), CliError> {
     let format = match target {
@@ -201,7 +201,7 @@ fn refuse_uncarriable_named_graphs<D: DatasetView>(
     if format.supports_datasets() {
         return Ok(());
     }
-    let names = distinct_graph_names(description);
+    let names = distinct_graph_names(description)?;
     match NamedGraphRefusal::for_names(names, format.id(), QUAD_CAPABLE_REMEDY) {
         Some(cause) => Err(CliError::NamedGraphs(cause)),
         None => Ok(()),
@@ -244,7 +244,7 @@ pub(crate) fn run(
         DescribeOp { iris: &iris },
         canonical,
     )?;
-    refuse_uncarriable_named_graphs(&*description, target_format)?;
+    refuse_uncarriable_named_graphs(&description, target_format)?;
 
     let ledger = sink::write_rdf(
         &*description,

@@ -1947,9 +1947,9 @@ enum Barrier {
 impl purrdf_hash::error::StructuredError for CallReadIssue {
     purrdf_hash::error_visit! {
         Form(form) => "call-read-form" {"form"=>Code(form)},
-        Dropped {column,operator} => "call-read-dropped" {"column"=>Text(column),"operator"=>Code(operator.operator)},
+        Dropped {column,operator} => "call-read-dropped" {"column"=>Text(column),"operator"=>Code(operator.operator),"detail"=>Text(operator.detail)},
         Unbound(column) => "call-read-unbound" {"column"=>Text(column)},
-        Lost {column,operator} => "call-read-lost" {"column"=>Text(column),"operator"=>Code(operator.operator)},
+        Lost {column,operator} => "call-read-lost" {"column"=>Text(column),"operator"=>Code(operator.operator),"detail"=>Text(operator.detail)},
         NoCall(column) => "call-read-no-call" {"column"=>Text(column)},
         Blocked(cause) => "call-read-blocked" {"cause"=>Record(cause)},
     }
@@ -1961,7 +1961,7 @@ impl purrdf_hash::error::StructuredError for Barrier {
         NoProjection => "call-read-no-projection" {},
         Offset(start) => "call-read-offset" {"start"=>Unsigned(*start as u128)},
         Node(kind) => "call-read-node" {"kind"=>Code(kind)},
-        Filter(reason) => "call-read-filter" {"reason"=>Code(reason.operator)},
+        Filter(reason) => "call-read-filter" {"reason"=>Code(reason.operator),"detail"=>Text(reason.detail)},
         Join(kind) => "call-read-join" {"kind"=>Code(kind)},
         Bind => "call-read-computed-bind" {},
         Apply => "call-read-contextual-application" {},

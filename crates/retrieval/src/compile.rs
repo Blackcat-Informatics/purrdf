@@ -2438,7 +2438,7 @@ impl LookupText {
 
 /// Only an alternative with no qualifying call publishes its failed probes.
 /// Keep mode declarations in the temporary probe until that decision.
-enum ProbeFailure {
+enum ProbeFailure<'registry> {
     Unregistered,
     Basis(ExclusionBasis),
     Position(usize),
@@ -2446,7 +2446,7 @@ enum ProbeFailure {
     Declaration(purrdf_sparql_eval::EvalError),
     Mode {
         invoked: BindingPattern,
-        declared: Vec<BindingPattern>,
+        declared: &'registry [BindingPattern],
         depth: Option<usize>,
     },
 }
@@ -2531,7 +2531,7 @@ impl purrdf_hash::error::StructuredError for LookupIssue {
     }
 }
 
-impl ProbeFailure {
+impl ProbeFailure<'_> {
     fn retain(
         self,
         source: &ColumnSource<'_>,
@@ -2589,7 +2589,8 @@ impl ProbeFailure {
                     iri,
                     invoked,
                     declared: purrdf_sparql_eval::AdmittedVec::from_iter_admitted(
-                        declared, workspace,
+                        declared.iter().copied(),
+                        workspace,
                     )?,
                     needed,
                 }
@@ -2779,11 +2780,12 @@ fn supplied_exclusion_texts(
     let mut derived = Vec::with_capacity(alternatives.len());
     for (at, alternative) in alternatives.iter().enumerate() {
         let mut lookups = Vec::with_capacity(alternative.len());
-        let mut unqualified = Vec::new();
+        let mut unqualified = purrdf_sparql_eval::AdmittedVec::new(workspace);
         for source in alternative {
             match qualifying_lookup(source, registry, basis) {
                 Ok(lookup) => lookups.push(lookup),
-                Err(reason) => unqualified.push(reason),
+                Err(reason) if lookups.is_empty() => unqualified.push(reason)?,
+                Err(_) => {}
             }
         }
         if lookups.is_empty() {
@@ -2851,11 +2853,11 @@ fn supplied_exclusion_texts(
 /// ([`lookup_mode_is_declared`]). Otherwise the call does not qualify, by name: a
 /// point lookup is never a stand-in for inputs the text drives and the lookup does
 /// not.
-fn qualifying_lookup(
+fn qualifying_lookup<'registry>(
     source: &ColumnSource<'_>,
-    registry: &PropertyFunctionRegistry<'_>,
+    registry: &'registry PropertyFunctionRegistry<'_>,
     basis: ExclusionBasis,
-) -> Result<LookupText, ProbeFailure> {
+) -> Result<LookupText, ProbeFailure<'registry>> {
     let call = source.call();
     let source_var = source.variable();
     let declaration = registry
@@ -2934,14 +2936,14 @@ fn qualifying_lookup(
 /// through a sub-`SELECT`'s projection the scopes around — so where a declared mode
 /// needs an input the lookup leaves free, the planner could not have bound it in the
 /// text either.
-fn lookup_mode_is_declared(
+fn lookup_mode_is_declared<'registry>(
     call: &PropertyFunctionCall,
-    registry: &PropertyFunctionRegistry<'_>,
+    registry: &'registry PropertyFunctionRegistry<'_>,
     declaration: &RankedDeclaration,
     candidate: &Variable,
     arguments: &[&TermPattern],
     inputs: &[&Variable],
-) -> Result<(), ProbeFailure> {
+) -> Result<(), ProbeFailure<'registry>> {
     let bound_variable = |variable: &Variable| variable == candidate || inputs.contains(&variable);
     // The shape is the declaration's own derivation, the one registration admitted
     // the basis against: what the text supplies is this call's to say, and the
@@ -2958,7 +2960,7 @@ fn lookup_mode_is_declared(
     let relation = registry.resolve(&call.iri).ok_or(ProbeFailure::Relation)?;
     let declared =
         purrdf_sparql_eval::property_fn::declaration_contained(&call.iri, "declared modes", || {
-            relation.modes().to_vec()
+            relation.modes()
         })
         .map_err(ProbeFailure::Declaration)?;
     if declared.iter().any(|declared| declared.subsumes(mode)) {
@@ -3981,6 +3983,57 @@ mod tests {
             "the planner's own refusal: {unplanned}"
         );
 
+        // A conjunction with two rejected calls publishes both reasons.
+        // A qualifying sibling under the same budget releases the probe scratch.
+        let conjunction = |seed: &str| {
+            prepared_under(&wide,&format!(
+                "SELECT ?candidate WHERE {{ ?candidate <{NEIGHBOURS}> ( ?seed ?depth ?score ) . ?candidate <{NEIGHBOURS}> ( {seed} ?otherDepth ?otherScore ) }}"
+            )).unwrap()
+        };
+        let refused_pair = conjunction("?otherSeed");
+        let qualifying_pair = conjunction("<https://example.org/d/seed>");
+        let limits = purrdf_core::SegmentedBuildLimits::new(8, 4096, 8, 512, 4).unwrap();
+        let image = purrdf_core::SegmentedBuilder::new(limits)
+            .unwrap()
+            .seal()
+            .unwrap();
+        let source = purrdf_core::SegmentedSession::open(
+            Arc::new(image.provider()),
+            image.receipt(),
+            purrdf_core::SegmentedReadLimits::new(1_000_000, 2, 256, 1_000_000, 4),
+        )
+        .unwrap();
+        crate::block_on(purrdf_sparql_eval::with_fallible_read(
+            &source,
+            |operation| {
+                let workspace = operation.capability();
+                let start = source.evidence().live_bytes();
+                let failure = supplied_exclusion_texts(
+                    &refused_pair,
+                    &strict,
+                    ExclusionBasis::Membership,
+                    &workspace,
+                )
+                .unwrap_err();
+                let detail = purrdf_testkit::error_capture::Capture::read(&failure).child("cause");
+                assert_eq!(detail.records("failures").len(), 2);
+                assert!(source.evidence().live_bytes() > start);
+                drop(failure);
+                assert_eq!(source.evidence().live_bytes(), start);
+                let accepted = supplied_exclusion_texts(
+                    &qualifying_pair,
+                    &strict,
+                    ExclusionBasis::Membership,
+                    &workspace,
+                )
+                .unwrap();
+                assert_eq!(accepted.len(), 1);
+                assert_eq!(accepted[0].len(), 1);
+                assert_eq!(source.evidence().live_bytes(), start);
+                std::future::ready(())
+            },
+        ))
+        .unwrap();
         let prepared = prepared_under(&wide, &text).expect("the free mode serves the text");
         let refused = supplied_exclusion_texts(
             &prepared,

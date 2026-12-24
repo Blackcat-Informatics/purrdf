@@ -783,34 +783,37 @@ pub fn import_pydantic_package(
     config: &SchemaImportConfig,
 ) -> Result<ImportedShapes, PydanticError> {
     if package.dialect != PYDANTIC_DIALECT {
-        return Err(PydanticError::new(format!(
-            "Pydantic package dialect must be {PYDANTIC_DIALECT:?}, got {:?}",
-            package.dialect
-        )));
+        return Err(crate::SchemaEmissionError::Dialect {
+            surface: "Pydantic",
+            expected: PYDANTIC_DIALECT,
+            actual: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(&package.dialect)?,
+        }
+        .into());
     }
-    if fnv1a64(package.source_schema_json.as_bytes()) != package.source_schema_fingerprint {
-        return Err(PydanticError::new(
-            "Pydantic package retained source schema differs from its emission fingerprint",
-        ));
+    let actual = fnv1a64(package.source_schema_json.as_bytes());
+    if actual != package.source_schema_fingerprint {
+        return Err(crate::SchemaEmissionError::Fingerprint {
+            expected: package.source_schema_fingerprint,
+            actual,
+        }
+        .into());
     }
     {
         let expected = CompiledSchemaCatalog::reparse(&package.source_schema_json)?
             .emit_pydantic(&package.config)?;
-        if package.artifacts != expected.artifacts {
-            return Err(PydanticError::new(
-                "Pydantic package artifacts differ from deterministic re-emission",
-            ));
-        }
-        if package.model_paths != expected.model_paths {
-            return Err(PydanticError::new(
-                "Pydantic package model map differs from deterministic re-emission",
-            ));
-        }
-        if package.losses.render_json() != expected.losses.render_json() {
-            return Err(PydanticError::new(
-                "Pydantic package forward loss ledger differs from deterministic re-emission",
-            ));
-        }
+        crate::SchemaEmissionError::check_artifacts(
+            "Pydantic",
+            &expected.artifacts,
+            &package.artifacts,
+        )?;
+        crate::SchemaEmissionError::check_map(
+            "Pydantic",
+            "model map",
+            &expected.model_paths,
+            &package.model_paths,
+        )?;
+        crate::SchemaEmissionError::check_losses("Pydantic", &expected.losses, &package.losses)?;
     }
     import_json_schema_from(PYDANTIC_DIALECT, &package.source_schema_json, config)
         .map_err(|error| PydanticError::import("Pydantic", error))
@@ -1086,10 +1089,17 @@ impl<'a> Renderer<'a> {
             Value::Object(object) => {
                 let (base, apply_outer_constraints) = if let Some(reference) = object.get("$ref") {
                     let reference = reference.as_str().ok_or_else(|| {
-                        PydanticError::new(format!("{path}/$ref must be a string"))
+                        PydanticError::from(crate::SchemaEmissionError::keyword(
+                            &format_args!("{path}/$ref"),
+                            "a string",
+                            reference,
+                        ))
                     })?;
                     let key = reference_key(reference).ok_or_else(|| {
-                        PydanticError::new(format!("{path}/$ref is not a direct #/$defs reference"))
+                        PydanticError::from(crate::SchemaEmissionError::indirect_reference(
+                            &format_args!("{path}/$ref"),
+                            reference,
+                        ))
                     })?;
                     let resolved = self.names.get(&key).cloned().ok_or_else(|| {
                         PydanticError::new(format!("{path}/$ref targets missing key {key:?}"))
@@ -1175,9 +1185,12 @@ impl<'a> Renderer<'a> {
                     },
                 )
             }
-            _ => Err(PydanticError::new(format!(
-                "{path} must be a JSON Schema object or boolean"
-            ))),
+            _ => Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}"),
+                "a JSON Schema object or boolean",
+                schema,
+            )
+            .into()),
         }
     }
 
@@ -1199,7 +1212,11 @@ impl<'a> Renderer<'a> {
                 let mut resolved = Vec::with_capacity(kinds.len());
                 for (index, kind) in kinds.iter().enumerate() {
                     let kind = kind.as_str().ok_or_else(|| {
-                        PydanticError::new(format!("{path}/type/{index} must be a string"))
+                        PydanticError::from(crate::SchemaEmissionError::keyword(
+                            &format_args!("{path}/type/{index}"),
+                            "a string",
+                            kind,
+                        ))
                     })?;
                     let mut branch = object.clone();
                     crate::json_model::insert_sorted(
@@ -1212,9 +1229,12 @@ impl<'a> Renderer<'a> {
                 }
                 Ok(join_union(resolved))
             }
-            _ => Err(PydanticError::new(format!(
-                "{path}/type must be a string or array of strings"
-            ))),
+            _ => Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/type"),
+                "a string or array of strings",
+                declared,
+            )
+            .into()),
         }
     }
 
@@ -1244,9 +1264,13 @@ impl<'a> Renderer<'a> {
                 Ok(format!("list[{item_type}]"))
             }
             "object" => self.resolve_object(object, path),
-            other => Err(PydanticError::new(format!(
-                "{path}/type names unsupported JSON Schema type {other:?}"
-            ))),
+            other => Err(crate::SchemaEmissionError::UnknownType {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&path.child("type"))?,
+                name: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(other)?,
+            }
+            .into()),
         }
     }
 
@@ -1267,9 +1291,12 @@ impl<'a> Renderer<'a> {
                     Ok(format!("dict[StrictStr, {value_type}]"))
                 }
                 Some(Value::Bool(true)) | None => Ok("dict[StrictStr, Any]".to_owned()),
-                Some(_) => Err(PydanticError::new(format!(
-                    "{path}/additionalProperties must be a boolean or schema"
-                ))),
+                Some(value) => Err(crate::SchemaEmissionError::keyword(
+                    &format_args!("{path}/additionalProperties"),
+                    "a boolean or schema",
+                    value,
+                )
+                .into()),
             };
         }
         self.render_typed_dict(object, path)
@@ -1549,13 +1576,25 @@ impl<'a> Renderer<'a> {
             );
         }
         if let Some(value) = object.get("pattern") {
-            let pattern = value
-                .as_str()
-                .ok_or_else(|| PydanticError::new(format!("{path}/pattern must be a string")))?;
+            let pattern = value.as_str().ok_or_else(|| {
+                PydanticError::from(crate::SchemaEmissionError::keyword(
+                    &format_args!("{path}/pattern"),
+                    "a string",
+                    value,
+                ))
+            })?;
             if !runtime_pattern_supported(pattern) {
-                return Err(PydanticError::new(format!(
-                    "pattern at {path}/pattern has no proven equivalent semantics in Pydantic's Rust regex engine: {pattern:?}"
-                )));
+                return Err(crate::SchemaEmissionError::UnsupportedPattern {
+                    path: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .format(&format_args!("{path}/pattern"))?,
+                    pattern: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .string(pattern)?,
+                }
+                .into());
             }
         }
         if is_temporal_format(object) {
@@ -1736,9 +1775,12 @@ fn append_schema_surface(out: &mut String, schema_literal: &str, routed: bool) {
 fn properties<'a>(object: &'a Object, path: &SchemaPath) -> Result<&'a Object, PydanticError> {
     match object.get("properties") {
         Some(Value::Object(properties)) => Ok(properties),
-        Some(_) => Err(PydanticError::new(format!(
-            "{path}/properties must be an object"
-        ))),
+        Some(value) => Err(crate::SchemaEmissionError::keyword(
+            &format_args!("{path}/properties"),
+            "an object",
+            value,
+        )
+        .into()),
         None => {
             static EMPTY: std::sync::OnceLock<Object> = std::sync::OnceLock::new();
             Ok(EMPTY.get_or_init(Object::new))
@@ -1755,17 +1797,30 @@ fn required_names(
     let Some(values) = object.get("required") else {
         return Ok(required);
     };
-    let values = values
-        .as_array()
-        .ok_or_else(|| PydanticError::new(format!("{path}/required must be an array")))?;
+    let values = values.as_array().ok_or_else(|| {
+        PydanticError::from(crate::SchemaEmissionError::keyword(
+            &format_args!("{path}/required"),
+            "an array",
+            values,
+        ))
+    })?;
     for (index, value) in values.iter().enumerate() {
         let name = value.as_str().ok_or_else(|| {
-            PydanticError::new(format!("{path}/required/{index} must be a string"))
+            PydanticError::from(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/required/{index}"),
+                "a string",
+                value,
+            ))
         })?;
         if !properties.contains_key(name) {
-            return Err(PydanticError::new(format!(
-                "{path}/required names {name:?}, which is absent from properties"
-            )));
+            return Err(crate::SchemaEmissionError::MissingProperty {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&format_args!("{path}/required"))?,
+                index,
+                name: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(name)?,
+            }
+            .into());
         }
         required.insert(name.to_owned());
     }
@@ -1776,9 +1831,12 @@ fn extra_policy(object: &Object, path: &SchemaPath) -> Result<&'static str, Pyda
     match object.get("additionalProperties") {
         Some(Value::Bool(false)) => Ok("forbid"),
         Some(Value::Bool(true) | Value::Object(_)) | None => Ok("allow"),
-        Some(_) => Err(PydanticError::new(format!(
-            "{path}/additionalProperties must be a boolean or schema"
-        ))),
+        Some(value) => Err(crate::SchemaEmissionError::keyword(
+            &format_args!("{path}/additionalProperties"),
+            "a boolean or schema",
+            value,
+        )
+        .into()),
     }
 }
 

@@ -340,9 +340,13 @@ impl ProjectionError {
     }
 
     fn invalid_input(kind: ProjectionErrorKind, input: Result<InvalidInput, StorageError>) -> Self {
-        match input
-            .and_then(|input| Shared::try_new(input).map_err(|_| StorageError::AllocationFailed))
-        {
+        match input.and_then(|input| {
+            let original = match &input {
+                InvalidInput::CsvwJson { cause, .. } => cause.storage_error(),
+                _ => None,
+            };
+            Shared::try_new(input).map_err(|_| original.unwrap_or(StorageError::AllocationFailed))
+        }) {
             Ok(cause) => Self::retained(kind, ProjectionCause::Input(cause)),
             Err(error) => error.into(),
         }
@@ -466,8 +470,15 @@ impl ProjectionError {
     }
 
     #[must_use]
-    pub(crate) fn at_path(mut self, path: impl Into<String>) -> Self {
-        self.path = Some(path.into());
+    pub(crate) fn at_path<'a>(mut self, path: impl Into<std::borrow::Cow<'a, str>>) -> Self {
+        self.path = Some(match path.into() {
+            std::borrow::Cow::Owned(path) => path,
+            std::borrow::Cow::Borrowed(path) => match Memory::new(&mut Resident).string(path) {
+                Ok(owned) => owned,
+                Err(_) if self.storage_error().is_some() => return self,
+                Err(error) => return error.into(),
+            },
+        });
         self
     }
 

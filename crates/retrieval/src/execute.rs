@@ -2434,18 +2434,14 @@ fn execute_bound<'d, D: DatasetView + Sync, C: CompiledRead>(
                         &unit.contract.domains,
                         unit.contract.rank_law,
                     )
-                    .map(|columns| (cursor, columns))
-                    .map_err(|reason| {
-                        purrdf_sparql_eval::RetainedDiagnostic::render(
-                            "native-sparql-query-eval",
-                            &format_args!("stratum {}: {reason}", unit.stratum),
+                    .map_err(|missing| {
+                        purrdf_sparql_eval::EvaluationFailure::from(missing.error(
+                            cursor.variables(),
+                            Some(&unit.stratum),
                             &scope_workspace,
-                        )
-                        .map_or_else(
-                            purrdf_sparql_eval::EvaluationFailure::Evaluation,
-                            purrdf_sparql_eval::EvaluationFailure::RetainedDiagnostic,
-                        )
+                        ))
                     })
+                    .map(|columns| (cursor, columns))
                 });
             match opened {
                 Ok((cursor, columns)) => {
@@ -3252,13 +3248,8 @@ fn rank_candidate_rows<'a, C: std::borrow::Borrow<TermValue> + 'a>(
     law: purrdf_sparql_eval::RankLaw,
     workspace: &purrdf_sparql_eval::WorkspaceCapability,
 ) -> Result<purrdf_sparql_eval::AdmittedVec<(u64, Term, RowBlock)>, purrdf_sparql_eval::EvalError> {
-    let columns = CandidateColumns::locate(variables, domains, law).map_err(|error| {
-        purrdf_sparql_eval::NativeDiagnostic::error(
-            purrdf_sparql_eval::NativeDiagnosticKind::Data,
-            error,
-            workspace,
-        )
-    })?;
+    let columns = CandidateColumns::locate(variables, domains, law)
+        .map_err(|missing| missing.error(variables, None, workspace))?;
     let rows = rows.into_iter();
     let mut ranked = purrdf_sparql_eval::AdmittedVec::with_capacity(rows.size_hint().0, workspace)?;
     for (index, row) in rows.enumerate() {
@@ -3295,16 +3286,14 @@ impl CandidateColumns {
     /// Found by name rather than by position, because reading a position would make
     /// the candidate and the block depend on projection order.
     pub(crate) fn locate(
-        variables: &[impl AsRef<str> + fmt::Debug],
+        variables: &[impl AsRef<str>],
         domains: &CandidateDomains,
         law: purrdf_sparql_eval::RankLaw,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, cell::MissingColumn> {
         let candidate = variables
             .iter()
             .position(|name| name.as_ref() == CANDIDATE_NAME)
-            .ok_or_else(|| {
-                format!("the unit's solutions project no ?{CANDIDATE_NAME} column: {variables:?}")
-            })?;
+            .ok_or(cell::MissingColumn::Candidate)?;
         Ok(Self {
             rank: match law {
                 purrdf_sparql_eval::RankLaw::Ordinal => None,
@@ -3312,9 +3301,7 @@ impl CandidateColumns {
                     variables
                         .iter()
                         .position(|name| name.as_ref() == crate::compile::RANK_NAME)
-                        .ok_or_else(|| {
-                            "a shared-rank unit must project its producer's ?rank column".to_owned()
-                        })?,
+                        .ok_or(cell::MissingColumn::Rank)?,
                 ),
             },
             candidate,
@@ -4345,14 +4332,34 @@ mod tests {
 
     #[test]
     fn a_unit_that_projects_no_candidate_column_is_refused() {
-        let reason = rank_candidates(
+        let workspace = purrdf_sparql_eval::WorkspaceCapability::resident();
+        let reason = super::rank_candidate_rows(
             &["other".to_owned()],
-            &[vec![None]],
+            std::iter::once([None::<TermValue>].as_slice()),
             &CandidateDomains::Unrestricted,
+            purrdf_sparql_eval::RankLaw::Ordinal,
+            &workspace,
         )
         .expect_err("a unit with no candidate column cannot be ranked");
-        assert!(reason.contains(CANDIDATE_NAME), "{reason}");
-        let workspace = purrdf_sparql_eval::WorkspaceCapability::resident();
+        assert_eq!(
+            reason.to_string(),
+            r#"malformed RDF input: the unit's solutions project no ?candidate column: ["other"]"#
+        );
+        let columns = purrdf_testkit::error_capture::Capture::read(&reason)
+            .child("cause")
+            .child("cause");
+        assert_eq!(columns.code, "retrieval-missing-column");
+        assert!(matches!(
+            columns.field("missing"),
+            purrdf_hash::error::ErrorValue::Code(CANDIDATE_NAME)
+        ));
+        assert!(columns.events.iter().any(|event| matches!(
+            event,
+            purrdf_testkit::error_capture::Event::Value(
+                None,
+                purrdf_hash::error::ErrorValue::Text("other")
+            )
+        )));
         let candidate = TermValue::iri("http://example.org/member");
         let variables = [CANDIDATE_NAME, crate::compile::RANK_NAME];
         for (variables, row) in [

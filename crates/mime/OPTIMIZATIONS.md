@@ -7,6 +7,11 @@ contract is in [SPEC.md](SPEC.md).
 
 ## Automatic
 
+- **Transfer refusals.** A failed decode stores the decoder's native
+  cause inline. Validation and digest computation borrow unknown transfer
+  tokens. An explicit attachment refusal takes a fallible copy so its
+  token can outlive the source document.
+
 - **Borrowed original octets.** `analyze` works over the caller's bytes. Headers,
   parts and structures are ranges into the source; `Header::raw` returns a
   source slice, and `Header::unfolded` copies only on request.

@@ -312,34 +312,38 @@ pub fn import_typescript_package(
     config: &SchemaImportConfig,
 ) -> Result<ImportedShapes, TypeScriptError> {
     if package.dialect != TYPESCRIPT_DIALECT {
-        return Err(TypeScriptError::new(format!(
-            "TypeScript package dialect must be {TYPESCRIPT_DIALECT:?}, got {:?}",
-            package.dialect
-        )));
+        return Err(crate::SchemaEmissionError::Dialect {
+            surface: "TypeScript",
+            expected: TYPESCRIPT_DIALECT,
+            actual: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(&package.dialect)?,
+        }
+        .into());
     }
     {
         let expected = CompiledSchemaCatalog::reparse(&package.source_schema_json)?
             .emit_typescript(&package.config)?;
         if package.package_name != expected.package_name {
-            return Err(TypeScriptError::new(
-                "TypeScript package identity differs from deterministic re-emission",
-            ));
+            return Err(crate::SchemaEmissionError::Identity {
+                surface: "TypeScript",
+                expected: expected.package_name,
+                actual: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(&package.package_name)?,
+            }
+            .into());
         }
-        if package.artifacts != expected.artifacts {
-            return Err(TypeScriptError::new(
-                "TypeScript package artifacts differ from deterministic re-emission",
-            ));
-        }
-        if package.type_names != expected.type_names {
-            return Err(TypeScriptError::new(
-                "TypeScript package type map differs from deterministic re-emission",
-            ));
-        }
-        if package.losses.render_json() != expected.losses.render_json() {
-            return Err(TypeScriptError::new(
-                "TypeScript package forward loss ledger differs from deterministic re-emission",
-            ));
-        }
+        crate::SchemaEmissionError::check_artifacts(
+            "TypeScript",
+            &expected.artifacts,
+            &package.artifacts,
+        )?;
+        crate::SchemaEmissionError::check_map(
+            "TypeScript",
+            "type map",
+            &expected.type_names,
+            &package.type_names,
+        )?;
+        crate::SchemaEmissionError::check_losses("TypeScript", &expected.losses, &package.losses)?;
     }
     import_json_schema_from(TYPESCRIPT_DIALECT, &package.source_schema_json, config)
         .map_err(|error| TypeScriptError::import("TypeScript", error))
@@ -577,11 +581,16 @@ impl<'a> Renderer<'a> {
                 }
                 if let Some(reference) = object.get("$ref") {
                     let reference = reference.as_str().ok_or_else(|| {
-                        TypeScriptError::new(format!("{path}/$ref must be a string"))
+                        TypeScriptError::from(crate::SchemaEmissionError::keyword(
+                            &format_args!("{path}/$ref"),
+                            "a string",
+                            reference,
+                        ))
                     })?;
                     let key = reference_key(reference).ok_or_else(|| {
-                        TypeScriptError::new(format!(
-                            "{path}/$ref is not a direct #/$defs reference"
+                        TypeScriptError::from(crate::SchemaEmissionError::indirect_reference(
+                            &format_args!("{path}/$ref"),
+                            reference,
                         ))
                     })?;
                     let name = self.names.get(&key).ok_or_else(|| {
@@ -644,9 +653,12 @@ impl<'a> Renderer<'a> {
                 }
                 Ok(join_intersection(conjuncts))
             }
-            _ => Err(TypeScriptError::new(format!(
-                "{path} must be a JSON Schema object or boolean"
-            ))),
+            _ => Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}"),
+                "a JSON Schema object or boolean",
+                schema,
+            )
+            .into()),
         }
     }
 
@@ -957,9 +969,12 @@ impl<'a> Renderer<'a> {
             return if schema.is_boolean() {
                 Ok(())
             } else {
-                Err(TypeScriptError::new(format!(
-                    "{path} must be a JSON Schema object or boolean"
-                )))
+                Err(crate::SchemaEmissionError::keyword(
+                    &format_args!("{path}"),
+                    "a JSON Schema object or boolean",
+                    schema,
+                )
+                .into())
             };
         };
         validate_keyword_values(object, path)?;
@@ -1273,16 +1288,26 @@ fn definition_names(definitions: &Object) -> Result<BTreeMap<String, String>, Ty
 fn validate_keyword_values(object: &Object, path: &SchemaPath) -> Result<(), TypeScriptError> {
     let _ = declared_kinds(object, path)?;
     if let Some(value) = object.get("enum") {
-        let values = value
-            .as_array()
-            .ok_or_else(|| TypeScriptError::new(format!("{path}/enum must be an array")))?;
+        let values = value.as_array().ok_or_else(|| {
+            TypeScriptError::from(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/enum"),
+                "an array",
+                value,
+            ))
+        })?;
         let mut seen = BTreeSet::new();
         for (index, value) in values.iter().enumerate() {
             let key = crate::json_model::write_compact(value);
             if !seen.insert(key) {
-                return Err(TypeScriptError::new(format!(
-                    "{path}/enum repeats value at index {index}"
-                )));
+                return Err(crate::SchemaEmissionError::RepeatedEnum {
+                    path: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .format(path)?,
+                    index,
+                    value: crate::SchemaEmissionError::retain_value(value)?,
+                }
+                .into());
             }
         }
     }
@@ -1292,9 +1317,11 @@ fn validate_keyword_values(object: &Object, path: &SchemaPath) -> Result<(), Typ
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty)
         {
-            return Err(TypeScriptError::new(format!(
-                "{path}/{keyword} cannot be empty"
-            )));
+            return Err(crate::SchemaEmissionError::EmptyKeyword {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&format_args!("{path}/{keyword}"))?,
+            }
+            .into());
         }
     }
     for keyword in [
@@ -1305,10 +1332,13 @@ fn validate_keyword_values(object: &Object, path: &SchemaPath) -> Result<(), Typ
         "contentEncoding",
         "contentMediaType",
     ] {
-        if object.get(keyword).is_some_and(|value| !value.is_string()) {
-            return Err(TypeScriptError::new(format!(
-                "{path}/{keyword} must be a string"
-            )));
+        if let Some(value) = object.get(keyword).filter(|value| !value.is_string()) {
+            return Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/{keyword}"),
+                "a string",
+                value,
+            )
+            .into());
         }
     }
     for keyword in [
@@ -1318,20 +1348,25 @@ fn validate_keyword_values(object: &Object, path: &SchemaPath) -> Result<(), Typ
         "exclusiveMaximum",
         "multipleOf",
     ] {
-        if object.get(keyword).is_some_and(|value| !value.is_number()) {
-            return Err(TypeScriptError::new(format!(
-                "{path}/{keyword} must be a number"
-            )));
+        if let Some(value) = object.get(keyword).filter(|value| !value.is_number()) {
+            return Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/{keyword}"),
+                "a number",
+                value,
+            )
+            .into());
         }
     }
-    if object
+    if let Some(value) = object
         .get("multipleOf")
-        .and_then(Value::as_f64)
-        .is_some_and(|value| value <= 0.0)
+        .filter(|value| value.as_f64().is_some_and(|number| number <= 0.0))
     {
-        return Err(TypeScriptError::new(format!(
-            "{path}/multipleOf must be greater than zero"
-        )));
+        return Err(crate::SchemaEmissionError::keyword(
+            &format_args!("{path}/multipleOf"),
+            "greater than zero",
+            value,
+        )
+        .into());
     }
     for keyword in [
         "minLength",
@@ -1348,37 +1383,60 @@ fn validate_keyword_values(object: &Object, path: &SchemaPath) -> Result<(), Typ
         }
     }
     for keyword in ["uniqueItems", "deprecated", "readOnly", "writeOnly"] {
-        if object.get(keyword).is_some_and(|value| !value.is_boolean()) {
-            return Err(TypeScriptError::new(format!(
-                "{path}/{keyword} must be a boolean"
-            )));
+        if let Some(value) = object.get(keyword).filter(|value| !value.is_boolean()) {
+            return Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/{keyword}"),
+                "a boolean",
+                value,
+            )
+            .into());
         }
     }
     let _ = required_names(object, path)?;
     if let Some(dependencies) = object.get("dependentRequired") {
         let dependencies = dependencies.as_object().ok_or_else(|| {
-            TypeScriptError::new(format!("{path}/dependentRequired must be an object"))
+            TypeScriptError::from(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/dependentRequired"),
+                "an object",
+                dependencies,
+            ))
         })?;
         for (property, names) in dependencies {
             let names = names.as_array().ok_or_else(|| {
-                TypeScriptError::new(format!(
-                    "{path}/dependentRequired/{} must be an array",
-                    pointer_escape(property)
+                TypeScriptError::from(crate::SchemaEmissionError::keyword(
+                    &format_args!("{path}/dependentRequired/{}", pointer_escape(property)),
+                    "an array",
+                    names,
                 ))
             })?;
             let mut seen = BTreeSet::new();
             for (index, name) in names.iter().enumerate() {
                 let name = name.as_str().ok_or_else(|| {
-                    TypeScriptError::new(format!(
-                        "{path}/dependentRequired/{}/{index} must be a string",
-                        pointer_escape(property)
+                    TypeScriptError::from(crate::SchemaEmissionError::keyword(
+                        &format_args!(
+                            "{path}/dependentRequired/{}/{index}",
+                            pointer_escape(property)
+                        ),
+                        "a string",
+                        name,
                     ))
                 })?;
                 if !seen.insert(name) {
-                    return Err(TypeScriptError::new(format!(
-                        "{path}/dependentRequired/{} repeats property {name:?}",
-                        pointer_escape(property)
-                    )));
+                    return Err(crate::SchemaEmissionError::RepeatedProperty {
+                        path: purrdf_lex::allocation::Memory::new(
+                            &mut purrdf_lex::allocation::Resident,
+                        )
+                        .format(&format_args!(
+                            "{path}/dependentRequired/{}",
+                            pointer_escape(property)
+                        ))?,
+                        index,
+                        name: purrdf_lex::allocation::Memory::new(
+                            &mut purrdf_lex::allocation::Resident,
+                        )
+                        .string(name)?,
+                    }
+                    .into());
                 }
             }
         }
@@ -1414,27 +1472,41 @@ fn declared_kinds(
                     .as_str()
                     .map(|kind| (kind, path.child("type").child_index(index)))
                     .ok_or_else(|| {
-                        TypeScriptError::new(format!("{path}/type/{index} must be a string"))
+                        TypeScriptError::from(crate::SchemaEmissionError::keyword(
+                            &format_args!("{path}/type/{index}"),
+                            "a string",
+                            value,
+                        ))
                     })
             })
             .collect::<Result<_, _>>()?,
         Some(Value::Array(_)) => {
-            return Err(TypeScriptError::new(format!(
-                "{path}/type array cannot be empty"
-            )));
+            return Err(crate::SchemaEmissionError::EmptyType {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&format_args!("{path}/type"))?,
+            }
+            .into());
         }
-        Some(_) => {
-            return Err(TypeScriptError::new(format!(
-                "{path}/type must be a string or non-empty array of strings"
-            )));
+        Some(value) => {
+            return Err(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/type"),
+                "a string or non-empty array of strings",
+                value,
+            )
+            .into());
         }
     };
     let mut seen = BTreeSet::new();
-    for (kind, kind_path) in values {
+    for (index, (kind, kind_path)) in values.into_iter().enumerate() {
         if !seen.insert(kind) {
-            return Err(TypeScriptError::new(format!(
-                "{path}/type repeats type {kind:?}"
-            )));
+            return Err(crate::SchemaEmissionError::RepeatedType {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(path)?,
+                name: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(kind)?,
+                index,
+            }
+            .into());
         }
         match kind {
             "null" => {
@@ -1461,9 +1533,17 @@ fn declared_kinds(
                 kinds.insert(JsonKind::Object);
             }
             _ => {
-                return Err(TypeScriptError::new(format!(
-                    "{kind_path} names unsupported JSON Schema type {kind:?}"
-                )));
+                return Err(crate::SchemaEmissionError::UnknownType {
+                    path: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .format(&kind_path)?,
+                    name: purrdf_lex::allocation::Memory::new(
+                        &mut purrdf_lex::allocation::Resident,
+                    )
+                    .string(kind)?,
+                }
+                .into());
             }
         }
     }
@@ -1474,18 +1554,31 @@ fn required_names(object: &Object, path: &SchemaPath) -> Result<BTreeSet<String>
     let Some(value) = object.get("required") else {
         return Ok(BTreeSet::new());
     };
-    let values = value
-        .as_array()
-        .ok_or_else(|| TypeScriptError::new(format!("{path}/required must be an array")))?;
+    let values = value.as_array().ok_or_else(|| {
+        TypeScriptError::from(crate::SchemaEmissionError::keyword(
+            &format_args!("{path}/required"),
+            "an array",
+            value,
+        ))
+    })?;
     let mut required = BTreeSet::new();
     for (index, value) in values.iter().enumerate() {
         let name = value.as_str().ok_or_else(|| {
-            TypeScriptError::new(format!("{path}/required/{index} must be a string"))
+            TypeScriptError::from(crate::SchemaEmissionError::keyword(
+                &format_args!("{path}/required/{index}"),
+                "a string",
+                value,
+            ))
         })?;
         if !required.insert(name.to_owned()) {
-            return Err(TypeScriptError::new(format!(
-                "{path}/required repeats property {name:?}"
-            )));
+            return Err(crate::SchemaEmissionError::RepeatedProperty {
+                path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .format(&format_args!("{path}/required"))?,
+                index,
+                name: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(name)?,
+            }
+            .into());
         }
     }
     Ok(required)
@@ -1533,9 +1626,12 @@ fn nonnegative_bound(
             value as u64
         });
     }
-    Err(TypeScriptError::new(format!(
-        "{path}/{keyword} must be a non-negative integer"
-    )))
+    Err(crate::SchemaEmissionError::keyword(
+        &format_args!("{path}/{keyword}"),
+        "a non-negative integer",
+        value,
+    )
+    .into())
 }
 
 /// The numeric assertions, which judge numbers only.

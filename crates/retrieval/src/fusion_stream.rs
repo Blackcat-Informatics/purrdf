@@ -2932,13 +2932,7 @@ impl<'p, S: RankedStream> FusionStream<'p, S> {
                 &self.domains[index],
                 self.rank_laws[index],
             )
-            .map_err(|error| {
-                purrdf_sparql_eval::NativeDiagnostic::error(
-                    purrdf_sparql_eval::NativeDiagnosticKind::Data,
-                    error,
-                    &self.workspace,
-                )
-            })?;
+            .map_err(|missing| missing.error(&scope.variables, None, &self.workspace))?;
             scope.rows.with_rows(|rows| {
                 for row in rows {
                     let evidence = owner.import(&row.evidence)?;

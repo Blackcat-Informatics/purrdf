@@ -43,7 +43,9 @@ use std::collections::BTreeSet;
 use purrdf_iri::json_escape::{JsonEscapes, push_body};
 
 mod completeness;
+mod mismatch;
 mod occurrence;
+pub use mismatch::LossDifference;
 mod profile;
 pub use completeness::LossCompletenessError;
 pub use occurrence::{
@@ -290,18 +292,7 @@ impl LossLedger {
     /// notes and locations are retained independently of code descriptions.
     pub fn render_json_in(&self, profile: &LossProfile) -> String {
         let mut sorted = self.entries.clone();
-        sorted.sort_by(|a, b| {
-            a.from
-                .cmp(&b.from)
-                .then_with(|| a.to.cmp(&b.to))
-                .then_with(|| a.code.cmp(&b.code))
-                .then_with(|| {
-                    a.site
-                        .cmp(&b.site)
-                        .then_with(|| a.subject.cmp(&b.subject))
-                        .then_with(|| a.detail.cmp(&b.detail))
-                })
-        });
+        sorted.sort_by(LossEntry::canonical_cmp);
         render_versioned(&sorted, profile)
     }
 }
@@ -3138,6 +3129,24 @@ mod tests {
             detail: vec![LossDetail::count("rows", 3)],
         });
         assert!(!ledger.is_empty());
+        let mut ordered = ledger.clone();
+        let mut tied = ledger.entries()[0].clone();
+        tied.note = Cow::Borrowed("a separate occurrence");
+        ordered.record(tied.clone());
+        let mut later = tied.clone();
+        later.code = Cow::Borrowed("z-last");
+        ordered.record(later.clone());
+        let mut shifted = LossLedger::new();
+        shifted.record(later);
+        shifted.record(ledger.entries()[0].clone());
+        shifted.record(tied);
+        assert_eq!(ordered.first_difference(&shifted).unwrap(), None);
+        shifted.entries.swap(1, 2);
+        let delta = ordered.first_difference(&shifted).unwrap().unwrap();
+        drop(shifted);
+        assert_eq!(delta.index, 0);
+        assert_eq!(delta.expected.as_deref(), Some(&ordered.entries()[0]));
+        assert_eq!(delta.actual.as_deref(), Some(&ordered.entries()[1]));
 
         let rendered = ledger.render_json();
         assert_eq!(

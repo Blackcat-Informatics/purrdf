@@ -351,7 +351,7 @@ native_error_presentation! {
     Error;
     structured {
         JsonRelease { owner, cause } => "sparql-results-json-release" {
-            "container" => Code(owner.kind()), "cause" => Cause(owner.primary(cause)), "cleanup" => Cause(cause)
+            "container" => Code(owner.kind()), "owner"=>Record(owner), "cause" => Cause(owner.primary(cause)), "cleanup" => Cause(cause)
         },
     }
     display(f) {

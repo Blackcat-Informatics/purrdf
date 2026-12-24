@@ -15,10 +15,11 @@
 //! itself — lives here exactly once, so three hosts cannot drift into three different
 //! accounts of the same behaviour.
 
-use std::collections::BTreeSet;
+use crate::{RdfDiagnostic, TermValue};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
 use crate::dataset_view::DatasetView;
-use crate::term_writer::write_term_value;
+use crate::term_writer::write_term_value_with_memory;
 
 /// How many graph names a refusal spells out individually before it summarises the
 /// rest as a count.
@@ -31,68 +32,90 @@ use crate::term_writer::write_term_value;
 /// always exact even when the list is not complete.
 pub const NAMED_GRAPH_SAMPLE_LIMIT: usize = 8;
 
-/// Every distinct non-default graph name `view` carries, rendered in N-Triples term
-/// syntax and sorted lexicographically.
-///
-/// Sorted through a [`BTreeSet`], not merely deduplicated: a refusal message must be
-/// byte-identical across runs, and both the dataset's quad order and any hash-map
-/// iteration would make it a function of insertion order. It reads the graph slot of
-/// the base quads AND of the RDF-1.2 statement-layer rows, because a reifier or
-/// annotation can be scoped to a graph whose base quads the template never wrote —
-/// a graph the single-graph flattening would drop just as silently.
-///
-/// An empty result means the view is default-graph-only, which is the signal a host
-/// uses to let the serialization proceed untouched.
-pub fn distinct_graph_names<D: DatasetView>(view: &D) -> Vec<String> {
-    let slots = view
-        .quads()
+fn graph_slots<D: DatasetView>(view: &D) -> impl Iterator<Item = D::Id> + '_ {
+    view.quads()
         .map(|q| q.g)
         .chain(view.reifier_quads().map(|q| q.g))
-        .chain(view.annotation_quads().map(|q| q.g));
-    let names: BTreeSet<String> = slots
+        .chain(view.annotation_quads().map(|q| q.g))
         .flatten()
-        .map(|id| render_graph_name(view, id))
-        .collect();
-    names.into_iter().collect()
 }
 
-/// Render one graph-name term for a diagnostic, in N-Triples term syntax
-/// ([`write_term_value`]): an escaped `IRIREF`, a blank node under a legal
-/// `BLANK_NODE_LABEL`, and — though no graph slot should hold one — a literal or
-/// triple term in full, because a diagnostic that panics on a term it did not
-/// expect is worse than one that names it.
+/// Whether a frozen result has a named graph on a base statement, reifier or annotation.
+#[must_use]
+pub fn has_named_graphs(dataset: &crate::RdfDataset) -> bool {
+    graph_slots(dataset).next().is_some()
+}
+
+/// Every distinct non-default graph term and its N-Triples spelling, in lexical
+/// order. Includes graphs carried only by reifiers or annotations.
 ///
-/// A CONSTRUCT template's graph slot only ever resolves to an IRI (a graph variable
-/// bound to anything else skips the statement, per SPARQL §16.2), and the RDF 1.2
-/// abstract syntax admits only an IRI or a blank node in the graph position.
-fn render_graph_name<D: DatasetView>(view: &D, id: D::Id) -> String {
-    let mut out = String::new();
-    match view.term_value(id) {
-        Ok(term) => write_term_value(&term, &mut out),
-        Err(error) => {
-            out.push_str("<unresolvable graph name: ");
-            out.push_str(&error.to_string());
-            out.push('>');
+/// # Errors
+/// Returns the original provider, term lookup or storage refusal.
+pub fn distinct_graph_names<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+    view: &D,
+) -> Result<Vec<(String, TermValue)>, RdfDiagnostic> {
+    view.checked_read(|view| {
+        let mut seen = crate::FastSet::default();
+        let mut names = Vec::new();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        for id in graph_slots(view) {
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.try_reserve(1)
+                .map_err(|_| StorageError::AllocationFailed)?;
+            seen.insert(id);
+            let term = view.term_value_with_memory(
+                id,
+                &mut memory,
+                |error| {
+                    RdfDiagnostic::from_native_error(
+                        "named-graph-lookup",
+                        "the graph name could not be resolved",
+                        error,
+                    )
+                    .unwrap_or_else(RdfDiagnostic::from)
+                },
+                |error, _| RdfDiagnostic::from(error),
+            )?;
+            let mut text = String::new();
+            let mut emitted = Ok(());
+            memory.append_text(&mut text, |out| {
+                emitted = write_term_value_with_memory(&term, out, &mut Memory::new(&mut Resident));
+            })?;
+            emitted?;
+            memory.push(&mut names, (text, term))?;
         }
-    }
-    out
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
+    })
+    .map_err(|error| {
+        RdfDiagnostic::from_native_error(
+            "named-graph-read",
+            "the named graphs could not be read",
+            error,
+        )
+        .unwrap_or_else(RdfDiagnostic::from)
+    })?
 }
 
 /// A single-graph syntax would omit statements. Inspection reports every
 /// graph name, including those beyond the human-readable sample.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NamedGraphRefusal {
-    names: Vec<String>,
+pub struct NamedGraphRefusal<T = TermValue> {
+    names: Vec<(String, T)>,
     target: std::borrow::Cow<'static, str>,
     remedy: &'static str,
 }
 
-impl NamedGraphRefusal {
-    /// Keep the distinct sorted graph names in N-Triples syntax, the requested
+impl<T> NamedGraphRefusal<T> {
+    /// Keep distinct sorted (N-Triples spelling, original term) pairs, the requested
     /// format and the host's advice. An empty name list needs no refusal.
     #[must_use]
     pub fn for_names(
-        names: Vec<String>,
+        names: Vec<(String, T)>,
         target: impl Into<std::borrow::Cow<'static, str>>,
         remedy: &'static str,
     ) -> Option<Self> {
@@ -104,18 +127,26 @@ impl NamedGraphRefusal {
     }
 }
 
-impl std::fmt::Display for NamedGraphRefusal {
+impl<T> std::fmt::Display for NamedGraphRefusal<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&named_graph_refusal(&self.names, &self.target, self.remedy))
+        write_refusal(
+            f,
+            self.names.iter().map(|(name, _)| name.as_str()),
+            &self.target,
+            self.remedy,
+        )
     }
 }
 
-impl std::error::Error for NamedGraphRefusal {}
+impl<T: std::fmt::Debug> std::error::Error for NamedGraphRefusal<T> {}
 
-impl purrdf_hash::error::StructuredError for NamedGraphRefusal {
+impl<T: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for NamedGraphRefusal<T>
+{
     purrdf_hash::error_visit! {
         @record self {names,target,remedy} => "named-graph-refusal" {
-            "names" => List(self.names.iter().map(|name|purrdf_hash::error::ErrorValue::Text(name))),
+            "names" => List(self.names.iter().map(|(_,term)|purrdf_hash::error::ErrorValue::Term(term))),
+            "spellings"=>List(self.names.iter().map(|(name,_)|purrdf_hash::error::ErrorValue::Text(name))),
             "count" => Unsigned(self.names.len() as u128),
             "target" => Text(&self.target),
             "remedy" => Text(self.remedy),
@@ -126,7 +157,7 @@ impl purrdf_hash::error::StructuredError for NamedGraphRefusal {
 /// The refusal sentence a host raises when a graph-carrying result meets a
 /// single-graph RDF syntax: which graphs, which format, and what to use instead.
 ///
-/// `names` is a [`distinct_graph_names`] list (or the host's equivalent over its own
+/// `names` holds the spellings from [`distinct_graph_names`] (or the host's equivalent over its own
 /// quad model) and MUST be non-empty — a caller with no named graph has nothing to
 /// refuse and must not build this message. `target` is the format spelled the way the
 /// caller spelled it (`turtle`, `RdfFormat.TURTLE`, …) and `remedy` is the closing
@@ -143,27 +174,49 @@ impl purrdf_hash::error::StructuredError for NamedGraphRefusal {
 /// which is worse than emitting nothing. So ANY non-default graph refuses.
 #[must_use]
 pub fn named_graph_refusal(names: &[String], target: &str, remedy: &str) -> String {
+    let mut rendered = String::new();
+    write_refusal(
+        &mut rendered,
+        names.iter().map(String::as_str),
+        target,
+        remedy,
+    )
+    .expect("a String accepts every fragment");
+    rendered
+}
+
+fn write_refusal<'a>(
+    out: &mut impl std::fmt::Write,
+    names: impl ExactSizeIterator<Item = &'a str>,
+    target: &str,
+    remedy: &str,
+) -> std::fmt::Result {
     let count = names.len();
     debug_assert!(
         count > 0,
         "a refusal needs at least one named graph to name"
     );
-    let listed = if count > NAMED_GRAPH_SAMPLE_LIMIT {
-        format!(
-            "{}, and {} more",
-            names[..NAMED_GRAPH_SAMPLE_LIMIT].join(", "),
-            count - NAMED_GRAPH_SAMPLE_LIMIT
-        )
-    } else {
-        names.join(", ")
-    };
     let (graphs, them) = if count == 1 {
         ("named graph", "it")
     } else {
         ("named graphs", "them")
     };
-    format!(
-        "a CONSTRUCT/DESCRIBE result carrying {count} {graphs} ({listed}) cannot be \
+    write!(
+        out,
+        "a CONSTRUCT/DESCRIBE result carrying {count} {graphs} ("
+    )?;
+    for (index, name) in names.take(NAMED_GRAPH_SAMPLE_LIMIT).enumerate() {
+        if index != 0 {
+            out.write_str(", ")?;
+        }
+        out.write_str(name)?;
+    }
+    if count > NAMED_GRAPH_SAMPLE_LIMIT {
+        write!(out, ", and {} more", count - NAMED_GRAPH_SAMPLE_LIMIT)?;
+    }
+    write!(
+        out,
+        ") cannot be \
          serialized to the single-graph RDF syntax `{target}`: {target} has no named-graph \
          construct, so every statement in {them} would be DROPPED (not folded into the \
          default graph) and the output would silently omit what the query asked for. \
@@ -223,9 +276,32 @@ mod tests {
         b.push_quad(s, s, s, Some(odd_blank)).unwrap();
         b.push_quad(s, s, s, Some(plain_blank)).unwrap();
         let ds = b.freeze().expect("dataset freezes");
+        let names = distinct_graph_names(&ds).unwrap();
         assert_eq!(
-            distinct_graph_names(&ds),
+            names
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
             ["<https://example.org/g>", "_:g1", "_:purrdfesc_a_000020b",]
         );
+        let error = NamedGraphRefusal::for_names(names, "Turtle", "use TriG").unwrap();
+        let inspected = purrdf_testkit::error_capture::Capture::read(&error);
+        assert!(inspected.events.iter().any(|event| matches!(
+            event,
+            purrdf_testkit::error_capture::Event::Value(
+                None,
+                purrdf_hash::error::ErrorValue::Text("_:purrdfesc_a_000020b")
+            )
+        )));
+        let terms = inspected.records("names");
+        assert_eq!(terms.len(), 3);
+        assert!(matches!(
+            terms[0].field("iri"),
+            purrdf_hash::error::ErrorValue::Iri("https://example.org/g")
+        ));
+        assert!(matches!(
+            terms[2].field("label"),
+            purrdf_hash::error::ErrorValue::Text("a b")
+        ));
     }
 }

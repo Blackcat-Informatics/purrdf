@@ -8,6 +8,15 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 
 ## Automatic
 
+- **Package verification.** Name maps retain only the first differing
+  key and its original values, including nested JSON. Forward losses use
+  the ledger's canonical order and retain the first unequal occurrence.
+
+- **Schema emission.** A failed package check retains both versions of
+  the first differing artifact, including absence. A rejected GraphQL
+  value retains its original JSON tree and codec direction. Inspect
+  these fields by reference to avoid another copy.
+
 - **Shape loading.** `LintReport::load_cause` borrows the original
   refusal, including any nested query or declaration. The first call to
   `load_error` formats and caches the message for the life of the report.

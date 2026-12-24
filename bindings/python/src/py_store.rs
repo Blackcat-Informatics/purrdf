@@ -78,7 +78,7 @@ use pyo3::prelude::*;
 /// stable strings, so Python callers switch on the same code the CLI, the C ABI and
 /// wasm report for the same condition.
 pub(crate) fn iri_value_error(err: &purrdf_core::IriError) -> PyErr {
-    pyo3::exceptions::PyValueError::new_err(format!("{}: {err}", err.diagnostic_code()))
+    presentation::prefixed_refusal(err.diagnostic_code(), err)
 }
 
 /// Keep physical IRI ingress refusal distinct from invalid lexical input.

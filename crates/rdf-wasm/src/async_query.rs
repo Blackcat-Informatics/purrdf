@@ -6587,7 +6587,7 @@ mod tests {
             match (result, parses) {
                 (Ok(graph), true) => assert_eq!(graph.quads().count(), 1),
                 (Err(LoadError::DecodeDiagnostic(_)), false) => {
-                    assert_eq!(media_type, "text/x-unknown")
+                    assert_eq!(media_type, "text/x-unknown");
                 }
                 (Err(LoadError::Document(_)), false) => assert_eq!(media_type, "text/turtle"),
                 (other, _) => panic!("{media_type}: unexpected {other:?}"),
