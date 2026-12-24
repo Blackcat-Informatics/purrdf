@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 
-use crate::FastMap;
+use crate::FastSet;
 use crate::hash::{hash_of, table::HashTable};
 
 /// The tag of an IRI leaf.
@@ -770,18 +770,20 @@ impl Admission {
 }
 
 /// The tokens of a graph term and its variant.
-pub(crate) type GraphTokens = (Vec<Tok>, GraphTerm);
+pub(crate) type GraphTokens<'a> = (&'a [Tok], GraphTerm);
 
-/// What the conditions W1 to W5 need to know of one stored line.
-pub(crate) struct Facts {
+/// What the conditions W1 to W5 need to know of one stored line. The graph
+/// terms borrow the caller's tokens; the admitter copies what it keeps.
+#[derive(Clone, Copy)]
+pub(crate) struct Facts<'a> {
     /// Whether every slot holds a variant it admits (W1).
     pub(crate) slots_ok: bool,
     /// Whether the line is an annotation of count zero (W2).
     pub(crate) zero_count: bool,
     /// The graph term the line carries, as tokens (W5).
-    pub(crate) carried: Option<GraphTokens>,
+    pub(crate) carried: Option<&'a [Tok]>,
     /// The graph term the line holds as an empty graph, as tokens (W5).
-    pub(crate) held: Option<GraphTokens>,
+    pub(crate) held: Option<GraphTokens<'a>>,
 }
 
 /// Collects the stored lines of one input and checks W1 to W5 over them: the
@@ -793,9 +795,11 @@ pub(crate) struct Admitter {
     input: Option<InputReason>,
     /// Lines by their tokens without the count (W3).
     seen: HashTable<(u64, usize)>,
-    /// Graph terms carried by statement lines and held by empty-graph lines.
-    carried: Vec<GraphTokens>,
-    empties: Vec<GraphTokens>,
+    /// The distinct graph terms carried by statement lines. W5 reads
+    /// membership only, so each is stored once.
+    carried: FastSet<Box<[Tok]>>,
+    /// The graph terms held by empty-graph lines.
+    empties: Vec<(Box<[Tok]>, GraphTerm)>,
 }
 
 impl Admitter {
@@ -805,7 +809,7 @@ impl Admitter {
 
     /// Store `tokens` as the next line, in one allocation of their length. A
     /// caller that lowers many lines keeps one token buffer.
-    pub(crate) fn push(&mut self, tokens: &[Tok], facts: Facts) {
+    pub(crate) fn push(&mut self, tokens: &[Tok], facts: Facts<'_>) {
         if !facts.slots_ok {
             self.note(InputReason::Slot);
         }
@@ -834,8 +838,14 @@ impl Admitter {
             self.seen
                 .insert_unique(hash, (hash, lines.len()), |entry| entry.0);
         }
-        self.carried.extend(facts.carried);
-        self.empties.extend(facts.held);
+        if let Some(carried) = facts.carried
+            && !self.carried.contains(carried)
+        {
+            self.carried.insert(carried.into());
+        }
+        if let Some((held, variant)) = facts.held {
+            self.empties.push((held.into(), variant));
+        }
         self.interner.set.lines.push(tokens.into());
     }
 
@@ -849,13 +859,12 @@ impl Admitter {
             ..
         } = self;
         // W5: the smallest term code, and for a blank the smallest source.
-        let carried: FastMap<Vec<Tok>, ()> = carried.into_iter().map(|(t, _)| (t, ())).collect();
         let mut graph: Option<(GraphTerm, Option<Box<[u8]>>)> = None;
         for (tokens, variant) in empties {
-            if !carried.contains_key(&tokens) {
+            if !carried.contains(&tokens) {
                 continue;
             }
-            let source = match (&variant, tokens.as_slice()) {
+            let source = match (&variant, &*tokens) {
                 (GraphTerm::Blank, [Tok::Blank(b)]) => Some(interner.set.nodes[*b].clone()),
                 _ => None,
             };
@@ -878,6 +887,7 @@ impl Admitter {
 pub(crate) fn admit<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Admission {
     let mut admitter = Admitter::default();
     let mut tokens = Vec::new();
+    let mut graph_tokens = Vec::new();
     for line in lines {
         let iri = |t: &Term| matches!(t, Term::Iri(_));
         let slots_ok = match line {
@@ -889,18 +899,19 @@ pub(crate) fn admit<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Admission 
         let zero_count = matches!(line, Line::Annotation { count: 0, .. });
         tokens.clear();
         admitter.interner.line(line, &mut tokens);
-        let graph_tokens = |term: &Term, interner: &mut Interner| {
-            let mut out = Vec::new();
-            interner.term(term, &mut out);
-            (out, term.variant())
-        };
+        // The graph term of the line by itself, as the tokens W5 compares.
+        graph_tokens.clear();
         let (carried, held) = match line {
             Line::Quad { graph: Some(g), .. }
             | Line::ReifierBinding { graph: Some(g), .. }
             | Line::Annotation { graph: Some(g), .. } => {
-                (Some(graph_tokens(g, &mut admitter.interner)), None)
+                admitter.interner.term(g, &mut graph_tokens);
+                (Some(graph_tokens.as_slice()), None)
             }
-            Line::EmptyGraph(g) => (None, Some(graph_tokens(g, &mut admitter.interner))),
+            Line::EmptyGraph(g) => {
+                admitter.interner.term(g, &mut graph_tokens);
+                (None, Some((graph_tokens.as_slice(), g.variant())))
+            }
             // No graph slot, or the default graph; a record denotes nothing
             // and takes no part in W5.
             Line::Quad { graph: None, .. }

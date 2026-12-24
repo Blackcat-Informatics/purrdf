@@ -428,7 +428,7 @@ struct Engine<'a> {
     /// against the best so far, nested calls by insertion sort.
     comparison_units: u64,
     /// The twin test and the twin classes found, persisted over the component.
-    twin: TwinTest,
+    twin: TwinTest<'a>,
     failures: Vec<(u64, u64, usize)>,
     /// The caller's stop signal, polled at each call.
     stop: Option<&'a dyn StopSignal>,
@@ -1162,10 +1162,10 @@ fn apply_queue_rule(queue: &mut Queue, side: usize, c: u64, fragments: &[(u64, u
 /// The twin test of 7.10 over the lines of one top component, and the twin
 /// classes found so far, kept for the whole component (a union-find). Both
 /// engines test through it.
-pub(crate) struct TwinTest {
+pub(crate) struct TwinTest<'a> {
     classes: Classes,
-    /// The component's lines as typed values.
-    lines: FastMap<Box<[Tok]>, ()>,
+    /// The component's lines as typed values, which the line set owns.
+    lines: FastMap<&'a [Tok], ()>,
     /// The start charge of each line of the component (8.1(a)).
     start_charge: Vec<u64>,
 }
@@ -1206,15 +1206,11 @@ impl Classes {
     }
 }
 
-impl TwinTest {
-    pub(crate) fn new(set: &LineSet, comp: &Comp, start_charge: Vec<u64>) -> Self {
+impl<'a> TwinTest<'a> {
+    pub(crate) fn new(set: &'a LineSet, comp: &Comp, start_charge: Vec<u64>) -> Self {
         Self {
             classes: Classes::new(comp.nodes.len()),
-            lines: comp
-                .lines
-                .iter()
-                .map(|&l| (set.lines[l].clone(), ()))
-                .collect(),
+            lines: comp.lines.iter().map(|&l| (&*set.lines[l], ())).collect(),
             start_charge,
         }
     }
@@ -1274,7 +1270,7 @@ impl TwinTest {
                         other => other,
                     })
                     .collect();
-                self.lines.contains_key(&image)
+                self.lines.contains_key(&*image)
             })
     }
 }

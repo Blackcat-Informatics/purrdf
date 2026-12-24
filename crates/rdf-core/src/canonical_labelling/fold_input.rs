@@ -635,7 +635,8 @@ impl<'a> Lower<'a> {
         for (index, handle) in ids.into_iter().flatten().enumerate() {
             let variant = self.term(handle, &mut tokens)?;
             if kind == Kind::EmptyGraph {
-                held = Some((tokens[1..].to_vec(), variant));
+                // The held graph term is the tokens after the kind, up to here.
+                held = Some((tokens.len(), variant));
             }
             if index == 1 {
                 slots_ok = variant
@@ -649,27 +650,35 @@ impl<'a> Lower<'a> {
         let carried = if let Some(handle) = graph {
             tokens.push(Tok::Tag(TAG_PRESENT));
             let start = tokens.len();
-            let variant = self.term(handle, &mut tokens)?;
-            Some((tokens[start..].to_vec(), variant))
+            self.term(handle, &mut tokens)?;
+            // The carried graph term is the tokens from here to the end.
+            Some(start)
         } else {
             if kind != Kind::EmptyGraph {
                 tokens.push(Tok::Tag(TAG_ABSENT));
             }
             None
         };
-        self.admitter
-            .push(&tokens, facts(held, carried, slots_ok, count == Some(0)));
+        self.admitter.push(
+            &tokens,
+            facts(
+                held.map(|(end, variant)| (&tokens[1..end], variant)),
+                carried.map(|start| &tokens[start..]),
+                slots_ok,
+                count == Some(0),
+            ),
+        );
         self.tokens = tokens;
         Ok(())
     }
 }
 
-fn facts(
-    held: Option<super::lines::GraphTokens>,
-    carried: Option<super::lines::GraphTokens>,
+fn facts<'a>(
+    held: Option<super::lines::GraphTokens<'a>>,
+    carried: Option<&'a [Tok]>,
     slots_ok: bool,
     zero_count: bool,
-) -> Facts {
+) -> Facts<'a> {
     Facts {
         slots_ok,
         zero_count,

@@ -551,7 +551,7 @@ struct Engine<'a> {
     comp: &'a Comp,
     index: &'a Index,
     /// The twin test and the twin classes of the search-free run.
-    twin: TwinTest,
+    twin: TwinTest<'a>,
     /// Whether the calls run are the walk's, or the search-free run's.
     walking: bool,
     /// The walk while this component's step 2 runs. Before it, the walk of

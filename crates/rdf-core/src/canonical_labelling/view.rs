@@ -93,8 +93,8 @@ use super::document::{
 };
 use super::lines::Interner;
 use super::lines::{
-    Admission, Admitter, Direction, Facts, GraphTokens, Kind, Leaf, TAG_ABSENT, TAG_PRESENT,
-    TAG_TRIPLE, Tok, iri_encoding_into, literal_encoding_into, push_bytes,
+    Admission, Admitter, Direction, Facts, Kind, Leaf, TAG_ABSENT, TAG_PRESENT, TAG_TRIPLE, Tok,
+    iri_encoding_into, literal_encoding_into, push_bytes,
 };
 use super::nested::{
     DigestRefusal, NESTED_TERM_PAYLOAD, NestedHash, NestedTerms, Part, is_term_node_source,
@@ -976,21 +976,22 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         Ok(GraphTerm::Triple)
     }
 
-    /// The graph slot of a line: its tokens, and the graph term it carries.
+    /// The graph slot of a line: its tokens, and where in `out` the tokens of
+    /// the graph term it carries begin. They run to the end of `out`.
     fn graph(
         &mut self,
         g: Option<D::Id>,
         out: &mut Vec<Tok>,
-    ) -> Result<Option<GraphTokens>, ViewError<D::ReadError>> {
+    ) -> Result<Option<usize>, ViewError<D::ReadError>> {
         let Some(g) = g else {
             out.push(Tok::Tag(TAG_ABSENT));
             return Ok(None);
         };
         out.push(Tok::Tag(TAG_PRESENT));
         let start = out.len();
-        let variant = self.term(g, out)?;
+        self.term(g, out)?;
         self.carried.insert(g);
-        Ok(Some((out[start..].to_vec(), variant)))
+        Ok(Some(start))
     }
 
     /// One statement line: the kind, the optional count, the terms `ids`, of
@@ -1020,7 +1021,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
             Facts {
                 slots_ok,
                 zero_count: count == Some(0),
-                carried,
+                carried: carried.map(|start| &tokens[start..]),
                 held: None,
             },
         );
@@ -1053,7 +1054,8 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         // A view may visit a physical row more than once; a statement and a
         // reifier binding are set members, so each is lowered once. An
         // annotation row is not a set member: its multiplicity is its count.
-        let mut statements = BTreeSet::new();
+        // Both sets are only inserted into, so neither is ordered.
+        let mut statements = FastSet::default();
         for q in view.quads() {
             if let Slot::Kept(g) = self.slot(q.g)
                 && statements.insert((q.s, q.p, q.o, g))
@@ -1062,7 +1064,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
             }
         }
         // A reifier row is `(reifier, rdf:reifies, triple term, graph)`.
-        let mut bindings = BTreeSet::new();
+        let mut bindings = FastSet::default();
         for q in view.reifier_quads() {
             if let Slot::Kept(g) = self.slot(q.g)
                 && bindings.insert((q.s, q.o, g))
@@ -1102,14 +1104,13 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
             let mut tokens = self.line_tokens();
             tokens.push(Tok::Tag(Kind::EmptyGraph as u8));
             let variant = self.term(g, &mut tokens)?;
-            let held = Some((tokens[1..].to_vec(), variant));
             self.admitter.push(
                 &tokens,
                 Facts {
                     slots_ok: true,
                     zero_count: false,
                     carried: None,
-                    held,
+                    held: Some((&tokens[1..], variant)),
                 },
             );
             self.tokens = tokens;
