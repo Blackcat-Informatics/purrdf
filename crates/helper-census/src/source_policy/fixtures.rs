@@ -172,22 +172,79 @@ fn registry() -> Result<bool, Box<dyn std::error::Error>> {
         #[cfg(test)] #[path = "test_support.rs"] mod tests;
         #[cfg(test)] #[path = "production.rs"] mod mirror;
         #[path = "production.rs"] mod shipped;
+        #[cfg_attr(test, path = "oracle/mod.rs")] mod imp;
+        #[cfg(any(unix, test))] mod outer;
+        #[cfg(unix)] mod platform;
+        #[cfg(unix)] mod dormant;
     "#;
     let path = "crates/example/src/lib.rs";
     let mut registry = domains::Domains::default();
     let mut failures = Vec::new();
-    registry.scan(path, &syn::parse_file(source)?)?;
-    registry.scan(
-        "crates/example/src/golden.rs",
-        &syn::parse_file(r#"fn test(){ h.update(b"test/v2"); }"#)?,
-    )?;
-    for (name, constant) in [("test_support", "TEST_ONLY"), ("production", "LIVE")] {
-        registry.scan(
-            &format!("crates/example/src/{name}.rs"),
-            &syn::parse_file(&format!(
-                r#"const {constant}: Domain=Domain::new(b"extra/v1");"#
-            ))?,
-        )?;
+    let mut tree = crate::source::Memory::default();
+    tree.files.insert(
+        "crates/example/Cargo.toml".into(),
+        "[package]\nname='example'\n".into(),
+    );
+    for (name, text) in [
+        ("lib", source),
+        ("golden", r#"fn test(){ h.update(b"test/v2"); }"#),
+        (
+            "oracle/mod",
+            r#"mod child; const ORACLE: Domain=Domain::new(b"test/v1");"#,
+        ),
+        (
+            "imp",
+            r#"const IMPLEMENTATION: Domain=Domain::new(b"impl/v1");"#,
+        ),
+        (
+            "test_support",
+            r#"const TEST_ONLY: Domain=Domain::new(b"extra/v1");"#,
+        ),
+        (
+            "production",
+            r#"const LIVE: Domain=Domain::new(b"extra/v1");"#,
+        ),
+        (
+            "oracle/child",
+            r#"const CHILD: Domain=Domain::new(b"extra/v1");"#,
+        ),
+        (
+            "outer",
+            r#"#[cfg_attr(not(unix), path="probe.rs")] mod local;
+            #[cfg(not(unix))] const FAKE: Domain=Domain::new(b"unused/v1");"#,
+        ),
+        ("probe", r#"const ORACLE: Domain=Domain::new(b"probe/v1");"#),
+        (
+            "outer/local",
+            r#"const LOCAL: Domain=Domain::new(b"local/v1");"#,
+        ),
+        (
+            "platform",
+            r#"#[cfg_attr(not(unix), path="../../other/src/lib.rs")] mod inner;"#,
+        ),
+        ("platform/inner", ""),
+        (
+            "dormant",
+            r#"#![cfg(not(unix))]
+                #[path="../../other/src/lib.rs"] mod never;
+                const INACTIVE: Domain=Domain::new(b"unused/v2");"#,
+        ),
+    ] {
+        tree.files
+            .insert(format!("crates/example/src/{name}.rs"), text.into());
+    }
+    let mut tracked = shared::Tracked::default();
+    tracked.manifests.insert("crates/example".into());
+    crate::source::Workspace::inspect(&tree, false, &mut |path, syntax, origins| {
+        let scopes = origins.ok_or_else(|| crate::source::Discovery::Invalid {
+            path: path.into(),
+            message: "expected an incoming module declaration".into(),
+        })?;
+        tracked.includes(path, syntax, &scopes, &mut failures);
+        registry.scan(path, syntax, scopes)
+    })?;
+    if !failures.is_empty() {
+        return Ok(false);
     }
     let mut hits = Vec::new();
     let table = registry.collect_hits(true, false, &mut hits, &mut failures)?;
@@ -200,6 +257,10 @@ fn registry() -> Result<bool, Box<dyn std::error::Error>> {
         && table.contains("LIVE")
         && table.contains("ACTIVE")
         && table.contains("DEFAULT")
+        && table.contains("IMPLEMENTATION")
+        && table.contains("LOCAL")
+        && !table.contains("INACTIVE")
+        && !table.contains("CHILD")
         && !table.contains("ORACLE")
         && !table.contains("FAKE")
         && !table.contains("TEST_ONLY")
@@ -213,6 +274,7 @@ fn includes() -> Result<bool, String> {
     tracked.manifests.insert("crates/example".into());
     let source = r##"
         mod outer { #[path="../../support.rs"] mod common; #[path="../../../bad.rs"] mod invalid; }
+        #[cfg(unix)] mod platform { #[cfg_attr(not(unix), path="../../../absent.rs")] mod inner; }
         #[path="../support.rs"] mod common;
         #[path="../../other/src/lib.rs"] mod other;
         macro_rules! external { () => { #[path="../../foreign/src/lib.rs"] mod foreign; } }
@@ -222,6 +284,10 @@ fn includes() -> Result<bool, String> {
     tracked.includes(
         "crates/example/src/lib.rs",
         &syn::parse_file(source).map_err(|e| e.to_string())?,
+        &crate::source::FileScopes::from([(
+            "crates/example/src".into(),
+            crate::source::ModuleScope::default(),
+        )]),
         &mut findings,
     );
     Ok(findings.len() == 3

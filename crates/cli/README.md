@@ -1121,6 +1121,14 @@ An SRL file's retrieval IRI identifies the root during import resolution.
 `--srl-base` changes how relative references resolve. Standard input remains
 anonymous even with this option, so every import needs a matching table entry.
 
+For a cycle that names the root by a public IRI, supply a wrapper containing
+only `IMPORTS <https://example.org/root.srl>` on standard input or in a file.
+Pass the local copy as `--import https://example.org/root.srl=root.srl` and
+supply the other imports under their absolute IRIs. The loader reads each
+document once, including the root. Use a `BASE` directive in the root if its
+relative references need a different base. Check the import count with
+`--check` before running inference.
+
 **`--explain`** writes the proof of every inferred triple, to stderr (bare) or
 to `PATH` (`--explain=PATH`), in the output's order:
 
