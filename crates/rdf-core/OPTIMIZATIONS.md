@@ -114,6 +114,15 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Segmented visibility.** A physical row cannot match a removal if one of
   its terms is missing from the removal dictionary. The lookup skips the
   remaining columns on that carrier.
+- **Segmented stack estimates.** `SegmentedStackQuery::cardinality_estimate`
+  reads no block and spends no request. It sums the row counts in the sealed
+  layer headers and adds the resident head, so every pattern over sealed layers
+  gets the same bound. A head without sealed layers uses its index bounds.
+  Planners rank patterns by the stack's statistics, which do read and cache
+  statistics blocks. Where a source holds no frequency for a predicate and
+  object pair, the statistic is the predicate's population. A bound-subject
+  statistic reads that subject's rows. A `TripleRead` estimate is the length of
+  its index range.
 - **Exact dot products.** Updating sixteen lanes in place lets the compiler
   vectorize the widening products of two `f32` inputs. Each product and sum
   still rounds separately, with the same reduction tree and sequential tail.
