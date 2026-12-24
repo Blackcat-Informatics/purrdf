@@ -305,7 +305,7 @@ pub fn label_fold<'a, R: FoldRecord>(
     limits: FoldLabelling,
     capacity: &mut LabellingCapacity<'_>,
 ) -> Result<(LineSet, Labelled), ViewError<R::Error>> {
-    let set = lower_fold(lines, records, lookup, limits, capacity)?;
+    let set = lower_fold(lines, records, lookup, limits, capacity, nested_term_digest)?;
     let labelled = capacity
         .metered(|meter, stop| optimised::label_set(&set, limits.limit.get(), false, stop, meter))
         .map_err(lift_halt)?;
@@ -338,7 +338,7 @@ pub fn digest_fold<'a, R: FoldRecord>(
     limits: FoldLabelling,
     capacity: &mut LabellingCapacity<'_>,
 ) -> Result<FoldDigest, ViewError<R::Error>> {
-    let lines = lower_fold(lines, records, lookup, limits, capacity)?;
+    let lines = lower_fold(lines, records, lookup, limits, capacity, nested_term_digest)?;
     let (assembly, _) = capacity
         .metered(|meter, stop| {
             optimised::label_assembly(&lines, limits.limit.get(), false, stop, meter)
@@ -368,12 +368,13 @@ pub fn digest_fold<'a, R: FoldRecord>(
     })
 }
 
-fn lower_fold<'a, R: FoldRecord>(
+pub(super) fn lower_fold<'a, R: FoldRecord>(
     lines: impl Iterator<Item = FoldLine>,
     records: impl Iterator<Item = R> + Clone,
     lookup: impl Fn(usize) -> Option<FoldTerm<'a>>,
     limits: FoldLabelling,
     capacity: &mut LabellingCapacity<'_>,
+    hash: impl FnMut(&[u8]) -> [u8; 32],
 ) -> Result<LineSet, ViewError<R::Error>> {
     capacity
         .admit_exact_size(limits.size)
@@ -424,7 +425,7 @@ fn lower_fold<'a, R: FoldRecord>(
             &mut lower.admitter,
             &lower.nested,
             &lower.term_nodes,
-            nested_term_digest,
+            hash,
             None,
             &mut None,
         )?;

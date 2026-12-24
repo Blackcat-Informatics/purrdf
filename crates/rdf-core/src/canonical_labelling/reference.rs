@@ -30,6 +30,119 @@ use crate::{StopSignal, governor::is_stopped};
 /// The reference engine's own limit on the limited units of a search.
 pub const ENGINE_LIMIT: u64 = 1 << 34;
 
+/// Evidence from the reference labeller on one admitted fold.
+///
+/// Node indices in the partitions and entry tokens identify the sources
+/// of `lines`. The canonical positions are in `labelled.placements`.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct FoldInspection {
+    /// The admitted lines, including all generated term records.
+    pub lines: LineSet,
+    /// The reference labelling of those lines.
+    pub labelled: Labelled,
+    /// Charges by kind in the limited walk.
+    pub walk: super::WalkTotals,
+    /// Admitted weight of this input in bytes.
+    pub weight: u64,
+    /// Node cells after fresh refinement, grouped by input component in
+    /// discovery order. Cells follow colour order within a component.
+    pub fresh_cells: Vec<Vec<Vec<usize>>>,
+}
+
+/// A token of an admitted line before canonical positions are assigned.
+/// Constant bytes borrow their encoding from the admitted fold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceToken<'a> {
+    /// A structural tag byte.
+    Tag(u8),
+    /// The annotation count.
+    Count(u64),
+    /// The number of record terms.
+    Length(u64),
+    /// An encoded constant or record payload.
+    Constant(&'a [u8]),
+    /// A node index in the original line set.
+    Node(usize),
+}
+
+impl FoldInspection {
+    /// Visit the admitted lines and their tokens in source order.
+    pub fn source_entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = impl ExactSizeIterator<Item = SourceToken<'_>>> {
+        self.lines.lines.iter().map(|line| {
+            line.iter().map(|token| match *token {
+                Tok::Tag(tag) => SourceToken::Tag(tag),
+                Tok::Count(n) => SourceToken::Count(n),
+                Tok::Len(n) => SourceToken::Length(n),
+                Tok::Const(id) => SourceToken::Constant(&self.lines.consts[id]),
+                Tok::Blank(id) => SourceToken::Node(id),
+            })
+        })
+    }
+}
+
+/// Inspect a bounded fold with the reference engine. The input contract
+/// of [`super::label_fold`] applies. The callback receives the input and
+/// digest of each scoped blank and nested term hashed during lowering.
+/// Earlier callbacks remain observable if a later step fails.
+///
+/// Use this diagnostic on small inputs. It explores every searched child,
+/// retains the initial partitions and can recurse once per component node.
+/// The two capacity bounds apply to the size and weight of this one fold.
+/// The reference walk uses the engine limit in `limits`, independently
+/// of read credit.
+///
+/// # Errors
+/// Returns a fold admission, source or labelling error as for
+/// [`super::label_fold`]. Returns [`super::ViewError::Storage`] when
+/// the initial partitions cannot be retained.
+pub fn inspect_fold<'a, R: super::FoldRecord>(
+    lines: impl Iterator<Item = super::FoldLine>,
+    records: impl Iterator<Item = R> + Clone,
+    lookup: impl Fn(usize) -> Option<super::FoldTerm<'a>>,
+    limits: super::FoldLabelling,
+    maximum_lines: u64,
+    maximum_bytes: u64,
+    mut hashed: impl FnMut(&[u8], [u8; 32]),
+) -> Result<FoldInspection, super::ViewError<R::Error>> {
+    let mut capacity = super::LabellingCapacity::new(maximum_lines, maximum_bytes);
+    let lines =
+        super::fold_input::lower_fold(lines, records, lookup, limits, &mut capacity, |bytes| {
+            let digest = super::nested::nested_term_digest(bytes);
+            hashed(bytes, digest);
+            digest
+        })?;
+    let mut fresh_cells = Vec::new();
+    let (labelled, _, walk) = walk_with_partitions(
+        &lines,
+        limits.limit.get(),
+        false,
+        false,
+        None,
+        super::view::lift_halt,
+        |runs| {
+            use purrdf_lex::allocation::{Memory, Resident};
+            fresh_cells = Memory::new(&mut Resident)
+                .try_map(runs, |run, memory| {
+                    memory.try_map(run.pair.sides[0].cells.values(), |cell, memory| {
+                        memory.collect(cell.iter().map(|&local| run.comp.nodes[local]))
+                    })
+                })
+                .map_err(super::ViewError::Storage)?;
+            Ok(())
+        },
+    )?;
+    Ok(FoldInspection {
+        lines,
+        labelled,
+        walk: walk.totals(),
+        weight: capacity.total(),
+        fresh_cells,
+    })
+}
+
 /// A top component in local indices.
 pub(crate) struct Comp {
     /// Global node index of each local node.
@@ -1756,20 +1869,41 @@ pub(crate) fn label_walked(
     tracing: bool,
     stop: Option<&dyn StopSignal>,
 ) -> Result<(Labelled, Vec<ComponentTrace>, Walk), Halt> {
+    walk_with_partitions(
+        set,
+        limit,
+        force_search,
+        tracing,
+        stop,
+        std::convert::identity,
+        |_| Ok(()),
+    )
+}
+
+fn walk_with_partitions<E>(
+    set: &LineSet,
+    limit: u64,
+    force_search: bool,
+    tracing: bool,
+    stop: Option<&dyn StopSignal>,
+    lift: fn(Halt) -> E,
+    fresh: impl FnOnce(&[Run<'_>]) -> Result<(), E>,
+) -> Result<(Labelled, Vec<ComponentTrace>, Walk), E> {
     if is_stopped(stop) {
-        return Err(Halt::Stopped);
+        return Err(lift(Halt::Stopped));
     }
     let Prepared {
         comps,
         statics,
         allowance,
         split_charge,
-    } = prepare(set).map_err(Halt::Refused)?;
+    } = prepare(set).map_err(|e| lift(Halt::Refused(e)))?;
     let runs: Vec<Run<'_>> = comps
         .iter()
         .zip(statics)
         .map(|(comp, stat)| Run::new(set, comp, stat, tracing, stop))
         .collect();
+    fresh(&runs)?;
     drive(
         set,
         &comps,
@@ -1780,6 +1914,7 @@ pub(crate) fn label_walked(
         tracing,
         None,
     )
+    .map_err(lift)
     .map(|(assembly, traces, walk)| (assembly.into_labelled(set), traces, walk))
 }
 

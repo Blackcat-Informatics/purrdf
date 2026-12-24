@@ -269,6 +269,7 @@ impl purrdf_hash::error::StructuredError for LoweringRefusal {
 #[derive(Clone, Debug)]
 pub struct LabellingCapacity<'a> {
     lines: u64,
+    input_bytes: u64,
     bytes: u64,
     total: u64,
     /// Whether an input of the read was refused by weight, after which every
@@ -287,6 +288,7 @@ impl<'a> LabellingCapacity<'a> {
     pub const fn new(lines: u64, bytes: u64) -> Self {
         Self {
             lines,
+            input_bytes: u64::MAX,
             bytes,
             total: 0,
             spent: false,
@@ -305,6 +307,26 @@ impl<'a> LabellingCapacity<'a> {
     pub const fn with_credit(mut self, credit: u64, stop: Option<&'a dyn StopSignal>) -> Self {
         self.work = Some((credit, stop));
         self
+    }
+
+    /// Apply stricter per-input line and weight limits within a labelling
+    /// operation. Each input refused by the local weight limit leaves the
+    /// cumulative allowance unchanged. Admitted weights and work debits
+    /// remain charged to the read when the operation returns.
+    pub fn with_input_limits<T>(
+        &mut self,
+        lines: u64,
+        bytes: u64,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let mut local = self.clone();
+        local.lines = local.lines.min(lines);
+        local.input_bytes = local.input_bytes.min(bytes);
+        let result = run(&mut local);
+        self.work = local.work;
+        self.spent = local.spent;
+        self.total = local.total;
+        result
     }
 
     /// The labelling credit still unspent, `None` for a read with no credit.
@@ -373,6 +395,13 @@ impl<'a> LabellingCapacity<'a> {
     }
 
     pub(super) fn admit_exact_weight(&mut self, weight: u128) -> Result<(), LoweringRefusal> {
+        if self.input_bytes < u64::MAX && weight > u128::from(self.input_bytes) {
+            return Err(LoweringRefusal::Weight {
+                weight: u64::try_from(weight).unwrap_or(u64::MAX),
+                total: 0,
+                capacity: self.input_bytes,
+            });
+        }
         match u64::try_from(weight)
             .ok()
             .and_then(|weight| self.total.checked_add(weight))
@@ -1247,7 +1276,7 @@ pub(super) fn finish_nested<E>(
     admitter: &mut Admitter,
     nested: &NestedTerms,
     term_nodes: &[usize],
-    hash: NestedHash,
+    hash: impl FnMut(&[u8]) -> [u8; 32],
     stop: Option<&dyn StopSignal>,
     meter: &mut Option<&mut Meter<'_>>,
 ) -> Result<(), ViewError<E>> {
