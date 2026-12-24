@@ -521,10 +521,18 @@ pub(crate) fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 
 /// The encoding of an IRI leaf.
 pub(crate) fn iri_encoding(value: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(9 + value.len());
-    out.push(TAG_IRI);
-    push_bytes(&mut out, value);
+    let mut out = Vec::new();
+    iri_encoding_into(value, &mut out);
     out
+}
+
+/// Replace the contents of `out` with the encoding of an IRI leaf. A caller
+/// that encodes many leaves keeps one buffer.
+pub(crate) fn iri_encoding_into(value: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(9 + value.len());
+    out.push(TAG_IRI);
+    push_bytes(out, value);
 }
 
 /// The encoding of a literal leaf.
@@ -534,20 +542,35 @@ pub(crate) fn literal_encoding(
     language: Option<&[u8]>,
     direction: Option<Direction>,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(
+    let mut out = Vec::new();
+    literal_encoding_into(lexical, datatype, language, direction, &mut out);
+    out
+}
+
+/// Replace the contents of `out` with the encoding of a literal leaf. A
+/// caller that encodes many leaves keeps one buffer.
+pub(crate) fn literal_encoding_into(
+    lexical: &[u8],
+    datatype: &[u8],
+    language: Option<&[u8]>,
+    direction: Option<Direction>,
+    out: &mut Vec<u8>,
+) {
+    out.clear();
+    out.reserve(
         19 + lexical.len()
             + datatype.len()
             + language.map_or(0, |s| 8 + s.len())
             + usize::from(direction.is_some()),
     );
     out.push(TAG_LITERAL);
-    push_bytes(&mut out, lexical);
-    push_bytes(&mut out, datatype);
+    push_bytes(out, lexical);
+    push_bytes(out, datatype);
     match language {
         None => out.push(TAG_ABSENT),
         Some(language) => {
             out.push(TAG_PRESENT);
-            push_bytes(&mut out, language);
+            push_bytes(out, language);
         }
     }
     match direction {
@@ -560,7 +583,6 @@ pub(crate) fn literal_encoding(
             });
         }
     }
-    out
 }
 
 /// Interns constants and blank nodes while lines are admitted.
@@ -673,9 +695,8 @@ impl Interner {
         out.push(Tok::Len(terms as u64));
     }
 
-    /// The tokens of `line`.
-    pub(crate) fn line(&mut self, line: &Line) -> Vec<Tok> {
-        let mut out = Vec::new();
+    /// Append the tokens of `line` to `out`.
+    pub(crate) fn line(&mut self, line: &Line, out: &mut Vec<Tok>) {
         match line {
             Line::Quad {
                 subject,
@@ -684,10 +705,10 @@ impl Interner {
                 graph,
             } => {
                 out.push(Tok::Tag(Kind::Quad as u8));
-                self.term(subject, &mut out);
-                self.term(predicate, &mut out);
-                self.term(object, &mut out);
-                self.graph(graph.as_ref(), &mut out);
+                self.term(subject, out);
+                self.term(predicate, out);
+                self.term(object, out);
+                self.graph(graph.as_ref(), out);
             }
             Line::ReifierBinding {
                 reifier,
@@ -695,9 +716,9 @@ impl Interner {
                 graph,
             } => {
                 out.push(Tok::Tag(Kind::ReifierBinding as u8));
-                self.term(reifier, &mut out);
-                self.term(triple, &mut out);
-                self.graph(graph.as_ref(), &mut out);
+                self.term(reifier, out);
+                self.term(triple, out);
+                self.graph(graph.as_ref(), out);
             }
             Line::Annotation {
                 count,
@@ -708,23 +729,22 @@ impl Interner {
             } => {
                 out.push(Tok::Tag(Kind::Annotation as u8));
                 out.push(Tok::Count(*count));
-                self.term(reifier, &mut out);
-                self.term(predicate, &mut out);
-                self.term(object, &mut out);
-                self.graph(graph.as_ref(), &mut out);
+                self.term(reifier, out);
+                self.term(predicate, out);
+                self.term(object, out);
+                self.graph(graph.as_ref(), out);
             }
             Line::EmptyGraph(term) => {
                 out.push(Tok::Tag(Kind::EmptyGraph as u8));
-                self.term(term, &mut out);
+                self.term(term, out);
             }
             Line::Record { payload, terms } => {
-                self.record_head(payload, terms.len(), &mut out);
+                self.record_head(payload, terms.len(), out);
                 for term in terms {
-                    self.term(term, &mut out);
+                    self.term(term, out);
                 }
             }
         }
-        out
     }
 }
 
@@ -783,8 +803,9 @@ impl Admitter {
         self.input = Some(self.input.map_or(reason, |r| r.min(reason)));
     }
 
-    /// Store `tokens` as the next line.
-    pub(crate) fn push(&mut self, tokens: Vec<Tok>, facts: Facts) {
+    /// Store `tokens` as the next line, in one allocation of their length. A
+    /// caller that lowers many lines keeps one token buffer.
+    pub(crate) fn push(&mut self, tokens: &[Tok], facts: Facts) {
         if !facts.slots_ok {
             self.note(InputReason::Slot);
         }
@@ -796,7 +817,7 @@ impl Admitter {
         }
         use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
         let mut hasher = crate::hash::FastHasher::new().build_hasher();
-        for token in uncounted(&tokens) {
+        for token in uncounted(tokens) {
             token.hash(&mut hasher);
         }
         let hash = hasher.finish();
@@ -804,7 +825,7 @@ impl Admitter {
         if self
             .seen
             .find(hash, |&(h, i)| {
-                h == hash && uncounted(&lines[i]).eq(uncounted(&tokens))
+                h == hash && uncounted(&lines[i]).eq(uncounted(tokens))
             })
             .is_some()
         {
@@ -815,7 +836,7 @@ impl Admitter {
         }
         self.carried.extend(facts.carried);
         self.empties.extend(facts.held);
-        self.interner.set.lines.push(tokens.into_boxed_slice());
+        self.interner.set.lines.push(tokens.into());
     }
 
     /// The refusal reasons of W1 to W5 and the admitted set.
@@ -856,6 +877,7 @@ impl Admitter {
 /// Admit `lines`: intern them and check W1 to W5.
 pub(crate) fn admit<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Admission {
     let mut admitter = Admitter::default();
+    let mut tokens = Vec::new();
     for line in lines {
         let iri = |t: &Term| matches!(t, Term::Iri(_));
         let slots_ok = match line {
@@ -865,7 +887,8 @@ pub(crate) fn admit<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Admission 
             Line::EmptyGraph(_) | Line::Record { .. } => true,
         };
         let zero_count = matches!(line, Line::Annotation { count: 0, .. });
-        let tokens = admitter.interner.line(line);
+        tokens.clear();
+        admitter.interner.line(line, &mut tokens);
         let graph_tokens = |term: &Term, interner: &mut Interner| {
             let mut out = Vec::new();
             interner.term(term, &mut out);
@@ -886,7 +909,7 @@ pub(crate) fn admit<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Admission 
             | Line::Record { .. } => (None, None),
         };
         admitter.push(
-            tokens,
+            &tokens,
             Facts {
                 slots_ok,
                 zero_count,

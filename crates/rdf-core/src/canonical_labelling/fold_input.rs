@@ -415,6 +415,7 @@ pub(super) fn lower_fold<'a, R: FoldRecord>(
         term_nodes: Vec::new(),
         nested_ids: FastMap::default(),
         leaves: FastMap::default(),
+        tokens: Vec::new(),
     };
     for line in measured_lines {
         lower.line(line)?;
@@ -451,6 +452,8 @@ struct Lower<'a> {
     term_nodes: Vec<usize>,
     nested_ids: FastMap<usize, usize>,
     leaves: FastMap<usize, Part>,
+    /// The tokens of the line being lowered, reused for every line.
+    tokens: Vec<Tok>,
 }
 
 impl<'a> Lower<'a> {
@@ -491,12 +494,12 @@ impl<'a> Lower<'a> {
             {
                 return Err(slot_error());
             }
-            let mut tokens = Vec::new();
+            let mut tokens = Vec::with_capacity(3 + body.len());
             self.admitter
                 .interner
                 .record_head(&payload.bytes, end - start, &mut tokens);
             tokens.append(&mut body);
-            self.admitter.push(tokens, facts(None, None, true, false));
+            self.admitter.push(&tokens, facts(None, None, true, false));
             start = end;
         }
         if records.next().is_some() {
@@ -621,7 +624,11 @@ impl<'a> Lower<'a> {
 
     fn line<E>(&mut self, line: FoldLine) -> Result<(), ViewError<E>> {
         let (kind, ids, count, graph) = line.parts();
-        let mut tokens = vec![Tok::Tag(kind as u8)];
+        // One token buffer serves every line; a line that fails leaves it
+        // out, and no line follows a failure.
+        let mut tokens = std::mem::take(&mut self.tokens);
+        tokens.clear();
+        tokens.push(Tok::Tag(kind as u8));
         tokens.extend(count.map(Tok::Count));
         let mut slots_ok = true;
         let mut held = None;
@@ -651,7 +658,8 @@ impl<'a> Lower<'a> {
             None
         };
         self.admitter
-            .push(tokens, facts(held, carried, slots_ok, count == Some(0)));
+            .push(&tokens, facts(held, carried, slots_ok, count == Some(0)));
+        self.tokens = tokens;
         Ok(())
     }
 }
