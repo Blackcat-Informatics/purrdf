@@ -2656,11 +2656,10 @@ impl PreparedValidator {
         let admitted =
             admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
         // The rules entailment regime applies to every validation this binding answers.
-        let data = match entailed_for_validation(&data, admitted, original)? {
-            Some(entailed) => entailed,
-            None => data,
-        };
-        let data = match with_shapes_graph_subclasses(&data, &shapes)? {
+        let entailed = entailed_for_validation(&data, admitted, original)?;
+        let limits = validation_view_limits(entailed.is_some());
+        let data = entailed.unwrap_or(data);
+        let data = match with_shapes_graph_subclasses(&data, &shapes, limits)? {
             Some(supplemented) => supplemented,
             None => data,
         };
@@ -3261,10 +3260,10 @@ impl PreparedValidator {
         &self,
         delta: &::purrdf_rdf::ir::DeltaDatasetView,
     ) -> Result<FocusExpansion, crate::report::CompleteValidationError> {
-        // The rules entailment regime replaces the bound data with the entailed dataset
-        // (`entailed_for_validation`), which carries no mutation snapshot, and a rule
-        // derives triples from any read the rules make, so no bounded superset exists:
-        // the opaque-construct route, with the true reason.
+        // The rules entailment regime replaces the bound data with the entailed data
+        // (`entailed_for_validation`), whose delta is the inferred triples and not the
+        // caller's change, and a rule derives triples from any read the rules make, so
+        // no bounded superset exists: the opaque-construct route, with the true reason.
         if self.shapes.rules.entailment || !self.shapes.rules.entailment_rule_sets.is_empty() {
             return Ok(FocusExpansion::Everything {
                 reason: "rules entailment",
@@ -4042,8 +4041,9 @@ where
     }
     let admitted = admit_validation_model_law(shapes, &lowered, false)?;
     let entailed = entailed_for_validation(data, admitted, None)?;
+    let limits = validation_view_limits(entailed.is_some());
     let data = entailed.as_ref().unwrap_or(data);
-    match with_shapes_graph_subclasses(data, shapes)? {
+    match with_shapes_graph_subclasses(data, shapes, limits)? {
         Some(supplemented) => {
             validate_data_with_focus_filter(&supplemented, shapes, lowered, include_focus)
         }
@@ -4111,6 +4111,10 @@ pub(crate) fn validate_dataset_as_document(
 /// entailed data keeps `data`'s shapes-graph exposure, so a SHACL-SPARQL constraint
 /// sees exactly what it would have seen without the regime.
 ///
+/// The entailed data is `data`'s Core graph, shared and not copied, with the inferred
+/// triples as a delta over it; its views are admitted under
+/// [`crate::rules::overlay_limits`].
+///
 /// # Errors
 ///
 /// A rules-engine failure: validation of a graph whose rules could not be executed
@@ -4135,7 +4139,7 @@ fn entailed_for_validation(
         crate::rules::RuleOptions::default()
             .with_rule_sets(shapes.rules.entailment_rule_sets.iter().cloned())
     };
-    let entailed = crate::rules::infer_from(
+    let entailed = crate::rules::infer_from::<::purrdf_rdf::ir::DeltaDatasetView>(
         data,
         admitted,
         &options,
@@ -4144,7 +4148,33 @@ fn entailed_for_validation(
     )
     .map(|inference| Arc::clone(inference.dataset()))
     .map_err(|error| ShapesError::RulesEntailment(Box::new(error)))?;
-    build_projected_data(entailed, shapes, data.shapes_graph_iri()).map(Some)
+    // The reads `build_projected_data` gives a frozen dataset: the Core view leaves the
+    // statement layer out, and SPARQL sees the shapes graph beside the default graph.
+    let limits = crate::rules::overlay_limits();
+    let core = Arc::new(ShaclDatasetView::delta(
+        Arc::clone(&entailed),
+        false,
+        limits,
+    )?);
+    let (sparql, graph) = build_sparql_view(
+        ::purrdf_rdf::ir::CompositeSource::from_delta(entailed)
+            .with_graph_placement(::purrdf_rdf::ir::GraphPlacement::Default),
+        Arc::clone(&core),
+        shapes,
+        data.shapes_graph_iri(),
+        limits,
+    )?;
+    Ok(Some(ShaclData::from_views(core, sparql, graph)))
+}
+
+/// The view ceilings of the data validation reads: [`crate::rules::overlay_limits`]
+/// over the entailed data of the rules entailment regime, the defaults otherwise.
+fn validation_view_limits(entailed: bool) -> ::purrdf_rdf::ir::ViewLimits {
+    if entailed {
+        crate::rules::overlay_limits()
+    } else {
+        ::purrdf_rdf::ir::ViewLimits::default()
+    }
 }
 
 /// The data graph validation reads under SHACL 1.2 Core §6.3's
@@ -4158,13 +4188,14 @@ fn entailed_for_validation(
 /// "The rdf:type triples are always expected to be in the data graph."
 ///
 /// # Errors
-/// The supplemented views exceed the default view limits.
+/// The supplemented views exceed `limits`.
 pub(crate) fn with_shapes_graph_subclasses(
     data: &ShaclData,
     shapes: &Shapes,
+    limits: ::purrdf_rdf::ir::ViewLimits,
 ) -> Result<Option<ShaclData>, ShapesError> {
     request_subclasses(shapes)
-        .map(|supplement| supplement.apply(data))
+        .map(|supplement| supplement.apply(data, limits))
         .transpose()
 }
 

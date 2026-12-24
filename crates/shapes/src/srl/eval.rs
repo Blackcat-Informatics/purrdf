@@ -23,16 +23,28 @@
 //! active query graph" — built anew only when the model has changed since the last one,
 //! so every rule of one concurrently executed group reads one view.
 //!
-//! Within a layer the evaluation graph only grows, so a new view is the last one plus
-//! the triples committed since: a delta over the last COMPACTED view, frozen on its own
-//! and read together with it. The view is compacted — rebuilt whole — when a retraction
-//! rebuilt the store, when a new triple is a reifier declaration or mentions a blank node
-//! (a delta cannot move an earlier triple into a reifier's annotations, and a compacted
-//! view is where a blank node keeps its label), and by the rent-or-buy rule: once the
-//! deltas frozen since the last compaction have cost, in term bytes, as much as the
-//! store holds. Every view reads the same triples a rebuilt one would; only what an
-//! iteration pays for it changes — the size of what the iteration added, not of the
-//! graph.
+//! A view is the base graph, shared and never copied, with the triples the evaluation
+//! added as a delta over it: a small dataset frozen on its own and read together with
+//! the base. Within a layer the evaluation graph only grows, so a new view is the last
+//! one with the triples committed since added to its delta. The delta is rebuilt from
+//! the store, every added triple put in its layer again, when a retraction rebuilt the
+//! store and when a new triple is a reifier declaration or mentions a blank node (a
+//! reifier declaration moves the earlier triples about its subject into its
+//! annotations). By the rent-or-buy rule, once the deltas frozen over one base have
+//! cost, in term bytes, as much as the store holds, the base and the delta are frozen
+//! together into the base of the deltas that follow. Every view reads the same triples
+//! a graph rebuilt whole would; only what an iteration pays for it changes — the size
+//! of what the evaluation added, not of the graph.
+//!
+//! The delta keeps the term numbering of the base graph, where a graph rebuilt whole
+//! numbers its terms again, and the solutions of a query follow that numbering. So the
+//! base graph is shared only when every SHACL rule of the set answers by the graph as a
+//! set of triples ([`rules::answers_by_set`]). A rule set with a rule that answers by
+//! the order of its solutions — it mints blank nodes, whose labels count the solutions,
+//! or selects by `LIMIT`, `SAMPLE` or another order the triples do not fix — or with a
+//! shape that finds its focus nodes by a query, a node expression or a condition, reads
+//! a frozen copy of the base graph and the added triples at each rebuild, with the
+//! delta over that copy.
 //!
 //! # Re-executing a shape rule
 //!
@@ -65,7 +77,7 @@
 //! than running into the join-step limit — or, with that raised, for minutes.
 
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -319,7 +331,7 @@ pub(crate) fn evaluate_with(
 ) -> Result<Inference, rules::RulesError> {
     let admitted = GrammarAdmittedShapes::admit(shapes).map_err(rules::RulesError::Shapes)?;
     crate::profile::Request::run_rules(shapes, || {
-        match evaluate_from(set, data, admitted, options, reexecution, stop, None) {
+        match evaluate_from::<RdfDataset>(set, data, admitted, options, reexecution, stop, None) {
             // Give dated query and resource errors the original rule coordinates.
             Err(rules::RulesError::Execution(execution)) => {
                 Err(crate::error::ShapesError::RuleExecution(execution).into())
@@ -337,8 +349,9 @@ pub(crate) fn evaluate_with(
 }
 
 /// The prepared data supplies the growing default graph. A raw original, when
-/// retained by the caller, is independent of that projection.
-pub(crate) fn evaluate_from(
+/// retained by the caller, is independent of that projection. The carrier `D` says
+/// how the base graph and the inferred triples are published together.
+pub(crate) fn evaluate_from<D: rules::Entailed>(
     set: &RuleSet<'_>,
     data: &ShaclData,
     admitted: GrammarAdmittedShapes<'_>,
@@ -346,8 +359,8 @@ pub(crate) fn evaluate_from(
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
     original: Option<&RdfDataset>,
-) -> Result<Inference, rules::RulesError> {
-    evaluate_shape::<4, RdfDataset, _, _>(set, admitted, options, reexecution, stop, || {
+) -> Result<Inference<D>, rules::RulesError> {
+    evaluate_shape::<4, D, _, _>(set, admitted, options, reexecution, stop, || {
         let base = data.core_arc()?;
         Ok(PreparedRuleSource {
             data: Some(data),
@@ -364,9 +377,7 @@ pub(crate) fn evaluate_from(
                     move |inferred: &[[Term; 3]],
                           sources: &[[Term; 3]],
                           reifiers: &FastSet<Term>| {
-                        let mut builder = RdfDatasetBuilder::new();
-                        rules::push_projection(&mut builder, base.as_ref())?;
-                        rules::publish_inference(builder, inferred, sources, reifiers)
+                        D::entail(&base, inferred, sources, reifiers)
                     },
                 )
             },
@@ -639,6 +650,8 @@ where
             callback_failure: Cell::default(),
             base,
             original,
+            sparql_base: OnceCell::new(),
+            by_set: OnceCell::new(),
             base_rows,
             base_reifies,
             shapes: admitted,
@@ -1099,8 +1112,8 @@ impl Codec {
     }
 }
 
-/// The evaluation graph as the SHACL rules read it: the last compacted view with the
-/// triples committed since as a delta over it ([`Engine::view`]).
+/// The evaluation graph as the SHACL rules read it: a frozen base with the triples
+/// added to it as a delta over it ([`Engine::view`]).
 struct LiveView {
     /// The store generation the view was built at.
     generation: u64,
@@ -1108,9 +1121,9 @@ struct LiveView {
     rows: u64,
     /// The surface bytes of the triples in the delta.
     delta_bytes: usize,
-    /// The surface bytes every extension since the last compaction re-froze.
+    /// The surface bytes of every delta frozen over this view's base.
     spent: usize,
-    /// The Core graph: the compacted view plus the delta.
+    /// The Core graph: the base plus the delta.
     core: MutableDataset,
     /// The SPARQL dataset including any named shapes or base graph; `None` when
     /// it is the same as the Core graph.
@@ -1120,8 +1133,8 @@ struct LiveView {
 }
 
 impl LiveView {
-    /// A view with no delta over the compacted `core` and `sparql` datasets.
-    fn compacted<const N: usize>(
+    /// A view with no delta over the frozen `core` and `sparql` datasets.
+    fn frozen<const N: usize>(
         generation: u64,
         rows: u64,
         core: Arc<RdfDataset>,
@@ -1141,7 +1154,7 @@ impl LiveView {
             engine
                 .class_supplement
                 .as_deref()
-                .map(|supplement| supplement.apply(&data))
+                .map(|supplement| supplement.apply(&data, rules::overlay_limits()))
                 .transpose()?
                 .unwrap_or(data),
         );
@@ -1157,11 +1170,11 @@ impl LiveView {
     }
 }
 
-/// The store term bytes below which [`Engine::view`] never compacts on account of the
-/// delta's cost: a small store is cheap to rebuild, and a small delta cheap to freeze.
-const COMPACTION_FLOOR_BYTES: usize = 1 << 16;
+/// The store term bytes below which [`Engine::view`] never folds a delta into its base
+/// on account of the delta's cost: a small delta is cheap to freeze again.
+const FOLD_FLOOR_BYTES: usize = 1 << 16;
 
-/// The surface bytes of `term`, the unit a view extension and a compaction are costed in.
+/// The surface bytes of `term`, the unit a view extension and a fold are costed in.
 fn term_bytes(term: &Term) -> usize {
     match term {
         Term::NamedNode(node) => node.as_str().len(),
@@ -1188,6 +1201,15 @@ struct Engine<'r, 'a, const N: usize> {
     base: Option<Arc<RdfDataset>>,
     /// The raw input before projection, when the caller supplied one.
     original: Option<rules::OriginalRuleBase<'a>>,
+    /// The base of the SPARQL dataset a rule queries: the initial Core graph, with the
+    /// shapes graph and the original base graph as named graphs where the rules see
+    /// them. Built on the first view and shared by every later one; it is the initial
+    /// Core graph itself when the rules see neither.
+    sparql_base: OnceCell<Arc<RdfDataset>>,
+    /// Whether every SHACL rule of the set answers by the evaluation graph as a set of
+    /// triples ([`rules::answers_by_set`]), decided at the first view: such a rule set
+    /// reads the base graph with a delta over it, any other one a frozen copy.
+    by_set: OnceCell<bool>,
     /// The append boundary of the base graph in the store: every row below it is a base
     /// triple or its mirror. No base row is ever retracted, so every live row from it on
     /// was added by the evaluation.
@@ -1329,12 +1351,12 @@ where
     /// SHACL rule reads".
     ///
     /// The view is extended rather than rebuilt when the store has only grown since the
-    /// last one, by triples that change no triple's layer: a delta over the last
-    /// compacted view, holding every triple committed since. The view is compacted — rebuilt
-    /// from the whole store — after a retraction, when a new triple is
-    /// an `r rdf:reifies t` declaration or mentions a blank node (whose identity the
-    /// compacted view keeps by label), and once re-freezing the delta has cost as much as
-    /// a compaction would.
+    /// last one, by triples that change no triple's layer: its delta gains the triples
+    /// committed since. The delta is rebuilt from the whole store ([`Self::rebuild`])
+    /// after a retraction, and when a new triple is an `r rdf:reifies t` declaration or
+    /// mentions a blank node: the points at which the layer of every added triple is
+    /// decided again. Once re-freezing the delta has cost as much as freezing the whole
+    /// graph would, the delta is folded into its base ([`Self::extend`]).
     fn view(&self, model: &RuleStore<N>) -> Result<Rc<ShaclData>, crate::error::ShapesError> {
         let generation = self.generation.get();
         let rows = model.row_slots();
@@ -1354,14 +1376,40 @@ where
                 return Ok(data);
             }
         }
-        let view = self.compact(model, generation)?;
+        let view = self.rebuild(model, generation)?;
         let data = Rc::clone(&view.data);
         *live = Some(view);
         Ok(data)
     }
 
-    /// The evaluation graph rebuilt from the whole store.
-    fn compact(
+    /// Whether the rules read the base graph shared, with a delta over it — see the
+    /// [module docs](self), "The graph a SHACL rule reads". Decided once, where the
+    /// rules execute, because a rule's read set follows the parser options in scope.
+    fn shares_base(&self) -> Result<bool, crate::error::ShapesError> {
+        if let Some(known) = self.by_set.get() {
+            return Ok(*known);
+        }
+        let mut by_set = true;
+        for implementation in self.guards.values() {
+            if let GuardImpl::Producer(producer) = implementation
+                && !rules::answers_by_set(producer.rule, &producer.shapes)?
+            {
+                by_set = false;
+                break;
+            }
+        }
+        Ok(*self.by_set.get_or_init(|| by_set))
+    }
+
+    /// The evaluation graph rebuilt from the whole store: the base graph, shared and
+    /// not copied, with every triple the evaluation added as a delta over it, each in
+    /// the layer the reifiers of the whole graph put it in.
+    ///
+    /// A rule set that does not answer by the graph as a set ([`Self::shares_base`])
+    /// reads one frozen dataset of the base graph and the added triples instead: the
+    /// graph rebuilt whole. So does the full re-execution, which the delta is proven
+    /// against.
+    fn rebuild(
         &self,
         model: &RuleStore<N>,
         generation: u64,
@@ -1369,30 +1417,101 @@ where
         let added = self.added_facts(model)?;
         let mut reifiers = rules::reifier_subjects(added.iter());
         reifiers.extend(self.base_reifiers().cloned());
-        let mut builder = RdfDatasetBuilder::new();
         let base = self.base.as_ref().ok_or_else(|| {
             crate::error::ShapesError::from(
                 "internal error: a parsed SPARQL RL program cannot contain a SHACL producer",
             )
         })?;
-        rules::push_projection(&mut builder, base.as_ref())?;
-        for triple in &added {
-            rules::push_fact(&mut builder, triple, &reifiers)?;
+        let rows = model.row_slots();
+        if self.reexecution == Reexecution::Full || !self.shares_base()? {
+            let core = <RdfDataset as rules::Entailed>::entail(base, &added, &[], &reifiers)?;
+            let sparql = self.round_base(&core, base)?;
+            return LiveView::frozen(generation, rows, core, sparql, self);
         }
-        let core = builder.freeze().map_err(crate::error::ShapesError::from)?;
-        let sparql = rules::build_round_base(
-            &core,
+        let sparql_base = match self.sparql_base.get() {
+            Some(built) => Arc::clone(built),
+            None => {
+                let built = self.round_base(base, base)?;
+                Arc::clone(self.sparql_base.get_or_init(|| built))
+            }
+        };
+        let over = |under: &Arc<RdfDataset>| -> Result<MutableDataset, crate::error::ShapesError> {
+            let mut overlay = MutableDataset::new(Arc::clone(under));
+            for triple in &added {
+                rules::push_fact(&mut overlay, triple, &reifiers)?;
+            }
+            Ok(overlay)
+        };
+        let core = over(base)?;
+        let sparql = if Arc::ptr_eq(base, &sparql_base) {
+            None
+        } else {
+            Some(over(&sparql_base)?)
+        };
+        // Freezing the delta costs what its triples hold, as an extension's does.
+        let delta_bytes = added.iter().flatten().map(term_bytes).sum::<usize>();
+        let data = self.snapshot(&core, sparql.as_ref())?;
+        Ok(LiveView {
+            generation,
+            rows,
+            delta_bytes,
+            spent: delta_bytes,
+            core,
+            sparql,
+            data,
+        })
+    }
+
+    /// The rule query dataset over `round` as its default graph
+    /// ([`rules::build_round_base`]); `round` itself when the rules see no named graph.
+    fn round_base(
+        &self,
+        round: &Arc<RdfDataset>,
+        base: &Arc<RdfDataset>,
+    ) -> Result<Arc<RdfDataset>, crate::error::ShapesError> {
+        rules::build_round_base(
+            round,
             self.original
                 .unwrap_or(rules::OriginalRuleBase::Dataset(base)),
             self.shapes.shapes(),
             self.shapes_graph_iri.as_deref(),
             self.dataset_law,
-        )?;
-        LiveView::compacted(generation, model.row_slots(), core, sparql, self)
+        )
+    }
+
+    /// `core` and `sparql` as SHACL data: each its base with its delta frozen over it.
+    fn snapshot(
+        &self,
+        core: &MutableDataset,
+        sparql: Option<&MutableDataset>,
+    ) -> Result<Rc<ShaclData>, crate::error::ShapesError> {
+        let limits = rules::overlay_limits();
+        let view =
+            |dataset: &MutableDataset| -> Result<Arc<ShaclDatasetView>, crate::error::ShapesError> {
+                let delta = dataset
+                    .snapshot_view_with_limits(limits)
+                    .map_err(crate::error::ShapesError::from)?;
+                ShaclDatasetView::delta(Arc::new(delta), false, limits)
+                    .map(Arc::new)
+                    .map_err(crate::error::ShapesError::from)
+            };
+        let core = view(core)?;
+        let sparql = match sparql {
+            Some(sparql) => view(sparql)?,
+            None => Arc::clone(&core),
+        };
+        let data = ShaclData::from_views(core, sparql, self.shapes_graph_iri.clone());
+        Ok(Rc::new(
+            self.class_supplement
+                .as_deref()
+                .map(|supplement| supplement.apply(&data, limits))
+                .transpose()?
+                .unwrap_or(data),
+        ))
     }
 
     /// `view` extended by the store rows committed since it was built, or `None` when
-    /// they call for a compaction (see [`Self::view`]).
+    /// they call for a rebuild (see [`Self::view`]).
     fn extend(
         &self,
         view: &mut LiveView,
@@ -1408,13 +1527,14 @@ where
         {
             return Ok(None);
         }
-        // Each extension re-freezes the whole delta; a compaction re-freezes the whole
-        // store. Once the extensions since the last compaction have cost as much as one
-        // more would, compact instead: the rent-or-buy rule, which keeps the total within
-        // twice the cheaper of the two strategies' costs whatever rate the graph grows at.
+        // Each extension re-freezes the whole delta; folding the delta into its base
+        // re-freezes the whole store. Once the deltas frozen since the last fold have cost
+        // as much as a fold would, fold instead: the rent-or-buy rule, which keeps the total
+        // within twice the cheaper of the two strategies' costs whatever rate the graph
+        // grows at.
         let delta_bytes =
             view.delta_bytes + triples.iter().flatten().map(term_bytes).sum::<usize>();
-        let compact = view.spent + delta_bytes > model.term_bytes().max(COMPACTION_FLOOR_BYTES);
+        let fold = view.spent + delta_bytes > model.term_bytes().max(FOLD_FLOOR_BYTES);
         for [subject, predicate, object] in &triples {
             let quad = ::purrdf_rdf::QuadValues::triple(
                 subject.to_term_value(),
@@ -1427,48 +1547,26 @@ where
             }
         }
         view.rows = rows;
-        if compact {
-            // The delta holds no triple whose layer a compaction would change, so
-            // freezing the base and the delta together is the compaction.
+        if fold {
+            // The delta holds every triple in the layer it reads from, so freezing the
+            // base and the delta together changes no triple's layer.
+            let limits = rules::overlay_limits();
             let core = view
                 .core
-                .freeze()
+                .freeze_with_limits(limits)
                 .map_err(crate::error::ShapesError::from)?;
             let sparql = match &view.sparql {
-                Some(sparql) => sparql.freeze().map_err(crate::error::ShapesError::from)?,
+                Some(sparql) => sparql
+                    .freeze_with_limits(limits)
+                    .map_err(crate::error::ShapesError::from)?,
                 None => Arc::clone(&core),
             };
-            *view = LiveView::compacted(view.generation, rows, core, sparql, self)?;
+            *view = LiveView::frozen(view.generation, rows, core, sparql, self)?;
             return Ok(Some(Rc::clone(&view.data)));
         }
         view.delta_bytes = delta_bytes;
         view.spent += delta_bytes;
-        let snapshot =
-            |dataset: &MutableDataset| -> Result<Arc<ShaclDatasetView>, crate::error::ShapesError> {
-                let delta = dataset
-                    .snapshot_view()
-                    .map_err(crate::error::ShapesError::from)?;
-                ShaclDatasetView::delta(
-                    Arc::new(delta),
-                    false,
-                    ::purrdf_rdf::ir::ViewLimits::default(),
-                )
-                .map(Arc::new)
-                .map_err(crate::error::ShapesError::from)
-            };
-        let core = snapshot(&view.core)?;
-        let sparql = match &view.sparql {
-            Some(sparql) => snapshot(sparql)?,
-            None => Arc::clone(&core),
-        };
-        let data = ShaclData::from_views(core, sparql, self.shapes_graph_iri.clone());
-        view.data = Rc::new(
-            self.class_supplement
-                .as_deref()
-                .map(|supplement| supplement.apply(&data))
-                .transpose()?
-                .unwrap_or(data),
-        );
+        view.data = self.snapshot(&view.core, view.sparql.as_ref())?;
         Ok(Some(Rc::clone(&view.data)))
     }
 
