@@ -684,6 +684,29 @@ fn cli_rules_check() {
     );
     assert_eq!(code(&anonymous), 1, "{}", stderr(&anonymous));
     assert!(stderr(&anonymous).contains("no --import pair"));
+    let public_root = format!("https://example.org/root.srl={root}");
+    let public_child = format!("https://example.org/child.srl={child}");
+    let wrapper = "IMPORTS <https://example.org/root.srl>";
+    let named = write_file(dir.path(), "wrapper.srl", wrapper);
+    for input in ["-", named.as_str()] {
+        let args = [
+            "rules",
+            "--srl",
+            input,
+            "--import",
+            &public_root,
+            "--import",
+            &public_child,
+            "--check",
+        ];
+        let result = if input == "-" {
+            support::pipe(&args, wrapper)
+        } else {
+            run(&args)
+        };
+        assert_eq!(code(&result), 0, "{}", stderr(&result));
+        assert!(stdout(&result).contains("2 imported rule sets"));
+    }
     let grouped = write_file(
         dir.path(),
         "group.srl",

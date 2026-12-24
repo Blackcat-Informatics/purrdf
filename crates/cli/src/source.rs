@@ -216,7 +216,13 @@ pub(crate) fn read_bytes(path: &str) -> Result<Vec<u8>, CliError> {
 /// basic graph pattern): there is no format to resolve, and the text goes to its own
 /// parser exactly as written.
 pub(crate) fn read_text(path: &str, what: &str) -> Result<String, CliError> {
-    let bytes = read_bytes(path)?;
+    read_text_at(path, path, what)
+}
+
+/// Read the resolved filename while using the supplied name for transport
+/// detection and diagnostics.
+pub(crate) fn read_text_at(resolved: &str, path: &str, what: &str) -> Result<String, CliError> {
+    let bytes = decode_bytes(read_raw_bytes(resolved)?, path, TransportPolicy::Detect)?;
     String::from_utf8(bytes)
         .map_err(|error| CliError::Runtime(format!("{what} {path}: not UTF-8 text: {error}")))
 }
@@ -226,7 +232,10 @@ pub(crate) fn read_bytes_with_transport(
     path: &str,
     policy: TransportPolicy,
 ) -> Result<Vec<u8>, CliError> {
-    let raw = read_raw_bytes(path)?;
+    decode_bytes(read_raw_bytes(path)?, path, policy)
+}
+
+fn decode_bytes(raw: Vec<u8>, path: &str, policy: TransportPolicy) -> Result<Vec<u8>, CliError> {
     let encoding = match policy {
         TransportPolicy::Verbatim => None,
         TransportPolicy::Detect => detect_transport(&raw, transport_name(path)),

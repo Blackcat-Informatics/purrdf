@@ -65,31 +65,48 @@ impl Tracked {
         Ok(paths)
     }
 
-    pub(super) fn includes(&self, path: &str, file: &syn::File, findings: &mut Vec<String>) {
+    pub(super) fn includes(
+        &self,
+        path: &str,
+        file: &syn::File,
+        scopes: &source::FileScopes,
+        findings: &mut Vec<String>,
+    ) {
         let directory = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
         let package = directory
             .ancestors()
             .find(|p| p.to_str().is_some_and(|dir| self.manifests.contains(dir)));
-        Includes {
-            path,
-            directory: directory.to_string_lossy().into_owned(),
-            package,
-            findings,
+        for (base, scope) in scopes {
+            Includes {
+                path,
+                scope: scope.clone(),
+                directory: base.clone(),
+                explicit_base: directory.to_str(),
+                package,
+                findings,
+            }
+            .visit_file(file);
         }
-        .visit_file(file);
     }
 }
 
 struct Includes<'a> {
     path: &'a str,
+    scope: source::ModuleScope,
     directory: String,
+    explicit_base: Option<&'a str>,
     package: Option<&'a Path>,
     findings: &'a mut Vec<String>,
 }
 
 impl Visit<'_> for Includes<'_> {
     fn visit_item_mod(&mut self, item: &syn::ItemMod) {
-        let paths = match source::module_paths(&self.directory, &self.directory, item, self.path) {
+        let paths = match self.scope.module_paths(
+            &self.directory,
+            self.explicit_base.unwrap_or(&self.directory),
+            item,
+            self.path,
+        ) {
             Ok(directory) => directory,
             Err(error) => {
                 self.findings.push(format!(
@@ -100,7 +117,12 @@ impl Visit<'_> for Includes<'_> {
                 return;
             }
         };
-        for (directory, explicit) in paths {
+        for source::ModulePath {
+            directory,
+            explicit,
+            scope,
+        } in paths
+        {
             if explicit
                 && !self
                     .package
@@ -115,9 +137,13 @@ impl Visit<'_> for Includes<'_> {
             }
             if let Some((_, items)) = &item.content {
                 let outer = std::mem::replace(&mut self.directory, directory);
+                let enclosing = std::mem::replace(&mut self.scope, scope);
+                let base = self.explicit_base.take();
                 for child in items {
                     self.visit_item(child);
                 }
+                self.scope = enclosing;
+                self.explicit_base = base;
                 self.directory = outer;
             }
         }

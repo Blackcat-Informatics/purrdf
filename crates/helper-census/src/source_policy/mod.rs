@@ -20,7 +20,7 @@ mod storage;
 
 use crate::{
     ledger::Ledger,
-    source::{Discovery, Disk, Tree, Workspace},
+    source::{Discovery, Disk, FileScopes, ModuleScope, Tree, Workspace},
 };
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
@@ -44,7 +44,12 @@ struct Policy<'a> {
 }
 
 impl Policy<'_> {
-    fn scan(&mut self, path: &str, file: &syn::File) -> Result<(), Discovery> {
+    fn scan(
+        &mut self,
+        path: &str,
+        file: &syn::File,
+        origins: Option<FileScopes>,
+    ) -> Result<(), Discovery> {
         if !self.files.insert(path.to_owned()) {
             return Err(Discovery::Invalid {
                 path: path.into(),
@@ -52,10 +57,26 @@ impl Policy<'_> {
             });
         }
         if self.tracked.sources.remove(path) {
-            self.domains.scan(path, file)?;
+            // Tracked sources outside the declared module graph are still
+            // checked. Only those files start without a parent condition.
+            let scopes = if let Some(scopes) = origins {
+                scopes
+            } else if let Some(scope) = ModuleScope::default().with_attrs(path, &file.attrs)? {
+                let (dir, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+                let directory = if matches!(leaf, "lib.rs" | "main.rs" | "mod.rs") {
+                    dir
+                } else {
+                    path.trim_end_matches(".rs")
+                };
+                FileScopes::from([(directory.into(), scope)])
+            } else {
+                FileScopes::new()
+            };
             if self.selected.contains(SHARED) {
-                self.tracked.includes(path, file, &mut self.findings);
+                self.tracked
+                    .includes(path, file, &scopes, &mut self.findings);
             }
+            self.domains.scan(path, file, scopes)?;
         }
         if !path
             .split('/')
@@ -100,7 +121,7 @@ impl Policy<'_> {
                     || self.selected.contains(REWINDS) && storage::rewind_source(&path))
             {
                 let source = workspace.counts.parse(&path, tree.read_source(&path)?)?;
-                self.scan(&path, &source.syntax)?;
+                self.scan(&path, &source.syntax, None)?;
             }
         }
         Ok(())
@@ -156,10 +177,11 @@ pub(crate) fn run(
         files: BTreeSet::new(),
         findings: Vec::new(),
     };
-    let mut workspace =
-        Workspace::inspect(tree, policy.selected.contains(SHARED), &mut |path, file| {
-            policy.scan(path, file)
-        })?;
+    let mut workspace = Workspace::inspect(
+        tree,
+        policy.selected.contains(SHARED),
+        &mut |path, file, scopes| policy.scan(path, file, scopes),
+    )?;
     policy.findings.append(&mut workspace.errors);
     policy.extra(tree, "", &mut workspace)?;
     policy.grammar.finish(
