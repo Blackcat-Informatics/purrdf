@@ -269,6 +269,7 @@ macro_rules! native_error_presentation {
                 InvalidNamespace(cause) => "sparql-results-invalid-namespace" { "cause" => Cause(cause) },
                 Storage(cause) => "sparql-results-storage" { "cause" => Cause(cause) },
                 TermRelease { term, cause } => "sparql-results-term-release" {
+                    "term" => Value(term.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Term(value))),
                     "retained" => Boolean(term.is_some()), "cause" => Cause(cause)
                 },
                 Write { kind, cause } => "sparql-results-write" { "kind" => Record(kind), "cause" => Cause(cause) },

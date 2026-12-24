@@ -86,6 +86,8 @@ enum Index {
     BeatsItsBound,
     /// Fails, for this stratum alone, after handing out [`MOVES_AFTER`] rows.
     FailsMidRead,
+    /// Refuses the first pull, before publishing any rows.
+    FailsBeforeRows,
 }
 
 /// The reason a producer that fails mid-read gives.
@@ -161,7 +163,9 @@ impl PfCursor for IndexedCursor {
         if self.emitted >= holds {
             return Ok(None);
         }
-        if matches!(self.index, Index::FailsMidRead) && self.emitted == MOVES_AFTER {
+        if (matches!(self.index, Index::FailsMidRead) && self.emitted == MOVES_AFTER)
+            || matches!(self.index, Index::FailsBeforeRows)
+        {
             return Err(EvalError::function(FAULT_REASON.to_owned()));
         }
         let row = vec![
@@ -625,6 +629,19 @@ fn an_unweighted_stratum_that_beats_its_bound_fails_the_request_and_a_mid_read_f
     searched(Index::BeatsItsBound, dataset)
         .expect("fused, the stratum is stopped long before the row that breaks its bound");
 
+    let early = searched_under(Index::FailsBeforeRows, &profile, dataset)
+        .expect("an isolated invocation failure keeps the other stratum live");
+    let status = &early.trailer.statuses[&left];
+    let cause = purrdf_testkit::error_capture::Capture::read(status)
+        .child("reason")
+        .child("cause")
+        .child("cause");
+    assert_eq!(cause.code, "sparql-eval-function-operational");
+    assert!(matches!(
+        cause.field("message"),
+        purrdf_hash::error::ErrorValue::Message(FAULT_REASON)
+    ));
+
     let failed = searched_under(Index::FailsMidRead, &profile, dataset)
         .expect("a fault confined to the unweighted stratum is its status, not a refusal");
     let Some(purrdf_retrieval::ProducerStatus::ExecutionFailed { reason }) =
@@ -639,6 +656,7 @@ fn an_unweighted_stratum_that_beats_its_bound_fails_the_request_and_a_mid_read_f
         reason.contains(FAULT_REASON),
         "with the producer's reason: {reason}"
     );
+    assert_eq!(early.rows, failed.rows);
     assert_eq!(
         failed.rows,
         searched_under(Index::Stable, &profile, dataset)

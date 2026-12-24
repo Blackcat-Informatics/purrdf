@@ -274,7 +274,7 @@ fn operation(input: &Json) -> &'static str {
             flag(input, "no_follow"),
             flag(input, "child_is_symlink"),
         ) {
-            Err(GuardError::Changed) => "directory_changed",
+            Err(GuardError::Changed { .. }) => "directory_changed",
             Err(GuardError::Link) => "symlink_encountered",
             _ => panic!("unexpected resolution"),
         };

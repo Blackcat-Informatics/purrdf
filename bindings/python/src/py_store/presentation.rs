@@ -119,6 +119,17 @@ pub(crate) fn native_refusal(py: Python<'_>, cause: &impl purrdf_lex::error::Nat
     with_native_error(py, PyValueError::new_err(cause.to_string()), Some(cause))
 }
 
+/// Retain a host prefix and the native fields on the same value error.
+pub(crate) fn prefixed_refusal(prefix: &str, cause: &impl purrdf_lex::error::NativeError) -> PyErr {
+    Python::attach(|py| {
+        with_native_error(
+            py,
+            PyValueError::new_err(format!("{prefix}: {cause}")),
+            Some(cause),
+        )
+    })
+}
+
 /// Attach the shared native fields to an existing specialized exception.
 pub(crate) fn with_native_cause(
     py: Python<'_>,

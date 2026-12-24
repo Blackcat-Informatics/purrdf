@@ -465,32 +465,45 @@ impl ArtifactAccumulator {
     }
 
     fn insert(&mut self, path: String, bytes: Vec<u8>) -> Result<(), PydanticError> {
-        if bytes.len() > self.limits.artifact_bytes {
-            return Err(PydanticError::new(format!(
-                "Pydantic artifact {path:?} uses {} bytes; limit is {}",
-                bytes.len(),
-                self.limits.artifact_bytes
-            )));
+        use crate::SchemaEmissionError;
+        let attempted = bytes.len();
+        if attempted > self.limits.artifact_bytes {
+            return Err(SchemaEmissionError::ArtifactBytes {
+                path,
+                attempted,
+                limit: self.limits.artifact_bytes,
+            }
+            .into());
         }
-        let total_bytes = self.total_bytes.checked_add(bytes.len()).ok_or_else(|| {
-            PydanticError::new("Pydantic artifact bytes exceed the platform usize range")
-        })?;
+        let current = self.total_bytes;
+        let Some(total_bytes) = current.checked_add(attempted) else {
+            return Err(SchemaEmissionError::ByteOverflow {
+                path,
+                current,
+                attempted,
+            }
+            .into());
+        };
         if total_bytes > self.limits.output_bytes {
-            return Err(PydanticError::new(format!(
-                "Pydantic artifacts use {total_bytes} bytes; limit is {}",
-                self.limits.output_bytes
-            )));
+            return Err(SchemaEmissionError::OutputBytes {
+                path,
+                current,
+                attempted,
+                total: total_bytes,
+                limit: self.limits.output_bytes,
+            }
+            .into());
         }
         if self.artifacts.len() == self.limits.artifacts {
-            return Err(PydanticError::new(format!(
-                "Pydantic package exceeds the {}-artifact limit",
-                self.limits.artifacts
-            )));
+            return Err(SchemaEmissionError::ArtifactCount {
+                path,
+                current: self.artifacts.len(),
+                limit: self.limits.artifacts,
+            }
+            .into());
         }
         if self.artifacts.contains_key(&path) {
-            return Err(PydanticError::new(format!(
-                "Pydantic artifact path {path:?} was emitted more than once"
-            )));
+            return Err(SchemaEmissionError::Duplicate { path }.into());
         }
         self.artifacts.insert(path, bytes);
         self.total_bytes = total_bytes;
@@ -506,13 +519,17 @@ impl ArtifactAccumulator {
         self.artifacts
             .keys()
             .map(|path| {
-                path.strip_prefix(&prefix)
-                    .map(str::to_owned)
-                    .ok_or_else(|| {
-                        PydanticError::new(format!(
-                            "Pydantic artifact path {path:?} is outside package {package_path:?}"
-                        ))
-                    })
+                if let Some(relative) = path.strip_prefix(&prefix) {
+                    Ok(relative.to_owned())
+                } else {
+                    let mut resident = purrdf_lex::allocation::Resident;
+                    let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+                    Err(crate::SchemaEmissionError::Outside {
+                        path: memory.string(path)?,
+                        package: memory.string(package_path)?,
+                    }
+                    .into())
+                }
             })
             .collect()
     }
@@ -3073,7 +3090,28 @@ mod tests {
         output_over
             .insert("a.py".to_owned(), vec![0; 4])
             .expect("first artifact");
-        assert!(output_over.insert("b.py".to_owned(), vec![0; 3]).is_err());
+        let error = output_over
+            .insert("b.py".to_owned(), vec![0; 3])
+            .expect_err("combined output exceeds six bytes");
+        let fields = purrdf_testkit::error_capture::Capture::read(&error).child("cause");
+        assert!(matches!(
+            fields.field("path"),
+            purrdf_hash::error::ErrorValue::Text("b.py")
+        ));
+        for (field, expected) in [("current", 4), ("attempted", 3), ("total", 7), ("limit", 6)] {
+            assert!(
+                matches!(fields.field(field),purrdf_hash::error::ErrorValue::ByteCount(value) if value==expected)
+            );
+        }
+        assert!(matches!(
+            output_over.insert("a.py".into(), Vec::new()),
+            Err(PydanticError::Emission(
+                crate::SchemaEmissionError::Duplicate { .. }
+            ))
+        ));
+        output_over
+            .insert("b.py".into(), vec![0; 2])
+            .expect("failed inserts consume no capacity");
     }
 
     #[test]

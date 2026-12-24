@@ -1036,8 +1036,7 @@ impl OperationInput<'_> {
                             format.as_deref(),
                             provenance.as_ref(),
                             &sparql,
-                        )
-                        .map_err(|message| JobError::message(SERIALIZE_CODE, message)),
+                        ),
                     });
                     Ok(JobOutcome::QueryRaw {
                         body: text.map_err(|error| {
@@ -1053,7 +1052,7 @@ impl OperationInput<'_> {
                     let governors = run.governors(
                         ceilings
                             .ceilings()
-                            .map_err(|message| JobError::message(OPTIONS_CODE, message))?,
+                            .map_err(crate::query::governor_failure)?,
                     );
                     let outcome = run
                         .evaluate(|| {
@@ -1080,7 +1079,7 @@ impl OperationInput<'_> {
                     let governors = run.governors(
                         ceilings
                             .ceilings()
-                            .map_err(|message| JobError::message(OPTIONS_CODE, message))?,
+                            .map_err(crate::query::governor_failure)?,
                     );
                     let outcome = run
                         .evaluate(|| {
@@ -1118,7 +1117,13 @@ impl OperationInput<'_> {
                                 .serialize(|| {
                                     serialize_query_result(&result, Some(format), None, &sparql)
                                 })
-                                .map_err(|message| JobError::message(SERIALIZE_CODE, message))?;
+                                .map_err(|error| {
+                                    error.with_execution_receipt(
+                                        purrdf_validate::query::execution_receipt_json(
+                                            &coordinates,
+                                        ),
+                                    )
+                                })?;
                             NegotiatedValue::Complete {
                                 coordinates,
                                 bytes: text.into_bytes(),
@@ -1169,7 +1174,7 @@ impl OperationInput<'_> {
                     let governors = run.governors(
                         ceilings
                             .ceilings()
-                            .map_err(|message| JobError::message(OPTIONS_CODE, message))?,
+                            .map_err(crate::query::governor_failure)?,
                     );
                     let outcome = run
                         .evaluate(|| {
@@ -1305,7 +1310,7 @@ impl OperationInput<'_> {
                     let governors = run.governors(
                         ceilings
                             .update_ceilings()
-                            .map_err(|message| JobError::message(OPTIONS_CODE, message))?,
+                            .map_err(crate::query::governor_failure)?,
                     );
                     let mut target = Arc::clone(&frozen);
                     let outcome = run

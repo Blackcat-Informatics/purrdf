@@ -189,6 +189,15 @@ pub enum CliError {
     Fingerprint(crate::fingerprint::Failure),
     /// An argument / usage error (exit code 2).
     Usage(String),
+    /// Original argument refusal, with the option that selected the operation.
+    NativeUsage {
+        flag: Option<&'static str>,
+        cause: Box<dyn purrdf_hash::error::NativeError>,
+    },
+    /// The requested format cannot carry the named graphs of a result.
+    NamedGraphs(purrdf_core::named_graph::NamedGraphRefusal),
+    /// Contradictory governor flags, retaining the rejected ceiling.
+    Governor(purrdf_validate::governors::GovernorPartsError),
     /// An IRI supplied as a command argument failed validation.
     ArgumentIri {
         flag: &'static str,
@@ -272,7 +281,10 @@ impl CliError {
                 }
             }
             Self::WordId(error) if matches!(&**error, crate::WordIdFailure::Usage(_)) => 2,
-            Self::Usage(_)
+            Self::Governor(_)
+            | Self::NamedGraphs(_)
+            | Self::Usage(_)
+            | Self::NativeUsage { .. }
             | Self::ArgumentIri { .. }
             | Self::AuthenticatedGtsPolicy(_)
             | Self::ShaclProfileRequest { .. }
@@ -343,6 +355,14 @@ impl fmt::Display for CliError {
             ),
             Self::ShaclRecursion { message, .. } => f.write_str(message),
             Self::Native {context,cause}=>write!(f,"{context}{cause}"),
+            Self::NativeUsage { flag, cause } => {
+                if let Some(flag) = flag {
+                    write!(f, "{flag}: ")?;
+                }
+                write!(f, "{cause}")
+            },
+            Self::NamedGraphs(cause)=>cause.fmt(f),
+            Self::Governor(cause)=>f.write_str(&crate::governors::refusal(*cause)),
             Self::Usage(msg) | Self::Runtime(msg) | Self::ArgumentIri{message:msg,..}=> f.write_str(msg),
             Self::AuthenticatedGtsPolicy(cause) => {
                 write!(f, "authenticated GTS V1 policy: {cause}")
@@ -393,7 +413,9 @@ impl std::error::Error for CliError {
             }
             Self::DocumentInput { cause, .. } => Some(cause),
             Self::ArgumentIri { cause, .. } => Some(cause.as_ref()),
-            Self::Native { cause, .. } => Some(cause.as_ref()),
+            Self::NamedGraphs(cause) => Some(cause),
+            Self::Governor(cause) => Some(cause),
+            Self::Native { cause, .. } | Self::NativeUsage { cause, .. } => Some(cause.as_ref()),
             Self::GtsInput { cause, .. } => Some(cause.as_ref()),
             Self::ShapeGtsRead { original, .. } => Some(original.as_ref()),
             Self::ShapeStorage(cause) => Some(cause),
@@ -449,6 +471,31 @@ impl CliError {
             &mut purrdf_lex::allocation::Resident,
         ))
         .unwrap_or_else(|storage| Self::Diagnostic(storage.into()))
+    }
+
+    pub(crate) fn usage(
+        flag: Option<&'static str>,
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        Self::retain(|memory| {
+            Ok(Self::NativeUsage {
+                flag,
+                cause: memory.boxed(error)?,
+            })
+        })
+    }
+
+    pub(crate) fn coordinates(
+        context: &'static str,
+        error: purrdf_validate::query::CoordinateInputError,
+    ) -> Self {
+        use purrdf_validate::query::CoordinateInputError;
+        let flag = match &error {
+            CoordinateInputError::Now(_) => "--now",
+            CoordinateInputError::EntropySeed(_) => "--entropy-seed",
+            _ => context,
+        };
+        Self::usage(Some(flag), error)
     }
 
     pub(crate) fn native(error: impl purrdf_hash::error::NativeError + 'static) -> Self {
@@ -591,7 +638,13 @@ impl purrdf_hash::error::StructuredError for CliError {
         WordId(cause) => "cli-word-id" { "cause" => Cause(&**cause) },
         Fingerprint(cause) => "cli-fingerprint" { "cause" => Cause(cause) },
         ArgumentIri{flag,iri,message,cause}=>"cli-argument-iri"{"flag"=>Code(flag),"iri"=>Iri(iri),"message"=>Message(message),"cause"=>Cause(cause.as_ref())},
+        Governor(cause) => "cli-governor" { "cause" => Cause(cause) },
+        NamedGraphs(cause) => "cli-named-graphs" { "cause" => Cause(cause) },
         Usage(message) => "cli-usage" { "message" => Message(message) },
+        NativeUsage { flag, cause } => "cli-native-usage" {
+            "flag" => Value(flag.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)),
+            "cause" => Cause(cause.as_ref()),
+        },
         AuthenticatedGtsPolicy(cause) => "cli-authenticated-gts-policy" { "cause" => Cause(cause) },
         Native{context,cause}=>"cli-native"{"context"=>Text(context),"cause"=>Cause(cause.as_ref())},
         Runtime(message) => "cli-runtime" { "message" => Message(message) },

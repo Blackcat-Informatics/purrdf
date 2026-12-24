@@ -22,7 +22,9 @@ use ::purrdf_rdf::{FastMap, FastSet};
 use purrdf_sparql_eval::Prebinding;
 
 use crate::data::{GraphFilter, native_quads, objects_of, resolve_id};
-use crate::error::{IllFormedDeclaration, PrebindingViolation, RuleViolation as Violation};
+use crate::error::{
+    DeclarationFailure, IllFormedDeclaration, PrebindingViolation, RuleViolation as Violation,
+};
 use crate::model::{rdf, sh, xsd};
 use crate::path;
 use crate::report::{Severity, ValidationResult};
@@ -163,7 +165,7 @@ impl ComponentRegistry {
     ///
     /// # Errors
     ///
-    /// Returns `Err(String)` for a refusal that is not a syntax-rule violation of a
+    /// Returns a native storage refusal immediately or a declaration error outside the syntax rules of a
     /// declaration: a component declaration naming a built-in function, a declaration
     /// of a built-in component that contradicts its signature, a malformed
     /// `sh:message`.
@@ -177,7 +179,7 @@ impl ComponentRegistry {
         data: &RdfDataset,
         prefixes: &PrefixResolver,
         profile: crate::profile::ShaclProfile,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::ShapesError> {
         let rdf_type = Term::NamedNode(NamedNode::from(rdf::TYPE));
         let mut component_iris: Vec<String> = Vec::new();
         let mut seen: FastSet<String> = FastSet::default();
@@ -261,15 +263,11 @@ impl ComponentRegistry {
                                                 "{declaration}, which never executes: the \
                                                  native implementation supersedes it"
                                             ),
-                                            message.to_string(),
+                                            message,
                                         ));
                                     }
                                 }
-                                Err((rule, message)) => ill_formed.push(IllFormedDeclaration::new(
-                                    declaration,
-                                    rule,
-                                    message,
-                                )),
+                                Err(failure) => ill_formed.push(failure.named(|| declaration)?),
                             }
                             match kind {
                                 ValidatorKind::Ask => ValidatorLanguage::SparqlAsk,
@@ -388,12 +386,18 @@ impl ComponentRegistry {
     /// # Errors
     ///
     /// [`Self::parse_collecting`]'s own, and every syntax-rule violation, as the
-    /// rendered [`crate::error::IllFormedShapesGraph`].
-    pub(crate) fn parse(data: &RdfDataset, prefixes: &PrefixResolver) -> Result<Self, String> {
-        let registry =
+    /// typed [`crate::error::IllFormedShapesGraph`].
+    pub(crate) fn parse(
+        data: &RdfDataset,
+        prefixes: &PrefixResolver,
+    ) -> Result<Self, crate::ShapesError> {
+        let mut registry =
             Self::parse_collecting(data, prefixes, crate::profile::ShaclProfile::LEGACY)?;
-        match crate::error::IllFormedShapesGraph::from_violations(registry.ill_formed.clone()) {
-            Some(refusal) => Err(refusal.to_string()),
+
+        match crate::error::IllFormedShapesGraph::from_violations(std::mem::take(
+            &mut registry.ill_formed,
+        )) {
+            Some(refusal) => Err(crate::ShapesError::IllFormed(refusal)),
             None => Ok(registry),
         }
     }
@@ -1012,11 +1016,11 @@ fn parse_validator(
     attachment: &'static str,
     param_names: &[String],
     kind: ValidatorKind,
-) -> Result<Validator, Violation> {
+) -> Result<Validator, DeclarationFailure> {
     let (prefixes, profile) = context;
     let component_iri = match component {
         Term::NamedNode(n) => n.as_str(),
-        _ => return Err((None, format!("component {component} is not a named node"))),
+        _ => return Err((None, format!("component {component} is not a named node")).into()),
     };
     let (query_rule, count_rule, datatype_rule) = match kind {
         ValidatorKind::Ask => ("ask-sparql", "ask-count", "ask-datatype"),
@@ -1046,7 +1050,8 @@ fn parse_validator(
                 "component {component_iri} validator {validator} is declared as {kind:?} but \
                  also carries <{other_pred}>, which a {kind:?} validator never runs"
             ),
-        ));
+        )
+            .into());
     }
     let raw_queries = objects_of(data, validator, query_pred);
     let raw_query = match raw_queries.as_slice() {
@@ -1066,7 +1071,8 @@ fn parse_validator(
                         ValidatorKind::Select => "sh:select",
                     }
                 ),
-            ));
+            )
+                .into());
         }
     };
     let header = prefixes
@@ -1090,12 +1096,23 @@ fn parse_validator(
         .parse_query(&query_text)
     {
         Ok(q) => q,
-        Err(e) => {
-            return Err((
+        Err(cause) => {
+            return Err(DeclarationFailure::syntax(
                 Some(query_rule),
-                format!(
-                    "component {component_iri} validator {validator} has an unparsable query: {e}"
-                ),
+                |cause| {
+                    format!(
+                        "component {component_iri} validator {validator} has an unparsable query: {cause}"
+                    )
+                },
+                query_text,
+                cause,
+                || {
+                    Ok(crate::sparql::QuerySite::Validator {
+                        component: component.try_clone()?,
+                        node: validator.try_clone()?,
+                        attachment,
+                    })
+                },
             ));
         }
     };
@@ -1116,7 +1133,8 @@ fn parse_validator(
                 "component {component_iri} validator {validator} is declared as {kind:?} but \
                  the query text parses to a {got_form} query"
             ),
-        ));
+        )
+            .into());
     }
 
     let (purpose, standard_bindings) = match kind {
@@ -1145,7 +1163,7 @@ fn parse_validator(
         first_object_of(data, validator, sh::SEVERITY).and_then(|t| severity_from_term(&t));
     // SHACL 1.2 SPARQL Extensions: result annotations are declared "at the subject
     // of the sh:select or sh:ask triple", which is this validator node.
-    let annotations = crate::result_annotations::parse_with_rule(data, validator)?;
+    let annotations = crate::result_annotations::parse(data, validator)?;
 
     Ok(Validator {
         kind,
@@ -1168,7 +1186,7 @@ fn parse_component(
     instances: &mut ShaclInstances<'_>,
     ill_formed: &mut Vec<IllFormedDeclaration>,
     profile: crate::profile::ShaclProfile,
-) -> Result<Component, String> {
+) -> Result<Component, crate::ShapesError> {
     let component_declaration = format!("the constraint component <{component_iri}>");
     let param_nodes: Vec<Term> = objects_of(data, component, sh::PARAMETER_PROPERTY);
     let mut parameters = Vec::with_capacity(param_nodes.len());
@@ -1237,9 +1255,7 @@ fn parse_component(
                 sh::PROPERTY_VALIDATOR => property_validators.push(parsed),
                 _ => validators.push(parsed),
             },
-            Err((rule, message)) => {
-                ill_formed.push(IllFormedDeclaration::new(declaration, rule, message));
-            }
+            Err(failure) => ill_formed.push(failure.named(|| declaration)?),
         }
     }
 

@@ -506,7 +506,7 @@ fn dispatch_with_request(
                 .ok_or_else(|| CliError::Usage("--geo-profile path is not UTF-8".to_owned()))?;
             let text = source::read_text(path, "geographic profile")?;
             purrdf_validate::geo::profile_from_str(&text)
-                .map_err(|error| CliError::Usage(format!("--geo-profile: {error}")))
+                .map_err(|error| CliError::usage(Some("--geo-profile"), error))
         })
         .transpose()?;
     let selected_geo = geo

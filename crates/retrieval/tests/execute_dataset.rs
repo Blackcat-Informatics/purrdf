@@ -750,7 +750,9 @@ fn a_forced_failure_isolates_to_its_stratum() {
     .expect_err("a text that is not a query is not a unit")
     {
         UnitError::NotAQuery { reason } => assert!(
-            reason.contains("expected SELECT, CONSTRUCT, ASK or DESCRIBE"),
+            reason
+                .to_string()
+                .contains("expected SELECT, CONSTRUCT, ASK or DESCRIBE"),
             "the parser's own diagnostic reaches the caller: {reason}"
         ),
         other => panic!("expected NotAQuery, got {other:?}"),

@@ -22,11 +22,41 @@ pub struct DirectoryId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuardError {
     /// The host cannot restrict lookup to a pinned directory without following links.
-    Unsupported,
+    Unsupported {
+        /// Whether the host resolves names relative to the pinned handle.
+        handle_relative: bool,
+        /// Whether the host can prevent symbolic link traversal.
+        no_follow: bool,
+    },
     /// The directory no longer matches the pin.
-    Changed,
+    Changed {
+        /// Pinned directory identity.
+        expected: DirectoryId,
+        /// Observed directory identity.
+        observed: DirectoryId,
+    },
     /// The child is an unexpected symbolic link.
     Link,
+}
+
+impl purrdf_hash::error::StructuredError for DirectoryId {
+    purrdf_hash::error_visit! {
+        @record self { device, inode } => "gts-directory-id" {
+            "device" => Unsigned(u128::from(self.device)), "inode" => Unsigned(u128::from(self.inode)),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for GuardError {
+    purrdf_hash::error_visit! {
+        Unsupported { handle_relative, no_follow } => "gts-guard-unsupported" {
+            "handle_relative" => Boolean(*handle_relative), "no_follow" => Boolean(*no_follow)
+        },
+        Changed { expected, observed } => "gts-guard-changed" {
+            "expected" => Record(expected), "observed" => Record(observed)
+        },
+        Link => "gts-guard-link" {},
+    }
 }
 
 impl DirectoryId {
@@ -43,9 +73,15 @@ impl DirectoryId {
         child_is_link: bool,
     ) -> Result<(), GuardError> {
         if !handle_relative || !no_follow {
-            Err(GuardError::Unsupported)
+            Err(GuardError::Unsupported {
+                handle_relative,
+                no_follow,
+            })
         } else if self != observed {
-            Err(GuardError::Changed)
+            Err(GuardError::Changed {
+                expected: self,
+                observed,
+            })
         } else if child_is_link {
             Err(GuardError::Link)
         } else {
@@ -313,6 +349,19 @@ pub enum ExchangeFailure {
     Reversal(io::Error),
     /// Both original pins could not be proved after reversal.
     Restoration,
+}
+
+impl purrdf_hash::error::StructuredError for ExchangeFailure {
+    purrdf_hash::error_visit! {
+        Interrupted => "gts-exchange-interrupted" {},
+        Authority => "gts-exchange-authority" {},
+        Preparation(cause) => "gts-exchange-preparation" { "cause" => Cause(cause) },
+        Before => "gts-exchange-before" {},
+        Exchange(cause) => "gts-exchange-failed" { "cause" => Cause(cause) },
+        Identity => "gts-exchange-identity" {},
+        Reversal(cause) => "gts-exchange-reversal" { "cause" => Cause(cause) },
+        Restoration => "gts-exchange-restoration" {},
+    }
 }
 
 /// Exchange evidence in observation order. A missing step was never reached.

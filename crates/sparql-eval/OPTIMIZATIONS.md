@@ -8,6 +8,11 @@ contract; this file covers cost.
 
 ## Automatic
 
+- **Call shape diagnostics.** A rejected read keeps its operator and
+  column evidence. Admission charges the retained column buffer to the
+  workspace. Call `CallReadRefusal::reason` only when a sentence is
+  needed, since each call builds a string.
+
 - **Query stack.** On WebAssembly a separate call frame holds planning
   temporaries during descent. That frame is released before the ordinary
   loop resumes a parent. Streamed consumers can still evaluate expressions

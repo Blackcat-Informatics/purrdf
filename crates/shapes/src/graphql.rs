@@ -88,15 +88,23 @@ impl GraphqlConfig {
         let fallback_scalar_name = fallback_scalar_name.into();
         validate_graphql_name("fallback scalar name", &fallback_scalar_name)?;
         if is_builtin_type(&fallback_scalar_name) {
-            return Err(GraphqlError::new(format!(
-                "GraphQL fallback scalar name {fallback_scalar_name:?} collides with a built-in \
-                 GraphQL type"
-            )));
+            return Err(crate::SchemaEmissionError::Builtin {
+                name: fallback_scalar_name,
+            }
+            .into());
         }
         Ok(Self {
             schema_name,
-            package_docstring: normalize_prose("package docstring", &package_docstring.into())?,
-            module_docstring: normalize_prose("module docstring", &module_docstring.into())?,
+            package_docstring: crate::schema_catalog::normalize_prose(
+                "GraphQL",
+                "package docstring",
+                package_docstring.into(),
+            )?,
+            module_docstring: crate::schema_catalog::normalize_prose(
+                "GraphQL",
+                "module docstring",
+                module_docstring.into(),
+            )?,
             fallback_scalar_name,
         })
     }
@@ -342,9 +350,11 @@ impl GraphqlPackage {
         direction: CodecDirection,
     ) -> Result<Value, GraphqlError> {
         ensure_value_size(value)?;
-        let schema = self.catalog.definition(definition).ok_or_else(|| {
-            GraphqlError::new(format!("unknown GraphQL source definition {definition:?}"))
-        })?;
+        let Some(schema) = self.catalog.definition(definition) else {
+            let name = purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(definition)?;
+            return Err(crate::SchemaEmissionError::Definition { name }.into());
+        };
         let translated =
             self.translate_value(schema, &definition_path(definition), value, direction, 0)?;
         ensure_value_size(&translated)?;
@@ -405,8 +415,7 @@ impl EmissionInput<'_> {
         planner.relax_invalid_input_cycles()?;
         let definition_maps = planner.definition_maps()?;
         let sdl = planner.render_sdl()?;
-        limits::ensure_emitted(self.source().len(), sdl.len(), "GraphQL SDL")
-            .map_err(GraphqlError::new)?;
+        limits::ensure_emitted(self.source().len(), sdl.len(), "GraphQL SDL")?;
         let names = GraphqlNameMap {
             dialect: GRAPHQL_DIALECT.to_owned(),
             schema_name: config.schema_name.clone(),
@@ -425,8 +434,7 @@ impl EmissionInput<'_> {
         };
         let mut name_map_json = crate::json_model::write_pretty(&names.to_json());
         name_map_json.push('\n');
-        limits::ensure_emitted(self.source().len(), name_map_json.len(), "GraphQL name map")
-            .map_err(GraphqlError::new)?;
+        limits::ensure_emitted(self.source().len(), name_map_json.len(), "GraphQL name map")?;
 
         let mut artifacts = BTreeMap::new();
         artifacts.insert(GRAPHQL_NAME_MAP_PATH.to_owned(), name_map_json.into_bytes());
@@ -708,7 +716,7 @@ impl<'a> Planner<'a> {
         base: &str,
         depth: usize,
     ) -> Result<(), GraphqlError> {
-        limits::ensure_depth(depth, path, "GraphQL").map_err(GraphqlError::new)?;
+        limits::ensure_depth(depth, path, "GraphQL")?;
         if self.representations.contains_key(path) {
             return Ok(());
         }
@@ -983,7 +991,7 @@ impl<'a> Planner<'a> {
         path: &SchemaPath,
         depth: usize,
     ) -> Result<(), GraphqlError> {
-        limits::ensure_depth(depth, path, "GraphQL").map_err(GraphqlError::new)?;
+        limits::ensure_depth(depth, path, "GraphQL")?;
         let representation = self
             .representations
             .get(path)
@@ -1814,7 +1822,7 @@ impl GraphqlPackage {
         direction: CodecDirection,
         depth: usize,
     ) -> Result<Value, GraphqlError> {
-        limits::ensure_depth(depth, path, "GraphQL").map_err(GraphqlError::new)?;
+        limits::ensure_depth(depth, path, "GraphQL")?;
         let representation = self
             .representations
             .get(path)
@@ -1851,8 +1859,7 @@ impl GraphqlPackage {
                         depth + 1,
                         &path.child("value").child_index(index),
                         "GraphQL",
-                    )
-                    .map_err(GraphqlError::new)?;
+                    )?;
                 }
                 Ok(Value::Array(translated))
             }
@@ -2632,7 +2639,7 @@ fn validate_schema_keywords(
     path: &SchemaPath,
     depth: usize,
 ) -> Result<(), GraphqlError> {
-    limits::ensure_depth(depth, path, "GraphQL").map_err(GraphqlError::new)?;
+    limits::ensure_depth(depth, path, "GraphQL")?;
     let Value::Object(object) = schema else {
         return if schema.is_boolean() {
             Ok(())
@@ -2964,17 +2971,21 @@ fn schema_doc(schema: &Value) -> Result<Option<&str>, GraphqlError> {
     Ok(None)
 }
 
-fn validate_graphql_name(label: &str, value: &str) -> Result<(), GraphqlError> {
+fn validate_graphql_name(label: &'static str, value: &str) -> Result<(), GraphqlError> {
     if value.len() > MAX_GRAPHQL_NAME_BYTES || !is_graphql_name(value) || value.starts_with("__") {
-        return Err(GraphqlError::new(format!(
-            "GraphQL {label} {value:?} must be a non-introspection GraphQL Name no longer than \
-             {MAX_GRAPHQL_NAME_BYTES} bytes"
-        )));
+        let name = purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .string(value)?;
+        return Err(crate::SchemaEmissionError::GraphqlName {
+            label,
+            name,
+            limit: MAX_GRAPHQL_NAME_BYTES,
+        }
+        .into());
     }
     Ok(())
 }
 
-fn checked_graphql_name(value: &str, label: &str) -> Result<String, GraphqlError> {
+fn checked_graphql_name(value: &str, label: &'static str) -> Result<String, GraphqlError> {
     validate_graphql_name(label, value)?;
     Ok(value.to_owned())
 }
@@ -3039,24 +3050,6 @@ fn graphql_field_name(raw: &str, fallback: &str) -> String {
     output
 }
 
-fn normalize_prose(label: &str, value: &str) -> Result<String, GraphqlError> {
-    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
-    if normalized.trim().is_empty() {
-        return Err(GraphqlError::new(format!(
-            "GraphQL {label} must be caller-supplied non-whitespace text"
-        )));
-    }
-    if normalized
-        .chars()
-        .any(|character| character.is_control() && character != '\n' && character != '\t')
-    {
-        return Err(GraphqlError::new(format!(
-            "GraphQL {label} contains an unsupported control character"
-        )));
-    }
-    Ok(normalized)
-}
-
 fn write_comment(output: &mut String, value: &str) {
     for line in value.lines() {
         if line.is_empty() {
@@ -3071,9 +3064,11 @@ fn ensure_value_size(value: &Value) -> Result<(), GraphqlError> {
     let mut stack = vec![(value, 0_usize)];
     while let Some((current, depth)) = stack.pop() {
         if depth > MAX_SCHEMA_DEPTH {
-            return Err(GraphqlError::new(format!(
-                "GraphQL JSON value exceeds depth {MAX_SCHEMA_DEPTH}"
-            )));
+            return Err(crate::SchemaEmissionError::ValueDepth {
+                depth,
+                limit: MAX_SCHEMA_DEPTH,
+            }
+            .into());
         }
         match current {
             Value::Array(values) => {
@@ -3087,9 +3082,11 @@ fn ensure_value_size(value: &Value) -> Result<(), GraphqlError> {
     }
     let bytes = crate::json_model::write_compact(value);
     if bytes.len() > MAX_VALUE_JSON_BYTES {
-        Err(GraphqlError::new(format!(
-            "GraphQL JSON value exceeds the {MAX_VALUE_JSON_BYTES}-byte codec limit"
-        )))
+        Err(crate::SchemaEmissionError::ValueBytes {
+            actual: bytes.len(),
+            limit: MAX_VALUE_JSON_BYTES,
+        }
+        .into())
     } else {
         Ok(())
     }

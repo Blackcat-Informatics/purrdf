@@ -332,6 +332,22 @@ fn inspect_bundle_work(mut observe: Option<&mut dyn FnMut(usize, BundleWorkField
             "{label}"
         );
         assert_eq!(stop.child, expected_child, "{label}");
+        let record = purrdf_testkit::error_capture::Capture::read(&stop);
+        if let Some(child) = expected_child {
+            assert!(
+                matches!(record.child("child").field("name"), purrdf_hash::error::ErrorValue::Bytes(digest) if digest == child.name)
+            );
+        } else {
+            assert!(matches!(
+                record.field("child"),
+                purrdf_hash::error::ErrorValue::Absent
+            ));
+        }
+        if let ReadStopped::Budget { stage, .. } = stop.stopped {
+            assert!(
+                matches!(record.child("stopped").field("stage"),purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(stage.code()))
+            );
+        }
         let stage = match &case["diagnostic_stage"] {
             json::Value::Null => case["stop"].as_array().unwrap()[2].as_u64(),
             present => {

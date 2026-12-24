@@ -917,7 +917,7 @@ impl purrdf_hash::error::StructuredError for StreamEnding {
 impl purrdf_hash::error::StructuredError for OnDemandEnd {
     purrdf_hash::error_visit! {
         Ended(ending) => "retrieval-demand-ended" { "ending" => Record(ending) },
-        Failed(reason) => "retrieval-demand-failed" { "reason" => Text(reason.as_ref()) },
+        Failed(reason) => "retrieval-demand-failed" { "reason" => Record(reason) },
     }
 }
 
@@ -959,6 +959,8 @@ impl purrdf_hash::error::StructuredError for RankedStreamImpl<'_> {
     purrdf_hash::error_visit! {
         @record self { score_prefix_bounded, workspace, source, pulled, exhausted, exclusion, materialised,
             run_invalidated, native_failure } => "retrieval-ranked-stream" {
+            "score_prefix_bounded" => Boolean(self.score_prefix_bounded),
+            "has_workspace" => Boolean(self.workspace.is_some()),
             "source" => Record(&self.source),
             "pulled" => Unsigned(u128::from(self.pulled)),
             "exhausted" => Boolean(self.exhausted),
@@ -1014,7 +1016,7 @@ impl fmt::Debug for RowSource<'_> {
 #[derive(Clone, Debug)]
 enum OnDemandEnd {
     Ended(StreamEnding),
-    Failed(purrdf_lex::allocation::OwnedText),
+    Failed(crate::ProducerReason),
 }
 
 /// One stratum's invocation, held open and read as its stream is pulled.
@@ -1707,14 +1709,15 @@ impl<'d> RankedStreamImpl<'d> {
                   task that fuses it, so the future is not `Send` by construction"
     )]
     pub async fn settle(&mut self) -> Result<Option<PfAttestation>, ProtocolError> {
-        self.check_native_failure()?;
+        self.with_native_failure(Self::settle_read)
+    }
+
+    fn settle_read(&mut self) -> Result<Option<PfAttestation>, ProtocolError> {
         match &mut self.source {
             RowSource::Materialised { attested, .. } => Ok(attested.clone()),
             RowSource::OnDemand { read, .. } => match read.settle() {
                 Ok(attestation) => Ok(Some(attestation)),
                 Err(ReadFault::Native(error) | ReadFault::Invocation(error)) => {
-                    self.run_invalidated = true;
-                    self.native_failure = Some(error.clone());
                     Err(ProtocolError::NativeFailure(error))
                 }
                 Err(ReadFault::Execution(error)) => {
@@ -1747,9 +1750,7 @@ impl<'d> RankedStreamImpl<'d> {
         })
     }
 
-    /// Whether the fault [`Self::next`] refused with invalidates the whole run
-    /// rather than only this stratum: the producer returned more rows than its
-    /// registry declared it could.
+    /// Whether a native refusal or a breach of the producer contract invalidated the run.
     pub(crate) const fn run_invalidated(&self) -> bool {
         self.run_invalidated
     }
@@ -1795,11 +1796,20 @@ impl<'d> RankedStreamImpl<'d> {
                   task that fuses it, so the future is not `Send` by construction"
     )]
     pub async fn exclusion(&mut self, candidate: &Term) -> Result<ExclusionVerdict, ProtocolError> {
-        self.check_native_failure()?;
-        let result = match self.exclusion.as_mut() {
+        self.with_native_failure(|stream| match stream.exclusion.as_mut() {
             Some(lookup) => lookup.look_up(candidate),
             None => Err(ProtocolError::ExclusionUnavailable),
-        };
+        })
+    }
+
+    // A refusal while admitting the failure receipt invalidates the run just
+    // as a failure of the read itself does. Never resume the producer after it.
+    fn with_native_failure<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<T, ProtocolError>,
+    ) -> Result<T, ProtocolError> {
+        self.check_native_failure()?;
+        let result = operation(self);
         if let Err(ProtocolError::NativeFailure(error)) = &result {
             self.run_invalidated = true;
             self.native_failure = Some(error.clone());
@@ -1824,7 +1834,10 @@ impl<'d> RankedStreamImpl<'d> {
                   task that fuses it, so the future is not `Send` by construction"
     )]
     pub async fn next(&mut self) -> Result<Option<(u64, Term, RowBlock)>, ProtocolError> {
-        self.check_native_failure()?;
+        self.with_native_failure(Self::pull_next)
+    }
+
+    fn pull_next(&mut self) -> Result<Option<(u64, Term, RowBlock)>, ProtocolError> {
         let row = match &mut self.source {
             RowSource::Materialised { rows, .. } => rows.next(),
             RowSource::OnDemand { read, ended } => {
@@ -1862,10 +1875,12 @@ impl<'d> RankedStreamImpl<'d> {
                             let workspace =
                                 self.workspace.as_ref().expect("on-demand native authority");
                             *ended = Some(OnDemandEnd::Failed(
-                                workspace
-                                    .authored_text(&error)
-                                    .map_err(ProtocolError::NativeFailure)?
-                                    .into(),
+                                crate::ProducerReason::evaluation(
+                                    error.into(),
+                                    workspace,
+                                    |cause| workspace.authored_text(cause),
+                                )
+                                .map_err(ProtocolError::NativeFailure)?,
                             ));
                             None
                         }
@@ -1889,8 +1904,6 @@ impl<'d> RankedStreamImpl<'d> {
                             });
                         }
                         Err(ReadFault::Native(error)) => {
-                            self.run_invalidated = true;
-                            self.native_failure = Some(error.clone());
                             return Err(ProtocolError::NativeFailure(error));
                         }
                         Err(ReadFault::Witness(reason)) => {
@@ -2297,7 +2310,7 @@ fn execute_bound<'d, D: DatasetView + Sync, C: CompiledRead>(
                             unit.stratum
                                 .clone_admitted(&scope_workspace)
                                 .map_err(ExecutionError::NativeFailure)?,
-                            ProducerStatus::failed_admitted(&diagnostic, &scope_workspace)
+                            ProducerStatus::evaluation(diagnostic, &scope_workspace)
                                 .map_err(ExecutionError::NativeFailure)?,
                         )
                         .map_err(ExecutionError::NativeFailure)?;
@@ -2327,17 +2340,21 @@ fn execute_bound<'d, D: DatasetView + Sync, C: CompiledRead>(
         // whose absences are not exclusions. Declaring it is what puts the call in
         // the candidate-bound mode a membership basis is admitted against, and the
         // execution refuses to run with it unbound, so it cannot be run free.
-        let exclusion = match unit.exclusion_sparql(&prepared, registry) {
+        let exclusion = match unit.exclusion_sparql(&prepared, registry, &scope_workspace) {
             None => None,
-            Some(Err(reason)) => {
-                statuses.insert(
-                    unit.stratum.clone_admitted(&scope_workspace).map_err(ExecutionError::NativeFailure)?,
-                    ProducerStatus::failed_admitted(&format_args!(
-                            "stratum {}: the exclusion lookup its contract declared could not be \
-                             derived from its query: {reason}",
-                            unit.stratum
-                        ), &scope_workspace).map_err(ExecutionError::NativeFailure)?,
-                ).map_err(ExecutionError::NativeFailure)?;
+            Some(Err(crate::compile::LookupError::Admission(cause))) => {
+                return Err(ExecutionError::NativeFailure(cause));
+            }
+            Some(Err(crate::compile::LookupError::Refused(cause))) => {
+                let stratum = unit
+                    .stratum
+                    .clone_admitted(&scope_workspace)
+                    .map_err(ExecutionError::NativeFailure)?;
+                let reason = crate::ProducerReason::lookup(cause, &scope_workspace, &unit.stratum)
+                    .map_err(ExecutionError::NativeFailure)?;
+                statuses
+                    .insert(stratum, ProducerStatus::ExecutionFailed { reason })
+                    .map_err(ExecutionError::NativeFailure)?;
                 continue;
             }
             Some(Ok(alternatives)) => {
@@ -2377,21 +2394,15 @@ fn execute_bound<'d, D: DatasetView + Sync, C: CompiledRead>(
                         return Err(ExecutionError::NativeFailure(error));
                     }
                     Err(diagnostic) => {
+                        let stratum = unit
+                            .stratum
+                            .clone_admitted(&scope_workspace)
+                            .map_err(ExecutionError::NativeFailure)?;
+                        let reason=crate::ProducerReason::evaluation(diagnostic,&scope_workspace,|cause|{
+                            scope_workspace.authored_text(&format_args!("stratum {stratum}: the exclusion lookup its producer declared could not be prepared: {cause}"))
+                        }).map_err(ExecutionError::NativeFailure)?;
                         statuses
-                            .insert(
-                                unit.stratum
-                                    .clone_admitted(&scope_workspace)
-                                    .map_err(ExecutionError::NativeFailure)?,
-                                ProducerStatus::failed_admitted(
-                                    &format_args!(
-                                        "stratum {}: the exclusion lookup its producer declared \
-                                     could not be prepared: {diagnostic}",
-                                        unit.stratum
-                                    ),
-                                    &scope_workspace,
-                                )
-                                .map_err(ExecutionError::NativeFailure)?,
-                            )
+                            .insert(stratum, ProducerStatus::ExecutionFailed { reason })
                             .map_err(ExecutionError::NativeFailure)?;
                         continue;
                     }
@@ -2546,7 +2557,7 @@ fn execute_bound<'d, D: DatasetView + Sync, C: CompiledRead>(
                             unit.stratum
                                 .clone_admitted(&scope_workspace)
                                 .map_err(ExecutionError::NativeFailure)?,
-                            ProducerStatus::failed_admitted(&reason, &scope_workspace)
+                            ProducerStatus::evaluation(reason, &scope_workspace)
                                 .map_err(ExecutionError::NativeFailure)?,
                         )
                         .map_err(ExecutionError::NativeFailure)?;
@@ -2728,7 +2739,7 @@ fn execute_bound<'d, D: DatasetView + Sync, C: CompiledRead>(
                         unit.stratum
                             .clone_admitted(&scope_workspace)
                             .map_err(ExecutionError::NativeFailure)?,
-                        ProducerStatus::failed_admitted(&diagnostic, &scope_workspace)
+                        ProducerStatus::evaluation(diagnostic, &scope_workspace)
                             .map_err(ExecutionError::NativeFailure)?,
                     )
                     .map_err(ExecutionError::NativeFailure)?;
@@ -2806,11 +2817,19 @@ fn execute_bound<'d, D: DatasetView + Sync, C: CompiledRead>(
                                 unit.stratum
                                     .clone_admitted(&scope_workspace)
                                     .map_err(ExecutionError::NativeFailure)?,
-                                ProducerStatus::failed_admitted(
-                                    &format_args!("stratum {}: {error}", unit.stratum),
-                                    &scope_workspace,
-                                )
-                                .map_err(ExecutionError::NativeFailure)?,
+                                ProducerStatus::ExecutionFailed {
+                                    reason: crate::ProducerReason::evaluation(
+                                        error.into(),
+                                        &scope_workspace,
+                                        |cause| {
+                                            scope_workspace.authored_text(&format_args!(
+                                                "stratum {}: {cause}",
+                                                unit.stratum
+                                            ))
+                                        },
+                                    )
+                                    .map_err(ExecutionError::NativeFailure)?,
+                                },
                             )
                             .map_err(ExecutionError::NativeFailure)?;
                         continue;
@@ -2896,7 +2915,7 @@ fn execute_bound<'d, D: DatasetView + Sync, C: CompiledRead>(
                         unit.stratum
                             .clone_admitted(&scope_workspace)
                             .map_err(ExecutionError::NativeFailure)?,
-                        ProducerStatus::failed_admitted(&diagnostic, &scope_workspace)
+                        ProducerStatus::evaluation(diagnostic, &scope_workspace)
                             .map_err(ExecutionError::NativeFailure)?,
                     )
                     .map_err(ExecutionError::NativeFailure)?;
@@ -4045,6 +4064,95 @@ mod tests {
                     evidence: (),
                 })
             ));
+        }
+    }
+
+    #[derive(Debug)]
+    struct FirstRowFailure;
+
+    impl super::OnDemandRead for FirstRowFailure {
+        fn stratum(&self) -> &'static str {
+            ONE_RELATION
+        }
+        fn pull(&mut self) -> Result<super::ReadStep, super::ReadFault> {
+            Err(super::ReadFault::Invocation(
+                purrdf_sparql_eval::EvalError::function("producer refused"),
+            ))
+        }
+        fn materialised(&self) -> u64 {
+            0
+        }
+        fn settle(&mut self) -> Result<PfAttestation, super::ReadFault> {
+            Ok(PfAttestation {
+                generation: declared("gen-7"),
+                service: ServiceLevel::Undeclared,
+            })
+        }
+    }
+
+    #[test]
+    fn failure_receipt_needs_its_full_admission_or_the_run_stays_stopped() {
+        use super::{OnDemandRead, ProducerReceipt, ProtocolError, RankedStreamImpl};
+        use crate::block_on;
+        use purrdf_sparql_eval::{WorkspaceBox, with_fallible_read};
+
+        let limits = purrdf_core::SegmentedBuildLimits::new(8, 4096, 8, 512, 4).unwrap();
+        let image = purrdf_core::SegmentedBuilder::new(limits)
+            .unwrap()
+            .seal()
+            .unwrap();
+        let limits = purrdf_core::SegmentedReadLimits::new(1_000_000, 2, 256, 1_000_000, 4);
+        for short in [0, 1] {
+            let source = purrdf_core::SegmentedSession::open(
+                std::sync::Arc::new(image.provider()),
+                image.receipt(),
+                limits,
+            )
+            .unwrap();
+            let result = block_on(with_fallible_read(&source, |operation| {
+                let workspace = operation.capability();
+                let open = || {
+                    RankedStreamImpl::on_demand(
+                        WorkspaceBox::new_admitted(FirstRowFailure, &workspace)
+                            .unwrap()
+                            .coerce(|read| -> Box<dyn OnDemandRead> { read }),
+                        &workspace,
+                    )
+                };
+                let mut measured = open();
+                let start = source.evidence().live_bytes();
+                assert!(block_on(measured.next()).unwrap().is_none());
+                let needed = source.evidence().live_bytes() - start;
+                drop(measured);
+                let mut stream = open();
+                // The session can evict unpinned blocks to admit a receipt.
+                // Hold the spare capacity directly, without another query owner.
+                let available = || {
+                    let evidence = source.evidence();
+                    limits.live_bytes() - evidence.live_bytes() + evidence.unpinned_cache_bytes()
+                };
+                let _held = source
+                    .reserve_workspace(available() - needed + short)
+                    .unwrap();
+                assert_eq!(available(), needed - short);
+                if short == 0 {
+                    assert!(block_on(stream.next()).unwrap().is_none());
+                    assert!(matches!(
+                        block_on(stream.receipt()),
+                        Ok(ProducerReceipt::ExecutionFailed { .. })
+                    ));
+                    assert!(!stream.run_invalidated());
+                } else {
+                    let first = block_on(stream.next()).unwrap_err();
+                    assert!(matches!(first, ProtocolError::NativeFailure(_)));
+                    assert!(stream.run_invalidated());
+                    assert_eq!(block_on(stream.next()).unwrap_err(), first);
+                    assert_eq!(block_on(stream.receipt()).unwrap_err(), first);
+                    assert_eq!(block_on(stream.settle()).unwrap_err(), first);
+                }
+                std::future::ready(())
+            }));
+            assert_eq!(result.is_err(), short != 0);
         }
     }
 

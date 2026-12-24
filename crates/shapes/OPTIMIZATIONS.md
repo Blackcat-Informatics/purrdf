@@ -8,6 +8,10 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 
 ## Automatic
 
+- **Shape loading.** `LintReport::load_cause` borrows the original
+  refusal, including any nested query or declaration. The first call to
+  `load_error` formats and caches the message for the life of the report.
+
 - **Schema import failures.** The JSON reader's refusal stays inline, with
   its original byte offset and allocation cause. Only the first `detail()`
   call retains a formatted string. Property import borrows the array items

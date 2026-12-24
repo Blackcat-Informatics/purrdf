@@ -244,6 +244,17 @@ impl Drop for OwnedReservation {
 impl DatasetView for Source {
     type Id = TermId;
     type ReadError = RefusedRead;
+
+    fn visit_read_error<'error>(
+        error: &'error Self::ReadError,
+        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    ) {
+        visitor.variant(match error {
+            RefusedRead::FinalRead(_) => "provider-final-read",
+            RefusedRead::Workspace => "provider-workspace",
+            RefusedRead::Lookup => "provider-lookup",
+        });
+    }
     type TermGuard<'a> = <RdfDataset as DatasetView>::TermGuard<'a>;
     type ProbePlan = ();
 
@@ -755,6 +766,46 @@ fn refused_reporting_admission_remains_typed_even_before_sticky_failure() {
     );
     assert!(source.read_error().is_none());
 }
+/// Preserve both direct and latched provider errors on the diagnostic route.
+fn governed_diagnostics_keep_the_provider_that_refused_admission_or_publication() {
+    use purrdf_testkit::error_capture::Capture;
+    for (site, expected, code) in [
+        (
+            RefusalSite::Reporting,
+            RefusedRead::Workspace,
+            "provider-workspace",
+        ),
+        (
+            RefusalSite::ReportingSticky,
+            RefusedRead::FinalRead(RefusalSite::ReportingSticky),
+            "provider-final-read",
+        ),
+    ] {
+        let source = Source::at(site);
+        let error = NativeSparqlEngine::new()
+            .query_governed_view(
+                &source,
+                request(QUERY),
+                &QueryOptions::EMPTY,
+                &QueryGovernors::METERED,
+            )
+            .unwrap_err();
+        drop(source);
+        assert_eq!(error.code, "native-sparql-source-read");
+        assert_eq!(error.message, format!("dataset read failed: {expected}"));
+        let cause = error.native_cause().unwrap();
+        assert_eq!(
+            Capture::read(cause).child("cause").child("cause").code,
+            code
+        );
+        let mut original: &(dyn std::error::Error + 'static) = cause;
+        while let Some(next) = original.source() {
+            original = next;
+        }
+        assert_eq!(original.downcast_ref::<RefusedRead>(), Some(&expected));
+    }
+}
+
 /// Direct reservation and lookup refusals retain their cause without a sticky failure.
 fn direct_execution_admission_failures_keep_their_typed_cause_and_exact_evidence() {
     for site in [
@@ -3096,6 +3147,7 @@ purrdf_testkit::harness_main!(
     preexisting_source_failure_outranks_parse_and_empty_pattern_success,
     retained_prepared_visits_remain_inside_the_checked_publication_scope,
     refused_reporting_admission_remains_typed_even_before_sticky_failure,
+    governed_diagnostics_keep_the_provider_that_refused_admission_or_publication,
     direct_execution_admission_failures_keep_their_typed_cause_and_exact_evidence,
     named_graph_lookup_refusal_never_certifies_an_empty_scope,
     sticky_operational_root_outranks_the_direct_admission_error,

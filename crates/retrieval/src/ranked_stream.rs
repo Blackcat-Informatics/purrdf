@@ -649,10 +649,129 @@ pub enum ProducerReceipt {
     /// The producer could not run. It emits no rows.
     ExecutionFailed {
         /// A human-readable reason, carried verbatim.
-        reason: purrdf_lex::allocation::OwnedText,
+        reason: ProducerReason,
     },
     /// The producer declined the request terms it was given. It emits no rows.
     TermsRejected,
+}
+
+impl purrdf_hash::error::StructuredError for ProducerReceipt {
+    purrdf_hash::error_visit! {
+        Exhausted { rows_emitted } => "retrieval-receipt-exhausted" { "rows_emitted" => Unsigned(u128::from(*rows_emitted)) },
+        DepthReached { rank } => "retrieval-receipt-depth-reached" { "rank" => Unsigned(u128::from(*rank)) },
+        RowBoundReached { rank } => "retrieval-receipt-row-bound-reached" { "rank" => Unsigned(u128::from(*rank)) },
+        SuppliedQueryEnded { rank } => "retrieval-receipt-supplied-query-ended" { "rank" => Unsigned(u128::from(*rank)) },
+        CeilingReached { bound } => "retrieval-receipt-ceiling-reached" { "bound" => Record(bound) },
+        ExecutionFailed { reason } => "retrieval-receipt-execution-failed" { "reason" => Record(reason) },
+        TermsRejected => "retrieval-receipt-terms-rejected" {},
+    }
+}
+
+/// A producer's failure text and the native cause behind it, when one exists.
+/// The spelling remains available for canonical union output. Inspection borrows
+/// the cause and never runs the producer or allocates a replacement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProducerReason {
+    text: purrdf_lex::allocation::OwnedText,
+    cause: Option<ProducerCause>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProducerCause {
+    Lookup(purrdf_sparql_eval::SharedWorkspace<crate::compile::LookupRefusal>),
+    Evaluation(purrdf_sparql_eval::SharedWorkspace<purrdf_sparql_eval::EvaluationFailure>),
+    Protocol(purrdf_sparql_eval::SharedWorkspace<ProtocolError>),
+}
+
+impl ProducerReason {
+    pub(crate) fn lookup(
+        error: crate::compile::LookupRefusal,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+        stratum: &impl std::fmt::Display,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        let text=workspace.authored_text(&format_args!("stratum {stratum}: the exclusion lookup its contract declared could not be derived from its query: {error}"))?.into();
+        let cause = purrdf_sparql_eval::SharedWorkspace::new_admitted(error, workspace)?;
+        Ok(Self {
+            text,
+            cause: Some(ProducerCause::Lookup(cause)),
+        })
+    }
+
+    pub(crate) fn evaluation(
+        error: purrdf_sparql_eval::EvaluationFailure,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+        render: impl FnOnce(
+            &purrdf_sparql_eval::EvaluationFailure,
+        )
+            -> Result<purrdf_lex::allocation::SharedText, purrdf_sparql_eval::EvalError>,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        let text = render(&error)?.into();
+        let cause = purrdf_sparql_eval::SharedWorkspace::new_admitted(error, workspace)?;
+        Ok(Self {
+            text,
+            cause: Some(ProducerCause::Evaluation(cause)),
+        })
+    }
+
+    pub(crate) fn protocol(
+        error: ProtocolError,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        let text = workspace.authored_text(&error)?.into();
+        let cause = purrdf_sparql_eval::SharedWorkspace::new_admitted(error, workspace)?;
+        Ok(Self {
+            text,
+            cause: Some(ProducerCause::Protocol(cause)),
+        })
+    }
+
+    pub(crate) fn clone_admitted(
+        &self,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        Ok(Self {
+            text: self
+                .text
+                .try_clone_with(|text| workspace.authored_text(text))?,
+            cause: self.cause.clone(),
+        })
+    }
+}
+
+impl<T: Into<purrdf_lex::allocation::OwnedText>> From<T> for ProducerReason {
+    fn from(value: T) -> Self {
+        Self {
+            text: value.into(),
+            cause: None,
+        }
+    }
+}
+
+impl std::ops::Deref for ProducerReason {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for ProducerReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ProducerReason {
+    purrdf_hash::error_visit! {
+        @record self {text,cause} => "retrieval-producer-reason" {
+            "text" => Value(if self.cause.is_some(){purrdf_hash::error::ErrorValue::Text(&self.text)}else{purrdf_hash::error::ErrorValue::Message(&self.text)}),
+            "cause" => Value(match &self.cause {
+                Some(ProducerCause::Evaluation(cause))=> purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
+                Some(ProducerCause::Lookup(cause))=>purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
+                Some(ProducerCause::Protocol(cause))=> purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
+                None => purrdf_hash::error::ErrorValue::Absent,
+            }),
+        }
+    }
 }
 
 /// The original reason a ranked read or exclusion lookup failed.

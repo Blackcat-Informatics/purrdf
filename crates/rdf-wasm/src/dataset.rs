@@ -864,7 +864,8 @@ impl Dataset {
         remember_empty_graphs: Option<bool>,
         input_options: Option<String>,
     ) -> Result<Self, JsValue> {
-        let media_type = resolve_media_type(format).map_err(|e| JsError::new(&e))?;
+        let media_type = resolve_media_type(format)
+            .map_err(crate::operation::native_diagnostic_to_js_with_message)?;
         let dataset = purrdf_validate::rdf_input::parse(
             input.as_bytes(),
             media_type,
@@ -1110,7 +1111,8 @@ impl Dataset {
         base: Option<String>,
     ) -> Result<SerializeLoss, JsValue> {
         let frozen = self.inner.freeze().map_err(|e| diag_to_err(&e))?;
-        let fmt = resolve_format(format).map_err(|e| JsError::new(&e))?;
+        let fmt = resolve_format(format)
+            .map_err(crate::operation::native_diagnostic_to_js_with_message)?;
         let outcome = serialize_dataset_to_format(&frozen, fmt, base.as_deref())
             .map_err(|e| diag_to_err(&e))?;
         let empty_named_graphs_dropped =

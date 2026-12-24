@@ -80,6 +80,6 @@ pub(crate) fn query_coordinates(
 ) -> PyResult<purrdf_validate::query::CoordinateInputs> {
     super::presentation::settled(|| {
         purrdf_validate::query::CoordinateInputs::from_time_and_seed(now, entropy_seed)
-            .map_err(|error| PyValueError::new_err(format!("now: {error}")))
+            .map_err(|error| super::presentation::prefixed_refusal("now", &error))
     })
 }

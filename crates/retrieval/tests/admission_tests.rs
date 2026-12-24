@@ -1983,7 +1983,9 @@ fn one_stratum_failure_others_continue() {
     .expect_err("a text that is not a query is not a unit");
     match refused {
         UnitError::NotAQuery { reason } => assert!(
-            reason.contains("expected SELECT, CONSTRUCT, ASK or DESCRIBE"),
+            reason
+                .to_string()
+                .contains("expected SELECT, CONSTRUCT, ASK or DESCRIBE"),
             "the parser's own diagnostic is carried rather than summarized: {reason}"
         ),
         other => panic!("expected NotAQuery, got {other:?}"),

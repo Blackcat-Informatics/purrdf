@@ -2020,8 +2020,7 @@ pub fn __linked_declarations(dataset: &Arc<RdfDataset>) -> Result<LinkedDeclarat
         None,
         crate::profile::ShaclProfile::LEGACY,
     );
-    let registry = ComponentRegistry::parse(dataset.as_ref(), &parser.prefix_resolver)
-        .map_err(|message| parser.load_error(message))?;
+    let registry = ComponentRegistry::parse(dataset.as_ref(), &parser.prefix_resolver)?;
     let linked = parser
         .discover_custom_functions()
         .map_err(|message| parser.load_error(message))?;
@@ -2050,7 +2049,7 @@ pub fn __linked_declarations(dataset: &Arc<RdfDataset>) -> Result<LinkedDeclarat
 pub(crate) fn alternative_validators(
     dataset: &Arc<RdfDataset>,
     doc_prefixes: &[(String, String)],
-) -> Result<Vec<crate::validator_alternatives::AlternativeValidator>, String> {
+) -> Result<Vec<crate::validator_alternatives::AlternativeValidator>, ShapesError> {
     let parser = Parser::new(
         dataset.as_ref(),
         None,
@@ -2646,9 +2645,13 @@ impl<'s> Parser<'s> {
     /// Retain the native owner while existing parser frames add display context.
     /// These paths abort the parse immediately; no recovery consumes this slot.
     pub(crate) fn retain_native_refusal(&self, refusal: ShapesError) -> String {
-        let message = refusal.to_string();
-        self.native_refusal.borrow_mut().get_or_insert(refusal);
-        message
+        let mut slot = self.native_refusal.borrow_mut();
+        let retained = slot.get_or_insert(refusal);
+        if matches!(retained, ShapesError::Storage(_)) {
+            String::new()
+        } else {
+            retained.to_string()
+        }
     }
 
     /// The Recommendation leaves validation of ill-formed shapes undefined
@@ -2894,10 +2897,15 @@ impl<'s> Parser<'s> {
         // any shape reaches it, and the refusal names every one (SHACL 1.2 Core,
         // "Handling of Ill-formed Shapes Graphs").
         self.component_registry =
-            ComponentRegistry::parse_collecting(self.data, &self.prefix_resolver, self.profile)?;
+            ComponentRegistry::parse_collecting(self.data, &self.prefix_resolver, self.profile)
+                .map_err(|error| self.retain_native_refusal(error))?;
         let mut ill_formed = std::mem::take(&mut self.component_registry.ill_formed);
-        ill_formed.extend(self.check_sparql_function_declarations());
+        ill_formed.extend(
+            self.check_sparql_function_declarations()
+                .map_err(|cause| self.retain_native_refusal(ShapesError::Storage(cause)))?,
+        );
         ill_formed.extend(self.check_message_uniqueness());
+
         if let Some(refusal) = crate::error::IllFormedShapesGraph::from_violations(ill_formed) {
             let message = refusal.to_string();
             *self.ill_formed.borrow_mut() = Some(refusal);
@@ -3216,7 +3224,7 @@ impl<'s> Parser<'s> {
                             "{}, which no use of the component selects",
                             validator.declaration(iri)
                         ),
-                        message.to_string(),
+                        message.clone(),
                     ));
                 }
             }
@@ -3224,7 +3232,7 @@ impl<'s> Parser<'s> {
         for (iri, message) in self.function_prebinding.borrow().iter() {
             unexecuted.push(crate::error::PrebindingViolation::new(
                 format!("the sh:SPARQLFunction <{iri}>, which nothing calls"),
-                message.to_string(),
+                message.clone(),
             ));
         }
         // A violating target type an instance executed has already refused the load, so
@@ -3233,7 +3241,7 @@ impl<'s> Parser<'s> {
             if let Some(message) = &target_type.prebinding {
                 unexecuted.push(crate::error::PrebindingViolation::new(
                     format!("the sh:SPARQLTargetType <{iri}>, which no shape instantiates"),
-                    message.to_string(),
+                    message.clone(),
                 ));
             }
         }
@@ -3949,9 +3957,12 @@ impl<'s> Parser<'s> {
                         ));
                     }
                     Err(e) => {
-                        return Err(format!(
-                            "sh:SPARQLTarget on shape {id} has an unparsable sh:select query: {e}"
-                        ));
+                        return Err(self.refuse_syntax(&select, e, || {
+                            Ok(crate::sparql::QuerySite::Target {
+                                shape: id.try_clone()?,
+                                node: t_node.try_clone()?,
+                            })
+                        }));
                     }
                 }
 
@@ -4106,9 +4117,13 @@ impl<'s> Parser<'s> {
                     ));
                 }
                 Err(e) => {
-                    return Err(format!(
-                        "sh:target instance of <{type_iri}> on shape {id} has an unparsable sh:select query: {e}"
-                    ));
+                    return Err(self.refuse_syntax(&select, e, || {
+                        Ok(crate::sparql::QuerySite::Instance {
+                            shape: id.try_clone()?,
+                            node: t_node.try_clone()?,
+                            target_type: target_type.id.try_clone()?,
+                        })
+                    }));
                 }
             }
 
@@ -4188,9 +4203,12 @@ impl<'s> Parser<'s> {
             Ok(_) => Err(format!(
                 "sh:SPARQLTarget {t_node} on shape {id} has a sh:ask that is not an ASK query"
             )),
-            Err(e) => Err(format!(
-                "sh:SPARQLTarget {t_node} on shape {id} has an unparsable sh:ask query: {e}"
-            )),
+            Err(e) => Err(self.refuse_syntax(&ask, e, || {
+                Ok(crate::sparql::QuerySite::AskTarget {
+                    shape: id.try_clone()?,
+                    node: t_node.try_clone()?,
+                })
+            })),
         }
     }
 

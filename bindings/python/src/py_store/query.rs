@@ -1056,20 +1056,8 @@ impl PyQueryQuads {
     }
 }
 
-/// How many graph names a refusal spells out individually before it summarises the
-/// rest as a count.
-///
-/// A CONSTRUCT template can name a graph per statement — and with a graph VARIABLE one
-/// template writes as many graphs as the `WHERE` has distinct bindings — so the name
-/// list is unbounded in principle. Eight is enough to identify the mistake in every
-/// hand-written query and short enough that the message stays a message; the tail is
-/// reported as "and N more" rather than truncated silently, so the count is always
-/// exact even when the list is not complete. Matches the CLI refusal's limit.
-const NAMED_GRAPH_SAMPLE_LIMIT: usize = 8;
-
-/// The quad-capable `RdfFormat` members, in declaration order — the alternatives every
-/// named-graph refusal points at.
-const QUAD_CAPABLE_FORMATS: &str = "RdfFormat.N_QUADS/TRIG/TRIX/HEXTUPLES/JSON_LD/YAML_LD";
+/// Python format spellings for the shared named-graph refusal.
+const QUAD_CAPABLE_REMEDY: &str = "Re-serialize with a quad-capable format (RdfFormat.N_QUADS/TRIG/TRIX/HEXTUPLES/JSON_LD/YAML_LD)";
 
 /// Refuse to serialize graph-carrying quads to a single-graph RDF syntax, naming the
 /// graphs, the format, and what to use instead.
@@ -1092,33 +1080,16 @@ fn refuse_uncarriable_named_graphs(quads: &[RdfQuad], format: PyRdfFormat) -> Py
     if format.to_native().supports_datasets() {
         return Ok(());
     }
-    let names = distinct_graph_names(quads);
-    let count = names.len();
-    if count == 0 {
+    let Some(cause) = purrdf_core::named_graph::NamedGraphRefusal::for_names(
+        distinct_graph_names(quads),
+        format.member_name(),
+        QUAD_CAPABLE_REMEDY,
+    ) else {
         return Ok(());
-    }
-    let listed = if count > NAMED_GRAPH_SAMPLE_LIMIT {
-        format!(
-            "{}, and {} more",
-            names[..NAMED_GRAPH_SAMPLE_LIMIT].join(", "),
-            count - NAMED_GRAPH_SAMPLE_LIMIT
-        )
-    } else {
-        names.join(", ")
     };
-    let (graphs, them) = if count == 1 {
-        ("named graph", "it")
-    } else {
-        ("named graphs", "them")
-    };
-    Err(PyValueError::new_err(format!(
-        "a CONSTRUCT/DESCRIBE result carrying {count} {graphs} ({listed}) cannot be \
-         serialized to the single-graph RDF syntax `{token}`: {token} has no named-graph \
-         construct, so every statement in {them} would be DROPPED (not folded into the \
-         default graph) and the output would silently omit what the query asked for. \
-         Re-serialize with a quad-capable format ({QUAD_CAPABLE_FORMATS})",
-        token = format.member_name()
-    )))
+    Err(Python::attach(|py| {
+        super::presentation::native_refusal(py, &cause)
+    }))
 }
 
 /// Every distinct non-default graph name in `quads`, rendered in N-Triples term syntax
@@ -1575,8 +1546,10 @@ impl GovernorArgs {
         parts.unlimited_udf_depth = self.unlimited_udf_depth;
         parts.no_ceiling = self.no_ceiling;
         let signal: Arc<dyn StopSignal> = Arc::<PyStopWatch>::clone(&watch);
-        let governors = purrdf_validate::governors::from_parts(&parts, Some(signal))
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let governors =
+            purrdf_validate::governors::from_parts(&parts, Some(signal)).map_err(|error| {
+                Python::attach(|py| super::presentation::native_refusal(py, &error))
+            })?;
         Ok((governors, watch))
     }
 }

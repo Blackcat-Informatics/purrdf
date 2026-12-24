@@ -179,9 +179,11 @@ impl Parser<'_> {
                 ));
             }
             Err(e) => {
-                return Err(format!(
-                    "sh:SPARQLTargetType <{iri}> has an unparsable sh:select query: {e}"
-                ));
+                return Err(self.refuse_syntax(&select, e, || {
+                    Ok(crate::sparql::QuerySite::TargetType {
+                        node: id.try_clone()?,
+                    })
+                }));
             }
         };
 

@@ -53,6 +53,167 @@ const ANNOTATION_TERMS: [&str; 3] = [
     sh::ANNOTATION_VALUE,
 ];
 
+/// Original executable and result annotation refused while loading a SHACL graph.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AnnotationError {
+    executable: Term,
+    node: Term,
+    issue: AnnotationIssue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum AnnotationIssue {
+    NodeKind,
+    UnknownPredicate(NamedNode),
+    Property(Vec<Term>),
+    ReportProperty(NamedNode),
+    Variable(Vec<Term>),
+}
+
+impl PartialOrd for AnnotationError {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AnnotationError {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        fn fields(issue: &AnnotationIssue) -> (u8, &str, &[Term]) {
+            match issue {
+                AnnotationIssue::NodeKind => (0, "", &[]),
+                AnnotationIssue::UnknownPredicate(p) => (1, p.as_str(), &[]),
+                AnnotationIssue::Property(values) => (2, "", values),
+                AnnotationIssue::ReportProperty(p) => (3, p.as_str(), &[]),
+                AnnotationIssue::Variable(values) => (4, "", values),
+            }
+        }
+        let (kind, predicate, values) = fields(&self.issue);
+        let (other_kind, other_predicate, other_values) = fields(&other.issue);
+        canonical_cmp(&self.executable, &other.executable)
+            .then_with(|| canonical_cmp(&self.node, &other.node))
+            .then_with(|| kind.cmp(&other_kind))
+            .then_with(|| predicate.cmp(other_predicate))
+            .then_with(|| {
+                values
+                    .iter()
+                    .zip(other_values)
+                    .map(|(left, right)| canonical_cmp(left, right))
+                    .find(|order| order.is_ne())
+                    .unwrap_or_else(|| values.len().cmp(&other_values.len()))
+            })
+    }
+}
+
+impl AnnotationError {
+    pub(crate) const fn rule(&self) -> Option<&'static str> {
+        match self.issue {
+            AnnotationIssue::NodeKind => Some("resultAnnotation-nodeKind"),
+            AnnotationIssue::Property(_) => Some("annotationProperty"),
+            AnnotationIssue::Variable(_) => Some("annotationVarName"),
+            AnnotationIssue::UnknownPredicate(_) | AnnotationIssue::ReportProperty(_) => None,
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for AnnotationError {
+    purrdf_hash::error_visit! {
+        @record self { executable, node, issue } => "shacl-result-annotation" {
+            "executable" => Term(&self.executable),
+            "node" => Term(&self.node),
+            "issue" => Record(&self.issue),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for AnnotationIssue {
+    purrdf_hash::error_visit! {
+        NodeKind => "shacl-result-annotation-node-kind" {},
+        UnknownPredicate(predicate) => "shacl-result-annotation-predicate" { "predicate" => Iri(predicate.as_str()) },
+        Property(values) => "shacl-result-annotation-property" {
+            "count" => Unsigned(values.len() as u128),
+            "values" => List(values.iter().map(|value|purrdf_hash::error::ErrorValue::Term(value))),
+        },
+        ReportProperty(property) => "shacl-result-annotation-report-property" { "property" => Iri(property.as_str()) },
+        Variable(values) => "shacl-result-annotation-variable" {
+            "count" => Unsigned(values.len() as u128),
+            "values" => List(values.iter().map(|value|purrdf_hash::error::ErrorValue::Term(value))),
+        },
+    }
+}
+
+impl std::error::Error for AnnotationError {}
+
+impl std::fmt::Display for AnnotationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            executable,
+            node,
+            issue,
+        } = self;
+        match issue {
+            AnnotationIssue::NodeKind => write!(
+                f,
+                "sh:resultAnnotation on {executable} is {node}; SHACL 1.2 SPARQL Extensions: \
+                     result annotations \"are either IRIs or blank nodes\""
+            ),
+            AnnotationIssue::UnknownPredicate(predicate) => {
+                let p = predicate.as_str();
+                write!(
+                    f,
+                    "result annotation {node} carries <{p}>, which is not sh:annotationProperty, \
+                 sh:annotationVarName or sh:annotationValue; it is refused rather than \
+                 silently ignored"
+                )
+            }
+            AnnotationIssue::Property(properties) => write!(
+                f,
+                "result annotation {node} has {} sh:annotationProperty value(s); SHACL 1.2 \
+                     SPARQL Extensions: \"Each result annotation has exactly one value for the \
+                     property sh:annotationProperty and this value is an IRI\"",
+                properties.len()
+            ),
+            AnnotationIssue::ReportProperty(property) => write!(
+                f,
+                "result annotation {node} names <{}> as its sh:annotationProperty, a property of \
+                 the SHACL validation-report vocabulary; injecting it would make every result \
+                 state a report fact no constraint produced",
+                property.as_str()
+            ),
+            AnnotationIssue::Variable(names) => match names.as_slice() {
+                [single] => write!(
+                    f,
+                    "sh:annotationVarName on result annotation {node} is {single}; it must be an \
+                     xsd:string literal that is a SPARQL variable name (without its ? or $ \
+                     sigil), or no solution could ever bind it"
+                ),
+                _ => write!(
+                    f,
+                    "result annotation {node} has {} sh:annotationVarName values; SHACL 1.2 \
+                     SPARQL Extensions: \"Each result annotation has at most 1 value for the \
+                     property sh:annotationVarName\"",
+                    names.len()
+                ),
+            },
+        }
+    }
+}
+
+fn refusal(
+    executable: &Term,
+    node: &Term,
+    issue: AnnotationIssue,
+) -> crate::error::DeclarationFailure {
+    use purrdf_lex::allocation::{Memory, Resident};
+    let capture = || {
+        Memory::new(&mut Resident).boxed(AnnotationError {
+            executable: executable.try_clone()?,
+            node: node.try_clone()?,
+            issue,
+        })
+    };
+    crate::error::DeclarationFailure::annotation(capture())
+}
+
 /// Every result annotation `executable` (the subject of an `sh:select` or `sh:ask`
 /// triple) declares, in canonical order.
 ///
@@ -63,34 +224,16 @@ const ANNOTATION_TERMS: [&str; 3] = [
 /// `sh:annotationVarName` or one that is not an `xsd:string` naming a SPARQL
 /// variable, an annotation property of the SHACL report vocabulary, or a SHACL term
 /// on the annotation node that is none of the three annotation properties.
-pub(crate) fn parse(data: &RdfDataset, executable: &Term) -> Result<Vec<ResultAnnotation>, String> {
-    parse_with_rule(data, executable).map_err(|(_, message)| message)
-}
-
-/// [`parse`], with each refusal paired with the id of the syntax rule it enforces
-/// (`resultAnnotation-nodeKind`, `annotationProperty`, `annotationVarName` — SHACL 1.2
-/// SPARQL Extensions, "Summary of Syntax Rules"), or `None` for a refusal no numbered
-/// rule states.
-///
-/// # Errors
-///
-/// As [`parse`].
-pub(crate) fn parse_with_rule(
+pub(crate) fn parse(
     data: &RdfDataset,
     executable: &Term,
-) -> Result<Vec<ResultAnnotation>, crate::error::RuleViolation> {
+) -> Result<Vec<ResultAnnotation>, crate::error::DeclarationFailure> {
     let mut out = Vec::new();
     for node in objects_of(data, executable, sh::RESULT_ANNOTATION) {
         if !matches!(node, Term::NamedNode(_) | Term::BlankNode(_)) {
-            return Err((
-                Some("resultAnnotation-nodeKind"),
-                format!(
-                    "sh:resultAnnotation on {executable} is {node}; SHACL 1.2 SPARQL Extensions: \
-                     result annotations \"are either IRIs or blank nodes\""
-                ),
-            ));
+            return Err(refusal(executable, &node, AnnotationIssue::NodeKind));
         }
-        out.push(parse_one(data, &node)?);
+        out.push(parse_one(data, executable, &node)?);
     }
     sort(&mut out);
     Ok(out)
@@ -119,8 +262,9 @@ pub(crate) fn sort(annotations: &mut Vec<ResultAnnotation>) {
 /// One result-annotation node.
 fn parse_one(
     data: &RdfDataset,
+    executable: &Term,
     node: &Term,
-) -> Result<ResultAnnotation, crate::error::RuleViolation> {
+) -> Result<ResultAnnotation, crate::error::DeclarationFailure> {
     for (_, predicate, _) in native_quads(data, Some(node), None, None, GraphFilter::AnyGraph) {
         let p = predicate.as_str();
         if !census::is_census_namespace(p) || ANNOTATION_TERMS.contains(&p) {
@@ -129,41 +273,30 @@ fn parse_one(
         if census::classify(p).is_some_and(|row| row.class == TermClass::NonValidating) {
             continue;
         }
-        return Err((
-            None,
-            format!(
-                "result annotation {node} carries <{p}>, which is not sh:annotationProperty, \
-                 sh:annotationVarName or sh:annotationValue; it is refused rather than \
-                 silently ignored"
-            ),
+        return Err(refusal(
+            executable,
+            node,
+            AnnotationIssue::UnknownPredicate(predicate),
         ));
     }
     let properties: Vec<Term> = objects_of(data, node, sh::ANNOTATION_PROPERTY);
     let property = match properties.as_slice() {
         [Term::NamedNode(property)] => property.clone(),
         _ => {
-            return Err((
-                Some("annotationProperty"),
-                format!(
-                    "result annotation {node} has {} sh:annotationProperty value(s); SHACL 1.2 \
-                     SPARQL Extensions: \"Each result annotation has exactly one value for the \
-                     property sh:annotationProperty and this value is an IRI\"",
-                    properties.len()
-                ),
+            return Err(refusal(
+                executable,
+                node,
+                AnnotationIssue::Property(properties),
             ));
         }
     };
     if let Some(row) = census::classify(property.as_str())
         && row.class == TermClass::Structural(Role::Report)
     {
-        return Err((
-            None,
-            format!(
-                "result annotation {node} names <{}> as its sh:annotationProperty, a property of \
-                 the SHACL validation-report vocabulary; injecting it would make every result \
-                 state a report fact no constraint produced",
-                property.as_str()
-            ),
+        return Err(refusal(
+            executable,
+            node,
+            AnnotationIssue::ReportProperty(property),
         ));
     }
     let names: Vec<Term> = objects_of(data, node, sh::ANNOTATION_VAR_NAME);
@@ -182,26 +315,8 @@ fn parse_one(
         {
             Some(name.value().to_owned())
         }
-        [single] => {
-            return Err((
-                Some("annotationVarName"),
-                format!(
-                    "sh:annotationVarName on result annotation {node} is {single}; it must be an \
-                     xsd:string literal that is a SPARQL variable name (without its ? or $ \
-                     sigil), or no solution could ever bind it"
-                ),
-            ));
-        }
         _ => {
-            return Err((
-                Some("annotationVarName"),
-                format!(
-                    "result annotation {node} has {} sh:annotationVarName values; SHACL 1.2 \
-                     SPARQL Extensions: \"Each result annotation has at most 1 value for the \
-                     property sh:annotationVarName\"",
-                    names.len()
-                ),
-            ));
+            return Err(refusal(executable, node, AnnotationIssue::Variable(names)));
         }
     };
     let mut default_values: Vec<Term> = objects_of(data, node, sh::ANNOTATION_VALUE);

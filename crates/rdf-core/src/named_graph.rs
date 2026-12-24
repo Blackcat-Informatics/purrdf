@@ -78,6 +78,51 @@ fn render_graph_name<D: DatasetView>(view: &D, id: D::Id) -> String {
     out
 }
 
+/// A single-graph syntax would omit statements. Inspection reports every
+/// graph name, including those beyond the human-readable sample.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedGraphRefusal {
+    names: Vec<String>,
+    target: std::borrow::Cow<'static, str>,
+    remedy: &'static str,
+}
+
+impl NamedGraphRefusal {
+    /// Keep the distinct sorted graph names in N-Triples syntax, the requested
+    /// format and the host's advice. An empty name list needs no refusal.
+    #[must_use]
+    pub fn for_names(
+        names: Vec<String>,
+        target: impl Into<std::borrow::Cow<'static, str>>,
+        remedy: &'static str,
+    ) -> Option<Self> {
+        (!names.is_empty()).then(|| Self {
+            names,
+            target: target.into(),
+            remedy,
+        })
+    }
+}
+
+impl std::fmt::Display for NamedGraphRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&named_graph_refusal(&self.names, &self.target, self.remedy))
+    }
+}
+
+impl std::error::Error for NamedGraphRefusal {}
+
+impl purrdf_hash::error::StructuredError for NamedGraphRefusal {
+    purrdf_hash::error_visit! {
+        @record self {names,target,remedy} => "named-graph-refusal" {
+            "names" => List(self.names.iter().map(|name|purrdf_hash::error::ErrorValue::Text(name))),
+            "count" => Unsigned(self.names.len() as u128),
+            "target" => Text(&self.target),
+            "remedy" => Text(self.remedy),
+        }
+    }
+}
+
 /// The refusal sentence a host raises when a graph-carrying result meets a
 /// single-graph RDF syntax: which graphs, which format, and what to use instead.
 ///

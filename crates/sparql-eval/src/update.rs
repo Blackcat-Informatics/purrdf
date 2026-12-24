@@ -311,6 +311,8 @@ fn charge_mutations(
 pub enum LoadError {
     /// A native RDF document or snapshot diagnostic.
     Document(RdfDiagnostic),
+    /// A host decoder diagnostic whose plain message is the refusal.
+    DecodeDiagnostic(RdfDiagnostic),
     /// A non-success HTTP response.
     HttpStatus {
         /// Target IRI of the request.
@@ -401,10 +403,15 @@ impl LoadError {
             | Self::MissingLocation { .. }
             | Self::RedirectLimit { .. }
             | Self::Redirect { .. } => "native-sparql-load-failed",
-            Self::Document(cause) if cause.storage_error().is_some() => "native-sparql-evaluation",
-            Self::Decode(_) | Self::Document(_) | Self::MissingContentType { .. } => {
-                "native-sparql-load-decode"
+            Self::DecodeDiagnostic(cause) | Self::Document(cause)
+                if cause.storage_error().is_some() =>
+            {
+                "native-sparql-evaluation"
             }
+            Self::Decode(_)
+            | Self::Document(_)
+            | Self::DecodeDiagnostic(_)
+            | Self::MissingContentType { .. } => "native-sparql-load-decode",
             Self::Denied(_) => "native-sparql-load-denied",
             Self::HostDenied(_) => "native-sparql-load-host-denied",
             Self::Fault(_) | Self::ExchangeIdExhausted => "native-sparql-load-fault",
@@ -424,10 +431,15 @@ impl LoadError {
             | Self::MissingLocation { .. }
             | Self::RedirectLimit { .. }
             | Self::Redirect { .. } => Some(SilencedKind::Transport),
-            Self::Document(cause) if cause.storage_error().is_some() => None,
-            Self::Decode(_) | Self::Document(_) | Self::MissingContentType { .. } => {
-                Some(SilencedKind::Decode)
+            Self::DecodeDiagnostic(cause) | Self::Document(cause)
+                if cause.storage_error().is_some() =>
+            {
+                None
             }
+            Self::Decode(_)
+            | Self::Document(_)
+            | Self::DecodeDiagnostic(_)
+            | Self::MissingContentType { .. } => Some(SilencedKind::Decode),
             Self::Denied(_) => Some(SilencedKind::Denied),
             Self::HostDenied(_) => Some(SilencedKind::HostDenied),
             Self::Fault(_) | Self::ExchangeIdExhausted => Some(SilencedKind::Fault),
@@ -472,6 +484,7 @@ impl core::fmt::Display for LoadError {
             Self::HostDenied(message) => write!(f, "the host denied the request: {message}"),
             Self::Governed(governor) => write!(f, "{governor}"),
             Self::Document(error) => error.fmt(f),
+            Self::DecodeDiagnostic(cause) => f.write_str(&cause.message),
             Self::Storage(error) => write!(f, "storage refused while preparing the fetch: {error}"),
             Self::OpaqueRedirect(iri) => write!(
                 f,
@@ -484,6 +497,7 @@ impl core::fmt::Display for LoadError {
 
 purrdf_hash::error_sources!(LoadError,patterns
     Self::Document(error)=>error,
+    Self::DecodeDiagnostic(error)=>error,
     Self::Storage(error)=>error,
     Self::Redirect{cause,..}=>&**cause,
 );
@@ -502,6 +516,7 @@ impl purrdf_hash::error::StructuredError for LoadError {
         ExchangeIdExhausted=>"sparql-load-exchange-id-exhausted"{},
         Transport(message) => "sparql-load-transport" { "message" => Message(message) },
         Decode(message) => "sparql-load-decode" { "message" => Message(message) },
+        DecodeDiagnostic(cause) => "sparql-load-decode-diagnostic" {"cause"=>Cause(cause)},
         Document(cause) => "sparql-load-document" {"cause"=>Cause(cause)},
         Denied(error) => "sparql-load-denied" { "cause" => Cause(error) },
         HostDenied(message) => "sparql-load-host-denied" { "message" => Message(message) },

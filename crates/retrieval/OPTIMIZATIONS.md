@@ -9,6 +9,11 @@ cost is mostly the producers' and the evaluator's.
 
 ## Automatic
 
+- **Producer failures.** A failure receipt charges both its canonical text
+  and its native cause to the execution workspace. Cloned receipts share
+  the cause. If the workspace refuses either charge, the stream stays
+  stopped and returns the refusal on every later read or settlement.
+
 - Admission keeps placement and rendering refusals inline. It boxes larger planner and
   evaluator failures through fallible resident storage on refusal, keeping successful
   search results compact. A failed allocation reports its own storage error.

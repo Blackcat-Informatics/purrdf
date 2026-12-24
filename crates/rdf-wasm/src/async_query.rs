@@ -163,7 +163,7 @@
 //! `LOAD` source is authorized against the job's catalog before any effect is issued: a
 //! refusal is the catalog's [`LoadError::Denied`] (`native-sparql-load-denied`). A `LOAD`
 //! effect answered with a transport failure becomes [`LoadError::Transport`]
-//! (`native-sparql-load-failed`), an unknown media type [`LoadError::Decode`],
+//! (`native-sparql-load-failed`), an unknown media type [`LoadError::DecodeDiagnostic`],
 //! malformed RDF [`LoadError::Document`]
 //! (`native-sparql-load-decode`), a denial the host delivers [`LoadError::HostDenied`]
 //! (`native-sparql-load-host-denied`), whose message reads "the host denied the request:
@@ -184,7 +184,7 @@
 //!
 //! [`LoadError::Denied`]: purrdf_sparql_eval::LoadError::Denied
 //! [`LoadError::Transport`]: purrdf_sparql_eval::LoadError::Transport
-//! [`LoadError::Decode`]: purrdf_sparql_eval::LoadError::Decode
+//! [`LoadError::DecodeDiagnostic`]: purrdf_sparql_eval::LoadError::DecodeDiagnostic
 //! [`LoadError::Document`]: purrdf_sparql_eval::LoadError::Document
 //! [`LoadError::HostDenied`]: purrdf_sparql_eval::LoadError::HostDenied
 //! [`LoadError::Fault`]: purrdf_sparql_eval::LoadError::Fault
@@ -284,7 +284,7 @@ use purrdf_sparql_eval::{
     ServiceCatalog as NativeServiceCatalog, ServiceCredential, ServiceProfile, ServiceRequest,
     ServiceResolver, StopCause, StopSignal, TrippedGovernor, WallDeadline,
 };
-use purrdf_sparql_results::ProvenanceNamespace;
+use purrdf_validate::governors::GovernorPartsError;
 use wasm_bindgen::convert::TryFromJsValue;
 use wasm_bindgen::prelude::*;
 
@@ -3540,8 +3540,8 @@ impl purrdf_sparql_eval::DocumentDecoder for LoadDecoder {
         media_type: &str,
         base: &str,
     ) -> Result<Arc<RdfDataset>, purrdf_sparql_eval::LoadError> {
-        let media_type =
-            resolve_media_type(media_type).map_err(purrdf_sparql_eval::LoadError::Decode)?;
+        let media_type = resolve_media_type(media_type)
+            .map_err(purrdf_sparql_eval::LoadError::DecodeDiagnostic)?;
         parse_dataset(bytes, media_type, Some(base)).map_err(Into::into)
     }
 }
@@ -3839,6 +3839,8 @@ pub(crate) enum OptionValue {
 pub(crate) enum OptionsError {
     Type(String),
     Refused(String),
+    Governor(GovernorPartsError),
+    Negative(crate::query::NegativeCeiling),
     Snapshot(purrdf_core::RdfDiagnostic),
 }
 
@@ -3853,6 +3855,8 @@ impl OptionsError {
         match self {
             Self::Type(message) => coded_type_error(message, OPTIONS_CODE),
             Self::Refused(message) => coded_error(message, OPTIONS_CODE),
+            Self::Governor(cause) => crate::query::governor_failure(*cause).to_js(),
+            Self::Negative(cause) => cause.to_js(),
             Self::Snapshot(cause) => {
                 crate::operation::coded_native_error(&cause.to_string(), OPTIONS_CODE, cause)
             }
@@ -3865,6 +3869,8 @@ impl fmt::Display for OptionsError {
         match self {
             Self::Type(message) | Self::Refused(message) => f.write_str(message),
             Self::Snapshot(cause) => cause.fmt(f),
+            Self::Governor(cause) => f.write_str(&crate::query::governor_parts_message(*cause)),
+            Self::Negative(cause) => cause.fmt(f),
         }
     }
 }
@@ -4356,14 +4362,17 @@ impl AsyncJobOptions {
             ceilings.get("maxUdfDepth").copied(),
             Some(unlimited_udf_depth),
         )
-        .map_err(OptionsError::refused)?
+        .map_err(OptionsError::Negative)?
         .with_no_ceiling(no_ceiling);
-        options.ceilings.ceilings().map_err(OptionsError::refused)?;
+        options
+            .ceilings
+            .ceilings()
+            .map_err(OptionsError::Governor)?;
         if kind == AsyncOperationKind::UpdateGoverned {
             options
                 .ceilings
                 .update_ceilings()
-                .map_err(OptionsError::refused)?;
+                .map_err(OptionsError::Governor)?;
         }
         options.quantum = count_option(
             "yieldEveryPolls",
@@ -4754,7 +4763,9 @@ impl ServiceCatalog {
 // Starting a job
 // ---------------------------------------------------------------------------
 
-fn coordinate_input_failure(cause: purrdf_validate::query::CoordinateInputError) -> JobError {
+pub(crate) fn coordinate_input_failure(
+    cause: purrdf_validate::query::CoordinateInputError,
+) -> JobError {
     let diagnostic = purrdf_core::RdfDiagnostic::from_native_error(
         OPTIONS_CODE,
         format!("query option now: {cause}"),
@@ -4786,15 +4797,9 @@ fn begin_job(
     .map_err(coordinate_input_failure)?;
     let provenance = match &options.provenance {
         None => None,
-        Some((prefix, iri)) => Some(
-            ProvenanceNamespace::new(prefix.clone(), iri.clone()).map_err(|error| {
-                JobError::diagnostic_message(purrdf_validate::native_error::diagnostic(
-                    OPTIONS_CODE,
-                    error,
-                    None,
-                ))
-            })?,
-        ),
+        Some((prefix, iri)) => {
+            crate::query::build_provenance_namespace(Some(prefix.clone()), Some(iri.clone()))?
+        }
     };
     let update_claim = match kind {
         AsyncOperationKind::Update | AsyncOperationKind::UpdateGoverned => {
@@ -5077,6 +5082,8 @@ impl purrdf_hash::error::StructuredError for OptionsError {
     purrdf_hash::error_visit! {
         Type(message)=>"options"{"message"=>Message(message),"type_error"=>Boolean(true)},
         Refused(message)=>"options"{"message"=>Message(message),"type_error"=>Boolean(false)},
+        Negative(cause)=>"options-negative-ceiling"{"cause"=>Cause(cause)},
+        Governor(cause)=>"options-governor"{"cause"=>Cause(cause)},
         Snapshot(cause)=>"options-snapshot"{"cause"=>Cause(cause)},
     }
 }
@@ -6194,7 +6201,10 @@ mod tests {
             vec![document(REMOTE_NT, "text/x-unknown", None)],
             &slots,
         );
-        assert!(matches!(result, Err(LoadError::Decode(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(LoadError::DecodeDiagnostic(_))),
+            "{result:?}"
+        );
     }
 
     /// A redirect the host delivers is followed by the native resolver: its location is
@@ -6576,7 +6586,9 @@ mod tests {
             let (result, _) = load_through(DOC, None, vec![delivered], slots);
             match (result, parses) {
                 (Ok(graph), true) => assert_eq!(graph.quads().count(), 1),
-                (Err(LoadError::Decode(_)), false) => assert_eq!(media_type, "text/x-unknown"),
+                (Err(LoadError::DecodeDiagnostic(_)), false) => {
+                    assert_eq!(media_type, "text/x-unknown")
+                }
                 (Err(LoadError::Document(_)), false) => assert_eq!(media_type, "text/turtle"),
                 (other, _) => panic!("{media_type}: unexpected {other:?}"),
             }

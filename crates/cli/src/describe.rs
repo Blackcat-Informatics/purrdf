@@ -101,7 +101,7 @@
 
 use std::sync::Arc;
 
-use purrdf_core::named_graph::{distinct_graph_names, named_graph_refusal};
+use purrdf_core::named_graph::{NamedGraphRefusal, distinct_graph_names};
 use purrdf_core::{DatasetView, RdfDataset, describe::Describer};
 use purrdf_iri::{BaseIri, BaseOrigin, BaseScope};
 use purrdf_rdf::{JsonLdSerializeOptions, SourceFormat};
@@ -202,14 +202,10 @@ fn refuse_uncarriable_named_graphs<D: DatasetView>(
         return Ok(());
     }
     let names = distinct_graph_names(description);
-    if names.is_empty() {
-        return Ok(());
+    match NamedGraphRefusal::for_names(names, format.id(), QUAD_CAPABLE_REMEDY) {
+        Some(cause) => Err(CliError::NamedGraphs(cause)),
+        None => Ok(()),
     }
-    Err(CliError::Usage(named_graph_refusal(
-        &names,
-        format.id(),
-        QUAD_CAPABLE_REMEDY,
-    )))
 }
 
 /// Run the `describe` subcommand.

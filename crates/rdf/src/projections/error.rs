@@ -80,6 +80,15 @@ impl Eq for ProjectionError {}
 
 #[derive(Debug, PartialEq, Eq)]
 enum InvalidInput {
+    Csv(purrdf_core::csv::CsvError),
+    CsvwJson {
+        document: &'static str,
+        cause: purrdf_lex::json::Error,
+    },
+    CsvwLanguage {
+        tag: String,
+        cause: purrdf_iri::langtag::LanguageTagError,
+    },
     Xml {
         format: &'static str,
         cause: crate::nesting::XmlReadError,
@@ -123,6 +132,26 @@ impl fmt::Display for InvalidInput {
                     cause.fmt(f)
                 }
             }
+            Self::CsvwJson { document, cause } => {
+                write!(f, "invalid CSVW {document} JSON: {cause}")
+            }
+            Self::CsvwLanguage { tag, cause } => write!(
+                f,
+                "invalid CSVW @language `{tag}` ({}: {cause})",
+                cause.diagnostic_code()
+            ),
+            Self::Csv(error) => match error.kind() {
+                purrdf_core::csv::CsvErrorKind::NotUtf8 { .. } => {
+                    write!(f, "CSVW table is not UTF-8: {error}")
+                }
+                purrdf_core::csv::CsvErrorKind::EmptyLineTerminator => {
+                    f.write_str("CSVW line terminators must not be empty")
+                }
+                purrdf_core::csv::CsvErrorKind::UnterminatedQuote => {
+                    f.write_str("CSVW table ends inside a quoted field")
+                }
+                _ => write!(f, "invalid CSVW table: {error}"),
+            },
             Self::Resolution { field, cause, .. } => write!(f, "invalid {field}: {cause}"),
             Self::Language { tag, cause } => write!(f, "invalid language tag {tag:?}: {cause}"),
             Self::Xml { format, cause } => match cause {
@@ -143,14 +172,23 @@ impl std::error::Error for InvalidInput {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Iri { cause, .. } | Self::Resolution { cause, .. } => Some(cause),
-            Self::Language { cause, .. } => Some(cause),
+            Self::Language { cause, .. } | Self::CsvwLanguage { cause, .. } => Some(cause),
+            Self::CsvwJson { cause, .. } => Some(cause),
             Self::Xml { cause, .. } => Some(cause),
+            Self::Csv(cause) => Some(cause),
         }
     }
 }
 
 impl purrdf_hash::error::StructuredError for InvalidInput {
     purrdf_hash::error_visit! {
+        CsvwJson {document,cause} => "projection-csvw-json" {
+            "document" => Code(document), "cause" => Cause(cause)
+        },
+        CsvwLanguage {tag,cause} => "projection-csvw-language" {
+            "field" => Code("@language"), "tag" => Text(tag), "cause" => Cause(cause)
+        },
+        Csv(cause) => "projection-csv" { "cause" => Cause(cause) },
         Xml { format, cause } => "projection-xml" {
             "format" => Code(format), "cause" => Cause(cause)
         },
@@ -227,6 +265,34 @@ impl ProjectionError {
             path: None,
             cause: Some(cause),
         }
+    }
+
+    pub(super) fn csvw_json(document: &'static str, cause: purrdf_lex::json::Error) -> Self {
+        Self::invalid_input(
+            ProjectionErrorKind::Syntax,
+            Ok(InvalidInput::CsvwJson { document, cause }),
+        )
+    }
+
+    pub(super) fn csvw_language(tag: &str, cause: purrdf_iri::langtag::LanguageTagError) -> Self {
+        Self::invalid_input(
+            ProjectionErrorKind::Integrity,
+            Memory::new(&mut Resident)
+                .string(tag)
+                .map(|tag| InvalidInput::CsvwLanguage { tag, cause }),
+        )
+    }
+
+    pub(crate) fn csv_read(error: purrdf_core::csv::CsvError) -> Self {
+        let kind = if matches!(
+            error.kind(),
+            purrdf_core::csv::CsvErrorKind::EmptyLineTerminator
+        ) {
+            ProjectionErrorKind::Configuration
+        } else {
+            ProjectionErrorKind::Syntax
+        };
+        Self::invalid_input(kind, Ok(InvalidInput::Csv(error)))
     }
 
     pub(crate) fn xml_read(format: &'static str, cause: crate::nesting::XmlReadError) -> Self {
@@ -442,6 +508,9 @@ impl ProjectionError {
                 InvalidInput::Resolution { field, .. } => field,
                 InvalidInput::Language { .. } => "language",
                 InvalidInput::Xml { format, .. } => format,
+                InvalidInput::Csv(_) => "CSVW table",
+                InvalidInput::CsvwJson { document, .. } => document,
+                InvalidInput::CsvwLanguage { .. } => "CSVW @language",
             },
             _ => self
                 .message
@@ -461,11 +530,14 @@ impl ProjectionError {
             Some(ProjectionCause::Storage(error)) => Some(*error),
             Some(ProjectionCause::JsonRead(error)) => error.1.storage_error(),
             Some(ProjectionCause::Diagnostic(error)) => error.storage_error(),
+            Some(ProjectionCause::Input(error)) => match &**error {
+                InvalidInput::CsvwJson { cause, .. } => cause.storage_error(),
+                _ => None,
+            },
             Some(
                 ProjectionCause::Xsd(_)
                 | ProjectionCause::Ustar(_)
                 | ProjectionCause::Loss(_)
-                | ProjectionCause::Input(_)
                 | ProjectionCause::JsonWrite(_)
                 | ProjectionCause::Source(_),
             )
@@ -489,7 +561,14 @@ impl purrdf_hash::error::StructuredError for ProjectionError {
 impl fmt::Display for ProjectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "projection {} error", self.kind.as_str())?;
-        if let Some(path) = &self.path {
+        // The two dialect and quoting messages stand alone. The visitor
+        // still reports the table URL for locating the rejected input.
+        let standalone = matches!(&self.cause, Some(ProjectionCause::Input(input))
+            if matches!(&**input, InvalidInput::Csv(error) if matches!(error.kind(),
+                purrdf_core::csv::CsvErrorKind::EmptyLineTerminator | purrdf_core::csv::CsvErrorKind::UnterminatedQuote)));
+        if let Some(path) = &self.path
+            && !standalone
+        {
             write!(f, " at `{path}`")?;
         }
         write!(f, ": {}", self.message())

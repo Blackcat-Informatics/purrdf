@@ -44,6 +44,19 @@ pub enum FileError {
         /// Original path.
         path: String,
     },
+    /// The sink refused a files-profile frame after metadata publication.
+    Sink {
+        /// Operation being performed.
+        operation: &'static str,
+        /// Original source path, when present.
+        path: Option<PathBuf>,
+        /// Bytes acknowledged by the resumed frame writer before this call.
+        acknowledged_bytes: u64,
+        /// Bytes offered in the failed call.
+        attempted_bytes: usize,
+        /// Original sink failure.
+        cause: std::io::Error,
+    },
     /// An I/O operation failed, retaining the original native cause.
     Io {
         /// Original operation label.
@@ -200,6 +213,18 @@ impl fmt::Display for FileError {
                 "empty or current-directory path component not allowed in archive: {path}"
             ),
             Self::DuplicateArchivePath { path } => write!(f, "duplicate archive path: {path}"),
+            Self::Sink {
+                operation,
+                path,
+                cause,
+                ..
+            } => {
+                write!(f, "{operation}")?;
+                if let Some(path) = path {
+                    write!(f, " {path:?}")?;
+                }
+                write!(f, ": {cause}")
+            }
             Self::Io {
                 operation,
                 path: Some(path),
@@ -284,6 +309,7 @@ purrdf_lex::error_source!(FileError => {
     Self::Writer(cause) => cause,
     Self::Integer { cause, .. } => cause,
     Self::Io { cause, .. } => cause,
+    Self::Sink {cause,..} => cause,
 });
 
 impl purrdf_hash::error::StructuredError for FileError {
@@ -298,6 +324,14 @@ impl purrdf_hash::error::StructuredError for FileError {
         ComponentPath { path } => "gts-files-component-path" { "path" => Text(path) },
         DuplicateArchivePath { path } => "gts-files-duplicate-archive-path" { "path" => Text(path) },
         Io { operation, path, cause } => "gts-files-io" {
+            "operation" => Code(operation),
+            "path" => Value(path.as_ref().map_or(ErrorValue::Absent, |path| ErrorValue::Bytes(path.as_os_str().as_encoded_bytes()))),
+            "path_encoding" => Code("os-encoded-bytes"),
+            "cause" => Cause(cause)
+        },
+        Sink { operation, path, acknowledged_bytes, attempted_bytes, cause } => "gts-files-sink" {
+            "acknowledged_bytes" => ByteCount(u128::from(*acknowledged_bytes)),
+            "attempted_bytes" => ByteCount(*attempted_bytes as u128),
             "operation" => Code(operation),
             "path" => Value(path.as_ref().map_or(ErrorValue::Absent, |path| ErrorValue::Bytes(path.as_os_str().as_encoded_bytes()))),
             "path_encoding" => Code("os-encoded-bytes"),

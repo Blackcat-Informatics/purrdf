@@ -1181,7 +1181,7 @@ async fn read_to_its_end(
             // it.
             Err(error) if stream.run_invalidated() => return Err(error),
             Err(error) => {
-                return ProducerStatus::failed_admitted(&error, &workspace)
+                return ProducerStatus::protocol(error, &workspace)
                     .map_err(ProtocolError::NativeFailure);
             }
         }
@@ -1205,7 +1205,7 @@ async fn read_to_its_end(
         }
         Err(error @ ProtocolError::NativeFailure(_)) => return Err(error),
         Err(error) => {
-            return ProducerStatus::failed_admitted(&error, &workspace)
+            return ProducerStatus::protocol(error, &workspace)
                 .map_err(ProtocolError::NativeFailure);
         }
     };

@@ -468,7 +468,7 @@ pub use candidate::{
 };
 pub use compile::{
     CompiledRead, CompiledRetrieval, PlannedResolution, ReadSchedule, StratumUnit, UnitError,
-    compile,
+    UnitExclusionError, compile,
 };
 pub use embedding::{EmbeddingError, decode_embedding, encode_embedding};
 pub use error::{CanonicalSection, FusionError, PlanError, ProfileRefusal, StatisticsDimension};
@@ -497,8 +497,8 @@ pub use plan::{
 };
 pub use planner::{depth_cause, depth_from, plan};
 pub use ranked_stream::{
-    ExclusionVerdict, ProducerReceipt, ProtocolError, RankedRow, RankedStream, ReadSettlement,
-    RowBlock, StreamContract, StreamFailure,
+    ExclusionVerdict, ProducerReason, ProducerReceipt, ProtocolError, RankedRow, RankedStream,
+    ReadSettlement, RowBlock, StreamContract, StreamFailure,
 };
 pub use reciprocal_rank::{ClassWidth, CrossingRank, MonotoneDepth, ToleratedDepth};
 pub use reciprocal_rank::{

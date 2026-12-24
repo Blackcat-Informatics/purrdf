@@ -649,20 +649,40 @@ fn writer_refusals_write_nothing_and_their_neighbours_write() {
 
 #[test]
 fn a_sink_failure_is_an_io_error() {
+    use purrdf_testkit::error_capture::{CallerRefusal, Capture};
     struct Full;
     impl std::io::Write for Full {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other("full"))
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+            Err(purrdf_hash::error::io_error(
+                std::io::ErrorKind::Other,
+                CallerRefusal { limit: u128::MAX },
+            ))
         }
     }
     let mut writer = Writer::new(Dialect::RFC4180, Full);
     writer.write_record(["a"]).expect("buffered");
     let error = writer.flush().expect_err("the sink fails");
     assert!(matches!(error.kind(), CsvErrorKind::Io { .. }));
-    assert!(error.to_string().contains("full"));
+    assert_eq!(error.to_string(), "the output failed: full");
+
+    let error = writer.flush().expect_err("native flush refusal");
+    let retained = error.clone();
+    drop(error);
+    let cause = std::error::Error::source(&retained).unwrap();
+    assert!(cause.is::<purrdf_hash::error::IoFailure>());
+    let original = Capture::read(&retained)
+        .child("kind")
+        .child("cause")
+        .child("cause")
+        .child("cause");
+    assert_eq!(original.code, "caller-refused");
+    assert!(matches!(
+        original.field("limit"),
+        purrdf_hash::error::ErrorValue::Unsigned(u128::MAX)
+    ));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrdf_core::csv::{CsvErrorKind, Dialect, Encoding, LineTerminators, Trim, read_table};
+use purrdf_core::csv::{Dialect, Encoding, LineTerminators, Trim, read_table};
 use purrdf_iri::langtag::identity_fold;
 use purrdf_iri::terminals::{self, is_ws};
 use purrdf_regex::Regex;
@@ -68,18 +68,8 @@ fn parse_table(
         skip_blank_rows: table.dialect.skip_blank_rows,
         ..cell_dialect(table)?
     };
-    let parsed = read_table(&dialect, bytes).map_err(|error| match error.kind() {
-        CsvErrorKind::NotUtf8 { .. } => {
-            ProjectionError::syntax(format!("CSVW table is not UTF-8: {error}")).at_path(&table.url)
-        }
-        CsvErrorKind::EmptyLineTerminator => {
-            ProjectionError::configuration("CSVW line terminators must not be empty")
-        }
-        CsvErrorKind::UnterminatedQuote => {
-            ProjectionError::syntax("CSVW table ends inside a quoted field")
-        }
-        _ => ProjectionError::syntax(format!("invalid CSVW table: {error}")).at_path(&table.url),
-    })?;
+    let parsed = read_table(&dialect, bytes)
+        .map_err(|error| ProjectionError::csv_read(error).at_path(&table.url))?;
     table.comments.extend(parsed.comments);
     let headers: Vec<(usize, Vec<String>)> = parsed
         .header_rows

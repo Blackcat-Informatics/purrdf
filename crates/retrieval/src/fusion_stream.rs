@@ -363,7 +363,7 @@ pub enum ProducerStatus {
     /// The producer could not run.
     ExecutionFailed {
         /// A human-readable reason, carried verbatim.
-        reason: purrdf_lex::allocation::OwnedText,
+        reason: crate::ProducerReason,
     },
     /// The producer declined the request terms it was handed. Declared by the
     /// producer itself; see this type's header.
@@ -377,7 +377,7 @@ impl purrdf_hash::error::StructuredError for ProducerStatus {
         RowBoundReached { rank } => "retrieval-producer-row-bound-reached" { "rank" => Unsigned(u128::from(*rank)) },
         SuppliedQueryEnded { rank } => "retrieval-producer-supplied-query-ended" { "rank" => Unsigned(u128::from(*rank)) },
         CeilingReached { bound } => "retrieval-producer-ceiling-reached" { "bound" => Record(bound) },
-        ExecutionFailed { reason } => "retrieval-producer-execution-failed" { "reason" => Text(reason.as_ref()) },
+        ExecutionFailed { reason } => "retrieval-producer-execution-failed" { "reason" => Record(reason) },
         TermsRejected => "retrieval-producer-terms-rejected" {},
     }
 }
@@ -389,11 +389,31 @@ impl ProducerStatus {
     ) -> Result<Self, purrdf_sparql_eval::EvalError> {
         match self {
             Self::ExecutionFailed { reason } => Ok(Self::ExecutionFailed {
-                reason: reason.try_clone_with(|text| workspace.authored_text(text))?,
+                reason: reason.clone_admitted(workspace)?,
             }),
             _ => Ok(self.clone()),
         }
     }
+    pub(crate) fn evaluation(
+        error: purrdf_sparql_eval::EvaluationFailure,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        Ok(Self::ExecutionFailed {
+            reason: crate::ProducerReason::evaluation(error, workspace, |cause| {
+                workspace.authored_text(cause)
+            })?,
+        })
+    }
+
+    pub(crate) fn protocol(
+        error: ProtocolError,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        Ok(Self::ExecutionFailed {
+            reason: crate::ProducerReason::protocol(error, workspace)?,
+        })
+    }
+
     /// Preserve a native-authored failure spelling with its original grant.
     pub(crate) fn failed_admitted(
         reason: &(impl fmt::Display + ?Sized),

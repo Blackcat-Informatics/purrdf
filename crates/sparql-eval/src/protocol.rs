@@ -1416,8 +1416,13 @@ impl From<&LoadError> for FailureCode {
             | LoadError::MissingLocation { .. }
             | LoadError::RedirectLimit { .. }
             | LoadError::Redirect { .. } => Self::LoadFailed,
-            LoadError::Document(cause) if cause.storage_error().is_some() => Self::Evaluation,
+            LoadError::DecodeDiagnostic(cause) | LoadError::Document(cause)
+                if cause.storage_error().is_some() =>
+            {
+                Self::Evaluation
+            }
             LoadError::Document(_)
+            | LoadError::DecodeDiagnostic(_)
             | LoadError::Decode(_)
             | LoadError::MissingContentType { .. } => Self::LoadDecode,
             LoadError::Denied(_) => Self::LoadDenied,

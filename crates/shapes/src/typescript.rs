@@ -108,15 +108,20 @@ impl TypeScriptConfig {
     ) -> Result<Self, TypeScriptError> {
         let package_name = package_name.into();
         if !is_package_name(&package_name) {
-            return Err(TypeScriptError::new(format!(
-                "TypeScript package name {package_name:?} is not a conservative lowercase npm \
-                 package name"
-            )));
+            return Err(crate::SchemaEmissionError::PackageName { name: package_name }.into());
         }
         let package_docstring = package_docstring.into();
         let module_docstring = module_docstring.into();
-        let package_docstring = normalize_prose("package docstring", &package_docstring)?;
-        let module_docstring = normalize_prose("module docstring", &module_docstring)?;
+        let package_docstring = crate::schema_catalog::normalize_prose(
+            "TypeScript",
+            "package docstring",
+            package_docstring,
+        )?;
+        let module_docstring = crate::schema_catalog::normalize_prose(
+            "TypeScript",
+            "module docstring",
+            module_docstring,
+        )?;
         Ok(Self {
             package_name,
             package_docstring,
@@ -271,8 +276,7 @@ impl EmissionInput<'_> {
             self.source().len(),
             declaration.len(),
             "TypeScript declaration",
-        )
-        .map_err(TypeScriptError::new)?;
+        )?;
 
         let mut artifacts = BTreeMap::new();
         artifacts.insert(
@@ -562,7 +566,7 @@ impl<'a> Renderer<'a> {
         path: &SchemaPath,
         depth: usize,
     ) -> Result<String, TypeScriptError> {
-        limits::ensure_depth(depth, path, "TypeScript").map_err(TypeScriptError::new)?;
+        limits::ensure_depth(depth, path, "TypeScript")?;
         match schema {
             Value::Bool(true) => Ok("JsonValue".to_owned()),
             Value::Bool(false) => Ok("never".to_owned()),
@@ -687,7 +691,7 @@ impl<'a> Renderer<'a> {
         path: &SchemaPath,
         depth: usize,
     ) -> Result<String, TypeScriptError> {
-        limits::ensure_depth(depth, path, "TypeScript").map_err(TypeScriptError::new)?;
+        limits::ensure_depth(depth, path, "TypeScript")?;
         let empty = Object::new();
         let properties = object
             .get("properties")
@@ -805,7 +809,7 @@ impl<'a> Renderer<'a> {
         path: &SchemaPath,
         depth: usize,
     ) -> Result<String, TypeScriptError> {
-        limits::ensure_depth(depth, path, "TypeScript").map_err(TypeScriptError::new)?;
+        limits::ensure_depth(depth, path, "TypeScript")?;
         let mut prefix = Vec::new();
         if let Some(items) = object.get("prefixItems").and_then(Value::as_array) {
             prefix.reserve(items.len());
@@ -906,7 +910,7 @@ impl<'a> Renderer<'a> {
         path: &SchemaPath,
         depth: usize,
     ) -> Result<String, TypeScriptError> {
-        limits::ensure_depth(depth, path, "TypeScript").map_err(TypeScriptError::new)?;
+        limits::ensure_depth(depth, path, "TypeScript")?;
         match value {
             Value::Null => Ok("null".to_owned()),
             Value::Bool(value) => Ok(value.to_string()),
@@ -948,7 +952,7 @@ impl<'a> Renderer<'a> {
         path: &SchemaPath,
         depth: usize,
     ) -> Result<(), TypeScriptError> {
-        limits::ensure_depth(depth, path, "TypeScript").map_err(TypeScriptError::new)?;
+        limits::ensure_depth(depth, path, "TypeScript")?;
         let Value::Object(object) = schema else {
             return if schema.is_boolean() {
                 Ok(())
@@ -1178,7 +1182,7 @@ impl<'a> Renderer<'a> {
         path: &SchemaPath,
         depth: usize,
     ) -> Result<(), TypeScriptError> {
-        limits::ensure_depth(depth, path, "TypeScript").map_err(TypeScriptError::new)?;
+        limits::ensure_depth(depth, path, "TypeScript")?;
         match value {
             Value::Number(number) if integer_exceeds_typescript_exact_range(number) => {
                 self.record(
@@ -1978,24 +1982,6 @@ fn schema_doc(schema: &Value) -> Result<Option<&str>, TypeScriptError> {
             .ok_or_else(|| TypeScriptError::new("JSON Schema title must be a string"));
     }
     Ok(None)
-}
-
-fn normalize_prose(label: &str, value: &str) -> Result<String, TypeScriptError> {
-    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
-    if normalized.trim().is_empty() {
-        return Err(TypeScriptError::new(format!(
-            "TypeScript {label} must be caller-supplied non-whitespace text"
-        )));
-    }
-    if normalized
-        .chars()
-        .any(|character| character.is_control() && character != '\n' && character != '\t')
-    {
-        return Err(TypeScriptError::new(format!(
-            "TypeScript {label} contains an unsupported control character"
-        )));
-    }
-    Ok(normalized)
 }
 
 fn write_doc_comment(output: &mut String, depth: usize, text: &str, tag: Option<&str>) {

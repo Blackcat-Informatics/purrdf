@@ -589,7 +589,7 @@ pub async fn union<'d>(
                                 read.stream.workspace().cloned().unwrap_or_else(
                                     purrdf_sparql_eval::WorkspaceCapability::resident,
                                 );
-                            match ProducerStatus::failed_admitted(&error, &workspace) {
+                            match ProducerStatus::protocol(error, &workspace) {
                                 Ok(status) => producer.status = Some(status),
                                 Err(error) => {
                                     let error = ProtocolError::NativeFailure(error);

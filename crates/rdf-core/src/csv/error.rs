@@ -97,8 +97,8 @@ pub enum CsvErrorKind {
     Io {
         /// The sink's error kind.
         kind: std::io::ErrorKind,
-        /// The sink's error, rendered.
-        message: String,
+        /// Original sink failure, shared by every clone.
+        cause: purrdf_hash::error::IoFailure,
     },
 }
 
@@ -129,7 +129,7 @@ impl fmt::Display for CsvErrorKind {
                 "field {field} needs quoting, and the dialect cannot quote or escape it"
             ),
             Self::InvalidDialect { reason } => write!(f, "invalid dialect: {reason}"),
-            Self::Io { message, .. } => write!(f, "the output failed: {message}"),
+            Self::Io { cause, .. } => write!(f, "the output failed: {cause}"),
         }
     }
 }
@@ -159,10 +159,10 @@ impl CsvError {
     }
 
     /// A sink failure.
-    pub(crate) fn io(error: &std::io::Error) -> Self {
+    pub(crate) fn io(error: std::io::Error) -> Self {
         Self::new(CsvErrorKind::Io {
             kind: error.kind(),
-            message: error.to_string(),
+            cause: error.into(),
         })
     }
 
@@ -192,7 +192,15 @@ impl fmt::Display for CsvError {
     }
 }
 
-impl std::error::Error for CsvError {}
+impl std::error::Error for CsvError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if let CsvErrorKind::Io { cause, .. } = self.kind() {
+            Some(cause)
+        } else {
+            None
+        }
+    }
+}
 
 impl purrdf_hash::error::StructuredError for CsvPosition {
     purrdf_hash::error_visit! {
@@ -224,9 +232,9 @@ impl purrdf_hash::error::StructuredError for CsvErrorKind {
         EmptyRecord => "csv-empty-record" {},
         UnquotableField { field } => "csv-unquotable-field" { "field" => Unsigned(*field as u128) },
         InvalidDialect { reason } => "csv-invalid-dialect" { "reason" => Code(reason) },
-        Io { kind, message } => "csv-io" {
+        Io { kind, cause } => "csv-io" {
             "kind" => Record(kind),
-            "message" => Message(message),
+            "cause" => Cause(cause),
         },
     }
 }

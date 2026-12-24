@@ -2912,7 +2912,12 @@ pub(crate) fn check_construct(
         .with_prebound_variables(prebound.iter().chain(context))
         .parse_query(construct)
         .map_err(|e| {
-            format!("SPARQL rule {rule_node} has an unparsable sh:construct query: {e}")
+            parser.refuse_syntax(construct, e, || {
+                Ok(crate::sparql::QuerySite::Rule {
+                    node: rule_node.try_clone()?,
+                    has_focus,
+                })
+            })
         })?;
     let Query::Construct { template, .. } = &query else {
         return Err(format!("SPARQL rule {rule_node} must be a CONSTRUCT query"));
@@ -2952,9 +2957,10 @@ pub(crate) fn check_construct(
         return Ok(());
     }
     Err(match refusal {
-        crate::shapes::QueryRefusal::Legacy(message) => {
-            format!("SPARQL rule {rule_node}: {message}")
-        }
+        legacy @ crate::shapes::QueryRefusal::Legacy { .. } => parser.refuse_prebinding(
+            crate::error::PrebindingViolation::new(format!("SPARQL rule {rule_node}"), legacy)
+                .for_rule(),
+        ),
         dated @ crate::shapes::QueryRefusal::Dated(_) => {
             parser.refuse_query(format!("SPARQL rule {rule_node}"), dated)
         }

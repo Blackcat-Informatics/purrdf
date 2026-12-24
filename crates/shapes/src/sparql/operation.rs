@@ -8,6 +8,178 @@ use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_sparql_eval::EvalError;
 
 use crate::error::{FailureClass, ShapesError};
+use crate::term::Term;
+
+/// The query rejected while loading a SHACL declaration. Byte offsets in the
+/// native parser error refer to the complete query, including generated text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxError {
+    declaration: QuerySite,
+    query: String,
+    cause: purrdf_sparql_algebra::ParseError,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum QuerySite {
+    Function {
+        node: Term,
+    },
+    Validator {
+        component: Term,
+        node: Term,
+        attachment: &'static str,
+    },
+    Constraint {
+        shape: Term,
+        node: Term,
+    },
+    Target {
+        shape: Term,
+        node: Term,
+    },
+    AskTarget {
+        shape: Term,
+        node: Term,
+    },
+    TargetType {
+        node: Term,
+    },
+    Instance {
+        shape: Term,
+        node: Term,
+        target_type: Term,
+    },
+    Rule {
+        node: Term,
+        has_focus: bool,
+    },
+    Expression {
+        node: Term,
+        key: &'static str,
+    },
+}
+
+impl StructuredError for QuerySite {
+    purrdf_hash::error_visit! {
+        Function { node } => "shacl-query-function" { "node" => Term(node), "rule" => Code("SPARQLFunction-query") },
+        Validator { component, node, attachment } => "shacl-query-validator" { "component" => Term(component), "node" => Term(node), "attachment" => Iri(attachment) },
+        Constraint { shape, node } => "shacl-query-constraint" { "shape" => Term(shape), "node" => Term(node) },
+        Target { shape, node } => "shacl-query-target" { "shape" => Term(shape), "node" => Term(node) },
+        AskTarget { shape, node } => "shacl-query-target-ask" { "shape" => Term(shape), "node" => Term(node) },
+        TargetType { node } => "shacl-query-target-declaration" { "node" => Term(node) },
+        Instance { shape, node, target_type } => "shacl-query-target-instance" { "shape" => Term(shape), "node" => Term(node), "target_type" => Term(target_type) },
+        Rule { node, has_focus } => "shacl-query-rule" { "node" => Term(node), "has_focus" => Boolean(*has_focus) },
+        Expression { node, key } => "shacl-query-expression" { "node" => Term(node), "key" => Code(key) },
+    }
+}
+
+impl SyntaxError {
+    pub(crate) fn capture(
+        query: String,
+        cause: purrdf_sparql_algebra::ParseError,
+        site: impl FnOnce() -> Result<QuerySite, purrdf_lex::allocation::StorageError>,
+    ) -> Result<Box<Self>, purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{Memory, Resident};
+        if let purrdf_sparql_algebra::ParseError::Storage(error) = cause {
+            return Err(error);
+        }
+        Memory::new(&mut Resident).boxed(Self {
+            declaration: site()?,
+            query,
+            cause,
+        })
+    }
+
+    pub(crate) fn input(&self) -> (&str, &purrdf_sparql_algebra::ParseError) {
+        (&self.query, &self.cause)
+    }
+}
+
+impl StructuredError for SyntaxError {
+    purrdf_hash::error_visit! {
+        @record self { declaration, query, cause } => "shacl-query-syntax" {
+            "declaration" => Record(&self.declaration),
+            "query" => Text(&self.query),
+            "cause" => Cause(&self.cause),
+        }
+    }
+}
+
+impl std::error::Error for SyntaxError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+impl std::fmt::Display for SyntaxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.declaration {
+            QuerySite::Function { node } => {
+                return write!(
+                    f,
+                    "the sh:SPARQLFunction {node}: sh:SPARQLFunction <{node}> has an unparsable body query: {} [syntax rule SPARQLFunction-query]",
+                    self.cause
+                );
+            }
+            QuerySite::Validator {
+                component, node, ..
+            } => write!(
+                f,
+                "component {component} validator {node} has an unparsable query"
+            )?,
+            QuerySite::Constraint { shape, .. } => write!(
+                f,
+                "sh:sparql constraint on shape {shape} has an unparsable sh:select query"
+            )?,
+            QuerySite::Target { shape, .. } => write!(
+                f,
+                "sh:SPARQLTarget on shape {shape} has an unparsable sh:select query"
+            )?,
+            QuerySite::AskTarget { shape, node } => write!(
+                f,
+                "sh:SPARQLTarget {node} on shape {shape} has an unparsable sh:ask query"
+            )?,
+            QuerySite::TargetType { node } => write!(
+                f,
+                "sh:SPARQLTargetType {node} has an unparsable sh:select query"
+            )?,
+            QuerySite::Instance {
+                shape, target_type, ..
+            } => write!(
+                f,
+                "sh:target instance of {target_type} on shape {shape} has an unparsable sh:select query"
+            )?,
+            QuerySite::Rule { node, .. } => {
+                write!(f, "SPARQL rule {node} has an unparsable sh:construct query")?;
+            }
+            QuerySite::Expression { node, key } => {
+                write!(f, "{key} node expression on {node} has an unparsable query")?;
+            }
+        }
+        write!(f, ": {}", self.cause)
+    }
+}
+
+impl crate::shapes::Parser<'_> {
+    pub(crate) fn refuse_syntax(
+        &self,
+        query: &str,
+        cause: purrdf_sparql_algebra::ParseError,
+        site: impl FnOnce() -> Result<QuerySite, purrdf_lex::allocation::StorageError>,
+    ) -> String {
+        if let purrdf_sparql_algebra::ParseError::Storage(error) = cause {
+            return self.retain_native_refusal(ShapesError::Storage(error));
+        }
+        let mut resident = purrdf_lex::allocation::Resident;
+        let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+        let refusal = memory
+            .string(query)
+            .and_then(|query| SyntaxError::capture(query, cause, site));
+        self.retain_native_refusal(
+            refusal.map_or_else(ShapesError::Storage, ShapesError::SparqlSyntax),
+        )
+    }
+}
 
 /// A native SPARQL failure together with the SHACL operation that encountered it.
 /// The original cause remains available through standard error sources and
