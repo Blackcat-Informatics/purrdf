@@ -234,6 +234,7 @@ fn run(
     match label {
         "unknown-import" => grant.imports = &["input", "read", "other", "write", "output"],
         "neighbour" => {
+            file.status = true;
             grant.reads = &[];
             grant.writes = &[FieldRange {
                 field: 1,

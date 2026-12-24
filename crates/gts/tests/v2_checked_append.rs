@@ -1065,6 +1065,7 @@ fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_en
     for (prefix, expected, expected_head) in [
         (&[][..], AppendOutcome::Appended, None),
         (readable, AppendOutcome::Appended, Some(readable_head)),
+        (&[0x87, 1, 2], AppendOutcome::AppendedResync, None),
         (&[0x8b, 5, 0x1a], AppendOutcome::AppendedResync, None),
         (torn, AppendOutcome::AppendedResync, None),
         (later_unreadable.as_slice(), AppendOutcome::Appended, None),
@@ -1089,7 +1090,9 @@ fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_en
         assert_eq!(outcome, expected);
         let file = writer.into_inner();
         assert_eq!(&file[..prefix.len()], prefix);
-        let lineage = placed_head_lineage(&file, prefix.len());
+        let header = placed_header(&file, prefix.len());
+        assert_eq!(header.registry_version().get(), 3);
+        let lineage = header.lineage();
         assert_eq!(
             lineage.map(|link| (link.previous_head, link.ordinal.get())),
             expected_head.as_ref().map(|head| (head.as_slice(), 1))

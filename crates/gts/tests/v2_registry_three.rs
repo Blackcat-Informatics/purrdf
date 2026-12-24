@@ -11,7 +11,11 @@
 //! with the neighbouring valid value that must still read. The cases are
 //! general semantics and run natively.
 
-use purrdf_gts::v2::forward::{Event, FrameFold, Stream};
+use std::collections::BTreeMap;
+
+use purrdf_gts::v2::forward::{
+    Event, FrameFold, FrameFoldChange, FrameFoldResult, PayloadVerdict, ResultCursor, Stream,
+};
 use purrdf_gts::v2::{
     FrameRecordFinding, Header, Item, LinkState, MalformedReason, PayloadRefusal, RdfGraph,
     ReadCapacity, ReadFailure, ReadGraph, UnknownFrameType, read,
@@ -218,27 +222,57 @@ fn clean(graph: &RdfGraph<'_>) -> bool {
         && graph.opaque_items.is_empty()
 }
 
-/// The fold state a forward read gives the one frame of a file.
+/// The settled fold of the last fixture frame, after any predecessors.
 fn forward_fold(file: &[u8]) -> FrameFold {
     forward_fold_chunked(file, file.len()).0
 }
 
 fn forward_fold_chunked(file: &[u8], chunk: usize) -> (FrameFold, Option<UnknownFrameType>) {
+    let read = forward_frames(file, chunk);
+    (read.last().0, read.unknown)
+}
+
+#[derive(Default)]
+struct ForwardFrames {
+    frames: BTreeMap<(u64, u64), (FrameFold, PayloadVerdict)>,
+    unknown: Option<UnknownFrameType>,
+}
+
+impl ForwardFrames {
+    fn set(&mut self, frame: &FrameFoldResult) {
+        self.frames.insert(
+            (frame.segment, frame.position),
+            (frame.state, frame.checks.payload),
+        );
+    }
+
+    fn last(&self) -> (FrameFold, PayloadVerdict) {
+        *self.frames.values().next_back().expect("the frame folds")
+    }
+}
+
+fn forward_frames(file: &[u8], chunk: usize) -> ForwardFrames {
     let mut stream = Stream::new(ReadCapacity::default());
-    let mut folds = Vec::new();
-    let mut unknown = None;
+    let mut read = ForwardFrames::default();
     for bytes in file.chunks(chunk) {
         stream
-            .feed(bytes, |event| {
-                if let Event::Fold(frame) = event {
-                    folds.push(frame.state);
-                } else if let Event::UnknownContent { kind, .. } = event {
-                    unknown = Some(kind);
-                }
+            .feed(bytes, |event| match event {
+                Event::Fold(frame) | Event::FoldReplaced(frame) => read.set(&frame),
+                Event::UnknownContent { kind, .. } => read.unknown = Some(kind),
+                _ => {}
             })
             .unwrap();
     }
-    (*folds.last().expect("the frame folds"), unknown)
+    stream
+        .result_delta(true, &mut ResultCursor::default(), |change| match change {
+            FrameFoldChange::Set(frame) => read.set(frame),
+            FrameFoldChange::Remove { segment, position } => {
+                read.frames.remove(&(segment, position));
+            }
+            other => panic!("unexpected frame change {other:?}"),
+        })
+        .unwrap();
+    read
 }
 
 /// P1 §6.3a keeps an earlier malformed tag. A future tag is only
@@ -381,20 +415,7 @@ fn summary_header_and_size_errors_precede_a_deep_future_entry() {
             };
             assert_eq!(graph.frame_wire[1].link, LinkState::Healed);
             assert_eq!(graph.frame_wire[1].fold, fold);
-            let mut stream = Stream::new(ReadCapacity::default());
-            let mut observed = None;
-            for part in file.chunks(1) {
-                stream
-                    .feed(part, |event| {
-                        if let Event::Fold(event) = event
-                            && event.position == 2
-                        {
-                            observed = Some(event.state);
-                        }
-                    })
-                    .unwrap();
-            }
-            assert_eq!(observed, Some(fold));
+            assert_eq!(forward_frames(&file, 1).frames[&(0, 2)].0, fold);
         }
     }
 }
@@ -403,7 +424,6 @@ fn summary_header_and_size_errors_precede_a_deep_future_entry() {
 /// only on a frame whose link admits the content record.
 #[test]
 fn only_linked_terms_judge_base_and_order_before_a_deep_future_block() {
-    use purrdf_gts::v2::forward::{FrameFoldChange, PayloadVerdict, ResultCursor};
     use purrdf_gts::v2::{PayloadOutcome, PayloadUnchecked};
     let header = |base: u64, order: u64| {
         Value::Array(vec![
@@ -457,30 +477,12 @@ fn only_linked_terms_judge_base_and_order_before_a_deep_future_block() {
             };
             assert_eq!(wire.link == LinkState::Broken, broken);
             assert_eq!(wire.payload, expected);
-            let mut stream = Stream::new(ReadCapacity::default());
-            let mut verdict = None;
-            for byte in file.chunks(1) {
-                stream
-                    .feed(byte, |event| {
-                        if let Event::Fold(fold) = event {
-                            verdict = Some(fold.checks.payload);
-                        }
-                    })
-                    .unwrap();
-            }
-            stream
-                .result_delta(true, &mut ResultCursor::default(), |change| {
-                    if let FrameFoldChange::Set(fold) = change {
-                        verdict = Some(fold.checks.payload);
-                    }
-                })
-                .unwrap();
             let expected = if refused {
                 PayloadVerdict::Unchecked(PayloadRefusal::NestingDepth)
             } else {
                 PayloadVerdict::Verified
             };
-            assert_eq!(verdict, Some(expected));
+            assert_eq!(forward_frames(&file, 1).last().1, expected);
         }
     }
 }
@@ -1435,7 +1437,7 @@ fn a_value_of_a_later_registry_in_a_later_segment_does_not_fail_the_framing_test
         graph.resynchronizations.is_empty() && graph.recovery_refusal.is_none(),
         "no resynchronization scan runs"
     );
-    // `forward_fold` requires exactly one fold event: the frame is delivered
-    // in place and no loss holds it.
-    let _ = forward_fold(&file);
+    // The only frame settles in place without a recovery scan.
+    let read = forward_frames(&file, 1);
+    assert_eq!(read.frames.keys().copied().collect::<Vec<_>>(), [(0, 1)]);
 }

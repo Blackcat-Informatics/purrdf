@@ -756,10 +756,12 @@ fn a_hostile_byte_target_covering_only_a_header_limits_only_the_file_fold() {
         if weight == 269 {
             assert!(matches!(
                 labels.file,
-                Err(ContentLabellingRefusal::Lowering(LoweringRefusal::Weight {
-                    weight: 270,
-                    ..
-                }))
+                Err(ContentLabellingRefusal::Lowering(
+                    LoweringRefusal::InputWeight {
+                        weight: 270,
+                        capacity: 269,
+                    }
+                ))
             ));
         } else {
             assert!(matches!(labels.file, Ok(Some(_))));

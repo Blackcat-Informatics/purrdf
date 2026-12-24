@@ -220,18 +220,15 @@ pub(in crate::v2) fn observe_state_operation(case: &Json, read: impl Fn(&str) ->
             )
         }};
     }
-    match submit!(&request) {
-        Ok(publication) => file.head = publication.head,
-        Err(Failure::Refused(error)) => {
+    let fault_injected = file.fail_flush.is_some() || file.stop_after.is_some();
+    match (fault_injected, submit!(&request)) {
+        (false, Ok(publication)) => file.head = publication.head,
+        (false, Err(Failure::Refused(error))) => {
             assert_eq!(file.data, original);
             return refusal(error);
         }
-        Err(Failure::Indeterminate(Error::Storage(_)))
-            if matches!(
-                label,
-                "interrupt-data" | "interrupt-decision" | "private-retry" | "durable"
-            ) => {}
-        Err(failure) => panic!("{label} unexpected outcome {failure:?}"),
+        (true, Err(Failure::Indeterminate(Error::Storage(_)))) => {}
+        (_, outcome) => panic!("{label} unexpected outcome {outcome:?}"),
     }
     let terminal = usize::try_from(candidate.positions().last().unwrap().offset).unwrap();
     let unchanged = |data: &[u8]| {

@@ -123,9 +123,12 @@ pub enum RebuildState {
     BlobLength,
     /// The completed bytes disagreed with the declared digest.
     BlobDigest,
-    /// The read's total rebuild budget refused the declaration.
+    /// The rebuild budget for the whole read or the marked scope refused
+    /// the declaration. The reader checks the whole read first.
     Refused {
-        /// The admitted total plus this declaration's length, saturated at `u64::MAX`.
+        /// Bytes admitted by the refusing budget plus this declaration's
+        /// length, saturated at `u64::MAX`. A scope refusal counts only
+        /// bytes admitted in that scope.
         count: u64,
     },
 }

@@ -413,13 +413,17 @@ pub fn append_dedicated_checked<W: Write>(
 /// caller's correction budget, which excludes the first write.
 /// The opener groups observed framing defects from the original read and
 /// records any filler and the tear it completed as separate marks.
+/// A torn first item consistent with a generation 2 opener can end before
+/// its registry field. In that case the writer appends a registry 3 resync
+/// opener without filler or lineage.
 /// A caller that must keep subsequent frames in this scope needs exclusive
 /// appending across those writes.
 ///
 /// # Errors
-/// A read failure, including a missing or noncurrent registry declaration
-/// in the prefix or a Bundle member, leaves the sink untouched. Damage after
-/// a readable current declaration can permit filler without supplying lineage.
+/// A read failure leaves the sink untouched. Each delimited segment opener
+/// in the prefix or a Bundle member must declare the current registry.
+/// Damage after a readable current declaration can permit filler without
+/// supplying lineage.
 /// An allocation error also leaves the sink untouched. A sink or
 /// position error can leave a partial or displaced opener in the file. After
 /// confirmed displacement, the write error carries a [`super::DisplacedAppend`].
