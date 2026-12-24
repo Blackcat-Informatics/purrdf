@@ -55,11 +55,15 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   contiguous rows shared across initial searches. Splitting a cell moves only
   touched vertices. Untouched vertices keep their colour. The branch visit
   order still comes from source identifiers. Lowering reuses one token
-  buffer for every line, and a dataset view also reuses one byte buffer for
-  every leaf. The line set copies out each line at its own length and each
-  new constant or node once. It stores a graph term that many rows carry
-  once. The fresh start of a component orders its lines by comparing their
-  tokens, so it builds no encoding. The twin test borrows each line as its
+  buffer for the rows and empty graphs of a view or a fold and for the
+  caller's records of a view. The record lines of a fold and of a composite
+  literal build their own vectors, and the records of nested terms share a
+  second buffer. A dataset view also reuses one byte buffer for every leaf.
+  The line set copies out each line at its own length and each new constant
+  or node once. The check of empty graphs keeps one copy of each graph term
+  that rows carry. The optimised engine orders the lines of a fresh start by
+  comparing their tokens, so it builds no encoding for them. The reference
+  engine builds one for each line. The twin test borrows each line as its
   key. Each labelled line and each list of certificate entries is reserved
   at its exact size, and the certificate of a component moves into the
   result. Labelling a view of 51,153 quads takes 325,419 allocations and

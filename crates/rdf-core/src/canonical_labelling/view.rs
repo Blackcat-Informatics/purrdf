@@ -1602,8 +1602,10 @@ fn grant<E, S: StorageAdmission + ?Sized>(
 /// before the error is. Not metered: the present canonical form, one buffer
 /// for the encoding of the leaf being lowered and one for the tokens of the
 /// line being lowered (each grows to the longest it has held, with the spare
-/// capacity of a growing vector, and both are released when the last line is
-/// lowered), the indexes of interned bytes and repeated lines, the spare
+/// capacity of a growing vector, and both are released when the walk of the
+/// view and the records ends), the temporary copies of the source
+/// identifier, the payload and the record line of a composite literal while
+/// it is lowered, the indexes of interned bytes and repeated lines, the spare
 /// capacity of the
 /// nested-term tables and the work lists and message buffers of the nested
 /// walks and digests, and the certificates and nested instances held while a
