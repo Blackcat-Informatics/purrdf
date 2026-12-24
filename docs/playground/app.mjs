@@ -336,6 +336,8 @@ async function doSerializeAll() {
     const grid = $("serialize-output");
     grid.replaceChildren();
     const failedFormats = [];
+    const survivors = [];
+    const degraders = [];
     for (const f of SER_ORDER) {
       const entry = res.formats[f];
       const failed = entry.text == null;
@@ -353,8 +355,10 @@ async function doSerializeAll() {
       } else if (entry.roundtripError) {
         badge = el("span", { class: "badge badge-warn", localeText: ["comparison refused", "无法比较"], title: entry.roundtripError.error });
       } else if (entry.roundtrips) {
+        survivors.push(f);
         badge = el("span", { class: "badge badge-ok", localeText: ["round-trips", "可无损往返"] });
       } else {
+        degraders.push(f);
         badge = el("span", { class: "badge badge-warn", localeText: ["degrades", "往返有损"] });
       }
       const copyBtn = el("button", {
@@ -411,17 +415,7 @@ async function doSerializeAll() {
     grid.append(canonCard);
 
     const note = $("serialize-note");
-    if (res.hasQuotedObject) {
-      const survivors = SER_ORDER.filter(
-        (f) => res.formats[f].text != null && res.formats[f].roundtrips,
-      );
-      const degraders = SER_ORDER.filter(
-        (f) => res.formats[f].text != null && !res.formats[f].roundtrips,
-      );
-      localize(note, ...roundTripNote(true, failedFormats, degraders, survivors));
-    } else {
-      localize(note, ...roundTripNote(false, failedFormats));
-    }
+    localize(note, ...roundTripNote(res.hasQuotedObject, failedFormats, degraders, survivors));
     note.hidden = false;
     if (failedFormats.length) {
       // HARD FAIL surfaced in the aria-live banner — never swallowed.
