@@ -1137,8 +1137,8 @@ impl ModuleChoices {
             if enabled == Some(false) {
                 return Ok(());
             }
-            // Complementary members cover this branch only. Its parent
-            // still needs a default when the outer predicate can be false.
+            // Complementary members cover only the nested attributes.
+            // The parent needs a default when the outer predicate can be false.
             let mut branch = Self::default();
             for member in elements {
                 branch.record(&member)?;
