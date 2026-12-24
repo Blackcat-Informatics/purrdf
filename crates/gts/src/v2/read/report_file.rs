@@ -263,6 +263,36 @@ impl RdfGraph<'_> {
             .map(|&index| self.parity_findings[index].kind)
     }
 
+    /// Whether the single intact segment declares only this checked profile,
+    /// with no unchecked declaration, profile failure or omitted content.
+    /// Require registry, publisher and commit separately.
+    ///
+    /// # Errors
+    /// Returns an error if constructing the P7 integrity evidence fails.
+    pub fn intact_profile(&self, profile: crate::v2::Profile) -> io::Result<bool> {
+        let [declaration] = self.profile_declarations.as_slice() else {
+            return Ok(false);
+        };
+        if declaration.profile != profile
+            || !self.unchecked_profiles.is_empty()
+            || !self.profile_violations.is_empty()
+            || self.left_out != 0
+            || !self
+                .profile_capabilities
+                .iter()
+                .any(|entry| entry.profile == profile)
+        {
+            return Ok(false);
+        }
+        let Some([segment]) = self
+            .read_labelling()
+            .map(|report| report.segments.as_slice())
+        else {
+            return Ok(false);
+        };
+        self.conversion_integrity(segment).map_err(Into::into)
+    }
+
     /// P9 checks the same P7 integrity and findings reported by the whole reader.
     pub(super) fn conversion_integrity(
         &self,

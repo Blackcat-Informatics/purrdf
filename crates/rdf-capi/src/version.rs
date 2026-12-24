@@ -346,7 +346,9 @@ pub const PURRDF_ABI_MAJOR: u32 = 0;
 /// Adds `purrdf_secure_profiles` and `purrdf_secure_profile_admit`, which read the
 /// four versioned secure profiles and admit lowered budgets. No existing signature
 /// changes, and no profile applies unless a caller selects one.
-pub const PURRDF_ABI_MINOR: u32 = 23;
+///
+/// ABI 0.24.0 exposes `purrdf_gts_shard_query_v1` for public P10 evidence queries.
+pub const PURRDF_ABI_MINOR: u32 = 24;
 /// ABI patch version. Reset to `0` by the MINOR bump documented above.
 pub const PURRDF_ABI_PATCH: u32 = 0;
 

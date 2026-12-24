@@ -136,5 +136,7 @@ A model index provides borrowed field slots to the strict reader. A record
 with a variant-dependent field set tracks six names inline and admits
 overflow storage on demand. A caller-supplied allocation account still sees
 all dynamic name storage. The borrowed JSON visitor exposes declared fields,
-sequence members and text to a compact writer without cloning a value tree. The `json-record-depth` capacity reports
+sequence members and text to a compact writer without cloning a value tree.
+It renders a `Digest32` in a 64-byte stack buffer for the duration of the visit.
+The `json-record-depth` capacity reports
 the number of open borrowed containers.

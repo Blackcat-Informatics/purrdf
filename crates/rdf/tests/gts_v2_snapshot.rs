@@ -176,7 +176,7 @@ fn selected_state_projection_matches_the_independent_fidelity_corpus() {
             ("visible", ProjectionVariant::Visible),
             ("whole", ProjectionVariant::Whole),
         ] {
-            let projection = snapshot_fidelity::project(case, variant);
+            let (projection, _) = snapshot_fidelity::project(case, variant);
             let expected = &case[key];
             assert_eq!(
                 purrdf_hash::hex::encode(projection.dataset_digest()),
@@ -212,7 +212,7 @@ fn symmetric_blank_positions_follow_scoped_source_identifiers() {
     let cases = snapshot_fidelity::cases("twins.json");
     assert_eq!(cases["cases"].as_array().unwrap().len(), 2);
     for case in cases["cases"].as_array().unwrap() {
-        let projection = snapshot_fidelity::project(case, ProjectionVariant::Whole);
+        let (projection, _) = snapshot_fidelity::project(case, ProjectionVariant::Whole);
         assert_eq!(
             purrdf_hash::hex::encode(projection.dataset_digest()),
             case["dataset_digest"].as_str().unwrap()

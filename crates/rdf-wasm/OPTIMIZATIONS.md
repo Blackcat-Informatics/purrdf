@@ -19,6 +19,9 @@ cover what the build does for a caller and how a caller shapes use of it.
 - `GtsShardInputs.add` captures the two byte views and checks their
   combined size before copying into the final buffers. Certification
   consumes the inputs. Reuse `GtsShardSet` to avoid repeating it.
+  A range callback on `queryEvidenceJson` crosses into JavaScript for
+  each uncached member read. It receives a copy of the publication pin.
+  The engine copies responses only after checking their exact lengths.
 - The wasm artifact is built with WebAssembly SIMD (`+simd128`), so byte scanning in
   the parsers runs through the SIMD backend with no call-site action. The runtime
   must support wasm SIMD.

@@ -10,31 +10,7 @@ use purrdf_gts::v2::snapshot::native::NativePattern;
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 
 use super::account::Usage;
-use super::{Account, Grant, Id, ShardQueryError, ShardTermId};
-
-/// Physical work for the quad probes in one strict shard query.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct ShardScanEvidence {
-    /// Core scans started, including individual value candidate checks.
-    pub started: u64,
-    /// Real rows returned by core scans, including rows of incomplete scans.
-    pub rows: u64,
-    /// Exact probes served from a previously completed probe in this operation.
-    pub reused: u64,
-    /// Asserted subject cursors opened for ordered joins, including replays.
-    pub ordered: u64,
-}
-
-impl purrdf_hash::error::StructuredError for ShardScanEvidence {
-    purrdf_hash::error_visit! {
-        @record self { started, rows, reused, ordered } => "gts-shard-query-scans" {
-            "started" => Unsigned(u128::from(self.started)),
-            "rows" => Unsigned(u128::from(self.rows)),
-            "reused" => Unsigned(u128::from(self.reused)),
-            "ordered" => Unsigned(u128::from(self.ordered)),
-        }
-    }
-}
+use super::{Account, Grant, Id, ShardQueryError, ShardScanEvidence, ShardTermId};
 
 // Only idle buffers live in the table. An empty slot reserves space to
 // return a checked-out buffer without allocating when its cursor closes.

@@ -59,6 +59,7 @@
 //! assert!(idna::is_idn_hostname("B\u{fc}cher.example"));
 //! ```
 
+use purrdf_lex::allocation::{Admission, Memory, StorageError};
 use purrdf_lex::assoc;
 use purrdf_lex::unicode::{ccc, is_nfc, nfc};
 
@@ -107,10 +108,28 @@ const VIRAMA: u8 = 9;
 /// assert!(!is_hostname("xn--X.example"), "not Punycode");
 /// ```
 pub fn is_hostname(text: &str) -> bool {
-    if !text.is_ascii() {
-        return false;
+    text.len() <= MAX_NAME && text.is_ascii() && domain(text, Policy::Hostname, None)
+}
+
+/// Validate the same ASCII names as [`is_hostname`] under a storage grant.
+/// A-label normalization releases its scratch before the next label.
+/// Invalid names return `Ok(false)`.
+///
+/// # Errors
+/// Returns the original storage refusal if normalization cannot complete.
+pub fn is_hostname_with_memory<S: Admission + ?Sized>(
+    text: &str,
+    memory: &mut Memory<'_, S>,
+) -> Result<bool, StorageError> {
+    if text.len() > MAX_NAME || !text.is_ascii() {
+        return Ok(false);
     }
-    domain(text, Policy::Hostname, None)
+    check_domain(text, Policy::Hostname, None, |decoded| {
+        let normal = purrdf_lex::unicode::nfc_with_memory(decoded, memory)?;
+        let valid = normal == decoded;
+        memory.release_string(normal)?;
+        Ok(valid)
+    })
 }
 
 /// The ASCII form of an internationalized domain name, with no mapping step.
@@ -253,12 +272,25 @@ enum Policy {
 }
 
 /// Validate `name` under `policy`, writing its ASCII form to `out` if given.
-fn domain(name: &str, policy: Policy, mut out: Option<&mut String>) -> bool {
+fn domain(name: &str, policy: Policy, out: Option<&mut String>) -> bool {
+    let Ok(valid) = check_domain(name, policy, out, |text| {
+        Ok::<_, std::convert::Infallible>(is_nfc(text))
+    });
+    valid
+}
+
+fn check_domain<E>(
+    name: &str,
+    policy: Policy,
+    mut out: Option<&mut String>,
+    mut normalized: impl FnMut(&str) -> Result<bool, E>,
+) -> Result<bool, E> {
     if name.is_empty() {
-        return false;
+        return Ok(false);
     }
     let mut ascii_len = 0_usize;
     let mut bidi_domain = false;
+    let mut bidi_valid = true;
     for (index, label) in name.split('.').enumerate() {
         if index > 0 {
             ascii_len += 1;
@@ -266,67 +298,65 @@ fn domain(name: &str, policy: Policy, mut out: Option<&mut String>) -> bool {
                 out.push('.');
             }
         }
-        let Some(form) = label_form(label, policy) else {
-            return false;
+        let mut decoded = ['\0'; MAX_LABEL];
+        let Some(form) = label_form(label, policy, &mut decoded) else {
+            return Ok(false);
         };
-        let written = match &form {
+        // RFC 5893 §2 applies to every label if any one has RTL text.
+        // Retain the verdict while the decoded label is available.
+        let written = match form {
             LabelForm::Ldh => {
+                // LDH ends in a letter or digit. Only condition 1 can fail.
+                bidi_valid &= label.as_bytes()[0].is_ascii_alphabetic();
                 if let Some(out) = out.as_deref_mut() {
                     out.push_str(label);
                 }
                 label.len()
             }
-            LabelForm::ALabel(u_label) => {
-                bidi_domain |= has_rtl(u_label);
+            LabelForm::ALabel(chars) => {
+                let mut bytes = [0_u8; 4 * MAX_LABEL];
+                let mut len = 0;
+                for c in chars {
+                    len += c.encode_utf8(&mut bytes[len..]).len();
+                }
+                let text = str::from_utf8(&bytes[..len]).expect("each scalar was UTF-8 encoded");
+                if !normalized(text)? {
+                    return Ok(false);
+                }
+                let rtl = has_rtl(chars);
+                bidi_domain |= rtl;
+                bidi_valid &= bidi_rule(chars, rtl);
                 if let Some(out) = out.as_deref_mut() {
                     out.extend(label.chars().map(|c| c.to_ascii_lowercase()));
                 }
                 label.len()
             }
-            LabelForm::ULabel(u_label, encoded) => {
-                bidi_domain |= has_rtl(u_label);
+            LabelForm::ULabel(chars, encoded) => {
+                let rtl = has_rtl(chars);
+                bidi_domain |= rtl;
+                bidi_valid &= bidi_rule(chars, rtl);
                 if let Some(out) = out.as_deref_mut() {
                     out.push_str(ACE_PREFIX);
-                    out.push_str(encoded);
+                    out.push_str(&encoded);
                 }
                 ACE_PREFIX.len() + encoded.len()
             }
         };
         if written > MAX_LABEL {
-            return false;
+            return Ok(false);
         }
         ascii_len += written;
+        if ascii_len > MAX_NAME {
+            return Ok(false);
+        }
     }
-    if ascii_len > MAX_NAME {
-        return false;
-    }
-    // RFC 5893 §2: in a Bidi domain name every label satisfies the Bidi rule.
-    // A second pass, because whether the name is a Bidi domain name is known
-    // only once every label has been read.
-    !bidi_domain
-        || name.split('.').all(|label| {
-            let chars: Vec<char> = if label.is_ascii() && !is_xn_label(label) {
-                label.chars().collect()
-            } else if label.is_ascii() {
-                match a_label(&label.to_ascii_lowercase()) {
-                    Some(u_label) => u_label,
-                    None => return false,
-                }
-            } else {
-                label.chars().collect()
-            };
-            bidi_rule(&chars)
-        })
+    Ok(!bidi_domain || bidi_valid)
 }
 
-/// A validated label.
-enum LabelForm {
-    /// An LDH label that is not an XN-label: written as it is.
+enum LabelForm<'a> {
     Ldh,
-    /// An A-label, with its U-label form.
-    ALabel(Vec<char>),
-    /// A U-label, with its Punycode encoding.
-    ULabel(Vec<char>, String),
+    ALabel(&'a [char]),
+    ULabel(&'a [char], String),
 }
 
 fn is_xn_label(label: &str) -> bool {
@@ -335,26 +365,30 @@ fn is_xn_label(label: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ACE_PREFIX))
 }
 
-fn label_form(label: &str, policy: Policy) -> Option<LabelForm> {
+fn label_form<'a>(
+    label: &str,
+    policy: Policy,
+    decoded: &'a mut [char; MAX_LABEL],
+) -> Option<LabelForm<'a>> {
     if label.is_empty() {
         return None;
     }
     if label.is_ascii() {
         let bytes = label.as_bytes();
-        if !bytes
-            .iter()
-            .all(|&b| b.is_ascii_alphanumeric() || b == b'-')
+        if bytes.len() > MAX_LABEL
+            || !bytes
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || b == b'-')
             || bytes[0] == b'-'
             || bytes[bytes.len() - 1] == b'-'
         {
             return None;
         }
         if is_xn_label(label) {
-            return a_label(&label.to_ascii_lowercase()).map(LabelForm::ALabel);
+            return a_label(&label[ACE_PREFIX.len()..], decoded).map(LabelForm::ALabel);
         }
-        // RFC 5890 §2.3.1: `--` in positions 3 and 4 makes a reserved LDH
-        // label, which an IDN may not contain unless it is an A-label.
-        if policy == Policy::Idna && bytes.len() >= 4 && &bytes[2..4] == b"--" {
+        // RFC 5890 §2.3.1: reserved LDH labels require a valid A-label in an IDN.
+        if policy == Policy::Idna && bytes.get(2..4) == Some(b"--") {
             return None;
         }
         return Some(LabelForm::Ldh);
@@ -362,27 +396,41 @@ fn label_form(label: &str, policy: Policy) -> Option<LabelForm> {
     if policy == Policy::Hostname {
         return None;
     }
-    let chars: Vec<char> = label.chars().collect();
-    if !u_label(&chars) {
+    // Each scalar contributes at least one octet to the ASCII label.
+    let mut len = 0;
+    for c in label.chars() {
+        *decoded.get_mut(len)? = c;
+        len += 1;
+    }
+    let chars = &decoded[..len];
+    if !u_label(chars) || !is_nfc(label) {
         return None;
     }
-    let encoded = punycode::encode(&chars)?;
-    Some(LabelForm::ULabel(chars, encoded))
+    Some(LabelForm::ULabel(chars, punycode::encode(chars)?))
 }
 
-/// The U-label an A-label (already lower case, `xn--` prefixed) stands for:
-/// its Punycode decodes, contains non-ASCII (RFC 5890 §2.3.2.1), is a valid
-/// U-label, and re-encodes to exactly the input.
-fn a_label(lower: &str) -> Option<Vec<char>> {
-    let body = &lower[ACE_PREFIX.len()..];
-    let decoded = punycode::decode(body)?;
-    if decoded.iter().all(char::is_ascii) || !u_label(&decoded) {
+/// RFC 5890 §2.3.2.1 and RFC 5891 §5.3. Fold basic letters before checking
+/// the decoded scalars and compare the re-encoding against the folded body.
+fn a_label<'a>(body: &str, decoded: &'a mut [char; MAX_LABEL]) -> Option<&'a [char]> {
+    // Every insertion consumes at least one input octet. The label length
+    // check bounds all insertions, including the initial basic characters.
+    let mut len = 0;
+    punycode::decode_into(body, |at, c| {
+        decoded.copy_within(at..len, at + 1);
+        decoded[at] = c.to_ascii_lowercase();
+        len += 1;
+    })?;
+    let chars = &decoded[..len];
+    if chars.iter().all(char::is_ascii) || !u_label(chars) {
         return None;
     }
-    (punycode::encode(&decoded)? == body).then_some(decoded)
+    let mut expected = body.bytes().map(|b| b.to_ascii_lowercase());
+    let mut equal = true;
+    punycode::encode_into(chars, |c| equal &= expected.next() == Some(c as u8))?;
+    (equal && expected.next().is_none()).then_some(chars)
 }
 
-/// RFC 5891 §4.2 / §5.4 validity of one U-label candidate.
+/// RFC 5891 §4.2 scalar rules. Check NFC separately on the UTF-8 spelling.
 fn u_label(chars: &[char]) -> bool {
     let (Some(&first), Some(&last)) = (chars.first(), chars.last()) else {
         return false;
@@ -408,8 +456,7 @@ fn u_label(chars: &[char]) -> bool {
             return false;
         }
     }
-    // §5.4: the label is in NFC.
-    is_nfc(&chars.iter().collect::<String>())
+    true
 }
 
 /// RFC 5892 Appendix A.1 (ZERO WIDTH NON-JOINER) and A.2 (ZERO WIDTH JOINER).
@@ -473,19 +520,19 @@ fn has_rtl(chars: &[char]) -> bool {
 }
 
 /// The six conditions of the RFC 5893 §2 Bidi rule, for one label.
-fn bidi_rule(chars: &[char]) -> bool {
-    let classes: Vec<Bidi> = chars.iter().map(|&c| lookup(BIDI, c)).collect();
+fn bidi_rule(chars: &[char], rtl: bool) -> bool {
+    let classes = || chars.iter().map(|&c| lookup(BIDI, c));
     // Condition 1.
     if !matches!(
-        classes.first(),
+        classes().next(),
         Some(Bidi::Left | Bidi::Right | Bidi::ArabicLetter)
     ) {
         return false;
     }
-    let end = classes.iter().rev().find(|&&b| b != Bidi::NonspacingMark);
-    if has_rtl(chars) {
+    let end = classes().rev().find(|&b| b != Bidi::NonspacingMark);
+    if rtl {
         // Condition 2.
-        let allowed = classes.iter().all(|b| {
+        let allowed = classes().all(|b| {
             matches!(
                 b,
                 Bidi::Right
@@ -506,12 +553,12 @@ fn bidi_rule(chars: &[char]) -> bool {
             Some(Bidi::Right | Bidi::ArabicLetter | Bidi::EuropeanNumber | Bidi::ArabicNumber)
         );
         // Condition 4.
-        let digits_mixed =
-            classes.contains(&Bidi::EuropeanNumber) && classes.contains(&Bidi::ArabicNumber);
+        let digits_mixed = classes().any(|b| b == Bidi::EuropeanNumber)
+            && classes().any(|b| b == Bidi::ArabicNumber);
         allowed && ends && !digits_mixed
     } else {
         // Condition 5.
-        let allowed = classes.iter().all(|b| {
+        let allowed = classes().all(|b| {
             matches!(
                 b,
                 Bidi::Left
@@ -599,6 +646,12 @@ mod punycode {
 
     /// §6.2 decoding.
     pub(super) fn decode(input: &str) -> Option<Vec<char>> {
+        let mut output = Vec::new();
+        decode_into(input, |at, c| output.insert(at, c))?;
+        Some(output)
+    }
+
+    pub(super) fn decode_into(input: &str, mut insert: impl FnMut(usize, char)) -> Option<()> {
         if !input.is_ascii() {
             return None;
         }
@@ -608,7 +661,10 @@ mod punycode {
             Some(at) if at > 0 => (&input[..at], &input[at + 1..]),
             _ => ("", input),
         };
-        let mut output: Vec<char> = basic.chars().collect();
+        let mut count = u32::try_from(basic.len()).ok()?;
+        for (at, c) in basic.chars().enumerate() {
+            insert(at, c);
+        }
         let mut n = INITIAL_N;
         let mut i: u32 = 0;
         let mut bias = INITIAL_BIAS;
@@ -629,26 +685,36 @@ mod punycode {
                 w = w.checked_mul(BASE - t)?;
                 k += BASE;
             }
-            let length = u32::try_from(output.len()).ok()?.checked_add(1)?;
+            let length = count.checked_add(1)?;
+            count = length;
             bias = adapt(i - old_i, length, old_i == 0);
             n = n.checked_add(i / length)?;
             i %= length;
             if n < INITIAL_N {
                 return None;
             }
-            output.insert(i as usize, char::from_u32(n)?);
+            insert(i as usize, char::from_u32(n)?);
             i += 1;
         }
-        Some(output)
+        Some(())
     }
 
     /// §6.3 encoding.
     pub(super) fn encode(input: &[char]) -> Option<String> {
-        let mut output: String = input.iter().filter(|c| c.is_ascii()).collect();
-        let basic = u32::try_from(output.len()).ok()?;
+        let mut output = String::new();
+        encode_into(input, |c| output.push(c))?;
+        Some(output)
+    }
+
+    pub(super) fn encode_into(input: &[char], mut emit: impl FnMut(char)) -> Option<()> {
         let length = u32::try_from(input.len()).ok()?;
+        let mut basic = 0;
+        for &c in input.iter().filter(|c| c.is_ascii()) {
+            emit(c);
+            basic += 1;
+        }
         if basic > 0 {
-            output.push(DELIMITER);
+            emit(DELIMITER);
         }
         let mut n = INITIAL_N;
         let mut delta: u32 = 0;
@@ -675,11 +741,11 @@ mod punycode {
                         if q < t {
                             break;
                         }
-                        output.push(digit_char(t + (q - t) % (BASE - t)));
+                        emit(digit_char(t + (q - t) % (BASE - t)));
                         q = (q - t) / (BASE - t);
                         k += BASE;
                     }
-                    output.push(digit_char(q));
+                    emit(digit_char(q));
                     bias = adapt(delta, handled + 1, handled == basic);
                     delta = 0;
                     handled += 1;
@@ -688,7 +754,7 @@ mod punycode {
             delta = delta.checked_add(1)?;
             n = n.checked_add(1)?;
         }
-        Some(output)
+        Some(())
     }
 }
 

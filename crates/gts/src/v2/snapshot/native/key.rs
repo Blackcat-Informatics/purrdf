@@ -87,7 +87,7 @@ impl QuadOrder {
 }
 
 /// The literal forms in snapshot term order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum NativeLiteralForm {
     /// The qualifier is a datatype IRI.
@@ -101,7 +101,7 @@ pub enum NativeLiteralForm {
 }
 
 /// A nonrecursive dictionary key. Triple component ranks belong to this manifest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NativeTermKey<'a> {
     /// Bytewise IRI text.
     Iri(&'a str),

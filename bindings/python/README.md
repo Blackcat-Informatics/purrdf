@@ -928,6 +928,11 @@ answer = purrdf.gts.query_gts_attachments(
 )
 ```
 
+Set `metered=True` or supply a query governor such as `max_answers=10`
+to receive a governed outcome in the result field. The outcome includes
+the relation invocations and execution costs. On a trip, inspect
+`tripped` and `partial` for the cause and answer bound.
+
 Omit `search` to inspect bindings with missing bodies. Supply
 `binding_digest` as 32 bytes to select one blob before searching. Pass
 `statements=("urn:occurrence", "urn:count", terms, (s, p, o), ap, ao)`
@@ -955,6 +960,47 @@ The last argument bounds query workspace in bytes. The native record
 dictionary contains both the complete result and its evidence.
 Use `purrdf.GtsReadLimits` for the combined encoded input allowance
 and the per-file limits.
+
+Export `archive.receipt()` for independent authentication. In a fresh
+process, call `purrdf.gts.GtsShardSet.reopen(set_bytes, receipt, approval, limits)`
+with three byte strings and the read limits. Follow the
+[approval contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf/README.md#range-backed-views).
+Use core mode and supply the member range callback to `query_evidence`.
+
+Use `archive.query_governed(query, "core", 16_000_000, max_answers=10)`
+to limit the evaluator in any strict page mode. The returned native
+record carries both governor and shard evidence, including the partial
+answer and its bound on a resource trip. Missing coverage, a deadline
+or cancellation raises an exception.
+
+Use `archive.query_evidence("ASK { ?s ?p ?o }", 16_000_000)` for
+core scans with verified witnesses. Pass `"accelerator"` or `"required"`
+after the workspace to select a descriptor mode. An empty partial scan leaves
+the Boolean absent. `archive.release_member(publication)` releases the
+bytes for every state in that publication for the life of the handle.
+An exact query that needs those bytes raises an exception.
+
+Pass `read=` to `query_evidence` to replace every member read with a
+synchronous range callback after certification. The callback receives
+the publication pin as bytes, the start offset and the requested length.
+Authorize the immutable object on each read. Return exactly that many bytes,
+return `None` for a withheld range or raise on failure. A short read fails.
+The native diagnostic records attempted ranges. The original callback
+exception is available as `__cause__`.
+For example, inspect a missing publication with the other files available.
+
+```python
+objects = {pin: data for pin, _, data, _ in members}
+missing = members[0][0]
+
+def read(pin, start, length):
+    if pin == missing:
+        return None
+    return objects[pin][start:start + length]
+
+answer = archive.query_evidence("ASK { ?s ?p ?o }", 16_000_000, read=read)
+coverage = answer["fields"]["solutions"]["value"]["fields"]["complete"]["value"]
+```
 
 ## GTS graph transport and relational rows
 

@@ -8,8 +8,8 @@ use purrdf_core::dataset_view::lock_read_state;
 use purrdf_core::{FastMap, hash::reserve_map_with_memory};
 use purrdf_gts::v2::snapshot::native::ShardMember;
 use purrdf_gts::v2::snapshot::{
-    SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotRangeInput, SnapshotTraffic,
-    VerifiedBlockLocation,
+    ObjectRead, SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotRangeInput,
+    SnapshotTraffic, VerifiedBlockLocation,
 };
 use purrdf_lex::allocation::Shared;
 
@@ -55,6 +55,17 @@ impl<R: SnapshotRangeInput> SnapshotRangeInput for Cached<R> {
         limits: SnapshotBounds,
         usage: &mut SnapshotTraffic,
     ) -> Result<Vec<u8>, SnapshotError> {
+        self.range_recorded(start, length, limits, usage, None)
+    }
+
+    fn range_recorded(
+        &mut self,
+        start: u64,
+        length: u64,
+        limits: SnapshotBounds,
+        usage: &mut SnapshotTraffic,
+        trace: Option<&mut Vec<ObjectRead>>,
+    ) -> Result<Vec<u8>, SnapshotError> {
         if length > limits.range_output {
             return Err(SnapshotError::Capacity);
         }
@@ -66,7 +77,9 @@ impl<R: SnapshotRangeInput> SnapshotRangeInput for Cached<R> {
             output.extend_from_slice(bytes);
             return Ok(output);
         }
-        let bytes = self.input.range(start, length, limits, usage)?;
+        let bytes = self
+            .input
+            .range_recorded(start, length, limits, usage, trace)?;
         if bytes.len() as u64 != length {
             return Err(SnapshotError::ResponseLength {
                 expected: usize::try_from(length).map_err(|_| SnapshotError::Capacity)?,
@@ -171,6 +184,17 @@ impl<T: SnapshotRangeInput> SnapshotRangeInput for MemberInput<T> {
         limits: SnapshotBounds,
         usage: &mut SnapshotTraffic,
     ) -> Result<Vec<u8>, SnapshotError> {
-        lock_read_state(&self.0).range(start, length, limits, usage)
+        self.range_recorded(start, length, limits, usage, None)
+    }
+
+    fn range_recorded(
+        &mut self,
+        start: u64,
+        length: u64,
+        limits: SnapshotBounds,
+        usage: &mut SnapshotTraffic,
+        trace: Option<&mut Vec<ObjectRead>>,
+    ) -> Result<Vec<u8>, SnapshotError> {
+        lock_read_state(&self.0).range_recorded(start, length, limits, usage, trace)
     }
 }

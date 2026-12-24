@@ -57,6 +57,22 @@ pub(crate) fn decode<T>(
     if bytes.len() > maximum_bytes {
         return Err(failure(code, DecodeError::custom(oversized), None));
     }
+    decode_record(bytes, code, maximum_allocation, limits, decode)
+}
+
+/// Decode an admitted buffer, preserving duplicate members for the strict
+/// record readers. The syntax tree and every owned field share one account.
+pub(crate) fn decode_record<T>(
+    bytes: &[u8],
+    code: &str,
+    maximum_allocation: usize,
+    limits: json::Limits,
+    decode: impl FnOnce(
+        &Value,
+        &dyn RecordAllocation,
+        &RefCell<Memory<'_, Ceiling>>,
+    ) -> Result<T, DecodeError>,
+) -> Result<T, RdfDiagnostic> {
     let json_failure = |error: json::Error| {
         let storage = match error.kind() {
             json::ErrorKind::Storage(cause)

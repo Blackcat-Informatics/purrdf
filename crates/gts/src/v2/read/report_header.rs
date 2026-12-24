@@ -18,6 +18,8 @@ pub(in crate::v2) enum ReaderClaim {
     CoreWithDispatch,
     /// Both generations and the complete check set for one generation 2 profile.
     Single(Profile),
+    /// Generation 2 with exactly one complete profile.
+    SecondProfile(Profile),
     SecondOnly,
     #[default]
     FirstAndSecond,
@@ -36,7 +38,7 @@ impl ReaderClaim {
     }
 
     pub(super) fn whole_profiles(self) -> &'static [ProfileCapability] {
-        if let Self::Single(profile) = self {
+        if let Self::Single(profile) | Self::SecondProfile(profile) = self {
             // Each typed profile has exactly one advertised whole-read capability.
             std::slice::from_ref(
                 WHOLE_PROFILE_CAPABILITIES
