@@ -242,17 +242,11 @@ pub fn flat_dataset_from_quads(quads: &[RdfQuad]) -> Result<Arc<RdfDataset>, Rdf
     flat_dataset_from_quad_sources(&[quads])
 }
 
-/// The canonical document of `dataset`, **flattened**: the RDF 1.2 statement
-/// overlay (reifier bindings + annotations) is read as the plain statements the
-/// canonical line sequence spells, with no overlay re-fold.
-///
-/// The document is the canonical line sequence of the nested-refinement
-/// labelling ([`CANON_LABELLING_NAME`](crate::CANON_LABELLING_NAME)), spelled as
-/// N-Quads 1.2 with decimal blank-node labels. Two datasets are isomorphic iff
-/// their documents are byte-equal.
-///
-/// Delegates straight to [`purrdf_core::try_canonicalize_checked_view`] over the frozen
-/// `dataset` view itself.
+/// Render the nested-refinement labelling of `dataset` as N-Quads 1.2
+/// with decimal blank-node labels. Reifier bindings and annotations appear
+/// as ordinary statements. Empty named graph declarations have no N-Quads
+/// spelling. Use [`purrdf_core::datasets_isomorphic`] for equality that
+/// includes the graph inventory and statement roles.
 ///
 /// # Errors
 /// Returns the original canonicalization refusal. No partial document is returned.
@@ -271,14 +265,10 @@ pub fn canonical_flat_nquads(
     }
 }
 
-/// The RDFC-1.0 canonical N-Quads document of `dataset`, flattened, with an
-/// explicit hash algorithm ([`CanonHash::Sha384`](crate::rdfc12::CanonHash)
-/// selects the SHA-384 variant). This is the W3C algorithm by name, and the
-/// function that recomputes a digest recorded under the earlier profile. Used by
-/// the W3C RDFC-1.0 conformance gate, whose `test075` vector pins SHA-384.
-///
-/// Delegates to [`purrdf_core::rdfc12::try_canonicalize_flat_view`] over `dataset`
-/// directly.
+/// Render the flat assertion presentation of the extended PurRDF profile
+/// with the given blank-node hash. Use this operation to recompute flat
+/// documents recorded under profile version 3. For standard RDFC-1.0 with
+/// its own admission and escaping rules use [`crate::canonical_rdfc10`].
 ///
 /// # Errors
 /// Returns the original canonicalization refusal, including reserved vocabulary
@@ -615,7 +605,7 @@ ex:g {
         b.freeze().expect("valid")
     }
 
-    /// The RDFC-1.0 entry refuses the reserved vocabulary with the original typed
+    /// The version 3 profile returns the original typed reserved vocabulary
     /// refusal, and the default entry reads the same IRI as ordinary data.
     #[test]
     fn canonical_flat_nquads_with_returns_the_original_refusal() {

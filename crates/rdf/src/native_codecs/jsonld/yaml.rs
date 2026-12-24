@@ -159,6 +159,7 @@ pub(in crate::native_codecs) fn parse_into_scope_observed(
         context,
         census,
         super::JsonLdExpansionLimits::DEFAULT,
+        None,
     )
 }
 
@@ -203,7 +204,7 @@ fn location(line: usize, column: usize) -> purrdf_core::RdfLocation {
         .with_column(u32::try_from(column).unwrap_or(u32::MAX))
 }
 
-fn yaml_error(error: yaml::Error) -> RdfDiagnostic {
+pub(super) fn yaml_error(error: yaml::Error) -> RdfDiagnostic {
     let code = match error.kind() {
         ErrorKind::NonStringKey => "mapping-key-error",
         ErrorKind::NumericWork { .. } => "native-yaml-numeric-work-limit",

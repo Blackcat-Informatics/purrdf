@@ -73,12 +73,13 @@ const hello = f.directionalLiteral("مرحبا", "ar", "rtl");
   iteration (`for (const quad of dataset)`). Formats: `turtle`, `ntriples`,
   `nquads`, `trig`, `rdfxml` (or their media types); `serialize` additionally
   accepts `jsonld`.
-- **Graph identity** — `Dataset.canonicalize("unlimited")` returns a
+- **Dataset identity** — `Dataset.canonicalize("unlimited")` returns a
   `CanonicalResult` whose `.value` is the canonical line-sequence N-Quads.
-  `Dataset.isomorphic(other, "unlimited")` returns the same envelope around its
-  exact RDF graph-equality verdict. Both require an explicit search policy:
-  `"unlimited"` or canonical unsigned decimal `u64` text. The result's
-  `.canonicalizationJson` retains the constituent run receipts; call `.free()`
+  N-Quads omits empty named graphs. `Dataset.isomorphic(other, "unlimited")`
+  compares complete datasets, including remembered empty named graphs,
+  and returns the verdict in the same envelope. Both methods take
+  `"unlimited"` or canonical unsigned decimal `u64` text as the search policy.
+  The result's `.canonicalizationJson` retains the constituent run receipts. Call `.free()`
   on the envelope after reading its fields. Either method also accepts a
   cancellation token.
 - **Graph/tabular/research-object carriers** — `Dataset.project(profile, configJson)` returns

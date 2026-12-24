@@ -120,7 +120,6 @@ PRE_EXISTING_BRAND_CASING: frozenset[tuple[str, int]] = frozenset(
         ("crates/rdf-capi/src/query.rs", 3),
         ("crates/rdf-core/src/backend.rs", 1),
         ("crates/rdf-core/src/dataset_view.rs", 1),
-        ("crates/rdf-core/src/ir/canon.rs", 2),
         ("crates/rdf-core/src/ir/dataset.rs", 1),
         ("crates/rdf-core/src/ir/mod.rs", 1),
         ("crates/rdf-core/src/lib.rs", 2),

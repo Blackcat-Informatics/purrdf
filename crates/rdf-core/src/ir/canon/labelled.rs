@@ -68,6 +68,8 @@ pub const CANON_CORPUS_POLICY: SearchPolicy = SearchPolicy::Finite(1_000_000);
 /// A canonical document with the digest of its line sequence.
 type DocumentAndDigest<I, E> = Result<(Canonicalized<I>, Digest32), CanonError<E>>;
 
+type AdmittedLabelling<I, E> = Result<(Labelling<I>, usize), CanonError<E>>;
+
 /// The result shape the fault-aware entry points share.
 type CheckedResult<D, T> = Result<
     T,
@@ -129,16 +131,76 @@ fn labelled<D: DatasetView, T>(
     run.check_stop().map_err(|_| CanonError::Stopped)?;
     let reservation = view.reserve_workspace(0).map_err(CanonError::Read)?;
     ScratchGrant::new(reservation).run(|memory| {
-        let (labelling, bytes) =
-            label_view_with_memory(view, &[], scope, limit_of(run.policy()), run.stop(), memory)
-                .map_err(|error| observe_labelling_error(run, error))?;
-        run.record_units(labelling.walked_units());
-        run.phase(CanonPhase::Output);
+        let (labelling, bytes) = admit_labelling(view, scope, run, memory)?;
         let out = finish(&labelling)?;
         // The lines the grant covers are destroyed before it is refunded.
         drop(labelling);
         memory.release_bytes(bytes).map_err(CanonError::Storage)?;
         Ok(out)
+    })
+}
+
+fn admit_labelling<D: DatasetView, A: purrdf_lex::allocation::Admission>(
+    view: &D,
+    scope: Scope<'_>,
+    run: &SearchRun<'_>,
+    memory: &mut purrdf_lex::allocation::Memory<'_, A>,
+) -> AdmittedLabelling<D::Id, D::ReadError> {
+    let (labelling, bytes) =
+        label_view_with_memory(view, &[], scope, limit_of(run.policy()), run.stop(), memory)
+            .map_err(|error| observe_labelling_error(run, error))?;
+    run.record_units(labelling.walked_units());
+    run.phase(CanonPhase::Output);
+    Ok((labelling, bytes))
+}
+
+/// Compare complete canonical lines while both workspace grants are live.
+/// Each input has its own checked read, work ceiling and search receipt.
+pub(in crate::ir) fn equal_lines<
+    A: DatasetView<ReadError = std::convert::Infallible>,
+    B: DatasetView<ReadError = std::convert::Infallible>,
+>(
+    a: &A,
+    b: &B,
+    control: &mut CanonicalizationControl<'_>,
+) -> Result<bool, CanonError> {
+    let reservation = a.reserve_workspace(0).map_err(CanonError::Read)?;
+    ScratchGrant::new(reservation).run(|memory| {
+        let (left, bytes) = control.run(
+            SearchRequest::labelling(None, CanonOutput::Lines),
+            CanonError::Storage,
+            |run| {
+                run.check_stop().map_err(|_| CanonError::Stopped)?;
+                a.checked_read(|view| admit_labelling(view, Scope::Dataset, run, memory))
+                    .map_err(CanonError::Read)?
+            },
+        )?;
+        let same = control.run(
+            SearchRequest::labelling(None, CanonOutput::Lines),
+            CanonError::Storage,
+            |run| {
+                b.checked_read(|view| {
+                    labelled(view, Scope::Dataset, run, |right| {
+                        let x = &left.labelled().lines;
+                        let y = &right.labelled().lines;
+                        if x.len() != y.len() {
+                            return Ok(false);
+                        }
+                        for (a, b) in x.iter().zip(y) {
+                            run.check_stop().map_err(|_| CanonError::Stopped)?;
+                            if a != b {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    })
+                })
+                .map_err(CanonError::Read)?
+            },
+        )?;
+        drop(left);
+        memory.release_bytes(bytes).map_err(CanonError::Storage)?;
+        Ok(same)
     })
 }
 

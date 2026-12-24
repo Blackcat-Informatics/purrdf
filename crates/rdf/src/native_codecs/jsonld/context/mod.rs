@@ -567,6 +567,8 @@ impl JsonLdContextRegistry {
 /// Immutable compiled JSON-LD 1.1 active and inverse context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledJsonLdContext {
+    /// Includes cleared or shadowed source directives and imported contexts.
+    pub(super) used_direction: bool,
     canonical_context: Value,
     active: ActiveContext,
     inverse: InverseContext,

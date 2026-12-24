@@ -1,0 +1,8 @@
+{
+  "name": "interchange-peer",
+  "private": true,
+  "dependencies": {
+    "@comunica/query-sparql": "5.6.1",
+    "n3": "2.13.12"
+  }
+}

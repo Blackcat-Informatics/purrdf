@@ -1715,8 +1715,10 @@ macro_rules! shacl_job_entry {
             Ok(policy) => policy,
             Err(error) => {
                 return JobOutcome::Failed(
-                    JobError::message(SHACL_CODE, error.to_string())
-                        .with_canonicalization("[]".to_owned(), None),
+                    JobError::diagnostic_message(purrdf_validate::native_error::diagnostic(
+                        SHACL_CODE, error, None,
+                    ))
+                    .with_canonicalization("[]".to_owned(), None),
                 );
             }
         };

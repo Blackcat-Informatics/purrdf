@@ -1081,17 +1081,17 @@ impl Dataset {
         self.serialize_with_options(format, &options, base.as_deref())
     }
 
-    /// `canonicalize()` → the dataset as canonical, line-sequence N-Quads of the
-    /// nested-refinement labelling.
+    /// Return a [`CanonicalResult`](crate::CanonicalResult) containing canonical
+    /// N-Quads for the dataset's statements. Nested refinement assigns decimal
+    /// blank-node labels.
     ///
-    /// The deterministic identity string for the graph: two datasets denote the same
-    /// RDF graph (under blank-node relabeling) iff their canonical forms are
-    /// byte-identical. Blank nodes carry decimal labels.
+    /// N-Quads omits empty named graph declarations. Two datasets can have
+    /// identical text even if only one declares an empty graph. Use
+    /// [`isomorphic`](Self::isomorphic) to compare complete datasets.
     ///
-    /// This surface reads caller-supplied (untrusted) documents, so a refusal —
-    /// the labelling's typed refusal, including its `limit` under the caller's bound — comes back as a
-    /// thrown `JsError` via the typed [`try_canonicalize_checked_view`] path, never as a
-    /// wasm trap/process abort.
+    /// # Errors
+    /// Throws if the search policy is invalid, freezing the dataset fails
+    /// or canonicalization is refused, cancelled or exceeds the search limit.
     #[wasm_bindgen(js_name = canonicalize)]
     #[expect(
         clippy::needless_pass_by_value,
@@ -1120,13 +1120,13 @@ impl Dataset {
         ))
     }
 
-    /// `isomorphic(other)` → whether this dataset and `other` are the same RDF graph
-    /// under blank-node relabeling.
+    /// Compare the complete datasets under one blank-node relabeling,
+    /// including any empty named graphs each dataset remembers. The
+    /// [`CanonicalResult`](crate::CanonicalResult) contains the Boolean verdict.
     ///
-    /// The formal RDF graph-identity check, backed by the default canonicalization:
-    /// an exact oracle with no false positives or false negatives. Equivalent to
-    /// comparing the two [`canonicalize`](Self::canonicalize) strings, but avoids
-    /// materializing them for obviously-different inputs.
+    /// # Errors
+    /// Throws if the search policy is invalid, freezing either dataset fails
+    /// or canonicalization is refused, cancelled or exceeds the search limit.
     #[wasm_bindgen(js_name = isomorphic)]
     #[expect(
         clippy::needless_pass_by_value,

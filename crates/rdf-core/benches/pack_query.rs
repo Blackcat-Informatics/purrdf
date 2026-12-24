@@ -9,7 +9,7 @@
 //! [`PackBuilder::build_bytes`] (encode),
 //! [`PackView::from_bytes`] (open), [`DatasetView::quads_for_pattern`] over a
 //! [`PackView`] for a few representative pattern shapes, [`verify_pack`] (the
-//! certified-projection RDFC-1.0 recompute), and the named-graph surface: encode
+//! independent digest check), and the named-graph surface: encode
 //! and [`DatasetView::named_graphs`] over a many-graph dataset with and without
 //! declaration-only graphs. Report-only — no timing/speedup
 //! assertion, matching this workspace's bench discipline (see
@@ -339,8 +339,8 @@ fn bench_quads_for_pattern(c: &mut Bench) {
     group.finish();
 }
 
-/// The certified-projection verifier: [`verify_pack`]'s independent RDFC-1.0
-/// reconstruct-and-recompute over already-built pack bytes.
+/// Measure [`verify_pack`] reconstructing the dataset and recomputing
+/// its canonical line-sequence digest from a prepared pack.
 fn bench_verify_pack(c: &mut Bench) {
     let ds = build_dataset();
     let bytes = PackBuilder::build_bytes(

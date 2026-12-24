@@ -253,7 +253,7 @@ fn round_trip_exposes_capabilities_and_digest() {
     assert_ne!(
         view.rdfc_digest(),
         [0u8; 32],
-        "a non-empty dataset must not produce an all-zero RDFC-1.0 digest"
+        "the fixture has a nonzero canonical line-sequence digest"
     );
 
     // The dictionary/triples/side views agree on basic counts (a light sanity

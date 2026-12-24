@@ -13,6 +13,7 @@ fn main() -> Result<(), purrdf_rdf::RdfDiagnostic> {
         "text/turtle",
         None,
         &ParseOptions {
+            syntax: purrdf_rdf::SyntaxProfile::Rdf12,
             track_source_spans: true,
             yaml_ld: None,
             yaml_ld_context: None,

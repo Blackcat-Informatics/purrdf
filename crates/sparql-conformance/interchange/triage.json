@@ -1,0 +1,157 @@
+{
+  "entries": [
+    {
+      "engine": "jena",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/CRD-rdf12-concepts-20261116/#dfn-dataset-isomorphism",
+      "rationale": "The export drops an explicit empty named graph while preserving the six statements.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/dataset",
+          "difference": "f010bfb1b93a6d1e70f7e1c2e02b5f5c971dc7a6fee8ab938db3ff2640e34e63"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/dataset",
+          "difference": "e76920dbf4a3c83f7cc8bc7fcac38b796c67f785732ad24dc573bdda0874e7d0"
+        }
+      ]
+    },
+    {
+      "engine": "jena",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/WD-sparql12-query-20261211/#defn_evalGraph",
+      "rationale": "An empty group matches the empty named graph present in the transmitted dataset.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/empty",
+          "difference": "d009da5f9663e2f7db7620aaa59a5fe63395a0a08c5a61f6cc94a16ffa92ebe3"
+        }
+      ]
+    },
+    {
+      "engine": "rdf4j",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/CRD-rdf12-concepts-20261116/#dfn-dataset-isomorphism",
+      "rationale": "The export drops an explicit empty named graph while preserving the six statements.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/dataset",
+          "difference": "f010bfb1b93a6d1e70f7e1c2e02b5f5c971dc7a6fee8ab938db3ff2640e34e63"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/dataset",
+          "difference": "e76920dbf4a3c83f7cc8bc7fcac38b796c67f785732ad24dc573bdda0874e7d0"
+        }
+      ]
+    },
+    {
+      "engine": "rdf4j",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/WD-sparql12-query-20261211/#defn_evalGraph",
+      "rationale": "GRAPH over an absent graph must yield no solutions even when its group is empty.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/absent",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/absent",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/empty",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        }
+      ]
+    },
+    {
+      "engine": "rdf4j",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/WD-sparql12-results-json-20261217/#select-encode-terms",
+      "rationale": "The direction token includes the two hyphens of a Turtle suffix.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/scope",
+          "difference": "445b94245dd03cc3cb56f95405c60e04f99b7ca01fe96c684a476b0db39e98fe"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/scope",
+          "difference": "445b94245dd03cc3cb56f95405c60e04f99b7ca01fe96c684a476b0db39e98fe"
+        }
+      ]
+    },
+    {
+      "engine": "comunica",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/CRD-rdf12-concepts-20261116/#dfn-dataset-isomorphism",
+      "rationale": "The export drops an explicit empty named graph while preserving the six statements.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/dataset",
+          "difference": "f010bfb1b93a6d1e70f7e1c2e02b5f5c971dc7a6fee8ab938db3ff2640e34e63"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/dataset",
+          "difference": "e76920dbf4a3c83f7cc8bc7fcac38b796c67f785732ad24dc573bdda0874e7d0"
+        }
+      ]
+    },
+    {
+      "engine": "comunica",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/WD-sparql12-query-20261211/#defn_evalGraph",
+      "rationale": "GRAPH over an absent graph must yield no solutions even when its group is empty.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/absent",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/absent",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/empty",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        }
+      ]
+    },
+    {
+      "engine": "oxigraph",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/CRD-rdf12-concepts-20261116/#dfn-dataset-isomorphism",
+      "rationale": "The export drops an explicit empty named graph while preserving the six statements.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/dataset",
+          "difference": "f010bfb1b93a6d1e70f7e1c2e02b5f5c971dc7a6fee8ab938db3ff2640e34e63"
+        },
+        {
+          "case": "http://example.org/interchange/peer-first/dataset",
+          "difference": "e76920dbf4a3c83f7cc8bc7fcac38b796c67f785732ad24dc573bdda0874e7d0"
+        }
+      ]
+    },
+    {
+      "engine": "oxigraph",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/WD-sparql12-query-20261211/#defn_evalGraph",
+      "rationale": "An empty group matches the empty named graph present in the transmitted dataset.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/pur-first/empty",
+          "difference": "d009da5f9663e2f7db7620aaa59a5fe63395a0a08c5a61f6cc94a16ffa92ebe3"
+        }
+      ]
+    }
+  ]
+}

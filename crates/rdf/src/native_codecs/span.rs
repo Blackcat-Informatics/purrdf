@@ -212,6 +212,8 @@ impl SpanTable {
 /// Runtime options for [`parse_dataset_with`](crate::parse_dataset_with).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ParseOptions<'a> {
+    /// Source grammar applied before lowering. Defaults to RDF 1.2.
+    pub syntax: super::SyntaxProfile,
     /// When true, `parse_dataset_with` returns a populated [`SpanTable`]. Opt-in
     /// because it costs memory and pins the sequential line pipeline; off by default
     /// so the hot path is untouched.
