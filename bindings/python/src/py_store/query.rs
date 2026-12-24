@@ -54,7 +54,7 @@
 //! malformed query, a broken snapshot, and the one Python-level event that genuinely is
 //! an exception, a `KeyboardInterrupt` (see [`run_governed`]).
 
-use std::collections::BTreeSet;
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1004,8 +1004,11 @@ impl PyQueryQuads {
     /// and not of the evaluator's quad order — the same property the refusal message
     /// needs, from the same helper, so the two can never disagree.
     #[getter]
-    fn graph_names(&self) -> Vec<String> {
-        distinct_graph_names(&self.quads)
+    fn graph_names(&self) -> PyResult<Vec<String>> {
+        let names = distinct_graph_names(&self.quads)?;
+        Memory::new(&mut Resident)
+            .collect(names.into_iter().map(|(name, _)| name))
+            .map_err(super::storage_value_error)
     }
 
     /// Serialize the constructed quads to bytes in `format`.
@@ -1056,20 +1059,8 @@ impl PyQueryQuads {
     }
 }
 
-/// How many graph names a refusal spells out individually before it summarises the
-/// rest as a count.
-///
-/// A CONSTRUCT template can name a graph per statement — and with a graph VARIABLE one
-/// template writes as many graphs as the `WHERE` has distinct bindings — so the name
-/// list is unbounded in principle. Eight is enough to identify the mistake in every
-/// hand-written query and short enough that the message stays a message; the tail is
-/// reported as "and N more" rather than truncated silently, so the count is always
-/// exact even when the list is not complete. Matches the CLI refusal's limit.
-const NAMED_GRAPH_SAMPLE_LIMIT: usize = 8;
-
-/// The quad-capable `RdfFormat` members, in declaration order — the alternatives every
-/// named-graph refusal points at.
-const QUAD_CAPABLE_FORMATS: &str = "RdfFormat.N_QUADS/TRIG/TRIX/HEXTUPLES/JSON_LD/YAML_LD";
+/// Python format spellings for the shared named-graph refusal.
+const QUAD_CAPABLE_REMEDY: &str = "Re-serialize with a quad-capable format (RdfFormat.N_QUADS/TRIG/TRIX/HEXTUPLES/JSON_LD/YAML_LD)";
 
 /// Refuse to serialize graph-carrying quads to a single-graph RDF syntax, naming the
 /// graphs, the format, and what to use instead.
@@ -1092,66 +1083,51 @@ fn refuse_uncarriable_named_graphs(quads: &[RdfQuad], format: PyRdfFormat) -> Py
     if format.to_native().supports_datasets() {
         return Ok(());
     }
-    let names = distinct_graph_names(quads);
-    let count = names.len();
-    if count == 0 {
+    let Some(cause) = purrdf_core::named_graph::NamedGraphRefusal::for_names(
+        distinct_graph_names(quads)?,
+        format.member_name(),
+        QUAD_CAPABLE_REMEDY,
+    ) else {
         return Ok(());
-    }
-    let listed = if count > NAMED_GRAPH_SAMPLE_LIMIT {
-        format!(
-            "{}, and {} more",
-            names[..NAMED_GRAPH_SAMPLE_LIMIT].join(", "),
-            count - NAMED_GRAPH_SAMPLE_LIMIT
-        )
-    } else {
-        names.join(", ")
     };
-    let (graphs, them) = if count == 1 {
-        ("named graph", "it")
-    } else {
-        ("named graphs", "them")
-    };
-    Err(PyValueError::new_err(format!(
-        "a CONSTRUCT/DESCRIBE result carrying {count} {graphs} ({listed}) cannot be \
-         serialized to the single-graph RDF syntax `{token}`: {token} has no named-graph \
-         construct, so every statement in {them} would be DROPPED (not folded into the \
-         default graph) and the output would silently omit what the query asked for. \
-         Re-serialize with a quad-capable format ({QUAD_CAPABLE_FORMATS})",
-        token = format.member_name()
-    )))
+    Err(Python::attach(|py| {
+        super::presentation::native_refusal(py, &cause)
+    }))
 }
 
 /// Every distinct non-default graph name in `quads`, rendered in N-Triples term syntax
 /// and sorted lexicographically.
 ///
-/// Sorted through a [`BTreeSet`], not merely deduplicated: the message must be
-/// byte-identical across runs, and both the evaluator's quad order and any hash-map
-/// iteration would make it a function of insertion order. The flat quad stream already
-/// carries the RDF 1.2 statement layer as `rdf:reifies` / annotation rows WITH their
-/// graph slot, so a graph named only by a reifier or annotation is listed too.
-fn distinct_graph_names(quads: &[RdfQuad]) -> Vec<String> {
-    let names: BTreeSet<String> = quads
-        .iter()
-        .filter_map(|quad| quad.graph_name.as_ref())
-        .map(render_graph_name)
-        .collect();
-    names.into_iter().collect()
-}
-
-/// Render one graph-name term for a diagnostic, in N-Triples term syntax.
-///
-/// A CONSTRUCT template's graph slot only ever resolves to an IRI (a graph variable
-/// bound to anything else skips the statement, per SPARQL §16.2), and the RDF 1.2
-/// abstract syntax admits only an IRI or a blank node in the graph position — but the
-/// match is total over [`RdfTerm`] rather than partial, because a diagnostic that
-/// panics on a term it did not expect is worse than one that names it.
-fn render_graph_name(term: &RdfTerm) -> String {
-    match term {
-        RdfTerm::Iri(iri) => format!("<{iri}>"),
-        RdfTerm::BlankNode(label) => format!("_:{label}"),
-        RdfTerm::Literal(literal) => format!("\"{}\"", literal.lexical_form),
-        RdfTerm::Triple(_) => "<<( … )>>".to_owned(),
+/// The flattened quad stream includes names carried only by reifiers or annotations.
+/// Borrow each distinct original term for inspection and keep the Python spelling
+/// for the public graph-name list and refusal text.
+fn distinct_graph_names(quads: &[RdfQuad]) -> PyResult<Vec<(String, &RdfTerm)>> {
+    let mut seen = purrdf_core::FastSet::default();
+    let mut names = Vec::new();
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    for term in quads.iter().filter_map(|quad| quad.graph_name.as_ref()) {
+        if seen.contains(term) {
+            continue;
+        }
+        seen.try_reserve(1)
+            .map_err(|_| super::storage_value_error(StorageError::AllocationFailed))?;
+        seen.insert(term);
+        let name = match term {
+            RdfTerm::Iri(iri) => memory.format(&format_args!("<{iri}>")),
+            RdfTerm::BlankNode(label) => memory.format(&format_args!("_:{label}")),
+            RdfTerm::Literal(literal) => {
+                memory.format(&format_args!("\"{}\"", literal.lexical_form))
+            }
+            RdfTerm::Triple(_) => memory.string("<<( … )>>"),
+        }
+        .map_err(super::storage_value_error)?;
+        memory
+            .push(&mut names, (name, term))
+            .map_err(super::storage_value_error)?;
     }
+    names.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    Ok(names)
 }
 
 /// An ASK result (`QueryBoolean`).
@@ -1575,8 +1551,10 @@ impl GovernorArgs {
         parts.unlimited_udf_depth = self.unlimited_udf_depth;
         parts.no_ceiling = self.no_ceiling;
         let signal: Arc<dyn StopSignal> = Arc::<PyStopWatch>::clone(&watch);
-        let governors = purrdf_validate::governors::from_parts(&parts, Some(signal))
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let governors =
+            purrdf_validate::governors::from_parts(&parts, Some(signal)).map_err(|error| {
+                Python::attach(|py| super::presentation::native_refusal(py, &error))
+            })?;
         Ok((governors, watch))
     }
 }

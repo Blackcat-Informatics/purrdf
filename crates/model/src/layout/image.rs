@@ -522,10 +522,7 @@ impl<B: AsRef<[u8]>> StateImage<B> {
     /// Returns a storage refusal if the shared owner count is exhausted.
     pub fn patch<'v>(&self) -> Result<Patch<'v>, AccessError> {
         Ok(Patch {
-            layout: self
-                .layout
-                .try_clone()
-                .map_err(|_| StorageError::SizeOverflow)?,
+            layout: self.layout.try_clone().map_err(AccessError::Shared)?,
             epoch: self.epoch,
             writes: Vec::new(),
         })
@@ -549,7 +546,7 @@ impl<B: AsRef<[u8]>> StateImage<B> {
             .checked_add(1)
             .ok_or(AccessError::Storage(StorageError::SizeOverflow))?;
         let mut next = StateImage::new(
-            target.try_clone().map_err(|_| StorageError::SizeOverflow)?,
+            target.try_clone().map_err(AccessError::Shared)?,
             self.epoch.instance,
         )?;
         next.epoch.sequence = sequence;

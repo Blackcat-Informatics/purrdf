@@ -647,9 +647,7 @@ impl<'a> Emitter<'a> {
              let mut {local}ended = false;
              {steps}
              if !{local}ended {{ {base}::read_model_end({local}path, {local}reader)?; }}
-             if {local}members.is_some_and(|{local}count| {local}count != {local}seen) {{
-                 return {ERR}({base}::ModelError::mismatch({local}path, \"declared positional member count\"));
-             }}
+             {base}::ModelError::check_count({local}path, \"declared positional member count\", {local}members, {local}seen)?;
              {OK}({constructor}({values}))"
         )
     }

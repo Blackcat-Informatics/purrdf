@@ -353,7 +353,7 @@ fn strict_release_preserves_findings_and_prices_each_verification() {
         )
     };
     let mut used = meter();
-    let Err(Error::Rejected(refusal)) = admit(&[0; 32], &mut used) else {
+    let Err(ref error @ Error::Rejected(ref refusal)) = admit(&[0; 32], &mut used) else {
         panic!("wrong checkpoint must preserve strict findings");
     };
     assert_eq!(
@@ -363,6 +363,17 @@ fn strict_release_preserves_findings_and_prices_each_verification() {
     assert_eq!(
         refusal.acceptance.findings[0].code,
         crate::v2::secure::Code::CheckpointMismatch
+    );
+    let acceptance = purrdf_testkit::error_capture::Capture::read(error)
+        .child("rejection")
+        .child("acceptance");
+    assert_eq!(
+        acceptance.child("checkpoint").code,
+        "gts-p7-checkpoint-differs"
+    );
+    assert_eq!(
+        acceptance.records("findings")[0].child("code").code,
+        "gts-p7-code-checkpoint-mismatch"
     );
     // Prefix, key identifier, subject, representative, both components and checkpoint.
     assert_eq!(used.charges()[Resource::Crypto], 7);

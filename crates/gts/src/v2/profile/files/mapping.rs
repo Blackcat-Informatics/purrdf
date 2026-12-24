@@ -22,11 +22,21 @@ pub enum NameError {
     /// The stored component was empty, a dot or two dots.
     Component,
     /// Exact names must be UTF-8.
-    Utf8,
+    Utf8(std::str::Utf8Error),
     /// Mapped name exceeds 255 octets.
-    Length,
+    Length {
+        /// Bytes supplied to this mapping direction.
+        actual: usize,
+        /// Maximum input length for this mapping direction.
+        limit: usize,
+    },
     /// Illegal byte or trailing space or dot.
-    Forbidden,
+    Forbidden {
+        /// Original component offset.
+        offset: usize,
+        /// Rejected byte.
+        byte: u8,
+    },
     /// Reserved device name.
     Device,
     /// The host reserves this name for construction or control.
@@ -35,14 +45,25 @@ pub enum NameError {
     Collision(Collisions),
     /// Noncanonical spelling of a reversible component.
     Encoding,
+    /// A lowercase digit is not canonical in reversible spelling.
+    Lowercase {
+        /// Original component offset.
+        offset: usize,
+        /// Rejected byte.
+        byte: u8,
+    },
+    /// A reversible component has invalid hexadecimal data.
+    Hex(hex::HexError),
 }
 
 impl purrdf_hash::error::StructuredError for NameError {
     purrdf_hash::error_visit! {
         Component => "gts-files-name-component" {},
-        Utf8 => "gts-files-name-utf8" {},
-        Length => "gts-files-name-length" {},
-        Forbidden => "gts-files-name-forbidden" {},
+        Utf8(cause) => "gts-files-name-utf8" {"cause"=>Cause(cause)},
+        Length{actual,limit} => "gts-files-name-length" {"actual"=>ByteCount(*actual as u128),"limit"=>ByteCount(*limit as u128)},
+        Forbidden{offset,byte} => "gts-files-name-forbidden" {"offset"=>ByteCount(*offset as u128),"byte"=>Unsigned(u128::from(*byte))},
+        Lowercase{offset,byte}=>"gts-files-name-lowercase"{"offset"=>ByteCount(*offset as u128),"byte"=>Unsigned(u128::from(*byte))},
+        Hex(cause)=>"gts-files-name-hex"{"cause"=>Cause(cause)},
         Device => "gts-files-name-device" {},
         Control => "gts-files-name-control" {},
         Collision(keys) => "gts-files-name-collision" { "keys" => Record(keys) },
@@ -83,6 +104,38 @@ impl Collisions {
 const PREFIX: &str = "gts2~";
 const CONTROL: &str = ".gts2-control";
 
+#[test]
+fn reversible_and_exact_failures_keep_the_original_offsets_and_input_bounds() {
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+    let mut out = [0; 255];
+    let invalid = Mapping::Exact.encode(b"a\xff", &mut out).unwrap_err();
+    assert!(matches!(
+        Capture::read(&invalid).child("cause").field("valid_up_to"),
+        ErrorValue::ByteCount(1)
+    ));
+    assert_eq!(Mapping::Exact.encode(b"ab", &mut out).unwrap(), "ab");
+    let malformed = Mapping::Reversible.decode("gts2~0G", &mut out).unwrap_err();
+    let fault = Capture::read(&malformed).child("cause");
+    assert!(matches!(fault.field("offset"), ErrorValue::ByteCount(1)));
+    assert!(matches!(fault.field("byte"), ErrorValue::Unsigned(71)));
+    assert_eq!(
+        Mapping::Reversible.decode("gts2~0F", &mut out).unwrap(),
+        [15]
+    );
+    assert_eq!(
+        Mapping::Reversible
+            .encode(&[1; 125], &mut out)
+            .unwrap()
+            .len(),
+        255
+    );
+    let error = Mapping::Reversible.encode(&[1; 126], &mut out).unwrap_err();
+    let fields = Capture::read(&error);
+    assert!(matches!(fields.field("limit"), ErrorValue::ByteCount(125)));
+    assert!(matches!(fields.field("actual"), ErrorValue::ByteCount(126)));
+}
+
 fn reserved(text: &str) -> bool {
     let stem = text
         .split('.')
@@ -108,33 +161,45 @@ impl Mapping {
         match self {
             Self::Exact => {
                 if bytes.len() > out.len() {
-                    return Err(NameError::Length);
+                    return Err(NameError::Length {
+                        actual: bytes.len(),
+                        limit: out.len(),
+                    });
                 }
-                if bytes.iter().any(|b| {
-                    matches!(
-                        b,
-                        0..=31 | b'/' | b'\\' | b'<' | b'>' | b':' | b'"' | b'|' | b'?' | b'*'
-                    )
-                }) || matches!(bytes.last(), Some(b'.' | b' '))
+                if let Some(offset) = bytes
+                    .iter()
+                    .position(|b| {
+                        matches!(
+                            b,
+                            0..=31 | b'/' | b'\\' | b'<' | b'>' | b':' | b'"' | b'|' | b'?' | b'*'
+                        )
+                    })
+                    .or_else(|| matches!(bytes.last(), Some(b'.' | b' ')).then(|| bytes.len() - 1))
                 {
-                    return Err(NameError::Forbidden);
+                    return Err(NameError::Forbidden {
+                        offset,
+                        byte: bytes[offset],
+                    });
                 }
                 out[..bytes.len()].copy_from_slice(bytes);
-                let text = std::str::from_utf8(&out[..bytes.len()]).map_err(|_| NameError::Utf8)?;
+                let text = std::str::from_utf8(&out[..bytes.len()]).map_err(NameError::Utf8)?;
                 if reserved(text) {
                     return Err(NameError::Device);
                 }
                 Ok(text)
             }
             Self::Reversible => {
-                if bytes.len() > (out.len() - PREFIX.len()) / 2 {
-                    return Err(NameError::Length);
+                let limit = (out.len() - PREFIX.len()) / 2;
+                if bytes.len() > limit {
+                    return Err(NameError::Length {
+                        actual: bytes.len(),
+                        limit,
+                    });
                 }
                 out[..PREFIX.len()].copy_from_slice(PREFIX.as_bytes());
                 hex::encode_upper_to_slice(bytes, &mut out[PREFIX.len()..])
-                    .map_err(|_| NameError::Length)?;
-                std::str::from_utf8(&out[..PREFIX.len() + 2 * bytes.len()])
-                    .map_err(|_| NameError::Encoding)
+                    .map_err(NameError::Hex)?;
+                std::str::from_utf8(&out[..PREFIX.len() + 2 * bytes.len()]).map_err(NameError::Utf8)
             }
         }
     }
@@ -145,7 +210,10 @@ impl Mapping {
     /// Rejects illegal or noncanonical components, including lower-case escapes.
     pub fn decode<'a>(self, name: &str, out: &'a mut [u8; 255]) -> Result<&'a [u8], NameError> {
         if name.len() > out.len() {
-            return Err(NameError::Length);
+            return Err(NameError::Length {
+                actual: name.len(),
+                limit: out.len(),
+            });
         }
         let len = match self {
             Self::Exact => {
@@ -154,10 +222,13 @@ impl Mapping {
             }
             Self::Reversible => {
                 let digits = name.strip_prefix(PREFIX).ok_or(NameError::Encoding)?;
-                if digits.bytes().any(|b| b.is_ascii_lowercase()) {
-                    return Err(NameError::Encoding);
+                if let Some(index) = digits.bytes().position(|b| b.is_ascii_lowercase()) {
+                    return Err(NameError::Lowercase {
+                        offset: PREFIX.len() + index,
+                        byte: digits.as_bytes()[index],
+                    });
                 }
-                let len = hex::decode_to_slice(digits, out).map_err(|_| NameError::Encoding)?;
+                let len = hex::decode_to_slice(digits, out).map_err(NameError::Hex)?;
                 if matches!(&out[..len], b"" | b"." | b"..") {
                     return Err(NameError::Component);
                 }

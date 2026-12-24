@@ -21,25 +21,16 @@
 //! meaningless outside that page (C0.8).
 
 use super::persist::{PartsCodecError, Reader, put_usize, put_varint};
-use super::summary::{PageSummary, SummaryDefect, SummarySealError};
+use super::summary::{PageSummary, PageSummaryError};
 use crate::ir::{GlobalDictionary, GlobalTermId, RdfDataset, TermId};
 use purrdf_lex::allocation::StorageError;
 use std::sync::Arc;
 
 pub(crate) enum TranslationError {
     Storage(StorageError),
-    Summary(SummaryDefect),
+    Summary(PageSummaryError),
 }
-purrdf_lex::variant_from!(TranslationError { Storage(StorageError), Summary(SummaryDefect) });
-
-impl From<SummarySealError> for TranslationError {
-    fn from(error: SummarySealError) -> Self {
-        match error {
-            SummarySealError::Contents(error) => Self::Summary(error),
-            SummarySealError::Storage(error) => Self::Storage(error),
-        }
-    }
-}
+purrdf_lex::variant_from!(TranslationError { Storage(StorageError), Summary(PageSummaryError) });
 
 /// The local↔global term-id map for a single page of a
 /// [`PagedDataset`](super::PagedDataset).
@@ -85,6 +76,9 @@ impl PageTranslation {
     /// makes the paged view's value lookups correct for terms on not-yet-requeried
     /// pages.
     ///
+    /// # Errors
+    /// Returns the original storage refusal for the dictionary, summary or identity.
+    ///
     /// # Panics
     ///
     /// Panics if `page`'s own rows name a term or a named graph absent from its own
@@ -95,7 +89,12 @@ impl PageTranslation {
     pub fn build(page: &RdfDataset, dict: &mut GlobalDictionary) -> Result<Self, StorageError> {
         match Self::try_build(page, dict) {
             Ok(translation) => Ok(translation),
-            Err(TranslationError::Storage(error)) => Err(error),
+            Err(
+                TranslationError::Storage(error)
+                | TranslationError::Summary(
+                    PageSummaryError::Storage(error) | PageSummaryError::IdentityStorage(error),
+                ),
+            ) => Err(error),
             Err(TranslationError::Summary(defect)) => panic!("page_translation: {defect}"),
         }
     }
@@ -104,7 +103,7 @@ impl PageTranslation {
     ///
     /// # Errors
     ///
-    /// [`SummaryDefect`] if the page cannot be summarized honestly.
+    /// [`PageSummaryError`] if the page cannot be summarized honestly.
     pub(crate) fn try_build(
         page: &RdfDataset,
         dict: &mut GlobalDictionary,

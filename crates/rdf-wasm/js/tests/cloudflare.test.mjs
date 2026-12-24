@@ -22,6 +22,7 @@ import {
   QueryEngine,
   ServiceCatalog,
   SparqlProtocolRequest,
+  shaclCheckRules,
   ready,
 } from "../index.mjs";
 import {
@@ -344,25 +345,24 @@ test("SparqlProtocolRequest reads an update's USING and USING NAMED parameters i
   }
 });
 
-test("refusal pair: a protocol refusal is a typed Error with name, status and parameter", () => {
-  const missing = syncThrow(() =>
-    SparqlProtocolRequest.parse("GET", undefined, "x=1", new Uint8Array(0)),
-  );
+test("protocol and rule exceptions expose typed native fields to JavaScript", () => {
+  const missing = syncThrow(() => SparqlProtocolRequest.parse("GET", undefined, "x=1", new Uint8Array()));
   assert.ok(missing instanceof Error);
   assert.equal(missing.name, "MissingOperation");
   assert.equal(missing.status, 400);
   assert.equal(missing.parameter, undefined);
 
-  const badIri = syncThrow(() =>
-    SparqlProtocolRequest.parse(
-      "GET",
-      undefined,
-      `${q("SELECT * {}")}&named-graph-uri=relative`,
-      new Uint8Array(0),
-    ),
-  );
+  const relative = `${q("SELECT * {}")}&named-graph-uri=relative`;
+  const badIri = syncThrow(() => SparqlProtocolRequest.parse("GET", undefined, relative, new Uint8Array()));
   assert.equal(badIri.name, "InvalidGraphIri");
   assert.equal(badIri.parameter, "named-graph-uri");
+  assert.equal(JSON.parse(badIri.nativeCauseJson).fields.reason.value.code, "sparql-iri-relative-term");
+  const rule = syncThrow(() => shaclCheckRules("IMPORTS <http://example.org/more>"));
+  try {
+    assert.equal(JSON.parse(rule.nativeCauseJson).fields.cause.value.code, "srl-import");
+  } finally {
+    rule.nativeCause?.free();
+  }
 
   const method = syncThrow(() =>
     SparqlProtocolRequest.parse("DELETE", undefined, q("SELECT * {}"), new Uint8Array(0)),

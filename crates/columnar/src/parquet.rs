@@ -2203,7 +2203,11 @@ fn decompress_value_body(
             let mut plain = Vec::new();
             plain
                 .try_reserve_exact(plain_len)
-                .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
+                .map_err(|cause| ColumnarError::Reserve {
+                    target: plain_len,
+                    width: size_of::<u8>(),
+                    cause,
+                })?;
             plain.resize(plain_len, 0);
             let mut decoder = FrameDecoder::new();
             decoder.set_content_checksum(ContentChecksum::Verify);

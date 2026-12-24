@@ -42,6 +42,8 @@
 //! which is what keeps a remote `SERVICE` endpoint's deeply nested answer from
 //! overflowing the stack.
 
+mod inspect;
+
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -3718,9 +3720,14 @@ mod tests {
             let Error::JsonRelease { owner, cause } = error else {
                 panic!("the original residual owner survives");
             };
+            let residuals = purrdf_testkit::error_capture::Capture::read(&owner);
             assert_eq!(cause, StorageError::AdmissionFailed);
             match (&owner.rows, &owner.frame) {
                 (Some(rows), _) => {
+                    assert!(residuals.events.iter().any(|event| matches!(
+                        event,
+                        purrdf_testkit::error_capture::Event::BeginList(Some("rows"), 2)
+                    )));
                     assert_eq!(rows.len(), 2);
                     assert_eq!(rows[0][0], Some(TermValue::iri("first-row")));
                     assert_eq!(rows[1].len(), 2);
@@ -3731,6 +3738,14 @@ mod tests {
                     );
                 }
                 (_, Some(Open::Triple(parts))) => {
+                    assert_eq!(
+                        residuals
+                            .child("frame")
+                            .child("parts")
+                            .child("subject")
+                            .code,
+                        "rdf-term-triple"
+                    );
                     assert_eq!(parts.subject.as_ref().unwrap().as_ref().unwrap(), &source);
                     assert_eq!(
                         parts.predicate.as_ref().unwrap().as_ref().unwrap(),
@@ -3742,6 +3757,19 @@ mod tests {
                     );
                 }
                 _ if owner.scratch.is_some() => {
+                    let frames = residuals.child("scratch").records("open");
+                    assert_eq!(
+                        frames[0]
+                            .child("fields")
+                            .child("datatype")
+                            .child("text")
+                            .code,
+                        "sparql-results-json-lexical-text"
+                    );
+                    assert_eq!(
+                        frames[1].child("parts").child("subject").code,
+                        "rdf-term-triple"
+                    );
                     let scratch = owner.scratch.as_ref().unwrap();
                     assert_eq!(scratch.open.len(), 2);
                     assert_eq!(scratch.bound, [true]);
@@ -3822,6 +3850,9 @@ mod tests {
             let ReadError::Lexical(Error::JsonRelease { owner, cause }) = error else {
                 panic!("both semantic payloads survive the physical refusal");
             };
+            let fields = purrdf_testkit::error_capture::Capture::read(&owner);
+            assert_eq!(fields.child("primary").code, "sparql-results-language-tag");
+            assert_eq!(fields.child("superseded").code, "sparql-results-format");
             assert_eq!(cause, StorageError::AdmissionFailed);
             assert!(
                 matches!(&owner.primary, Some(NativePrimary::LanguageTag { language, .. }) if language == "en us")

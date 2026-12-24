@@ -267,13 +267,25 @@ fn a_var_name_that_is_no_sparql_variable_is_refused_and_a_bare_name_loads() {
 
 #[test]
 fn an_annotation_needs_exactly_one_iri_property() {
-    turtle::refused(
-        PREFIXES,
-        &sparql_constraint(
-            "sh:resultAnnotation [ sh:annotationProperty ex:a1, ex:a2 ; sh:annotationVarName \"tag\" ] ;",
-        ),
-        "exactly one value for the property sh:annotationProperty",
+    use purrdf_testkit::error_capture::Capture;
+    let input = sparql_constraint(
+        "sh:resultAnnotation [ sh:annotationProperty ex:a1, ex:a2 ; sh:annotationVarName \"tag\" ] ;",
     );
+    let error = parse_shapes(&format!("{PREFIXES}{input}"), None).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("exactly one value for the property sh:annotationProperty")
+    );
+    let cause = Capture::read(&error).child("cause");
+    assert_eq!(cause.code, "shacl-result-annotation");
+    let issue = cause.child("issue");
+    assert_eq!(issue.code, "shacl-result-annotation-property");
+    assert!(matches!(
+        issue.field("count"),
+        purrdf_hash::error::ErrorValue::Unsigned(2)
+    ));
+    assert_eq!(issue.records("values").len(), 2);
     turtle::refused(
         PREFIXES,
         &sparql_constraint("sh:resultAnnotation [ sh:annotationVarName \"tag\" ] ;"),

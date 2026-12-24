@@ -105,6 +105,116 @@ pub(crate) struct Invocation {
     pub(crate) mode: BindingPattern,
 }
 
+/// Why an accepted request facet cannot be rendered as a constant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlacementReason {
+    /// The producer drops a lexical field constraint.
+    FieldScope(String),
+    /// This producer requests an unsupported facet.
+    UnknownFacet {
+        /// Producer IRI.
+        producer: String,
+        /// Unsupported facet.
+        facet: RequestFacet,
+    },
+    /// A typed position cannot also receive a language tag.
+    Tagged {
+        /// Producer IRI.
+        producer: String,
+        /// Language tag carried by the request.
+        tag: String,
+        /// Producer-declared datatype IRI.
+        datatype: String,
+    },
+    /// The producer requests a scalar for an interval.
+    Interval(String),
+    /// A producer omitted a required literal datatype.
+    MissingDatatype {
+        /// Producer IRI.
+        producer: String,
+        /// The value whose interpretation requires the datatype.
+        kind: &'static str,
+        /// Host advice on choosing the datatype.
+        advice: &'static str,
+    },
+    /// The scoped lexical argument failed validation.
+    Scope(purrdf_core::query_scope::LexicalScopeError),
+    /// The producer rejected the original canonical seed.
+    Seed {
+        /// Caller-supplied canonical term text.
+        text: String,
+        /// Original workspace decoder failure and its retained grant.
+        cause: Box<purrdf_sparql_eval::EvalError>,
+    },
+    /// The constant has no SPARQL representation.
+    Render(render::RenderError),
+    /// The original failure could not be retained.
+    Storage(purrdf_lex::allocation::StorageError),
+}
+impl PlacementReason {
+    fn retain(
+        build: impl FnOnce(
+            &mut purrdf_lex::allocation::Memory<'_, purrdf_lex::allocation::Resident>,
+        ) -> Result<Self, purrdf_lex::allocation::StorageError>,
+    ) -> Self {
+        let mut resident = purrdf_lex::allocation::Resident;
+        let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+        build(&mut memory).unwrap_or_else(Self::Storage)
+    }
+}
+impl purrdf_hash::error::StructuredError for PlacementReason {
+    purrdf_hash::error_visit! {
+        FieldScope(producer)=>"placement-field-scope"{"producer"=>Iri(producer)},
+        UnknownFacet{producer,facet}=>"placement-unknown-facet"{"producer"=>Iri(producer),"facet"=>Record(facet)},
+        Tagged{producer,tag,datatype}=>"placement-tagged-datatype"{"producer"=>Iri(producer),"tag"=>Text(tag),"datatype"=>Iri(datatype)},
+        Interval(producer)=>"placement-interval"{"producer"=>Iri(producer)},
+        MissingDatatype{producer,kind,advice}=>"placement-missing-datatype"{"producer"=>Iri(producer),"kind"=>Code(kind),"advice"=>Message(advice)},
+        Scope(cause)=>"placement-lexical-scope"{"cause"=>Cause(cause)},
+        Seed{text,cause}=>"placement-seed"{"text"=>Text(text),"cause"=>Cause(cause.as_ref())},
+        Render(cause)=>"placement-render"{"cause"=>Cause(cause)},
+        Storage(cause)=>"placement-storage"{"cause"=>Cause(cause)},
+    }
+}
+purrdf_hash::error_sources!(PlacementReason,patterns
+    Self::Scope(cause)=>cause,
+    Self::Seed{cause,..}=>cause.as_ref(),
+    Self::Render(cause)=>cause,
+    Self::Storage(cause)=>cause,
+);
+impl std::fmt::Display for PlacementReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FieldScope(producer) => write!(
+                f,
+                "producer {producer} cannot receive this lexical field scope; declare Predicate or ScopedLexicalValue placement"
+            ),
+            Self::UnknownFacet { producer, facet } => write!(
+                f,
+                "producer {producer} declares facet {facet:?}, which this build cannot render"
+            ),
+            Self::Tagged { producer, tag, .. } => write!(
+                f,
+                "producer {producer} declares a datatype for a needle that carries the language tag {tag:?}; a literal is typed or language-tagged, never both — declare a Language placement to carry the tag in its own position"
+            ),
+            Self::Interval(producer) => write!(
+                f,
+                "producer {producer} declares a value placement for an interval, which is two constants and not one; declare LowerBound and UpperBound placements so each endpoint reaches its own argument position"
+            ),
+            Self::MissingDatatype {
+                producer, advice, ..
+            } => write!(
+                f,
+                "producer {producer} declares no datatype for this placement: {advice}"
+            ),
+            Self::Scope(cause) => cause.fmt(f),
+            Self::Seed { cause, .. } => cause.fmt(f),
+            Self::Render(cause) => cause.fmt(f),
+            Self::Storage(cause) => cause.fmt(f),
+        }
+    }
+}
+
 /// Why a producer cannot be invoked for a request.
 ///
 /// Every variant is a refusal to emit a call that would answer a different
@@ -112,7 +222,7 @@ pub(crate) struct Invocation {
 /// bound by the planner and is not emitted by the compiler; it is never bound
 /// with the offending facet silently dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PlacementError {
+pub enum PlacementError {
     /// No alternative the producer accepts matches the request term.
     ///
     /// A term index the request does not carry also lands here: a term that is
@@ -137,7 +247,7 @@ pub(crate) enum PlacementError {
         /// The facet that could not be written.
         facet: RequestFacet,
         /// Why it could not be written.
-        reason: String,
+        reason: PlacementReason,
     },
 
     /// Two placements target one position with different values, or a declared
@@ -160,7 +270,7 @@ impl purrdf_hash::error::StructuredError for PlacementError {
     purrdf_hash::error_visit! {
         NoAcceptedAlternative { term_index } => "placement-no-accepted-alternative" { "term_index" => Unsigned(u128::from(*term_index)) },
         MissingFacet { term_index, facet } => "placement-missing-facet" { "term_index" => Unsigned(u128::from(*term_index)), "facet" => Record(facet) },
-        Unrenderable { term_index, facet, reason } => "placement-unrenderable" { "term_index" => Unsigned(u128::from(*term_index)), "facet" => Record(facet), "reason" => Text(reason) },
+        Unrenderable { term_index, facet, reason } => "placement-unrenderable" { "term_index" => Unsigned(u128::from(*term_index)), "facet" => Record(facet), "reason" => Cause(reason) },
         PositionConflict { position } => "placement-position-conflict" { "position" => Unsigned(*position as u128) },
         NoSatisfiableMode { invocation, declared } => "placement-no-satisfiable-mode" { "invocation" => Code(invocation), "declared" => List(declared.iter().map(|value| purrdf_hash::error::ErrorValue::Code(value))) },
     }
@@ -202,7 +312,7 @@ impl std::fmt::Display for PlacementError {
     }
 }
 
-impl std::error::Error for PlacementError {}
+purrdf_hash::error_sources!(PlacementError,patterns Self::Unrenderable{reason,..}=>reason,);
 
 impl PlacementError {
     /// The stable name of the rule that refused.
@@ -217,22 +327,6 @@ impl PlacementError {
             Self::Unrenderable { .. } => "unrenderable",
             Self::PositionConflict { .. } => "position_conflict",
             Self::NoSatisfiableMode { .. } => "no_satisfiable_mode",
-        }
-    }
-
-    /// The invocation's access-pattern code, when the refusal derived one.
-    pub(crate) fn invocation(&self) -> Option<String> {
-        match self {
-            Self::NoSatisfiableMode { invocation, .. } => Some(invocation.clone()),
-            _ => None,
-        }
-    }
-
-    /// Every access pattern the relation declared, when the refusal read them.
-    pub(crate) fn declared(&self) -> Vec<String> {
-        match self {
-            Self::NoSatisfiableMode { declared, .. } => declared.clone(),
-            _ => Vec::new(),
         }
     }
 }
@@ -437,9 +531,9 @@ pub(crate) fn place(
             return Err(PlacementError::Unrenderable {
                 term_index,
                 facet: RequestFacet::Predicate,
-                reason: format!(
-                    "producer {producer} cannot receive this lexical field scope; declare Predicate or ScopedLexicalValue placement"
-                ),
+                reason: PlacementReason::retain(|m| {
+                    Ok(PlacementReason::FieldScope(m.string(producer)?))
+                }),
             });
         }
         // Whether a separate position already carries the tag decides whether the
@@ -552,7 +646,7 @@ fn facet_value(
             .map_err(|error| PlacementError::Unrenderable {
                 term_index,
                 facet,
-                reason: error.to_string(),
+                reason: PlacementReason::Scope(error),
             })
         }
         RequestFacet::Language => match term {
@@ -588,6 +682,7 @@ fn facet_value(
                     term_index,
                     facet,
                     placement,
+                    "distance",
                     "a distance has no meaning without the unit its datatype names",
                 )?;
                 Ok(TermValue::Literal {
@@ -606,9 +701,12 @@ fn facet_value(
         other => Err(PlacementError::Unrenderable {
             term_index,
             facet: other,
-            reason: format!(
-                "producer {producer} declares facet {other:?}, which this build cannot render"
-            ),
+            reason: PlacementReason::retain(|m| {
+                Ok(PlacementReason::UnknownFacet {
+                    producer: m.string(producer)?,
+                    facet: other,
+                })
+            }),
         }),
     }
 }
@@ -628,16 +726,17 @@ fn value_facet(
             let Some(tag) = tag else {
                 return Ok(plain_or_typed(text, placement));
             };
-            if placement.datatype.is_some() {
+            if let Some(datatype) = &placement.datatype {
                 return Err(PlacementError::Unrenderable {
                     term_index,
                     facet,
-                    reason: format!(
-                        "producer {producer} declares a datatype for a needle that carries \
-                         the language tag {tag:?}; a literal is typed or language-tagged, \
-                         never both — declare a Language placement to carry the tag in its \
-                         own position"
-                    ),
+                    reason: PlacementReason::retain(|m| {
+                        Ok(PlacementReason::Tagged {
+                            producer: m.string(producer)?,
+                            tag: m.string(tag)?,
+                            datatype: m.string(datatype)?,
+                        })
+                    }),
                 });
             }
             Ok(TermValue::Literal {
@@ -653,6 +752,7 @@ fn value_facet(
                 term_index,
                 facet,
                 placement,
+                "geometry",
                 "PurRDF mints no geometry datatype, so the producer must declare the one \
                  its own geometry encoding uses",
             )?;
@@ -664,10 +764,15 @@ fn value_facet(
             })
         }
         RequestTerm::EntitySeed { entity } => {
-            render::decode_term(entity.as_str()).map_err(|reason| PlacementError::Unrenderable {
+            render::decode_term(entity.as_str()).map_err(|cause| PlacementError::Unrenderable {
                 term_index,
                 facet,
-                reason,
+                reason: PlacementReason::retain(|m| {
+                    Ok(PlacementReason::Seed {
+                        text: m.string(entity.as_str())?,
+                        cause: m.boxed(cause)?,
+                    })
+                }),
             })
         }
         RequestTerm::Vector { embedding, .. } => {
@@ -676,6 +781,7 @@ fn value_facet(
                 term_index,
                 facet,
                 placement,
+                "embedding",
                 "PurRDF mints no datatype for a query embedding, so the producer must \
                  declare the one its own space reads an embedding under — and it owns the \
                  parse, through `decode_embedding`",
@@ -694,11 +800,9 @@ fn value_facet(
             Err(PlacementError::Unrenderable {
                 term_index,
                 facet,
-                reason: format!(
-                    "producer {producer} declares a value placement for an interval, which is \
-                     two constants and not one; declare LowerBound and UpperBound placements \
-                     so each endpoint reaches its own argument position"
-                ),
+                reason: PlacementReason::retain(|m| {
+                    Ok(PlacementReason::Interval(m.string(producer)?))
+                }),
             })
         }
     }
@@ -756,6 +860,7 @@ fn endpoint_facet(
         term_index,
         facet,
         placement,
+        "endpoint",
         "an untyped endpoint is a plain string and a plain string compares \
          lexicographically, so the producer must declare the datatype its own \
          relation orders under",
@@ -792,7 +897,8 @@ fn required_datatype(
     term_index: u32,
     facet: RequestFacet,
     placement: &TermPlacement,
-    why: &str,
+    kind: &'static str,
+    why: &'static str,
 ) -> Result<String, PlacementError> {
     placement
         .datatype
@@ -800,7 +906,13 @@ fn required_datatype(
         .ok_or_else(|| PlacementError::Unrenderable {
             term_index,
             facet,
-            reason: format!("producer {producer} declares no datatype for this placement: {why}"),
+            reason: PlacementReason::retain(|m| {
+                Ok(PlacementReason::MissingDatatype {
+                    producer: m.string(producer)?,
+                    kind,
+                    advice: why,
+                })
+            }),
         })
 }
 
@@ -816,7 +928,7 @@ fn renderable(
         .map_err(|error| PlacementError::Unrenderable {
             term_index,
             facet,
-            reason: error.to_string(),
+            reason: PlacementReason::Render(error),
         })
 }
 
@@ -1134,7 +1246,7 @@ mod tests {
         .expect_err("an embedding under no declared datatype is not renderable");
         match error {
             PlacementError::Unrenderable { reason, .. } => {
-                assert!(reason.contains("embedding"), "{reason}");
+                assert!(reason.to_string().contains("embedding"), "{reason}");
             }
             other => panic!("expected Unrenderable, got {other:?}"),
         }
@@ -1198,9 +1310,19 @@ mod tests {
             &[0],
         )
         .expect_err("a blank node is a non-distinguished variable");
+        let fields = purrdf_testkit::error_capture::Capture::read(&error);
+        let cause = fields.child("reason").child("cause");
+        assert_eq!(cause.code, "retrieval-render-blank-not-ground");
+        assert!(matches!(
+            cause.field("label"),
+            purrdf_hash::error::ErrorValue::Text("b0")
+        ));
         match error {
             PlacementError::Unrenderable { reason, .. } => {
-                assert!(reason.contains("non-distinguished variable"), "{reason}");
+                assert!(
+                    reason.to_string().contains("non-distinguished variable"),
+                    "{reason}"
+                );
             }
             other => panic!("expected Unrenderable, got {other:?}"),
         }
@@ -1519,7 +1641,7 @@ mod tests {
         .expect_err("an endpoint with no declared datatype is not renderable");
         match error {
             PlacementError::Unrenderable { reason, .. } => {
-                assert!(reason.contains("lexicographically"), "{reason}");
+                assert!(reason.to_string().contains("lexicographically"), "{reason}");
             }
             other => panic!("expected Unrenderable, got {other:?}"),
         }
@@ -1563,8 +1685,8 @@ mod tests {
         .expect_err("an interval has no single constant form");
         match error {
             PlacementError::Unrenderable { reason, .. } => {
-                assert!(reason.contains("LowerBound"), "{reason}");
-                assert!(reason.contains("UpperBound"), "{reason}");
+                assert!(reason.to_string().contains("LowerBound"), "{reason}");
+                assert!(reason.to_string().contains("UpperBound"), "{reason}");
             }
             other => panic!("expected Unrenderable, got {other:?}"),
         }

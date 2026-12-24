@@ -188,19 +188,8 @@ pub fn read_lpg_graphml(
                 .at_path(GRAPHML_PATH),
         );
     }
-    let document = crate::nesting::parse_xml(text).map_err(|error| match error {
-        crate::nesting::XmlReadError::TooDeep(depth) => ProjectionError::syntax(format!(
-            "GraphML XML nests {depth} elements deep, past the parser limit"
-        ))
-        .at_path(GRAPHML_PATH),
-        crate::nesting::XmlReadError::DeclarationsUnread => {
-            ProjectionError::syntax(crate::nesting::XmlReadError::UNREAD_MESSAGE)
-                .at_path(GRAPHML_PATH)
-        }
-        crate::nesting::XmlReadError::Malformed(error) => {
-            ProjectionError::syntax(format!("parse GraphML XML: {error}")).at_path(GRAPHML_PATH)
-        }
-    })?;
+    let document = crate::nesting::parse_xml(text)
+        .map_err(|error| ProjectionError::xml_read("GraphML", error).at_path(GRAPHML_PATH))?;
     let root = document.root_element();
     require_element(root, "graphml")?;
     if root.attribute((XSI_NS, "schemaLocation")) != Some(SCHEMA_LOCATION) {

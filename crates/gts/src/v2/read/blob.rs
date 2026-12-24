@@ -271,7 +271,7 @@ impl UnitUsage {
 impl purrdf_hash::error::StructuredError for RebuildResult {
     purrdf_hash::error_visit! {
         @record self { offset, member, name, state, is_value, has_all_units } => "gts-v2-rebuild-result" {
-            "offset" => Unsigned(self.offset as u128),
+            "offset" => ByteCount(self.offset as u128),
             "member" => Value(self.member.map_or(purrdf_hash::error::ErrorValue::Absent,
                 |member| purrdf_hash::error::ErrorValue::Unsigned(member as u128))),
             "name" => Record(&self.name),

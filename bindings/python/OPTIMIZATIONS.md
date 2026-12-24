@@ -8,6 +8,10 @@ and how to shape use for speed or for memory.
 
 ## Automatic
 
+- **Graph names.** A constructed dataset lends its original graph terms
+  to the serializer while it reports a single-graph format refusal. The
+  sorted list stores a spelling and a borrowed term per distinct name.
+
 - `query_gts_attachments` borrows immutable bytes and releases the GIL
   for the complete read, search and query. Disable `indexed` to omit
   the per-column lookup tables. The result retains the search coverage.

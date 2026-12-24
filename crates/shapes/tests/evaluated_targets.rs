@@ -622,6 +622,9 @@ fn a_select_node_expression_target_selects_its_output_nodes() {
 /// same query well-formed, which loads and targets its output.
 #[test]
 fn an_ill_formed_node_expression_target_is_refused_and_the_well_formed_one_targets() {
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+
     let error = parse_shapes(
         &format!(
             "{PREFIXES}ex:S a sh:NodeShape ;
@@ -630,9 +633,14 @@ fn an_ill_formed_node_expression_target_is_refused_and_the_well_formed_one_targe
         ),
         None,
     )
-    .expect_err("an unparsable SPARQL target expression is refused")
-    .to_string();
-    assert!(error.contains("sh:targetNode"), "{error}");
+    .expect_err("an unparsable SPARQL target expression is refused");
+    let declaration = Capture::read(&error).child("cause").child("declaration");
+    assert!(matches!(
+        declaration.field("predicate"),
+        ErrorValue::Code("sh:targetNode")
+    ));
+    assert!(matches!(declaration.field("owner"), ErrorValue::Term(_)));
+    assert!(error.to_string().contains("sh:targetNode"), "{error}");
     let report = validate(
         "ex:S a sh:NodeShape ;
            sh:targetNode [ sh:select \"SELECT ?n WHERE { ?n ?p ?o }\" ] ;

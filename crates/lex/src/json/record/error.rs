@@ -167,13 +167,7 @@ impl Failure {
     pub(super) const fn storage_error(&self) -> Option<StorageError> {
         match self {
             Self::Storage(storage) => Some(*storage),
-            Self::Json(cause) => match cause.kind() {
-                crate::json::ErrorKind::Storage(storage)
-                | crate::json::ErrorKind::Escape(
-                    crate::json_escape::JsonEscapeErrorKind::Storage(storage),
-                ) => Some(storage),
-                _ => None,
-            },
+            Self::Json(cause) => cause.storage_error(),
             Self::Message
             | Self::InvalidType { .. }
             | Self::InvalidValue { .. }

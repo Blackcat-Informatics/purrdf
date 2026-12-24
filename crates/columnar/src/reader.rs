@@ -194,9 +194,10 @@ fn advance_order<T: Ord + Copy>(
 fn at_offset(mut error: ColumnarError, offset: usize) -> ColumnarError {
     if let ColumnarError::Reader { reason, .. } = &mut error {
         use ReaderReason::{
-            DenseId, DigestCase, DigestShape, DigestUtf8, DirectionWithoutLanguage, ExpectedNull,
-            GraphId, GraphName, LanguageDatatype, LanguageTag, LiteralDatatype, MissingGraph,
-            NamedGraphFlag, Null, RowUtf8, Scope, TermId, TermReference, UndeclaredGraph,
+            DenseId, DigestCase, DigestOrder, DigestShape, DigestUtf8, DirectionWithoutLanguage,
+            ExpectedNull, GraphId, GraphName, LanguageDatatype, LanguageTag, LiteralDatatype,
+            MissingGraph, NamedGraphFlag, Null, RowUtf8, Scope, TermId, TermReference,
+            UndeclaredGraph,
         };
         match reason {
             NamedGraphFlag { row, .. }
@@ -210,6 +211,7 @@ fn at_offset(mut error: ColumnarError, offset: usize) -> ColumnarError {
             | DigestUtf8 { row, .. }
             | DigestShape { row, .. }
             | DigestCase { row, .. }
+            | DigestOrder { row, .. }
             | Null { row }
             | RowUtf8 { row, .. }
             | TermId { row, .. }
@@ -754,10 +756,16 @@ fn decode_blobs_into(
                 ReaderReason::DigestCase { row, bytes },
             ));
         }
-        if previous.is_some_and(|value| value >= digest) {
+        if let Some(prior) = *previous
+            && prior >= digest
+        {
             return Err(ColumnarError::reader_malformed(
                 "blob row order",
-                ReaderReason::DigestOrder,
+                ReaderReason::DigestOrder {
+                    row,
+                    previous: prior,
+                    actual: digest,
+                },
             ));
         }
         required_bytes(payloads, row, "blobs.bytes")?;
@@ -1273,6 +1281,33 @@ mod tests {
             ),
             Err(ColumnarError::BlobContent { row: 0, .. })
         ));
+
+        let mut rows = [b"a", b"b"];
+        rows.sort_by_key(|bytes| ContentDigest::of(*bytes));
+        let group = |bytes: &[u8]| {
+            TableData::new(
+                Table::Blobs,
+                vec![
+                    ColumnValues::bytes(vec![Some(ContentDigest::of(bytes).to_hex().into_bytes())]),
+                    ColumnValues::bytes(vec![Some(bytes.to_vec())]),
+                ],
+            )
+            .unwrap()
+        };
+        let mut store = ContentStore::new();
+        let mut previous = None;
+        for bytes in rows {
+            decode_blobs_into(group(bytes), &mut store, &mut previous).unwrap();
+        }
+        let error = at_offset(
+            decode_blobs_into(group(rows[0]), &mut store, &mut previous).unwrap_err(),
+            2,
+        );
+        let reason = purrdf_testkit::error_capture::Capture::read(&error).child("reason");
+        assert_eq!(reason.code, "columnar-digest-order");
+        assert!(
+            matches!(error,ColumnarError::Reader{reason:ReaderReason::DigestOrder{row:2,previous,actual},..} if previous==ContentDigest::of(rows[1]) && actual==ContentDigest::of(rows[0]))
+        );
 
         let digest = ContentDigest::of(b"digest case neighbor").to_hex();
         for (bytes, code) in [

@@ -319,7 +319,7 @@ pub(crate) fn write_results(
     }
 }
 
-pub(crate) fn write_rdf<D: DatasetView>(
+pub(crate) fn write_rdf<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
     view: &D,
     out: &str,
     target: SourceFormat,

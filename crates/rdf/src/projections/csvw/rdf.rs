@@ -3,7 +3,7 @@
 
 //! Normative CSVW-to-RDF conversion.
 
-use super::table::table_fragment_iri;
+use super::table::{resolve_term, table_fragment_iri};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use purrdf_core::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId}
 use purrdf_iri::percent;
 use purrdf_lex::json::{Object, Value};
 
-use super::super::ProjectionError;
+use super::super::{ProjectionError, ProjectionErrorKind};
 use super::config::{CsvwConfig, CsvwMode};
 use super::model::{CsvwAnnotations, CsvwCell, CsvwRow, CsvwTable, CsvwTableGroup};
 
@@ -142,7 +142,7 @@ impl Converter<'_> {
             }
             let predicate_iri = match &column.inherited.property_url {
                 Some(template) => expand_url(template, &cell_variables, &table.url, self.config)?,
-                None => table_fragment_iri(&table.url, &column.name, "CSVW")?,
+                None => table_fragment_iri(&table.url, &column.name)?,
             };
             let predicate = self.builder.intern_iri(&predicate_iri)?;
             if cell.is_null && !(column.virtual_column && column.inherited.value_url.is_some()) {
@@ -490,11 +490,12 @@ fn expand_url(
     if let Ok(iri) = config.context().expand_iri(&output) {
         return Ok(iri);
     }
-    let base = purrdf_iri::parse(table_url)
-        .map_err(|error| ProjectionError::term(format!("invalid CSVW table URL: {error}")))?;
-    base.resolve(&output)
-        .map(|iri| iri.as_str().to_owned())
-        .map_err(|error| ProjectionError::term(format!("invalid expanded CSVW URL: {error}")))
+    resolve_term(
+        table_url,
+        &output,
+        (ProjectionErrorKind::Term, "CSVW table URL"),
+        "expanded CSVW URL",
+    )
 }
 
 fn expand_jsonld_iri(value: &str, config: &CsvwConfig) -> Result<String, ProjectionError> {
@@ -509,9 +510,52 @@ fn expand_jsonld_iri(value: &str, config: &CsvwConfig) -> Result<String, Project
     if let Ok(expanded) = config.context().expand_iri(value) {
         return Ok(expanded);
     }
-    let base = purrdf_iri::parse(config.metadata_base_iri())
-        .map_err(|error| ProjectionError::configuration(format!("invalid CSVW base: {error}")))?;
-    base.resolve(value)
-        .map(|iri| iri.as_str().to_owned())
-        .map_err(|error| ProjectionError::term(format!("invalid CSVW JSON-LD IRI: {error}")))
+    resolve_term(
+        config.metadata_base_iri(),
+        value,
+        (ProjectionErrorKind::Configuration, "CSVW base"),
+        "CSVW JSON-LD IRI",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn csvw_resolution_preserves_the_native_iri_refusal() {
+        let resolve = |base, reference| {
+            resolve_term(
+                base,
+                reference,
+                (ProjectionErrorKind::Configuration, "CSVW base"),
+                "CSVW JSON-LD IRI",
+            )
+        };
+        let valid = "https://example.org/";
+        assert_eq!(
+            resolve(valid, "row%20id").unwrap(),
+            "https://example.org/row%20id"
+        );
+        for (base, reference, kind) in [
+            (valid, "row%2", ProjectionErrorKind::Term),
+            (
+                "https://example.org/%2",
+                "row%20id",
+                ProjectionErrorKind::Configuration,
+            ),
+        ] {
+            let error = resolve(base, reference).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert!(
+                error
+                    .source()
+                    .unwrap()
+                    .source()
+                    .unwrap()
+                    .is::<purrdf_iri::IriError>()
+            );
+        }
+    }
 }

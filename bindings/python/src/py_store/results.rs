@@ -19,6 +19,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
+use super::presentation::{prefixed_refusal, with_native_error};
 use super::query::term_value_to_rdf;
 use super::term::{extract_term, rdf_term_to_value, term_to_py};
 use crate::sparql::{
@@ -32,12 +33,8 @@ use crate::{RdfDatasetBuilder, SparqlResult, TermValue};
 /// short token (`json`/`xml`/`csv`/`tsv`), the media type or an alias, in any ASCII
 /// case.
 fn parse_format(name: &str) -> PyResult<SparqlResultsFormat> {
-    SparqlResultsFormat::from_name(name).ok_or_else(|| {
-        PyValueError::new_err(format!(
-            "unknown SPARQL results format `{name}` (expected json/xml/csv/tsv or a SPARQL \
-             results media type)"
-        ))
-    })
+    SparqlResultsFormat::require_name(name)
+        .map_err(|cause| Python::attach(|py| super::presentation::native_refusal(py, &cause)))
 }
 
 /// Decode `provenance_namespace` (nullable `(prefix, iri)`) into an optional
@@ -55,7 +52,7 @@ fn decode_provenance(
         return Ok((ResultProvenance::default(), None));
     };
     let namespace = ProvenanceNamespace::new(prefix, iri)
-        .map_err(|e| PyValueError::new_err(format!("provenance_namespace: {e}")))?;
+        .map_err(|e| prefixed_refusal("provenance_namespace", &e))?;
     let provenance = ResultProvenance {
         query_hash,
         engine: Some(purrdf_validate::query::ENGINE_LABEL.to_owned()),
@@ -106,7 +103,7 @@ pub(crate) fn serialize_sparql_solutions<'py>(
     }
     let aux = RdfDatasetBuilder::new()
         .freeze()
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(|e| super::presentation::native_refusal(py, &e))?;
     let result = SparqlResult::Solutions {
         variables,
         rows: native_rows,
@@ -120,7 +117,7 @@ pub(crate) fn serialize_sparql_solutions<'py>(
     )]
     let outcome = py
         .detach(|| serialize_results(&result, fmt, &prov, namespace.as_ref()))
-        .map_err(|e| PyValueError::new_err(format!("SPARQL results serialize error: {e}")))?;
+        .map_err(|e| prefixed_refusal("SPARQL results serialize error", &e))?;
     Ok(PyBytes::new(py, &outcome.bytes))
 }
 
@@ -150,7 +147,7 @@ pub(crate) fn serialize_sparql_boolean<'py>(
     )]
     let outcome = py
         .detach(|| serialize_results(&result, fmt, &prov, namespace.as_ref()))
-        .map_err(|e| PyValueError::new_err(format!("SPARQL results serialize error: {e}")))?;
+        .map_err(|e| prefixed_refusal("SPARQL results serialize error", &e))?;
     Ok(PyBytes::new(py, &outcome.bytes))
 }
 
@@ -169,9 +166,9 @@ pub(crate) fn provenance_from_json_py<'py>(
     iri: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
     let namespace = ProvenanceNamespace::new(prefix, iri)
-        .map_err(|e| PyValueError::new_err(format!("invalid provenance namespace: {e}")))?;
+        .map_err(|e| prefixed_refusal("invalid provenance namespace", &e))?;
     let provenance = provenance_from_json(data, &namespace)
-        .map_err(|e| PyValueError::new_err(format!("provenance decode error: {e}")))?;
+        .map_err(|e| prefixed_refusal("provenance decode error", &e))?;
     provenance_to_py_dict(py, &provenance)
 }
 
@@ -185,9 +182,9 @@ pub(crate) fn provenance_from_xml_py<'py>(
     iri: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
     let namespace = ProvenanceNamespace::new(prefix, iri)
-        .map_err(|e| PyValueError::new_err(format!("invalid provenance namespace: {e}")))?;
+        .map_err(|e| prefixed_refusal("invalid provenance namespace", &e))?;
     let provenance = provenance_from_xml(data, &namespace)
-        .map_err(|e| PyValueError::new_err(format!("provenance decode error: {e}")))?;
+        .map_err(|e| prefixed_refusal("provenance decode error", &e))?;
     provenance_to_py_dict(py, &provenance)
 }
 
@@ -199,6 +196,33 @@ fn provenance_to_py_dict<'py>(
     dict.set_item("query_hash", provenance.query_hash.as_deref())?;
     dict.set_item("engine", provenance.engine.as_deref())?;
     Ok(dict)
+}
+
+/// A document can fail the two readers for different reasons.
+struct ResultsRefusal<'a> {
+    select: &'a crate::sparql::Error,
+    ask: &'a crate::sparql::Error,
+}
+
+impl purrdf_lex::error::StructuredError for ResultsRefusal<'_> {
+    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_lex::error::ErrorVisitor<'a>) {
+        use purrdf_lex::error::ErrorValue;
+        visitor.variant("sparql-results-no-matching-form");
+        visitor.value(Some("select"), ErrorValue::Cause(self.select));
+        visitor.value(Some("ask"), ErrorValue::Cause(self.ask));
+    }
+}
+
+fn results_refusal(
+    py: Python<'_>,
+    select: &crate::sparql::Error,
+    ask: &crate::sparql::Error,
+) -> PyErr {
+    with_native_error(
+        py,
+        PyValueError::new_err(format!("SPARQL results parse error: {select}")),
+        Some(&ResultsRefusal { select, ask }),
+    )
 }
 
 /// Parse a SPARQL Results document (`json` or `xml`) into a Python tuple the
@@ -225,23 +249,22 @@ pub(crate) fn parse_sparql_results<'py>(
             Ok(sol) => build_select_py(py, &sol),
             Err(select_err) => match from_json_boolean(data) {
                 Ok(value) => build_ask_py(py, value),
-                Err(_) => Err(PyValueError::new_err(format!(
-                    "SPARQL results parse error: {select_err}"
-                ))),
+                Err(ask) => Err(results_refusal(py, &select_err, &ask)),
             },
         },
         SparqlResultsFormat::Xml => match from_xml(data) {
             Ok(sol) => build_select_py(py, &sol),
             Err(select_err) => match from_xml_boolean(data) {
                 Ok(value) => build_ask_py(py, value),
-                Err(_) => Err(PyValueError::new_err(format!(
-                    "SPARQL results parse error: {select_err}"
-                ))),
+                Err(ask) => Err(results_refusal(py, &select_err, &ask)),
             },
         },
-        SparqlResultsFormat::Csv | SparqlResultsFormat::Tsv => Err(PyValueError::new_err(format!(
-            "parsing SPARQL results `{format}` is not supported (JSON/XML only)"
-        ))),
+        SparqlResultsFormat::Csv | SparqlResultsFormat::Tsv => {
+            Err(super::presentation::native_refusal(
+                py,
+                &crate::sparql::ResultsFormatError::no_reader(format, fmt),
+            ))
+        }
     }
 }
 

@@ -50,20 +50,28 @@ use crate::{DatasetView, GraphMatch, NativeRdfFormat, TermValue, parse_dataset};
 /// The shape-map spelling that selects the schema's `start` shape expression.
 const START_SELECTOR: &str = "START";
 
-// ── pure-Rust cores (PyO3-free, exercised through the pytest suite) ─────────────
+use crate::py_store::presentation::{native_value_error, with_native_error};
 
 /// Parse `schema` under `format` (`"shexc"` or `"shexj"`); `base` resolves the
 /// relative IRIs of EITHER syntax — ShExJ is a JSON-LD dialect whose IRI-valued
 /// members are document-relative just as ShExC's IRIREFs are.
 /// The schema, with every numeric facet bound kept exactly as written
 /// ([`ExactSchema`]), so a facet compares against its own digits, never a double.
-fn parse_schema(schema: &str, format: &str, base: Option<&str>) -> Result<ExactSchema, String> {
+fn parse_schema(schema: &str, format: &str, base: Option<&str>) -> PyResult<ExactSchema> {
     match format {
-        "shexc" => ExactSchema::parse_shexc(schema, base).map_err(|e| e.to_string()),
-        "shexj" => ExactSchema::parse_shexj(schema, base).map_err(|e| e.to_string()),
-        other => Err(format!(
+        "shexc" => ExactSchema::parse_shexc(schema, base).map_err(|cause| {
+            Python::attach(|py| {
+                with_native_error(py, PyValueError::new_err(cause.to_string()), Some(&cause))
+            })
+        }),
+        "shexj" => ExactSchema::parse_shexj(schema, base).map_err(|cause| {
+            Python::attach(|py| {
+                with_native_error(py, PyValueError::new_err(cause.to_string()), Some(&cause))
+            })
+        }),
+        other => Err(PyValueError::new_err(format!(
             "unknown schema format `{other}` (expected \"shexc\" or \"shexj\")"
-        )),
+        ))),
     }
 }
 
@@ -88,7 +96,7 @@ pub(crate) fn data_media_type(format: &str) -> Result<&'static str, String> {
 /// * `"…"`, `"…"@lang`, `"…"^^<dt>`, and the other Turtle literal spellings —
 ///   a literal (parsed through the native Turtle codec, so escapes and
 ///   datatypes behave exactly as in data).
-fn node_to_term_value(node: &str) -> Result<TermValue, String> {
+fn node_to_term_value(node: &str) -> PyResult<TermValue> {
     if let Some(label) = node.strip_prefix("_:") {
         return Ok(TermValue::blank(label));
     }
@@ -104,17 +112,25 @@ fn node_to_term_value(node: &str) -> Result<TermValue, String> {
 /// Parse a Turtle literal token into its [`TermValue`] by embedding it as the
 /// object of a one-triple document (the native codec owns escape/datatype
 /// semantics, so this stays byte-faithful to data parsing).
-fn literal_term_value(node: &str) -> Result<TermValue, String> {
+fn literal_term_value(node: &str) -> PyResult<TermValue> {
     let doc = format!("<urn:x-purrdf:s> <urn:x-purrdf:p> {node} .\n");
     let dataset = parse_dataset(doc.as_bytes(), NativeRdfFormat::Turtle.media_type(), None)
-        .map_err(|e| format!("invalid literal node `{node}`: {e}"))?;
+        .map_err(|e| native_value_error(format!("invalid literal node `{node}`: {e}"), &e))?;
     let mut quads = dataset.quads_for_pattern(None, None, None, GraphMatch::Any);
     let (Some(quad), None) = (quads.next(), quads.next()) else {
-        return Err(format!("invalid literal node `{node}`"));
+        return Err(PyValueError::new_err(format!(
+            "invalid literal node `{node}`"
+        )));
     };
-    dataset
-        .term_value(quad.o)
-        .map_err(|e| format!("invalid literal node `{node}`: {e}"))
+    dataset.term_value(quad.o).map_err(|e| {
+        Python::attach(|py| {
+            with_native_error(
+                py,
+                PyValueError::new_err(format!("invalid literal node `{node}`: {e}")),
+                Some(&e),
+            )
+        })
+    })
 }
 
 /// Decode a shape-map shape string: the literal `"START"` selects the schema's
@@ -179,17 +195,14 @@ fn validate(
     // the per-association result dicts are built after the GIL is reacquired.
     let map_ref = &map;
     let result = py.detach(|| {
-        let schema = parse_schema(schema, schema_format, base).map_err(PyValueError::new_err)?;
+        let schema = parse_schema(schema, schema_format, base)?;
         let media_type = data_media_type(data_format).map_err(PyValueError::new_err)?;
         let dataset = parse_dataset(data.as_bytes(), media_type, base)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(|e| native_value_error(e.to_string(), &e))?;
 
         let mut associations = Vec::with_capacity(map_ref.len());
         for (node, shape) in map_ref {
-            associations.push((
-                node_to_term_value(node).map_err(PyValueError::new_err)?,
-                shape_selector(shape),
-            ));
+            associations.push((node_to_term_value(node)?, shape_selector(shape)));
         }
         let options = purrdf_shex::ValidationOptions::default()
             .with_matcher_limits(purrdf_shex::MatcherLimits::new(matcher_maximum_states));
@@ -204,7 +217,7 @@ fn validate(
                 limits,
             ),
         }
-        .map_err(validation_error)
+        .map_err(|error| validation_error(&error))
     })?;
 
     let out = PyList::empty(py);
@@ -220,10 +233,10 @@ fn validate(
 }
 
 /// Preserve matcher counters and native XPath refusal identity at the Python boundary.
-fn validation_error(error: purrdf_shex::ValidationError) -> PyErr {
-    match error {
+fn validation_error(error: &purrdf_shex::ValidationError) -> PyErr {
+    let refused = match error {
         purrdf_shex::ValidationError::Regex(cause) => {
-            match purrdf_validate::xpath_regex::refusal_code(&cause) {
+            match purrdf_validate::xpath_regex::refusal_code(cause) {
                 Some(code) => {
                     crate::py_store::presentation::refusal_value_error(cause.to_string(), code)
                 }
@@ -240,7 +253,7 @@ fn validation_error(error: purrdf_shex::ValidationError) -> PyErr {
                     let record = error.value(py).getattr("presentation")?;
                     let parameters = record.get_item("parameters")?;
                     for (name, number) in
-                        [("attempted", attempted), ("maximum", u128::from(maximum))]
+                        [("attempted", *attempted), ("maximum", u128::from(*maximum))]
                     {
                         let typed = PyDict::new(py);
                         typed.set_item("kind", "unsigned")?;
@@ -253,7 +266,8 @@ fn validation_error(error: purrdf_shex::ValidationError) -> PyErr {
             })
         }
         other => PyValueError::new_err(other.to_string()),
-    }
+    };
+    Python::attach(|py| with_native_error(py, refused, Some(error)))
 }
 
 /// Parse a ShEx schema (`format` is `"shexc"` or `"shexj"`) and return its
@@ -265,7 +279,7 @@ fn validation_error(error: purrdf_shex::ValidationError) -> PyErr {
 fn parse(py: Python<'_>, schema: &str, format: &str, base: Option<&str>) -> PyResult<String> {
     // Parse + canonical ShExJ emission run detached (GIL released).
     py.detach(|| {
-        let schema = parse_schema(schema, format, base).map_err(PyValueError::new_err)?;
+        let schema = parse_schema(schema, format, base)?;
         Ok(schema.to_shexj())
     })
 }

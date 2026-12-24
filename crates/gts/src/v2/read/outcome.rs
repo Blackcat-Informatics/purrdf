@@ -34,16 +34,7 @@ impl super::RdfGraph<'_> {
             });
         }
         if let Some(refused) = self.item_refusal {
-            return Err(ReadError {
-                offset: refused.offset,
-                failure: if refused.nesting {
-                    ReadFailure::NestingBound {
-                        limit: refused.limit,
-                    }
-                } else {
-                    ReadFailure::ItemCapacity(refused.limit)
-                },
-            });
+            return Err(refused.into());
         }
         if let Some(offset) = self.annotation_width_offset {
             return Err(ReadError {
@@ -188,18 +179,17 @@ pub(super) fn unopened_finding(
         ReadFailure::Framing(_) if first_item_bytes.is_none() && error.offset == 0 => {
             framing_damage(error, input_length).map(FileFinding::Damage)
         }
-        ReadFailure::ItemCapacity(limit) => input_length
-            .checked_sub(error.offset)
-            .filter(|&length| length != 0)
-            .map(|length| {
-                FileFinding::ItemCount(ItemRefusal {
-                    offset: error.offset,
-                    boundary: error.offset,
-                    length,
-                    limit: *limit,
-                    nesting: false,
-                })
-            }),
+        ReadFailure::ItemCapacity {
+            limit,
+            boundary,
+            length,
+        } => Some(FileFinding::ItemCount(ItemRefusal {
+            offset: error.offset,
+            boundary: *boundary,
+            length: *length,
+            limit: *limit,
+            nesting: false,
+        })),
         ReadFailure::ItemDepth { limit, .. } | ReadFailure::DetectionDepth { limit, .. }
             if *limit >= crate::v2::NESTING_LIMIT =>
         {
@@ -281,6 +271,32 @@ pub struct ItemRefusal {
     /// Whether the refusal is for depth (P1 §6.3a, form 1) and not for the
     /// item count.
     pub nesting: bool,
+}
+
+impl From<ItemRefusal> for ReadError {
+    fn from(item: ItemRefusal) -> Self {
+        let ItemRefusal {
+            offset,
+            boundary,
+            length,
+            limit,
+            nesting,
+        } = item;
+        let failure = if nesting {
+            ReadFailure::NestingBound {
+                limit,
+                boundary,
+                length,
+            }
+        } else {
+            ReadFailure::ItemCapacity {
+                limit,
+                boundary,
+                length,
+            }
+        };
+        Self { offset, failure }
+    }
 }
 
 impl ReadError {
@@ -557,11 +573,22 @@ pub enum ReadFailure {
     /// The CBOR item could not be delimited.
     Framing(StructuralError),
     /// The item is outside the item count capacity.
-    ItemCapacity(u64),
+    ItemCapacity {
+        /// Number of admitted items.
+        limit: u64,
+        /// First unread byte.
+        boundary: usize,
+        /// Length of the unprocessed suffix in bytes.
+        length: usize,
+    },
     /// An item of a root of the wire stands deeper than the format admits.
     NestingBound {
         /// The deepest depth the format admits.
         limit: u64,
+        /// Start of the enclosing item.
+        boundary: usize,
+        /// Number of refused bytes.
+        length: usize,
     },
     /// The source stopped on an actual failed range request.
     SourceRead(SourceReadFailure),
@@ -756,6 +783,8 @@ impl fmt::Display for ReadError {
 impl fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ItemCapacity{limit,..}=>write!(f,"ItemCapacity({limit})"),
+            Self::NestingBound{limit,..}=>write!(f,"NestingBound {{ limit: {limit} }}"),
             Self::Framing(error) => error.fmt(f),
             Self::InvalidValueRange => f.write_str(
                 "supply ordered, representable endpoints of the same stored kind and identical octets for a byte comparison",

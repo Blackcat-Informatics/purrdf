@@ -348,10 +348,38 @@ struct Token<'a> {
     signature_oid: &'static str,
     key_oid: &'a [u8],
 }
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum TokenError {
     Malformed,
     Unsupported,
+    Capacity,
+    Calendar {
+        signing_time: bool,
+        tag: u8,
+        digits: [u8; 14],
+        cause: purrdf_xsd::rfc3339::ParseError,
+    },
+}
+
+impl TokenError {
+    const fn certification<E>(self) -> Error<E> {
+        match self {
+            Self::Malformed => Error::Timestamp,
+            Self::Unsupported => Error::Unsupported,
+            Self::Capacity => Error::Capacity,
+            Self::Calendar {
+                signing_time,
+                tag,
+                digits,
+                cause,
+            } => Error::TimestampCalendar {
+                signing_time,
+                tag,
+                digits,
+                cause,
+            },
+        }
+    }
 }
 impl From<()> for TokenError {
     fn from((): ()) -> Self {
@@ -455,8 +483,11 @@ pub(super) fn timestamp_identity<E>(
     leaf: &[u8],
     issuer: &[u8],
 ) -> std::result::Result<(), Error<E>> {
+    let t = token(raw).map_err(|error| match error {
+        TokenError::Calendar { .. } => error.certification(),
+        _ => Error::Timestamp,
+    })?;
     let check = || -> Result<()> {
-        let t = token(raw).map_err(|_| ())?;
         if t.ess != Sha512::digest(leaf) || leaf == issuer {
             return Err(());
         }
@@ -506,9 +537,13 @@ pub(super) struct Timestamp<'a> {
 }
 
 /// Parse a complete UTC calendar value without losing the inserted second.
-fn calendar(digits: &[u8; 14]) -> Result<(i64, bool)> {
+fn calendar(
+    digits: &[u8; 14],
+    signing_time: bool,
+    tag: u8,
+) -> std::result::Result<(i64, bool), TokenError> {
     if !digits.iter().all(u8::is_ascii_digit) || &digits[..4] == b"0000" {
-        return Err(());
+        return Err(TokenError::Malformed);
     }
     let mut text = *b"0000-00-00T00:00:00Z";
     text[..4].copy_from_slice(&digits[..4]);
@@ -517,25 +552,30 @@ fn calendar(digits: &[u8; 14]) -> Result<(i64, bool)> {
     text[11..13].copy_from_slice(&digits[8..10]);
     text[14..16].copy_from_slice(&digits[10..12]);
     text[17..19].copy_from_slice(&digits[12..]);
-    let text = std::str::from_utf8(&text).map_err(|_| ())?;
-    let (second, _) = crate::rfc3339::parse(text).map_err(|_| ())?;
+    let text = std::str::from_utf8(&text).expect("validated ASCII digits and RFC 3339 separators");
+    let (second, _) = crate::rfc3339::parse(text).map_err(|cause| TokenError::Calendar {
+        signing_time,
+        tag,
+        digits: *digits,
+        cause,
+    })?;
     let leap = &digits[12..] == b"60";
     if leap && super::UTC_INSERTIONS.binary_search(&(second + 1)).is_err() {
-        return Err(());
+        return Err(TokenError::Malformed);
     }
     Ok((second, leap))
 }
 
-fn generation_time(body: &[u8]) -> Result<(i64, bool, &[u8])> {
+fn generation_time(body: &[u8]) -> std::result::Result<(i64, bool, &[u8]), TokenError> {
     let body = body.strip_suffix(b"Z").ok_or(())?;
     let (digits, tail) = body.split_at_checked(14).ok_or(())?;
-    let (seconds, leap) = calendar(digits.try_into().map_err(|_| ())?)?;
+    let (seconds, leap) = calendar(digits.try_into().map_err(|_| ())?, false, 24)?;
     let fraction = if tail.is_empty() {
         tail
     } else {
         let f = tail.strip_prefix(b".").ok_or(())?;
         if f.is_empty() || f.last() == Some(&b'0') || !f.iter().all(u8::is_ascii_digit) {
-            return Err(());
+            return Err(TokenError::Malformed);
         }
         f
     };
@@ -543,7 +583,7 @@ fn generation_time(body: &[u8]) -> Result<(i64, bool, &[u8])> {
 }
 
 /// RFC 5652 §11.3 chooses UTCTime in 1950 through 2049 and requires whole UTC seconds.
-fn signing_time(field: Element<'_>) -> Result<()> {
+fn signing_time(field: Element<'_>) -> std::result::Result<(), TokenError> {
     let value = field.body.strip_suffix(b"Z").ok_or(())?;
     let mut digits = [0; 14];
     match (field.tag, value.len()) {
@@ -555,9 +595,9 @@ fn signing_time(field: Element<'_>) -> Result<()> {
         (24, 14) if &value[..4] < b"1950" || &value[..4] >= b"2050" => {
             digits.copy_from_slice(value);
         }
-        _ => return Err(()),
+        _ => return Err(TokenError::Malformed),
     }
-    calendar(&digits).map(|_| ())
+    calendar(&digits, true, field.tag).map(|_| ())
 }
 
 fn check_accuracy(body: &[u8]) -> Result<()> {
@@ -589,25 +629,12 @@ pub(super) fn timestamp<'a, E>(
     token: &'a [u8],
     imprint: &[u8; 64],
 ) -> std::result::Result<Timestamp<'a>, Error<E>> {
-    enum Failure {
-        Malformed,
-        Unsupported,
-        Capacity,
-    }
-    impl From<()> for Failure {
-        fn from((): ()) -> Self {
-            Self::Malformed
-        }
-    }
-    let read = || -> std::result::Result<Timestamp<'a>, Failure> {
-        let envelope = self::token(token).map_err(|e| match e {
-            TokenError::Malformed => Failure::Malformed,
-            TokenError::Unsupported => Failure::Unsupported,
-        })?;
+    let read = || -> std::result::Result<Timestamp<'a>, TokenError> {
+        let envelope = self::token(token)?;
         let octets = envelope.info;
         bounded::<()>(octets).map_err(|e| match e {
-            Error::Capacity => Failure::Capacity,
-            _ => Failure::Malformed,
+            Error::Capacity => TokenError::Capacity,
+            _ => TokenError::Malformed,
         })?;
         let mut info = Der(Der(octets).one(0x30)?.body);
         info.eq(2, &[1])?;
@@ -625,13 +652,13 @@ pub(super) fn timestamp<'a, E>(
             check_accuracy(accuracy.body)?;
         }
         if info.optional(1)?.is_some_and(|order| order.body != [0xff]) {
-            return Err(Failure::Malformed);
+            return Err(TokenError::Malformed);
         }
         info.optional(2)?;
         let name = info.optional(0xa0)?.map(|e| e.body);
         if let Some(exts) = info.optional(0xa1)? {
             if exts.body.is_empty() {
-                return Err(Failure::Malformed);
+                return Err(TokenError::Malformed);
             }
             let mut fields = Der(exts.body);
             while !fields.0.is_empty() {
@@ -639,9 +666,9 @@ pub(super) fn timestamp<'a, E>(
                 ext.get(6)?;
                 if let Some(critical) = ext.optional(1)? {
                     return Err(if critical.body == [0xff] {
-                        Failure::Unsupported
+                        TokenError::Unsupported
                     } else {
-                        Failure::Malformed
+                        TokenError::Malformed
                     });
                 }
                 ext.get(4)?;
@@ -652,7 +679,7 @@ pub(super) fn timestamp<'a, E>(
         Ok(Timestamp {
             digest_oid: envelope.digest_oid,
             signature_oid: envelope.signature_oid,
-            certificate: envelope.ess.try_into().map_err(|_| Failure::Malformed)?,
+            certificate: envelope.ess.try_into().map_err(|_| TokenError::Malformed)?,
             policy,
             seconds,
             leap_second,
@@ -660,11 +687,7 @@ pub(super) fn timestamp<'a, E>(
             name,
         })
     };
-    read().map_err(|e| match e {
-        Failure::Malformed => Error::Timestamp,
-        Failure::Unsupported => Error::Unsupported,
-        Failure::Capacity => Error::Capacity,
-    })
+    read().map_err(TokenError::certification)
 }
 
 /// Match the optional RFC 3161 GeneralName against the exact verified TSA
@@ -737,6 +760,17 @@ mod tests {
         assert!(super::generation_time(b"20151231235960Z").is_err());
         assert!(super::generation_time(b"20301231235960Z").is_err());
         assert!(super::generation_time(b"20310101000000Z").is_ok());
+        let invalid = super::generation_time(b"20261301000000Z")
+            .unwrap_err()
+            .certification::<super::super::TrustError>();
+        assert_eq!(invalid.status(), super::super::Status::Invalid);
+        let fields = purrdf_testkit::error_capture::Capture::read(&invalid);
+        let month = fields.child("cause").child("kind");
+        assert!(matches!(
+            month.field("value"),
+            purrdf_hash::error::ErrorValue::Unsigned(13)
+        ));
+        assert!(super::generation_time(b"20261201000000Z").is_ok());
         assert!(leap.within_age_since(ordinary.seconds, 1));
         assert!(!instant(b"20161231235960.1Z").within_age_since(ordinary.seconds, 1));
         assert!(!midnight.within_age_since(ordinary.seconds, 1));

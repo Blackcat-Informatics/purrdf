@@ -10,11 +10,8 @@
 
 /// Resolve a caller-supplied format string to a canonical media type.
 ///
-/// Returns a plain `String` error (NOT a `JsError`) so it is unit-testable on the
-/// native build — constructing a `JsError` calls a wasm-only import that panics off
-/// wasm. The `#[wasm_bindgen]` call sites map the `String` to a `JsError`. `classify`
-/// already lowercases and strips any `;charset=…` parameter.
-pub(crate) fn resolve_media_type(format: &str) -> Result<&'static str, String> {
+/// Keeps the host's advice and the original registry diagnostic.
+pub(crate) fn resolve_media_type(format: &str) -> Result<&'static str, purrdf::RdfDiagnostic> {
     resolve_format(format).map(purrdf::NativeRdfFormat::media_type)
 }
 
@@ -26,12 +23,22 @@ pub(crate) fn resolve_media_type(format: &str) -> Result<&'static str, String> {
 /// graph-carrying result can be serialized at all. Re-deriving that from the media-type
 /// string would be a second, drifting format table; this is the same single `classify`
 /// registry, one step earlier.
-pub(crate) fn resolve_format(format: &str) -> Result<purrdf::NativeRdfFormat, String> {
-    purrdf::classify(format).map_err(|_| {
-        format!(
-            "unsupported RDF format {format:?} (use turtle/ntriples/nquads/trig/rdfxml/\
+pub(crate) fn resolve_format(
+    format: &str,
+) -> Result<purrdf::NativeRdfFormat, purrdf::RdfDiagnostic> {
+    purrdf::classify(format).map_err(|cause| {
+        if cause.storage_error().is_some() {
+            return cause;
+        }
+        purrdf::RdfDiagnostic::from_native_error(
+            "native-codec-unsupported-format",
+            format!(
+                "unsupported RDF format {format:?} (use turtle/ntriples/nquads/trig/rdfxml/\
              trix/hextuples/jsonld/yamlld or their media types)"
+            ),
+            cause,
         )
+        .unwrap_or_else(Into::into)
     })
 }
 

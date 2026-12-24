@@ -54,32 +54,70 @@ pub enum SourceTermProbe<T> {
     DictionaryAncestors(TripleComponent, T),
 }
 
+/// A numeric probe could not resolve one of its operands in the selected arena.
+#[derive(Debug)]
+pub struct SourceProbeError {
+    /// Index family whose selection requires a full scan.
+    pub family: SourceIndexFamily,
+    /// Original arena refusal, including the first unbound handle.
+    pub cause: crate::v2::SourceTermsError,
+}
+
+impl std::fmt::Display for SourceProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} source probe: {}", self.family, self.cause)
+    }
+}
+purrdf_hash::error_sources!(SourceProbeError, patterns Self {cause,..} => cause,);
+
+impl purrdf_hash::error::StructuredError for SourceProbeError {
+    purrdf_hash::error_visit! {
+        @record self { family, cause } => "gts-source-probe" {
+            "family" => Record(&self.family), "cause" => Cause(&self.cause),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for SourceIndexFamily {
+    purrdf_hash::error_visit! {
+        Binding => "gts-source-binding" {},
+        Statement => "gts-source-statement" {},
+        Suppression => "gts-source-suppression" {},
+        Adjacency => "gts-source-adjacency" {},
+        Dictionary => "gts-source-dictionary" {},
+        TypedValue => "gts-source-typed-value" {},
+    }
+}
+
 impl SourceTermProbe<u64> {
     /// Resolve every handle against the same append-only arena.
     ///
     /// # Errors
-    /// Returns the family requiring a full scan if any handle is unbound.
+    /// Returns the unbound handle and the family requiring a full scan.
     /// A later insertion cannot supply a missing operand retroactively.
     pub fn resolve(
         self,
         terms: &SourceQueryTerms,
-    ) -> Result<SourceTermProbe<TermId>, SourceIndexFamily> {
+    ) -> Result<SourceTermProbe<TermId>, SourceProbeError> {
         use AdjacencySourceProbe as Edge;
         use DictionarySourceProbe as Dict;
         use SourceIndexFamily as Family;
 
+        let failure = |family| move |cause| SourceProbeError { family, cause };
         let handle = |number| terms.handle(number);
-        let edge = |number| handle(number).map_err(|_| Family::Adjacency);
-        let definition = |number| handle(number).map_err(|_| Family::Dictionary);
+        let edge = |number| handle(number).map_err(failure(Family::Adjacency));
+        let definition = |number| handle(number).map_err(failure(Family::Dictionary));
         Ok(match self {
             Self::Binding(term) => {
-                SourceTermProbe::Binding(handle(term).map_err(|_| Family::Binding)?)
+                SourceTermProbe::Binding(handle(term).map_err(failure(Family::Binding))?)
             }
-            Self::Statement(probe) => {
-                SourceTermProbe::Statement(probe.try_map(handle).map_err(|_| Family::Statement)?)
-            }
+            Self::Statement(probe) => SourceTermProbe::Statement(
+                probe.try_map(handle).map_err(failure(Family::Statement))?,
+            ),
             Self::Suppression(probe) => SourceTermProbe::Suppression(
-                probe.try_map(handle).map_err(|_| Family::Suppression)?,
+                probe
+                    .try_map(handle)
+                    .map_err(failure(Family::Suppression))?,
             ),
             Self::Adjacency(probe) => SourceTermProbe::Adjacency(match probe {
                 Edge::Outgoing {

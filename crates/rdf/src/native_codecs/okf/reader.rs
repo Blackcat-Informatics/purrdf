@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use core::fmt;
 use core::ops::ControlFlow;
 
 use purrdf_events::{EventQuad, EventTerm, EventTermId, EventTriple, RdfEventSink, ScopeId};
@@ -37,7 +36,13 @@ fn number_literal(number: &Number) -> Result<(String, &'static str), OkfError> {
     }
     let lexical = decimal_lexical_from_f64(crate::json_number::read_json(|| number.as_f64()))?;
     let parsed = purrdf_xsd::parse_by_iri(&lexical, XSD_DECIMAL)
-        .map_err(|error| OkfError::new(format!("invalid OKF decimal `{lexical}`: {error}")))?
+        .map_err(|error| {
+            OkfError::decimal(
+                format!("invalid OKF decimal `{lexical}`: {error}"),
+                &lexical,
+                error,
+            )
+        })?
         .ok_or_else(|| OkfError::new("internal OKF decimal datatype is not recognized"))?;
     Ok((parsed.canonical_lexical(), XSD_DECIMAL))
 }
@@ -60,13 +65,22 @@ pub(super) fn okf_json(value: &Value) -> Result<Value, OkfError> {
                     Some(lexical)
                 } else {
                     let value = crate::json_number::read_json(|| lexical.parse::<f64>()).map_err(
-                        |error| OkfError::new(format!("invalid OKF decimal `{lexical}`: {error}")),
+                        |error| {
+                            OkfError::decimal(
+                                format!("invalid OKF decimal `{lexical}`: {error}"),
+                                &lexical,
+                                error,
+                            )
+                        },
                     )?;
                     Number::from_f64(value).map(Number::into_lexeme)
                 }
                 .ok_or_else(|| OkfError::new("OKF decimal exceeds finite binary64"))?;
-                *number = Number::from_lexeme(spelled)
-                    .map_err(|error| OkfError::new(format!("invalid OKF number: {error}")))?;
+                *number = Number::from_lexeme(spelled).map_err(|error| {
+                    OkfError::native(format!("invalid OKF number: {error}"), error, |_| {
+                        Ok(super::Context::Number)
+                    })
+                })?;
             }
             Value::Array(items) => work.extend(items.iter_mut()),
             Value::Object(object) => work.extend(object.values_mut()),
@@ -245,20 +259,31 @@ fn parse_documents(
                 });
                 continue;
             }
-            return Err(document_error(path, "missing YAML frontmatter"));
+            return Err(OkfError::path(
+                format!("{path}: missing YAML frontmatter"),
+                "okf-missing-frontmatter",
+                path,
+            ));
         };
 
         for key in fields.keys() {
             if !config.recognizes(key) {
-                return Err(document_error(
+                return Err(OkfError::field(
+                    format!("{path}: unrecognized frontmatter key `{key}`"),
+                    "okf-unknown-key",
                     path,
-                    format!("unrecognized frontmatter key `{key}`"),
+                    key,
                 ));
             }
         }
         let type_value = required_scalar(&fields, "type", path)?;
         if type_value.is_empty() {
-            return Err(document_error(path, "required `type` must not be empty"));
+            return Err(OkfError::field(
+                format!("{path}: required `type` must not be empty"),
+                "okf-empty-type",
+                path,
+                "type",
+            ));
         }
 
         let subject_iri = match fields.get("resource") {
@@ -270,9 +295,17 @@ fn parse_documents(
             None => minted_document_iri(config, path)?,
         };
         if let Some(first_path) = subjects.insert(subject_iri.clone(), path.to_owned()) {
-            return Err(document_error(
-                path,
-                format!("resource `{subject_iri}` is already used by document `{first_path}`"),
+            return Err(OkfError::retain(
+                format!(
+                    "{path}: resource `{subject_iri}` is already used by document `{first_path}`"
+                ),
+                |m| {
+                    Ok(super::OkfReason::DuplicateResource {
+                        path: m.string(path)?,
+                        first_path,
+                        iri: subject_iri,
+                    })
+                },
             ));
         }
         let links = extract_markdown_links(&body, path)?;
@@ -310,12 +343,15 @@ fn parse_frontmatter(path: &str, markdown: &str) -> Result<Option<ParsedFrontmat
         if line == "---" {
             let yaml = &markdown[opening_len..offset];
             if yaml.len() > MAX_OKF_FRONTMATTER_BYTES {
-                return Err(document_error(
-                    path,
+                return Err(OkfError::limit(
                     format!(
-                        "YAML frontmatter is {} bytes; limit is {MAX_OKF_FRONTMATTER_BYTES}",
+                        "{path}: YAML frontmatter is {} bytes; limit is {MAX_OKF_FRONTMATTER_BYTES}",
                         yaml.len()
                     ),
+                    super::LimitResource::Bytes("frontmatter-bytes"),
+                    path,
+                    yaml.len(),
+                    MAX_OKF_FRONTMATTER_BYTES,
                 ));
             }
             // The frontmatter is bounded while it is read: collections open at once,
@@ -333,10 +369,24 @@ fn parse_frontmatter(path: &str, markdown: &str) -> Result<Option<ParsedFrontmat
                     ..yaml::Limits::DEFAULT
                 },
             )
-            .map_err(|error| document_error(path, format!("invalid YAML frontmatter: {error}")))?;
+            .map_err(|error| {
+                OkfError::native(
+                    format!("{path}: invalid YAML frontmatter: {error}"),
+                    error,
+                    |memory| {
+                        Ok(super::Context::Frontmatter {
+                            path: memory.string(path)?,
+                        })
+                    },
+                )
+            })?;
             let mut value = okf_json(&value)?;
             let Some(fields) = value.as_object_mut() else {
-                return Err(document_error(path, "YAML frontmatter must be a mapping"));
+                return Err(OkfError::path(
+                    format!("{path}: YAML frontmatter must be a mapping"),
+                    "okf-frontmatter-mapping",
+                    path,
+                ));
             };
             let fields: BTreeMap<String, Value> = std::mem::take(fields).into_iter().collect();
             return Ok(Some((fields, markdown[after_line..].to_owned())));
@@ -346,9 +396,10 @@ fn parse_frontmatter(path: &str, markdown: &str) -> Result<Option<ParsedFrontmat
         }
         offset = after_line;
     }
-    Err(document_error(
+    Err(OkfError::path(
+        format!("{path}: YAML frontmatter is missing its closing `---` fence"),
+        "okf-missing-fence",
         path,
-        "YAML frontmatter is missing its closing `---` fence",
     ))
 }
 
@@ -366,7 +417,12 @@ fn build_event_graph(
 
         for (key, value) in &document.fields {
             let predicate = config.predicate_iri(key).ok_or_else(|| {
-                document_error(&document.path, format!("unconfigured key `{key}`"))
+                OkfError::field(
+                    format!("{}: unconfigured key `{key}`", document.path),
+                    "okf-unconfigured-key",
+                    &document.path,
+                    key,
+                )
             })?;
             match key.as_str() {
                 "resource" => {
@@ -375,9 +431,14 @@ fn build_event_graph(
                 }
                 "tags" => {
                     let Value::Array(values) = value else {
-                        return Err(document_error(
+                        return Err(OkfError::field(
+                            format!(
+                                "{}: frontmatter `tags` must be a YAML sequence",
+                                document.path
+                            ),
+                            "okf-tags-sequence",
                             &document.path,
-                            "frontmatter `tags` must be a YAML sequence",
+                            key,
                         ));
                     };
                     let mut tags = BTreeSet::new();
@@ -392,15 +453,26 @@ fn build_event_graph(
                     let text = scalar(value, key, &document.path)?;
                     purrdf_xsd::parse_by_iri(&text, XSD_DATETIME)
                         .map_err(|error| {
-                            document_error(
-                                &document.path,
-                                format!("invalid timestamp `{text}`: {error}"),
+                            OkfError::native(
+                                format!("{}: invalid timestamp `{text}`: {error}", document.path),
+                                error,
+                                |memory| {
+                                    Ok(super::Context::Timestamp {
+                                        path: memory.string(&document.path)?,
+                                        text: memory.string(&text)?,
+                                    })
+                                },
                             )
                         })?
                         .ok_or_else(|| {
-                            document_error(
+                            OkfError::field(
+                                format!(
+                                    "{}: internal OKF timestamp datatype is not recognized",
+                                    document.path
+                                ),
+                                "okf-timestamp-datatype",
                                 &document.path,
-                                "internal OKF timestamp datatype is not recognized",
+                                key,
                             )
                         })?;
                     graph.quad_literal(subject, predicate, &text, XSD_DATETIME)?;
@@ -428,9 +500,19 @@ fn build_event_graph(
                 continue;
             };
             let Some(&target) = subjects_by_path.get(&target_path) else {
-                return Err(document_error(
-                    &document.path,
-                    format!("dangling Markdown link target `{}`", link.target),
+                return Err(OkfError::retain(
+                    format!(
+                        "{}: dangling Markdown link target `{}`",
+                        document.path, link.target
+                    ),
+                    |m| {
+                        Ok(super::OkfReason::DanglingLink {
+                            path: m.string(&document.path)?,
+                            target: m.string(&link.target)?,
+                            resolved: target_path,
+                            ordinal: link.ordinal,
+                        })
+                    },
                 ));
             };
             let predicate = graph.iri(config.links_predicate())?;
@@ -492,10 +574,7 @@ fn drive_event_graph<S: RdfEventSink + ?Sized>(
     config: &OkfConfig,
     sink: &mut S,
 ) -> Result<bool, OkfError> {
-    if is_break(
-        sink.base(config.document_base_iri())
-            .map_err(|error| event_error(&error))?,
-    ) {
+    if is_break(sink.base(config.document_base_iri()).map_err(event_error)?) {
         return Ok(true);
     }
     for (index, term) in graph.terms.iter().enumerate() {
@@ -515,37 +594,36 @@ fn drive_event_graph<S: RdfEventSink + ?Sized>(
                 direction: None,
             },
         };
-        if is_break(sink.term(id, event).map_err(|error| event_error(&error))?) {
+        if is_break(sink.term(id, event).map_err(event_error)?) {
             return Ok(true);
         }
     }
     for &quad in &graph.quads {
-        if is_break(sink.quad(quad).map_err(|error| event_error(&error))?) {
+        if is_break(sink.quad(quad).map_err(event_error)?) {
             return Ok(true);
         }
     }
     for &(reifier, triple) in &graph.reifiers {
-        if is_break(
-            sink.reifier(reifier, triple)
-                .map_err(|error| event_error(&error))?,
-        ) {
+        if is_break(sink.reifier(reifier, triple).map_err(event_error)?) {
             return Ok(true);
         }
     }
     for &(reifier, predicate, object) in &graph.annotations {
         if is_break(
             sink.annotation(reifier, predicate, object)
-                .map_err(|error| event_error(&error))?,
+                .map_err(event_error)?,
         ) {
             return Ok(true);
         }
     }
-    sink.finish().map_err(|error| event_error(&error))?;
+    sink.finish().map_err(event_error)?;
     Ok(false)
 }
 
-fn event_error(error: &purrdf_events::EventError) -> OkfError {
-    OkfError::new(format!("OKF event sink failed: {error}"))
+fn event_error(error: purrdf_events::EventError) -> OkfError {
+    OkfError::native(format!("OKF event sink failed: {error}"), error, |_| {
+        Ok(super::Context::Sink)
+    })
 }
 
 fn is_break(flow: ControlFlow<()>) -> bool {
@@ -557,19 +635,26 @@ fn required_scalar(
     key: &str,
     path: &str,
 ) -> Result<String, OkfError> {
-    let value = fields
-        .get(key)
-        .ok_or_else(|| document_error(path, format!("missing required `{key}` frontmatter")))?;
+    let value = fields.get(key).ok_or_else(|| {
+        OkfError::field(
+            format!("{path}: missing required `{key}` frontmatter"),
+            "okf-missing-field",
+            path,
+            key,
+        )
+    })?;
     scalar(value, key, path)
 }
 
 fn scalar(value: &Value, key: &str, path: &str) -> Result<String, OkfError> {
-    scalar_text(value)?
-        .ok_or_else(|| document_error(path, format!("frontmatter `{key}` must be a scalar value")))
-}
-
-fn document_error(path: &str, detail: impl fmt::Display) -> OkfError {
-    OkfError::new(format!("{path}: {detail}"))
+    scalar_text(value)?.ok_or_else(|| {
+        OkfError::field(
+            format!("{path}: frontmatter `{key}` must be a scalar value"),
+            "okf-scalar-field",
+            path,
+            key,
+        )
+    })
 }
 
 pub(super) fn extract_markdown_links(
@@ -612,9 +697,12 @@ pub(super) fn extract_markdown_links(
             continue;
         }
         let Some(end) = find_closing_paren(bytes, paren + 1) else {
-            return Err(document_error(
+            return Err(OkfError::link(
+                format!("{path}: unterminated Markdown link destination"),
+                "okf-unterminated-link",
                 path,
-                "unterminated Markdown link destination",
+                &body[paren + 1..],
+                Some(paren + 1),
             ));
         };
         // The separators between `(`, the destination and `)` are the ones CommonMark
@@ -622,12 +710,22 @@ pub(super) fn extract_markdown_links(
         // `White_Space` property; see `is_commonmark_link_space`. A U+00A0 here belongs
         // to the destination, and eating it silently shortened the target.
         let raw_target = body[paren + 1..end].trim_matches(is_commonmark_link_space);
-        let target = markdown_destination(raw_target)
-            .ok_or_else(|| document_error(path, "empty Markdown link destination"))?;
-        if links.len() >= MAX_OKF_LINKS_PER_DOCUMENT {
-            return Err(document_error(
+        let target = markdown_destination(raw_target).ok_or_else(|| {
+            OkfError::link(
+                format!("{path}: empty Markdown link destination"),
+                "okf-empty-link",
                 path,
-                format!("Markdown body exceeds {MAX_OKF_LINKS_PER_DOCUMENT} links"),
+                raw_target,
+                Some(paren + 1),
+            )
+        })?;
+        if links.len() >= MAX_OKF_LINKS_PER_DOCUMENT {
+            return Err(OkfError::limit(
+                format!("{path}: Markdown body exceeds {MAX_OKF_LINKS_PER_DOCUMENT} links"),
+                super::LimitResource::Count("links"),
+                path,
+                links.len() + 1,
+                MAX_OKF_LINKS_PER_DOCUMENT,
             ));
         }
         links.push(MarkdownLink {
@@ -776,6 +874,7 @@ pub(super) fn resolve_link_path(
     source_path: &str,
     target: &str,
 ) -> Result<Option<String>, OkfError> {
+    let original = target;
     let target = target.split('#').next().unwrap_or(target);
     if target.is_empty()
         || target.starts_with('/')
@@ -792,9 +891,13 @@ pub(super) fn resolve_link_path(
             "" | "." => {}
             ".." => {
                 if components.pop().is_none() {
-                    return Err(OkfError::new(format!(
-                        "Markdown link `{target}` escapes the OKF bundle root"
-                    )));
+                    return Err(OkfError::link(
+                        format!("Markdown link `{target}` escapes the OKF bundle root"),
+                        "okf-link-escape",
+                        source_path,
+                        original,
+                        None,
+                    ));
                 }
             }
             value => components.push(value),

@@ -414,7 +414,7 @@ impl<W: io::Write> Writer<W> {
         if !self.buffer.is_empty() {
             let result = self.sink.write_all(&self.buffer);
             self.buffer.clear();
-            result.map_err(|error| CsvError::io(&error))?;
+            result.map_err(CsvError::io)?;
         }
         Ok(())
     }
@@ -422,7 +422,7 @@ impl<W: io::Write> Writer<W> {
     /// Write the buffered bytes to the sink and flush it.
     pub fn flush(&mut self) -> Result<(), CsvError> {
         self.drain()?;
-        self.sink.flush().map_err(|error| CsvError::io(&error))
+        self.sink.flush().map_err(CsvError::io)
     }
 
     /// Flush, then give back the sink.

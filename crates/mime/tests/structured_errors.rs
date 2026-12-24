@@ -27,6 +27,10 @@ fn attachment_refusal_keeps_part_and_absolute_offset() {
     drop(document);
     let captured = Capture::read(&error);
     assert_eq!(captured.code, "mime-transfer");
+    assert_eq!(
+        captured.child("cause").child("cause").code,
+        "binary-invalid-lexical"
+    );
     assert!(matches!(captured.field("part"), ErrorValue::Unsigned(0)));
     assert!(matches!(captured.field("at"), ErrorValue::ByteCount(37)));
     assert!(matches!(
@@ -42,6 +46,60 @@ fn attachment_refusal_keeps_part_and_absolute_offset() {
     )
     .unwrap();
     assert_eq!(valid.decoded_attachment(0).unwrap().bytes, b"a");
+    for (source, code, token) in [
+        (
+            b"Content-Transfer-Encoding: quoted-printable\r\n\r\n=ZZ".as_slice(),
+            "hex-invalid-digit",
+            None,
+        ),
+        (
+            b"Content-Transfer-Encoding: quoted-printable\r\n\r\n=\xffA",
+            "std-utf8",
+            None,
+        ),
+        (
+            b"Content-Transfer-Encoding: (comment) X-Unknown\r\n\t(end)\r\n\r\nx",
+            "mime-transfer-unknown",
+            Some(b"X-Unknown".as_slice()),
+        ),
+        (
+            b"Content-Transfer-Encoding: X-Unknown extra\r\n\r\nx",
+            "mime-transfer-unknown",
+            Some(b" X-Unknown extra".as_slice()),
+        ),
+    ] {
+        let error = analyze(
+            SourceDocument {
+                id: "urn:example:mail",
+                bytes: source,
+            },
+            &profile,
+        )
+        .unwrap()
+        .decoded_attachment(0)
+        .unwrap_err();
+        let cause = Capture::read(&error).child("cause");
+        if let Some(token) = token {
+            assert_eq!(cause.code, code);
+            assert!(matches!(
+                cause.field("token"),
+                ErrorValue::Bytes(bytes) if bytes == token
+            ));
+        } else {
+            assert_eq!(cause.child("cause").code, code);
+        }
+    }
+    let bad_namespace = Vocabulary::under("https://example.org/mime").unwrap_err();
+    assert!(matches!(
+        Capture::read(&bad_namespace).field("base"),
+        ErrorValue::Iri("https://example.org/mime")
+    ));
+    let bad_term = profile.vocabulary().term("Missing").unwrap_err();
+    assert!(matches!(
+        Capture::read(&bad_term).field("local"),
+        ErrorValue::Text("Missing")
+    ));
+    assert!(profile.vocabulary().term("Document").is_ok());
 }
 
 purrdf_testkit::harness_main!(attachment_refusal_keeps_part_and_absolute_offset);

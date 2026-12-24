@@ -349,10 +349,12 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::Score;
+use purrdf_lex::allocation::SharedText;
 use purrdf_sparql_algebra::{
     BlankNode, GraphPattern, NamedNodePattern, ParserOptions, PropertyFunctionCall, Query,
     QueryDataset, SparqlParser, TermPattern, TriplePattern, Variable, pattern_to_select_query,
 };
+
 use purrdf_sparql_eval::{
     BindingPattern, CallReadShape, CandidateDomains, ColumnSource, ExclusionBasis, PfDescriptor,
     PreparedQuery, PropertyFunctionRegistry, RankedDeclaration, RegistryId,
@@ -889,9 +891,8 @@ pub enum UnitError {
     ExclusionNotRenderable {
         /// The basis the unit's contract declared.
         basis: &'static str,
-        /// Why no call is a source of the text's `?candidate` column, in the shape
-        /// description's own words.
-        reason: String,
+        /// Why no call can provide the candidate column.
+        reason: UnitExclusionError,
     },
 
     /// The supplied text is not a SPARQL query: the parser
@@ -911,8 +912,8 @@ pub enum UnitError {
     /// on everything about the seam. This refusal is therefore exactly "not a query",
     /// and never "not a query this registry likes".
     NotAQuery {
-        /// The parser's own diagnostic, carried rather than summarized.
-        reason: String,
+        /// The parser's original diagnostic.
+        reason: purrdf_sparql_algebra::ParseError,
     },
 
     /// The supplied text is a query, but not a `SELECT`, and only a `SELECT` yields
@@ -937,8 +938,8 @@ impl purrdf_hash::error::StructuredError for UnitError {
         ZeroDepth => "retrieval-unit-zero-depth" {},
         DepthWithoutProbe { depth, ceiling } => "retrieval-unit-depth-without-probe" { "depth" => Unsigned(u128::from(*depth)), "ceiling" => Unsigned(u128::from(*ceiling)) },
         DepthBeyondDeclaration { depth, declared } => "retrieval-unit-depth-beyond-declaration" { "depth" => Unsigned(u128::from(*depth)), "declared" => Unsigned(u128::from(*declared)) },
-        ExclusionNotRenderable { basis, reason } => "retrieval-unit-exclusion-not-renderable" { "basis" => Code(basis), "reason" => Text(reason) },
-        NotAQuery { reason } => "retrieval-unit-not-a-query" { "reason" => Text(reason) },
+        ExclusionNotRenderable { basis, reason } => "retrieval-unit-exclusion-not-renderable" { "basis" => Code(basis), "cause" => Cause(reason) },
+        NotAQuery { reason } => "retrieval-unit-not-a-query" { "cause" => Cause(reason) },
         NotASelect { form } => "retrieval-unit-not-a-select" { "form" => Code(form) },
     }
 }
@@ -983,7 +984,52 @@ impl std::fmt::Display for UnitError {
     }
 }
 
-impl std::error::Error for UnitError {}
+impl std::error::Error for UnitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ExclusionNotRenderable { reason, .. } => Some(reason),
+            Self::NotAQuery { reason } => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// Why a supplied ranking cannot support exclusion under any registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnitExclusionError {
+    /// Parsing with every predicate registered as a call failed.
+    Parse(purrdf_sparql_algebra::ParseError),
+    /// No call provides the required candidate column.
+    Column(purrdf_sparql_eval::CallReadRefusal),
+}
+
+impl purrdf_hash::error::StructuredError for UnitExclusionError {
+    purrdf_hash::error_visit! {
+        Parse(cause) => "retrieval-unit-call-parse" { "cause" => Cause(cause) },
+        Column(cause) => "retrieval-unit-call-column" { "column" => Code(CANDIDATE_NAME), "cause" => Cause(cause) },
+    }
+}
+
+impl std::fmt::Display for UnitExclusionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse(cause) => write!(
+                f,
+                "it does not parse with its predicates read as calls: {cause}"
+            ),
+            Self::Column(cause) => cause.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for UnitExclusionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(match self {
+            Self::Parse(cause) => cause,
+            Self::Column(cause) => cause,
+        })
+    }
+}
 
 /// One stratum's independently executable query, and the contract the rows it
 /// returns will arrive under.
@@ -1473,7 +1519,8 @@ impl StratumUnit {
         &self,
         ranking: &PreparedQuery,
         registry: &PropertyFunctionRegistry<'_>,
-    ) -> Option<Result<Vec<Vec<LookupText>>, String>> {
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Option<Result<Vec<Vec<LookupText>>, LookupError>> {
         if !self.declares_exclusion() {
             return None;
         }
@@ -1482,7 +1529,7 @@ impl StratumUnit {
                 Ok(vec![vec![LookupText::point(rendered.exclusion_text())]])
             }
             UnitQuery::Supplied { .. } => {
-                supplied_exclusion_texts(ranking, registry, self.contract.exclusion)
+                supplied_exclusion_texts(ranking, registry, self.contract.exclusion, workspace)
             }
         })
     }
@@ -1957,11 +2004,11 @@ pub fn compile(
     if env
         .fusion_profile
         .is_some_and(|profile| profile.ordering().is_some())
-        && matches!(plan.read_bound, ReadBound::Bounded(_))
+        && let ReadBound::Bounded(limit) = plan.read_bound
     {
-        return Err(AdmissionError::MalformedPlan {
-            reason: "caller-key fusion cannot use a score-prefix bounded plan; replan with ReadBound::CallerOrdered or Complete".to_owned(),
-        });
+        return Err(AdmissionError::malformed(
+            crate::PlanDefect::CallerOrdering { limit: limit.get() },
+        ));
     }
     let admitted = admit_plan(plan, env)?;
 
@@ -2080,16 +2127,20 @@ pub(crate) fn emit_units(
         // stratum without one never reaches here, because the lookup above already
         // skipped it.
         let Some(invocation) = admitted.stratum_invocations.get(stratum) else {
-            return Err(malformed(
-                binding,
-                "was admitted without a placement, so there is no invocation to emit",
-            ));
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::NoPlacement {
+                    producer: m.string(&binding.producer)?,
+                })
+            }));
         };
         let query = emit_query(binding, declaration, &admitted.descriptors, invocation)?;
-        let descriptor = admitted
-            .descriptors
-            .get(&binding.producer)
-            .ok_or_else(|| malformed(binding, "has no registry declaration to compile against"))?;
+        let descriptor = admitted.descriptors.get(&binding.producer).ok_or_else(|| {
+            AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::NoDeclaration {
+                    producer: m.string(&binding.producer)?,
+                })
+            })
+        })?;
         let contract = rendered_contract(declaration, &query, descriptor);
         units.push(StratumUnit::emitted(
             stratum.clone(),
@@ -2140,10 +2191,22 @@ fn ranked_declaration<'a>(
 ) -> Result<&'a RankedDeclaration, AdmissionError> {
     descriptors
         .get(&binding.producer)
-        .ok_or_else(|| malformed(binding, "has no registry declaration to compile against"))?
+        .ok_or_else(|| {
+            AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::NoDeclaration {
+                    producer: m.string(&binding.producer)?,
+                })
+            })
+        })?
         .ranked
         .as_deref()
-        .ok_or_else(|| malformed(binding, "declares no ranked capability to compile against"))
+        .ok_or_else(|| {
+            AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::NoRank {
+                    producer: m.string(&binding.producer)?,
+                })
+            })
+        })
 }
 
 /// The row bound the emitted text actually carries for a stratum planned at
@@ -2308,9 +2371,7 @@ fn supplied_text(
 fn hoistable_clauses(text: &str) -> Result<(usize, Option<Range<usize>>), UnitError> {
     let split = SparqlParser::new()
         .parse_query_split(text, &ParserOptions::default())
-        .map_err(|error| UnitError::NotAQuery {
-            reason: error.to_string(),
-        })?;
+        .map_err(|reason| UnitError::NotAQuery { reason })?;
     let form = match split.query {
         Query::Select { .. } => return Ok((split.body_at, split.dataset_at)),
         Query::Ask { .. } => "ASK",
@@ -2334,17 +2395,17 @@ fn hoistable_clauses(text: &str) -> Result<(usize, Option<Range<usize>>), UnitEr
 /// call, every registry's reading draws from none too, and refusing it here refuses
 /// nothing a registry would admit. What it admits is decided again, against the
 /// registry the unit runs under, by [`StratumUnit::exclusion_sparql`].
-fn candidate_drawn_from_calls(text: &str) -> Result<(), String> {
+fn candidate_drawn_from_calls(text: &str) -> Result<(), UnitExclusionError> {
     let every_predicate_a_call = ParserOptions {
         property_fn_namespaces: vec![String::new()],
         ..ParserOptions::default()
     };
     let query = SparqlParser::new()
         .parse_query_with(text, &every_predicate_a_call)
-        .map_err(|error| format!("it does not parse with its predicates read as calls: {error}"))?;
+        .map_err(UnitExclusionError::Parse)?;
     CallReadShape::of(&query)
         .and_then(|shape| shape.sources_of(CANDIDATE_NAME).map(|_| ()))
-        .map_err(|refusal| refusal.reason().to_owned())
+        .map_err(UnitExclusionError::Column)
 }
 
 /// One exclusion lookup: its text, the parameter the candidate is bound through, and
@@ -2375,6 +2436,306 @@ impl LookupText {
     }
 }
 
+/// Only an alternative with no qualifying call publishes its failed probes.
+/// Keep mode declarations in the temporary probe until that decision.
+enum ProbeFailure<'registry> {
+    Unregistered,
+    Basis(ExclusionBasis),
+    Position(usize),
+    Relation,
+    Declaration(purrdf_sparql_eval::EvalError),
+    Mode {
+        invoked: BindingPattern,
+        declared: &'registry [BindingPattern],
+        depth: Option<usize>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NeededInput {
+    Depth(usize),
+    Variable { position: usize, name: SharedText },
+    Blank(usize),
+    Triple(usize),
+}
+
+impl purrdf_hash::error::StructuredError for NeededInput {
+    purrdf_hash::error_visit! {
+        Depth(position) => "retrieval-lookup-depth" {"position"=>Unsigned(*position as u128)},
+        Variable{position,name} => "retrieval-lookup-variable" {"position"=>Unsigned(*position as u128),"name"=>Text(name)},
+        Blank(position) => "retrieval-lookup-blank" {"position"=>Unsigned(*position as u128)},
+        Triple(position) => "retrieval-lookup-triple" {"position"=>Unsigned(*position as u128)},
+    }
+}
+
+impl std::fmt::Display for NeededInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Depth(position) => write!(
+                f,
+                "the depth at position {position}, which a lookup always frees"
+            ),
+            Self::Variable { position, name } => write!(f, "?{name} at position {position}"),
+            Self::Blank(position) => write!(f, "a blank node at position {position}"),
+            Self::Triple(position) => {
+                write!(f, "a quoted triple not wholly bound at position {position}")
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LookupIssue {
+    Unregistered {
+        iri: SharedText,
+        basis: ExclusionBasis,
+    },
+    Basis {
+        iri: SharedText,
+        basis: ExclusionBasis,
+        declared: ExclusionBasis,
+    },
+    Position {
+        iri: SharedText,
+        basis: ExclusionBasis,
+        variable: SharedText,
+        position: usize,
+    },
+    Relation {
+        iri: SharedText,
+    },
+    Declaration {
+        iri: SharedText,
+        cause: purrdf_sparql_eval::EvalError,
+    },
+    Mode {
+        iri: SharedText,
+        invoked: BindingPattern,
+        declared: purrdf_sparql_eval::AdmittedVec<BindingPattern>,
+        needed: purrdf_sparql_eval::AdmittedVec<NeededInput>,
+    },
+}
+
+impl purrdf_hash::error::StructuredError for LookupIssue {
+    purrdf_hash::error_visit! {
+        Unregistered {iri,basis} => "retrieval-lookup-unregistered" {"iri"=>Iri(iri),"basis"=>Record(basis)},
+        Basis {iri,basis,declared} => "retrieval-lookup-basis" {"iri"=>Iri(iri),"basis"=>Record(basis),"declared"=>Record(declared)},
+        Position {iri,basis,variable,position} => "retrieval-lookup-position" {"iri"=>Iri(iri),"basis"=>Record(basis),"variable"=>Text(variable),"position"=>Unsigned(*position as u128)},
+        Relation {iri} => "retrieval-lookup-missing-relation" {"iri"=>Iri(iri)},
+        Declaration {iri,cause} => "retrieval-lookup-declaration" {"iri"=>Iri(iri),"cause"=>Cause(cause)},
+        Mode {iri,invoked,declared,needed} => "retrieval-lookup-mode" {
+            "iri"=>Iri(iri), "invoked"=>Record(invoked),
+            "declared"=>List(declared.iter().map(|value|purrdf_hash::error::ErrorValue::Record(value))),
+            "needed"=>List(needed.iter().map(|value|purrdf_hash::error::ErrorValue::Record(value))),
+        },
+    }
+}
+
+impl ProbeFailure<'_> {
+    fn retain(
+        self,
+        source: &ColumnSource<'_>,
+        basis: ExclusionBasis,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<LookupIssue, purrdf_sparql_eval::EvalError> {
+        let call = source.call();
+        let iri = workspace.authored_text(&call.iri)?;
+        Ok(match self {
+            Self::Unregistered => LookupIssue::Unregistered { iri, basis },
+            Self::Basis(declared) => LookupIssue::Basis {
+                iri,
+                basis,
+                declared,
+            },
+            Self::Position(position) => LookupIssue::Position {
+                iri,
+                basis,
+                variable: workspace.authored_text(source.variable().as_str())?,
+                position,
+            },
+            Self::Relation => LookupIssue::Relation { iri },
+            Self::Declaration(cause) => LookupIssue::Declaration { iri, cause },
+            Self::Mode {
+                invoked,
+                declared,
+                depth,
+            } => {
+                let mut needed = purrdf_sparql_eval::AdmittedVec::new(workspace);
+                for (position, term) in call
+                    .subject_args
+                    .iter()
+                    .chain(&call.object_args)
+                    .enumerate()
+                {
+                    if invoked.is_bound(position)
+                        || !declared.iter().any(|mode| mode.is_bound(position))
+                    {
+                        continue;
+                    }
+                    needed.push(if depth == Some(position) {
+                        NeededInput::Depth(position)
+                    } else {
+                        match term {
+                            TermPattern::Variable(variable) => NeededInput::Variable {
+                                position,
+                                name: workspace.authored_text(variable.as_str())?,
+                            },
+                            TermPattern::BlankNode(_) => NeededInput::Blank(position),
+                            _ => NeededInput::Triple(position),
+                        }
+                    })?;
+                }
+                LookupIssue::Mode {
+                    iri,
+                    invoked,
+                    declared: purrdf_sparql_eval::AdmittedVec::from_iter_admitted(
+                        declared.iter().copied(),
+                        workspace,
+                    )?,
+                    needed,
+                }
+            }
+        })
+    }
+}
+
+impl std::fmt::Display for LookupIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unregistered { iri, basis } => write!(
+                f,
+                "the registry holds no ranked declaration for <{iri}>, so nothing declares the {} basis the unit's contract claims",
+                basis.as_str()
+            ),
+            Self::Basis {
+                iri,
+                basis,
+                declared,
+            } => write!(
+                f,
+                "the unit's contract declares an exclusion basis of {} and the registry declares {} for <{iri}>",
+                basis.as_str(),
+                declared.as_str()
+            ),
+            Self::Position {
+                iri,
+                basis,
+                variable,
+                position,
+            } => write!(
+                f,
+                "its ?{CANDIDATE_NAME} column reads ?{variable} of the call to <{iri}>, and the registry declared the {} basis for the candidate at argument position {position}, which the text does not fill with that variable",
+                basis.as_str()
+            ),
+            Self::Relation { iri } => write!(
+                f,
+                "the registry registers no relation <{iri}>, so nothing serves its lookup"
+            ),
+            Self::Declaration { cause, .. } => cause.fmt(f),
+            Self::Mode {
+                iri,
+                invoked,
+                declared,
+                needed,
+            } => {
+                write!(
+                    f,
+                    "its lookup would invoke <{iri}> as `{invoked}` and the relation declares ["
+                )?;
+                for (i, mode) in declared.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{mode}")?;
+                }
+                f.write_str(
+                    "], none serving it: no pattern the text evaluates before the call binds ",
+                )?;
+                for (i, input) in needed.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str(" or ")?;
+                    }
+                    write!(f, "{input}")?;
+                }
+                f.write_str(", so no lookup is derived for that call")
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LookupRefusal {
+    Shape(purrdf_sparql_eval::RetainedDiagnostic),
+    Column(purrdf_sparql_eval::RetainedDiagnostic),
+    Alternative {
+        alternatives: usize,
+        ordinal: usize,
+        failures: purrdf_sparql_eval::AdmittedVec<LookupIssue>,
+    },
+}
+
+impl purrdf_hash::error::StructuredError for LookupRefusal {
+    purrdf_hash::error_visit! {
+        Shape(cause) => "retrieval-lookup-shape" {"cause"=>Cause(cause)},
+        Column(cause) => "retrieval-lookup-column" {"column"=>Code(CANDIDATE_NAME), "cause"=>Cause(cause)},
+        Alternative{alternatives,ordinal,failures} => "retrieval-lookup-alternative" {
+            "column"=>Code(CANDIDATE_NAME), "alternatives"=>Unsigned(*alternatives as u128),"ordinal"=>Unsigned(*ordinal as u128),
+            "failures"=>List(failures.iter().map(|failure|purrdf_hash::error::ErrorValue::Cause(failure))),
+        },
+    }
+}
+
+impl std::fmt::Display for LookupRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Shape(cause) | Self::Column(cause) => f.write_str(&cause.diagnostic().message),
+            Self::Alternative {
+                alternatives,
+                ordinal,
+                failures,
+            } => {
+                if *alternatives > 1 {
+                    write!(
+                        f,
+                        "its ?{CANDIDATE_NAME} column is drawn from {alternatives} alternatives, one per branch that binds it, and a candidate is excluded only when every alternative excludes it; no call of alternative {ordinal} qualifies: "
+                    )?;
+                }
+                for (i, failure) in failures.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str("; ")?;
+                    }
+                    write!(f, "{failure}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum LookupError {
+    Refused(LookupRefusal),
+    Admission(purrdf_sparql_eval::EvalError),
+}
+
+purrdf_lex::variant_from!(LookupError { Admission(purrdf_sparql_eval::EvalError) });
+
+impl std::fmt::Display for LookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(cause) => cause.fmt(f),
+            Self::Admission(cause) => cause.fmt(f),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for LookupError {
+    purrdf_hash::error_visit! {
+        Refused(cause) => "retrieval-lookup-refused" {"cause"=>Cause(cause)},
+        Admission(cause) => "retrieval-lookup-admission" {"cause"=>Cause(cause)},
+    }
+}
+
 /// The exclusion lookups of a caller's text, derived from `ranking` — that text as
 /// prepared against `registry` — for a unit whose contract declares `basis`: for each
 /// alternative its `?candidate` column is drawn from (see
@@ -2398,37 +2759,48 @@ fn supplied_exclusion_texts(
     ranking: &PreparedQuery,
     registry: &PropertyFunctionRegistry<'_>,
     basis: ExclusionBasis,
-) -> Result<Vec<Vec<LookupText>>, String> {
-    let shape = ranking
-        .call_read_shape()
-        .map_err(|refusal| refusal.reason().to_owned())?;
-    let alternatives = shape
-        .sources_of(CANDIDATE_NAME)
-        .map_err(|refusal| refusal.reason().to_owned())?;
-    let several = alternatives.len() > 1;
+    workspace: &purrdf_sparql_eval::WorkspaceCapability,
+) -> Result<Vec<Vec<LookupText>>, LookupError> {
+    let shape = match ranking.call_read_shape() {
+        Ok(shape) => shape,
+        Err(cause) => {
+            return Err(LookupError::Refused(LookupRefusal::Shape(
+                cause.into_diagnostic_admitted(workspace)?,
+            )));
+        }
+    };
+    let alternatives = match shape.sources_of(CANDIDATE_NAME) {
+        Ok(alternatives) => alternatives,
+        Err(cause) => {
+            return Err(LookupError::Refused(LookupRefusal::Column(
+                cause.into_diagnostic_admitted(workspace)?,
+            )));
+        }
+    };
     let mut derived = Vec::with_capacity(alternatives.len());
     for (at, alternative) in alternatives.iter().enumerate() {
         let mut lookups = Vec::with_capacity(alternative.len());
-        let mut unqualified = Vec::new();
+        let mut unqualified = purrdf_sparql_eval::AdmittedVec::new(workspace);
         for source in alternative {
             match qualifying_lookup(source, registry, basis) {
                 Ok(lookup) => lookups.push(lookup),
-                Err(reason) => unqualified.push(reason),
+                Err(reason) if lookups.is_empty() => unqualified.push(reason)?,
+                Err(_) => {}
             }
         }
         if lookups.is_empty() {
-            let reasons = unqualified.join("; ");
-            return Err(if several {
-                format!(
-                    "its ?{CANDIDATE_NAME} column is drawn from {} alternatives, one per branch \
-                     that binds it, and a candidate is excluded only when every alternative \
-                     excludes it; no call of alternative {} qualifies: {reasons}",
-                    alternatives.len(),
-                    at + 1
-                )
-            } else {
-                reasons
-            });
+            let failures = purrdf_sparql_eval::AdmittedVec::try_from_iter_admitted(
+                unqualified
+                    .into_iter()
+                    .zip(alternative)
+                    .map(|(issue, source)| issue.retain(source, basis, workspace)),
+                workspace,
+            )?;
+            return Err(LookupError::Refused(LookupRefusal::Alternative {
+                alternatives: alternatives.len(),
+                ordinal: at + 1,
+                failures,
+            }));
         }
         derived.push(lookups);
     }
@@ -2481,29 +2853,18 @@ fn supplied_exclusion_texts(
 /// ([`lookup_mode_is_declared`]). Otherwise the call does not qualify, by name: a
 /// point lookup is never a stand-in for inputs the text drives and the lookup does
 /// not.
-fn qualifying_lookup(
+fn qualifying_lookup<'registry>(
     source: &ColumnSource<'_>,
-    registry: &PropertyFunctionRegistry<'_>,
+    registry: &'registry PropertyFunctionRegistry<'_>,
     basis: ExclusionBasis,
-) -> Result<LookupText, String> {
+) -> Result<LookupText, ProbeFailure<'registry>> {
     let call = source.call();
     let source_var = source.variable();
-    let declaration = registry.ranked_declaration(&call.iri).ok_or_else(|| {
-        format!(
-            "the registry holds no ranked declaration for <{}>, so nothing declares the {} basis \
-             the unit's contract claims",
-            call.iri,
-            basis.as_str()
-        )
-    })?;
+    let declaration = registry
+        .ranked_declaration(&call.iri)
+        .ok_or(ProbeFailure::Unregistered)?;
     if declaration.exclusion != basis {
-        return Err(format!(
-            "the unit's contract declares an exclusion basis of {} and the registry declares {} \
-             for <{}>",
-            basis.as_str(),
-            declaration.exclusion.as_str(),
-            call.iri
-        ));
+        return Err(ProbeFailure::Basis(declaration.exclusion));
     }
     // The basis was admitted at registration against one position: the declared
     // candidate position, bound, under a mode whose row bound is a point bound. A
@@ -2514,15 +2875,7 @@ fn qualifying_lookup(
         arguments.get(declaration.candidate_position),
         Some(TermPattern::Variable(variable)) if variable == source_var
     ) {
-        return Err(format!(
-            "its ?{CANDIDATE_NAME} column reads ?{} of the call to <{}>, and the registry declared \
-             the {} basis for the candidate at argument position {}, which the text does not fill \
-             with that variable",
-            source_var.as_str(),
-            call.iri,
-            basis.as_str(),
-            declaration.candidate_position
-        ));
+        return Err(ProbeFailure::Position(declaration.candidate_position));
     }
     // The depth position, where the producer declared one, is freed whatever the
     // caller wrote there: a depth is an offer of how many rows to rank, and a lookup
@@ -2583,14 +2936,14 @@ fn qualifying_lookup(
 /// through a sub-`SELECT`'s projection the scopes around — so where a declared mode
 /// needs an input the lookup leaves free, the planner could not have bound it in the
 /// text either.
-fn lookup_mode_is_declared(
+fn lookup_mode_is_declared<'registry>(
     call: &PropertyFunctionCall,
-    registry: &PropertyFunctionRegistry<'_>,
+    registry: &'registry PropertyFunctionRegistry<'_>,
     declaration: &RankedDeclaration,
     candidate: &Variable,
     arguments: &[&TermPattern],
     inputs: &[&Variable],
-) -> Result<(), String> {
+) -> Result<(), ProbeFailure<'registry>> {
     let bound_variable = |variable: &Variable| variable == candidate || inputs.contains(&variable);
     // The shape is the declaration's own derivation, the one registration admitted
     // the basis against: what the text supplies is this call's to say, and the
@@ -2604,59 +2957,20 @@ fn lookup_mode_is_declared(
         .depth_placement
         .as_ref()
         .map(|placement| placement.position);
-    let bound: Vec<bool> = (0..arguments.len())
-        .map(|position| mode.is_bound(position))
-        .collect();
-    let relation = registry.resolve(&call.iri).ok_or_else(|| {
-        format!(
-            "the registry registers no relation <{}>, so nothing serves its lookup",
-            call.iri
-        )
-    })?;
+    let relation = registry.resolve(&call.iri).ok_or(ProbeFailure::Relation)?;
     let declared =
         purrdf_sparql_eval::property_fn::declaration_contained(&call.iri, "declared modes", || {
-            relation.modes().to_vec()
+            relation.modes()
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(ProbeFailure::Declaration)?;
     if declared.iter().any(|declared| declared.subsumes(mode)) {
         return Ok(());
     }
-    // The positions some declared mode binds and the lookup leaves free: what the
-    // text would have had to drive for any declared mode to serve the lookup.
-    let needed: Vec<String> = arguments
-        .iter()
-        .zip(&bound)
-        .enumerate()
-        .filter(|(position, (_, bound))| {
-            !**bound && declared.iter().any(|declared| declared.is_bound(*position))
-        })
-        .map(|(position, (term, _))| {
-            if depth_position == Some(position) {
-                format!("the depth at position {position}, which a lookup always frees")
-            } else {
-                match term {
-                    TermPattern::Variable(variable) => {
-                        format!("?{} at position {position}", variable.as_str())
-                    }
-                    TermPattern::BlankNode(_) => format!("a blank node at position {position}"),
-                    _ => format!("a quoted triple not wholly bound at position {position}"),
-                }
-            }
-        })
-        .collect();
-    Err(format!(
-        "its lookup would invoke <{}> as `{}` and the relation declares [{}], none serving it: \
-         no pattern the text evaluates before the call binds {}, so no lookup is derived for \
-         that call",
-        call.iri,
-        mode.code(),
-        declared
-            .iter()
-            .map(|mode| mode.code())
-            .collect::<Vec<_>>()
-            .join(", "),
-        needed.join(" or ")
-    ))
+    Err(ProbeFailure::Mode {
+        invoked: mode,
+        declared,
+        depth: depth_position,
+    })
 }
 
 /// Whether the lookup binds `term`'s position: a constant, a variable
@@ -3149,16 +3463,21 @@ fn emit_query(
     descriptors: &BTreeMap<String, PfDescriptor>,
     invocation: &Invocation,
 ) -> Result<RenderedQuery, AdmissionError> {
-    let descriptor = descriptors
-        .get(&binding.producer)
-        .ok_or_else(|| malformed(binding, "has no registry declaration to compile against"))?;
+    let descriptor = descriptors.get(&binding.producer).ok_or_else(|| {
+        AdmissionError::build_defect(|m| {
+            Ok(crate::PlanDefect::NoDeclaration {
+                producer: m.string(&binding.producer)?,
+            })
+        })
+    })?;
     let subject = descriptor.subject_arity;
     let total = subject + descriptor.object_arity;
     if total == 0 {
-        return Err(malformed(
-            binding,
-            "declares zero arguments, so a call cannot name a candidate",
-        ));
+        return Err(AdmissionError::build_defect(|m| {
+            Ok(crate::PlanDefect::NoArguments {
+                producer: m.string(&binding.producer)?,
+            })
+        }));
     }
 
     let candidate = declaration.candidate_position;
@@ -3176,10 +3495,14 @@ fn emit_query(
         // registration is the narrower one and stays narrower — it forbids the
         // candidate position as a *placement* target, which is a statement about
         // the declaration rather than about any one invocation.
-        return Err(malformed(
-            binding,
-            "projects a candidate from a position that is not a free argument",
-        ));
+        return Err(AdmissionError::build_defect(|m| {
+            Ok(crate::PlanDefect::CandidatePosition {
+                producer: m.string(&binding.producer)?,
+                position: candidate,
+                arity: total,
+                bound: candidate < total && invocation.mode.is_bound(candidate),
+            })
+        }));
     }
 
     // The block column is the candidate column's sibling: a position the unit
@@ -3190,11 +3513,15 @@ fn emit_query(
     let block = match declaration.block_position {
         None => None,
         Some(position) if position < total && !invocation.mode.is_bound(position) => Some(position),
-        Some(_) => {
-            return Err(malformed(
-                binding,
-                "projects each row's block from a position that is not a free argument",
-            ));
+        Some(position) => {
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(crate::PlanDefect::BlockPosition {
+                    producer: m.string(&binding.producer)?,
+                    position,
+                    arity: total,
+                    bound: position < total && invocation.mode.is_bound(position),
+                })
+            }));
         }
     };
 
@@ -3203,7 +3530,7 @@ fn emit_query(
     // Which position that is comes from the placement itself rather than from a second
     // reading of the declaration, so the number in the emitted call is the one
     // `RenderedQuery::text` computes and never a copy of it.
-    let arguments = render_slots(invocation).map_err(|error| unrenderable(binding, &error))?;
+    let arguments = render_slots(invocation).map_err(|error| unrenderable(binding, error))?;
     let (subject_arguments, object_arguments) = arguments.split_at(subject);
     Ok(RenderedQuery {
         rank: match declaration.rank_source {
@@ -3213,11 +3540,15 @@ fn emit_query(
             {
                 Some(position)
             }
-            purrdf_sparql_eval::RankSource::Shared { .. } => {
-                return Err(malformed(
-                    binding,
-                    "projects its shared rank from a position that is not a free argument",
-                ));
+            purrdf_sparql_eval::RankSource::Shared { position } => {
+                return Err(AdmissionError::build_defect(|m| {
+                    Ok(crate::PlanDefect::RankPosition {
+                        producer: m.string(&binding.producer)?,
+                        position,
+                        arity: total,
+                        bound: position < total && invocation.mode.is_bound(position),
+                    })
+                }));
             }
         },
         producer: binding.producer.clone(),
@@ -3228,30 +3559,18 @@ fn emit_query(
     })
 }
 
-/// A structural defect in the plan-plus-registry pair, named by producer.
-fn malformed(binding: &ProducerBinding, what: &str) -> AdmissionError {
-    AdmissionError::MalformedPlan {
-        reason: format!("producer {} {what}", binding.producer),
-    }
-}
-
 /// A placed value that has no SPARQL constant form.
 ///
 /// [`place`](crate::matching::place) proves every slot it fills renders, so reaching
 /// this means the registry moved between the two calls; it is reported on the same
 /// dimension because it is the same claim.
-fn unrenderable(binding: &ProducerBinding, error: &RenderError) -> AdmissionError {
-    match Iri::parse(&binding.producer) {
-        Ok(producer) => AdmissionError::UnsatisfiablePlacement {
-            producer: Box::new(producer),
-            rule: "unrenderable",
-            detail: error.to_string(),
-            invocation: None,
-            declared: Vec::new(),
+fn unrenderable(binding: &ProducerBinding, error: RenderError) -> AdmissionError {
+    match crate::admission::producer_iri(&binding.producer) {
+        Ok(producer) => AdmissionError::Rendering {
+            producer,
+            cause: error,
         },
-        Err(invalid) => AdmissionError::MalformedPlan {
-            reason: format!("plan binds invalid producer IRI {invalid}"),
-        },
+        Err(refusal) => refusal,
     }
 }
 
@@ -3377,7 +3696,13 @@ mod tests {
         let prepared = engine
             .prepare_query_with_options(text, None, &options())
             .expect("the caller's text prepares");
-        let lookups = supplied_exclusion_texts(&prepared, registry, ExclusionBasis::Membership)?;
+        let lookups = supplied_exclusion_texts(
+            &prepared,
+            registry,
+            ExclusionBasis::Membership,
+            &purrdf_sparql_eval::WorkspaceCapability::resident(),
+        )
+        .map_err(|error| error.to_string())?;
         let [lookup] = <[LookupText; 1]>::try_from(lookups.concat())
             .unwrap_or_else(|lookups| panic!("one call, one lookup: {lookups:?}"));
         assert_eq!(lookup.parameter, CANDIDATE_NAME);
@@ -3505,8 +3830,14 @@ mod tests {
                 &options(),
             )
             .expect("the caller's text prepares");
-        let lookups = supplied_exclusion_texts(&prepared, &registry, ExclusionBasis::Membership)
-            .expect("the driven call derives its lookup");
+        let lookups = supplied_exclusion_texts(
+            &prepared,
+            &registry,
+            ExclusionBasis::Membership,
+            &purrdf_sparql_eval::WorkspaceCapability::resident(),
+        )
+        .map_err(|error| error.to_string())
+        .expect("the driven call derives its lookup");
         let [lookup] = <[LookupText; 1]>::try_from(lookups.concat())
             .unwrap_or_else(|lookups| panic!("one call, one lookup: {lookups:?}"));
         assert!(lookup.driven, "the seed drives the call");
@@ -3652,9 +3983,66 @@ mod tests {
             "the planner's own refusal: {unplanned}"
         );
 
+        // A conjunction with two rejected calls publishes both reasons.
+        // A qualifying sibling under the same budget releases the probe scratch.
+        let conjunction = |seed: &str| {
+            prepared_under(&wide,&format!(
+                "SELECT ?candidate WHERE {{ ?candidate <{NEIGHBOURS}> ( ?seed ?depth ?score ) . ?candidate <{NEIGHBOURS}> ( {seed} ?otherDepth ?otherScore ) }}"
+            )).unwrap()
+        };
+        let refused_pair = conjunction("?otherSeed");
+        let qualifying_pair = conjunction("<https://example.org/d/seed>");
+        let limits = purrdf_core::SegmentedBuildLimits::new(8, 4096, 8, 512, 4).unwrap();
+        let image = purrdf_core::SegmentedBuilder::new(limits)
+            .unwrap()
+            .seal()
+            .unwrap();
+        let source = purrdf_core::SegmentedSession::open(
+            Arc::new(image.provider()),
+            image.receipt(),
+            purrdf_core::SegmentedReadLimits::new(1_000_000, 2, 256, 1_000_000, 4),
+        )
+        .unwrap();
+        crate::block_on(purrdf_sparql_eval::with_fallible_read(
+            &source,
+            |operation| {
+                let workspace = operation.capability();
+                let start = source.evidence().live_bytes();
+                let failure = supplied_exclusion_texts(
+                    &refused_pair,
+                    &strict,
+                    ExclusionBasis::Membership,
+                    &workspace,
+                )
+                .unwrap_err();
+                let detail = purrdf_testkit::error_capture::Capture::read(&failure).child("cause");
+                assert_eq!(detail.records("failures").len(), 2);
+                assert!(source.evidence().live_bytes() > start);
+                drop(failure);
+                assert_eq!(source.evidence().live_bytes(), start);
+                let accepted = supplied_exclusion_texts(
+                    &qualifying_pair,
+                    &strict,
+                    ExclusionBasis::Membership,
+                    &workspace,
+                )
+                .unwrap();
+                assert_eq!(accepted.len(), 1);
+                assert_eq!(accepted[0].len(), 1);
+                assert_eq!(source.evidence().live_bytes(), start);
+                std::future::ready(())
+            },
+        ))
+        .unwrap();
         let prepared = prepared_under(&wide, &text).expect("the free mode serves the text");
-        let refused = supplied_exclusion_texts(&prepared, &strict, ExclusionBasis::Membership)
-            .expect_err("no declared mode serves the lookup");
+        let refused = supplied_exclusion_texts(
+            &prepared,
+            &strict,
+            ExclusionBasis::Membership,
+            &purrdf_sparql_eval::WorkspaceCapability::resident(),
+        )
+        .map_err(|error| error.to_string())
+        .expect_err("no declared mode serves the lookup");
         assert!(
             refused.contains(&format!(
                 "<{NEIGHBOURS}> as `bfff` and the relation declares [bbff, fbff], none serving \
@@ -3663,8 +4051,14 @@ mod tests {
             "the call, the mode, the undriven input and the declared modes named: {refused}"
         );
 
-        let lookups = supplied_exclusion_texts(&prepared, &wide, ExclusionBasis::Membership)
-            .expect("the free-seed mode the wide relation declares serves a point lookup");
+        let lookups = supplied_exclusion_texts(
+            &prepared,
+            &wide,
+            ExclusionBasis::Membership,
+            &purrdf_sparql_eval::WorkspaceCapability::resident(),
+        )
+        .map_err(|error| error.to_string())
+        .expect("the free-seed mode the wide relation declares serves a point lookup");
         let [lookup] = <[LookupText; 1]>::try_from(lookups.concat())
             .unwrap_or_else(|lookups| panic!("one call, one lookup: {lookups:?}"));
         assert!(!lookup.driven, "nothing drives the call");
@@ -3675,8 +4069,14 @@ mod tests {
         );
         let prepared =
             prepared_under(&strict, &driven_text).expect("the VALUES row binds the seed");
-        let lookups = supplied_exclusion_texts(&prepared, &strict, ExclusionBasis::Membership)
-            .expect("the driven lookup asks `bbff`, which the relation declares");
+        let lookups = supplied_exclusion_texts(
+            &prepared,
+            &strict,
+            ExclusionBasis::Membership,
+            &purrdf_sparql_eval::WorkspaceCapability::resident(),
+        )
+        .map_err(|error| error.to_string())
+        .expect("the driven lookup asks `bbff`, which the relation declares");
         let [lookup] = <[LookupText; 1]>::try_from(lookups.concat())
             .unwrap_or_else(|lookups| panic!("one call, one lookup: {lookups:?}"));
         assert!(lookup.driven, "the VALUES row drives the call");

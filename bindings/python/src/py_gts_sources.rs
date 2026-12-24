@@ -311,7 +311,7 @@ impl<'py> Probe<'py> {
             Self::Terms(terms, probe) => {
                 return Ok(match probe.resolve(&terms.0) {
                     Ok(probe) => probe.bind(&terms.0),
-                    Err(family) => SourceSelectionProbe::Unbound(family),
+                    Err(error) => SourceSelectionProbe::Unbound(error.family),
                 });
             }
         };

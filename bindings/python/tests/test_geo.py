@@ -41,9 +41,9 @@ def test_session_exports_canonical_success_and_complete_semantic_refusal() -> No
 
 def test_operational_refusal_uses_exception_channel_and_keeps_a_healthy_neighbor() -> None:
     """A work-stopped call publishes no JSON; independent admitted calls still answer."""
-    refused = geo.GeoSession('{"version":1,"limits":{"max_work_items":1}}')
-    with pytest.raises(ValueError, match="work"):
-        refused.call(DISTANCE)
+    with pytest.raises(ValueError, match="work") as refused:
+        geo.GeoSession('{"version":1,"limits":{"max_work_items":1}}').call(DISTANCE)
+    assert refused.value.native_cause["fields"]["cause"]["value"]["fields"]["limit"]["value"] == 1
     assert json.loads(geo.GeoSession().call(DISTANCE))["result"]["micrometres"] == "0"
 
 

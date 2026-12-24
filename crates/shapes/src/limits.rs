@@ -15,21 +15,24 @@ pub const MAX_SCHEMA_DEPTH: usize = 128;
 /// Refuse a schema expression nested deeper than [`MAX_SCHEMA_DEPTH`].
 ///
 /// `surface` names the emitter in the message (`"TypeScript"`, `"GraphQL"`), and
-/// `path` is the JSON pointer of the offending expression. The caller lifts the
-/// message into its own error type.
+/// `path` is the JSON pointer of the offending expression.
 ///
 /// # Errors
 ///
-/// Returns the refusal message when `depth` exceeds [`MAX_SCHEMA_DEPTH`].
+/// Returns the depth, limit and path, or a storage error while retaining the path.
 pub(crate) fn ensure_depth(
     depth: usize,
     path: &(impl std::fmt::Display + ?Sized),
-    surface: &str,
-) -> Result<(), String> {
+    surface: &'static str,
+) -> Result<(), crate::SchemaEmissionError> {
     if depth > MAX_SCHEMA_DEPTH {
-        Err(format!(
-            "{surface} schema expression at {path} exceeds depth {MAX_SCHEMA_DEPTH}"
-        ))
+        Err(crate::SchemaEmissionError::Depth {
+            surface,
+            path: purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .format(path)?,
+            depth,
+            limit: MAX_SCHEMA_DEPTH,
+        })
     } else {
         Ok(())
     }
@@ -67,23 +70,24 @@ pub const fn emitted_bytes_bound(input_bytes: usize) -> usize {
 /// Refuse an emitted artifact larger than [`emitted_bytes_bound`] of its
 /// input.
 ///
-/// `what` names the artifact in the message (`"GraphQL SDL"`). The caller
-/// lifts the message into its own error type.
+/// `what` identifies the generated artifact.
 ///
 /// # Errors
 ///
-/// Returns the refusal message when `output_bytes` exceeds the bound.
+/// Returns both sizes and the derived bound when output exceeds that bound.
 pub(crate) fn ensure_emitted(
     input_bytes: usize,
     output_bytes: usize,
-    what: &str,
-) -> Result<(), String> {
+    what: &'static str,
+) -> Result<(), crate::SchemaEmissionError> {
     let bound = emitted_bytes_bound(input_bytes);
     if output_bytes > bound {
-        Err(format!(
-            "generated {what} uses {output_bytes} bytes, more than the {bound}-byte bound for a \
-             {input_bytes}-byte compiled schema"
-        ))
+        Err(crate::SchemaEmissionError::Emitted {
+            artifact: what,
+            input: input_bytes,
+            output: output_bytes,
+            limit: bound,
+        })
     } else {
         Ok(())
     }
@@ -106,6 +110,7 @@ mod tests {
         assert!(
             ensure_emitted(input, bound + 1, "SDL")
                 .unwrap_err()
+                .to_string()
                 .contains("more than the 221409428-byte bound")
         );
         assert_eq!(emitted_bytes_bound(usize::MAX), usize::MAX);
@@ -115,7 +120,9 @@ mod tests {
     fn depth_at_the_bound_is_accepted_and_one_past_it_is_refused() {
         assert!(ensure_depth(MAX_SCHEMA_DEPTH, "/a", "TypeScript").is_ok());
         assert_eq!(
-            ensure_depth(MAX_SCHEMA_DEPTH + 1, "/a", "GraphQL").unwrap_err(),
+            ensure_depth(MAX_SCHEMA_DEPTH + 1, "/a", "GraphQL")
+                .unwrap_err()
+                .to_string(),
             "GraphQL schema expression at /a exceeds depth 128"
         );
     }

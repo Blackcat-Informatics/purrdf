@@ -649,7 +649,7 @@ fn validate_native(
             .bind_shared_dataset(Arc::clone(data))
             .and_then(|validator| validator.validate())
             .map(Some)
-            .map_err(|error| native_error(prepared, &error));
+            .map_err(|error| native_error(prepared, error));
     }
     prepared
         .validate_shared_dataset_with_governors(
@@ -657,12 +657,12 @@ fn validate_native(
             &options.governors.to_governors()?,
         )
         .map(governed_report)
-        .map_err(|error| native_error(prepared, &error))
+        .map_err(|error| native_error(prepared, error))
 }
 
 /// A failed validation under the `--xpath-regex` law, as the runtime failure (exit 1) it
 /// reports: the law's stable name, then the engine's own typed cause.
-fn native_error(prepared: &XPathPreparedShapes, error: &XPathValidationError) -> CliError {
+fn native_error(prepared: &XPathPreparedShapes, error: XPathValidationError) -> CliError {
     let (profile, _) = prepared.selection();
     CliError::native_in(&format!("--xpath-regex {}: ", profile.name()), error)
 }
@@ -868,7 +868,7 @@ fn validate_change_native(
     prepared: &XPathPreparedShapes,
     options: &ValidateOptions<'_>,
 ) -> Result<Option<ValidationReport>, CliError> {
-    let fail = |error: XPathValidationError| native_error(prepared, &error);
+    let fail = |error: XPathValidationError| native_error(prepared, error);
     let validator: XPathPreparedValidator = prepared
         .bind_delta_with_shapes_graph(Arc::clone(snapshot), None, ViewLimits::default())
         .map_err(fail)?;
@@ -1305,7 +1305,7 @@ impl<'a> ShapesPlan<'a> {
                         prepared.shapes(),
                     )
                     .map_err(|error| {
-                        CliError::Runtime(format!("--shapes-product {path}: {error}"))
+                        CliError::native_in(&format!("--shapes-product {path}: "), error)
                     })?;
                     return Ok(ShapesSource::Restored(prepared));
                 }
@@ -1327,7 +1327,7 @@ impl<'a> ShapesPlan<'a> {
                 })?;
                 purrdf::shapes::imports::check_data_graph_links(data, data_iris, prepared.shapes())
                     .map_err(|error| {
-                        CliError::Runtime(format!("--shapes-product {path}: {error}"))
+                        CliError::native_in(&format!("--shapes-product {path}: "), error)
                     })?;
                 Ok(ShapesSource::Restored(prepared))
             }
@@ -1342,7 +1342,7 @@ fn restore_error(path: &str, error: CompleteValidationError) -> CliError {
     let what = format!("--shapes-product {path}");
     match error {
         CompleteValidationError::Preparation(error) => crate::shacl::admission_error(&what, &error),
-        other => CliError::native_in(&format!("{what}: "), &other),
+        other => CliError::native_in(&format!("{what}: "), other),
     }
 }
 

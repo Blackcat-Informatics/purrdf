@@ -852,7 +852,15 @@ impl StreamingSink for CancelReplayBlob {
         Some(1)
     }
 
-    fn blob_refused(&mut self, _refusal: purrdf_gts::reader::BlobRefusal<'_>) {
+    fn blob_refused(&mut self, refusal: purrdf_gts::reader::BlobRefusal<'_>) {
+        use purrdf_hash::error::ErrorValue;
+        let fields = Capture::read(&refusal);
+        let detail = fields.child("cause").child("detail");
+        assert_eq!(detail.code, "gts-payload-snapshot-blob-limit");
+        assert!(matches!(detail.field("limit"), ErrorValue::ByteCount(1)));
+        assert!(
+            matches!(detail.field("actual"),ErrorValue::ByteCount(bytes) if bytes==refusal.encoded_len as u128)
+        );
         self.refusals += 1;
         self.cancelled |= matches!(self.at, BlobCancellation::Refusal);
     }

@@ -412,6 +412,15 @@ pub struct SegmentRecoveryRefusal {
     pub count: u64,
 }
 
+impl purrdf_hash::error::StructuredError for SegmentRecoveryRefusal {
+    purrdf_hash::error_visit! {
+        @record self{segment,position,offset,count}=>"gts-forward-segment-recovery-refusal"{
+            "segment"=>Unsigned(u128::from(self.segment)),"position"=>Unsigned(u128::from(self.position)),
+            "offset"=>ByteCount(u128::from(self.offset)),"count"=>ByteCount(u128::from(self.count)),
+        }
+    }
+}
+
 /// Previous result view owned by one consumer of a stream.
 #[derive(Debug, Default)]
 pub struct ResultCursor {

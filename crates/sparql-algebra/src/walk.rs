@@ -450,6 +450,14 @@ pub enum WalkError<E> {
     LayoutOverflow,
 }
 
+impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for WalkError<E> {
+    purrdf_hash::error_visit! {
+        Visitor(cause)=>"sparql-walk-visitor"{"cause"=>Cause(cause)},
+        Allocation(cause)=>"sparql-walk-allocation"{"cause"=>Cause(cause)},
+        LayoutOverflow=>"sparql-walk-layout-overflow"{},
+    }
+}
+
 /// The shared pre/post traversal with before-growth work-list admission.
 /// `admit` receives the complete replacement spill allocation in bytes and
 /// returns its lifetime owner. The old owner remains live through replacement;
@@ -696,6 +704,40 @@ pub enum MutationError<E> {
     Visitor(E),
     /// Checked layout, original admission or allocator refusal.
     Storage(purrdf_lex::allocation::StorageError),
+}
+
+impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for MutationError<E>
+{
+    purrdf_hash::error_visit! {
+        Visitor(cause)=>"sparql-mutation-visitor"{"cause"=>Cause(cause)},
+        Storage(cause)=>"sparql-mutation-storage"{"cause"=>Cause(cause)},
+    }
+}
+
+#[test]
+fn walk_refusals_keep_original_visitor_payloads() {
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_lex::allocation::{Memory, Resident};
+    use purrdf_testkit::error_capture::Capture;
+    let mut expression = Expression::Variable(Variable::new("v"));
+    let read =
+        try_walk_pre_post(NodeRef::Expr(&expression), |_, _| Err(19u32), |_| Ok(())).unwrap_err();
+    let write = for_each_expression_mut_with_memory(
+        [&mut expression],
+        &mut Memory::new(&mut Resident),
+        |_, _| Err(23u32),
+    )
+    .unwrap_err();
+    for (fields, code, operand) in [
+        (Capture::read(&read), "sparql-walk-visitor", 19),
+        (Capture::read(&write), "sparql-mutation-visitor", 23),
+    ] {
+        assert_eq!(fields.code, code);
+        assert!(
+            matches!(fields.child("cause").field("value"),ErrorValue::Unsigned(value) if value==operand)
+        );
+    }
 }
 
 /// Visit the same native expression slots with fallible working-list storage.

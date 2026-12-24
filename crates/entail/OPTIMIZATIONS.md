@@ -8,6 +8,14 @@ and reports. The Datalog substrate has its own [notes](../datalog/OPTIMIZATIONS.
 
 ## Automatic
 
+- **Answer binding.** A mismatch retains the compared subjects and
+  verdicts through fallible term copies. Certificate checks compare
+  typed readings directly and retain the first disagreement.
+
+- **Proof inspection.** An unclosed causal run moves its replay counts
+  and trust entries into the refusal. Reading these fields borrows the
+  original report without replaying the proof.
+
 - **Interned fixpoint.** `materialize` evaluates `calculus_program(regime)` through
   `purrdf-datalog` in interned `TermId` space, with no string round-trip: the restricted
   chase for RDF and RDFS, the semi-naive fixpoint for OWL-RL and D.

@@ -146,16 +146,7 @@ pub(crate) fn run_rules(
     }
     let coordinates =
         purrdf_validate::query::CoordinateInputs::from_parts(options.now, options.entropy_seed)
-            .map_err(|error| {
-                let flag = match &error {
-                    purrdf_validate::query::CoordinateInputError::Now(_) => "--now",
-                    purrdf_validate::query::CoordinateInputError::EntropySeed(_) => {
-                        "--entropy-seed"
-                    }
-                    _ => "rule coordinates",
-                };
-                CliError::Usage(format!("{flag}: {error}"))
-            })?;
+            .map_err(|error| CliError::coordinates("rule coordinates", error))?;
     if options.shapes_graph.is_some() && options.shapes.is_none() {
         return Err(CliError::Usage(
             "--shapes-graph names the graph a SHACL shapes graph's rules see the shapes graph \
@@ -465,7 +456,7 @@ fn check_srl(
     } else {
         let (resolved, location) =
             purrdf::slice::retrieval_path_and_base_iri(std::path::Path::new(path))
-                .map_err(|error| CliError::Runtime(format!("--srl {path}: {error}")))?;
+                .map_err(|error| CliError::native_in(&format_args!("--srl {path}: "), error))?;
         (
             source::read_text_at(&resolved, path, "--srl")?,
             Some(location),

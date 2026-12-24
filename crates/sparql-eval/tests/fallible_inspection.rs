@@ -235,7 +235,18 @@ fn protocol_refusals_keep_offsets_parameters_and_operation_positions() {
         ErrorValue::Code("default-graph-uri")
     ));
     assert!(matches!(capture.field("value"), ErrorValue::Text("g1")));
-    assert!(matches!(capture.field("reason"), ErrorValue::Text(_)));
+    assert_eq!(capture.child("reason").code, "sparql-iri-relative-term");
+
+    let invalid = ProtocolRequest::parse(
+        "GET",
+        None,
+        Some("query=ASK+%7B%7D&default-graph-uri=http%3A%2F%2Fexample.org%2Fa+b"),
+        b"",
+    )
+    .expect_err("space in absolute graph IRI");
+    let iri = Capture::read(&invalid).child("reason").child("cause");
+    assert!(matches!(iri.field("character"), ErrorValue::Character(' ')));
+    assert!(matches!(iri.field("offset"), ErrorValue::ByteCount(20)));
 
     let conflict = ProtocolRequest::parse(
         "POST",
@@ -271,5 +282,65 @@ fn protocol_refusals_keep_offsets_parameters_and_operation_positions() {
     let capture = Capture::read(&unparsed);
     assert_eq!(capture.code, "sparql-protocol-malformed-operation");
     assert_eq!(capture.child("kind").code, "sparql-operation-query");
-    assert!(matches!(capture.field("message"), ErrorValue::Text(_)));
+    let parser = capture.child("cause").child("cause");
+    assert_eq!(parser.code, "sparql-parse-syntax");
+    assert!(matches!(parser.field("at"), ErrorValue::ByteCount(7)));
+    assert!(
+        std::error::Error::source(&unparsed)
+            .and_then(std::error::Error::source)
+            .is_some_and(<dyn std::error::Error>::is::<purrdf_sparql_algebra::ParseError>)
+    );
+}
+
+/// A malformed component carries its own byte offset. Operation counts span
+/// both the URL and the form body, even if both contain several parameters.
+#[test]
+fn protocol_form_refusals_preserve_component_offsets_and_operation_counts() {
+    let percent =
+        ProtocolRequest::parse("GET", None, Some("query=%"), b"").expect_err("bad escape");
+    let events = Vec::with_capacity(4);
+    let window = CurrentThreadWindow::open();
+    let capture = Capture::read_with_buffer(&percent, events);
+    assert_eq!(window.close().allocations, 0);
+    let component = capture.child("reason");
+    assert!(matches!(component.field("input"), ErrorValue::Text("%")));
+    assert!(matches!(
+        component.child("cause").field("offset"),
+        ErrorValue::ByteCount(0)
+    ));
+
+    let form = Some("application/x-www-form-urlencoded");
+    let bad = ProtocolRequest::parse("POST", form, None, b"x\xff").expect_err("form UTF-8");
+    let utf8 = Capture::read(&bad).child("reason").child("cause");
+    assert_eq!(utf8.code, "std-utf8");
+    assert!(matches!(
+        utf8.field("valid_up_to"),
+        ErrorValue::ByteCount(1)
+    ));
+
+    let repeated = ProtocolRequest::parse("POST", form, Some("query=a&update=b"), b"query=c")
+        .expect_err("conflicting operations");
+    let capture = Capture::read(&repeated);
+    assert!(matches!(capture.field("queries"), ErrorValue::Unsigned(2)));
+    assert!(matches!(capture.field("updates"), ErrorValue::Unsigned(1)));
+    assert!(matches!(capture.field("body"), ErrorValue::Absent));
+}
+
+/// Query classification retains both lexer failures and unexpected words.
+#[test]
+fn protocol_classification_preserves_query_form_and_lexer_positions() {
+    let classify = |text: &[u8]| {
+        ProtocolRequest::parse("POST", Some("application/sparql-query"), None, text)
+            .expect("valid envelope")
+            .result_kind()
+            .expect_err("bad form")
+    };
+    let lex = classify(b"%");
+    let parser = Capture::read(&lex).child("cause").child("cause");
+    assert_eq!(parser.code, "sparql-parse-lex");
+    assert!(matches!(parser.field("at"), ErrorValue::ByteCount(0)));
+    let unexpected = classify(b"  BLAH");
+    let form = Capture::read(&unexpected).child("cause");
+    assert!(matches!(form.field("word"), ErrorValue::Text("BLAH")));
+    assert!(matches!(form.field("at"), ErrorValue::ByteCount(2)));
 }

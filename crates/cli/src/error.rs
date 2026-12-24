@@ -11,7 +11,7 @@
 //!   exit code for a malformed command line, so a usage error the pipeline detects
 //!   (e.g. stdin with no explicit format, or `--regime rif` without `--rules`) is
 //!   indistinguishable to a caller from one the argument parser rejects.
-//! * **1** — every other runtime failure ([`CliError::Runtime`]): a parse/serialize
+//! * **1** — every other runtime failure including [`CliError::Native`]: a parse/serialize
 //!   diagnostic, a pack-integrity failure, an I/O error, or a results-serialization
 //!   error.
 //! * **3** — a caller-set governor stopped a query ([`CliOutcome::BudgetExhausted`]).
@@ -116,6 +116,12 @@ impl CliOutcome {
 /// A CLI-level failure, carrying its rendered message and its exit classification.
 #[derive(Debug)]
 pub enum CliError {
+    /// Original entailment refusal with command advice and exit classification.
+    Entailment {
+        message: String,
+        usage: bool,
+        cause: Box<dyn purrdf_hash::error::NativeError>,
+    },
     /// Check or import refusal from an authored SPARQL rule document.
     RuleCheck {
         path: String,
@@ -183,10 +189,30 @@ pub enum CliError {
     Fingerprint(crate::fingerprint::Failure),
     /// An argument / usage error (exit code 2).
     Usage(String),
+    /// Original argument refusal, with the option that selected the operation.
+    NativeUsage {
+        flag: Option<&'static str>,
+        cause: Box<dyn purrdf_hash::error::NativeError>,
+    },
+    /// The requested format cannot carry the named graphs of a result.
+    NamedGraphs(purrdf_core::named_graph::NamedGraphRefusal),
+    /// Contradictory governor flags, retaining the rejected ceiling.
+    Governor(purrdf_validate::governors::GovernorPartsError),
+    /// An IRI supplied as a command argument failed validation.
+    ArgumentIri {
+        flag: &'static str,
+        iri: String,
+        message: String,
+        cause: Box<purrdf_iri::IriError>,
+    },
     /// Original authenticated GTS policy refusal discovered at the argument boundary.
     AuthenticatedGtsPolicy(RdfDiagnostic),
-    /// Any other runtime failure — parse, serialize, pack integrity, or I/O
-    /// (exit code 1).
+    /// An owned engine or host failure together with command context.
+    Native {
+        context: String,
+        cause: Box<dyn purrdf_hash::error::NativeError>,
+    },
+    /// A runtime message without a native cause.
     Runtime(String),
     /// Original native canonicalization refusal and its owned payload admission.
     Canonical {
@@ -247,8 +273,19 @@ impl CliError {
             {
                 2
             }
+            Self::Entailment { usage, .. } => {
+                if *usage {
+                    2
+                } else {
+                    1
+                }
+            }
             Self::WordId(error) if matches!(&**error, crate::WordIdFailure::Usage(_)) => 2,
-            Self::Usage(_)
+            Self::Governor(_)
+            | Self::NamedGraphs(_)
+            | Self::Usage(_)
+            | Self::NativeUsage { .. }
+            | Self::ArgumentIri { .. }
             | Self::AuthenticatedGtsPolicy(_)
             | Self::ShaclProfileRequest { .. }
             | Self::ShaclRecursionRequest(_)
@@ -260,6 +297,7 @@ impl CliError {
             | Self::WordId(_)
             | Self::Canonical { .. }
             | Self::ReceiptPublication { .. }
+            | Self::Native { .. }
             | Self::Runtime(_)
             | Self::RuleCheck { .. }
             | Self::RuleEvaluation { .. }
@@ -289,7 +327,7 @@ purrdf_lex::variant_from!(CliError { WordId(crate::WordIdFailure) via Box::new }
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RuleCheck {message,..} => f.write_str(message),
+            Self::Entailment{message,..}|Self::RuleCheck {message,..} => f.write_str(message),
             Self::RuleEvaluation {context, cause} => write!(f, "{context}: {cause}"),
             Self::DocumentInput { path, cause } => write!(f, "{path}: {cause}"),
             Self::GtsInput { path, cause } => write!(f, "{path}: {cause}"),
@@ -316,7 +354,16 @@ impl fmt::Display for CliError {
                 "--recursion: {cause}. Supply --recursion lfp or gfp with --recursion-max-pairs and --recursion-max-iterations"
             ),
             Self::ShaclRecursion { message, .. } => f.write_str(message),
-            Self::Usage(msg) | Self::Runtime(msg) => f.write_str(msg),
+            Self::Native {context,cause}=>write!(f,"{context}{cause}"),
+            Self::NativeUsage { flag, cause } => {
+                if let Some(flag) = flag {
+                    write!(f, "{flag}: ")?;
+                }
+                write!(f, "{cause}")
+            },
+            Self::NamedGraphs(cause)=>cause.fmt(f),
+            Self::Governor(cause)=>f.write_str(&crate::governors::refusal(*cause)),
+            Self::Usage(msg) | Self::Runtime(msg) | Self::ArgumentIri{message:msg,..}=> f.write_str(msg),
             Self::AuthenticatedGtsPolicy(cause) => {
                 write!(f, "authenticated GTS V1 policy: {cause}")
             }
@@ -361,8 +408,14 @@ impl std::error::Error for CliError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::RuleCheck { cause, .. } => Some(cause.as_ref()),
-            Self::RuleEvaluation { cause, .. } => Some(cause.as_ref()),
+            Self::Entailment { cause, .. } | Self::RuleEvaluation { cause, .. } => {
+                Some(cause.as_ref())
+            }
             Self::DocumentInput { cause, .. } => Some(cause),
+            Self::ArgumentIri { cause, .. } => Some(cause.as_ref()),
+            Self::NamedGraphs(cause) => Some(cause),
+            Self::Governor(cause) => Some(cause),
+            Self::Native { cause, .. } | Self::NativeUsage { cause, .. } => Some(cause.as_ref()),
             Self::GtsInput { cause, .. } => Some(cause.as_ref()),
             Self::ShapeGtsRead { original, .. } => Some(original.as_ref()),
             Self::ShapeStorage(cause) => Some(cause),
@@ -420,12 +473,40 @@ impl CliError {
         .unwrap_or_else(|storage| Self::Diagnostic(storage.into()))
     }
 
-    pub(crate) fn native(error: impl std::error::Error + 'static) -> Self {
-        Self::native_in("", &error)
+    pub(crate) fn usage(
+        flag: Option<&'static str>,
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        Self::retain(|memory| {
+            Ok(Self::NativeUsage {
+                flag,
+                cause: memory.boxed(error)?,
+            })
+        })
     }
 
-    pub(crate) fn native_in(context: &str, error: &(dyn std::error::Error + 'static)) -> Self {
-        let mut source = Some(error);
+    pub(crate) fn coordinates(
+        context: &'static str,
+        error: purrdf_validate::query::CoordinateInputError,
+    ) -> Self {
+        use purrdf_validate::query::CoordinateInputError;
+        let flag = match &error {
+            CoordinateInputError::Now(_) => "--now",
+            CoordinateInputError::EntropySeed(_) => "--entropy-seed",
+            _ => context,
+        };
+        Self::usage(Some(flag), error)
+    }
+
+    pub(crate) fn native(error: impl purrdf_hash::error::NativeError + 'static) -> Self {
+        Self::native_in("", error)
+    }
+
+    pub(crate) fn native_in(
+        context: &(impl fmt::Display + ?Sized),
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        let mut source = Some(&error as &(dyn std::error::Error + 'static));
         while let Some(current) = source {
             if let Some(cause) = current.downcast_ref::<purrdf::shapes::RecursionRefusal>() {
                 return Self::ShaclRecursion {
@@ -435,12 +516,17 @@ impl CliError {
             }
             source = current.source();
         }
-        match purrdf_validate::canonical::native_canonical_cause(error) {
+        match purrdf_validate::canonical::native_canonical_cause(&error) {
             Some(cause) => Self::Canonical {
                 message: format!("{context}{error}"),
                 cause: Box::new(cause.clone()),
             },
-            None => Self::Runtime(format!("{context}{error}")),
+            None => Self::retain(|m| {
+                Ok(Self::Native {
+                    context: m.format(context)?,
+                    cause: m.boxed(error)?,
+                })
+            }),
         }
     }
 }
@@ -465,40 +551,55 @@ purrdf_lex::variant_from!(CliError {
 /// cannot drift from flag to flag. It is a usage error (exit 2): nothing was read to
 /// discover it.
 pub(crate) fn argv_iri_refusal(
+    flag: &'static str,
+    iri: &str,
     value: &str,
-    error: &purrdf_iri::IriError,
+    error: purrdf_iri::IriError,
     relative_code: &str,
     relative_remedy: &str,
     detail: &str,
 ) -> CliError {
     let code = error.diagnostic_code();
-    if code == relative_code {
-        return CliError::Usage(format!("{value}: {code}: {relative_remedy}"));
-    }
-    CliError::Usage(format!("{value}: {code}: {detail}{error}"))
+    let message = if code == relative_code {
+        format!("{value}: {code}: {relative_remedy}")
+    } else {
+        format!("{value}: {code}: {detail}{error}")
+    };
+    let mut resident = purrdf_lex::allocation::Resident;
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+    memory
+        .string(iri)
+        .and_then(|iri| {
+            memory.boxed(error).map(|cause| CliError::ArgumentIri {
+                flag,
+                iri,
+                message,
+                cause,
+            })
+        })
+        .unwrap_or_else(|storage| CliError::Diagnostic(storage.into()))
 }
 
 // Every library failure the pipeline propagates with `?` is a runtime failure (exit 1)
-// carrying the library error's rendered message.
+// carrying the original error and its fields.
 purrdf_lex::variant_from!(CliError {
     Diagnostic(RdfDiagnostic),
     ShapeStorage(std::collections::TryReserveError)
 });
 purrdf_lex::variant_from!(CliError {
-    Runtime(
-        purrdf_rdf::ProjectionError,
-        purrdf_rdf::TransportError,
-        std::io::Error,
-        purrdf_sparql_results::Error,
-    ) as ToString::to_string
+    native(purrdf_rdf::ProjectionError),
+    native(purrdf_rdf::TransportError),
+    native(std::io::Error),
+    native(purrdf_sparql_results::Error),
 });
 
-purrdf_lex::variant_from!(impl [E] CliError where [E: fmt::Display] {
-    Runtime(EntailError<E>, purrdf_core::DatasetMaterializationError<E>) as ToString::to_string
+purrdf_lex::variant_from!(impl [E] CliError where [E: purrdf_hash::error::NativeError + 'static] {
+    native(EntailError<E>),native(purrdf_core::DatasetMaterializationError<E>)
 });
 
 impl purrdf_hash::error::StructuredError for CliError {
     purrdf_hash::error_visit! {
+        Entailment{message,usage,cause}=>"cli-entailment"{"message"=>Message(message),"usage"=>Boolean(*usage),"cause"=>Cause(cause.as_ref())},
         RuleCheck { path, message, cause } => "cli-rule-check" { "path" => Text(path), "message" => Message(message), "cause" => Cause(cause.as_ref()) },
         RuleEvaluation { context, cause } => "cli-rule-evaluation" { "context" => Text(context), "cause" => Cause(cause.as_ref()) },
         ShaclProfileRequest { id, cause } => "cli-shacl-profile-request" {
@@ -536,8 +637,16 @@ impl purrdf_hash::error::StructuredError for CliError {
         FileIdentity(cause) => "cli-file-identity" { "cause" => Cause(cause) },
         WordId(cause) => "cli-word-id" { "cause" => Cause(&**cause) },
         Fingerprint(cause) => "cli-fingerprint" { "cause" => Cause(cause) },
+        ArgumentIri{flag,iri,message,cause}=>"cli-argument-iri"{"flag"=>Code(flag),"iri"=>Iri(iri),"message"=>Message(message),"cause"=>Cause(cause.as_ref())},
+        Governor(cause) => "cli-governor" { "cause" => Cause(cause) },
+        NamedGraphs(cause) => "cli-named-graphs" { "cause" => Cause(cause) },
         Usage(message) => "cli-usage" { "message" => Message(message) },
+        NativeUsage { flag, cause } => "cli-native-usage" {
+            "flag" => Value(flag.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)),
+            "cause" => Cause(cause.as_ref()),
+        },
         AuthenticatedGtsPolicy(cause) => "cli-authenticated-gts-policy" { "cause" => Cause(cause) },
+        Native{context,cause}=>"cli-native"{"context"=>Text(context),"cause"=>Cause(cause.as_ref())},
         Runtime(message) => "cli-runtime" { "message" => Message(message) },
         Canonical { message, cause } => "cli-canonical" {
             "message" => Message(message),
@@ -575,6 +684,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn import_advice_retains_the_native_iri_and_exit_classification() {
+        let iri = "https://example.org/other";
+        let missing: EntailError = EntailError::UnresolvedImport(iri.to_owned());
+        let error = crate::report::import_refusal(missing);
+        assert_eq!(error.exit_code(), 1);
+        assert!(
+            error
+                .to_string()
+                .contains("--import https://example.org/other=FILE")
+        );
+        let native = purrdf_testkit::error_capture::Capture::read(&error).child("cause");
+        assert_eq!(native.code, "entailment-unresolved-import");
+        assert!(
+            matches!(native.field("iri"),purrdf_hash::error::ErrorValue::Iri(value) if value==iri)
+        );
+        let unused: EntailError = EntailError::UnreachedImport {
+            iris: vec![iri.to_owned()],
+            unanchored: vec![iri.to_owned()],
+        };
+        let error = crate::report::import_refusal(unused);
+        assert_eq!(error.exit_code(), 2);
+        assert_eq!(
+            purrdf_testkit::error_capture::Capture::read(&error)
+                .child("cause")
+                .code,
+            "entailment-unreached-import"
+        );
+    }
+    #[test]
     fn shapes_storage_refusal_keeps_the_original_message_and_runtime_exit() {
         use purrdf_lex::allocation::{CapacityError, CapacitySpace, StorageError};
         use purrdf_validate::ShapesError;
@@ -598,20 +736,30 @@ mod tests {
     fn an_argv_iri_refusal_names_the_flag_remedy_only_for_its_relative_code() {
         let relative = IriError::NonAbsoluteBase("rel".to_owned());
         let refusal = argv_iri_refusal(
+            "--flag",
+            "rel",
             "--flag `rel`",
-            &relative,
+            relative,
             "iri-non-absolute-base",
             "write it absolute",
             "detail: ",
         );
-        assert!(matches!(refusal, CliError::Usage(_)), "exit 2");
+        assert_eq!(refusal.exit_code(), 2);
+        let captured = purrdf_testkit::error_capture::Capture::read(&refusal);
+        assert_eq!(captured.child("cause").code, "iri-non-absolute-base");
+        assert!(matches!(
+            captured.field("flag"),
+            purrdf_hash::error::ErrorValue::Code("--flag")
+        ));
         assert_eq!(
             refusal.to_string(),
             "--flag `rel`: iri-non-absolute-base: write it absolute"
         );
         let other = argv_iri_refusal(
+            "--flag",
+            "",
             "--flag ``",
-            &IriError::Empty,
+            IriError::Empty,
             "iri-non-absolute-base",
             "write it absolute",
             "detail: ",

@@ -2206,7 +2206,7 @@ impl NativeSparqlEngine {
         checked_query_read(dataset, &publication, || {
             let options = publication.options(dataset, *options)?;
             let reporting = bounded_workspace::reserve_reporting(dataset)
-                .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?;
             let planning = reporting.execution();
             let admitted = AdmittedSubstitutions::requested_admitted(
                 request.substitutions,
@@ -2225,7 +2225,7 @@ impl NativeSparqlEngine {
             let governed = if governors.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
                 Some(
                     bounded_workspace::reserve_governed_reporting(dataset, governors)
-                        .map_err(bounded_workspace::AdmissionError::into_diagnostic)?,
+                        .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?,
                 )
             } else {
                 None
@@ -2280,7 +2280,7 @@ impl NativeSparqlEngine {
             let options = publication.options(dataset, *options)?;
             check_live_select(prepared, governors)?;
             let reporting = bounded_workspace::reserve_governed_reporting(dataset, governors)
-                .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?;
             let workspace = reporting.execution();
             let state = admit_live_select_state(governors, &workspace.capability())?;
             self.query_governed_prepared_admitted(
@@ -2348,14 +2348,13 @@ impl NativeSparqlEngine {
         let mut memory = purrdf_lex::allocation::Memory::new(&mut frame);
         check_plan_matches_registries_with_memory(prepared, options, &[], &mut memory)?;
         let refused = |refusal: crate::CallReadRefusal| {
-            EvaluationFailure::native_diagnostic(
-                "native-sparql-query-eval",
-                &refusal.reason(),
-                workspace,
+            refusal.into_diagnostic_admitted(workspace).map_or_else(
+                EvaluationFailure::Evaluation,
+                EvaluationFailure::RetainedDiagnostic,
             )
         };
         let shape = prepared.call_read_shape().map_err(refused)?;
-        shape.read_on_demand().map_err(refused)?;
+        let read = shape.one_call().map_err(refused)?;
         // What a `FILTER` over the call is evaluated in: this engine's own context
         // configuration (`Self::eval_ctx`), the query's base IRI, and `NOW()` read once,
         // here — every value the materialised lane's single context would carry.
@@ -2373,7 +2372,7 @@ impl NativeSparqlEngine {
             now: coordinates::now(options.now, workspace)?,
         };
         crate::property_fn_eval::open_call_cursor(
-            &shape,
+            read,
             options.property_functions(),
             filtering,
             options.candidate_scope,
@@ -2724,7 +2723,7 @@ impl NativeSparqlEngine {
             }
             let options = publication.options(dataset, *options)?;
             let reporting = bounded_workspace::reserve_reporting(dataset)
-                .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?;
             let workspace = reporting.execution();
             let admitted = AdmittedSubstitutions::requested_admitted(
                 request.substitutions,
@@ -3933,7 +3932,7 @@ impl NativeSparqlEngine {
             };
             let reporting = match bounded_workspace::reserve_reporting(dataset) {
                 Ok(reporting) => reporting,
-                Err(error) => return (Err(error.into_diagnostic().into()), None),
+                Err(error) => return (Err(error.into_diagnostic::<D>().into()), None),
             };
             let workspace = reporting.execution();
             let prepared = match self.prepare_for_admitted(
@@ -3949,7 +3948,10 @@ impl NativeSparqlEngine {
             let execution = match bounded_workspace::reserve_execution(dataset, workspace) {
                 Ok(execution) => execution,
                 Err(error) => {
-                    return (Err(error.into_diagnostic().into()), Some((reporting, None)));
+                    return (
+                        Err(error.into_diagnostic::<D>().into()),
+                        Some((reporting, None)),
+                    );
                 }
             };
             let governors = match stop {
@@ -4232,7 +4234,7 @@ impl NativeSparqlEngine {
         checked_query_read(dataset, &publication, || {
             let options = publication.options(dataset, *options)?;
             let reporting = bounded_workspace::reserve_reporting(dataset)
-                .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?;
             let workspace = reporting.execution();
             let admitted = AdmittedSubstitutions::requested_admitted(
                 request.substitutions,
@@ -5433,7 +5435,7 @@ impl NativeSparqlEngine {
         checked_query_read(dataset, &publication, || {
             let options = publication.options(dataset, *options)?;
             let reporting = bounded_workspace::reserve_reporting(dataset)
-                .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?;
             let workspace = reporting.execution();
             self.query_interned_input_admitted(
                 dataset, request, &options, source, answer, &workspace, visit,
@@ -5578,7 +5580,7 @@ impl NativeSparqlEngine {
             }
             let options = publication.options(dataset, *options)?;
             let reporting = bounded_workspace::reserve_reporting(dataset)
-                .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?;
             let workspace = reporting.execution();
             let admitted = RequestParameters::of_admitted(
                 Prebindings::Borrowed(request.substitutions),
@@ -5790,17 +5792,20 @@ fn live_select_budget(
     }
 }
 
-/// Render a source refusal with its fatal machine code.
-pub(crate) fn source_read_diagnostic(error: impl std::fmt::Display) -> RdfDiagnostic {
-    RdfDiagnostic::error(
-        "native-sparql-source-read",
-        crate::EvalError::source_read(error).to_string(),
-    )
+/// Keep the original provider failure with its bounded source message.
+fn source_read_diagnostic<D: DatasetView>(error: D::ReadError) -> RdfDiagnostic {
+    let cause = crate::interned::ProviderReadCause::of::<D>(error);
+    let error = crate::RetainedNativeFailure::error(
+        crate::NativeDiagnosticKind::SourceRead,
+        cause,
+        &crate::WorkspaceCapability::resident(),
+    );
+    EvaluationFailure::Evaluation(error).into_diagnostic()
 }
 
 /// Keep evaluator failures allocation-free until the operational checkpoint has
 /// had the first opportunity to publish its original typed cause.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum EvaluationFailure {
     /// Existing semantic diagnostic supplied by a caller or resident boundary.
     Diagnostic(RdfDiagnostic),
@@ -5994,7 +5999,7 @@ fn checked_query_read_with_permit<D: DatasetView, T, E: Into<EvaluationFailure>,
 ) -> Result<T, RdfDiagnostic> {
     let (evaluation, _permit) = dataset
         .checked_read(|_| evaluate())
-        .map_err(source_read_diagnostic)?;
+        .map_err(source_read_diagnostic::<D>)?;
     publication.finish(
         evaluation.map_err(|error| error.into().into_diagnostic()),
         |_| true,

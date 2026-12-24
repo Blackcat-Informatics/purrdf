@@ -14,7 +14,7 @@
 //! wrappers over it. The Python caller therefore sees the *same* diagnostics the
 //! Rust fidelity gate enforces, with no external RDF/SSSOM runtime.
 
-use pyo3::exceptions::PyValueError;
+use crate::py_store::presentation::native_value_error;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -96,7 +96,8 @@ fn validate_sssom(py: Python<'_>, text: &str) -> PyResult<Vec<Py<PyDict>>> {
 fn sssom_to_rdf(py: Python<'_>, text: &str) -> PyResult<String> {
     // Parse + RDF projection run detached (GIL released).
     py.detach(|| {
-        let set = sssom::parse_tsv(text).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let set = sssom::parse_tsv(text)
+            .map_err(|error| native_value_error(error.to_string(), &error))?;
         Ok(sssom::to_rdf(&set)
             .iter()
             .map(crate::turtle::emit_quad)
@@ -112,7 +113,8 @@ fn sssom_to_rdf(py: Python<'_>, text: &str) -> PyResult<String> {
 fn sssom_roundtrip_tsv(py: Python<'_>, text: &str) -> PyResult<String> {
     // Parse + canonical re-serialization run detached (GIL released).
     py.detach(|| {
-        let set = sssom::parse_tsv(text).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let set = sssom::parse_tsv(text)
+            .map_err(|error| native_value_error(error.to_string(), &error))?;
         Ok(sssom::serialize_tsv(&set))
     })
 }

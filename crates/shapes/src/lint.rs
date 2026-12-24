@@ -344,7 +344,8 @@ impl fmt::Display for MandatoryDiagnostic {
 #[derive(Debug, Clone)]
 pub struct LintReport {
     /// The loader's refusal, or `None` when it accepted the graph.
-    load_error: Option<String>,
+    load_error: Option<ShapesError>,
+    load_message: std::sync::OnceLock<String>,
     /// Every `shacl-shacl.ttl` result, in a deterministic order.
     shacl_shacl: Vec<ShaclShaclResult>,
     /// The call-site bindings, when the loader accepted the graph.
@@ -364,7 +365,14 @@ impl LintReport {
     /// The loader's refusal, or `None` when it accepted the graph.
     #[must_use]
     pub fn load_error(&self) -> Option<&str> {
-        self.load_error.as_deref()
+        let error = self.load_cause()?;
+        Some(self.load_message.get_or_init(|| error.to_string()).as_str())
+    }
+
+    /// The original load refusal, including the declaration or parser cause.
+    #[must_use]
+    pub const fn load_cause(&self) -> Option<&ShapesError> {
+        self.load_error.as_ref()
     }
 
     /// Every `shacl-shacl.ttl` result, superseded ones included, ordered by component,
@@ -471,7 +479,7 @@ impl LintReport {
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = String::new();
-        match &self.load_error {
+        match self.load_error() {
             None => out.push_str("load accepted\n"),
             Some(error) => {
                 out.push_str("load refused\n");
@@ -582,7 +590,7 @@ impl LintReport {
 /// # Errors
 ///
 /// [`ShapesError::Imports`] when the shapes graph's `owl:imports` closure is not in hand
-/// or `imports` cannot be used (see the [module documentation](self)); otherwise only when
+/// or `imports` cannot be used (see the [module documentation](self)), storage fails or
 /// the vendored `shacl-shacl.ttl` itself fails to load or to validate — an internal defect,
 /// never a verdict about `dataset`.
 pub fn lint(
@@ -613,7 +621,7 @@ pub fn lint(
         shapes_graph,
     ) {
         Err(error @ ShapesError::Storage(_)) => return Err(error),
-        result => result.map_err(|error| error.to_string()),
+        result => result,
     };
     let oracle = shacl_shacl()?;
     let report = validate_dataset_as_document(dataset, &oracle)
@@ -673,11 +681,15 @@ pub fn lint(
                 shapes
                     .function_resolution()
                     .map(|functions| (alternatives, functions))
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| match error {
+                        crate::PreparationRefusal::Storage(cause) => ShapesError::Storage(cause),
+                        other => ShapesError::Preparation(other),
+                    })
             }) {
                 Ok((alternatives, functions)) => {
                     (None, Some(functions), Some(alternatives), Some(unexecuted))
                 }
+                Err(error @ ShapesError::Storage(_)) => return Err(error),
                 Err(error) => (Some(error), None, None, None),
             }
         }
@@ -685,6 +697,7 @@ pub fn lint(
     };
     Ok(LintReport {
         load_error,
+        load_message: std::sync::OnceLock::new(),
         shacl_shacl,
         functions,
         alternatives,

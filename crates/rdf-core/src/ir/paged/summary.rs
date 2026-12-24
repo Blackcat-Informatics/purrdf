@@ -38,6 +38,7 @@ use std::fmt;
 use purrdf_hash::mix::{GOLDEN_GAMMA, splitmix64_finalize};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
+use super::PageSummaryField;
 use crate::ir::pack::bits::IntVector;
 
 use crate::ir::{RdfDataset, TermId};
@@ -58,42 +59,78 @@ pub(crate) enum PageStream {
     Annotation,
 }
 
-/// Why a page could not be summarized: it named something its own frozen tables do
-/// not contain, so no honest set of counts exists for it.
-///
-/// Sealing runs on provider-supplied content — including, in
-/// [`PagedDataset::verify_parts`](super::PagedDataset::verify_parts), content whose
-/// whole purpose is to be certified BEFORE it is trusted — so this is a typed
-/// refusal, never a panic. Every caller maps it onto the typed error of its own
-/// surface (`PagedFreezeError::SummaryDrift`, `PageFault::invalid_data`, or
-/// `PagedQueryError::InvalidData`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SummaryDefect {
-    /// The diagnostic sentence, already naming the offending row.
-    message: String,
+/// A page cannot be summarized because a row refers outside its frozen tables
+/// or because the summary could not obtain storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PageSummaryError {
+    /// A local term index exceeds the page dictionary.
+    Term {
+        /// Row stream and term position.
+        position: &'static str,
+        /// Zero-based local index in the row.
+        index: usize,
+        /// Number of local terms.
+        terms: usize,
+    },
+    /// A quad names an undeclared graph.
+    Graph {
+        /// Local graph identifier.
+        graph: TermId,
+    },
+    /// Storage for the content identity was refused.
+    IdentityStorage(StorageError),
+    /// The provider supplied different content with the same summary.
+    IdentityMismatch {
+        /// Content identity at sealing.
+        expected: purrdf_hash::hex::Digest32,
+        /// Identity of the materialized page.
+        actual: purrdf_hash::hex::Digest32,
+    },
+    /// The summary could not reserve its storage.
+    Storage(StorageError),
 }
 
-impl fmt::Display for SummaryDefect {
-    /// Writes the diagnostic sentence [`SummaryDefect::message`] already carries,
-    /// verbatim — the type never needs formatting beyond that one prepared string.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+purrdf_lex::variant_from!(PageSummaryError { Storage(StorageError) });
+purrdf_hash::error_sources!(PageSummaryError, patterns Self::Storage(cause)|Self::IdentityStorage(cause)=>cause,);
+
+impl purrdf_hash::error::StructuredError for PageSummaryError {
+    purrdf_hash::error_visit! {
+        Term { position, index, terms } => "page-summary-term" {
+            "position" => Code(position), "index" => Unsigned(*index as u128), "terms" => Unsigned(*terms as u128),
+        },
+        Graph { graph } => "page-summary-graph" { "graph" => Unsigned(graph.index() as u128) },
+        IdentityMismatch { expected, actual } => "page-summary-identity-mismatch" {
+            "expected" => Record(expected), "actual" => Record(actual),
+        },
+        IdentityStorage(cause) => "page-summary-identity-storage" { "cause" => Cause(cause) },
+        Storage(cause) => "page-summary-storage" { "cause" => Cause(cause) },
     }
 }
 
-/// Physical storage refusal is distinct from invalid page contents.
-#[derive(Debug)]
-pub(crate) enum SummarySealError {
-    Contents(SummaryDefect),
-    Storage(StorageError),
-}
-purrdf_lex::variant_from!(SummarySealError { Contents(SummaryDefect), Storage(StorageError) });
-
-impl fmt::Display for SummarySealError {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Display for PageSummaryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Contents(error) => error.fmt(output),
-            Self::Storage(error) => error.fmt(output),
+            Self::Term {
+                position,
+                index,
+                terms,
+            } => write!(
+                f,
+                "page_summary: a {position} names local term index {index}, which is outside the \
+                 page's own term table of {terms} terms"
+            ),
+            Self::Graph { graph } => write!(
+                f,
+                "page_summary: quad graph {graph:?} is not in the page's own \
+             RdfDataset::named_graphs() list — a frozen dataset's graph slots must all be known \
+             graphs"
+            ),
+            Self::IdentityMismatch { .. } => {
+                f.write_str("page content identity changed after sealing")
+            }
+            Self::IdentityStorage(error) => write!(f, "page content identity: {error}"),
+            Self::Storage(error) => error.fmt(f),
         }
     }
 }
@@ -219,10 +256,10 @@ impl PageCounts {
     /// `page.annotation_quads()`, plus `page.named_graphs()`.
     ///
     /// Every lookup into a scratch array is CHECKED and refuses with a
-    /// [`SummaryDefect`] rather than panicking: `page` arrives from a
+    /// [`PageSummaryError`] rather than panicking: `page` arrives from a
     /// [`PageProvider`](super::PageProvider), and the one entry point whose whole
     /// purpose is certifying content it does not trust must return a typed refusal.
-    fn accumulate(page: &RdfDataset) -> Result<Self, SummarySealError> {
+    fn accumulate(page: &RdfDataset) -> Result<Self, PageSummaryError> {
         let term_count = page.term_count();
         let graphs: Box<[TermId]> = page.named_graphs().collect();
 
@@ -385,20 +422,22 @@ impl PageCounts {
     }
 }
 
-/// Increment `scratch[term.index()]`, refusing with a [`SummaryDefect`] when the row
+/// Increment `scratch[term.index()]`, refusing with a [`PageSummaryError`] when the row
 /// names a term outside the page's own dense term table. Structurally unreachable for
 /// a builder-frozen [`RdfDataset`]; typed rather than panicking because the input is
 /// provider-supplied.
 #[inline]
-fn bump_term(scratch: &mut [u64], term: TermId, position: &str) -> Result<(), SummaryDefect> {
+fn bump_term(
+    scratch: &mut [u64],
+    term: TermId,
+    position: &'static str,
+) -> Result<(), PageSummaryError> {
     let index = term.index();
     let Some(slot) = scratch.get_mut(index) else {
-        return Err(SummaryDefect {
-            message: format!(
-                "page_summary: a {position} names local term index {index}, which is outside the \
-                 page's own term table of {} terms",
-                scratch.len()
-            ),
+        return Err(PageSummaryError::Term {
+            position,
+            index,
+            terms: scratch.len(),
         });
     };
     *slot += 1;
@@ -406,7 +445,7 @@ fn bump_term(scratch: &mut [u64], term: TermId, position: &str) -> Result<(), Su
 }
 
 /// Locate `g` in the page's own ascending named-graph list, refusing with a
-/// [`SummaryDefect`] when it is absent.
+/// [`PageSummaryError`] when it is absent.
 ///
 /// Structurally unreachable for a builder-frozen [`RdfDataset`] — a frozen dataset's
 /// graph slots are all declared graphs — but this runs on provider-supplied content
@@ -414,14 +453,10 @@ fn bump_term(scratch: &mut [u64], term: TermId, position: &str) -> Result<(), Su
 /// entry point whose purpose is certifying input it does not trust, so it refuses with
 /// a typed error instead of aborting the process.
 #[inline]
-fn graph_index(graphs: &[TermId], g: TermId) -> Result<usize, SummaryDefect> {
-    graphs.binary_search(&g).map_err(|_| SummaryDefect {
-        message: format!(
-            "page_summary: quad graph {g:?} is not in the page's own \
-             RdfDataset::named_graphs() list — a frozen dataset's graph slots must all be known \
-             graphs"
-        ),
-    })
+fn graph_index(graphs: &[TermId], g: TermId) -> Result<usize, PageSummaryError> {
+    graphs
+        .binary_search(&g)
+        .map_err(|_| PageSummaryError::Graph { graph: g })
 }
 
 /// A frozen page's exact base-quad, reifier-row, and annotation-row occurrence
@@ -499,6 +534,25 @@ fn count_at(vector: &IntVector, term: TermId) -> u64 {
 }
 
 impl PageSummary {
+    pub(super) fn verify_identity(&self, page: &RdfDataset) -> Result<(), PageSummaryError> {
+        let actual = page
+            .frozen_snapshot_identity()
+            .map_err(PageSummaryError::IdentityStorage)?;
+        self.check_identity(actual)
+    }
+    pub(super) fn check_identity(
+        &self,
+        actual: purrdf_hash::hex::Digest32,
+    ) -> Result<(), PageSummaryError> {
+        if actual != self.snapshot_identity {
+            return Err(PageSummaryError::IdentityMismatch {
+                expected: self.snapshot_identity,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
     /// Seal `page`'s exact per-term and per-graph row counts — the ONLY producer of
     /// a `PageSummary`.
     ///
@@ -510,7 +564,7 @@ impl PageSummary {
     ///
     /// # Errors
     ///
-    /// [`SummaryDefect`] if a row names a term or a named graph the page's own frozen
+    /// [`PageSummaryError`] if a row names a term or a named graph the page's own frozen
     /// tables do not contain, or a storage refusal while copying sealed metadata.
     ///
     /// # Panics
@@ -518,7 +572,7 @@ impl PageSummary {
     /// Panics (via `assert_eq!`) if the accumulated per-term or per-graph counts do
     /// not reconcile against `page`'s own totals — a broken-invariant bug in this
     /// crate's accumulation loop, unreachable for a validly frozen `page`.
-    pub(crate) fn seal(page: &RdfDataset) -> Result<Self, SummarySealError> {
+    pub(crate) fn seal(page: &RdfDataset) -> Result<Self, PageSummaryError> {
         let counts = PageCounts::accumulate(page)?;
         let mut admission = Resident;
         let mut memory = Memory::new(&mut admission);
@@ -531,7 +585,9 @@ impl PageSummary {
             std::borrow::Cow::Owned(source) => source,
         };
         Ok(Self {
-            snapshot_identity: page.frozen_snapshot_identity()?,
+            snapshot_identity: page
+                .frozen_snapshot_identity()
+                .map_err(PageSummaryError::IdentityStorage)?,
             intervals: [
                 crate::annotation_range::seal_intervals(page, page.quads())?,
                 crate::annotation_range::seal_intervals(page, page.annotation_quads())?,
@@ -565,8 +621,8 @@ impl PageSummary {
     ///
     /// # Errors
     ///
-    /// [`SummaryDefect`], exactly as [`seal`](Self::seal).
-    pub(crate) fn digest_of(page: &RdfDataset) -> Result<u64, SummarySealError> {
+    /// [`PageSummaryError`], exactly as [`seal`](Self::seal).
+    pub(crate) fn digest_of(page: &RdfDataset) -> Result<u64, PageSummaryError> {
         let counts = PageCounts::accumulate(page)?;
         let mut resident = Resident;
         page.with_prepared_statistics(&mut Memory::new(&mut resident), |statistics, _| {
@@ -583,7 +639,7 @@ impl PageSummary {
     }
 
     /// The name of the first field on which this summary disagrees with `other`, in
-    /// the summary's own declaration order, or `None` when every field agrees.
+    /// the summary's structural fields. Content identity is checked separately.
     ///
     /// This is the diagnostic half of certification: the digest says THAT a page
     /// drifted, and this says WHERE. Used by the explicitly-paid
@@ -591,48 +647,53 @@ impl PageSummary {
     /// has already re-derived the whole summary and can afford the field-by-field
     /// walk.
     #[must_use]
-    pub(crate) fn first_disagreeing_field(&self, other: &Self) -> Option<&'static str> {
+    pub(crate) fn first_disagreeing_field(&self, other: &Self) -> Option<PageSummaryField> {
         // Report the specific structural drift before the encompassing identity:
         // any content change also changes that identity, obscuring useful fields.
-        let checks: [(&'static str, bool); 15] = [
-            ("graphs", self.graphs == other.graphs),
-            ("subject", self.subject == other.subject),
-            ("predicate", self.predicate == other.predicate),
-            ("object", self.object == other.object),
-            ("reifier", self.reifier == other.reifier),
-            ("annotation", self.annotation == other.annotation),
+        let checks: [(PageSummaryField, bool); 14] = [
+            (PageSummaryField::Graphs, self.graphs == other.graphs),
+            (PageSummaryField::Subject, self.subject == other.subject),
             (
-                "graph_base_rows",
+                PageSummaryField::Predicate,
+                self.predicate == other.predicate,
+            ),
+            (PageSummaryField::Object, self.object == other.object),
+            (PageSummaryField::Reifier, self.reifier == other.reifier),
+            (
+                PageSummaryField::Annotation,
+                self.annotation == other.annotation,
+            ),
+            (
+                PageSummaryField::GraphBaseRows,
                 self.graph_base_rows == other.graph_base_rows,
             ),
             (
-                "graph_reifier_rows",
+                PageSummaryField::GraphReifierRows,
                 self.graph_reifier_rows == other.graph_reifier_rows,
             ),
             (
-                "graph_annotation_rows",
+                PageSummaryField::GraphAnnotationRows,
                 self.graph_annotation_rows == other.graph_annotation_rows,
             ),
             (
-                "default_base_rows",
+                PageSummaryField::DefaultBaseRows,
                 self.default_base_rows == other.default_base_rows,
             ),
             (
-                "default_reifier_rows",
+                PageSummaryField::DefaultReifierRows,
                 self.default_reifier_rows == other.default_reifier_rows,
             ),
             (
-                "default_annotation_rows",
+                PageSummaryField::DefaultAnnotationRows,
                 self.default_annotation_rows == other.default_annotation_rows,
             ),
-            ("statistics", self.statistics == other.statistics),
             (
-                "annotation value intervals",
-                self.intervals == other.intervals,
+                PageSummaryField::Statistics,
+                self.statistics == other.statistics,
             ),
             (
-                "snapshot content identity",
-                self.snapshot_identity == other.snapshot_identity,
+                PageSummaryField::AnnotationValueIntervals,
+                self.intervals == other.intervals,
             ),
         ];
         checks
@@ -731,8 +792,37 @@ mod tests {
     use purrdf_lex::allocation::{Memory, Resident};
     use std::sync::Arc;
 
-    use super::{PageCounts, PageStream, PageSummary};
+    use super::{PageCounts, PageStream, PageSummary, PageSummaryField};
     use crate::ir::{RdfDataset, RdfDatasetBuilder, TermId};
+
+    #[test]
+    fn invalid_summary_rows_keep_the_local_position_and_graph() {
+        use crate::{PageFault, PageId, PagedQueryError};
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_testkit::error_capture::Capture;
+        let graph = TermId::from_index(1).unwrap();
+        let mut counts = [0, 0];
+        super::bump_term(&mut counts, graph, "base-quad subject").unwrap();
+        let defect = super::bump_term(&mut counts[..1], graph, "base-quad subject").unwrap_err();
+        let query = PagedQueryError::from(PageFault::summary(PageId(3), defect));
+        let value = Capture::read(&query).child("cause");
+        assert!(matches!(
+            value.field("position"),
+            ErrorValue::Code("base-quad subject")
+        ));
+        assert!(matches!(value.field("index"), ErrorValue::Unsigned(1)));
+        assert!(matches!(value.field("terms"), ErrorValue::Unsigned(1)));
+        assert_eq!(super::graph_index(&[graph], graph), Ok(0));
+        let defect = super::graph_index(&[], graph).unwrap_err();
+        let fault = PageFault::summary(PageId(3), defect);
+        assert!(matches!(
+            Capture::read(&fault)
+                .child("kind")
+                .child("cause")
+                .field("graph"),
+            ErrorValue::Unsigned(1)
+        ));
+    }
 
     /// Build ONE fixture exercising every shape `PageSummary::seal` must handle, then
     /// assert every accessor against an INDEPENDENTLY hand-computed expected value
@@ -917,7 +1007,7 @@ mod tests {
         );
         assert_eq!(
             honest.first_disagreeing_field(&drifted),
-            Some("graph_base_rows"),
+            Some(PageSummaryField::GraphBaseRows),
             "and the paid pass names the field that moved"
         );
     }
@@ -949,7 +1039,10 @@ mod tests {
         let changed = build(true);
         let sealed = PageSummary::seal(&original).unwrap();
         let drifted = PageSummary::seal(&changed).unwrap();
-        assert_eq!(sealed.first_disagreeing_field(&drifted), Some("statistics"));
+        assert_eq!(
+            sealed.first_disagreeing_field(&drifted),
+            Some(PageSummaryField::Statistics)
+        );
         assert_ne!(sealed.digest(), drifted.digest());
         assert_eq!(sealed.digest(), PageSummary::digest_of(&original).unwrap());
         assert_eq!(drifted.digest(), PageSummary::digest_of(&changed).unwrap());

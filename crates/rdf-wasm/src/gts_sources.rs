@@ -481,7 +481,7 @@ impl GtsSourceProbe {
         };
         let inner = match resolved {
             Ok(probe) => Probe::Terms(terms.inner.try_clone().map_err(gts_error_to_js)?, probe),
-            Err(family) => Probe::Unbound(family),
+            Err(error) => Probe::Unbound(error.family),
         };
         Ok(Self { inner })
     }
