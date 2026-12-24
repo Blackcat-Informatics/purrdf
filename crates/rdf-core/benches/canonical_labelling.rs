@@ -25,13 +25,29 @@
 //! and the allocation counts of the lowering and of the labelling.
 //! The ground payload row isolates a large encoded line sequence without
 //! blank node search.
+//!
+//! The report ends with two dataset-view rows of 51,153 quads each, labelled
+//! through `label_view_with_capacity` with unlimited capacity and credit; the
+//! dataset is built outside the measured window, and the scale variable leaves
+//! both sizes alone. `view_repeated_terms` has few top components holding many
+//! lines: every other quad is about one of two blank nodes in a named graph,
+//! the rest have distinct IRI subjects, one in sixteen of them in that graph,
+//! over eight predicates, IRI objects from a pool and, in one quad of three, a
+//! plain literal. `view_small_components` has many small top components: 17,051
+//! blank nodes, each the subject of three quads, one of them with a literal that
+//! makes its component distinct. Each prints the lowered lines, blank nodes,
+//! walked units, size, weight, credit spent and the allocation counts and bytes
+//! of the call.
 
 use std::hint::black_box;
+use std::sync::Arc;
 
 use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::canonical_labelling::{
-    Limit, Line, Scope, Term, admit, label, label_reference, label_view, lines_of_view,
+    LabellingCapacity, Limit, Line, Scope, Term, admit, label, label_reference, label_view,
+    label_view_with_capacity, lines_of_view,
 };
+use purrdf_core::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId};
 use purrdf_testkit::bench::counter::{CountRows, CountWork, run_count_rows};
 use purrdf_xsd::datatype::XSD_STRING;
 
@@ -349,6 +365,123 @@ fn measure_chain(n: usize) {
     );
 }
 
+/// The quads of each dataset-view row.
+const VIEW_ROWS: usize = 51_153;
+/// The IRI objects the dataset-view rows draw from: more than one hub takes
+/// under one predicate, so every quad of a hub has its own object.
+const VIEW_OBJECTS: usize = 1_103;
+
+fn view_iri(builder: &mut RdfDatasetBuilder, local: &str) -> TermId {
+    builder
+        .intern_iri(&format!("https://example.org/{local}"))
+        .expect("interns")
+}
+
+fn view_blank(builder: &mut RdfDatasetBuilder, label: &str) -> TermId {
+    builder
+        .intern_blank(label, BlankScope::DEFAULT)
+        .expect("interns")
+}
+
+fn view_literal(builder: &mut RdfDatasetBuilder, lexical: String) -> TermId {
+    builder
+        .intern_literal(RdfLiteral::simple(lexical))
+        .expect("interns")
+}
+
+fn view_terms(builder: &mut RdfDatasetBuilder, prefix: &str, count: usize) -> Vec<TermId> {
+    (0..count)
+        .map(|i| view_iri(builder, &format!("{prefix}{i}")))
+        .collect()
+}
+
+fn view_repeated_terms(rows: usize) -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let predicates = view_terms(&mut b, "p", 8);
+    let objects = view_terms(&mut b, "o", VIEW_OBJECTS);
+    let graph = view_iri(&mut b, "g");
+    let hubs = [view_blank(&mut b, "h0"), view_blank(&mut b, "h1")];
+    // The IRI objects each hub and predicate already holds.
+    let mut held = [[0usize; 8]; 2];
+    for row in 0..rows {
+        let pair = row / 2;
+        let is_hub = row % 2 == 0;
+        let hub = pair % 2;
+        let predicate = if is_hub { (pair / 2) % 8 } else { pair % 8 };
+        let object = if pair % 3 == 2 {
+            view_literal(&mut b, format!("v{row}"))
+        } else if is_hub {
+            let next = held[hub][predicate];
+            held[hub][predicate] += 1;
+            objects[next]
+        } else {
+            objects[pair % VIEW_OBJECTS]
+        };
+        let (subject, g) = if is_hub {
+            (hubs[hub], Some(graph))
+        } else {
+            let subject = view_iri(&mut b, &format!("s{row}"));
+            (subject, (pair % 16 == 0).then_some(graph))
+        };
+        b.push_quad(subject, predicates[predicate], object, g)
+            .expect("pushes");
+    }
+    b.freeze().expect("freezes")
+}
+
+fn view_small_components(rows: usize) -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let predicates = view_terms(&mut b, "p", 8);
+    let objects = view_terms(&mut b, "o", VIEW_OBJECTS);
+    let graph = view_iri(&mut b, "g");
+    for node in 0..rows / 3 {
+        let subject = view_blank(&mut b, &format!("b{node}"));
+        let g = (node % 2 == 0).then_some(graph);
+        for row in node * 3..node * 3 + 3 {
+            let object = if row % 3 == 0 {
+                view_literal(&mut b, format!("c{node}"))
+            } else {
+                objects[row % VIEW_OBJECTS]
+            };
+            b.push_quad(subject, predicates[row % 8], object, g)
+                .expect("pushes");
+        }
+    }
+    b.freeze().expect("freezes")
+}
+
+fn measure_view(name: &str, view: &RdfDataset) {
+    let rows = view.quad_count();
+    assert_eq!(rows, VIEW_ROWS, "{name}: every quad is distinct");
+    let mut capacity = LabellingCapacity::new(u64::MAX, u64::MAX).with_credit(u64::MAX, None);
+    let window = WholeProcessWindow::open();
+    let result = black_box(label_view_with_capacity(
+        black_box(view),
+        &[],
+        Scope::Dataset,
+        Limit::ENGINE,
+        None,
+        &mut capacity,
+    ));
+    let measured = window.close();
+    let labelling = result.expect("the view is labelled");
+    let credit_spent = u64::MAX - capacity.remaining_credit().expect("the read has a credit");
+    println!(
+        "[canonical_labelling] {name}: rows={rows} lines={} nodes={} walked_units={} size={} \
+         weight={} credit_spent={credit_spent} allocations={} requested_bytes={} \
+         retained_bytes={} peak_working_bytes={}",
+        labelling.lines().len(),
+        labelling.lines().blank_nodes(),
+        labelling.walked_units(),
+        labelling.size(),
+        labelling.weight(),
+        measured.allocations,
+        measured.requested_bytes,
+        measured.retained_bytes,
+        measured.peak_working_bytes,
+    );
+}
+
 fn main() {
     if std::env::args().any(|arg| arg == "--counts" || arg == "--child") {
         run_count_rows(
@@ -375,4 +508,6 @@ fn main() {
     for n in [1_000, 10_000] {
         measure_chain(n);
     }
+    measure_view("view_repeated_terms", &view_repeated_terms(VIEW_ROWS));
+    measure_view("view_small_components", &view_small_components(VIEW_ROWS));
 }

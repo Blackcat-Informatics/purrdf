@@ -240,7 +240,7 @@ impl Walk {
 /// # Errors
 /// What `before` returns.
 pub(crate) fn twin_tests(
-    twin: &TwinTest,
+    twin: &TwinTest<'_>,
     set: &LineSet,
     comp: &Comp,
     tw: &mut Classes,
@@ -435,7 +435,7 @@ impl Witnesses {
 pub(crate) fn carries(
     set: &LineSet,
     comp: &Comp,
-    twin: &TwinTest,
+    twin: &TwinTest<'_>,
     lines: &[usize],
     free: impl Fn(usize) -> bool,
     in_target: impl Fn(usize) -> bool,

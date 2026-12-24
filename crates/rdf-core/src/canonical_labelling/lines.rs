@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 
-use crate::FastMap;
+use crate::FastSet;
 use crate::hash::{hash_of, table::HashTable};
 
 /// The tag of an IRI leaf.
@@ -327,23 +327,44 @@ impl LineSet {
         right: usize,
         position: impl Fn(usize) -> u64 + Copy,
     ) -> Ordering {
+        self.cmp_encoded(left, right, |node| Leaf::Fixed(position(node)))
+    }
+
+    /// Compare the encodings with every leaf free without building either
+    /// line.
+    pub(super) fn cmp_free(&self, left: usize, right: usize) -> Ordering {
+        self.cmp_encoded(left, right, |_| Leaf::Free)
+    }
+
+    /// Compare the encodings of two lines under `leaf` as their bytes compare,
+    /// without building either line.
+    fn cmp_encoded(
+        &self,
+        left: usize,
+        right: usize,
+        leaf: impl Fn(usize) -> Leaf + Copy,
+    ) -> Ordering {
         let mut left = self.lines[left].as_ref();
         let mut right = self.lines[right].as_ref();
-        // Equal tokens end at the same byte boundary. The common case of
-        // different interned leaves compares their bytes in that same slot.
+        // Equal tokens end at the same byte boundary, and so do two blank
+        // leaves that `leaf` encodes alike. The common case of different
+        // interned leaves compares their bytes in that same slot.
         while let (Some((&a, a_tail)), Some((&b, b_tail))) =
             (left.split_first(), right.split_first())
         {
             if a != b {
-                let (Tok::Const(a), Tok::Const(b)) = (a, b) else {
-                    break;
-                };
-                let (a, b) = (&self.consts[a], &self.consts[b]);
-                let prefix = a.len().min(b.len());
-                match a[..prefix].cmp(&b[..prefix]) {
-                    Ordering::Equal if a.len() == b.len() => {}
-                    Ordering::Equal => break,
-                    order => return order,
+                match (a, b) {
+                    (Tok::Const(a), Tok::Const(b)) => {
+                        let (a, b) = (&self.consts[a], &self.consts[b]);
+                        let prefix = a.len().min(b.len());
+                        match a[..prefix].cmp(&b[..prefix]) {
+                            Ordering::Equal if a.len() == b.len() => {}
+                            Ordering::Equal => break,
+                            order => return order,
+                        }
+                    }
+                    (Tok::Blank(a), Tok::Blank(b)) if leaf(a) == leaf(b) => {}
+                    _ => break,
                 }
             }
             left = a_tail;
@@ -352,7 +373,8 @@ impl LineSet {
         // A strict token prefix does not decide the order of the full
         // sequences. Compare the remaining bytes across chunk boundaries.
         let chunk = |&token: &Tok| {
-            encoded_token(&self.consts, token, &mut |node| Leaf::Fixed(position(node)))
+            let mut leaf = leaf;
+            encoded_token(&self.consts, token, &mut leaf)
         };
         compare_chunks(left.iter().map(chunk), right.iter().map(chunk))
     }
@@ -489,6 +511,49 @@ fn fixed_order_compares_flattened_bytes_across_chunk_boundaries() {
     assert_eq!(compare(abx, az), Ordering::Less);
 }
 
+#[cfg(test)]
+#[test]
+fn free_order_is_the_order_of_the_built_encodings() {
+    let consts: [&[u8]; 6] = [b"a", b"ab", b"b", b"", &[TAG_FREE], &[TAG_FREE, 0]];
+    // Lines that differ only in their blank nodes, a constant whose bytes are
+    // the free tag, a line that is a prefix of another, an empty constant and
+    // the two word tokens.
+    let lines: [&[Tok]; 11] = [
+        &[Tok::Tag(1), Tok::Blank(0), Tok::Const(0)],
+        &[Tok::Tag(1), Tok::Blank(1), Tok::Const(0)],
+        &[Tok::Tag(1), Tok::Blank(1), Tok::Const(1)],
+        &[Tok::Tag(1), Tok::Const(4), Tok::Const(0)],
+        &[Tok::Tag(1), Tok::Const(5), Tok::Blank(0)],
+        &[Tok::Tag(1), Tok::Blank(0), Tok::Count(0)],
+        &[Tok::Tag(1), Tok::Blank(0)],
+        &[Tok::Tag(1), Tok::Blank(1), Tok::Const(3)],
+        &[Tok::Tag(1), Tok::Const(2), Tok::Blank(0)],
+        &[Tok::Tag(2), Tok::Len(1), Tok::Blank(1)],
+        &[Tok::Tag(2), Tok::Count(1), Tok::Blank(0)],
+    ];
+    let set = LineSet {
+        consts: consts.iter().map(|bytes| Box::from(*bytes)).collect(),
+        nodes: vec![Box::from(&b"x"[..]), Box::from(&b"y"[..])],
+        lines: lines.iter().map(|line| Box::from(*line)).collect(),
+    };
+    let built: Vec<Vec<u8>> = (0..lines.len())
+        .map(|line| {
+            let mut out = Vec::new();
+            set.encode(line, |_| Leaf::Free, &mut out);
+            out
+        })
+        .collect();
+    for a in 0..lines.len() {
+        for b in 0..lines.len() {
+            assert_eq!(
+                set.cmp_free(a, b),
+                built[a].cmp(&built[b]),
+                "lines {a} and {b}"
+            );
+        }
+    }
+}
+
 fn encoded_token<'a>(
     consts: &'a [Box<[u8]>],
     token: Tok,
@@ -521,10 +586,18 @@ pub(crate) fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 
 /// The encoding of an IRI leaf.
 pub(crate) fn iri_encoding(value: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(9 + value.len());
-    out.push(TAG_IRI);
-    push_bytes(&mut out, value);
+    let mut out = Vec::new();
+    iri_encoding_into(value, &mut out);
     out
+}
+
+/// Replace the contents of `out` with the encoding of an IRI leaf. A caller
+/// that encodes many leaves keeps one buffer.
+pub(crate) fn iri_encoding_into(value: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(9 + value.len());
+    out.push(TAG_IRI);
+    push_bytes(out, value);
 }
 
 /// The encoding of a literal leaf.
@@ -534,20 +607,35 @@ pub(crate) fn literal_encoding(
     language: Option<&[u8]>,
     direction: Option<Direction>,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(
+    let mut out = Vec::new();
+    literal_encoding_into(lexical, datatype, language, direction, &mut out);
+    out
+}
+
+/// Replace the contents of `out` with the encoding of a literal leaf. A
+/// caller that encodes many leaves keeps one buffer.
+pub(crate) fn literal_encoding_into(
+    lexical: &[u8],
+    datatype: &[u8],
+    language: Option<&[u8]>,
+    direction: Option<Direction>,
+    out: &mut Vec<u8>,
+) {
+    out.clear();
+    out.reserve(
         19 + lexical.len()
             + datatype.len()
             + language.map_or(0, |s| 8 + s.len())
             + usize::from(direction.is_some()),
     );
     out.push(TAG_LITERAL);
-    push_bytes(&mut out, lexical);
-    push_bytes(&mut out, datatype);
+    push_bytes(out, lexical);
+    push_bytes(out, datatype);
     match language {
         None => out.push(TAG_ABSENT),
         Some(language) => {
             out.push(TAG_PRESENT);
-            push_bytes(&mut out, language);
+            push_bytes(out, language);
         }
     }
     match direction {
@@ -560,7 +648,6 @@ pub(crate) fn literal_encoding(
             });
         }
     }
-    out
 }
 
 /// Interns constants and blank nodes while lines are admitted.
@@ -673,9 +760,8 @@ impl Interner {
         out.push(Tok::Len(terms as u64));
     }
 
-    /// The tokens of `line`.
-    pub(crate) fn line(&mut self, line: &Line) -> Vec<Tok> {
-        let mut out = Vec::new();
+    /// Append the tokens of `line` to `out`.
+    pub(crate) fn line(&mut self, line: &Line, out: &mut Vec<Tok>) {
         match line {
             Line::Quad {
                 subject,
@@ -684,10 +770,10 @@ impl Interner {
                 graph,
             } => {
                 out.push(Tok::Tag(Kind::Quad as u8));
-                self.term(subject, &mut out);
-                self.term(predicate, &mut out);
-                self.term(object, &mut out);
-                self.graph(graph.as_ref(), &mut out);
+                self.term(subject, out);
+                self.term(predicate, out);
+                self.term(object, out);
+                self.graph(graph.as_ref(), out);
             }
             Line::ReifierBinding {
                 reifier,
@@ -695,9 +781,9 @@ impl Interner {
                 graph,
             } => {
                 out.push(Tok::Tag(Kind::ReifierBinding as u8));
-                self.term(reifier, &mut out);
-                self.term(triple, &mut out);
-                self.graph(graph.as_ref(), &mut out);
+                self.term(reifier, out);
+                self.term(triple, out);
+                self.graph(graph.as_ref(), out);
             }
             Line::Annotation {
                 count,
@@ -708,23 +794,22 @@ impl Interner {
             } => {
                 out.push(Tok::Tag(Kind::Annotation as u8));
                 out.push(Tok::Count(*count));
-                self.term(reifier, &mut out);
-                self.term(predicate, &mut out);
-                self.term(object, &mut out);
-                self.graph(graph.as_ref(), &mut out);
+                self.term(reifier, out);
+                self.term(predicate, out);
+                self.term(object, out);
+                self.graph(graph.as_ref(), out);
             }
             Line::EmptyGraph(term) => {
                 out.push(Tok::Tag(Kind::EmptyGraph as u8));
-                self.term(term, &mut out);
+                self.term(term, out);
             }
             Line::Record { payload, terms } => {
-                self.record_head(payload, terms.len(), &mut out);
+                self.record_head(payload, terms.len(), out);
                 for term in terms {
-                    self.term(term, &mut out);
+                    self.term(term, out);
                 }
             }
         }
-        out
     }
 }
 
@@ -750,18 +835,20 @@ impl Admission {
 }
 
 /// The tokens of a graph term and its variant.
-pub(crate) type GraphTokens = (Vec<Tok>, GraphTerm);
+pub(crate) type GraphTokens<'a> = (&'a [Tok], GraphTerm);
 
-/// What the conditions W1 to W5 need to know of one stored line.
-pub(crate) struct Facts {
+/// What the conditions W1 to W5 need to know of one stored line. The graph
+/// terms borrow the caller's tokens; the admitter copies what it keeps.
+#[derive(Clone, Copy)]
+pub(crate) struct Facts<'a> {
     /// Whether every slot holds a variant it admits (W1).
     pub(crate) slots_ok: bool,
     /// Whether the line is an annotation of count zero (W2).
     pub(crate) zero_count: bool,
     /// The graph term the line carries, as tokens (W5).
-    pub(crate) carried: Option<GraphTokens>,
+    pub(crate) carried: Option<&'a [Tok]>,
     /// The graph term the line holds as an empty graph, as tokens (W5).
-    pub(crate) held: Option<GraphTokens>,
+    pub(crate) held: Option<GraphTokens<'a>>,
 }
 
 /// Collects the stored lines of one input and checks W1 to W5 over them: the
@@ -773,9 +860,11 @@ pub(crate) struct Admitter {
     input: Option<InputReason>,
     /// Lines by their tokens without the count (W3).
     seen: HashTable<(u64, usize)>,
-    /// Graph terms carried by statement lines and held by empty-graph lines.
-    carried: Vec<GraphTokens>,
-    empties: Vec<GraphTokens>,
+    /// The distinct graph terms carried by statement lines. W5 reads
+    /// membership only, so each is stored once.
+    carried: FastSet<Box<[Tok]>>,
+    /// The graph terms held by empty-graph lines.
+    empties: Vec<(Box<[Tok]>, GraphTerm)>,
 }
 
 impl Admitter {
@@ -783,8 +872,9 @@ impl Admitter {
         self.input = Some(self.input.map_or(reason, |r| r.min(reason)));
     }
 
-    /// Store `tokens` as the next line.
-    pub(crate) fn push(&mut self, tokens: Vec<Tok>, facts: Facts) {
+    /// Store `tokens` as the next line, in one allocation of their length. A
+    /// caller that lowers many lines keeps one token buffer.
+    pub(crate) fn push(&mut self, tokens: &[Tok], facts: Facts<'_>) {
         if !facts.slots_ok {
             self.note(InputReason::Slot);
         }
@@ -796,7 +886,7 @@ impl Admitter {
         }
         use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
         let mut hasher = crate::hash::FastHasher::new().build_hasher();
-        for token in uncounted(&tokens) {
+        for token in uncounted(tokens) {
             token.hash(&mut hasher);
         }
         let hash = hasher.finish();
@@ -804,7 +894,7 @@ impl Admitter {
         if self
             .seen
             .find(hash, |&(h, i)| {
-                h == hash && uncounted(&lines[i]).eq(uncounted(&tokens))
+                h == hash && uncounted(&lines[i]).eq(uncounted(tokens))
             })
             .is_some()
         {
@@ -813,9 +903,15 @@ impl Admitter {
             self.seen
                 .insert_unique(hash, (hash, lines.len()), |entry| entry.0);
         }
-        self.carried.extend(facts.carried);
-        self.empties.extend(facts.held);
-        self.interner.set.lines.push(tokens.into_boxed_slice());
+        if let Some(carried) = facts.carried
+            && !self.carried.contains(carried)
+        {
+            self.carried.insert(carried.into());
+        }
+        if let Some((held, variant)) = facts.held {
+            self.empties.push((held.into(), variant));
+        }
+        self.interner.set.lines.push(tokens.into());
     }
 
     /// The refusal reasons of W1 to W5 and the admitted set.
@@ -828,13 +924,12 @@ impl Admitter {
             ..
         } = self;
         // W5: the smallest term code, and for a blank the smallest source.
-        let carried: FastMap<Vec<Tok>, ()> = carried.into_iter().map(|(t, _)| (t, ())).collect();
         let mut graph: Option<(GraphTerm, Option<Box<[u8]>>)> = None;
         for (tokens, variant) in empties {
-            if !carried.contains_key(&tokens) {
+            if !carried.contains(&tokens) {
                 continue;
             }
-            let source = match (&variant, tokens.as_slice()) {
+            let source = match (&variant, &*tokens) {
                 (GraphTerm::Blank, [Tok::Blank(b)]) => Some(interner.set.nodes[*b].clone()),
                 _ => None,
             };
@@ -856,6 +951,8 @@ impl Admitter {
 /// Admit `lines`: intern them and check W1 to W5.
 pub(crate) fn admit<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Admission {
     let mut admitter = Admitter::default();
+    let mut tokens = Vec::new();
+    let mut graph_tokens = Vec::new();
     for line in lines {
         let iri = |t: &Term| matches!(t, Term::Iri(_));
         let slots_ok = match line {
@@ -865,19 +962,21 @@ pub(crate) fn admit<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Admission 
             Line::EmptyGraph(_) | Line::Record { .. } => true,
         };
         let zero_count = matches!(line, Line::Annotation { count: 0, .. });
-        let tokens = admitter.interner.line(line);
-        let graph_tokens = |term: &Term, interner: &mut Interner| {
-            let mut out = Vec::new();
-            interner.term(term, &mut out);
-            (out, term.variant())
-        };
+        tokens.clear();
+        admitter.interner.line(line, &mut tokens);
+        // The graph term of the line by itself, as the tokens W5 compares.
+        graph_tokens.clear();
         let (carried, held) = match line {
             Line::Quad { graph: Some(g), .. }
             | Line::ReifierBinding { graph: Some(g), .. }
             | Line::Annotation { graph: Some(g), .. } => {
-                (Some(graph_tokens(g, &mut admitter.interner)), None)
+                admitter.interner.term(g, &mut graph_tokens);
+                (Some(graph_tokens.as_slice()), None)
             }
-            Line::EmptyGraph(g) => (None, Some(graph_tokens(g, &mut admitter.interner))),
+            Line::EmptyGraph(g) => {
+                admitter.interner.term(g, &mut graph_tokens);
+                (None, Some((graph_tokens.as_slice(), g.variant())))
+            }
             // No graph slot, or the default graph; a record denotes nothing
             // and takes no part in W5.
             Line::Quad { graph: None, .. }
@@ -886,7 +985,7 @@ pub(crate) fn admit<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Admission 
             | Line::Record { .. } => (None, None),
         };
         admitter.push(
-            tokens,
+            &tokens,
             Facts {
                 slots_ok,
                 zero_count,
