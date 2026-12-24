@@ -569,6 +569,8 @@ where
             base,
             original,
             originals: FastSet::default(),
+            base_rows: 0,
+            base_reifies: FastMap::default(),
             shapes: admitted,
             class_supplement: crate::engine::request_subclasses(shapes),
             shapes_graph_iri,
@@ -606,11 +608,19 @@ where
                 Arity::<N>::seed_base(&mut edb, [&s, &p, &o])
                     .map_err(crate::error::ShapesError::from)?;
             }
+            if matches!(&triple[1], Term::NamedNode(p) if p.as_str() == rdf::REIFIES) {
+                let quoted = matches!(triple[2], Term::Triple(_));
+                *engine
+                    .base_reifies
+                    .entry(triple[0].clone())
+                    .or_insert(false) |= quoted;
+            }
             engine.originals.insert(triple);
         }
         if lowered.uses_base {
             edb = Arity::<N>::capture_base(edb).map_err(crate::error::ShapesError::from)?;
         }
+        engine.base_rows = edb.row_slots();
         for triple in &set.data {
             let triple = triple
                 .each_ref()
@@ -645,12 +655,7 @@ where
         check_stop(stop, &usage)?;
 
         // The inference graph: every default-graph fact that is not a base triple.
-        let facts = engine.model_facts(evaluation.facts())?;
-        let mut inferred: Vec<[Term; 3]> = facts
-            .iter()
-            .filter(|triple| !engine.originals.contains(*triple))
-            .cloned()
-            .collect();
+        let mut inferred = engine.added_facts(evaluation.facts())?;
         inferred.sort_by_cached_key(|triple| triple.each_ref().map(ToString::to_string));
 
         let mut explanations: FastMap<[Term; 3], Explanation> = FastMap::default();
@@ -694,7 +699,6 @@ where
             }
         }
 
-        let mut all: Vec<&[Term; 3]> = facts.iter().collect();
         let mut sources: Vec<[Term; 3]> = Vec::new();
         if source_rules {
             for (index, triple) in inferred.iter().enumerate() {
@@ -722,9 +726,14 @@ where
                     explanation.rule.clone(),
                 ]);
             }
-            all.extend(sources.iter());
         }
-        let reifiers = rules::reifier_subjects(all.iter().copied());
+        // The reifiers of the whole graph: the base graph's and the inference graph's.
+        let mut reifiers = rules::reifier_subjects(inferred.iter().chain(&sources));
+        reifiers.extend(
+            std::mem::take(&mut engine.base_reifies)
+                .into_iter()
+                .filter_map(|(reifier, quoted)| quoted.then_some(reifier)),
+        );
         check_stop(stop, &usage)?;
         let dataset = finish(&inferred, &sources, &reifiers)?;
         check_stop(stop, &usage)?;
@@ -1148,6 +1157,13 @@ struct Engine<'r, 'a, const N: usize> {
     original: Option<rules::OriginalRuleBase<'a>>,
     /// The base graph's triples.
     originals: FastSet<[Term; 3]>,
+    /// The append boundary of the base graph in the store: every row below it is a base
+    /// triple or its mirror. No base row is ever retracted, so every live row from it on
+    /// was added by the evaluation.
+    base_rows: u64,
+    /// Every subject of a base `rdf:reifies` triple, with whether one of those triples
+    /// has a triple term as its object and so declares the subject a reifier.
+    base_reifies: FastMap<Term, bool>,
     /// The shapes.
     shapes: GrammarAdmittedShapes<'a>,
     /// Immutable shapes configuration reused across every actual rule snapshot.
@@ -1237,14 +1253,34 @@ where
         ])
     }
 
-    /// The evaluation graph's triples, in lexical surface order.
-    fn model_facts(&self, model: &RuleStore<N>) -> Result<Vec<[Term; 3]>, String> {
-        model
-            .facts_sorted()
-            .iter()
-            .filter(|fact| Arity::<N>::is_output(fact))
-            .map(|fact| self.decode_fact(fact))
+    /// The triples the evaluation added to the base graph, in lexical surface order: the
+    /// default-graph rows from the base graph's append boundary on.
+    ///
+    /// # Errors
+    ///
+    /// An internal-invariant breach: a store surface the codec never saw.
+    fn added_facts(&self, model: &RuleStore<N>) -> Result<Vec<[Term; 3]>, String> {
+        let interner = model.interner();
+        let mut surfaces: Vec<[&str; 3]> = model
+            .rows_from(self.base_rows)
+            .filter(|(_, row)| Arity::<N>::is_output_row(model, row))
+            .map(|(_, row)| [row[0], row[1], row[2]].map(|id| interner.resolve(id)))
+            .collect();
+        surfaces.sort_unstable();
+        surfaces
+            .into_iter()
+            .map(|surfaces| {
+                let [s, p, o] = surfaces.map(|surface| self.codec.term(surface));
+                Ok([s?, p?, o?])
+            })
             .collect()
+    }
+
+    /// The reifiers the base graph declares.
+    fn base_reifiers(&self) -> impl Iterator<Item = &Term> {
+        self.base_reifies
+            .iter()
+            .filter_map(|(reifier, quoted)| quoted.then_some(reifier))
     }
 
     /// A triple as a default-graph store fact.
@@ -1299,8 +1335,9 @@ where
         model: &RuleStore<N>,
         generation: u64,
     ) -> Result<LiveView, crate::error::ShapesError> {
-        let facts = self.model_facts(model)?;
-        let reifiers = rules::reifier_subjects(facts.iter());
+        let added = self.added_facts(model)?;
+        let mut reifiers = rules::reifier_subjects(added.iter());
+        reifiers.extend(self.base_reifiers().cloned());
         let mut builder = RdfDatasetBuilder::new();
         let base = self.base.as_ref().ok_or_else(|| {
             crate::error::ShapesError::from(
@@ -1308,7 +1345,7 @@ where
             )
         })?;
         rules::push_projection(&mut builder, base.as_ref())?;
-        for triple in facts.iter().filter(|t| !self.originals.contains(*t)) {
+        for triple in &added {
             rules::push_fact(&mut builder, triple, &reifiers)?;
         }
         let core = builder.freeze().map_err(crate::error::ShapesError::from)?;
@@ -1404,14 +1441,14 @@ where
         Ok(Some(Rc::clone(&view.data)))
     }
 
-    /// The non-base triples to delete with `doomed`'s reifiers: every inferred
-    /// `r rdf:reifies <<t>>` of a doomed `t`, and every inferred triple about a reifier
-    /// left reifying nothing.
-    fn reifiers_of(&self, facts: &[[Term; 3]], doomed: &FastSet<[Term; 3]>) -> Vec<[Term; 3]> {
+    /// The triples of `added` ([`Self::added_facts`]) to delete with `doomed`'s reifiers:
+    /// every inferred `r rdf:reifies <<t>>` of a doomed `t`, and every inferred triple
+    /// about a reifier left reifying nothing.
+    fn reifiers_of(&self, added: &[[Term; 3]], doomed: &FastSet<[Term; 3]>) -> Vec<[Term; 3]> {
         let reifies = Term::NamedNode(NamedNode::from(rdf::REIFIES));
         let reifies_doomed = |fact: &[Term; 3]| -> bool {
             let [_, predicate, object] = fact;
-            if *predicate != reifies || self.originals.contains(fact) {
+            if *predicate != reifies {
                 return false;
             }
             let Term::Triple(reified) = object else {
@@ -1423,22 +1460,24 @@ where
                 reified.object.clone(),
             ])
         };
-        let mut out: Vec<[Term; 3]> = facts
+        let mut out: Vec<[Term; 3]> = added
             .iter()
             .filter(|f| reifies_doomed(f))
             .cloned()
             .collect();
         let mut orphaned: FastSet<Term> = out.iter().map(|[r, _, _]| r.clone()).collect();
-        // A reifier that still declares another reification is still a reifier.
-        for fact in facts {
+        // A reifier that still declares another reification is still a reifier, whether
+        // the inference graph or the base graph holds the declaration.
+        for fact in added {
             if fact[1] == reifies && !reifies_doomed(fact) {
                 orphaned.remove(&fact[0]);
             }
         }
+        orphaned.retain(|reifier| !self.base_reifies.contains_key(reifier));
         out.extend(
-            facts
+            added
                 .iter()
-                .filter(|fact| orphaned.contains(&fact[0]) && !self.originals.contains(*fact))
+                .filter(|fact| orphaned.contains(&fact[0]))
                 .filter(|fact| !reifies_doomed(fact))
                 .cloned(),
         );
@@ -1956,9 +1995,9 @@ where
             .iter()
             .map(|fact| self.engine.decode_fact(fact))
             .collect::<Result<_, _>>()?;
-        let facts = self.engine.model_facts(model)?;
+        let added = self.engine.added_facts(model)?;
         Memory::new(&mut Resident)
-            .try_map(&self.engine.reifiers_of(&facts, &doomed), |triple, _| {
+            .try_map(&self.engine.reifiers_of(&added, &doomed), |triple, _| {
                 self.engine.fact(triple)
             })
     }
@@ -1971,24 +2010,20 @@ where
         model: &RuleStore<N>,
     ) -> Result<Vec<RuleFact<N>>, purrdf_datalog::guard::CallbackError> {
         self.engine.generation.set(self.engine.generation.get() + 1);
-        let facts = self.engine.model_facts(model)?;
+        let added = self.engine.added_facts(model)?;
         let temp = Term::NamedNode(NamedNode::from(sh::TEMP_TRIPLE));
         let reifies = Term::NamedNode(NamedNode::from(rdf::REIFIES));
-        let marked: FastSet<Term> = facts
+        let marked: FastSet<Term> = added
             .iter()
-            .filter(|fact| {
-                fact[1] == temp
-                    && !self.engine.originals.contains(*fact)
-                    && crate::shapes::parser_boolean(&fact[2]) == Some(true)
-            })
+            .filter(|fact| fact[1] == temp && crate::shapes::parser_boolean(&fact[2]) == Some(true))
             .map(|[reifier, _, _]| reifier.clone())
             .collect();
         if marked.is_empty() {
             return Ok(Vec::new());
         }
         let mut doomed: Vec<[Term; 3]> = Vec::new();
-        for fact in &facts {
-            if self.engine.originals.contains(fact) || !marked.contains(&fact[0]) {
+        for fact in &added {
+            if !marked.contains(&fact[0]) {
                 continue;
             }
             if fact[1] == reifies

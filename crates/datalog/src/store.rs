@@ -3103,7 +3103,8 @@ where
             })
     }
 
-    /// Live lexical facts in original row order for ordered-rule boundary hooks.
+    /// Live lexical facts in original row order, for a test to compare row identities.
+    #[cfg(test)]
     pub(crate) fn facts_in_row_order(&self) -> Vec<(RowId, ShapeFact<N>)> {
         let mut rows = Vec::with_capacity(self.row_count);
         rows.extend(self.projected_rows());
