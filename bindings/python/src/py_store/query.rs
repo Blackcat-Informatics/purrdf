@@ -1524,29 +1524,29 @@ impl StopSignal for PyStopWatch {
 ///
 /// `None` retains the metered baseline for that resource, unless `no_ceiling` declines
 /// accounting explicitly. Zero is a valid inclusive ceiling, not an omitted limit.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct GovernorArgs {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GovernorArgs {
     /// Abstract execution steps.
-    pub(super) fuel: Option<u64>,
+    pub(crate) fuel: Option<u64>,
     /// Wall-clock budget in milliseconds. Zero expires on the first poll.
-    pub(super) deadline_ms: Option<u64>,
+    pub(crate) deadline_ms: Option<u64>,
     /// Units committed to the answer sequence: solution rows for `SELECT`, output
     /// statements for `CONSTRUCT`/`DESCRIBE`. Inclusive, and nothing for `ASK`.
-    pub(super) max_answers: Option<u64>,
+    pub(crate) max_answers: Option<u64>,
     /// The largest intermediate bag, in cells (`rows * columns`).
-    pub(super) max_intermediate_cells: Option<u64>,
+    pub(crate) max_intermediate_cells: Option<u64>,
     /// Bytes minted into the per-query scratch arena by value-constructing operations.
-    pub(super) max_scratch_bytes: Option<u64>,
+    pub(crate) max_scratch_bytes: Option<u64>,
     /// Requests issued to remote or federated endpoints.
-    pub(super) max_remote_requests: Option<u64>,
+    pub(crate) max_remote_requests: Option<u64>,
     /// Evaluator workspace bytes simultaneously admitted by a native `SELECT`.
-    pub(super) max_live_bytes: Option<u64>,
+    pub(crate) max_live_bytes: Option<u64>,
     /// Inclusive logical depth; omitted keeps the native default.
-    pub(super) max_udf_depth: Option<u64>,
+    pub(crate) max_udf_depth: Option<u64>,
     /// Remove the logical depth ceiling.
-    pub(super) unlimited_udf_depth: bool,
+    pub(crate) unlimited_udf_depth: bool,
     /// Decline resource ceilings and accounting while retaining stop signals.
-    pub(super) no_ceiling: bool,
+    pub(crate) no_ceiling: bool,
 }
 
 impl GovernorArgs {
@@ -1600,7 +1600,7 @@ impl GovernorArgs {
 ///
 /// The captured `KeyboardInterrupt`, if the interpreter raised one during the call, and
 /// otherwise whatever `run` returned.
-pub(super) fn run_governed<T: Send>(
+pub(crate) fn run_governed<T: Send>(
     py: Python<'_>,
     args: GovernorArgs,
     cancel: Option<&PyCancellationToken>,

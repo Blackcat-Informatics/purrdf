@@ -1385,6 +1385,19 @@ impl FromJson for String {
     }
 }
 
+impl ToJson for purrdf_hash::hex::Digest32 {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        let mut digits = [0; 2 * Self::LEN];
+        let text = purrdf_hash::hex::encode_to_slice(self.as_bytes(), &mut digits)
+            .expect("two hexadecimal digits per digest byte fit exactly");
+        emit(JsonView::Text(text))
+    }
+
+    fn to_json(&self) -> Value {
+        Value::String(self.to_hex())
+    }
+}
+
 impl ToJson for String {
     fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
         emit(JsonView::Text(self))

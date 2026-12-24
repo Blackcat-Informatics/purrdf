@@ -415,6 +415,7 @@ deps = [
     "purrdf-model",
     "purrdf-rdf",
     "purrdf-shapes",
+    "purrdf-sparql-algebra",
     "purrdf-sparql-eval",
     "purrdf-sparql-results",
     "purrdf-xsd",

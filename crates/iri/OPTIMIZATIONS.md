@@ -6,6 +6,10 @@ IRI parsing, resolution, normalization, CURIEs and IDNA. Overview in the
 
 ## Automatic
 
+- **Hostnames.** The ASCII label limit bounds Punycode decoding and
+  its UTF-8 spelling to 63 scalars and 252 bytes. Check the round trip
+  as the encoder emits each digit. Keep each label's bidirectional
+  verdict until the whole name determines whether that rule applies.
 - **Table-driven validation.** `parse` validates components against const
   character-class lookup tables (the
   `parse` bench exercises this path).
@@ -64,6 +68,9 @@ assert_eq!(base.resolve("../d").unwrap().as_str(), "http://example.org/a/d");
 - Keep `PrefixMap` to the prefixes you use. `expand_curie` and `contract`
   allocate a `String` per result, so intern or cache hot results yourself.
 - Use the `*_with_memory` forms to bound live bytes.
+- `idna::is_hostname_with_memory` returns a storage refusal separately
+  from an invalid hostname. It releases normalization storage between
+  A-labels. Ordinary ASCII labels use no heap storage.
 
 ## Trade-offs
 

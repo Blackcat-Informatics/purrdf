@@ -54,6 +54,8 @@ purrdf-entail = { workspace = true }
 purrdf-datalog = { workspace = true }
 # The GTS whole-read limits the authenticated-import secure profile composes.
 purrdf-gts = { workspace = true }
+# Prepared SPARQL algebra for certified shard queries.
+purrdf-sparql-algebra = { workspace = true }
 # The evaluator's governor configuration, which `src/governors.rs` builds for every
 # host from one metered base. Also the `Arity` and `Volatility` a host declaring a
 # native SPARQL function names in a prepared-shapes-product restore.

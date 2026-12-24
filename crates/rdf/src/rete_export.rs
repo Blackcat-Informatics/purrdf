@@ -191,19 +191,32 @@ impl ReteDump {
     }
 
     /// The publication metadata of the `.rete` file built from this dump.
-    #[must_use]
-    pub fn metadata(&self, rete: &[u8]) -> ReteMetadata {
-        ReteMetadata {
-            gts_digest: hex::encode(&self.binding.gts_digest),
-            audience: self.binding.audience.clone(),
-            mapping_version: RETE_MAPPING_VERSION.to_owned(),
-            selection: self.selection.clone(),
+    ///
+    /// # Errors
+    /// Returns [`ReteExportError::Storage`] if a field cannot be allocated.
+    pub fn metadata(&self, rete: &[u8]) -> Result<ReteMetadata, ReteExportError> {
+        let digest = |bytes: &[u8; 32]| -> Result<String, TryReserveError> {
+            let mut text = String::new();
+            text.try_reserve_exact(2 * bytes.len())?;
+            hex::encode_into(bytes, &mut text);
+            Ok(text)
+        };
+        Ok(ReteMetadata {
+            gts_digest: digest(&self.binding.gts_digest)?,
+            audience: owned_text(&self.binding.audience)?,
+            mapping_version: owned_text(RETE_MAPPING_VERSION)?,
+            selection: owned_text(&self.selection)?,
             statements: self.statements,
-            dump_digest: hex::encode(blake3::hash(self.nquads.as_bytes()).as_bytes()),
-            output_digest: hex::encode(blake3::hash(rete).as_bytes()),
+            dump_digest: digest(blake3::hash(self.nquads.as_bytes()).as_bytes())?,
+            output_digest: digest(blake3::hash(rete).as_bytes())?,
             lossless: self.loss.is_lossless(),
-        }
+        })
     }
+}
+
+fn owned_text(text: &str) -> Result<String, ReteExportError> {
+    purrdf_lex::allocation::string_with_reserve(text, String::try_reserve_exact)
+        .map_err(ReteExportError::Storage)
 }
 
 /// The publication metadata of a `.rete` file. It binds the file to the GTS
@@ -299,6 +312,7 @@ impl fmt::Display for ReteExportError {
 }
 
 purrdf_hash::error_sources!(ReteExportError, Storage);
+purrdf_lex::variant_from!(ReteExportError { Storage(TryReserveError) });
 
 impl purrdf_hash::error::StructuredError for ReteExportError {
     fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
@@ -403,6 +417,7 @@ fn export_fold(
                 count: empty_graphs,
             });
         }
+        report.dropped.try_reserve_exact(1)?;
         report.dropped.push(ReteLossEntry {
             class,
             count: empty_graphs,
@@ -412,7 +427,10 @@ fn export_fold(
         nquads: writer.out.text,
         statements: writer.statements,
         loss: report,
-        binding: request.binding.clone(),
+        binding: ReteBinding {
+            gts_digest: request.binding.gts_digest,
+            audience: owned_text(&request.binding.audience)?,
+        },
         selection: describe(&request.selection)?,
     })
 }
@@ -457,7 +475,7 @@ impl ReteExportRequest {
             }
         }
         match declared.iter().position(|found| !found) {
-            Some(at) => Err(ReteExportError::UnknownGraph(names[at].to_owned())),
+            Some(at) => Err(ReteExportError::UnknownGraph(owned_text(names[at])?)),
             None => Ok(()),
         }
     }
@@ -465,7 +483,7 @@ impl ReteExportRequest {
 
 fn describe(selection: &GraphSelection) -> Result<String, ReteExportError> {
     match selection {
-        GraphSelection::All => Ok("all".to_owned()),
+        GraphSelection::All => owned_text("all"),
         GraphSelection::Include {
             default_graph,
             named_graphs,

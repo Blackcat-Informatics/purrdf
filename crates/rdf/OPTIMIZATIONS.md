@@ -63,8 +63,17 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   in full and verifies the set against independently selected sources.
   Certification holds the source projections together to check the
   partition. Repeated queries retain the publication bytes and proofs
-  and release the source files and folds. For a remote object with
-  existing proof, supply range inputs directly to `ShardDatasetView`.
+  and release the source files and folds. Call `release_member` to free
+  the bytes of one publication permanently. Resident scans lose that
+  coverage. Use `view_with_members` to keep the local set and proof
+  while paying for member range reads on each query. To fetch the set
+  remotely too, supply range inputs directly to `ShardDatasetView`.
+
+- **Reopening public sets.** A strict receipt stores one copy of each
+  datatype IRI. Reopening hashes the whole resident set and looks up
+  those IRIs under the bootstrap transport budget. No member or source
+  file is needed until a query requests member ranges. Descriptor
+  certification requires local source reconstruction.
 
 - **Certified shard queries.** `ShardDatasetView::with_query_pages`
   trades additional descriptor reads for fewer member probes on a
@@ -76,7 +85,12 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   scratch outside the live workspace counter. Supplying the optional
   statistics certificate in accelerator mode reads its pages at setup
   and retains the frequencies and predicate lists against the workspace
-  grant. Omit that certificate to avoid the setup cost for one probe.
+  grant. Omit that certificate or use `FixedPlan` to skip the setup cost.
+  Evidence queries retain certified domain exclusions with their bound
+  role and rank. Required discovery also runs on a dictionary miss.
+  Before a compound query reads any range, the view reserves one shared
+  owner for a possible failure. The returned error and operation status
+  share the original refusal and range transcript without copying either.
 
 - **Repeated shard probes.** Accelerator mode retains complete probes
   by their three bound or free positions and exact graph scope. The
@@ -308,4 +322,5 @@ the bytes written and saves a cached string per triple term of the import. The
 dump grows through a sink that checks the caller's byte limit and reserves
 fallibly before it appends, so a refusal keeps its cause and an export that
 passes the limit returns no dump. A selection that names few graphs still scans
-every line of the import once.
+every line of the import once. `ReteDump::metadata` reserves each text
+field fallibly, including exactly 64 digits for each digest.
