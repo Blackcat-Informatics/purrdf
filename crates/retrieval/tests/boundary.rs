@@ -912,7 +912,9 @@ fn a_supplied_prologue_is_hoisted_over_the_wrap_and_a_non_query_is_refused() {
     //     still act on it, carrying the parser's own diagnostic.
     match unit("THIS IS NOT SPARQL".to_owned()).expect_err("not a query, so not a unit") {
         UnitError::NotAQuery { reason } => assert!(
-            reason.contains("expected SELECT, CONSTRUCT, ASK or DESCRIBE"),
+            reason
+                .to_string()
+                .contains("expected SELECT, CONSTRUCT, ASK or DESCRIBE"),
             "the parser's own words, not this layer's summary of them: {reason}"
         ),
         other => panic!("expected NotAQuery, got {other:?}"),

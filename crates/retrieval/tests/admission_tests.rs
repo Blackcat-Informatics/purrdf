@@ -1417,7 +1417,8 @@ fn admission_refuses_a_binding_whose_stratum_has_no_depth() {
     match error {
         AdmissionError::MalformedPlan { reason } => {
             assert!(
-                reason.contains(&ex("pf/literal")) && reason.contains(&ex("stratum/text")),
+                reason.to_string().contains(&ex("pf/literal"))
+                    && reason.to_string().contains(&ex("stratum/text")),
                 "the refusal names the producer and the stratum: {reason}"
             );
         }
@@ -1982,7 +1983,9 @@ fn one_stratum_failure_others_continue() {
     .expect_err("a text that is not a query is not a unit");
     match refused {
         UnitError::NotAQuery { reason } => assert!(
-            reason.contains("expected SELECT, CONSTRUCT, ASK or DESCRIBE"),
+            reason
+                .to_string()
+                .contains("expected SELECT, CONSTRUCT, ASK or DESCRIBE"),
             "the parser's own diagnostic is carried rather than summarized: {reason}"
         ),
         other => panic!("expected NotAQuery, got {other:?}"),
@@ -2010,7 +2013,7 @@ fn one_stratum_failure_others_continue() {
         block_on(execute(&compiled, &registry, common::empty_dataset())).expect("execution starts");
     match result.statuses.get(&failing) {
         Some(ProducerStatus::ExecutionFailed { reason }) => assert!(
-            reason.contains(&ex("fn/absent")),
+            reason.to_string().contains(&ex("fn/absent")),
             "the failure names what could not be reached: {reason}"
         ),
         other => panic!("the failing stratum is ExecutionFailed, got {other:?}"),
@@ -2457,11 +2460,11 @@ fn a_plan_that_binds_two_producers_to_one_stratum_is_refused() {
     match error {
         AdmissionError::MalformedPlan { reason } => {
             assert!(
-                reason.contains(&ex("stratum/universal")),
+                reason.to_string().contains(&ex("stratum/universal")),
                 "the refusal names the stratum: {reason}"
             );
             assert!(
-                reason.contains(&ex("pf/any")),
+                reason.to_string().contains(&ex("pf/any")),
                 "and the producers under it: {reason}"
             );
         }
@@ -2802,10 +2805,16 @@ fn a_plan_that_both_binds_a_term_and_reports_it_unanswered_is_refused() {
     });
 
     let error = compile(&plan, &env).expect_err("a plan cannot both serve a term and report it");
+    let fields = purrdf_testkit::error_capture::Capture::read(&error).child("reason");
+    assert_eq!(fields.code, "plan-defect-bound-unserved");
+    assert!(matches!(
+        fields.field("index"),
+        purrdf_hash::error::ErrorValue::Unsigned(0)
+    ));
     assert_eq!(error.dimension(), "malformed_plan");
     match error {
         AdmissionError::MalformedPlan { reason } => assert!(
-            reason.contains("unserved") && reason.contains("binds"),
+            reason.to_string().contains("unserved") && reason.to_string().contains("binds"),
             "the refusal names the contradiction: {reason}"
         ),
         other => panic!("expected MalformedPlan, got {other:?}"),
@@ -2853,7 +2862,7 @@ fn a_plan_that_both_binds_a_term_and_reports_it_unanswered_is_refused() {
     assert_eq!(error.dimension(), "malformed_plan");
     match error {
         AdmissionError::MalformedPlan { reason } => assert!(
-            reason.contains("more than once"),
+            reason.to_string().contains("more than once"),
             "the refusal names the duplicate: {reason}"
         ),
         other => panic!("expected MalformedPlan, got {other:?}"),

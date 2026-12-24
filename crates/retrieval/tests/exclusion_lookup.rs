@@ -460,7 +460,9 @@ impl RankedStream for ScriptedStream {
         if self.failing.as_deref() == Some(candidate.as_str()) {
             return Err(ProtocolError::ExclusionLookupFailed {
                 stratum: ex("stratum/scripted"),
-                reason: "the fixture dataset read was refused".to_owned(),
+                reason: purrdf_retrieval::StreamFailure::Message(
+                    "the fixture dataset read was refused".to_owned(),
+                ),
             });
         }
         Ok(self
@@ -688,7 +690,8 @@ fn a_failed_lookup_fails_the_request_rather_than_answering_possible() {
                     "the refusal carries the producer's own naming of itself"
                 );
                 assert_eq!(
-                    reason, "the fixture dataset read was refused",
+                    reason.to_string(),
+                    "the fixture dataset read was refused",
                     "and its own reason, verbatim"
                 );
             }

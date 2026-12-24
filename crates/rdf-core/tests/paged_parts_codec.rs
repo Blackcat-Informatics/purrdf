@@ -179,7 +179,7 @@ fn cold_verification_refuses_a_different_local_to_global_map() {
                 dataset.verify_parts(),
                 Err(PagedFreezeError::SummaryDrift {
                     page: PageId(0),
-                    ..
+                    cause: purrdf_core::PageDrift::TermValue(0)
                 })
             ));
         }

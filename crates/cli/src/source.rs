@@ -216,7 +216,13 @@ pub(crate) fn read_bytes(path: &str) -> Result<Vec<u8>, CliError> {
 /// basic graph pattern): there is no format to resolve, and the text goes to its own
 /// parser exactly as written.
 pub(crate) fn read_text(path: &str, what: &str) -> Result<String, CliError> {
-    let bytes = read_bytes(path)?;
+    read_text_at(path, path, what)
+}
+
+/// Read the resolved filename while using the supplied name for transport
+/// detection and diagnostics.
+pub(crate) fn read_text_at(resolved: &str, path: &str, what: &str) -> Result<String, CliError> {
+    let bytes = decode_bytes(read_raw_bytes(resolved)?, path, TransportPolicy::Detect)?;
     String::from_utf8(bytes)
         .map_err(|error| CliError::Runtime(format!("{what} {path}: not UTF-8 text: {error}")))
 }
@@ -226,7 +232,10 @@ pub(crate) fn read_bytes_with_transport(
     path: &str,
     policy: TransportPolicy,
 ) -> Result<Vec<u8>, CliError> {
-    let raw = read_raw_bytes(path)?;
+    decode_bytes(read_raw_bytes(path)?, path, policy)
+}
+
+fn decode_bytes(raw: Vec<u8>, path: &str, policy: TransportPolicy) -> Result<Vec<u8>, CliError> {
     let encoding = match policy {
         TransportPolicy::Verbatim => None,
         TransportPolicy::Detect => detect_transport(&raw, transport_name(path)),
@@ -235,7 +244,7 @@ pub(crate) fn read_bytes_with_transport(
     match encoding {
         None => Ok(raw),
         Some(encoding) => decode_transport(&raw, encoding)
-            .map_err(|error| CliError::Runtime(format!("{}: {error}", display_path(path)))),
+            .map_err(|error| CliError::native_in(&format!("{}: ", display_path(path)), error)),
     }
 }
 
@@ -569,7 +578,7 @@ fn open_native_line_stream(path: &str, policy: TransportPolicy) -> Result<impl R
         }
     };
     transport_reader(stream, encoding)
-        .map_err(|error| CliError::Runtime(format!("{}: {error}", display_path(path))))
+        .map_err(|error| CliError::native_in(&format!("{}: ", display_path(path)), error))
 }
 
 /// Read an RDF text source at `path` WHOLE and report everything its one parse learned:
@@ -821,7 +830,7 @@ pub(crate) fn shape_gts_limit(error: &CliError) -> Option<&'static str> {
         }
         if let Some(failure) = cause.downcast_ref::<ReadFailure>() {
             match failure {
-                ReadFailure::ItemCapacity(_) => return Some(GtsReadResource::Items.label()),
+                ReadFailure::ItemCapacity { .. } => return Some(GtsReadResource::Items.label()),
                 ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(_)) => {
                     return Some(GtsReadResource::TotalDecodedBytes.label());
                 }
@@ -1442,11 +1451,11 @@ pub(crate) fn read_yamlld_input_options(
         ));
     }
     let file = std::fs::File::open(path)
-        .map_err(|error| CliError::Runtime(format!("{}: {error}", path.display())))?;
+        .map_err(|error| CliError::native_in(&format!("{}: ", path.display()), error))?;
     let mut bytes = Vec::new();
     file.take((purrdf_validate::rdf_input::MAX_OPTIONS_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|error| CliError::Runtime(format!("{}: {error}", path.display())))?;
+        .map_err(|error| CliError::native_in(&format!("{}: ", path.display()), error))?;
     purrdf_validate::rdf_input::options(&bytes).map_err(CliError::native)?;
     Ok(bytes)
 }

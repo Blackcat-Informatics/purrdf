@@ -108,9 +108,13 @@ pub mod graph;
 // `(nested-refinement-labelling, 1)`: typed lines in, a typed canonical map,
 // canonical line sequence with its digest, and structural record out.
 pub mod canonical_labelling;
-// The RDFC-1.0 family under its own name: the W3C algorithm, and the recompute of
-// every digest recorded under the profile that preceded the canonical labelling.
+// The extended overlay and flat presentations reproduce identities recorded
+// under the version 3 profile.
 pub mod rdfc12;
+pub use ir::canon::attestation::{
+    AttestationAlgorithm, AttestationError, CanonicalAttestation, DocumentHash, Rdfc10Refusal,
+    canonical_rdfc10,
+};
 // The one execution-governance vocabulary: stop causes, governed resource
 // dimensions, tripped-governor reports, and evidence. Named by the demand-paging
 // tier and the compute tier alike, so there is no parallel taxonomy. Clock-free,
@@ -239,22 +243,22 @@ pub use ir::{
     DeltaDatasetView, DeltaViewId, FrozenDatasetSource, GENID_WELL_KNOWN_PATH, GlobalDictionary,
     GlobalTermId, GraphExistenceMode, GraphLayer, GtsBundle, HandleEntry, HandleKey,
     InMemoryPageProvider, MutableDataset, NativeBuildError, Nested, NonIriPredicate,
-    OwnedTermFoldError, PIPELINE_ROOT_DOMAIN, PageFault, PageFaultKind, PageGeneration, PageId,
-    PageMaterialization, PagePart, PageProvider, PageReadCause, PageTranslation, PagedDataset,
-    PagedFreezeError, PagedQuadOverlap, PagedQuadTable, PagedQueryError, PagedQueryEvidence,
-    PagedQueryLimits, PagedQueryView, PagedStack, PagedStackError, PagedStackEvidence,
-    PagedStackQueryView, PagedStackSnapshot, PagedStackSnapshotError, PartsCodecError,
-    PipelineBundle, PipelineBundleError, PipelineViewBundle, QuadHandle, QuadIds,
-    QuadPatternCursor, QuadProbePlan, QuadRef, QuadValues, QueryIndexAllocationError, RdfDataset,
-    RdfDatasetBuilder, RdfDatasetVisitor, RdfEnvelope, RecordKind, RecordValues, ShallowTermKey,
-    SkolemError, StackPageOrigin, StackSource, SubsetPageProvider, TermBox, TermId, TermPosition,
-    TermRef, TermValue, TermVisit, TripleDataset, TripleDatasetBuilder, TripleIds, TripleOrder,
-    TripleRead, TripleReadError, TripleReifierRow, TripleReservation, TripleRows,
-    TripleStorageLayout, ValidatedRdfDatasetBuilder, ViewCanonError, blank_count_view,
-    canonical_paged_seal, canonical_relabel, canonical_relabel_view,
-    canonical_relabel_with_mapping, check_admissible, check_admissible_checked_view,
-    check_admissible_view, dataset_diff, datasets_isomorphic, deskolemize,
-    flat_default_graph_quads_view, fold_term, skolemize, try_blank_count_view,
+    OwnedTermFoldError, PIPELINE_ROOT_DOMAIN, PageDataError, PageDrift, PageFault, PageFaultKind,
+    PageGeneration, PageId, PageMaterialization, PagePart, PageProvider, PageReadCause,
+    PageSummaryError, PageSummaryField, PageTranslation, PagedDataset, PagedFreezeError,
+    PagedQuadOverlap, PagedQuadTable, PagedQueryError, PagedQueryEvidence, PagedQueryLimits,
+    PagedQueryView, PagedStack, PagedStackError, PagedStackEvidence, PagedStackQueryView,
+    PagedStackSnapshot, PagedStackSnapshotError, PartsCodecError, PipelineBundle,
+    PipelineBundleError, PipelineViewBundle, QuadHandle, QuadIds, QuadPatternCursor, QuadProbePlan,
+    QuadRef, QuadValues, QueryIndexAllocationError, RdfDataset, RdfDatasetBuilder,
+    RdfDatasetVisitor, RdfEnvelope, RecordKind, RecordValues, ShallowTermKey, SkolemError,
+    StackPageOrigin, StackSource, SubsetPageProvider, TermBox, TermId, TermPosition, TermRef,
+    TermValue, TermVisit, TripleDataset, TripleDatasetBuilder, TripleIds, TripleOrder, TripleRead,
+    TripleReadError, TripleReifierRow, TripleReservation, TripleRows, TripleStorageLayout,
+    ValidatedRdfDatasetBuilder, ViewCanonError, blank_count_view, canonical_paged_seal,
+    canonical_relabel, canonical_relabel_view, canonical_relabel_with_mapping, check_admissible,
+    check_admissible_checked_view, check_admissible_view, dataset_diff, datasets_isomorphic,
+    deskolemize, flat_default_graph_quads_view, fold_term, skolemize, try_blank_count_view,
     try_canonical_digest_checked_view, try_canonical_digest_view, try_canonicalize,
     try_canonicalize_checked_graph_view, try_canonicalize_checked_view,
     try_canonicalize_digest_view, try_canonicalize_graph_view, try_canonicalize_view,
@@ -327,7 +331,10 @@ pub use purrdf_iri::vocab;
 /// keeps it one law rather than one per producer — `parse_iri` is
 /// [`purrdf_iri::parse`] under a name that stays unambiguous in this crate's flat
 /// root.
-pub use purrdf_iri::{BaseIri, Iri, IriError, IriReadError, parse as parse_iri};
+pub use purrdf_iri::{
+    BaseIri, Iri, IriError, IriReadError, parse as parse_iri,
+    parse_with_memory as parse_iri_with_memory,
+};
 /// The XSD datatype and constraining-facet IRIs, re-exported for the same reason
 /// as [`vocab`].
 pub use purrdf_xsd::datatype;

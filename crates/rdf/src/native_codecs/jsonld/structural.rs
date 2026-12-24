@@ -115,6 +115,18 @@ pub(super) fn expand(
     run(input, context, limits, Purpose::Document)
 }
 
+pub(super) fn expand_strict(
+    input: &Value,
+    context: &CompiledJsonLdContext,
+    limits: JsonLdExpansionLimits,
+    source: super::admission::Source<'_>,
+) -> Result<JsonLdExpandedDocument, RdfDiagnostic> {
+    if context.used_direction {
+        return Err(crate::RdfProduction::BaseDirection.at(0, 0).into());
+    }
+    run(input, context, limits, Purpose::Strict(source))
+}
+
 pub(super) fn expand_with_written_languages(
     input: &Value,
     context: &CompiledJsonLdContext,
@@ -136,6 +148,7 @@ pub(super) fn expand_frame(
 
 #[derive(Clone, Copy)]
 enum Purpose<'a> {
+    Strict(super::admission::Source<'a>),
     Document,
     WrittenLanguages,
     Frame(Option<&'a str>),
@@ -153,13 +166,20 @@ fn run(
     memory.try_scope(|memory| {
         let mut walk = Walk {
             frame,
+            strict: match purpose {
+                Purpose::Strict(source) => Some(super::admission::Admission {
+                    source,
+                    root: input,
+                }),
+                _ => None,
+            },
             written_languages: matches!(purpose, Purpose::WrittenLanguages),
             tasks: WorkList::new(),
             results: Vec::new(),
             // The retrieval URL stays fixed when a local context changes @base.
             // Native contexts without an original URL use their entry base once.
             document_url: match purpose {
-                Purpose::Document | Purpose::WrittenLanguages => context
+                Purpose::Document | Purpose::WrittenLanguages | Purpose::Strict(_) => context
                     .original_document_iri()
                     .or_else(|| context.base_iri()),
                 Purpose::Frame(retrieval_base) => retrieval_base,
@@ -221,6 +241,7 @@ fn run(
 }
 
 struct Walk<'a, 'm, 's> {
+    strict: Option<super::admission::Admission<'a>>,
     frame: bool,
     written_languages: bool,
     tasks: WorkList<Task<'a>, 8>,
@@ -509,6 +530,11 @@ impl<'a> Walk<'a, '_, '_> {
                 active = Rc::new(active.apply_property_scope(definition)?);
             }
             if let Some(local) = object.get("@context") {
+                if let Some(admission) = self.strict
+                    && let Some(field) = super::admission::direction([local], self.memory)?
+                {
+                    return Err(admission.refuse(crate::RdfProduction::BaseDirection, field));
+                }
                 active =
                     Rc::new(active.apply_document_context(local, self.document_url.as_deref())?);
                 if request.root {
@@ -564,6 +590,9 @@ impl<'a> Walk<'a, '_, '_> {
             }
         }
         self.memory.release_vec(types)?;
+        if self.strict.is_some() && active.used_direction {
+            return Err(crate::RdfProduction::BaseDirection.at(0, 0).into());
+        }
         let mut members = Vec::new();
         for (key, raw) in object.iter() {
             if key == "@context" {
@@ -572,6 +601,18 @@ impl<'a> Walk<'a, '_, '_> {
             let Some(name) = active.expand_iri(key, true, false)? else {
                 continue;
             };
+            if let Some(admission) = self.strict {
+                use crate::RdfProduction;
+                let production = match name.as_str() {
+                    "@direction" => Some(RdfProduction::BaseDirection),
+                    "@triple" => Some(RdfProduction::TripleTerm),
+                    "@annotation" => Some(RdfProduction::Annotation),
+                    _ => None,
+                };
+                if let Some(production) = production {
+                    return Err(admission.refuse(production, raw));
+                }
+            }
             if !self.frame && super::framing::control(&name) {
                 // Framing-only keywords were ignored reserved forms by ordinary
                 // expansion before the frame-purpose grammar was introduced.

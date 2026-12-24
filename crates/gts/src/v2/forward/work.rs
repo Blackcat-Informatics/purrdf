@@ -39,6 +39,8 @@ pub(super) struct ForwardWork<'keys> {
     /// The stop of the key-input schedule, which ends the read before its
     /// first byte.
     key_inputs: Option<ReadStop>,
+    /// The first pass over a recovered boundary admits only R11 operations.
+    pub(super) openings_only: bool,
 }
 
 impl<'keys> ForwardWork<'keys> {
@@ -56,6 +58,7 @@ impl<'keys> ForwardWork<'keys> {
             sealing,
             cryptographic,
             key_inputs,
+            openings_only: false,
         }
     }
 
@@ -128,6 +131,9 @@ impl<'keys> ForwardWork<'keys> {
         (at, registry, header): (u64, NonZeroU64, &Digest),
         payload: &PayloadBudget,
     ) -> Result<(), ReadFailure> {
+        if self.openings_only {
+            return Ok(());
+        }
         let Some(identifier) = link.effective_identifier else {
             return Ok(());
         };

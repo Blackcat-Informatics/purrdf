@@ -70,6 +70,8 @@ pub enum CanonSelection {
 /// The actual output operation, independent of the blank-label hash algorithm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanonOutput {
+    /// Complete canonical binary lines, including graph declarations.
+    Lines,
     /// A canonical document and label table.
     Document,
     /// A native dataset rewrite.
@@ -93,6 +95,13 @@ pub enum CanonOutput {
 /// Exact algorithm coordinates, separate from the canonical content identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchConfiguration {
+    /// Standard canonicalization over an RDF 1.1 dataset.
+    Rdfc10 {
+        /// Hash for blank-node labelling.
+        hash: CanonHash,
+        /// Result selected for this run.
+        output: CanonOutput,
+    },
     /// The RDF 1.2 canonicalization profile.
     Rdfc {
         /// The profile's refusal and algorithm version.
@@ -124,6 +133,10 @@ pub enum SearchConfiguration {
 
 /// Borrowed coordinates until the control can own the exact recorded graph.
 pub(super) enum SearchRequest<'a> {
+    Rdfc10 {
+        hash: CanonHash,
+        output: CanonOutput,
+    },
     Rdfc {
         hash: CanonHash,
         presentation: CanonPresentation,
@@ -166,6 +179,7 @@ impl<'a> SearchRequest<'a> {
             None => Ok(CanonSelection::Dataset),
         };
         Ok(match self {
+            Self::Rdfc10 { hash, output } => SearchConfiguration::Rdfc10 { hash, output },
             Self::Rdfc {
                 hash,
                 presentation,
@@ -566,7 +580,12 @@ impl<'a> CanonicalizationControl<'a> {
     where
         R: crate::WorkspaceReservation,
     {
-        if !self.admit.search_state() || !matches!(request, SearchRequest::Rdfc { .. }) {
+        if !self.admit.search_state()
+            || !matches!(
+                request,
+                SearchRequest::Rdfc { .. } | SearchRequest::Rdfc10 { .. }
+            )
+        {
             return self.run(request, storage_error, operation);
         }
         let started = Cell::new(false);

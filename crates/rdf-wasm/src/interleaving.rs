@@ -15,7 +15,7 @@
 //! ([`Safety::NeverSpansSuspension`]), or it is not compiled into this package at all
 //! ([`Safety::NotCompiledIn`]).
 //!
-//! `scripts/check-thread-locals.py` keeps [`LEDGER`] equal to the source: it reads every
+//! `helper-census --source-policy thread-locals` keeps [`LEDGER`] equal to the source: it reads every
 //! `thread_local!` block under `crates/` and refuses a static that is declared but not
 //! listed here, and one that is listed here but no longer declared. A file path in an
 //! entry is relative to the repository root; a name is the static's identifier.
@@ -99,6 +99,12 @@ pub const LEDGER: &[ThreadLocal] = &[
     ThreadLocal {
         file: "crates/gts/src/v2/state/guest/mod.rs",
         name: "READ_BYTES",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/gts/src/v2/state/guest/mod.rs",
+        name: "RELEASED_INTENTS",
         safety: Safety::NotCompiledIn,
         reason: TEST_ONLY,
     },

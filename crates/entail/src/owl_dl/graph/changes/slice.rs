@@ -120,7 +120,7 @@ impl Derivation {
 }
 
 /// Missing native derivation is a refusal, never a successful opaque leaf.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
     Storage(StorageError),
     MissingFact,

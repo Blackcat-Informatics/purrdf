@@ -3,6 +3,7 @@
 
 //! Geographic profiles and sessions carry the shared Rust codec verbatim.
 
+use crate::py_store::presentation::native_refusal;
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 #[pyclass(name = "GeoProfile", module = "purrdf.geo", frozen)]
@@ -14,21 +15,21 @@ pub(crate) struct PyGeoProfile {
 impl PyGeoProfile {
     #[new]
     #[pyo3(signature = (profile=None))]
-    fn new(profile: Option<&str>) -> PyResult<Self> {
+    fn new(py: Python<'_>, profile: Option<&str>) -> PyResult<Self> {
         Ok(Self {
             inner: profile
                 .map(purrdf_validate::geo::GeoSession::from_profile_str)
                 .transpose()
-                .map_err(|error| PyValueError::new_err(error.to_string()))?
+                .map_err(|error| native_refusal(py, &error))?
                 .unwrap_or_default()
                 .profile_snapshot(),
         })
     }
 
     /// Canonical strict version-one profile, with explicit limits.
-    fn to_json(&self) -> PyResult<String> {
+    fn to_json(&self, py: Python<'_>) -> PyResult<String> {
         purrdf_validate::geo::profile_to_string(&self.inner)
-            .map_err(|error| PyValueError::new_err(error.to_string()))
+            .map_err(|error| native_refusal(py, &error))
     }
 }
 
@@ -51,14 +52,19 @@ impl PyGeoSession {
     /// Semantic refusals retain their canonical JSON; operational refusals use
     /// the Python error channel before another response allocation is attempted.
     fn call(&self, py: Python<'_>, request: &str) -> PyResult<String> {
-        response_text(py.detach(|| self.inner.try_response(request)))
+        response_text(
+            py,
+            &self.inner,
+            request,
+            purrdf_validate::geo::GeoSession::try_response,
+        )
     }
 
     /// Prepare immutable native ordered point buckets from exact input coordinates.
     fn point_index(&self, py: Python<'_>, request: &str) -> PyResult<PyGeoPointIndex> {
         py.detach(|| self.inner.point_index(request))
             .map(|inner| PyGeoPointIndex { inner })
-            .map_err(|error| PyValueError::new_err(error.to_string()))
+            .map_err(|error| native_refusal(py, &error))
     }
 
     fn profile(&self) -> PyGeoProfile {
@@ -77,19 +83,28 @@ pub(crate) struct PyGeoPointIndex {
 impl PyGeoPointIndex {
     /// Refine reusable ordered buckets using a strict physical/reported request.
     fn call(&self, py: Python<'_>, request: &str) -> PyResult<String> {
-        response_text(py.detach(|| self.inner.try_response(request)))
+        response_text(
+            py,
+            &self.inner,
+            request,
+            purrdf_validate::geo::GeoPointIndex::try_response,
+        )
     }
 }
 
-/// Map the original native response after the producer releases the GIL.
-/// Session and index methods retain their own typed producers and share this
-/// text/error boundary without constructing an error response on refusal.
-fn response_text(
-    result: Result<(String, bool), purrdf_validate::geo::GeoCallError>,
+type GeoResponder<T> = fn(&T, &str) -> Result<(String, bool), purrdf_validate::geo::GeoCallError>;
+
+/// Run the session or index producer without the GIL. Map its response or
+/// original refusal only after Python reattaches.
+fn response_text<T: Sync>(
+    py: Python<'_>,
+    producer: &T,
+    request: &str,
+    respond: GeoResponder<T>,
 ) -> PyResult<String> {
-    result
+    py.detach(|| respond(producer, request))
         .map(|(text, _)| text)
-        .map_err(|error| PyValueError::new_err(error.to_string()))
+        .map_err(|error| native_refusal(py, &error))
 }
 
 fn prepare_session(geo: Option<&Bound<'_, PyAny>>) -> PyResult<purrdf_validate::geo::GeoSession> {
@@ -101,7 +116,7 @@ fn prepare_session(geo: Option<&Bound<'_, PyAny>>) -> PyResult<purrdf_validate::
             &profile.inner,
             purrdf::geo::ExecutionPolicy::geometry(),
         )
-        .map_err(|error| PyValueError::new_err(error.to_string()));
+        .map_err(|error| native_refusal(geo.py(), &error));
     }
     if let Ok(session) = geo.extract::<PyRef<'_, PyGeoSession>>() {
         return Ok(session.inner.clone());
@@ -110,7 +125,7 @@ fn prepare_session(geo: Option<&Bound<'_, PyAny>>) -> PyResult<purrdf_validate::
         PyValueError::new_err("geo must be a GeoProfile, GeoSession or strict profile JSON string")
     })?;
     purrdf_validate::geo::GeoSession::from_profile_str(text)
-        .map_err(|error| PyValueError::new_err(error.to_string()))
+        .map_err(|error| native_refusal(geo.py(), &error))
 }
 
 /// Convert Python configuration under the GIL, before Rust computation detaches.
@@ -131,7 +146,7 @@ pub(crate) fn decode(
     })?;
     purrdf_validate::geo::GeoSession::from_profile_str(text)
         .map(|session| session.profile_snapshot())
-        .map_err(|error| PyValueError::new_err(error.to_string()))
+        .map_err(|error| native_refusal(geo.py(), &error))
 }
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

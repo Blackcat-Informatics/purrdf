@@ -336,6 +336,8 @@ async function doSerializeAll() {
     const grid = $("serialize-output");
     grid.replaceChildren();
     const failedFormats = [];
+    const survivors = [];
+    const degraders = [];
     for (const f of SER_ORDER) {
       const entry = res.formats[f];
       const failed = entry.text == null;
@@ -353,8 +355,10 @@ async function doSerializeAll() {
       } else if (entry.roundtripError) {
         badge = el("span", { class: "badge badge-warn", localeText: ["comparison refused", "无法比较"], title: entry.roundtripError.error });
       } else if (entry.roundtrips) {
+        survivors.push(f);
         badge = el("span", { class: "badge badge-ok", localeText: ["round-trips", "可无损往返"] });
       } else {
+        degraders.push(f);
         badge = el("span", { class: "badge badge-warn", localeText: ["degrades", "往返有损"] });
       }
       const copyBtn = el("button", {
@@ -401,28 +405,17 @@ async function doSerializeAll() {
         : null;
       grid.append(el("div", { class: "ser-card" }, [header, refusal, pre, comparison, diagnosticCode]));
     }
-    // Canonical form (the canonical line sequence) — the graph's deterministic identity.
     const canonCard = el("div", { class: "ser-card" }, [
       el("div", { class: "ser-head" }, [
-        el("h4", { localeText: ["canonical (line-sequence N-Quads)", "规范形式（逐行 N-Quads）"], class: "ser-title" }),
-        el("span", { class: "badge badge-ok", localeText: ["identity", "标识"] }),
+        el("h4", { localeText: ["Canonical N-Quads", "规范化 N-Quads"], class: "ser-title" }),
+        el("span", { class: "badge badge-info", localeText: ["quads only", "仅四元组"] }),
       ]),
       el("pre", { id: "ser-canonical", class: "code-out", text: res.canonical }),
     ]);
     grid.append(canonCard);
 
     const note = $("serialize-note");
-    if (res.hasQuotedObject) {
-      const survivors = SER_ORDER.filter(
-        (f) => res.formats[f].text != null && res.formats[f].roundtrips,
-      );
-      const degraders = SER_ORDER.filter(
-        (f) => res.formats[f].text != null && !res.formats[f].roundtrips,
-      );
-      localize(note, ...roundTripNote(true, failedFormats, degraders, survivors));
-    } else {
-      localize(note, ...roundTripNote(false, failedFormats));
-    }
+    localize(note, ...roundTripNote(res.hasQuotedObject, failedFormats, degraders, survivors));
     note.hidden = false;
     if (failedFormats.length) {
       // HARD FAIL surfaced in the aria-live banner — never swallowed.
@@ -627,7 +620,7 @@ function renderDiff(a, b) {
   const onlyB = b.split("\n").filter((l) => l && !setA.has(l));
   if (onlyA.length === 0 && onlyB.length === 0) {
     container.append(
-      el("p", { class: "ask-result", localeText: ["Canonical forms are byte-identical.", "规范形式逐字节相同。"] }),
+      el("p", { class: "ask-result", localeText: ["The N-Quads lines match.", "N-Quads 各行相同。"] }),
     );
     return;
   }

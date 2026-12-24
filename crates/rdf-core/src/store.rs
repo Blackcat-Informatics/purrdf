@@ -5,7 +5,7 @@
 // Each capability is an independent yes/no feature probe, not an encoded state
 // machine — a bit-flag set or enum rewrite would only obscure the public API.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RdfStoreCapabilities {
     /// Whether named graphs are representable. A dataset reports it when it carries
     /// any named graph, including a declared empty one.

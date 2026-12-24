@@ -169,14 +169,13 @@ impl Segment {
 
     pub(super) fn reject_content(
         &mut self,
-        frame: &FrameEnvelope<'_>,
+        frame: FrameType,
         position: u64,
         failure: ReadFailure,
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<ContentFinding, ReadFailure> {
         let segment = self.ordinal;
-        let critical = frame.read_field(FrameField::Critical).boolean()?;
-        let finding = ContentFinding::read(failure, critical)?;
+        let finding = ContentFinding::read(failure, frame)?;
         match finding {
             ContentFinding::Malformed(cause) => emit(Event::MalformedContent {
                 segment,

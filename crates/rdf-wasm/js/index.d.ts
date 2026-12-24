@@ -901,9 +901,9 @@ export class Dataset implements Iterable<Quad> {
    */
   bindExecutionReceipt(receiptJson: string): string;
   /**
-   * Canonical N-Quads of the dataset (the canonical line
-   * sequence of the nested-refinement labelling, with decimal blank-node
-   * labels).
+   * Canonical N-Quads of the statements, with decimal blank-node labels.
+   * Empty named graphs have no N-Quads representation. Equal strings
+   * can therefore describe different datasets.
    *
    * Throws when canonicalization refuses the dataset — the labelling's typed
    * `input`, `graph`, `width` or `limit` refusal, the last when the caller's
@@ -912,6 +912,7 @@ export class Dataset implements Iterable<Quad> {
    * module.
    */
   canonicalize(canonicalSearch: string, cancel?: CancellationToken): CanonicalResult<string>;
+  /** Compare the complete datasets under one blank-node relabeling, including remembered empty named graphs. */
   isomorphic(other: Dataset, canonicalSearch: string, cancel?: CancellationToken): CanonicalResult<boolean>;
   toStream(): AsyncIterableIterator<Quad>;
   [Symbol.iterator](): IterableIterator<Quad>;
@@ -1900,11 +1901,14 @@ export type ProtocolFormat =
  * The `Error` `SparqlProtocolRequest` throws for a request that is not a SPARQL 1.1
  * Protocol operation: `name` is the refusal's stable identifier (e.g.
  * `"MissingOperation"`, `"UnsupportedContentType"`, `"MalformedOperation"`), `status`
- * the HTTP status it maps to (`405` for a method, `415` for a `Content-Type`, `400`
+ * the HTTP status it maps to (`500` for storage failure, `405` for a method, `415` for a `Content-Type`, `400`
  * otherwise), and `parameter` the protocol parameter at fault, when there is one.
  */
 export interface SparqlProtocolError extends Error {
-  readonly status: 400 | 405 | 415;
+  readonly status: 400 | 405 | 415 | 500;
+  /** Typed protocol fields, or the secondary failure while capturing them. */
+  readonly nativeCauseJson?: string;
+  readonly nativeCauseJsonError?: unknown;
   readonly parameter?: string;
 }
 

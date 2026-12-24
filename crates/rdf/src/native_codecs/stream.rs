@@ -108,7 +108,21 @@ pub fn parse_dataset_from_reader<R: Read>(
     media_type: &str,
     base_iri: Option<&str>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    parse_dataset_from_reader_impl(reader, media_type, base_iri, None)
+    parse_dataset_from_reader_with_syntax(reader, media_type, base_iri, super::SyntaxProfile::Rdf12)
+}
+
+/// Stream line grammars under the requested RDF source profile. Document
+/// grammars are read in full before applying the same syntax policy.
+///
+/// # Errors
+/// Returns the original reader, parse, syntax or storage diagnostic.
+pub fn parse_dataset_from_reader_with_syntax<R: Read>(
+    reader: R,
+    media_type: &str,
+    base_iri: Option<&str>,
+    syntax: super::SyntaxProfile,
+) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    parse_dataset_from_reader_impl(reader, media_type, base_iri, syntax, None)
 }
 
 /// Parse RDF from a reader and count distinct tagged literals by written case.
@@ -124,7 +138,13 @@ pub fn parse_dataset_from_reader_with_language_tag_forms<R: Read>(
     base_iri: Option<&str>,
 ) -> Result<(Arc<RdfDataset>, crate::LanguageTagForms), RdfDiagnostic> {
     let mut census = crate::language_tag_forms::LanguageTagCensus::default();
-    let dataset = parse_dataset_from_reader_impl(reader, media_type, base_iri, Some(&mut census))?;
+    let dataset = parse_dataset_from_reader_impl(
+        reader,
+        media_type,
+        base_iri,
+        super::SyntaxProfile::Rdf12,
+        Some(&mut census),
+    )?;
     Ok((dataset, census.forms()))
 }
 
@@ -132,6 +152,7 @@ fn parse_dataset_from_reader_impl<R: Read>(
     reader: R,
     media_type: &str,
     base_iri: Option<&str>,
+    syntax: super::SyntaxProfile,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let format = classify(media_type)?;
@@ -143,6 +164,18 @@ fn parse_dataset_from_reader_impl<R: Read>(
         reader
             .read_to_end(&mut bytes)
             .map_err(|error| read_error(&error))?;
+        if syntax == super::SyntaxProfile::Rdf11 {
+            return super::parse_dataset_with(
+                &bytes,
+                media_type,
+                base_iri,
+                &super::ParseOptions {
+                    syntax,
+                    ..super::ParseOptions::default()
+                },
+            )
+            .map(|out| out.dataset);
+        }
         return super::parse::parse_dataset_mode(
             &bytes,
             media_type,
@@ -161,7 +194,7 @@ fn parse_dataset_from_reader_impl<R: Read>(
     // Panic-guarded like every other codec entry point, so a codec unwind becomes a
     // structured diagnostic rather than tearing down the caller.
     catch_unwind(AssertUnwindSafe(|| {
-        stream_line_format(reader, format, base, census)
+        stream_line_format(reader, format, base, syntax, census)
     }))
     .unwrap_or_else(|payload| {
         Err(RdfDiagnostic::error(
@@ -180,6 +213,7 @@ fn stream_line_format<R: Read>(
     reader: R,
     format: NativeRdfFormat,
     base: purrdf_iri::BaseScope,
+    syntax: super::SyntaxProfile,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     match format {
@@ -195,7 +229,7 @@ fn stream_line_format<R: Read>(
         // anything else, so the line family cannot be entered by the wrong door.
         other => {
             let mut lines = LineReader::new(reader, LineEnd::RdfEol);
-            let mut parser = LineStreamParser::new(other, base)?;
+            let mut parser = LineStreamParser::new(other, base)?.with_syntax(syntax);
             while let Some(line) = lines.next_line()? {
                 parser.push_line(line)?;
             }

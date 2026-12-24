@@ -105,6 +105,14 @@ pub struct StringOutputTooShort {
     pub available: usize,
 }
 
+impl purrdf_hash::error::StructuredError for StringOutputTooShort {
+    purrdf_hash::error_visit! {
+        @record self { needed, available } => "xsd-string-output-too-short" {
+            "needed" => ByteCount(self.needed as u128), "available" => ByteCount(self.available as u128),
+        }
+    }
+}
+
 /// Copy unchanged lexical UTF-8 into an already allocated destination. This
 /// never reserves/grows, and refuses insufficient storage before mutation.
 pub fn read_string_into(s: &str, output: &mut String) -> Result<(), StringOutputTooShort> {

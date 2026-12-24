@@ -449,8 +449,8 @@ fn a_chain_of_nested_terms_lowers_to_a_path_of_records() {
 /// chain and admitted at it; the weight of a read is refused one byte below the
 /// weight and admitted at it, and the total of a read holds every admitted
 /// weight, so the second of two equal inputs is refused at the weight of one.
-/// After a refusal by weight every later input of the read whose size is
-/// admitted is refused, whatever its weight. A size refusal adds nothing.
+/// A per-input refusal leaves the read's allowance intact. A cumulative
+/// weight refusal prevents all later admissions. A size refusal adds nothing.
 #[test]
 fn the_size_and_the_weight_of_a_read_are_refused_past_their_capacities() {
     let (view, _) = chain(1000);
@@ -468,6 +468,19 @@ fn the_size_and_the_weight_of_a_read_are_refused_past_their_capacities() {
 
     let mut read = LabellingCapacity::new(1999, u64::MAX);
     assert_eq!(run(&mut read, view), Ok(171_936));
+    assert_eq!(
+        read.with_input_limits(1999, 171_935, |local| run(local, view)),
+        Err(ViewError::Lowering(LoweringRefusal::InputWeight {
+            weight: 171_936,
+            capacity: 171_935,
+        }))
+    );
+    assert_eq!(read.total(), 171_936);
+    assert_eq!(
+        read.with_input_limits(1999, 171_936, |local| run(local, view)),
+        Ok(171_936)
+    );
+    assert_eq!(read.total(), 2 * 171_936);
     let mut read = LabellingCapacity::new(1998, u64::MAX);
     assert_eq!(
         run(&mut read, view),

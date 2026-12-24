@@ -33,10 +33,9 @@ export function roundTripNote(quotedObject, failed, degraders = [], survivors = 
   const refused = failed.join(", ");
   if (!quotedObject) {
     return [
-      "No object-position quoted triple in this graph. N-Quads and the canonical " +
-        "line-sequence form remain the deterministic identity reference." +
+      "No object-position quoted triple in this graph." +
         (refused ? ` Formats that hard-failed: ${refused}.` : ""),
-      "此图的宾语位置没有所引用三元组。N-Quads 和规范化逐行形式仍可作为确定性图标识的依据。" +
+      "此图的宾语位置没有所引用三元组。" +
         (refused ? `无法编码此图的格式：${refused}。` : ""),
     ];
   }
@@ -46,13 +45,11 @@ export function roundTripNote(quotedObject, failed, degraders = [], survivors = 
     "This graph carries a quoted triple in object position. " +
       (refused ? `These formats cannot even encode it (hard-fail): ${refused}. ` : "") +
       (lossy ? `These text formats round-trip lossily: ${lossy}. ` : "") +
-      "N-Quads and the canonical line-sequence form are the reliable identity reference; " +
-      `round-tripping formats here: ${lossless}.`,
+      (lossless ? `These formats preserve the dataset: ${lossless}.` : ""),
     "此图的宾语位置包含所引用三元组。" +
       (refused ? `无法编码此图的格式：${refused}。` : "") +
       (lossy ? `往返转换有损的文本格式：${lossy}。` : "") +
-      "N-Quads 和规范化逐行形式可作为可靠的图标识依据。" +
-      `可无损往返转换的格式：${lossless}。`,
+      (lossless ? `可无损往返转换的格式：${lossless}。` : ""),
   ];
 }
 

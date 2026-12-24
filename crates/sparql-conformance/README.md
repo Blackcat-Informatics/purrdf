@@ -9,6 +9,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 loads manifest files, runs each case through `purrdf-sparql-eval`, and compares
 the result against SPARQL Results, RDF result sets or canonical graph goldens.
 
+The [interchange replay](interchange/README.md) grades both directions of
+TriG and N-Quads exchanges with four independent peers. It uses the
+native query engine, typed result readers, disagreement ledgers and
+EARL reporter.
+
 The frozen SPARQL 1.0 data-r2 import contains 482 standard cases across 29
 group manifests and one separately supplied sort extension, every file under
 its upstream name. The native inventory proves that discovering those 29 groups

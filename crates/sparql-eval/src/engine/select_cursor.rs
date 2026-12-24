@@ -309,7 +309,7 @@ impl NativeSparqlEngine {
         let mut coordinates = QueryCoordinates::NotStarted;
         let (cursor, workspace, permit) = checked_query_read(dataset, &publication, || {
             let workspace = bounded_workspace::reserve_cursor(dataset)
-                .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?;
             RequestParameters::none().check_admitted(prepared, options, &workspace.capability())?;
             let cursor = self.select_cursor_admitted(
                 dataset,
@@ -1244,7 +1244,7 @@ impl NativeSparqlEngine {
             checked_query_read(dataset, &publication, || {
                 let reporting =
                     bounded_workspace::reserve_governed_cursor_reporting(dataset, Some(governors))
-                        .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                        .map_err(bounded_workspace::AdmissionError::into_diagnostic::<D>)?;
                 let workspace = reporting.execution();
                 let state = super::admit_live_select_state(governors, &workspace.capability())?;
                 let (execution, coordinates, identity) = self.select_cursor_governed_admitted(

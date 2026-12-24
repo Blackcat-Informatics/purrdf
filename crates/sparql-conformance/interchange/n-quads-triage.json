@@ -1,0 +1,71 @@
+{
+  "entries": [
+    {
+      "engine": "rdf4j",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/WD-sparql12-query-20261211/#defn_evalGraph",
+      "rationale": "GRAPH over an absent graph must yield no solutions even when its group is empty.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/n-quads/pur-first/absent",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/n-quads/peer-first/absent",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/n-quads/peer-first/empty",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/n-quads/pur-first/empty",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        }
+      ]
+    },
+    {
+      "engine": "rdf4j",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/WD-sparql12-results-json-20261217/#select-encode-terms",
+      "rationale": "The direction token includes the two hyphens of a Turtle suffix.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/n-quads/pur-first/scope",
+          "difference": "445b94245dd03cc3cb56f95405c60e04f99b7ca01fe96c684a476b0db39e98fe"
+        },
+        {
+          "case": "http://example.org/interchange/n-quads/peer-first/scope",
+          "difference": "445b94245dd03cc3cb56f95405c60e04f99b7ca01fe96c684a476b0db39e98fe"
+        }
+      ]
+    },
+    {
+      "engine": "comunica",
+      "profile": "rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2026/WD-sparql12-query-20261211/#defn_evalGraph",
+      "rationale": "GRAPH over an absent graph must yield no solutions even when its group is empty.",
+      "cases": [
+        {
+          "case": "http://example.org/interchange/n-quads/pur-first/absent",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/n-quads/peer-first/absent",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/n-quads/peer-first/empty",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        },
+        {
+          "case": "http://example.org/interchange/n-quads/pur-first/empty",
+          "difference": "5d9354b4824b317d5762472855398e10b387c269b759754a085668e241329d17"
+        }
+      ]
+    }
+  ]
+}

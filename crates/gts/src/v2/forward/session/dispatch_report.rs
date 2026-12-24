@@ -15,6 +15,18 @@ use crate::v2::forward::{ForwardSegmentReport, ResultCursor};
 use crate::v2::read::report_file::write_forward_file_body;
 
 impl<'keys> Stream<'keys> {
+    /// Set the P7 hostile mark limits before the first byte. A restart keeps
+    /// these limits. Forward reads apply only the scope's payload and formed
+    /// limits. Return false and preserve the current limits after input.
+    #[must_use]
+    pub fn honour_marks(&mut self, limits: crate::v2::MarkLimits) -> bool {
+        if self.point(false).position != self.origin || self.stop.is_some() || self.feed_failed {
+            return false;
+        }
+        self.context.payload.marks = Some(limits);
+        true
+    }
+
     /// Start a generation 2 forward read without application profile checks.
     ///
     /// Stream-profile declarations produce an unchecked-profile finding.
@@ -92,6 +104,7 @@ impl<'keys> Stream<'keys> {
             ));
         }
         let header = ReportHeader {
+            marks: self.context.payload.marks,
             readers: self.readers,
             read: self.limits,
             labelling,
@@ -141,6 +154,7 @@ impl<'keys> Stream<'keys> {
             return Ok(false);
         }
         let header = ReportHeader {
+            marks: self.context.payload.marks,
             readers: self.readers,
             read: self.limits,
             labelling,

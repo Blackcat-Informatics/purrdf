@@ -22,7 +22,7 @@ pub(in crate::v2) const fn use_compressed(stored: &[u8], decoded: &[u8]) -> bool
 
 /// Keep comparing through the last item even if the first frame differs.
 #[derive(Debug)]
-pub(in crate::v2) struct Comparison<'a>(pub(in crate::v2) Option<&'a [u8]>);
+struct Comparison<'a>(Option<&'a [u8]>);
 
 impl Write for Comparison<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -35,6 +35,46 @@ impl Write for Comparison<'_> {
     }
 }
 
+// A diagnostic comparison never exposes reconstructed bytes. It operates on
+// the original declaration, including declarations that forbid publication.
+#[expect(clippy::result_large_err, reason = "preserve native read errors")]
+pub(in crate::v2) fn compare_observed(
+    source: (usize, &[u8]),
+    frames: &[FrameWireResult],
+    encode: &mut impl FnMut(&[u8]) -> io::Result<Vec<u8>>,
+) -> Result<bool, ReadLabellingError> {
+    let (opener, header) = storage_opener(source)?;
+    let version = header.registry_version().get();
+    if version > REGISTRY_VERSION {
+        return Err(ReadLabellingError::Segment(ReadError {
+            offset: source.0,
+            failure: ReadFailure::Registry(version),
+        }));
+    }
+    // P7 §4.4 recomputes storage and parity over the segment's own
+    // stream. A historical header difference belongs to structure.
+    let mut sink = Comparison(Some(source.1));
+    let complete = emit(source, opener, header, frames, encode, &mut sink)
+        .map_err(ReadLabellingError::CanonicalStorage)?;
+    Ok(complete && sink.0 == Some(&[]))
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the opener and its original failure"
+)]
+fn storage_opener(
+    (offset, input): (usize, &[u8]),
+) -> Result<(Item<'_>, Header<'_>), ReadLabellingError> {
+    let refusal = |failure| ReadLabellingError::Segment(ReadError { offset, failure });
+    let opener = Item::first(input)
+        .map_err(|e| refusal(ReadFailure::Framing(e)))?
+        .ok_or_else(|| refusal(ReadFailure::MissingContent))?;
+    let header = Header::decode(opener).map_err(|e| refusal(ReadFailure::Wire(e)))?;
+    Ok((opener, header))
+}
+
+#[cfg(test)]
 /// Only a registry 3 claim can reach the encoder. Keep an ineligible
 /// opener distinct from a failed comparison of an admitted segment.
 #[expect(
@@ -48,10 +88,7 @@ pub(in crate::v2) fn reconstruct(
     sink: &mut impl Write,
 ) -> Result<bool, ReadLabellingError> {
     let refusal = |failure| ReadLabellingError::Segment(ReadError { offset, failure });
-    let opener = Item::first(input)
-        .map_err(|e| refusal(ReadFailure::Framing(e)))?
-        .ok_or_else(|| refusal(ReadFailure::MissingContent))?;
-    let header = Header::decode(opener).map_err(|e| refusal(ReadFailure::Wire(e)))?;
+    let (opener, header) = storage_opener((offset, input))?;
     let registry = header.registry_version().get();
     if registry != REGISTRY_VERSION {
         return Err(refusal(ReadFailure::Registry(registry)));

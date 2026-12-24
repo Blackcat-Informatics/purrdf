@@ -537,7 +537,7 @@ fn dispatch_with_request(
                 .ok_or_else(|| CliError::Usage("--geo-profile path is not UTF-8".to_owned()))?;
             let text = source::read_text(path, "geographic profile")?;
             purrdf_validate::geo::profile_from_str(&text)
-                .map_err(|error| CliError::Usage(format!("--geo-profile: {error}")))
+                .map_err(|error| CliError::usage(Some("--geo-profile"), error))
         })
         .transpose()?;
     let selected_geo = geo
@@ -734,12 +734,12 @@ fn dispatch_with_request(
                     profile,
                     purrdf::geo::ExecutionPolicy::geometry(),
                 )
-                .map_err(|error| CliError::Runtime(format!("geographic profile: {error}")))?,
+                .map_err(|error| CliError::native_in("geographic profile: ", error))?,
                 None => purrdf_validate::geo::GeoSession::default(),
             };
             let (response, success) = session
                 .try_response(&text)
-                .map_err(|error| CliError::Runtime(format!("geographic operation: {error}")))?;
+                .map_err(|error| CliError::native_in("geographic operation: ", error))?;
             sink::write_out(output, response.as_bytes())?;
             if success {
                 Ok(CliOutcome::Complete)
@@ -1272,6 +1272,7 @@ fn dispatch_with_request(
             rule_dataset_law,
             srl,
             srl_base,
+            srl_draft,
             import,
             import_yamlld_input_options,
             check,
@@ -1299,6 +1300,7 @@ fn dispatch_with_request(
                 dataset_law: rule_dataset_law.map(cli::CliRuleDatasetLaw::law),
                 srl: srl.as_deref(),
                 srl_base: srl_base.as_deref(),
+                srl_draft: srl_draft.0,
                 imports: import,
                 import_yamlld_input_options,
                 check: check.map(cli::CliSrlCheckLevel::level),

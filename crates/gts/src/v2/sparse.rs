@@ -74,6 +74,27 @@ pub enum RangeReason {
     Read,
 }
 
+impl purrdf_hash::error::StructuredError for RangeReason {
+    purrdf_hash::error_visit! {
+        Locator => "gts-v2-range-locator" {},
+        IndexItem => "gts-v2-range-index-item" {},
+        Offsets => "gts-v2-range-offsets" {},
+        Header => "gts-v2-range-header" {},
+        Identifier => "gts-v2-range-identifier" {},
+        Payload => "gts-v2-range-payload" {},
+        IndexClaims => "gts-v2-range-index-claims" {},
+        Sealed => "gts-v2-range-sealed" {},
+        FrameType => "gts-v2-range-frame-type" {},
+        Contradiction => "gts-v2-range-contradiction" {},
+        Capacity => "gts-v2-range-capacity" {},
+        Query => "gts-v2-range-query" {},
+        Value => "gts-v2-range-value" {},
+        Placement => "gts-v2-range-placement" {},
+        Read => "gts-v2-range-read" {},
+
+    }
+}
+
 #[derive(Debug)]
 enum Stop {
     Unknown(RangeReason),
@@ -104,10 +125,12 @@ fn judge_target_content(
     let payload = frame.payload();
     match kind {
         FrameType::Chunk | FrameType::Blob => {
-            UnitDeclaration::read(&mut content, kind == FrameType::Blob)?;
+            UnitDeclaration::read(&mut content, kind == FrameType::Blob, registry)
+                .map_err(Stop::content)?;
         }
         FrameType::Recipe | FrameType::Value => {
-            RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
+            RecipeDeclaration::read(&mut content, kind == FrameType::Recipe, registry)
+                .map_err(Stop::content)?;
         }
         FrameType::Pack => {
             Pack::from_frame(content, payload, registry).map_err(Stop::content)?;
@@ -815,7 +838,7 @@ where
                 FrameType::Chunk | FrameType::Blob => {
                     push(
                         &mut units,
-                        loose_unit(frame, covered.kind, digest, covered.item)?,
+                        loose_unit(frame, covered.kind, digest, covered.item, placed.registry)?,
                     )?;
                 }
                 FrameType::Pack => {

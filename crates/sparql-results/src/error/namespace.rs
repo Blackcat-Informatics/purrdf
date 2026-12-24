@@ -6,6 +6,10 @@
 /// The original rejected prefix or namespace IRI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NamespaceRefusal {
+    /// Only the namespace IRI was supplied.
+    MissingPrefix(String),
+    /// Only the prefix was supplied.
+    MissingIri(String),
     /// The prefix is not an XML NCName.
     Prefix(String),
     /// XML reserves this prefix, case-insensitively.
@@ -23,6 +27,8 @@ pub enum NamespaceRefusal {
 
 impl purrdf_hash::error::StructuredError for NamespaceRefusal {
     purrdf_hash::error_visit! {
+        MissingPrefix(iri) => "results-namespace-missing-prefix" { "iri" => Iri(iri) },
+        MissingIri(prefix) => "results-namespace-missing-iri" { "prefix" => Text(prefix) },
         Prefix(prefix) => "results-namespace-prefix" { "prefix" => Text(prefix) },
         Reserved(prefix) => "results-namespace-reserved" { "prefix" => Text(prefix) },
         Iri { iri, cause } => "results-namespace-iri" { "iri" => Iri(iri), "cause" => Cause(cause) },
@@ -33,6 +39,8 @@ impl purrdf_hash::error::StructuredError for NamespaceRefusal {
 impl core::fmt::Display for NamespaceRefusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::MissingPrefix(iri) => write!(f, "namespace IRI {iri:?} needs a prefix"),
+            Self::MissingIri(prefix) => write!(f, "namespace prefix {prefix:?} needs an IRI"),
             Self::Prefix(prefix) => {
                 write!(f, "namespace prefix {prefix:?} is not a valid XML NCName")
             }

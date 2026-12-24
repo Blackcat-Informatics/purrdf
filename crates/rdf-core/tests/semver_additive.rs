@@ -157,8 +157,8 @@ fn describe_freeze_error(error: &PagedFreezeError) -> String {
         PagedFreezeError::QuadOverlap(overlap) => format!("quad-overlap: {overlap:?}"),
         // Additive: matched by name, not pinned by field shape — intentionally not
         // named away, per the module docs above.
-        PagedFreezeError::SummaryDrift { page, message } => {
-            format!("summary-drift: page {page:?}, message {message}")
+        PagedFreezeError::SummaryDrift { page, cause } => {
+            format!("summary-drift: page {page:?}, cause {cause}")
         }
         _ => "some future additive PagedFreezeError variant".to_owned(),
     }
@@ -213,8 +213,8 @@ fn describe_query_error(error: &PagedQueryError) -> String {
             cause,
             message,
         } => format!("stopped: page {page:?}, cause {cause:?}, message {message}"),
-        PagedQueryError::InvalidData { page, message } => {
-            format!("invalid-data: page {page:?}, message {message}")
+        PagedQueryError::InvalidData { page, cause } => {
+            format!("invalid-data: page {page:?}, cause {cause}")
         }
         _ => "some future additive PagedQueryError variant".to_owned(),
     }

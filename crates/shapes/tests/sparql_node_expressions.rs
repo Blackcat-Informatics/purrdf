@@ -151,10 +151,40 @@ fn select_expression_projecting_two_variables_is_a_load_error() {
 /// An unparsable `sh:select` is refused at shapes-load, not at the first focus node.
 #[test]
 fn select_expression_with_an_unparsable_query_is_a_load_error() {
-    let err = turtle::load_error(
-        PREFIXES,
-        r#"ex:S a sh:NodeShape ; sh:expression [ sh:select "SELECT ?x WHERE { $this" ] ."#,
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+    use std::error::Error;
+    let query = "SELECT ?x WHERE { $this";
+    let failure = parse_shapes(
+        &format!(r#"{PREFIXES} ex:S a sh:NodeShape ; sh:expression [ sh:select "{query}" ] ."#),
+        None,
+    )
+    .expect_err("the expression has an unfinished group");
+    let parser = failure
+        .source()
+        .and_then(Error::source)
+        .and_then(|cause| cause.downcast_ref::<purrdf_sparql_algebra::ParseError>())
+        .expect("the native parser cause survives shapes loading");
+    let syntax = Capture::read(&failure).child("cause");
+    let parser_input = format!(
+        "PREFIX ex: <http://example.org/ns#>\n\
+         PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\n\
+         PREFIX sh: <http://www.w3.org/ns/shacl#>\n\
+         PREFIX sparql: <http://www.w3.org/ns/sparql#>\n\
+         PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n\
+         {query}"
     );
+    assert!(matches!(syntax.field("query"), ErrorValue::Text(value) if value == parser_input));
+    let declaration = syntax.child("declaration");
+    assert!(matches!(
+        declaration.field("key"),
+        ErrorValue::Code("sh:select")
+    ));
+    assert!(matches!(declaration.field("node"), ErrorValue::Term(_)));
+    assert!(
+        matches!(syntax.child("cause").field("at"), ErrorValue::ByteCount(at) if Some(at) == parser.byte_offset().map(|offset| offset as u128))
+    );
+    let err = failure.to_string();
     assert!(
         err.contains("sh:select node expression") && err.contains("unparsable"),
         "got: {err}"

@@ -15,7 +15,6 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use purrdf_hash::error::IoFailure;
 use purrdf_lex::cbor::Value;
 
 use crate::model::{Graph, Quad, Term, TermKind};
@@ -554,9 +553,21 @@ fn stream_failure(
     operation: &'static str,
     path: Option<&Path>,
 ) -> FileError {
-    let cause: IoFailure = match error {
+    let cause: purrdf_hash::error::IoFailure = match error {
         StreamError::Frame(cause) => return FileError::Writer(cause),
-        StreamError::Sink { cause, .. } => cause.into(),
+        StreamError::Sink {
+            acknowledged_bytes,
+            attempted_bytes,
+            cause,
+        } => {
+            return FileError::Sink {
+                operation,
+                path: path.map(Path::to_path_buf),
+                acknowledged_bytes,
+                attempted_bytes,
+                cause,
+            };
+        }
         StreamError::Payload(PayloadError::Read(cause)) => cause,
         StreamError::Payload(PayloadError::Length { declared, observed }) => {
             purrdf_hash::error::io_error(

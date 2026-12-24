@@ -84,7 +84,14 @@ pub(crate) fn run_with<T, E>(
 where
     E: std::error::Error + 'static,
 {
-    let policy = parse_policy(policy_text).map_err(|error| error_to_js(&error, "[]"))?;
+    let policy = parse_policy(policy_text).map_err(|error| {
+        let diagnostic = purrdf_validate::native_error::diagnostic("canonical-policy", error, None);
+        attach_evidence(
+            crate::operation::native_diagnostic_to_js_with_message(diagnostic),
+            "[]",
+            None,
+        )
+    })?;
     let executed = execute(
         policy,
         cancel.map(|signal| signal as &dyn purrdf_core::StopSignal),
@@ -98,14 +105,6 @@ where
             Err(attach_evidence(map_error(error), &receipts, cause.as_ref()))
         }
     }
-}
-
-fn error_to_js(error: &(dyn std::error::Error + 'static), receipts: &str) -> JsValue {
-    attach_evidence(
-        JsError::new(&error.to_string()).into(),
-        receipts,
-        native_canonical_cause(error),
-    )
 }
 
 pub(crate) fn attach_evidence(

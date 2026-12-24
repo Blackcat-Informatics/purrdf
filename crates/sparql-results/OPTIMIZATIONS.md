@@ -7,6 +7,11 @@ XML back. See the [README](README.md) for the format matrix.
 
 ## Automatic
 
+- **JSON cleanup.** A cleanup refusal keeps the original charged rows,
+  lexical fields and unfinished frames until release. Inspection borrows
+  these containers, including any earlier cause whose disposal stopped.
+  Retry release with the same memory account to refund the storage.
+
 - **Borrowed term writing.** A CONSTRUCT graph is written through the kernel's
   `write_dataset_nquad`, `write_dataset_annotation_nquad` and `write_dataset_reifier_nquad`
   writers from borrowed term references, into a pre-sized `String` for `serialize` and into

@@ -95,7 +95,13 @@ struct Group {
 }
 
 impl Group {
-    fn observe(&mut self, entry: &str, bytes: &[u8], capacity: ConversionCapacity) {
+    fn observe(
+        &mut self,
+        entry: &str,
+        bytes: &[u8],
+        capacity: ConversionCapacity,
+    ) -> Option<Vec<u8>> {
+        let mut result = None;
         let mut row = vec![("source", image(bytes))];
         match convert(bytes, capacity) {
             Ok(output) => {
@@ -109,6 +115,7 @@ impl Group {
                 let proof = proof_record(output.proof);
                 self.measure(entry, &canonical, &output.result, &proof);
                 row.extend([("result", image(&canonical)), ("proof", proof)]);
+                result = Some(canonical);
             }
             Err(ConversionError::Stopped(stop)) => row.push((
                 "stopped",
@@ -126,6 +133,7 @@ impl Group {
             Err(error) => panic!("{entry}: {error}"),
         }
         self.results.push(Json::object(row));
+        result
     }
 
     fn measure(&mut self, entry: &str, canonical: &[u8], native: &[u8], proof: &Json) {
@@ -178,39 +186,56 @@ pub(in super::super) fn conversions(
         labelled_bytes_per_read: labels.bytes_per_read,
         labelling_units: Some(work.labelling_units),
     };
+    let include_digest = match array(&job["fields"]) {
+        [only] if text(only) == "result" => false,
+        [result, digest] if text(result) == "result" && text(digest) == "result_sha256" => true,
+        _ => panic!("{entry}: unsupported conversion fields"),
+    };
     let mut group = Group::default();
-    assert_eq!(array(&job["fields"]), &[Json::from("result")]);
-    let rebuilt = (entry == "P9/convert__capacity-rebuilt.json").then(|| {
-        let unlimited = convert(input, base).unwrap();
-        let total = graph(&unlimited.result)
-            .blobs
-            .iter()
-            .map(|b| b.name.length)
-            .sum::<u64>();
-        group.extra.push(("T", Json::from(total)));
-        total
-    });
-    // Only the first input has its own schedule binding. Further sources
-    // in the same job are embedded alongside the conversion records. Read
-    // only the source parameter there. Compute every returned field afresh.
-    for (ordinal, invocation) in array(&case["result"]["conversions"]).iter().enumerate() {
-        let source = &invocation["source"];
-        let inline;
-        let bytes = if ordinal == 0 || source.get("hex").is_none() {
-            assert_eq!(image(input), *source, "{entry}: source binding");
-            input
-        } else {
-            inline = hex::decode(text(&source["hex"])).unwrap();
-            &inline
-        };
-        assert!(
-            bytes.starts_with(&[0xd9, 0xd9, 0xf7]),
-            "{entry}: expected a generation 1 source"
-        );
-        if let Some(total) = rebuilt {
-            base.read.rebuilt_bytes = [total - 1, total][ordinal];
+    let mut result_digest = None;
+    if include_digest {
+        // Each digest case binds its entire source directly.
+        let converted = group
+            .observe(entry, input, base)
+            .expect("scheduled conversion result");
+        result_digest = Some(super::digest(&converted));
+    } else if entry == "P9/convert__not-first-generation.json" {
+        // The supplier's second source is empty.
+        let _ = group.observe(entry, input, base);
+        let _ = group.observe(entry, &[], base);
+    } else {
+        let rebuilt = (entry == "P9/convert__capacity-rebuilt.json").then(|| {
+            let unlimited = convert(input, base).unwrap();
+            let total = graph(&unlimited.result)
+                .blobs
+                .iter()
+                .map(|b| b.name.length)
+                .sum::<u64>();
+            group.extra.push(("T", Json::from(total)));
+            total
+        });
+        // Only the first input has its own schedule binding. Further sources
+        // in the same job are embedded alongside the conversion records. Read
+        // only the source parameter there. Compute every returned field afresh.
+        for (ordinal, invocation) in array(&case["result"]["conversions"]).iter().enumerate() {
+            let source = &invocation["source"];
+            let inline;
+            let bytes = if ordinal == 0 || source.get("hex").is_none() {
+                assert_eq!(image(input), *source, "{entry}: source binding");
+                input
+            } else {
+                inline = hex::decode(text(&source["hex"])).unwrap();
+                &inline
+            };
+            assert!(
+                bytes.starts_with(&[0xd9, 0xd9, 0xf7]),
+                "{entry}: expected a generation 1 source"
+            );
+            if let Some(total) = rebuilt {
+                base.read.rebuilt_bytes = [total - 1, total][ordinal];
+            }
+            let _ = group.observe(entry, bytes, capacity(entry, ordinal, base));
         }
-        group.observe(entry, bytes, capacity(entry, ordinal, base));
     }
     if entry == "P9/convert__deep-value.json" {
         let [row] = group.results.as_slice() else {
@@ -225,10 +250,14 @@ pub(in super::super) fn conversions(
     group
         .extra
         .push(("conversions", Json::array(group.results)));
-    Json::object([
+    let mut fields = vec![
         ("id", job["id"].clone()),
         ("suite_sha256", Json::from(suite)),
         ("input_sha256", Json::from(measured)),
         ("result", Json::object(group.extra)),
-    ])
+    ];
+    if let Some(value) = result_digest {
+        fields.push(("result_sha256", Json::String(value)));
+    }
+    Json::object(fields)
 }

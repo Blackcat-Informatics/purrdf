@@ -67,7 +67,7 @@ impl Vocabulary {
         let base = base.into();
         BaseIri::parse(&base)?;
         if !base.ends_with(['#', '/']) {
-            return Err(MimeError::Profile("vocabulary must end in # or /"));
+            return Err(MimeError::Namespace(base));
         }
         let terms = TERMS.map(|local| format!("{base}{local}"));
         Ok(Self { base, terms })
@@ -91,10 +91,12 @@ impl Vocabulary {
     /// # Errors
     /// Refuses a local name absent from the shipped vocabulary.
     pub fn term(&self, local: &str) -> Result<&str, MimeError> {
-        let index = TERMS
-            .iter()
-            .position(|name| *name == local)
-            .ok_or(MimeError::Profile("unknown vocabulary term"))?;
+        let Some(index) = TERMS.iter().position(|name| *name == local) else {
+            return Err(MimeError::UnknownTerm(
+                purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                    .string(local)?,
+            ));
+        };
         Ok(&self.terms[index])
     }
 
@@ -137,7 +139,11 @@ impl Limits {
         resource: &'static str,
     ) -> Result<(), MimeError> {
         if let Some(limit) = limit.filter(|limit| actual > *limit) {
-            Err(MimeError::Limit { resource, limit })
+            Err(MimeError::Limit {
+                resource,
+                limit,
+                actual,
+            })
         } else {
             Ok(())
         }
@@ -165,7 +171,7 @@ impl Profile {
     ) -> Result<Self, MimeError> {
         let name = name.into();
         if name.is_empty() {
-            return Err(MimeError::Profile("profile name is empty"));
+            return Err(MimeError::EmptyProfile);
         }
         let mut preimage = PROFILE_DOMAIN.as_bytes().to_vec();
         frame_le(&mut preimage, name.as_bytes());

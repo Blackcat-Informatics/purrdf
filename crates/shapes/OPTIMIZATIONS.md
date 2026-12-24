@@ -8,6 +8,51 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 
 ## Automatic
 
+- **Rule imports.** A depth-first walk borrows the root imports and keeps
+  pending child IRIs on a work list. Each imported document releases its
+  source text before the walk opens the next one. The work list holds eight
+  entries inline and admits further storage through the allocation interface.
+
+- **Package verification.** Name maps retain only the first differing
+  key and its original values, including nested JSON. Forward losses use
+  the ledger's canonical order and retain the first unequal occurrence.
+
+- **Schema emission.** A failed package check retains both versions of
+  the first differing artifact, including absence. A rejected GraphQL
+  value retains its original JSON tree and codec direction. Inspect
+  these fields by reference to avoid another copy.
+
+- **Shape loading.** `LintReport::load_cause` borrows the original
+  refusal, including any nested query or declaration. The first call to
+  `load_error` formats and caches the message for the life of the report.
+  A rejected node expression reuses the owning term from its prefix
+  scope to identify the shape field alongside the original query.
+
+- **Schema import failures.** The JSON reader's refusal stays inline, with
+  its original byte offset and allocation cause. Only the first `detail()`
+  call retains a formatted string. Property import borrows the array items
+  and contained constants while it lowers cardinality. It retains the
+  original JSON pointer through array alternatives and embedded triples.
+  A refusal copies the rejected operands into admitted storage so inspection
+  can borrow them after the source document is released.
+
+- **Rule grouping.** The group guard probes Datalog partitions with the
+  available predicate, subject and object bindings. Each input solution
+  retains its inner mappings through the aggregate folds. Initial positive
+  patterns keep the native clause join plan. Following probes, filters,
+  assignments, groups and negations run in authored order. Negation stops
+  at the first complete match. Its depth-first cursors retain only the
+  active branch and resume points. Sorted binding
+  vectors give equal solutions a common hash and admit growth and term
+  copies through the storage interface. Explanations retain contributing
+  row identifiers in pattern order when proof recording is active.
+  Sequence plans borrow aggregate definitions from the rule. The guard
+  table reserves space before insertion and uses keyed lookups. Plan order
+  determines evaluation and identity. Scalar queries inherit the base IRI
+  in scope for each rule. Guard and
+  program identities use version 2 to include that base because a relative
+  IRI can resolve differently in each imported document.
+
 - **Pattern validation.** Short regular expressions share an immutable
   program across parallel workers. Boolean bitset searches use no per-worker
   cache. Message substitutions write captures directly to the output.
@@ -57,7 +102,9 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   bytes. Verified import parses those bytes again and checks the package
   against a fresh emission. Standalone emitters borrow the source during
   validation and rendering. Only a successful package that needs the
-  source pays for a copy.
+  source pays for a copy. Catalog errors carry the JSON reader error and
+  byte offset inline. The four emitters borrow the original cause during
+  inspection. LinkML caches the catalog message on demand for `detail()`.
 - **Schema coverage memory.** `SchemaCompileRequest::with_coverage_memory_limit(bytes)`
   bounds the class/property coverage relation. The builder counts the cells and the
   provenance they hold from the facts alone, before it allocates any cell or row, and
@@ -319,6 +366,13 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
 
 
 ## Trade-offs
+
+SPARQL rule preflight keeps the original parser or IRI error in fallible
+storage. Each rule carries its combined document index. A rejected cycle
+retains locations for its member rules. Missing and duplicate table entries
+retain only the key and the applicable indices. Inspection borrows those
+fields and the nested error. Table resolution borrows each imported text
+and uses the resolved IRI list to identify unused entries.
 
 - Prepared state costs memory per retained `PreparedShapes`; per-snapshot bindings are small
   but hold their dataset.

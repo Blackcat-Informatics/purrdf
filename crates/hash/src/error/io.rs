@@ -173,6 +173,14 @@ impl PartialEq for IoFailure {
 }
 impl Eq for IoFailure {}
 
+impl std::hash::Hash for IoFailure {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.payload.kind.hash(state);
+        self.payload.raw_os_error.hash(state);
+        self.payload.external_message.hash(state);
+    }
+}
+
 impl fmt::Debug for IoFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IoFailure")

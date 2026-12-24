@@ -40,62 +40,39 @@ impl<Id: ViewTermId> Canonicalized<Id> {
         self.retained
     }
 
-    /// The canonical N-Quads document: every line `'\n'`-terminated.
+    /// The canonical document with a final line feed on each statement.
     ///
-    /// For the default family ([`Self::presentation`] is `None`) it is the
-    /// canonical line sequence of the nested-refinement labelling spelled as
-    /// N-Quads 1.2, one text line per statement line in the order of the
-    /// sequence (not the bytewise order of the text), each blank node `_:` and
-    /// its position in decimal. For the RDFC-1.0 family (`rdfc12`) it is the
-    /// set of lines sorted bytewise ascending and deduplicated, each blank node
-    /// its `_:c14nN` label.
+    /// Nested refinement writes statements in binary line order with
+    /// decimal blank-node labels. The text omits empty graph declarations
+    /// and non-statement records. Use [`crate::datasets_isomorphic`] to
+    /// compare complete datasets.
     ///
-    /// What an RDFC-1.0 reifier or annotation row renders AS depends on
-    /// [`Self::presentation`], reported alongside this document rather than left
-    /// implicit: under [`CanonPresentation::Overlay`] such a row renders through
-    /// the profile's reserved `urn:purrdf:rdfc:` sentinels; under
-    /// [`CanonPresentation::FlatAssertion`] no sentinel is ever minted — the same
-    /// row renders as an ordinary quad carrying its own real predicate. A document
-    /// produced by one of this module's four flat entry points therefore NEVER
-    /// contains a sentinel, and these bytes alone cannot tell a reader which
-    /// presentation produced them — read [`Self::presentation`] for that.
-    ///
-    /// This document carries NO view-local ids, which is what makes it comparable
-    /// across view kinds: the canonical bytes of a composite view and of the flat
-    /// dataset holding the same content are equal.
+    /// [`crate::canonical_rdfc10`] and [`crate::rdfc12`] sort and deduplicate
+    /// text lines bytewise and use `_:c14nN` labels. The extended profile
+    /// can render reifiers and annotations through reserved sentinel IRIs
+    /// or as ordinary statements. The standard operation refuses both
+    /// kinds of statement-layer rows.
     #[must_use]
     pub fn nquads(&self) -> &str {
         &self.payload.nquads
     }
 
-    /// Which RDFC-1.0 [`CanonPresentation`] produced [`Self::nquads`], or `None`
-    /// when the document is the canonical line sequence of the
-    /// nested-refinement labelling, which has one presentation
-    /// ([`CANON_PRESENTATION_LINES_ID`](crate::ir::CANON_PRESENTATION_LINES_ID)).
-    /// Only the functions of [`crate::rdfc12`] report a presentation. Where
-    /// present, it is the fourth of the legacy consumer pin's four coordinates
-    /// `(profile, version, presentation, hash)`. [`try_canonicalize`](super::try_canonicalize), [`try_canonicalize_view`](super::try_canonicalize_view),
-    /// [`try_canonicalize_graph_view`](super::try_canonicalize_graph_view) and their kin always report
-    /// [`CanonPresentation::Overlay`]; [`try_canonicalize_flat_view`](super::try_canonicalize_flat_view),
-    /// [`try_canonicalize_flat_graph_view`](super::try_canonicalize_flat_graph_view) and the empty-selection cases of both
-    /// families always report the presentation of the family that produced them.
+    /// The statement presentation of [`Self::nquads`], or `None` for
+    /// nested refinement. The extended profile reports
+    /// [`CanonPresentation::Overlay`] or [`CanonPresentation::FlatAssertion`].
+    /// [`crate::canonical_rdfc10`] reports [`CanonPresentation::FlatAssertion`].
+    /// Retain the [`crate::CanonicalAttestation`] to distinguish algorithms,
+    /// versions and hash choices.
     #[must_use]
     pub fn presentation(&self) -> Option<CanonPresentation> {
         self.presentation
     }
 
-    /// Each blank id mapped to its canonical label WITHOUT the leading `_:`:
-    /// its position in decimal (`"0"`, …) for the default family, `"c14n0"`, …
-    /// for the RDFC-1.0 family. The ids are those of the view that was canonicalized and
-    /// are meaningful only within it.
-    ///
-    /// This assignment is the PRINCIPLED blank-label assignment: the labels are issued
-    /// purely from graph structure, so they are isomorphism-invariant (two
-    /// isomorphic datasets assign corresponding blanks the same label), and their
-    /// alphabet is ASCII alphanumerics only — legal under every constrained
-    /// egress alphabet (`BLANK_NODE_LABEL`, XML `NCName`; see
-    /// [`crate::blank_label`]). [`canonical_relabel`](super::canonical_relabel) applies it as a dataset
-    /// rewrite.
+    /// Map each view-local blank identifier to its label without `_:`.
+    /// Nested refinement uses decimal positions. The standard and extended
+    /// profiles use labels such as `c14n0`. The labels are ASCII alphanumeric.
+    /// Symmetric graphs can assign different labels to interchangeable
+    /// blanks while producing the same canonical bytes.
     pub fn labels(&self) -> impl ExactSizeIterator<Item = (Id, &str)> {
         self.payload
             .labels
@@ -151,7 +128,7 @@ impl<Id: ViewTermId, E: Send + Sync + 'static> ResultBuilder<Id, E> {
     }
 
     /// A builder for the document of the nested-refinement labelling, which
-    /// has no RDFC-1.0 presentation.
+    /// has no separate statement presentation.
     pub(super) fn lines<D: DatasetView<Id = Id, ReadError = E>>(
         view: &D,
     ) -> Result<Self, CanonError<E>> {

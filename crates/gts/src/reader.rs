@@ -402,6 +402,22 @@ pub struct BlobRefusal<'a> {
     pub encoded_len: usize,
     /// Which ceiling fired, in the reader's own words.
     pub detail: &'a str,
+    /// Original reader refusal borrowed for the duration of the callback.
+    pub cause: &'a dyn purrdf_hash::error::NativeError,
+}
+
+impl purrdf_hash::error::StructuredError for BlobRefusal<'_> {
+    purrdf_hash::error_visit! {
+        @record self{kind,segment_index,digest,metadata,digest_computed,encoded_len,detail,cause}=>"gts-blob-refusal"{
+            "kind"=>Code(match self.kind {BlobRefusalKind::ByteBudget=>"byte-budget", BlobRefusalKind::UnavailableCapability=>"unavailable-capability"}),
+            "segment_index"=>Unsigned(u128::from(self.segment_index)),
+            "digest"=>Value(self.digest.map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Text)),
+            "metadata"=>Value(self.metadata.map_or(purrdf_hash::error::ErrorValue::Absent, |value|purrdf_hash::error::ErrorValue::Record(value))),
+            "digest_computed"=>Boolean(self.digest_computed),
+            "encoded_len"=>ByteCount(self.encoded_len as u128),
+            "detail"=>Text(self.detail),"cause"=>Cause(self.cause),
+        }
+    }
 }
 
 /// Sink for [`read_to_sink`] events.
@@ -842,7 +858,7 @@ impl Folder<'_, '_, '_> {
     /// Report a payload the sink's own ceiling refused, before any decode.
     fn emit_blob_refusal(
         &mut self,
-        kind: BlobRefusalKind,
+        (kind, cause): (BlobRefusalKind, &PayloadError),
         digest: Option<&str>,
         digest_computed: bool,
         declared_metadata: Option<&Value>,
@@ -855,6 +871,7 @@ impl Folder<'_, '_, '_> {
         };
         sink.blob_refused(BlobRefusal {
             kind,
+            cause,
             segment_index,
             digest,
             digest_computed,
@@ -1482,7 +1499,7 @@ impl Folder<'_, '_, '_> {
                         let (refused_digest, digest_computed) =
                             refused_identity(&chain, d, pub_meta.as_ref());
                         self.emit_blob_refusal(
-                            kind,
+                            (kind, &error),
                             refused_digest.as_deref(),
                             digest_computed,
                             declared_metadata,
@@ -1525,7 +1542,7 @@ impl Folder<'_, '_, '_> {
                 let detail = error.diagnostic_detail();
                 if let Some(kind) = error.blob_refusal_kind() {
                     self.emit_blob_refusal(
-                        kind,
+                        (kind, &error),
                         Some(&digest),
                         false,
                         declared_metadata,
@@ -1652,7 +1669,7 @@ impl Folder<'_, '_, '_> {
                     let (refused_digest, digest_computed) =
                         refused_identity(&chain, d, pub_meta.as_ref());
                     self.emit_blob_refusal(
-                        kind,
+                        (kind, &error),
                         refused_digest.as_deref(),
                         digest_computed,
                         declared_metadata,
@@ -1896,7 +1913,7 @@ impl Folder<'_, '_, '_> {
                         }
                         let detail = error.diagnostic_detail();
                         self.emit_blob_refusal(
-                            BlobRefusalKind::ByteBudget,
+                            (BlobRefusalKind::ByteBudget, &error),
                             Some(&digest),
                             true,
                             None,

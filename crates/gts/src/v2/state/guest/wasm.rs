@@ -80,7 +80,7 @@ impl<'a> Cursor<'a> {
     }
 
     fn name(&mut self) -> Result<&'a str, Error> {
-        std::str::from_utf8(self.record()?.0).map_err(|_| Error::Invalid)
+        std::str::from_utf8(self.record()?.0).map_err(Error::GuestWasmUtf8)
     }
 
     fn finish(self) -> Result<(), Error> {

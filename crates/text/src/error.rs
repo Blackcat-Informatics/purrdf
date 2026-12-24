@@ -742,15 +742,15 @@ mod tests {
     }
 
     #[test]
-    fn each_constructor_builds_its_own_variant() {
-        let configured = TextError::config("x");
+    fn configuration_preserves_the_caller_message() {
+        let configured = TextError::config("caller text");
         let captured = purrdf_testkit::error_capture::Capture::read(&configured)
             .child("cause")
             .child("cause");
         assert_eq!(captured.code, "text-config-caller-message");
         assert!(matches!(
             captured.field("message"),
-            purrdf_hash::error::ErrorValue::Text("x")
+            purrdf_hash::error::ErrorValue::Message("caller text")
         ));
     }
 

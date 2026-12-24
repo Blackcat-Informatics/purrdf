@@ -8,6 +8,11 @@ contract; this file covers cost.
 
 ## Automatic
 
+- **Call shape diagnostics.** A rejected read keeps its operator and
+  column evidence. Admission charges the retained column buffer to the
+  workspace. Call `CallReadRefusal::reason` only when a sentence is
+  needed, since each call builds a string.
+
 - **Query stack.** On WebAssembly a separate call frame holds planning
   temporaries during descent. That frame is released before the ordinary
   loop resumes a parent. Streamed consumers can still evaluate expressions
@@ -241,6 +246,15 @@ let result = engine.query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)?;
   of the cursor.
 
 ## Trade-offs
+
+Protocol refusals retain parser and IRI causes in fallibly allocated boxes.
+The visitor borrows the causes and original request components. A storage
+failure travels inline so reporting it needs no further allocation.
+
+- **HTTP refusals.** Non-success `SERVICE` statuses retain their numeric
+  code and the target IRI under the invocation's original workspace.
+  `LOAD` redirect errors retain their header, status and resolution
+  cause. Inspection borrows these fields without formatting a message.
 
 - Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
 - A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution

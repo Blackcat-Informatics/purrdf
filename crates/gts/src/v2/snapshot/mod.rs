@@ -74,7 +74,7 @@ use std::io;
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit, ViewError};
 
 use super::canonical::{BlankSource, label_constructed_rdf};
-use super::{FoldError, Line, RdfFold, RdfGraph, ReadError, StateFold, Term, TermId};
+use super::{FoldError, Line, RdfFold, RdfGraph, ReadError, ReferenceFold, Term, TermId};
 use crate::FastMap;
 
 /// The set of folded lines selected under P3 §10a.
@@ -247,7 +247,12 @@ impl RdfGraph<'_> {
         let selected = self
             .read_state(&state)?
             .ok_or(ProjectionError::UnavailableState(state))?;
-        let (import, quads, loss) = project(selected, variant)?;
+        let (import, quads, loss) = project(
+            selected.rdf,
+            &selected.references,
+            selected.blob_set.len(),
+            variant,
+        )?;
         let label = label_constructed_rdf(&import, BlankSource::SourceRun, limit, capacity)?;
         let blanks = label
             .positioned()
@@ -276,31 +281,28 @@ impl RdfGraph<'_> {
     }
 }
 
-fn project(
-    mut state: StateFold<'_>,
+pub(in crate::v2) fn project(
+    mut rdf: RdfFold,
+    references: &ReferenceFold,
+    blob_entries: usize,
     variant: ProjectionVariant,
 ) -> Result<(RdfFold, usize, ProjectionLoss), FoldError> {
     let mut loss = ProjectionLoss {
-        typed_value_pairs: state.rdf.values().len(),
-        bindings: state.references.bindings.len(),
-        suppressions: state.references.suppressions.len(),
-        blob_entries: state.blob_set.len(),
+        typed_value_pairs: rdf.values().len(),
+        bindings: references.bindings.len(),
+        suppressions: references.suppressions.len(),
+        blob_entries,
         ..ProjectionLoss::default()
     };
     let visible =
-        |line| variant == ProjectionVariant::Whole || !state.references.visible.hides_line(line);
-    let needs_reifies = state
-        .rdf
+        |line| variant == ProjectionVariant::Whole || !references.visible.hides_line(line);
+    let needs_reifies = rdf
         .lines()
         .any(|l| matches!(l, Line::ReifierBinding(..)) && visible(l));
     let reifies = needs_reifies
-        .then(|| {
-            state
-                .rdf
-                .intern_term(Term::Iri(purrdf_iri::vocab::rdf::REIFIES.into()))
-        })
+        .then(|| rdf.intern_term(Term::Iri(purrdf_iri::vocab::rdf::REIFIES.into())))
         .transpose()?;
-    let (terms, mut lines) = state.rdf.into_projection_parts();
+    let (terms, mut lines) = rdf.into_projection_parts();
     let mut ids = Vec::new();
     ids.try_reserve_exact(terms.terms().len())?;
     ids.resize(terms.terms().len(), None);

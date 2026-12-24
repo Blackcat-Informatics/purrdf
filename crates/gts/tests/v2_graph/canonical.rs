@@ -1017,13 +1017,15 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
         (
             second(refused),
             CanonicalLabellingUnchecked::LabellingRefused,
+            // The registry 1 opener matches the historical construction.
+            // The first terms frame stores its dictionary out of order.
             CanonicalStructureCheck::Failed {
-                offset: 0,
-                position: 0,
-                difference: purrdf_gts::v2::CanonicalStructureDifference::Header,
+                offset: 12,
+                position: 1,
+                difference: purrdf_gts::v2::CanonicalStructureDifference::Terms,
             },
             CanonicalStorageCheck::EncoderNotHeld,
-            "85f581038202038202048202820100",
+            "85f581038202038202048202820301",
         ),
     ] {
         let report = graph
@@ -1256,12 +1258,14 @@ fn compaction_checks_formed_capacity_before_held_rows_and_keeps_stopped_sinks_em
         compact(&source, None, Limit::new(0), &mut capacity, &mut sink)
             .unwrap()
             .outcome,
-        CompactionOutcome::Stopped(CompactionStop::TotalFormed)
+        CompactionOutcome::Stopped(CompactionStop::TotalFormed { total, offset })
+        if total > 8 && source.frame_failures.iter().any(|frame| frame.offset == offset && matches!(frame.failure,ReadFailure::Content(purrdf_gts::v2::ContentError::FormedCapacity(count)) if count == total))
     ));
     assert_eq!(sink, [] as [u8; 0]);
+    let missing_graph = second(missing);
     assert!(matches!(
         compact(
-            &second(missing),
+            &missing_graph,
             None,
             Limit::new(0),
             &mut capacity,
@@ -1269,7 +1273,7 @@ fn compaction_checks_formed_capacity_before_held_rows_and_keeps_stopped_sinks_em
         )
         .unwrap()
         .outcome,
-        CompactionOutcome::Stopped(CompactionStop::MissingChunk)
+        CompactionOutcome::Stopped(CompactionStop::MissingChunk(name)) if missing_graph.blob_set.iter().any(|entry| entry.present && entry.name == name)
     ));
     assert_eq!(sink, [] as [u8; 0]);
     assert!(matches!(
@@ -1604,6 +1608,28 @@ fn the_item_limit_retains_canonical_claims_without_forming_a_fold() {
     assert_eq!(
         complete.segments[2].canonical.structure,
         CanonicalStructureCheck::Verified
+    );
+
+    // Historical comparison still visits every eligible payload. The
+    // header difference cannot hide the supplied encoder's failure.
+    let historical = include_bytes!(
+        "../fixtures/v2/P7/canonical__check__first-difference__header.registry-version-two.bin"
+    );
+    let ReadGraph::Second(mut graph) = read_with_limits(historical, whole).unwrap() else {
+        panic!("historical claim")
+    };
+    assert!(graph.require_current_registry().is_err());
+    let error = graph
+        .check_reference_storage(|_| Err(std::io::ErrorKind::Interrupted.into()))
+        .unwrap_err();
+    assert!(
+        matches!(error, fixture_v2::ReadLabellingError::CanonicalStorage(cause) if cause.kind()==std::io::ErrorKind::Interrupted)
+    );
+    assert_eq!(
+        graph.read_labelling().unwrap().segments[0]
+            .canonical
+            .storage,
+        CanonicalStorageCheck::EncoderNotHeld
     );
 
     // A future registry has no reference storage verdict in this reader.

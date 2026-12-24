@@ -19,6 +19,7 @@ struct Ranges<'a> {
     reads: Vec<(u64, usize)>,
     change: Option<usize>,
     failure: Option<io::ErrorKind>,
+    withheld: std::ops::Range<usize>,
 }
 
 impl RangeSource for Ranges<'_> {
@@ -45,6 +46,9 @@ impl RangeSource for Ranges<'_> {
             return Err(kind.into());
         }
         let start = usize::try_from(at).unwrap();
+        if start < self.withheld.end && self.withheld.start < start + out.len() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         out.copy_from_slice(&self.bytes[start..start + out.len()]);
         let mut actual = self.file;
         if self.change == Some(self.reads.len()) {
@@ -98,6 +102,7 @@ fn compact_and_directory_reads_hold_one_decision_and_disclose_only_granted_bytes
             reads: Vec::new(),
             change: None,
             failure: None,
+            withheld: 0..0,
         };
         let proof = current
             .prove_page(&grant, 0, &source, &mut meter())
@@ -230,6 +235,7 @@ fn compact_and_directory_reads_hold_one_decision_and_disclose_only_granted_bytes
                     bytes: &altered,
                     file,
                     reads: Vec::new(),
+                    withheld: source.withheld.clone(),
                     ..source
                 };
                 let attempt = PageGrant { file, ..grant };
@@ -524,4 +530,52 @@ fn check_changed_nodes(rows: &purrdf_lex::json::Value, directory: &[u8]) {
             assert_eq!(hash, hex::decode_32(fields[2].as_str().unwrap()).unwrap());
         }
     }
+}
+
+pub(super) fn withheld_page(release: &Release<'_>, input: &[u8]) -> Error {
+    let recovered = release.recover(input, None, &mut meter()).unwrap();
+    let page = recovered.extents.get(Bank::Zero, 1).unwrap();
+    let file = RangePin {
+        identity: [1; 32],
+        length: input.len() as u64,
+        validator: representation_pin(input, &mut meter()).unwrap().digest,
+    };
+    let grant = PageGrant {
+        file,
+        decision: recovered.decision_pin(),
+        audience: [0x43; 32],
+    };
+    let mut source = Ranges {
+        file,
+        trusted: Some(grant.decision),
+        bytes: input,
+        fields_only: false,
+        reads: Vec::new(),
+        change: None,
+        failure: None,
+        withheld: 0..0,
+    };
+    let available = grant
+        .read_page(
+            release,
+            &mut source,
+            1,
+            Membership::Directory,
+            None,
+            &mut meter(),
+        )
+        .unwrap();
+    assert_eq!(available.bytes(), [0; 68]);
+    source.withheld = page.start..page.end;
+    let Err(error) = grant.read_page(
+        release,
+        &mut source,
+        1,
+        Membership::Directory,
+        None,
+        &mut meter(),
+    ) else {
+        panic!("missing page read")
+    };
+    error
 }

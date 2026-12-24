@@ -486,11 +486,13 @@ fn table_bytes(table: &CsvwTable) -> Result<Vec<u8>, ProjectionError> {
             )
             .at_path(&table.url));
         }
-        let expected = purrdf_iri::parse(&table.url)
-            .map_err(|error| ProjectionError::term(format!("invalid CSVW table URL: {error}")))?
-            .resolve(&format!("#row={}", row.source_number))
-            .map_err(|error| ProjectionError::term(format!("invalid CSVW row URL: {error}")))?;
-        if expected.as_str() != row.url {
+        let expected = super::table::resolve_term(
+            &table.url,
+            &format!("#row={}", row.source_number),
+            (super::super::ProjectionErrorKind::Term, "CSVW table URL"),
+            "CSVW row URL",
+        )?;
+        if expected != row.url {
             return Err(ProjectionError::integrity(format!(
                 "CSVW row URL `{}` does not match source row {}",
                 row.url, row.source_number

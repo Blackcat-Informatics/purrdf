@@ -36,6 +36,16 @@ pub struct InsertRefusal<T, E> {
     pub cause: ControlledError<TryReserveError, E>,
 }
 
+impl<T: purrdf_hash::error::StructuredError, E: purrdf_hash::error::StructuredError>
+    purrdf_hash::error::StructuredError for InsertRefusal<T, E>
+{
+    purrdf_hash::error_visit! {
+        @record self{value,cause}=>"table-insert-refusal"{
+            "value"=>Record(&self.value),"cause"=>Cause(&self.cause),
+        }
+    }
+}
+
 /// A borrowed native full-bucket walk with fallible group advancement.
 ///
 /// The table stays borrowed throughout the walk. A refused step leaves the

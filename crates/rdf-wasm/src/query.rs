@@ -91,7 +91,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use purrdf::{GovernedEntailment, JsonLdSerializeOptions, SerializeGraph, serialize_dataset};
-use purrdf_core::named_graph::{distinct_graph_names, named_graph_refusal};
+use purrdf_core::named_graph::{NamedGraphRefusal, distinct_graph_names, has_named_graphs};
 use purrdf_core::{SparqlRequest, SparqlResult};
 use purrdf_sparql_eval::protocol::FailureCode;
 use purrdf_sparql_eval::{
@@ -381,11 +381,14 @@ pub fn provenance_from_json(
     json: &str,
     prefix: &str,
     iri: &str,
-) -> Result<ProvenanceInfo, JsError> {
-    let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+) -> Result<ProvenanceInfo, JsValue> {
+    let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri).map_err(|e| {
+        crate::operation::attach_native_fields(JsError::new(&e.to_string()).into(), &e)
+    })?;
     let provenance = purrdf_sparql_results::provenance_from_json(json.as_bytes(), &namespace)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+        .map_err(|e| {
+            crate::operation::attach_native_fields(JsError::new(&e.to_string()).into(), &e)
+        })?;
     Ok(provenance.into())
 }
 
@@ -396,11 +399,14 @@ pub fn provenance_from_json(
 ///
 /// An invalid `prefix`/`iri`, malformed XML, or a non-`<sparql>` root.
 #[wasm_bindgen(js_name = provenanceFromXml)]
-pub fn provenance_from_xml(xml: &str, prefix: &str, iri: &str) -> Result<ProvenanceInfo, JsError> {
-    let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+pub fn provenance_from_xml(xml: &str, prefix: &str, iri: &str) -> Result<ProvenanceInfo, JsValue> {
+    let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri).map_err(|e| {
+        crate::operation::attach_native_fields(JsError::new(&e.to_string()).into(), &e)
+    })?;
     let provenance = purrdf_sparql_results::provenance_from_xml(xml.as_bytes(), &namespace)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+        .map_err(|e| {
+            crate::operation::attach_native_fields(JsError::new(&e.to_string()).into(), &e)
+        })?;
     Ok(provenance.into())
 }
 
@@ -540,7 +546,9 @@ impl GtsQueryGovernors {
             unlimited_udf_depth,
         )?
         .with_no_ceiling(no_ceiling.unwrap_or(false));
-        let mut governors = args.ceilings().map_err(|message| JsError::new(&message))?;
+        let mut governors = args
+            .ceilings()
+            .map_err(|cause| governor_failure(cause).to_js())?;
         if let Some(signal) = args.stop_watch(cancel.as_ref()) {
             governors = governors.with_stop_signal(signal);
         }
@@ -601,7 +609,7 @@ impl GovernorArgs {
         max_live_bytes: Option<i64>,
         max_udf_depth: Option<i64>,
         unlimited_udf_depth: Option<bool>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, NegativeCeiling> {
         Ok(Self {
             no_ceiling: false,
             fuel: decode_ceiling_message("fuel", fuel)?,
@@ -656,9 +664,9 @@ impl GovernorArgs {
     ///
     /// # Errors
     ///
-    /// The parts' refusal, in [`governor_parts_message`]'s words.
-    pub(crate) fn ceilings(self) -> Result<QueryGovernors, String> {
-        from_parts(&self.parts(), None).map_err(governor_parts_message)
+    /// Returns the original conflicting dimension or depth limit.
+    pub(crate) fn ceilings(self) -> Result<QueryGovernors, GovernorPartsError> {
+        from_parts(&self.parts(), None)
     }
 
     /// [`Self::ceilings`] for a governed UPDATE, through
@@ -666,9 +674,9 @@ impl GovernorArgs {
     ///
     /// # Errors
     ///
-    /// [`UPDATE_REFUSES_MAX_ANSWERS`] for an answer cap.
-    pub(crate) fn update_ceilings(self) -> Result<QueryGovernors, String> {
-        from_update_parts(&self.parts(), None).map_err(governor_parts_message)
+    /// Returns the rejected answer cap or governor conflict.
+    pub(crate) fn update_ceilings(self) -> Result<QueryGovernors, GovernorPartsError> {
+        from_update_parts(&self.parts(), None)
     }
 
     /// The stop signal a synchronous governed call runs under: the caller's wall deadline
@@ -708,37 +716,65 @@ pub(crate) const UPDATE_REFUSES_MAX_ANSWERS: &str = "maxAnswers is not accepted 
      maxIntermediateCells, or maxScratchBytes instead";
 
 /// This package's wording of a [`GovernorPartsError`], in its option spelling.
-fn governor_parts_message(error: GovernorPartsError) -> String {
+pub(crate) fn governor_parts_message(error: GovernorPartsError) -> String {
     match error {
-        GovernorPartsError::AnswerCapOnUpdate => UPDATE_REFUSES_MAX_ANSWERS.to_owned(),
+        GovernorPartsError::AnswerCapOnUpdate { .. } => UPDATE_REFUSES_MAX_ANSWERS.to_owned(),
         other => other.to_string(),
     }
 }
 
-/// Decode one ceiling from the JavaScript boundary.
-///
-/// Returns a plain `String` error (not a `JsError`) so the refusal is unit-testable on
-/// the native build, where constructing a `JsError` panics.
-///
-/// The boundary type is a signed 64-bit integer (a JS `bigint`) rather than a `u64`
-/// precisely so that a negative can be *seen* and refused here. Taking a `u64` would make
-/// `{ fuel: -1 }` arrive as `u64::MAX` — a governor the caller believes they set and that
-/// nothing can ever trip, which is the silent-hole failure this whole surface exists to
-/// close. `undefined` is the only way to decline a dimension.
-///
-/// # Errors
-///
-/// A negative ceiling, which is not a smaller budget but an unrepresentable one.
-fn decode_ceiling_message(name: &str, value: Option<i64>) -> Result<Option<u64>, String> {
-    match value {
-        None => Ok(None),
-        Some(raw) if raw < 0 => Err(format!(
-            "governor ceiling `{name}` must be a non-negative integer, got {raw} \
+pub(crate) fn governor_failure(cause: GovernorPartsError) -> JobError {
+    let diagnostic = purrdf_core::RdfDiagnostic::from_native_error(
+        OPTIONS_CODE,
+        governor_parts_message(cause),
+        cause,
+    )
+    .unwrap_or_else(Into::into);
+    JobError::diagnostic_message(diagnostic)
+}
+
+/// The first negative JavaScript bigint. Preserve the option spelling and
+/// signed operand before conversion to the engine's unsigned ceilings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NegativeCeiling {
+    name: &'static str,
+    value: i64,
+}
+
+impl std::fmt::Display for NegativeCeiling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "governor ceiling `{}` must be a non-negative integer, got {} \
              (omit it to decline the ceiling; 0 is a valid ceiling that trips on the \
-             first charged unit of work)"
-        )),
-        Some(raw) => Ok(Some(raw.unsigned_abs())),
+             first charged unit of work)",
+            self.name, self.value
+        )
     }
+}
+
+impl std::error::Error for NegativeCeiling {}
+impl purrdf_hash::error::StructuredError for NegativeCeiling {
+    purrdf_hash::error_visit! {
+        @record self {name,value} => "governor-negative-ceiling" {
+            "name" => Code(self.name), "value" => Signed(i128::from(self.value)),
+        }
+    }
+}
+
+impl NegativeCeiling {
+    pub(crate) fn to_js(self) -> JsValue {
+        crate::operation::coded_native_error(&self.to_string(), OPTIONS_CODE, &self)
+    }
+}
+
+fn decode_ceiling_message(
+    name: &'static str,
+    value: Option<i64>,
+) -> Result<Option<u64>, NegativeCeiling> {
+    value
+        .map(|value| u64::try_from(value).map_err(|_| NegativeCeiling { name, value }))
+        .transpose()
 }
 
 /// [`GovernorArgs::decode`] at the synchronous `#[wasm_bindgen]` boundary.
@@ -756,7 +792,7 @@ pub(crate) fn decode_governor_args(
     max_live_bytes: Option<i64>,
     max_udf_depth: Option<i64>,
     unlimited_udf_depth: Option<bool>,
-) -> Result<GovernorArgs, JsError> {
+) -> Result<GovernorArgs, JsValue> {
     GovernorArgs::decode(
         fuel,
         deadline_ms,
@@ -768,7 +804,7 @@ pub(crate) fn decode_governor_args(
         max_udf_depth,
         unlimited_udf_depth,
     )
-    .map_err(|message| JsError::new(&message))
+    .map_err(NegativeCeiling::to_js)
 }
 
 // ---------------------------------------------------------------------------
@@ -1335,9 +1371,7 @@ pub(crate) fn negotiable_result_kind(
 ) -> purrdf_sparql_eval::protocol::ResultKind {
     use purrdf_sparql_eval::protocol::ResultKind;
     match result {
-        SparqlResult::Graph(graph) if !distinct_graph_names(&**graph).is_empty() => {
-            ResultKind::Dataset
-        }
+        SparqlResult::Graph(graph) if has_named_graphs(graph) => ResultKind::Dataset,
         SparqlResult::Graph(_) => ResultKind::Graph,
         SparqlResult::Solutions { .. } => ResultKind::Solutions,
         SparqlResult::Boolean(_) => ResultKind::Boolean,
@@ -1496,7 +1530,7 @@ impl QueryEngine {
     #[wasm_bindgen(js_name = setGeoProfile)]
     pub fn set_geo_profile(&self, profile: &str) -> Result<(), JsValue> {
         let session = purrdf_validate::geo::GeoSession::from_profile_str(profile)
-            .map_err(|error| coded_error(&error.to_string(), OPTIONS_CODE))?;
+            .map_err(|error| crate::geo::geo_error(&error))?;
         *self.geo.borrow_mut() = session.profile_snapshot();
         Ok(())
     }
@@ -1760,7 +1794,8 @@ impl QueryEngine {
         now: Option<JsValue>,
         entropy_seed: Option<JsValue>,
     ) -> Result<RawQueryResult, JsValue> {
-        let namespace = build_provenance_namespace(provenance_prefix, provenance_iri)?;
+        let namespace = build_provenance_namespace(provenance_prefix, provenance_iri)
+            .map_err(|error| error.to_js())?;
         let mut input = self.input(
             dataset,
             AsyncOperationKind::Raw,
@@ -2064,7 +2099,7 @@ impl QueryEngine {
         )?
         .with_no_ceiling(no_ceiling.unwrap_or(false));
         args.update_ceilings()
-            .map_err(|message| coded_error(&message, OPTIONS_CODE))?;
+            .map_err(|cause| governor_failure(cause).to_js())?;
         let mut input = self.input(
             dataset,
             AsyncOperationKind::UpdateGoverned,
@@ -2236,7 +2271,7 @@ impl QueryEngine {
             })
             .transpose()?;
         purrdf_validate::query::CoordinateInputs::from_time_and_seed(now.as_deref(), seed)
-            .map_err(|error| coded_error(&format!("query option now: {error}"), OPTIONS_CODE))
+            .map_err(|error| crate::async_query::coordinate_input_failure(error).to_js())
     }
 
     /// A CONSTRUCT or DESCRIBE query's result dataset.
@@ -2332,13 +2367,7 @@ pub(crate) fn serialize_configured_graph(
         // caller one would mean a NEW parameter on `queryRawConfigured`, not reusing the
         // query's.
         SparqlResult::Graph(graph) => serialize_frozen_with_options(&graph, format, options, None)
-            .map_err(|diagnostic| {
-                if diagnostic.storage_error().is_some() {
-                    JobError::diagnostic(diagnostic)
-                } else {
-                    JobError::message(SERIALIZE_CODE, diagnostic.to_string())
-                }
-            }),
+            .map_err(graph_serialization_failure),
         other => Err(JobError::message(
             SERIALIZE_CODE,
             kind_mismatch_message(
@@ -2631,30 +2660,49 @@ fn term_from_value(value: purrdf::TermValue, blank_scope: BlankScopeMode) -> Res
 pub(crate) fn build_provenance_namespace(
     prefix: Option<String>,
     iri: Option<String>,
-) -> Result<Option<purrdf_sparql_results::ProvenanceNamespace>, JsError> {
+) -> Result<Option<purrdf_sparql_results::ProvenanceNamespace>, JobError> {
     match (prefix, iri) {
         (None, None) => Ok(None),
         (Some(prefix), Some(iri)) => {
-            let namespace = purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri)
-                .map_err(|e| JsError::new(&e.to_string()))?;
+            let namespace =
+                purrdf_sparql_results::ProvenanceNamespace::new(prefix, iri).map_err(|error| {
+                    JobError::diagnostic_message(purrdf_validate::native_error::diagnostic(
+                        OPTIONS_CODE,
+                        error,
+                        None,
+                    ))
+                })?;
             Ok(Some(namespace))
         }
-        _ => Err(JsError::new(
-            "provenance_prefix and provenance_iri must be both supplied or both omitted",
+        (Some(prefix), None) => Err(incomplete_namespace(
+            purrdf_sparql_results::NamespaceRefusal::MissingIri(prefix),
+        )),
+        (None, Some(iri)) => Err(incomplete_namespace(
+            purrdf_sparql_results::NamespaceRefusal::MissingPrefix(iri),
         )),
     }
 }
 
+fn incomplete_namespace(cause: purrdf_sparql_results::NamespaceRefusal) -> JobError {
+    JobError::diagnostic_message(
+        purrdf_core::RdfDiagnostic::from_native_error(
+            OPTIONS_CODE,
+            "provenance_prefix and provenance_iri must be both supplied or both omitted",
+            cause,
+        )
+        .unwrap_or_else(Into::into),
+    )
+}
+
 /// Serialize a query result to text in `format`, or the kind's default when `None`.
 ///
-/// Returns a plain `String` error so the asynchronous lane can record it on a job and
-/// the native build can test it; the synchronous entry maps it to a `JsError`.
+/// Both host lanes retain the original encoder refusal and its typed fields.
 pub(crate) fn serialize_query_result(
     result: &SparqlResult,
     format: Option<&str>,
     provenance_namespace: Option<&purrdf_sparql_results::ProvenanceNamespace>,
     query: &str,
-) -> Result<String, String> {
+) -> Result<String, JobError> {
     match result {
         SparqlResult::Graph(graph) => {
             serialize_graph_result(graph, format.unwrap_or_else(|| default_graph_format(graph)))
@@ -2662,11 +2710,22 @@ pub(crate) fn serialize_query_result(
         SparqlResult::Solutions { .. } | SparqlResult::Boolean(_) => {
             let results_format = match format {
                 None => SparqlResultsFormat::Json,
-                Some(format) => SparqlResultsFormat::from_name(format).ok_or_else(|| {
-                    format!(
+                Some(format) => SparqlResultsFormat::require_name(format).map_err(|cause| {
+                    if let purrdf_sparql_results::ResultsFormatError::Storage(storage) = cause {
+                        return JobError::diagnostic(storage.into());
+                    }
+                    let message = format!(
                         "unsupported SPARQL results format {:?} \
                          (use json/xml/csv/tsv or graph formats for CONSTRUCT/DESCRIBE)",
                         format.trim()
+                    );
+                    JobError::diagnostic_message(
+                        purrdf_core::RdfDiagnostic::from_native_error(
+                            SERIALIZE_CODE,
+                            message,
+                            cause,
+                        )
+                        .unwrap_or_else(Into::into),
                     )
                 })?,
             };
@@ -2680,17 +2739,47 @@ fn serialize_tabular_result(
     format: SparqlResultsFormat,
     provenance_namespace: Option<&purrdf_sparql_results::ProvenanceNamespace>,
     query: &str,
-) -> Result<String, String> {
+) -> Result<String, JobError> {
     let provenance = purrdf_validate::query::provenance(provenance_namespace, query);
-    let outcome = serialize_results(result, format, &provenance, provenance_namespace)
-        .map_err(|e| e.to_string())?;
-    String::from_utf8(outcome.bytes).map_err(|e| format!("SPARQL result is not valid UTF-8: {e}"))
+    let outcome =
+        serialize_results(result, format, &provenance, provenance_namespace).map_err(|cause| {
+            JobError::diagnostic_message(purrdf_validate::native_error::diagnostic(
+                SERIALIZE_CODE,
+                cause,
+                None,
+            ))
+        })?;
+    serialized_text(outcome.bytes, "SPARQL result")
+}
+
+fn serialized_text(bytes: Vec<u8>, subject: &'static str) -> Result<String, JobError> {
+    String::from_utf8(bytes).map_err(|error| {
+        let diagnostic = purrdf_core::RdfDiagnostic::from_native_error(
+            SERIALIZE_CODE,
+            format!("{subject} is not valid UTF-8: {error}"),
+            error.utf8_error(),
+        )
+        .unwrap_or_else(Into::into);
+        JobError::diagnostic_message(diagnostic)
+    })
+}
+
+fn graph_serialization_failure(diagnostic: purrdf_core::RdfDiagnostic) -> JobError {
+    if diagnostic.storage_error().is_some() {
+        JobError::diagnostic(diagnostic)
+    } else {
+        JobError::diagnostic_message(purrdf_validate::native_error::diagnostic(
+            SERIALIZE_CODE,
+            diagnostic,
+            None,
+        ))
+    }
 }
 
 /// The closing imperative of every named-graph refusal on this binding: the
 /// quad-capable spellings [`resolve_media_type`] accepts.
 ///
-/// The rest of the sentence is [`named_graph_refusal`], shared verbatim with the CLI
+/// The rest of the sentence is [`NamedGraphRefusal`], shared verbatim with the CLI
 /// and Python hosts; only the remedy is per-host, because these format tokens are the
 /// ones a JS caller actually passes.
 const QUAD_CAPABLE_REMEDY: &str =
@@ -2719,7 +2808,7 @@ const QUAD_CAPABLE_REMEDY: &str =
 /// answering with TriG would hand a triple-only consumer bytes it cannot read. That
 /// case throws — see [`refuse_uncarriable_named_graphs`].
 fn default_graph_format(graph: &purrdf::RdfDataset) -> &'static str {
-    if distinct_graph_names(graph).is_empty() {
+    if !has_named_graphs(graph) {
         "turtle"
     } else {
         "trig"
@@ -2743,34 +2832,23 @@ fn refuse_uncarriable_named_graphs(
     graph: &purrdf::RdfDataset,
     fmt: purrdf::NativeRdfFormat,
     token: &str,
-) -> Result<(), String> {
-    match uncarriable_named_graphs(graph, fmt, token) {
-        Some(message) => Err(message),
-        None => Ok(()),
-    }
-}
-
-/// The refusal message [`refuse_uncarriable_named_graphs`] would throw, or `None` when
-/// the pair is carriable.
-///
-/// Split out of the throwing wrapper so the wording is unit-testable on the NATIVE
-/// build: constructing a `JsError` calls a wasm-only import that panics off wasm, the
-/// same reason `codec::resolve_media_type` returns a `String` error. The Node lane
-/// (`js/tests/query.test.mjs`) then observes the real thrown message on the real
-/// module, so both halves of the refusal are pinned.
-fn uncarriable_named_graphs(
-    graph: &purrdf::RdfDataset,
-    fmt: purrdf::NativeRdfFormat,
-    token: &str,
-) -> Option<String> {
+) -> Result<(), JobError> {
     if fmt.supports_datasets() {
-        return None;
+        return Ok(());
     }
-    let names = distinct_graph_names(graph);
+    let names = distinct_graph_names(graph).map_err(JobError::diagnostic)?;
     if names.is_empty() {
-        return None;
+        return Ok(());
     }
-    Some(named_graph_refusal(&names, token, QUAD_CAPABLE_REMEDY))
+    let target = purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+        .string(token)
+        .map_err(|cause| JobError::diagnostic(cause.into()))?;
+    if let Some(cause) = NamedGraphRefusal::for_names(names, target, QUAD_CAPABLE_REMEDY) {
+        return Err(JobError::diagnostic_message(
+            purrdf_validate::native_error::diagnostic(SERIALIZE_CODE, cause, None),
+        ));
+    }
+    Ok(())
 }
 
 /// Serialize a CONSTRUCT/DESCRIBE answer graph.
@@ -2782,14 +2860,25 @@ fn uncarriable_named_graphs(
 /// Giving callers one means a new parameter on the `queryRaw`/`queryGraph` surface, not
 /// reusing the query base. `serialize_dataset` applies `StatementLayer::Emit`, so an
 /// answer graph carrying RDF 1.2 statement rows keeps them.
-fn serialize_graph_result(graph: &purrdf::RdfDataset, format: &str) -> Result<String, String> {
-    let fmt = resolve_format(format)?;
+fn serialize_graph_result(graph: &purrdf::RdfDataset, format: &str) -> Result<String, JobError> {
+    let fmt = resolve_format(format).map_err(|cause| {
+        if cause.storage_error().is_some() {
+            return JobError::diagnostic(cause);
+        }
+        let diagnostic = purrdf_core::RdfDiagnostic::from_native_error(
+            SERIALIZE_CODE,
+            cause.message.clone(),
+            cause,
+        )
+        .unwrap_or_else(Into::into);
+        JobError::diagnostic_message(diagnostic)
+    })?;
     // Refused BEFORE the serializer runs: a result the requested syntax would silently
     // empty out never becomes a string.
     refuse_uncarriable_named_graphs(graph, fmt, format)?;
     let bytes = serialize_dataset(graph, fmt.media_type(), SerializeGraph::Dataset)
-        .map_err(|e| e.to_string())?;
-    String::from_utf8(bytes).map_err(|e| format!("SPARQL graph result is not valid UTF-8: {e}"))
+        .map_err(graph_serialization_failure)?;
+    serialized_text(bytes, "SPARQL graph result")
 }
 
 pub(crate) fn kind_mismatch(expected: &str, actual: &SparqlResult) -> JsError {
@@ -3213,8 +3302,9 @@ mod tests {
         let frozen = constructed.view().freeze().expect("freeze");
         for token in ["turtle", "ntriples", "rdfxml"] {
             let fmt = resolve_format(token).expect("format resolves");
-            let message = uncarriable_named_graphs(&frozen, fmt, token)
-                .expect("a single-graph syntax must refuse a graph-carrying result");
+            let message = refuse_uncarriable_named_graphs(&frozen, fmt, token)
+                .expect_err("a single-graph syntax must refuse a graph-carrying result")
+                .rendered();
             assert!(
                 message.contains("carrying 1 named graph (<https://example.org/g>)"),
                 "the refusal names the graph: {message}"
@@ -3231,7 +3321,7 @@ mod tests {
         // Nothing to refuse on the quad-capable side, or for a default-graph result.
         for token in ["trig", "nquads", "trix", "hextuples", "jsonld", "yamlld"] {
             let fmt = resolve_format(token).expect("format resolves");
-            assert!(uncarriable_named_graphs(&frozen, fmt, token).is_none());
+            assert!(refuse_uncarriable_named_graphs(&frozen, fmt, token).is_ok());
         }
         let plain = QueryEngine::new()
             .construct(&seed(), PLAIN_CONSTRUCT, None, None, None, None)
@@ -3240,7 +3330,7 @@ mod tests {
             .expect("graph payload");
         let plain = plain.view().freeze().expect("freeze");
         let fmt = resolve_format("turtle").expect("format resolves");
-        assert!(uncarriable_named_graphs(&plain, fmt, "turtle").is_none());
+        assert!(refuse_uncarriable_named_graphs(&plain, fmt, "turtle").is_ok());
     }
 
     /// The quad-capable syntaxes are untouched by the refusal.
@@ -3341,8 +3431,9 @@ mod tests {
         );
         for token in ["turtle", "ntriples", "rdfxml"] {
             let fmt = resolve_format(token).expect("format resolves");
-            let message = uncarriable_named_graphs(&frozen, fmt, token)
-                .expect("a single-graph syntax must refuse a graph-carrying description");
+            let message = refuse_uncarriable_named_graphs(&frozen, fmt, token)
+                .expect_err("a single-graph syntax must refuse a graph-carrying description")
+                .rendered();
             assert!(
                 message.contains("carrying 1 named graph (<https://example.org/g>)"),
                 "the refusal names the graph: {message}"

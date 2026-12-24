@@ -696,13 +696,31 @@ fn an_ill_formed_alternative_on_a_builtin_is_refused() {
             violation.declaration()
         );
     }
-    // Both at once: one refusal, both violations.
+    // A malformed function joins both validator faults in the same report.
     let both = ill_formed(&format!(
-        "{MIN_COUNT_DECLARATION} sh:MinCountConstraintComponent {} ; {} . {MIN_COUNT_SHAPE}",
+        "{MIN_COUNT_DECLARATION} sh:MinCountConstraintComponent {} ; {} . {MIN_COUNT_SHAPE} ex:broken a sh:SPARQLFunction ; sh:select \"SELECT ?x WHERE {{\" .",
         "sh:propertyValidator [ a sh:SPARQLAskValidator ; sh:ask \"ASK { }\" ]",
         "sh:validator [ a sh:SPARQLAskValidator ; sh:ask \"ASK {\" ]"
     ));
-    assert_eq!(both.violations().len(), 2, "{both}");
+    assert_eq!(both.violations().len(), 3, "{both}");
+    for (rule, body) in [
+        ("ask-sparql", "ASK {"),
+        ("SPARQLFunction-query", "SELECT ?x WHERE {"),
+    ] {
+        let (query, cause) = both
+            .violations()
+            .iter()
+            .find(|failure| failure.rule() == Some(rule))
+            .and_then(purrdf_shapes::IllFormedDeclaration::query_failure)
+            .expect("each declaration retains its own parser refusal");
+        assert!(query.ends_with(body), "{query}");
+        assert_eq!(
+            purrdf_sparql_algebra::SparqlParser::new()
+                .parse_query(query)
+                .unwrap_err(),
+            *cause
+        );
+    }
 
     let data = "ex:a ex:p 1 .";
     let without = validate(&format!("{MIN_COUNT_DECLARATION}{MIN_COUNT_SHAPE}"), data);

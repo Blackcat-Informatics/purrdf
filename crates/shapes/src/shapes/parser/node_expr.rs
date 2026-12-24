@@ -570,7 +570,10 @@ impl Parser<'_> {
             let messages = self.messages_of(&c_node)?;
             let severity = self.severity_of(&c_node)?;
             // SHACL-SPARQL result annotations "at the subject of the sh:select … triple".
-            let annotations = crate::result_annotations::parse(self.data, &c_node)?;
+            let annotations =
+                crate::result_annotations::parse(self.data, &c_node).map_err(|failure| {
+                    failure.restore(self, || format!("sh:sparql constraint {c_node}"))
+                })?;
 
             // SHACL 1.2 SPARQL Extensions, "Validation with SPARQL-based
             // Constraints": "There are no validation results if the SPARQL-based
@@ -1934,7 +1937,13 @@ impl Parser<'_> {
                     .with_prebound_variables(prebound.iter())
                     .parse_query(&query)
                     .map_err(|e| {
-                        format!("{key} node expression on {node} has an unparsable query: {e}")
+                        self.refuse_syntax(&query, e, || {
+                            Ok(crate::sparql::QuerySite::Expression {
+                                node: node.try_clone()?,
+                                key,
+                                owner: None,
+                            })
+                        })
                     })?;
                 // The names the context binds — or may bind — are pre-bound.
                 let potentially_prebound: Vec<&str> = prebound

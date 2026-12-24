@@ -32,13 +32,13 @@ crate everything else in the workspace builds on. It owns:
 - **Structured diagnostics** — typed `RdfDiagnostic`s with source locations;
   deliberately SARIF-free (the SARIF boundary is
   [`purrdf-validate`](https://crates.io/crates/purrdf-validate)).
-- **Canonicalization** — `try_canonicalize` produces the canonical line
-  sequence of the nested-refinement labelling (`CANON_LABELLING_NAME`,
-  `CANON_LABELLING_VERSION`), spelled as N-Quads 1.2 with decimal blank-node
-  labels, and `try_canonical_digest_view` its 32-byte BLAKE3 digest. Reifiers,
-  annotations, triple terms and declared empty graphs take part, and no
-  vocabulary is reserved. W3C RDFC-1.0 and the recompute of digests recorded by
-  4.x are under `rdfc12`. Plus dataset diff and isomorphism checks.
+- **Canonicalization** — `try_canonical_digest_view` computes a 32-byte
+  BLAKE3 digest over the binary line sequence of the nested-refinement
+  labelling (`CANON_LABELLING_NAME`, `CANON_LABELLING_VERSION`). Reifiers,
+  annotations, triple terms and declared empty graphs take part. The N-Quads
+  document omits empty graph declarations. `datasets_isomorphic` compares
+  the complete lines. Use `canonical_rdfc10` for standard RDFC-1.0 and
+  `rdfc12` to recompute identities under the extended 4.x profile.
 - **Complete dataset state identity** — additive `DatasetStateDigest` includes
   empty named declarations and distinct ordinary/reifier/annotation roles under
   one global blank bijection, including nested and CDT positions. See the

@@ -1024,6 +1024,37 @@ impl<'de> ValueReader<'de> for Script {
     }
 }
 
+/// Distinguish an exact short count from an extra member and a missing terminator.
+#[test]
+fn decoded_member_count_preserves_the_observed_boundary() {
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+    let read = |declared, end| {
+        let mut events = std::collections::VecDeque::from([
+            Event::Begin {
+                kind: Compound::Sequence,
+                members: Some(declared),
+            },
+            Event::Scalar(Scalar::Bool(true)),
+        ]);
+        if end {
+            events.push_back(Event::End);
+        }
+        <Vec<bool> as purrdf_model::Decode>::decode(
+            &ModelPath::root(),
+            &mut Script(events, holding(0, usize::MAX)),
+        )
+    };
+    assert_eq!(read(1, true).unwrap(), [true]);
+    assert!(read(1, false).is_err());
+    for (declared, field) in [(0, "minimum"), (2, "actual")] {
+        let error = read(declared, true).unwrap_err();
+        let detail = Capture::read(&error).child("detail");
+        assert!(matches!(detail.field("declared"),ErrorValue::Unsigned(n) if n==declared as u128));
+        assert!(matches!(detail.field(field), ErrorValue::Unsigned(1)));
+    }
+}
+
 fn through_adapter(
     members: Option<usize>,
     key: Scalar<'static>,

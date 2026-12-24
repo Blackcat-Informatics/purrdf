@@ -37,7 +37,7 @@ impl Request {
             }),
             (Some(policy), Some(destination)) => {
                 let policy = purrdf_validate::canonical::parse_policy(policy)
-                    .map_err(|error| CliError::Usage(format!("--canonical-search: {error}")))?;
+                    .map_err(|error| CliError::usage(Some("--canonical-search"), error))?;
                 Ok(Self {
                     control: Some(CanonicalizationControl::new(policy, None)),
                     destination: Some(destination.to_owned()),

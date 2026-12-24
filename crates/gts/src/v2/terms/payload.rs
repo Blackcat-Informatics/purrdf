@@ -116,6 +116,7 @@ pub struct FormedBudget {
     limit: u64,
     charged: u64,
     refused: bool,
+    scope: Option<crate::v2::read::ScopeTotal>,
 }
 
 impl FormedBudget {
@@ -126,6 +127,7 @@ impl FormedBudget {
             limit,
             charged: 0,
             refused: false,
+            scope: None,
         }
     }
 
@@ -139,9 +141,18 @@ impl FormedBudget {
         self.refused
     }
 
+    pub(in crate::v2) fn begin_scope(&mut self, limits: Option<crate::v2::MarkLimits>) {
+        self.scope = limits.map(|m| crate::v2::read::ScopeTotal::new(m.formed_bytes));
+    }
+
     fn accept(&mut self, bytes: u128) -> Result<u64, ContentError> {
         let total = u128::from(self.charged) + bytes;
         if !self.refused && total <= u128::from(self.limit) {
+            if let Some(scope) = &mut self.scope {
+                scope
+                    .charge(u64::try_from(bytes).expect("the admitted count fits"))
+                    .map_err(ContentError::FormedCapacity)?;
+            }
             return Ok(u64::try_from(total).expect("a formed total below its u64 limit fits"));
         }
         self.refused = true;

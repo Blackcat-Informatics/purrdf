@@ -80,10 +80,12 @@ ownership and native error handling.
   `snapshot()`, `match()` and applied synchronous/asynchronous UPDATEs preserve it.
   Missing remembered graph targets are errors unless `SILENT`; use `DROP` when
   removing the graph itself is intended. Policy is not serialized into RDF.
-- **Graph identity** — `Dataset.canonicalize()` returns the canonical line-sequence
-  N-Quads for the graph, with decimal blank-node labels; `Dataset.isomorphic(other)`
-  decides RDF graph equality under blank-node relabeling (an exact oracle backed by
-  the same canonical labelling).
+- **Dataset identity** — `Dataset.isomorphic(other, policy)` compares the complete
+  datasets under one blank-node relabeling, including remembered empty named graphs.
+  `Dataset.canonicalize(policy)` produces canonical N-Quads with decimal blank-node
+  labels. Empty graphs contribute no statements, so distinct datasets can produce
+  identical text. Read the verdict or text from the returned `CanonicalResult.value`
+  and call `.free()` on the result when finished.
 - **Visualization** — `Dataset.visualModel(options?)` returns the renderer-neutral
   RDF 1.2 statement model; `visualExport` adds the semantic scene, deterministic
   geometry, hashes, diagnostics, and element index; `visualSvg` returns a

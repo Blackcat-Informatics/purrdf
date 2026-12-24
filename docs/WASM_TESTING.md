@@ -3,6 +3,13 @@
 
 # Native ownership and WASM execution
 
+The exact package case `protocol and rule exceptions expose typed native fields to JavaScript`
+in `cloudflare.test.mjs` checks that the protocol exception keeps its status,
+name and parameter and that both exception types expose their nested native
+fields through `nativeCauseJson`. Run this host case with
+`node --test --test-name-pattern` against fresh `make wasm-pkg` output.
+Native Rust tests cover the parser and rule checks.
+
 The exact package case `positive world proofs preserve frozen native bytes and retained cause handles`
 in `reasoning-positive-host.test.mjs` compares the answer, certificate, positive
 proof and independent check report with the frozen native `positive-host.json`

@@ -656,6 +656,76 @@ fn cli_rules() {
 fn cli_rules_check() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
     let data = write_file(dir.path(), "data.ttl", DATA);
+    let root = write_file(
+        dir.path(),
+        "root.srl",
+        "IMPORTS <root.srl> IMPORTS <child.srl>",
+    );
+    let location = purrdf::slice::retrieval_base_iri(Path::new(&root)).unwrap();
+    let child = write_file(dir.path(), "child.srl", "IMPORTS <root.srl>");
+    let child_iri = purrdf::slice::retrieval_base_iri(Path::new(&child)).unwrap();
+    let child_pair = format!("{}={child}", child_iri.as_str());
+    for end in [&["--check"][..], &["--to", "ntriples", &data]] {
+        let mut args = vec!["rules", "--srl", &root, "--import", &child_pair];
+        args.extend_from_slice(end);
+        let result = run(&args);
+        assert_eq!(code(&result), 0, "{}", stderr(&result));
+    }
+    let anonymous = support::pipe(
+        &[
+            "rules",
+            "--srl",
+            "-",
+            "--srl-base",
+            location.as_str(),
+            "--check",
+        ],
+        "IMPORTS <root.srl>",
+    );
+    assert_eq!(code(&anonymous), 1, "{}", stderr(&anonymous));
+    assert!(stderr(&anonymous).contains("no --import pair"));
+    let public_root = format!("https://example.org/root.srl={root}");
+    let public_child = format!("https://example.org/child.srl={child}");
+    let wrapper = "IMPORTS <https://example.org/root.srl>";
+    let named = write_file(dir.path(), "wrapper.srl", wrapper);
+    for input in ["-", named.as_str()] {
+        let args = [
+            "rules",
+            "--srl",
+            input,
+            "--import",
+            &public_root,
+            "--import",
+            &public_child,
+            "--check",
+        ];
+        let result = if input == "-" {
+            support::pipe(&args, wrapper)
+        } else {
+            run(&args)
+        };
+        assert_eq!(code(&result), 0, "{}", stderr(&result));
+        assert!(stdout(&result).contains("2 imported rule sets"));
+    }
+    let grouped = write_file(
+        dir.path(),
+        "group.srl",
+        "PREFIX : <http://example.org/> RULE { :s :size ?n } WHERE GROUND { GROUP { ?s ?p ?o } [ ?n := COUNT(*) ] }",
+    );
+    let out = run(&["rules", "--srl", &grouped, "--check"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let out = run(&[
+        "rules",
+        "--srl",
+        &grouped,
+        "--srl-draft",
+        "2026-09-19",
+        "--check",
+    ]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    let out = run(&["rules", "--srl", &grouped, "--to", "ntriples", &data]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(stdout(&out).contains("<http://example.org/size>"));
     let imported = write_file(
         dir.path(),
         "more.srl",

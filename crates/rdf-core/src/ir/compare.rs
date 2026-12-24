@@ -36,7 +36,7 @@
 //!
 //! The verdict is computed by the nested-refinement labelling
 //! ([`super::canon::labelled::try_canonicalize`]): two datasets are isomorphic
-//! **iff** their canonical documents are byte-equal. The labelling resolves
+//! **iff** their canonical binary lines, including graph names, agree. The labelling resolves
 //! blank-node automorphisms exactly, so the oracle never reports a false
 //! positive and never a false negative, even on pathologically symmetric blank
 //! graphs. The canonical line sequence folds the RDF-1.2 reifier/annotation
@@ -51,7 +51,7 @@ use crate::dataset_view::DatasetView;
 
 /// IR-direct structural comparison. Returns `true` iff the two views are
 /// RDF-structurally isomorphic: the same quads (under a blank-node bijection), the
-/// same reifier bindings, and the same annotations.
+/// same named graphs including empty ones, reifier bindings and annotations.
 ///
 /// Backed by the canonical labelling, this is an **exact** oracle: it never
 /// reports a false positive *or* a false negative, blank nodes named inside
@@ -138,9 +138,7 @@ fn canonical_equal<
     b: &B,
     control: &mut canon::CanonicalizationControl<'_>,
 ) -> Result<bool, canon::CanonError> {
-    // The exact oracle: byte-equal canonical N-Quads ⇔ RDF isomorphism.
-    Ok(canon::labelled::try_canonicalize_view(a, control)?.nquads()
-        == canon::labelled::try_canonicalize_view(b, control)?.nquads())
+    canon::labelled::equal_lines(a, b, control)
 }
 
 /// A structural diff between two datasets, for test diagnostics. Counts only; the
@@ -222,6 +220,37 @@ mod tests {
         let (s, p, o) = (iri(&mut b, "s"), iri(&mut b, "p"), iri(&mut b, "o"));
         b.push_quad(s, p, o, None).unwrap();
         b.freeze().expect("valid")
+    }
+
+    /// Empty graph names and nested blanks use the same global bijection.
+    #[test]
+    fn graph_inventory_participates_in_the_nested_blank_mapping() {
+        let build = |name: &str, graph: Option<&str>| {
+            let mut b = RdfDatasetBuilder::new();
+            let p = iri(&mut b, "p");
+            let node = b.intern_blank(name, crate::BlankScope(1)).unwrap();
+            let child = b.intern_triple(node, p, p).unwrap();
+            let nested = b.intern_triple(p, p, child).unwrap();
+            b.push_quad(p, p, nested, None).unwrap();
+            if let Some(graph) = graph {
+                let g = b.intern_blank(graph, crate::BlankScope(1)).unwrap();
+                b.declare_named_graph(g).unwrap();
+            }
+            b.freeze().unwrap()
+        };
+        let a = build("a", Some("a"));
+        for (b, equal) in [
+            (build("b", Some("b")), true),
+            (build("b", Some("other")), false),
+            (build("b", None), false),
+        ] {
+            let mut control = canon::CanonicalizationControl::new(crate::CANON_CORPUS_POLICY, None);
+            assert_eq!(datasets_isomorphic(&a, &b, &mut control).unwrap(), equal);
+            assert_eq!(
+                dataset_diff(&a, &b, &mut control).unwrap().isomorphic,
+                equal
+            );
+        }
     }
 
     /// A latched stop signal.

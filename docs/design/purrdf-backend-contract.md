@@ -360,6 +360,15 @@ or byte charges change. It must also be `Send + Sync`, so the paged layer can be
 shared across operations. Determinism at this seam is what makes query evidence,
 egress order, and serialization reproducible.
 
+Implement `PageProvider::materialize` for sealing, cold verification and queries.
+Use `PageFault::provider_read` for a boxed read failure and
+`PageFault::provider_native` for a cause that supports structured inspection.
+Report a semantic mismatch with `PageFault::invalid_native`. Query admission
+converts the same fault into `PagedQueryError`. A stacked read preserves the
+stack page, source layer and original page alongside the source fault. A
+checkpoint refusal identifies the source ordinal, including the prospective
+ordinal when appending a layer.
+
 ### G5 — the shipped `PageProvider` is in-memory; durable tiers are external
 
 The reference `PageProvider` shipped in `purrdf-core` is **in-memory**. A durable

@@ -181,30 +181,16 @@ impl<'a> OpenedInner<'a> {
             return Err(WireError::new(MalformedReason::UnregisteredValue, kind_at).into());
         }
         let start = f.offset();
-        if let Some(kind) = kind {
-            kind.read_content(&mut f)?;
-        } else if let Err(error) = f.closed_value() {
-            // P1 section 6.3a: the refusal that lies first in wire order wins,
-            // so a typed failure at a shallower item precedes a depth refusal
-            // that follows it.
-            let depth_at =
-                payload::nesting_refusal_at(&plain[start..], super::super::NESTING_LIMIT - 1)
-                    .map(|at| start + at);
-            return Err(match depth_at {
-                Some(at) if at <= error.offset => {
-                    ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)
-                }
-                _ => error.into(),
-            });
+        // A later content type and a media option in an external
+        // declaration can both contain nested closed values.
+        match kind {
+            None => bounded_item(&mut f, 1, Fields::closed_value)?,
+            Some(InnerKind::External) => {
+                bounded_item(&mut f, 1, |fields| InnerKind::External.read_content(fields))?;
+            }
+            Some(kind) => kind.read_content(&mut f)?,
         }
         let content = &plain[start..f.offset()];
-        // P1 section 6.3a: the authenticated inner record is the root, so the
-        // content of a type this reader does not know stands one level lower.
-        // The depth is judged before the fields that follow it, so a later
-        // field error cannot replace the nesting refusal.
-        if kind.is_none() && !payload::within_nesting(content, super::super::NESTING_LIMIT - 1) {
-            return Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth));
-        }
         let length_at = f.offset();
         let length = f.uint()?;
         let digest = f.fixed_bytes()?;
@@ -253,7 +239,8 @@ impl<'a> OpenedInner<'a> {
         };
         let data = match kind.and_then(InnerKind::frame) {
             Some(frame) => {
-                payload::nesting_refusal(frame as u64, Fields::new(content), data, registry)
+                payload::nesting_refusal(frame as u64, Fields::new(content), data, registry, budget)
+                    .map_err(|e| ReadFailure::Segment(SegmentCheckError::Payload(e)))?
             }
             None => data,
         };
@@ -297,6 +284,34 @@ enum InnerStorage {
     Unknown(u64),
 }
 
+/// The authenticated record is one root. Only the item being read
+/// contributes to this decision, never a later field or padding.
+fn bounded_item<'a>(
+    fields: &mut Fields<'a>,
+    parents: usize,
+    read: impl FnOnce(&mut Fields<'a>) -> Result<(), WireError>,
+) -> Result<(), ReadFailure> {
+    let bytes = fields.remaining();
+    let limit = crate::v2::NESTING_LIMIT - parents;
+    if bytes.len() > limit
+        && let Err(error) = crate::v2::Item::first_with_depth(bytes, limit)
+        && matches!(
+            error.kind(),
+            purrdf_lex::cbor::DecodeErrorKind::Depth { .. }
+        )
+    {
+        let point = usize::try_from(error.offset()).expect("the error is inside the borrowed item");
+        let mut prefix = Fields::at(&bytes[..point], fields.offset());
+        if let Err(prior) = read(&mut prefix)
+            && prior.offset < fields.offset() + point
+        {
+            return Err(prior.into());
+        }
+        return Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth));
+    }
+    Ok(read(fields)?)
+}
+
 fn read_storage(
     fields: &mut Fields<'_>,
     registry: NonZeroU64,
@@ -318,34 +333,14 @@ fn read_storage(
             }
             Ok(InnerStorage::Compressed(code))
         }
-        // Registry three assigns tag 3 to the outer storage only; the reader
-        // that implements the declared version recognizes it here and
-        // forbids it.
-        3 if registry.get() <= REGISTRY_VERSION => {
-            Err(WireError::new(MalformedReason::ForbiddenCombination, tag_at).into())
-        }
+        // P8-32 forbids outer storage references even under a later opener.
+        3 => Err(WireError::new(MalformedReason::ForbiddenCombination, tag_at).into()),
         1 | 2 => Err(wrong_length.into()),
         tag if tag != 0 && registry.get() > REGISTRY_VERSION => {
-            // P1 section 6.3a: the values after the tag stand one level below
-            // the storage array, itself one level below the inner record, and
-            // the refusal that lies first in wire order wins.
-            let from = fields.offset();
-            let rest = fields.remaining();
-            let walked = (1..count).try_for_each(|_| fields.closed_value());
-            let walked_len = fields.offset() - from;
-            let bounded = if walked.is_ok() {
-                &rest[..walked_len]
-            } else {
-                rest
-            };
-            let depth_at = payload::nesting_refusal_at(bounded, super::super::NESTING_LIMIT - 2)
-                .map(|at| from + at);
-            match (walked, depth_at) {
-                (Err(error), Some(at)) if at > error.offset => Err(error.into()),
-                (_, Some(_)) => Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)),
-                (Err(error), None) => Err(error.into()),
-                (Ok(()), None) => Ok(InnerStorage::Unknown(tag)),
+            for _ in 1..count {
+                bounded_item(fields, 2, Fields::closed_value)?;
             }
+            Ok(InnerStorage::Unknown(tag))
         }
         _ => Err(WireError::new(MalformedReason::UnregisteredValue, tag_at).into()),
     }
@@ -377,7 +372,7 @@ pub(super) mod tests {
             )
             .map(|inner| inner.payload.to_vec())
         };
-        assert_eq!(open(&[0x81, 1], 2, 1).unwrap(), [0x80]);
+        assert_eq!(open(&[0x81, 1], 3, 1).unwrap(), [0x80]);
         assert!(matches!(
             open(&[0x80], 3, 1),
             Err(ReadFailure::Wire(WireError {
@@ -398,21 +393,18 @@ pub(super) mod tests {
                 Err(ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(1)))
             ));
         }
-        // Tag 3 belongs to the outer storage: the reader that implements the
-        // declared version forbids it, and a later version keeps its value.
-        assert!(matches!(
-            open(&[0x82, 3, 0], 3, 1),
-            Err(ReadFailure::Wire(WireError {
-                reason: MalformedReason::ForbiddenCombination,
-                ..
-            }))
-        ));
-        assert!(matches!(
-            open(&[0x82, 3, 0], 4, 1),
-            Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownStorage(
-                3
-            )))
-        ));
+        // Step 8 rejects a reference before step 9 charges the inner bytes.
+        for registry in [3, 4] {
+            for budget in [0, 1] {
+                assert!(matches!(
+                    open(&[0x82, 3, 0], registry, budget),
+                    Err(ReadFailure::Wire(WireError {
+                        reason: MalformedReason::ForbiddenCombination,
+                        ..
+                    }))
+                ));
+            }
+        }
         assert!(matches!(
             open(&[0x82, 2, 19], 4, 1),
             Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownCodec(
@@ -462,14 +454,23 @@ pub(super) mod tests {
         ));
     }
 
-    /// The content of an unknown inner type is judged for depth before the
+    /// The inner content is judged for depth before the
     /// fields after it. A chain that is too deep is refused even when the
     /// length that follows it is not an integer; a neighbour within the bound
     /// keeps the ordinary length error.
     #[test]
-    fn unknown_inner_content_depth_is_judged_before_later_fields() {
-        let open = |arrays: usize| {
-            let mut plain = vec![0x86, 12];
+    fn inner_content_depth_is_judged_before_later_fields() {
+        let open = |external: bool, depth: usize| {
+            let mut plain = vec![0x86];
+            let arrays = if external {
+                plain.extend([InnerKind::External as u8, 0x83, 0x82, 1]);
+                head::write_bytes(&mut plain, &[0; 32]).unwrap();
+                plain.extend([0, 0x82, 3]);
+                depth - 4
+            } else {
+                plain.push(12);
+                depth - 2
+            };
             plain.extend(vec![0x81; arrays]);
             plain.push(0);
             plain.extend_from_slice(&[0x61, 0x78]);
@@ -482,18 +483,20 @@ pub(super) mod tests {
             )
             .map(|inner| inner.payload.to_vec())
         };
-        assert!(matches!(
-            open(1023),
-            Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
-        ));
-        for arrays in [1022, 1021] {
+        for external in [false, true] {
             assert!(matches!(
-                open(arrays),
-                Err(ReadFailure::Wire(WireError {
-                    reason: MalformedReason::WrongType,
-                    ..
-                }))
+                open(external, 1025),
+                Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
             ));
+            for depth in [1024, 1023] {
+                assert!(matches!(
+                    open(external, depth),
+                    Err(ReadFailure::Wire(WireError {
+                        reason: MalformedReason::WrongType,
+                        ..
+                    }))
+                ));
+            }
         }
     }
 

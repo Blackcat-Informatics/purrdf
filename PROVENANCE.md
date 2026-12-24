@@ -36,6 +36,11 @@ The [npm lock](corpora/community/engines/rdfc-adapter/package-lock.json)
 pins the release tarballs by SHA-512. The peer reads N-Quads directly.
 No JavaScript implementation enters the PurRDF engine.
 
+The [RDF interchange captures](crates/sparql-conformance/interchange/README.md)
+identify the dated RDF and SPARQL grammars, peer release archives, adapters,
+fixture inputs and observed outputs. Strict canonical N-Quads follows the
+[RDFC-1.0 Recommendation](https://www.w3.org/TR/2024/REC-rdf-canon-20240521/#canonical-quads).
+
 The [Org syntax reference](https://orgmode.org/worg/org-syntax.html)
 defines the heading and planning forms used by the
 [Org carrier](crates/org/SPEC.md). The drawer-name character set, the tag
@@ -196,16 +201,16 @@ use a synthetic two-page shipment after one edit. The first 1562 bytes
 are the immutable release. The PurRDF writer and the supplier slot codec
 agree on the complete file. The public test inputs have no production use.
 
-The GTS generation 2 wire grammar, segment openers, resync candidate tests, frame links and payload checks follow [P1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/7233d0da06d31cf26e03db1af355b4067fd8dcb6/docs/v2/P1.md)
-and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P2.md).
+The GTS generation 2 wire grammar, segment openers, resync candidate tests, frame links and payload checks follow [P1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P1.md)
+and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P2.md).
 New openers and the restriction on segment continuation follow P2-15.
 The authenticated host tests share a local registry 3 golden in
 `crates/gts/tests/golden`. The deterministic writer signs a segment
 containing the two bytes `F1` with the P6 example key. The host pins
 bind the resulting commit head and public key.
 The canonical writer uses the header constants in [P7 section 4.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/docs/v2/P7.md).
-The current canonical check requires registry 3. The historical comparison
-in section 4.6 of that revision is outside this contract.
+Historical canonical comparisons and hostile mark limits follow
+[P7 sections 4.3 and 2.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md).
 The storage check follows [P7 sections 4.3 and 4.4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#44-the-reference-encoder-and-the-bytes-claim).
 The x86-64 qualification host runs the supplier's
 [reference filter](https://github.com/Blackcat-Informatics/gmeow-gts/blob/9f03004569002d8b9bf3669e0110e56f4e77c254/ts/reference/zstd_reference.c).
@@ -525,6 +530,13 @@ Cutover staging:
 - See [`docs/CUTOVER.md`](docs/CUTOVER.md) for the full dated record, the
   prerequisites (including the `purrdf-datalog` crates.io bootstrap), and the
   per-layer port order with its seams.
+
+## SPARQL Rules
+
+The [SPARQL 1.2 Rules Working Draft](https://www.w3.org/TR/2026/WD-sparql12-rl-20261222/)
+defines the default grammar, scope, dependency and evaluation laws in
+sections 4, 6 and 7. The [W3C Rules suite](https://github.com/w3c/data-shapes/tree/0c628d7b11793cf6faa4193b5f6263a0550bdd38/shacl12-test-suite/tests/sparql-rl)
+supplies external comparison cases for that draft.
 
 ## SPARQL order windows
 

@@ -17,7 +17,8 @@
 pub(crate) mod coordinates;
 mod operation;
 
-pub use operation::OperationError;
+pub(crate) use operation::QuerySite;
+pub use operation::{OperationError, SyntaxError};
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
@@ -679,8 +680,8 @@ pub(crate) fn eval_select_nodes_view<
 ///
 /// # Errors
 ///
-/// Returns a typed SHACL failure if `agg` is not one of `"MIN"`/`"MAX"`/`"SUM"`, or if
-/// the accumulator refuses an operand.
+/// Returns a typed SHACL failure if `agg` is not one of `"MIN"`/`"MAX"`/`"SUM"`, if
+/// the accumulator refuses an operand, or if operand or result storage is refused.
 pub fn eval_aggregate(
     dataset: &Arc<RdfDataset>,
     agg: &str,
@@ -709,10 +710,15 @@ pub(crate) fn eval_aggregate_view<
             return Err(format!("unsupported aggregate {other} (expected MIN/MAX/SUM)").into());
         }
     };
-    let operands: Vec<TermValue> = values.iter().map(Term::to_term_value).collect();
+    let mut resident = purrdf_lex::allocation::Resident;
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+    let operands = memory.try_map(values, Term::try_to_term_value)?;
     let folded =
         fold_values(aggregate, &operands).map_err(|error| OperationError::aggregate(agg, error))?;
-    Ok(folded.map(term_value_into_native))
+    folded
+        .map(|value| crate::term::try_term_value_into_native(value, &mut memory))
+        .transpose()
+        .map_err(crate::error::ShapesError::Storage)
 }
 
 /// Order an explicit list of operand `values` by SPARQL `ORDER BY` *value*

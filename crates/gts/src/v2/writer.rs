@@ -28,10 +28,14 @@ use super::{
 mod append;
 mod blob;
 #[cfg(test)]
-pub(super) use blob::{cut, gear_table};
+pub(super) use blob::{cut, gear_table, paired_cut};
 mod compact;
 mod compression;
 mod container;
+#[cfg(test)]
+mod continuation;
+#[cfg(test)]
+pub(super) use continuation::continued;
 mod cosign;
 mod dictionary;
 mod files;
@@ -91,6 +95,8 @@ pub(super) use references::ReferenceRecords;
 pub use resync::DisplacedAppend;
 pub use reuse::{FilterLayout, PayloadReuse, ReuseCounters, ReuseRetained};
 pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
+#[cfg(test)]
+pub(super) use signature::order_composite;
 pub(super) use signature::prepare_snapshot_authority;
 pub use signature::{CompositeSigning, SignatureWriteError};
 pub use summary::{Membership, SegmentSummary, SummaryBound, SummaryLaw, ValueRange};
@@ -1279,6 +1285,16 @@ impl<W: Write> SegmentWriter<W> {
         }
         Ok(identifier)
     }
+}
+
+#[cfg(test)]
+pub(super) fn close_test_span(file: &mut Vec<u8>, opener: &Digest) -> u64 {
+    let mut recorder = Recorder::new_closing().unwrap();
+    recorder.set_opener(*opener);
+    recorder.record(file).unwrap();
+    let span = recorder.finish_closing().unwrap().unwrap();
+    write_parity(file, None, opener, &span).unwrap();
+    span.payload.len() as u64
 }
 
 fn write_parity(

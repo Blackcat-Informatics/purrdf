@@ -95,8 +95,14 @@ where
     T: Send,
     E: std::error::Error + Send + 'static,
 {
-    let policy =
-        parse_policy(canonical_search).map_err(|error| error_to_python(py, &error, "[]"))?;
+    let policy = parse_policy(canonical_search).map_err(|error| {
+        let refused = crate::py_store::presentation::with_native_error(
+            py,
+            PyValueError::new_err(error.to_string()),
+            Some(&error),
+        );
+        attach_error(py, refused, None, "[]")
+    })?;
     let executed = py.detach(|| {
         execute(
             policy,

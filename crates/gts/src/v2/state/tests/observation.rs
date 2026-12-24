@@ -475,12 +475,12 @@ fn external_observation(release: &Release<'_>, check: &Check<'_>, pixels: &[u8])
     }) if requested - limited.charges()[Resource::Work] >= release.prefix.len() as u64));
 }
 
-fn private_archive(
+pub(super) fn private_archive(
     release: &Release<'_>,
     member: &[u8],
     signer: &composite::SigningKey,
     check: &Check<'_>,
-) {
+) -> Status {
     let audience = check.requested.use_for.unwrap().1;
     let (bytes, keys) = super::handoff::seal_member(signer, audience, member);
     let public = signer.verifying_key().to_bytes();
@@ -518,7 +518,10 @@ fn private_archive(
             },
         )
     };
-    assert!(matches!(open(&delivery, check), Err(Error::Opaque)));
+    let result = match open(&delivery, check) {
+        Err(Error::Opaque) => Status::Opaque,
+        _ => panic!("missing recipient"),
+    };
     delivery.outer.opening = Some(&keys);
     assert!(open(&delivery, check).unwrap().accepts(0, false, false));
     let unverified = open(
@@ -533,4 +536,5 @@ fn private_archive(
     assert!(!unverified.accepts(0, false, false));
     delivery.audience[0] ^= 1;
     assert!(matches!(open(&delivery, check), Err(Error::Opaque)));
+    result
 }

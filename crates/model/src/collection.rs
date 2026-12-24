@@ -230,13 +230,15 @@ fn decode_entries<'de, K: Decode<'de> + Describe, V: Decode<'de> + Describe>(
     loop {
         let at = path.index(count);
         match reader.read(&at, ReadHint::Value(K::describe().shape))? {
-            Some(Event::End) if members.is_none_or(|expected| expected == count) => {
-                return Ok(());
-            }
-            Some(Event::End) | None => return Err(ModelError::mismatch(&at, "map entry")),
+            Some(Event::End) => return ModelError::check_count(&at, "map entry", members, count),
+            None => return Err(ModelError::mismatch(&at, "map entry")),
             Some(event) => {
                 if members == Some(count) {
-                    return Err(ModelError::mismatch(&at, "end of map"));
+                    return Err(ModelError::detailed(
+                        &at,
+                        "end of map",
+                        crate::Detail::Excess { declared: count },
+                    ));
                 }
                 let key = decode_from_event(event, &at, reader, "consumed map key", K::decode)?;
                 let value = V::decode(&at, reader)?;

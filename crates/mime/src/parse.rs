@@ -308,6 +308,11 @@ fn declared_type(
     parsed.flatten()
 }
 
+pub(super) fn transfer_token(bytes: &[u8]) -> Option<&[u8]> {
+    let mut parser = FieldParser { bytes, at: 0 };
+    parser.token().filter(|_| parser.done())
+}
+
 fn declared_encoding(
     document: &mut Document<'_>,
     part: usize,
@@ -317,12 +322,10 @@ fn declared_encoding(
     let mut encoding = None;
     let mut conflict = false;
     for (span, value) in &values {
-        let mut parser = FieldParser {
-            bytes: value,
-            at: 0,
-        };
-        let token = parser.token().filter(|_| parser.done());
-        let current = match token.as_deref().map(<[u8]>::to_ascii_lowercase).as_deref() {
+        let current = match transfer_token(value)
+            .map(<[u8]>::to_ascii_lowercase)
+            .as_deref()
+        {
             Some(b"7bit") => TransferEncoding::SevenBit,
             Some(b"8bit") => TransferEncoding::EightBit,
             Some(b"binary") => TransferEncoding::Binary,
@@ -636,7 +639,7 @@ struct FieldParser<'a> {
     at: usize,
 }
 
-impl FieldParser<'_> {
+impl<'a> FieldParser<'a> {
     fn cfws(&mut self) -> bool {
         loop {
             while self
@@ -672,7 +675,7 @@ impl FieldParser<'_> {
         }
     }
 
-    fn token(&mut self) -> Option<Vec<u8>> {
+    fn token(&mut self) -> Option<&'a [u8]> {
         if !self.cfws() {
             return None;
         }
@@ -699,7 +702,7 @@ impl FieldParser<'_> {
         }) {
             self.at += 1;
         }
-        (self.at > start).then(|| self.bytes[start..self.at].to_vec())
+        (self.at > start).then_some(&self.bytes[start..self.at])
     }
 
     fn expect(&mut self, byte: u8) -> bool {
@@ -715,7 +718,7 @@ impl FieldParser<'_> {
             return None;
         }
         if self.bytes.get(self.at) != Some(&b'"') {
-            return self.token();
+            return self.token().map(<[u8]>::to_vec);
         }
         self.at += 1;
         let mut value = Vec::new();

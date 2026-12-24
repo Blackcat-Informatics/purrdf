@@ -81,7 +81,7 @@ use wasm_bindgen::prelude::*;
 //                 and SHACL surface as a job that suspends on host-resolved SERVICE /
 //                 LOAD effects and yields to the event loop, through JSPI
 //   * `interleaving` — the ledger of every `thread_local!` in the workspace and why
-//                 each is safe while a job is suspended; `scripts/check-thread-locals.py`
+//                 each is safe while a job is suspended; `helper-census --source-policy thread-locals`
 //                 keeps it equal to the source
 //   * `protocol` — the SPARQL 1.1 Protocol request surface (`SparqlProtocolRequest`):
 //                 an HTTP request read into an operation, its dataset parameters

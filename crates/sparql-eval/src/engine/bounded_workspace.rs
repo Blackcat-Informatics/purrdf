@@ -13,13 +13,6 @@ use purrdf_sparql_algebra::Query;
 use crate::EvalError;
 use crate::workspace::QueryWorkspace;
 
-fn diagnostic(error: &EvalError) -> RdfDiagnostic {
-    RdfDiagnostic::error(
-        super::eval_diagnostic_code(error, "native-sparql-query-eval"),
-        error.to_string(),
-    )
-}
-
 /// Admission keeps operational causes typed until the caller selects its egress.
 pub(super) enum AdmissionError<E> {
     Query(RdfDiagnostic),
@@ -39,18 +32,16 @@ impl<E> From<EvalError> for AdmissionError<E> {
     }
 }
 
-impl<E: std::fmt::Display> AdmissionError<E> {
-    /// Project either cause into the resident diagnostic boundary; operational
-    /// callers keep the typed variant instead of using this lossy projection.
-    pub(super) fn into_diagnostic(self) -> RdfDiagnostic {
-        match self {
-            Self::Query(error) => error,
-            Self::Evaluation(error) => diagnostic(&error),
-            Self::Operational(error) => diagnostic(&EvalError::source_read(error)),
-            Self::AllocationFailed(construct) => {
-                diagnostic(&EvalError::AllocationFailed { construct })
-            }
-        }
+impl<E: std::error::Error + Send + Sync + 'static> AdmissionError<E> {
+    /// Retain the evaluator or provider refusal on the resident boundary.
+    pub(super) fn into_diagnostic<D: DatasetView<ReadError = E>>(self) -> RdfDiagnostic {
+        let error = match self {
+            Self::Query(error) => return error,
+            Self::Evaluation(error) => error,
+            Self::Operational(error) => return super::source_read_diagnostic::<D>(error),
+            Self::AllocationFailed(construct) => EvalError::AllocationFailed { construct },
+        };
+        super::EvaluationFailure::Evaluation(error).into_diagnostic()
     }
 }
 
@@ -244,7 +235,7 @@ pub(super) fn reserve<'a, D: DatasetView>(
     RdfDiagnostic,
 > {
     reserve_with_error(view, query, has_substitutions, options)
-        .map_err(AdmissionError::into_diagnostic)
+        .map_err(AdmissionError::into_diagnostic::<D>)
 }
 
 /// The shared admission path before an operational caller publishes its receipt.

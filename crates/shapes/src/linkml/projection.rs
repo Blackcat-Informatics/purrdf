@@ -49,8 +49,7 @@ pub(super) fn emit(
     compiled: &CompiledSchema,
     config: &LinkmlConfig,
 ) -> Result<LinkmlPackage, LinkmlError> {
-    let input =
-        EmissionInput::standalone(compiled).map_err(|error| LinkmlError::new(error.to_string()))?;
+    let input = EmissionInput::standalone(compiled)?;
     project(input, config)
 }
 

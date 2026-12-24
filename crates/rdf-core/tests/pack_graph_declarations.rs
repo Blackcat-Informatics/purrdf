@@ -28,12 +28,12 @@ use purrdf_core::{
 };
 use purrdf_testkit::vectors::sha256_hex;
 
-/// A committed pack written under format version 1 (an RDFC-1.0 digest in its header).
+/// A committed format version 1 pack with the overlay digest in its header.
 const GOLDEN_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens/pack_small.bin");
 
 /// The bytes the writer produced before the canonical line sequence: the same
-/// frame and sections under format version 1, with the RDFC-1.0 SHA-256 of
-/// `dataset` in the header digest field.
+/// frame and sections under format version 1, with the SHA-256 of the
+/// `purrdf-rdfc12` overlay in the header digest field.
 fn as_version_one(bytes: &[u8], dataset: &RdfDataset) -> Vec<u8> {
     let rdfc12 = try_canonicalize_with(
         dataset,
@@ -193,9 +193,8 @@ fn declarations_change_the_pack_bytes_and_the_canonical_line_sequence_digest() {
         "a declaration is content the pack carries, so the bytes differ"
     );
 
-    // The canonical line sequence holds one line for an empty graph, so the
-    // header digest differs; RDFC-1.0 N-Quads has no spelling for one, so the
-    // digest a version-1 pack recorded does not.
+    // The canonical line sequence holds one line for an empty graph.
+    // The version 1 overlay N-Quads omit it.
     let declared_view = PackView::from_bytes(&declared).expect("opens");
     let plain_view = PackView::from_bytes(&plain).expect("opens");
     assert_ne!(declared_view.rdfc_digest(), plain_view.rdfc_digest());
@@ -365,7 +364,7 @@ fn the_committed_version_one_pack_reads_certifies_and_rewrites_its_frame() {
         &golden,
         &mut purrdf_core::CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None),
     )
-    .expect("a version-1 pack certifies by its RDFC-1.0 digest");
+    .expect("a version 1 pack certifies by its overlay digest");
     let restored = restore_pack(&golden).expect("restores");
     assert_eq!(graph_values(&*restored), vec![iri("g1")]);
     let rewritten = PackBuilder::build_bytes(

@@ -79,7 +79,7 @@ pub enum TransferEncoding {
     Base64,
     /// RFC2045 quoted-printable.
     QuotedPrintable,
-    /// Unsupported token, retained unchanged.
+    /// Unfolded field value of an unsupported or malformed declaration.
     Unknown(Vec<u8>),
     /// Conflicting singleton declarations.
     Ambiguous,
@@ -315,29 +315,22 @@ impl<'a> Document<'a> {
             &self.source.bytes[entry.body.clone()],
             &entry.transfer_encoding,
         )
-        .map_err(|error| MimeError::Transfer {
-            part,
-            at: entry.body.start + error.at,
-            reason: error.reason,
-        })?;
+        .map_err(|error| error.retain(part, entry.body.start))?;
         let digest = ContentDigest::of(&bytes);
         Ok(DecodedAttachment { bytes, digest })
     }
 
     /// Compute the attachment identity without retaining its decoded payload.
-    pub(crate) fn decoded_digest(&self, part: usize) -> Result<ContentDigest, MimeError> {
-        let entry = self.parts.get(part).ok_or(MimeError::UnknownPart(part))?;
+    pub(crate) fn decoded_digest<'p>(
+        &self,
+        entry: &'p Part,
+    ) -> Result<ContentDigest, transfer::DecodeError<'p>> {
         let mut hasher = ContentHasher::default();
         transfer::visit(
             &self.source.bytes[entry.body.clone()],
             &entry.transfer_encoding,
             |bytes| hasher.update(bytes),
-        )
-        .map_err(|error| MimeError::Transfer {
-            part,
-            at: entry.body.start + error.at,
-            reason: error.reason,
-        })?;
+        )?;
         Ok(hasher.finish())
     }
 

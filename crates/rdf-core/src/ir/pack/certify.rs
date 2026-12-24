@@ -120,11 +120,10 @@ purrdf_lex::variant_from!(impl<E> DatasetMaterializationError<E> {
 ///
 /// For a format version 2 pack it is the digest of the canonical line sequence of
 /// the nested-refinement labelling ([`crate::try_canonical_digest_view`]). For a
-/// format version 1 pack it is the SHA-256 `purrdf-rdfc12` digest 4.x recorded,
-/// computed through [`crate::rdfc12::try_canonical_sha256_view`]: NOT an RDFC-1.0
-/// digest, and never to be labelled one, because the profile's output agrees with
-/// RDFC-1.0 byte for byte ONLY on the RDF 1.1 subset (see
-/// `docs/RDF12-CANON-PROFILE.md` §1).
+/// format version 1 pack it is the SHA-256 of the `purrdf-rdfc12` overlay,
+/// computed through [`crate::rdfc12::try_canonical_sha256_view`]. Identify it
+/// by that profile even for RDF 1.1 data. The overlay writes U+FFFE and U+FFFF
+/// directly in literals where standard RDFC-1.0 escapes them.
 ///
 /// Distinct from a bare `[u8; 32]` so a caller cannot confuse an UNVERIFIED digest
 /// (e.g. one merely read off [`PackView::rdfc_digest`] without recomputing it) with
@@ -374,8 +373,7 @@ fn verify_view(
 ) -> Result<PackDigest, PackError> {
     let reconstructed = dataset_from_view(view).map_err(PackError::Materialization)?;
 
-    // A version-1 pack recorded its digest under RDFC-1.0, so it is recomputed with
-    // that function; a version-2 pack recorded the canonical line-sequence digest.
+    // The frame selects the overlay or the complete canonical line sequence.
     let computed = if view.is_rdfc12() {
         let canonicalized = try_canonical_sha256_view(&*reconstructed, CanonHash::Sha256, control)
             .map_err(PackError::CanonRefused)?;

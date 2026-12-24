@@ -87,7 +87,22 @@ fn tar_and_files_public_io_retain_unformattable_original_causes() {
             .is::<purrdf_hash::error::IoFailure>()
     );
 
-    let graph = reader::read(&files::pack_entries_v2(&entries).unwrap(), true, None);
+    let packed = files::pack_entries_v2(&entries).unwrap();
+    let mut short = vec![0; packed.len() - 1];
+    let error = files::pack_entries_v2_to_writer(&entries, short.as_mut_slice()).unwrap_err();
+    let sink = Capture::read(&error);
+    assert_eq!(sink.code, "gts-files-sink");
+    assert!(matches!(
+        sink.field("acknowledged_bytes"),
+        ErrorValue::ByteCount(1..)
+    ));
+    assert!(matches!(
+        sink.field("attempted_bytes"),
+        ErrorValue::ByteCount(1..)
+    ));
+    assert_eq!(sink.child("cause").code, "std-io");
+
+    let graph = reader::read(&packed, true, None);
     let error = tar::to_tar(&graph, failure(), &tar::ToTarOptions::default()).unwrap_err();
     let fields = Capture::read(&error);
     assert_eq!(fields.code, "gts-tar-io");

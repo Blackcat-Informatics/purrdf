@@ -79,8 +79,7 @@ impl PurrdfError {
             PurrdfStatus::ParseError
         };
         let diagnostic = error.into_diagnostic();
-        let message = diagnostic.message.clone();
-        Self::from_owned_diagnostic_with_message(code, diagnostic, &message)
+        Self::from_owned_diagnostic_plain(code, diagnostic)
     }
 
     /// A secure-profile refusal: [`PurrdfStatus::InvalidArgument`] with the refusal's
@@ -121,11 +120,15 @@ impl PurrdfError {
     /// message are replaced with spaces so the `CString` construction never
     /// fails.
     pub(crate) fn new(code: PurrdfStatus, message: impl Into<String>) -> Self {
+        Self::with_text(code, sanitized(&message.into()))
+    }
+
+    fn with_text(code: PurrdfStatus, message: CString) -> Self {
         Self {
             execution_receipt: None,
             details: None,
             code,
-            message: sanitized(&message.into()),
+            message,
             dimension: None,
             import: None,
             diagnostic: None,
@@ -144,22 +147,12 @@ impl PurrdfError {
                     cause,
                     cause.storage_error(),
                 );
-                let message = diagnostic.message.clone();
-                Self::from_owned_diagnostic_with_message(
-                    PurrdfStatus::ParseError,
-                    diagnostic,
-                    &message,
-                )
+                Self::from_owned_diagnostic_plain(PurrdfStatus::ParseError, diagnostic)
             }
             purrdf_validate::ShapesError::ScopeBinding(cause) => {
                 let diagnostic =
                     purrdf_validate::native_error::diagnostic("scope-binding-refused", cause, None);
-                let message = diagnostic.message.clone();
-                Self::from_owned_diagnostic_with_message(
-                    PurrdfStatus::ParseError,
-                    diagnostic,
-                    &message,
-                )
+                Self::from_owned_diagnostic_plain(PurrdfStatus::ParseError, diagnostic)
             }
             purrdf_validate::ShapesError::Canonical(cause) => Self::service(cause),
             purrdf_validate::ShapesError::RuleExecution(error) => {
@@ -180,10 +173,17 @@ impl PurrdfError {
         }
     }
 
-    fn native_shacl(error: impl purrdf_lex::error::NativeError + 'static) -> Self {
-        let diagnostic = purrdf_validate::native_error::diagnostic("shapes-refused", error, None);
-        let message = diagnostic.message.clone();
-        Self::from_owned_diagnostic_with_message(PurrdfStatus::ParseError, diagnostic, &message)
+    pub(crate) fn native_shacl(error: impl purrdf_lex::error::NativeError + 'static) -> Self {
+        Self::native(PurrdfStatus::ParseError, "shapes-refused", error)
+    }
+
+    pub(crate) fn native(
+        status: PurrdfStatus,
+        code: &str,
+        error: impl purrdf_lex::error::NativeError + 'static,
+    ) -> Self {
+        let diagnostic = purrdf_validate::native_error::diagnostic(code, error, None);
+        Self::from_owned_diagnostic_plain(status, diagnostic)
     }
 
     pub(crate) fn complete(error: purrdf_rs::shapes::report::CompleteValidationError) -> Self {
@@ -205,12 +205,8 @@ impl PurrdfError {
     pub(crate) fn shapes_import(error: &purrdf_validate::ShapesImportError) -> Self {
         let diagnostic =
             purrdf_validate::native_error::diagnostic("shapes-import-refused", error.clone(), None);
-        let message = diagnostic.message.clone();
-        let mut result = Self::from_owned_diagnostic_with_message(
-            PurrdfStatus::ShapesImportError,
-            diagnostic,
-            &message,
-        );
+        let mut result =
+            Self::from_owned_diagnostic_plain(PurrdfStatus::ShapesImportError, diagnostic);
         result.import = Some(ImportRefusal {
             kind: sanitized(error.kind()),
             iris: error.iris().into_iter().map(sanitized).collect(),
@@ -243,10 +239,15 @@ impl PurrdfError {
     /// Map a kernel [`RdfDiagnostic`] to a `PurrdfError` under the given C status,
     /// preserving the diagnostic's own code and message.
     pub(crate) fn from_diagnostic(code: PurrdfStatus, diagnostic: &RdfDiagnostic) -> Self {
-        let mut error = Self::new(
+        Self::diagnostic_text(
             code,
-            format!("[{}] {}", diagnostic.code, diagnostic.message),
-        );
+            diagnostic,
+            sanitized(&format!("[{}] {}", diagnostic.code, diagnostic.message)),
+        )
+    }
+
+    fn diagnostic_text(code: PurrdfStatus, diagnostic: &RdfDiagnostic, message: CString) -> Self {
+        let mut error = Self::with_text(code, message);
         error.diagnostic = Some(sanitized(&diagnostic.to_json().to_string()));
         error
     }
@@ -255,7 +256,17 @@ impl PurrdfError {
     /// A broken inspection protocol becomes an explicit failure while its
     /// original diagnostic remains owned; it cannot become partial success.
     pub(crate) fn from_owned_diagnostic(code: PurrdfStatus, diagnostic: RdfDiagnostic) -> Self {
-        Self::from_owned_diagnostic_text(code, diagnostic, None)
+        Self::from_owned_diagnostic_text(code, diagnostic, Self::from_diagnostic)
+    }
+
+    /// Keep the diagnostic's own message without adding its code to the C text.
+    pub(crate) fn from_owned_diagnostic_plain(
+        code: PurrdfStatus,
+        diagnostic: RdfDiagnostic,
+    ) -> Self {
+        Self::from_owned_diagnostic_text(code, diagnostic, |code, diagnostic| {
+            Self::diagnostic_text(code, diagnostic, sanitized(&diagnostic.message))
+        })
     }
 
     /// Retain the original diagnostic with a boundary's existing plain message.
@@ -264,13 +275,15 @@ impl PurrdfError {
         diagnostic: RdfDiagnostic,
         message: &str,
     ) -> Self {
-        Self::from_owned_diagnostic_text(code, diagnostic, Some(message))
+        Self::from_owned_diagnostic_text(code, diagnostic, |code, diagnostic| {
+            Self::diagnostic_text(code, diagnostic, sanitized(message))
+        })
     }
 
     fn from_owned_diagnostic_text(
         code: PurrdfStatus,
         diagnostic: RdfDiagnostic,
-        message: Option<&str>,
+        render: impl FnOnce(PurrdfStatus, &RdfDiagnostic) -> Self,
     ) -> Self {
         let code = if diagnostic.storage_error().is_some() {
             PurrdfStatus::StorageError
@@ -281,10 +294,7 @@ impl PurrdfError {
             .native_cause()
             .map(|cause| purrdf_validate::native_error::to_json(cause))
             .transpose();
-        let mut error = Self::from_diagnostic(code, &diagnostic);
-        if let Some(message) = message {
-            error.message = sanitized(message);
-        }
+        let mut error = render(code, &diagnostic);
         match inspected {
             Ok(record) => {
                 let details = error.details.get_or_insert_with(Box::default);

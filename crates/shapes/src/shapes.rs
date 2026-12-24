@@ -2020,8 +2020,7 @@ pub fn __linked_declarations(dataset: &Arc<RdfDataset>) -> Result<LinkedDeclarat
         None,
         crate::profile::ShaclProfile::LEGACY,
     );
-    let registry = ComponentRegistry::parse(dataset.as_ref(), &parser.prefix_resolver)
-        .map_err(|message| parser.load_error(message))?;
+    let registry = ComponentRegistry::parse(dataset.as_ref(), &parser.prefix_resolver)?;
     let linked = parser
         .discover_custom_functions()
         .map_err(|message| parser.load_error(message))?;
@@ -2050,7 +2049,7 @@ pub fn __linked_declarations(dataset: &Arc<RdfDataset>) -> Result<LinkedDeclarat
 pub(crate) fn alternative_validators(
     dataset: &Arc<RdfDataset>,
     doc_prefixes: &[(String, String)],
-) -> Result<Vec<crate::validator_alternatives::AlternativeValidator>, String> {
+) -> Result<Vec<crate::validator_alternatives::AlternativeValidator>, ShapesError> {
     let parser = Parser::new(
         dataset.as_ref(),
         None,
@@ -2313,6 +2312,37 @@ pub(crate) fn from_dataset_with_scoped_node_expressions(
 }
 
 // ── Internal parser ────────────────────────────────────────────────────────────
+
+/// A shape field that supplies an expression's prefix scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExpressionField {
+    TargetNode,
+    Deactivated,
+    Values,
+    DefaultValue,
+}
+
+impl ExpressionField {
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::TargetNode => "sh:targetNode",
+            Self::Deactivated => "sh:deactivated",
+            Self::Values => "sh:values",
+            Self::DefaultValue => "sh:defaultValue",
+        }
+    }
+}
+
+impl std::fmt::Display for ExpressionField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self {
+            Self::TargetNode => " on shape",
+            Self::Deactivated => " on",
+            Self::Values | Self::DefaultValue => " on property shape",
+        };
+        write!(f, "{}{label}", self.key())
+    }
+}
 
 /// Ordinary construction links the model once. Restored source admission uses
 /// the same declaration and occurrence parser without rebuilding that model's
@@ -2646,9 +2676,13 @@ impl<'s> Parser<'s> {
     /// Retain the native owner while existing parser frames add display context.
     /// These paths abort the parse immediately; no recovery consumes this slot.
     pub(crate) fn retain_native_refusal(&self, refusal: ShapesError) -> String {
-        let message = refusal.to_string();
-        self.native_refusal.borrow_mut().get_or_insert(refusal);
-        message
+        let mut slot = self.native_refusal.borrow_mut();
+        let retained = slot.get_or_insert(refusal);
+        if matches!(retained, ShapesError::Storage(_)) {
+            String::new()
+        } else {
+            retained.to_string()
+        }
     }
 
     /// The Recommendation leaves validation of ill-formed shapes undefined
@@ -2894,10 +2928,15 @@ impl<'s> Parser<'s> {
         // any shape reaches it, and the refusal names every one (SHACL 1.2 Core,
         // "Handling of Ill-formed Shapes Graphs").
         self.component_registry =
-            ComponentRegistry::parse_collecting(self.data, &self.prefix_resolver, self.profile)?;
+            ComponentRegistry::parse_collecting(self.data, &self.prefix_resolver, self.profile)
+                .map_err(|error| self.retain_native_refusal(error))?;
         let mut ill_formed = std::mem::take(&mut self.component_registry.ill_formed);
-        ill_formed.extend(self.check_sparql_function_declarations());
+        ill_formed.extend(
+            self.check_sparql_function_declarations()
+                .map_err(|cause| self.retain_native_refusal(ShapesError::Storage(cause)))?,
+        );
         ill_formed.extend(self.check_message_uniqueness());
+
         if let Some(refusal) = crate::error::IllFormedShapesGraph::from_violations(ill_formed) {
             let message = refusal.to_string();
             *self.ill_formed.borrow_mut() = Some(refusal);
@@ -3216,7 +3255,7 @@ impl<'s> Parser<'s> {
                             "{}, which no use of the component selects",
                             validator.declaration(iri)
                         ),
-                        message.to_string(),
+                        message.clone(),
                     ));
                 }
             }
@@ -3224,7 +3263,7 @@ impl<'s> Parser<'s> {
         for (iri, message) in self.function_prebinding.borrow().iter() {
             unexecuted.push(crate::error::PrebindingViolation::new(
                 format!("the sh:SPARQLFunction <{iri}>, which nothing calls"),
-                message.to_string(),
+                message.clone(),
             ));
         }
         // A violating target type an instance executed has already refused the load, so
@@ -3233,7 +3272,7 @@ impl<'s> Parser<'s> {
             if let Some(message) = &target_type.prebinding {
                 unexecuted.push(crate::error::PrebindingViolation::new(
                     format!("the sh:SPARQLTargetType <{iri}>, which no shape instantiates"),
-                    message.to_string(),
+                    message.clone(),
                 ));
             }
         }
@@ -3718,12 +3757,7 @@ impl<'s> Parser<'s> {
         owner: &Term,
         node: &Term,
     ) -> Result<NodeExpr, String> {
-        let saved_shape = self.current_shape.replace(owner.clone());
-        let parsed = self.parse_node_expr(node);
-        self.current_shape = saved_shape;
-        parsed.map_err(|e| {
-            format!("sh:deactivated on {owner} is not a well-formed node expression: {e}")
-        })
+        self.owned_expression(owner, node, ExpressionField::Deactivated)
     }
 
     /// Whether `node` is a bare blank node: one that is the subject of no triple of
@@ -3808,6 +3842,32 @@ impl<'s> Parser<'s> {
         })
     }
 
+    /// Attach the owning field to a rejected expression without replacing
+    /// its query, declaration or native parser cause with the display text.
+    fn owned_expression(
+        &mut self,
+        owner: &Term,
+        node: &Term,
+        field: ExpressionField,
+    ) -> Result<NodeExpr, String> {
+        let shape = owner
+            .try_clone()
+            .map_err(|error| self.retain_native_refusal(ShapesError::Storage(error)))?;
+        let saved_shape = self.current_shape.replace(shape);
+        let parsed = self.parse_node_expr(node);
+        let shape = std::mem::replace(&mut self.current_shape, saved_shape);
+        parsed.map_err(|message| {
+            let mut refusal = self.native_refusal.borrow_mut();
+            if let Some(ShapesError::SparqlSyntax(error)) = refusal.as_mut()
+                && let Some(shape) = shape
+            {
+                error.attach_expression_owner(field, shape);
+                return error.to_string();
+            }
+            format!("{field} {owner} is not a well-formed node expression: {message}")
+        })
+    }
+
     /// Parse all target declarations for a shape node.
     fn parse_targets(&mut self, id: &Term) -> Result<Vec<Target>, String> {
         let mut targets: Vec<Target> = Vec::new();
@@ -3854,14 +3914,7 @@ impl<'s> Parser<'s> {
             match &t {
                 Term::BlankNode(_) if self.is_bare_blank_node(&t) => {}
                 Term::BlankNode(_) => {
-                    let saved_shape = self.current_shape.replace(id.clone());
-                    let expr = self.parse_node_expr(&t);
-                    self.current_shape = saved_shape;
-                    let expr = expr.map_err(|e| {
-                        format!(
-                            "sh:targetNode on shape {id} is not a well-formed node expression: {e}"
-                        )
-                    })?;
+                    let expr = self.owned_expression(id, &t, ExpressionField::TargetNode)?;
                     targets.push(Target::NodeExpression(expr));
                 }
                 Term::NamedNode(_) | Term::Literal(_) | Term::Triple(_) => {
@@ -3949,9 +4002,12 @@ impl<'s> Parser<'s> {
                         ));
                     }
                     Err(e) => {
-                        return Err(format!(
-                            "sh:SPARQLTarget on shape {id} has an unparsable sh:select query: {e}"
-                        ));
+                        return Err(self.refuse_syntax(&select, e, || {
+                            Ok(crate::sparql::QuerySite::Target {
+                                shape: id.try_clone()?,
+                                node: t_node.try_clone()?,
+                            })
+                        }));
                     }
                 }
 
@@ -4106,9 +4162,13 @@ impl<'s> Parser<'s> {
                     ));
                 }
                 Err(e) => {
-                    return Err(format!(
-                        "sh:target instance of <{type_iri}> on shape {id} has an unparsable sh:select query: {e}"
-                    ));
+                    return Err(self.refuse_syntax(&select, e, || {
+                        Ok(crate::sparql::QuerySite::Instance {
+                            shape: id.try_clone()?,
+                            node: t_node.try_clone()?,
+                            target_type: target_type.id.try_clone()?,
+                        })
+                    }));
                 }
             }
 
@@ -4188,9 +4248,12 @@ impl<'s> Parser<'s> {
             Ok(_) => Err(format!(
                 "sh:SPARQLTarget {t_node} on shape {id} has a sh:ask that is not an ASK query"
             )),
-            Err(e) => Err(format!(
-                "sh:SPARQLTarget {t_node} on shape {id} has an unparsable sh:ask query: {e}"
-            )),
+            Err(e) => Err(self.refuse_syntax(&ask, e, || {
+                Ok(crate::sparql::QuerySite::AskTarget {
+                    shape: id.try_clone()?,
+                    node: t_node.try_clone()?,
+                })
+            })),
         }
     }
 
@@ -4365,11 +4428,12 @@ impl<'s> Parser<'s> {
             return Ok(None);
         }
         let mut values: Vec<Term> = self.native_objects_of(ps_node, predicate)?;
-        let local = if predicate == sh::VALUES {
-            "sh:values"
+        let field = if predicate == sh::VALUES {
+            ExpressionField::Values
         } else {
-            "sh:defaultValue"
+            ExpressionField::DefaultValue
         };
+        let local = field.key();
         let node = match values.len() {
             0 => return Ok(None),
             1 => values.pop().ok_or_else(|| {
@@ -4392,17 +4456,7 @@ impl<'s> Parser<'s> {
         let expr = match &node {
             Term::NamedNode(_) | Term::Literal(_) | Term::Triple(_) => NodeExpr::Constant(node),
             Term::BlankNode(_) if self.is_bare_blank_node(&node) => NodeExpr::Empty,
-            Term::BlankNode(_) => {
-                let saved_shape = self.current_shape.replace(ps_node.clone());
-                let parsed = self.parse_node_expr(&node);
-                self.current_shape = saved_shape;
-                parsed.map_err(|e| {
-                    format!(
-                        "{local} on property shape {ps_node} is not a well-formed node \
-                         expression: {e}"
-                    )
-                })?
-            }
+            Term::BlankNode(_) => self.owned_expression(ps_node, &node, field)?,
         };
         Ok(Some(expr))
     }

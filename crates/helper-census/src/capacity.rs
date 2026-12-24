@@ -1372,7 +1372,7 @@ mod tests {
             ("crates/lex/src/lib.rs", "pub mod allocation;"),
             ("crates/lex/src/allocation.rs", "pub struct CapacityError;impl CapacityError{pub fn slot(){}}"),
         ].into_iter().map(|(path, text)| (path.to_owned(), text.to_owned())).collect() };
-        let workspace = Workspace::walk(&tree);
+        let workspace = Workspace::walk(&tree).expect("fixture inventory");
         let (index, hit) = workspace
             .rule_hits
             .iter()
@@ -1432,7 +1432,11 @@ mod tests {
                     .to_owned(),
             );
             assert_ne!(
-                proofs(std::slice::from_ref(&row), &Workspace::walk(&changed)).1,
+                proofs(
+                    std::slice::from_ref(&row),
+                    &Workspace::walk(&changed).expect("fixture inventory")
+                )
+                .1,
                 [] as [String; 0],
                 "unreviewed visible owner writer: {file}"
             );
@@ -1463,7 +1467,7 @@ mod tests {
                     "fn mutate(owner:&mut super::frozen_terms::FrozenTerms){owner.index.push(u32::MAX);}"
                         .to_owned(),
                 );
-                let changed = Workspace::walk(&changed);
+                let changed = Workspace::walk(&changed).expect("fixture inventory");
                 assert_eq!(
                     changed.errors.iter().any(|error| error == &format!(
                         "{file}: shipping frozen-owner module purrdf_core::ir::escaped_owner is outside the audited source domain"
@@ -1483,6 +1487,10 @@ mod tests {
                 id: "logical-capacity-panic".to_owned(),
                 home: "purrdf_lex::allocation::CapacityError::slot".to_owned(),
                 entry_points: Vec::new(),
+                vectors: Vec::new(),
+                benches: Vec::new(),
+                sites: Vec::new(),
+                replaces: Vec::new(),
                 enforced: true,
                 forbidden: crate::ledger::Forbidden {
                     fingerprints: vec![LOGICAL_CAPACITY_PANIC.to_owned()],
@@ -1537,7 +1545,11 @@ mod tests {
                 .files
                 .insert(path.to_owned(), changed.files[path].replacen(from, to, 1));
             assert_ne!(
-                proofs(std::slice::from_ref(&row), &Workspace::walk(&changed)).1,
+                proofs(
+                    std::slice::from_ref(&row),
+                    &Workspace::walk(&changed).expect("fixture inventory")
+                )
+                .1,
                 [] as [String; 0],
                 "{path}: {to}"
             );
@@ -1562,7 +1574,11 @@ mod tests {
                 source.to_owned(),
             );
             assert_ne!(
-                proofs(std::slice::from_ref(&row), &Workspace::walk(&changed)).1,
+                proofs(
+                    std::slice::from_ref(&row),
+                    &Workspace::walk(&changed).expect("fixture inventory")
+                )
+                .1,
                 [] as [String; 0],
                 "{source}"
             );
@@ -1574,7 +1590,7 @@ mod tests {
             .unwrap()
             .push_str("mod foreign;");
         foreign.files.insert("crates/rdf-core/src/foreign.rs".to_owned(), "fn read(view:&dyn DatasetView){for index in 0..view.term_count(){TermId::from_index(index).expect(\"stored\");}}".to_owned());
-        let foreign = Workspace::walk(&foreign);
+        let foreign = Workspace::walk(&foreign).expect("fixture inventory");
         let (accepted, errors) = proofs(&[row], &foreign);
         assert_eq!(errors, [] as [String; 0]);
         assert!(
@@ -1769,7 +1785,7 @@ fn exposed(){TermId::from_index(n).unwrap();}
         ] {
             tree.files.insert(path.to_owned(), text.to_owned());
         }
-        let workspace = Workspace::walk(&tree);
+        let workspace = Workspace::walk(&tree).expect("fixture inventory");
         assert_eq!(workspace.errors, [] as [String; 0]);
         let found: Vec<_> = workspace
             .rule_hits
@@ -1822,7 +1838,7 @@ names=[]
             "crates/rdf-core/src/portable.rs".to_owned(),
             "fn good()->Result<(),CapacityError>{CapacityError::slot(s,n,l)?;Ok(())}".to_owned(),
         );
-        let corrected = Workspace::walk(&tree);
+        let corrected = Workspace::walk(&tree).expect("fixture inventory");
         assert!(
             corrected
                 .rule_hits
@@ -1838,11 +1854,11 @@ names=[]
             "crates/rdf-core/src/portable.rs".to_owned(),
             "fn broken(".to_owned(),
         );
-        let malformed = Workspace::walk(&tree);
-        assert_ne!(malformed.errors, [] as [String; 0]);
-        assert_ne!(
-            crate::census::check_findings(&malformed, &ledger),
-            [] as [String; 0]
+        let error = Workspace::walk(&tree).expect_err("malformed source blocks the inventory");
+        assert!(
+            error
+                .to_string()
+                .contains("crates/rdf-core/src/portable.rs")
         );
     }
 }

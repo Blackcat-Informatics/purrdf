@@ -74,7 +74,7 @@ fn message_macro_and_debug_refusals_keep_original_borrowed_payloads() {
     ] {
         let captured = Capture::read(error);
         assert_eq!(captured.code, code);
-        assert!(matches!(captured.field("detail"), ErrorValue::Text(text) if text == original));
+        assert!(matches!(captured.field("detail"), ErrorValue::Message(text) if text == original));
     }
     let storage = purrdf_lex::walk::DebugWriteError::Storage(StorageError::SizeOverflow);
     let captured = Capture::read(&storage);

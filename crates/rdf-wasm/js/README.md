@@ -227,8 +227,11 @@ ownership, and all limits. Complete examples are in
   `directionalLiteralsDropped`, `namedGraphRowsDropped`). A single-graph target drops
   every named graph and a star-incapable one drops the RDF 1.2 statement layer; these
   counts are how many, partitioned so their sum is the total.
-- `Dataset.canonicalize()` / `Dataset.isomorphic(other)` — canonical line-sequence N-Quads
-  and RDF graph-identity (isomorphism under blank-node relabeling).
+- `Dataset.canonicalize(policy)` produces canonical N-Quads for the statements.
+  The text omits empty named graphs. Use `Dataset.isomorphic(other, policy)`
+  to compare complete datasets, including remembered empty named graphs.
+  Both methods return a `CanonicalResult`. Read its `.value` and call `.free()`
+  on the result when finished.
 - `Dataset.project(profile, configJson)` / `liftProjection(archive, profile,
   configJson)` — canonical graph/tabular/research-object USTAR carriers with structured,
   always-computed loss-ledger JSON.

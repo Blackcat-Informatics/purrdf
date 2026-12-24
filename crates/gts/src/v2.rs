@@ -87,7 +87,8 @@ pub use read::binding_sources::{
 };
 pub use read::dictionary_sources::{DictionarySourceProbe, DictionarySourceRead};
 pub use read::source_selection::{
-    SourceIndexRequest, SourceSelection, SourceSelectionProbe, SourceTermProbe, select_source_index,
+    SourceIndexRequest, SourceProbeError, SourceSelection, SourceSelectionProbe, SourceTermProbe,
+    select_source_index,
 };
 pub use read::source_terms::{SourceQueryTerms, SourceTermsError};
 pub use read::statement_sources::{
@@ -101,18 +102,19 @@ pub use read::{
     BudgetResource, BundleCheck, BundleWriteProblem, DefinitionOccurrence, DefinitionQuery,
     DefinitionSelection, DetectionCapacity, ExternalBlob, FileEnd, FileFinding, FrameRecordFinding,
     FrameRecordParts, FrameSignatures, FrameWireFindings, FrameWireResult, FramingDamage,
-    GraphIndexCheck, ItemRefusal, LineageFinding, NestedBundleRead, OpenedFile, OrderedContent,
-    ParityRecovery, PayloadDamageReason, PayloadOutcome, PayloadUnchecked, ProfileNotChecked,
-    RdfGraph, ReadCapacity, ReadError, ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits,
-    ReadStop, ReadStopped, ReadWork, RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener,
-    ResyncPast, ResyncReach, Resynchronization, SegmentDurability, SegmentExtent, SkippedSegment,
-    SourceReadFailure, SourceRestriction, StageTag, StateFold, StoppedChild, SubstringCoverage,
-    SubstringDecision, SubstringPlan, SubstringPlanBatchError, SubstringProbe, SubstringSearch,
-    SubstringTarget, SubstringVisit, UncommittedTail, UnopenedFile, UnprotectedTail,
-    UnreferencedUnit, VerifiedBlob, Visibility, WholeFileRead, WholeSubstringRead,
-    detect_generation_with_capacity, read, read_core_with_dispatch, read_core_with_file_outcome,
-    read_profile_with_dispatch, read_second_only_with_file_outcome, read_second_profile,
-    read_v2_with_failed_source, read_with_file_outcome, read_with_inputs, read_with_limits,
+    GraphIndexCheck, ItemRefusal, LineageFinding, MarkLimits, NestedBundleRead, OpenedFile,
+    OrderedContent, ParityRecovery, PayloadDamageReason, PayloadOutcome, PayloadUnchecked,
+    ProfileNotChecked, RdfGraph, ReadCapacity, ReadError, ReadFailure, ReadGraph,
+    ReadLabellingLimits, ReadLimits, ReadStop, ReadStopped, ReadWork, RebuildResult, RebuildState,
+    RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach, Resynchronization, SegmentDurability,
+    SegmentExtent, SkippedSegment, SourceReadFailure, SourceRestriction, StageTag, StateFold,
+    StoppedChild, SubstringCoverage, SubstringDecision, SubstringPlan, SubstringPlanBatchError,
+    SubstringProbe, SubstringSearch, SubstringTarget, SubstringVisit, UncommittedTail,
+    UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob, Visibility, WholeFileRead,
+    WholeSubstringRead, detect_generation_with_capacity, read, read_core_with_dispatch,
+    read_core_with_failed_source, read_core_with_file_outcome, read_profile_with_dispatch,
+    read_second_only_with_file_outcome, read_second_profile, read_v2_with_failed_source,
+    read_with_file_outcome, read_with_inputs, read_with_limits,
     read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 pub(crate) use read::{ConversionRead, ReportError, observe as observe_work};

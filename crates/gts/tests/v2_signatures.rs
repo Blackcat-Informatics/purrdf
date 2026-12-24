@@ -536,7 +536,7 @@ fn secure_observations_keep_same_session_item_capacity_results() {
     assert!(matches!(
         whole.read_result(),
         Some(Err(error))
-            if error.offset == 0 && matches!(error.failure, ReadFailure::ItemCapacity(0))
+            if error.offset == 0 && matches!(error.failure, ReadFailure::ItemCapacity{limit:0,..})
     ));
     assert!(matches!(
         whole.judge(None, &checkpoint).unwrap().findings.as_slice(),

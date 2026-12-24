@@ -164,6 +164,46 @@ pub fn read_v2_with_failed_source<'a, 'keys>(
     signatures: &'keys SignatureInputs<'keys>,
     sealing: Option<&'a SealingInputs>,
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    failed_source(
+        prefix,
+        failure,
+        limits,
+        signatures,
+        sealing,
+        report_header::ReaderClaim::FirstAndSecond,
+    )
+}
+
+/// Read a failed generation 2 source with the Core claim and no profile checks.
+///
+/// # Errors
+/// Returns an invalid extent or a failure without a P7 result. Supply the
+/// contiguous prefix preceding the failed request.
+pub fn read_core_with_failed_source<'a, 'keys>(
+    prefix: &'a [u8],
+    failure: SourceReadFailure,
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a SealingInputs>,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    failed_source(
+        prefix,
+        failure,
+        limits,
+        signatures,
+        sealing,
+        report_header::ReaderClaim::Core,
+    )
+}
+
+fn failed_source<'a, 'keys>(
+    prefix: &'a [u8],
+    failure: SourceReadFailure,
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a SealingInputs>,
+    readers: report_header::ReaderClaim,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     if u64::try_from(prefix.len()).ok() != Some(failure.offset)
         || failure.offset.checked_add(failure.length).is_none()
     {
@@ -175,12 +215,5 @@ pub fn read_v2_with_failed_source<'a, 'keys>(
             },
         });
     }
-    whole_file_outcome(
-        prefix,
-        limits,
-        signatures,
-        sealing,
-        Some(failure),
-        report_header::ReaderClaim::FirstAndSecond,
-    )
+    whole_file_outcome(prefix, limits, signatures, sealing, Some(failure), readers)
 }

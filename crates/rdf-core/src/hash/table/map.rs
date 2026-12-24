@@ -2913,6 +2913,20 @@ pub struct OccupiedError<'a, K, V, S, A: Allocator = Global> {
     pub value: V,
 }
 
+impl<
+    K: purrdf_hash::error::StructuredError,
+    V: purrdf_hash::error::StructuredError,
+    S,
+    A: Allocator,
+> purrdf_hash::error::StructuredError for OccupiedError<'_, K, V, S, A>
+{
+    purrdf_hash::error_visit! {
+        @record self{entry,value}=>"table-occupied"{
+            "key"=>Record(self.entry.key()),"old_value"=>Record(self.entry.get()),"new_value"=>Record(&self.value),
+        }
+    }
+}
+
 impl<K: Debug, V: Debug, S, A: Allocator> Debug for OccupiedError<'_, K, V, S, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OccupiedError")

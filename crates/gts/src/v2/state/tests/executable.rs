@@ -12,7 +12,7 @@ use crate::v2::{self, ReadCapacity, ReadGraph, fields::Fields};
 use purrdf_hash::hex;
 use purrdf_lex::json::Value as Json;
 
-fn definition(input: &[u8]) -> ValueName {
+pub(super) fn definition(input: &[u8]) -> ValueName {
     let ReadGraph::Second(graph) = v2::read(input, ReadCapacity::default()).unwrap() else {
         panic!("expected a generation 2 release");
     };
@@ -88,7 +88,7 @@ pub(in crate::v2) fn observe_executable(case: &Json, input: &[u8]) -> Json {
     Json::object(fields)
 }
 
-fn crate_grant(op: &Operation<'_>) -> guest::Grant<'static> {
+pub(super) fn crate_grant(op: &Operation<'_>) -> guest::Grant<'static> {
     const RANGE: &[FieldRange] = &[FieldRange {
         field: 2,
         first: 7,
@@ -539,6 +539,22 @@ fn compilation_and_initialization_fail_before_guest_calls() {
     })) if requested == (1 << 32) + 25)
     );
     assert_eq!(charges.unwrap().execution[2], 0);
+    for (source, code) in [
+        (b"\xff".as_slice(), "std-utf8"),
+        (b"return 9223372036854775808", "std-integer-parse"),
+    ] {
+        let (failure, charges) = run_program("lua-5.4", source, |_| {});
+        let Err(Failure::Refused(error)) = failure else {
+            panic!("invalid Lua chunk")
+        };
+        assert_eq!(
+            purrdf_testkit::error_capture::Capture::read(&error)
+                .child("cause")
+                .code,
+            code
+        );
+        assert_eq!(charges.unwrap().execution[2], 0);
+    }
     for (runtime, source) in INVALID_PROGRAMS {
         let (failure, charges) = run_program(runtime, source, |_| {});
         assert!(matches!(failure, Err(Failure::Refused(Error::Invalid))));
@@ -583,9 +599,21 @@ fn wasm_checks_the_full_region_and_the_transfer_width_before_copying() {
         if trapped {
             assert!(matches!(result, Err(Failure::Refused(Error::Trap))));
         } else {
+            let Err(Failure::Refused(error)) = result else {
+                panic!("nonzero guest status")
+            };
+            let fields = purrdf_testkit::error_capture::Capture::read(&error);
             assert!(matches!(
-                result,
-                Err(Failure::Refused(Error::InvalidResult))
+                fields.field("status"),
+                purrdf_hash::error::ErrorValue::Signed(3)
+            ));
+            assert!(matches!(
+                fields.field("actual"),
+                purrdf_hash::error::ErrorValue::Unsigned(0)
+            ));
+            assert!(matches!(
+                fields.field("expected"),
+                purrdf_hash::error::ErrorValue::Unsigned(1)
             ));
         }
     }
@@ -789,7 +817,7 @@ fn invoking_a_stale_descriptor_requires_available_code_before_pin_comparison() {
         let program = super::Program {
             runtime: "lua-5.4",
             code: b"return {}",
-            stale_schema: true,
+            descriptor: super::Descriptor::StaleSchema,
             missing,
             ..Default::default()
         };

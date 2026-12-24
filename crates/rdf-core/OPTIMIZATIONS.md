@@ -9,6 +9,17 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 
 ## Automatic
 
+- **Ledger comparison.** `LossLedger::first_difference` compares
+  entries directly. When insertion order or values differ it sorts two
+  arrays of references by canonical key and insertion position. Only
+  the first differing entries need owned copies.
+
+- **Graph names.** `distinct_graph_names` keeps one term and one
+  N-Triples spelling per distinct graph identifier while it sorts the
+  names. The term preserves the original blank scope during inspection.
+  Use `has_named_graphs` on a frozen result to stop at the first name
+  without copying terms or rendering them.
+
 - **Certified probes.** A dataset view can prove a bound positive path
   absent or narrow a planned quad scan with an object value range.
   Views without that evidence keep the original traversal and scan order.
@@ -136,6 +147,16 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **SSSOM TSV.** The writer borrows cells and writes each record into the
   output string. It retains the stable sort of row references and reuses a
   buffer for numeric confidence values.
+- **Dataset isomorphism.** Compare complete canonical lines under one global
+  blank-node assignment, including empty graph names. This retains the
+  admitted lines of the first dataset while labelling the second. The strict
+  RDFC-1.0 path screens the domain before labelling and streams digest output
+  without interpreting blank labels inside typed literals.
+
+- **Inspect a bounded fold.** `reference::inspect_fold` keeps the lowered
+  lines, initial cells and labelled result together for small diagnostic
+  inputs. Source entries borrow their constant bytes. Regular reads retain
+  no copy of these partitions.
 - **Digest without a document.** `try_canonical_digest_view` hashes the canonical
   line sequence with the document never built. For an already folded input,
   `canonical_labelling::digest_fold` returns placements and a canonical digest.
@@ -263,6 +284,11 @@ describe the fixtures on this host. They impose no performance limits.
 - **Segmented snapshots.** `SegmentedBuilder` (`intern_batch`) seals a front-coded
   dictionary and row streams; `SegmentedSession` reopens it for sparse reads under
   explicit budgets (STORAGE.md).
+- **Summary refusals.** `PageSummaryError` keeps row positions, dictionary
+  lengths and graph identifiers inline. Query and freeze failures can be
+  inspected without constructing diagnostic text. A `PageFault` also keeps
+  its provider-facing message.
+
 - **Persisted page metadata.** `PagePart::seal` builds a closed page's translation
   and summary once; `PagePart::encode` and `GlobalDictionary::encode` write them
   and `PagePart::decode` and `GlobalDictionary::decode` read them back, so
@@ -345,12 +371,20 @@ let ds = b.freeze()?;
   over a frozen dataset keeps its locations. The shared rewrite resolves each
   term through the view's guard and copies each declaration-only blank graph
   label once to order the continuation numbering.
+- `LabellingCapacity::with_input_limits` bounds individual inputs by size
+  and weight while retaining the cumulative byte count and work credit.
+  A local weight refusal leaves later inputs eligible. The additional
+  weight bound occupies one word and requires no allocation.
 - A `LabellingCapacity` that carries a labelling credit (`with_credit`) meters
   the canonical labelling walk. Each event of the labelling debit schedule makes
   one observation of the caller's signal and one checked debit before the
   operation it measures, and a split or a sort debits its charge once for the
   whole operation, not once per element. The sizes a debit needs are computed
-  only when the run is metered. A run with no credit tests one `Option` per
+  only when the run is metered. The search-free pass counts consecutive
+  equal certificates to debit exchange checks without materializing maps.
+  Replaying that pass includes the same charge for the walk. A short
+  credit or a caller signal requires individual checks during the walk.
+  A run with no credit tests one `Option` per
   event and computes no size and observes no signal; the cost of that test is not
   measured. `charge_repeat` debits a run that is a function of an input already
   labelled, as the canonical check of a claiming segment is, without running the

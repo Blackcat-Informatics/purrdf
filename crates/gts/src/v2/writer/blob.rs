@@ -403,3 +403,18 @@ pub(in crate::v2) fn cut(bytes: &[u8]) -> usize {
         .mask_cut(bytes, limit, gear_table())
         .unwrap_or(limit)
 }
+
+// Negative control for P4 §2.3. Keep the real register and masks, but
+// accept a hit only after the second candidate byte of a pair.
+#[cfg(test)]
+pub(in crate::v2) fn paired_cut(bytes: &[u8]) -> usize {
+    let limit = bytes.len().min(MAX_CHUNK);
+    let mut scan = ChunkScan::new();
+    while let Some(length) = scan.mask_cut(bytes, limit, gear_table()) {
+        if !(length - MIN_CHUNK).is_multiple_of(2) {
+            return length;
+        }
+        scan.scanned = length;
+    }
+    limit
+}

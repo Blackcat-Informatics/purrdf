@@ -903,6 +903,17 @@ pub enum NumericReadError {
     OutOfRange(&'static str),
 }
 
+impl std::fmt::Display for NumericReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid => f.write_str("invalid numeric lexical"),
+            Self::OutOfRange(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for NumericReadError {}
+
 impl purrdf_hash::error::StructuredError for NumericReadError {
     purrdf_hash::error_visit! {
         Invalid => "numeric-read-invalid" {},
@@ -979,8 +990,12 @@ pub fn parse_float(s: &str) -> Result<f32, XsdError> {
         _ => {}
     }
     reject_non_xsd_numeric(s, dt)?;
-    s.parse::<f32>()
-        .map_err(|_| XsdError::invalid(dt, s, "not a valid float lexical"))
+    s.parse::<f32>().map_err(|cause| XsdError::InvalidLexical {
+        datatype: dt,
+        lexical: s.to_owned(),
+        reason: "not a valid float lexical",
+        cause: Some(crate::LexicalCause::Float(cause)),
+    })
 }
 
 /// XSD **1.0**-pinned `xsd:double` parse: identical to [`parse_double`] but rejects
@@ -1024,8 +1039,12 @@ fn parse_ieee(s: &str, dt: XsdDatatype) -> Result<f64, XsdError> {
         _ => {}
     }
     reject_non_xsd_numeric(s, dt)?;
-    s.parse::<f64>()
-        .map_err(|_| XsdError::invalid(dt, s, "not a valid double lexical"))
+    s.parse::<f64>().map_err(|cause| XsdError::InvalidLexical {
+        datatype: dt,
+        lexical: s.to_owned(),
+        reason: "not a valid double lexical",
+        cause: Some(crate::LexicalCause::Float(cause)),
+    })
 }
 
 /// Reject lexicals Rust's float parser would accept but XSD forbids (`inf`,
@@ -3577,6 +3596,19 @@ mod tests {
         assert!(parse_double("NaN").unwrap().is_nan());
         assert!(parse_double("inf").is_err());
         assert!(parse_double("Infinity").is_err());
+        for error in [
+            parse_float("1e").unwrap_err(),
+            parse_double("1e").unwrap_err(),
+        ] {
+            let refusal = purrdf_testkit::error_capture::Capture::read(&error);
+            assert_eq!(refusal.code, "xsd-invalid-lexical");
+            assert_eq!(refusal.child("cause").code, "std-float-parse");
+            assert!(matches!(
+                refusal.field("lexical"),
+                purrdf_hash::error::ErrorValue::Text("1e")
+            ));
+        }
+        assert_eq!(parse_double("1e0"), Ok(1.0));
         assert_eq!(canonical_double(1.0), "1.0E0");
         assert_eq!(canonical_double(1.5), "1.5E0");
         assert_eq!(canonical_double(100.0), "1.0E2");

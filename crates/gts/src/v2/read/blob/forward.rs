@@ -186,7 +186,7 @@ pub(in crate::v2) fn inspect(
     };
     match kind {
         FrameType::Chunk | FrameType::Blob => {
-            let unit = UnitDeclaration::read(&mut content, kind == FrameType::Blob)?;
+            let unit = UnitDeclaration::read(&mut content, kind == FrameType::Blob, registry)?;
             records(
                 unit,
                 bytes,
@@ -195,7 +195,8 @@ pub(in crate::v2) fn inspect(
             )?;
         }
         FrameType::Recipe | FrameType::Value => {
-            let recipe = RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
+            let recipe =
+                RecipeDeclaration::read(&mut content, kind == FrameType::Recipe, registry)?;
             let entries = recipe.visit_entries(bytes, 0, |_, _| Ok(()))?;
             deliver(0, declaration(recipe, entries))?;
         }

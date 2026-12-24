@@ -22,7 +22,7 @@ pub use profile::ProfileRefusal;
 /// plan built over a fallback.
 ///
 /// [`Plan`]: crate::Plan
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PlanError {
     /// A non-prefix read retained a score-prefix depth license.
@@ -92,12 +92,10 @@ pub enum PlanError {
 
     /// A registered relation's declaration could not be read while planning.
     ///
-    /// Every declaration read is panic-contained by the seam, so this reports a
-    /// host relation whose own declaration panicked — a loud refusal rather than
-    /// a producer silently dropped from the plan.
+    /// A host panic or a refusal to admit the description prevents planning.
     RegistryDeclaration {
-        /// The contained declaration failure, rendered.
-        message: String,
+        /// Original failure from the registry description or fingerprint.
+        cause: purrdf_sparql_eval::EvalError,
     },
 
     /// The canonical encoding ended before a complete value was read.
@@ -475,7 +473,7 @@ impl purrdf_hash::error::StructuredError for PlanError {
         NoApplicableProducers => "retrieval-plan-no-applicable-producers" {},
         InvalidRequestTerm { term, reason } => "retrieval-plan-invalid-request-term" { "term" => Record(term.as_ref()), "reason" => Text(reason) },
         ReadBoundBeyondDepthRange { requested, ceiling } => "retrieval-plan-read-bound-beyond-range" { "requested" => Unsigned(*requested as u128), "ceiling" => Unsigned(u128::from(*ceiling)) },
-        RegistryDeclaration { message } => "retrieval-plan-registry-declaration" { "message" => Message(message) },
+        RegistryDeclaration { cause } => "retrieval-plan-registry-declaration" { "cause" => Cause(cause) },
         Truncated { offset } => "retrieval-plan-truncated" { "offset" => ByteCount(*offset as u128) },
         InvalidTag { what, tag } => "retrieval-plan-invalid-tag" { "what" => Code(what), "tag" => Unsigned(u128::from(*tag)) },
         InvalidUtf8 { what, source } => "retrieval-plan-invalid-utf8" { "what" => Code(what), "source" => Cause(source) },
@@ -519,8 +517,8 @@ impl std::fmt::Display for PlanError {
          {ceiling} is the largest bound this layer can plan a read for, and a bound of exactly \
          that is served"
             ),
-            Self::RegistryDeclaration { message } => {
-                write!(f, "registry declaration failed while planning: {message}")
+            Self::RegistryDeclaration { cause } => {
+                write!(f, "registry declaration failed while planning: {cause}")
             }
             Self::Truncated { offset } => {
                 write!(f, "plan canonical encoding is truncated at byte {offset}")
@@ -637,6 +635,7 @@ impl std::fmt::Display for PlanError {
 impl std::error::Error for PlanError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::RegistryDeclaration { cause } => Some(cause),
             Self::InvalidIri { source, .. } => Some(source),
             Self::InvalidUtf8 { source, .. } => Some(source),
             _ => None,

@@ -9,6 +9,19 @@ cost is mostly the producers' and the evaluator's.
 
 ## Automatic
 
+- **Exclusion probes.** An alternative borrows each relation's modes
+  while it looks for a qualifying call. The workspace admits the
+  probe array and retains mode copies only for a rejected alternative.
+  Missing column diagnostics keep the projected names in admitted order.
+
+- **Producer failures.** A failure receipt charges both its canonical text
+  and its native cause to the execution workspace. Cloned receipts share
+  the cause. If the workspace refuses either charge, the stream stays
+  stopped and returns the refusal on every later read or settlement.
+
+- Admission keeps placement and rendering refusals inline. It boxes larger planner and
+  evaluator failures through fallible resident storage on refusal, keeping successful
+  search results compact. A failed allocation reports its own storage error.
 - **The bound reaches the read.** `search` reads the `ReadBound` from the request, and the
   planner derives each stratum depth as `min(declared, statistics-narrowed, k)` when the
   producers declare pairwise disjoint candidate blocks. The work of a bounded search is then

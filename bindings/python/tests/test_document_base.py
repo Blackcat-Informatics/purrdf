@@ -140,7 +140,7 @@ def test_rdf_dataset_constructor_takes_the_base() -> None:
 
     with pytest.raises(ValueError) as excinfo:
         purrdf.RdfDataset(RELATIVE_TURTLE, RdfFormat.TURTLE)
-    assert NO_BASE_CODE in str(excinfo.value)
+    assert excinfo.value.native_cause["code"] == NO_BASE_CODE in str(excinfo.value)
 
 
 def test_store_load_and_module_parse_agree_on_the_base() -> None:

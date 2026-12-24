@@ -274,12 +274,18 @@ fn original_account_without_drop_refunds_refusals_and_last_catalog_or_error_owne
         },
     )
     .unwrap_err();
-    let ControlledError::Native(FnoConstructionFailure::Source(cause)) = failed else {
+    let ControlledError::Native(failure @ FnoConstructionFailure::Source(cause)) = &failed else {
         panic!("the original provider failure must win without a reporting allocation");
     };
     assert!(matches!(cause, super::FnoReadSourceError::Source(_)));
     assert_eq!(
-        purrdf_testkit::error_capture::Capture::read(&cause).code,
+        purrdf_testkit::error_capture::Capture::read(failure).code,
+        "fno-construction-source"
+    );
+    assert_eq!(
+        purrdf_testkit::error_capture::Capture::read(failure)
+            .child("cause")
+            .code,
         "fno-read-source"
     );
     assert_eq!(after.load(Ordering::Relaxed), 0);
