@@ -17,8 +17,7 @@
 //!
 //! [`parse_and_check`] runs 1, 3 and 4 (a document with imports is not stratified until
 //! they are resolved); [`check`] runs all four from an import table, well-formedness again
-//! over the imported rules, and evaluates nothing — the check-only entry point every host
-//! exposes; and [`infer`] — "Infer is the operation that applies a rule set to
+//! over the imported rules, and evaluates nothing. [`infer`] — "Infer is the operation that applies a rule set to
 //! a given base graph and produces an inference graph containing inferred triples" —
 //! runs 3 and 4 before §6 "Rule Set Evaluation".
 //!
@@ -607,12 +606,12 @@ impl fmt::Display for CheckLevel {
 /// included, then — at [`CheckLevel::Stratified`] — §4.4 stratification of the combined
 /// rule set. No base graph is read and no rule is evaluated.
 ///
-/// This is the check-only entry point every PurRDF host exposes (`purrdf rules --srl FILE
-/// --check[=LEVEL]`, Python `check_rules`, WebAssembly `shaclCheckRules`, C
-/// `purrdf_shacl_check_rules`), and every host's rules run passes through it at
-/// [`CheckLevel::Stratified`] before it evaluates: a rule set accepted there is exactly one
-/// [`infer`] will not refuse statically, and one refused there is refused by every rules
-/// run with the same error.
+/// This function uses [`super::Draft::December2026`] for the root and all imports,
+/// as do Python `check_rules`, WebAssembly `shaclCheckRules` and C
+/// `purrdf_shacl_check_rules`. For the same draft, base IRI, retrieval IRI and
+/// imports, a rules run applies the same static checks at [`CheckLevel::Stratified`].
+/// Use [`super::Draft::check_source`] to match a CLI run with an explicit
+/// `--srl-draft` or a retrieval IRI for the root.
 ///
 /// `base` is the rule set's base IRI from outside it, as [`parse`] takes it. `imports` is
 /// the import table [`RuleSetDocument::resolve_import_table`] resolves the `IMPORTS`

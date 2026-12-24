@@ -64,6 +64,9 @@ that group. A rule with a group runs once after its dependencies.
 The base supplied to `srl::parse` and `srl::check` resolves relative IRIs
 in an unnamed document. Use `RuleSetDocument::parse_retrieved` with a
 retrieval IRI to mark the root as visited before resolving imports.
+Python, WebAssembly and C use the December draft. See the
+[rule set checks](../../docs/book/src/validation/shacl.md) for the
+September syntax and the migration of imported documents.
 
 Its public `srl::infer` entry retains the quad carrier and return type.
 For an explicit graph-free source, open `TripleDataset::read` and call

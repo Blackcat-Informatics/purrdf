@@ -44,7 +44,10 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   vectors give equal solutions a common hash and admit growth and term
   copies through the storage interface. Explanations retain contributing
   row identifiers in pattern order when proof recording is active.
-  Scalar queries inherit the base IRI in scope for each rule. Guard and
+  Sequence plans borrow aggregate definitions from the rule. The guard
+  table reserves space before insertion and uses keyed lookups. Plan order
+  determines evaluation and identity. Scalar queries inherit the base IRI
+  in scope for each rule. Guard and
   program identities use version 2 to include that base because a relative
   IRI can resolve differently in each imported document.
 

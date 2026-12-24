@@ -440,7 +440,8 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         .map_err(|error| format!("{}: {error}", ledger_path.display()))?;
     let ledger = ledger::parse(&ledger_text)?;
     if let Mode::SourcePolicy(selected) = &arguments.mode {
-        return source_policy::run(&Disk { root }, &ledger, selected);
+        return source_policy::run(&Disk { root }, &ledger, selected)
+            .map_err(|error| error.to_string());
     }
     if arguments.mode == Mode::DumpLedger {
         println!("{}", toml::Value::Table(ledger.document).to_json());

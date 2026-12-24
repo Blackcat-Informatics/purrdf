@@ -137,7 +137,7 @@ impl Manifest {
         if automatic("autobins")? && exists("src/main.rs") && bins.insert(root("src/main.rs")) {
             shipping.push((ident(&name), root("src/main.rs")));
         }
-        let mut tests = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut tests = BTreeMap::<(String, &str), BTreeSet<String>>::new();
         for (directory, kind) in std::iter::once(("src/bin", "bin")).chain(TEST_TARGETS) {
             if !automatic(match directory {
                 "src/bin" => "autobins",
@@ -164,7 +164,7 @@ impl Manifest {
                         shipping.push((ident(stem), file));
                     }
                 } else {
-                    tests.entry(file).or_default().insert(format!(
+                    tests.entry((file, kind)).or_default().insert(format!(
                         "{}::{kind}::{}",
                         ident(&name),
                         ident(stem)
@@ -195,8 +195,9 @@ impl Manifest {
             ("example", "example_crate"),
         ] {
             for (target, file) in declared(section)? {
-                let names = tests.entry(file.clone()).or_default();
-                if explicit.insert(file) {
+                let key = (file, kind);
+                let names = tests.entry(key.clone()).or_default();
+                if explicit.insert(key) {
                     names.clear();
                 }
                 names.insert(format!("{}::{kind}::{target}", ident(&name)));
@@ -207,7 +208,9 @@ impl Manifest {
             shipping,
             tests: tests
                 .into_iter()
-                .flat_map(|(file, names)| names.into_iter().map(move |name| (name, file.clone())))
+                .flat_map(|((file, _), names)| {
+                    names.into_iter().map(move |name| (name, file.clone()))
+                })
                 .collect(),
         })
     }

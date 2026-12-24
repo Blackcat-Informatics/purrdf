@@ -113,33 +113,47 @@ impl Visit<'_> for Check<'_> {
     fn visit_macro(&mut self, node: &syn::Macro) {
         // The ledger governs braced blocks, including test probes. A
         // parenthesized declaration inside a local test is outside its scope.
-        if self.threads
-            && matches!(node.delimiter, syn::MacroDelimiter::Brace(_))
-            && node
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "thread_local")
+        if node
+            .path
+            .segments
+            .last()
+            .is_none_or(|segment| segment.ident != "thread_local")
         {
-            let mut previous = false;
-            let mut lifetime = false;
-            for token in node.tokens.clone() {
-                if let proc_macro2::TokenTree::Ident(name) = token {
-                    if previous {
-                        self.state
-                            .declared
-                            .insert((self.path.into(), name.to_string()));
-                    }
-                    previous = !lifetime && name == "static";
-                    lifetime = false;
-                } else {
-                    lifetime =
-                        matches!(token, proc_macro2::TokenTree::Punct(p) if p.as_char() == '\'');
-                    previous = false;
-                }
-            }
-        } else {
             super::macros::visit(self, node);
+            return;
+        }
+        let inventory = self.threads && matches!(node.delimiter, syn::MacroDelimiter::Brace(_));
+        if !inventory && !self.rewinds {
+            return;
+        }
+        // The macro permits an omitted semicolon on the final static.
+        let mut tokens = node.tokens.clone();
+        if !tokens.is_empty()
+            && !matches!(tokens.clone().into_iter().last(), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ';')
+        {
+            tokens.extend([proc_macro2::TokenTree::Punct(proc_macro2::Punct::new(
+                ';',
+                proc_macro2::Spacing::Alone,
+            ))]);
+        }
+        let declarations = |input: syn::parse::ParseStream<'_>| {
+            while !input.is_empty() {
+                let item = input.parse::<syn::ItemStatic>()?;
+                if inventory {
+                    self.state
+                        .declared
+                        .insert((self.path.into(), item.ident.to_string()));
+                }
+                self.visit_expr(&item.expr);
+            }
+            Ok(())
+        };
+        if let Err(error) = syn::parse::Parser::parse2(declarations, tokens) {
+            self.findings.push(format!(
+                "{}:{}: invalid thread_local! declaration: {error}",
+                self.path,
+                node.span().start().line
+            ));
         }
     }
     fn visit_expr_struct(&mut self, node: &syn::ExprStruct) {

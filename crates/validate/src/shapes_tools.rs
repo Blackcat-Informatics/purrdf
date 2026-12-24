@@ -358,9 +358,10 @@ fn rule_inputs(
 /// Check a SPARQL 1.2 RL rule set without evaluating it: [`srl::check`] up to `level`
 /// — the §7 grammar, the `IMPORTS` closure resolved from `imports` (the rules tool's
 /// import table, `(import IRI, rule-set text)` pairs), §4.2 well-formedness and §4.4
-/// stratification — with no base graph read and no rule run. The Python `check_rules`,
-/// WebAssembly `shaclCheckRules` and C `purrdf_shacl_check_rules` entry points, and every
-/// host's SPARQL 1.2 RL rules run ([`apply_rules_to_ntriples`]), pass through here.
+/// stratification — with no base graph read and no rule run. Python `check_rules`,
+/// WebAssembly `shaclCheckRules`, C `purrdf_shacl_check_rules` and
+/// [`apply_rules_to_ntriples`] use [`srl::Draft::December2026`] for the root
+/// and all imports. Rust callers can select a draft with [`srl::Draft::check`].
 ///
 /// # Errors
 ///

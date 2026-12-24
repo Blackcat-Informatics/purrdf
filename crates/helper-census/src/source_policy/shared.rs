@@ -19,6 +19,17 @@ pub(super) struct Tracked {
 }
 
 impl Tracked {
+    pub(super) fn contains_source_under(&self, directory: &str) -> bool {
+        let prefix = format!("{directory}/");
+        self.sources
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|path| path.starts_with(&prefix))
+    }
+
     pub(super) fn read(root: &Path) -> Result<Self, String> {
         let output = std::process::Command::new("git")
             .current_dir(root)
@@ -155,7 +166,7 @@ pub(super) fn check(
     grammar: &grammar::Grammar,
     domains: &domains::Domains,
     findings: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let (benches, banned) = crate::cargo_policy::job_evidence(&tree.root)?;
     let sites = sites(tree)?;
     findings.extend(census::group_findings(workspace, ledger));

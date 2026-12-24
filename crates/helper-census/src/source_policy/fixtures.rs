@@ -78,7 +78,8 @@ fn buffers() -> Result<bool, String> {
     let mut findings = Vec::new();
     let source = r##"
         macro_rules! emit {
-            ($out:ident) => {{
+            ($lt:lifetime, $out:ident) => {{
+                let text: &$lt str = "label";
                 $out.clear();
                 let literal = "thread_local! {static FAKE:()}";
                 /* $out.clear(); */
@@ -89,22 +90,33 @@ fn buffers() -> Result<bool, String> {
             output.truncate(0);
             output.insert(0, byte);
             output.insert(1, byte);
+            let _ = vec![items.pop(); counts.pop().unwrap_or(0)];
+            let _ = vec![other.pop(), other.last()];
             let text = r#"output.clear();"#;
             /* scratch.pop(); */
         }
         std::thread_local!{
             static FIRST: &'static str = "text";
-            pub(crate) static SECOND: Cell<u8> = Cell::new(0);
+            pub(crate) static SECOND: Cell<u8> = { buffer.clear(); Cell::new(0) };
         }
+        thread_local!(static LOCAL: () = { local.clear(); });
     "##;
     let path = "crates/sparql-results/src/sample.rs";
-    checker.scan(
-        path,
-        &syn::parse_file(source).map_err(|e| e.to_string())?,
-        true,
-        true,
-        &mut findings,
-    );
+    let file = syn::parse_file(source).map_err(|e| e.to_string())?;
+    checker.scan(path, &file, true, true, &mut findings);
+    let mut standalone = Vec::new();
+    storage::Storage::default().scan(path, &file, false, true, &mut standalone);
+    if standalone != findings
+        || !["out", "items", "counts", "other", "buffer", "local"]
+            .iter()
+            .all(|receiver| {
+                standalone
+                    .iter()
+                    .any(|line| line.contains(&format!("rewind on {receiver} via")))
+            })
+    {
+        return Ok(false);
+    }
     checker.scan(
         "crates/fixture/target/debug/gen.rs",
         &syn::parse_file(source).map_err(|e| e.to_string())?,
@@ -127,7 +139,7 @@ fn buffers() -> Result<bool, String> {
         &mut findings,
     );
     checker.finish(true, false, &mut findings);
-    Ok(findings.len() == 7
+    Ok(findings.len() == 12
         && [
             "IN_MACRO", "clear", "twice", "SECOND", "GONE", "truncate", "insert",
         ]
@@ -146,16 +158,34 @@ fn registry() -> Result<bool, String> {
         fn b(h: &mut H){ frame(h,TAG.as_bytes()); h.update(b"\x72aw/v3"); }
         fn c(){ let mut h=Hasher::new(); h.update(b"not-a-version"); }
         #[cfg(test)] mod golden;
+        #[cfg(test)] #[path = "test_support.rs"] mod tests;
+        #[cfg(test)] #[path = "production.rs"] mod mirror;
+        #[path = "production.rs"] mod shipped;
     "#;
     let path = "crates/example/src/lib.rs";
     let mut registry = domains::Domains::default();
-    registry.scan(path, &syn::parse_file(source).map_err(|e| e.to_string())?);
+    let mut failures = Vec::new();
+    registry.scan(
+        path,
+        &syn::parse_file(source).map_err(|e| e.to_string())?,
+        &mut failures,
+    );
     registry.scan(
         "crates/example/src/golden.rs",
         &syn::parse_file(r#"fn test(){ h.update(b"test/v2"); }"#).map_err(|e| e.to_string())?,
+        &mut failures,
     );
+    for (name, constant) in [("test_support", "TEST_ONLY"), ("production", "LIVE")] {
+        registry.scan(
+            &format!("crates/example/src/{name}.rs"),
+            &syn::parse_file(&format!(
+                r#"const {constant}: Domain=Domain::new(b"extra/v1");"#
+            ))
+            .map_err(|e| e.to_string())?,
+            &mut failures,
+        );
+    }
     let mut hits = Vec::new();
-    let mut failures = Vec::new();
     let table = registry.collect_hits(true, false, &mut hits, &mut failures)?;
     Ok(hits.len() == 3
         && hits.iter().any(|hit| hit.detail.contains("raw/v1"))
@@ -163,6 +193,9 @@ fn registry() -> Result<bool, String> {
         && registry.matched(path, domains::BARE, "c")
         && registry.matched(path, domains::SHARED, "TAG")
         && table.contains("record/v1/sub")
+        && table.contains("LIVE")
+        && !table.contains("TEST_ONLY")
+        && !failures.iter().any(|line| line.contains("test_support"))
         && failures.iter().any(|line| line.contains("duplicate"))
         && failures.iter().any(|line| line.contains("prefix")))
 }
@@ -208,6 +241,19 @@ fn generated() -> Result<bool, String> {
     );
     let mut workspace = crate::source::Workspace::default();
     policy.extra(&tree, "", &mut workspace)?;
+    let tracked = "crates/fixture/src/.support/probe.rs";
+    policy.selected = BTreeSet::from([super::HASH]);
+    policy.tracked.sources.insert(tracked.into());
+    tree.files
+        .insert(tracked.into(), "const ID: u8 = 1;".into());
+    tree.files.insert(
+        "crates/fixture/src/.other/bad.rs".into(),
+        "fn unfinished(".into(),
+    );
+    policy.extra(&tree, "", &mut workspace)?;
+    if !policy.tracked.sources.is_empty() || !policy.files.contains(tracked) {
+        return Ok(false);
+    }
     tree.files
         .insert("crates/fixture/src/gen.rs".into(), "fn unfinished(".into());
     Ok(policy

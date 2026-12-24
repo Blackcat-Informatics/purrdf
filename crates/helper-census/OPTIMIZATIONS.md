@@ -22,6 +22,11 @@ the modes, and the crate documentation is `src/main.rs`.
   and borrow spellings is found as one group.
 - The non-Rust ratchet compares the target tree with the merge-base by path, with no
   rename detection.
+- The commit hook checks the index snapshot. A matching checkout reuses its
+  Cargo build. With unstaged changes, Cargo builds the checker and its
+  dependencies in the snapshot. An existing target directory holds those
+  outputs separately under `staged-checker`. Partial staging can therefore
+  require an extra build.
 - `--cargo-policy` acquires each Cargo request, git listing and committed file once per
   invocation and shares it between the checks that read it. Requests that differ in
   any argument (the full graph, a `--filter-platform` graph, an `--all-features`

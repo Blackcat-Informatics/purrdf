@@ -1438,9 +1438,9 @@ run. The check applies the static checks up to a level, and each level includes
 the ones before it. `syntax` checks the SPARQL 1.2 RL grammar, for the rule set
 and every document its `IMPORTS` closure reads. `well-formed` also checks that
 every rule, imported ones included, is well formed. `stratified` also checks that
-the combined rule set can be stratified. It is the default, and it is exactly the
-set of checks a rules run applies before it evaluates: every host's rules run
-passes through the same check first. The imports resolve from the same import
+the combined rule set can be stratified. It is the default. A rules run applies
+the same static checks before evaluation for the same draft, base IRI,
+retrieval IRI and imports. The imports resolve from the same import
 table a run takes. No data graph is read and no rule runs. A rule set that passes
 returns its rules, data-block triple count, imported rule sets, `VERSION` labels
 and strata, and a one-line summary every host prints alike. A refused rule set
@@ -1456,6 +1456,13 @@ directive or the end. The first directive can follow a `RULE` or `DATA` block.
 The frozen September profile rejects that position during syntax checking.
 Select it with `--srl-draft 2026-09-19` or `Draft::September2026`. Both
 profiles accept documents that omit `VERSION`.
+
+Python, WebAssembly and C use the December draft for both checking and
+inference. Only Rust and the CLI can select the September draft. To use
+September rules in an embedded host, replace `WHERE DATA` with `WHERE GROUND`
+and `NOT DATA` with `NOT GROUND` in the root and every imported document.
+Keep standalone `DATA` blocks unchanged. Check the converted rule set with
+the December draft before running it.
 
 ```sh
 purrdf rules --srl closure.srl --check              # every static check
