@@ -84,7 +84,7 @@ try {
   SparqlProtocolRequest.parse("PUT", null, null, new Uint8Array(0));
 } catch (error) {
   const refusal = error as SparqlProtocolError;
-  const status: 400 | 405 | 415 = refusal.status;
+  const status: 400 | 405 | 415 | 500 = refusal.status;
   const parameter: string | undefined = refusal.parameter;
   void status;
   void parameter;
