@@ -334,8 +334,10 @@ ownership, and all limits. Complete examples are in
   `updateGoverned(dataset, sparql, options?)` — the same evaluator under caller-supplied
   execution governors: `fuel`, `deadlineMs`, `maxAnswers`, `maxIntermediateCells`,
   `maxScratchBytes`, `maxRemoteRequests`, `maxLiveBytes`, `maxUdfDepth`, `unlimitedUdfDepth`, and a
-  `CancellationToken`. Every ceiling is
-  inclusive, and `0` is a valid ceiling that trips on the first charged unit of work.
+  `CancellationToken`. Supply each ceiling as a bigint, a safe integer or a decimal
+  integer string in the range 0 through 2⁶³ − 1. Values outside the signed 64-bit
+  range throw a `RangeError` before execution. Every ceiling is inclusive, and
+  `0` trips on the first charged unit of work.
   Omitted resource caps use the engine's `METERED` baseline: every dimension is
   accounted for, with a default logical UDF depth limit of 32. Set `maxUdfDepth`
   to a finite limit, or `unlimitedUdfDepth: true` to remove that limit. Supplying

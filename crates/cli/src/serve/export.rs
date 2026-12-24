@@ -4,7 +4,7 @@
 //! Source authorization and Rete receipts for host-selected publications.
 
 use super::HostResult;
-use crate::source::read_raw_bytes_bounded;
+use crate::source::read_snapshot_file;
 use purrdf::gts::v2::{
     ReadGraph, ReadLimits, read_with_limits,
     snapshot::{PageRequest, ProjectionVariant, native::ShardBound},
@@ -81,7 +81,7 @@ impl Receipt {
         Ok(ReteOutput {
             dump: digest(&self.dump_digest)?,
             digest: digest(&self.output_digest)?,
-            bytes: read_raw_bytes_bounded(&self.path, budget)?,
+            bytes: read_snapshot_file(&self.path, budget)?,
         })
     }
 }
@@ -105,7 +105,7 @@ impl Export {
             if path == "-" || left == 0 {
                 return Err("expected a bounded snapshot source file".into());
             }
-            let source = read_raw_bytes_bounded(path, left)?;
+            let source = read_snapshot_file(path, left)?;
             left -= source.len();
             purrdf_validate::site::PinField::Source
                 .check(digest(checkpoint)?, Sha256::digest(&source))?;

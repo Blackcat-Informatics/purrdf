@@ -481,19 +481,12 @@ fn component(s: &str) -> bool {
 
 fn authority(s: &str) -> bool {
     s.len() <= 253
-        && s.contains('.')
-        && s.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.bytes().any(|byte| byte.is_ascii_uppercase())
+        && s.rsplit_once('.').is_some_and(|(_, tld)| {
+            !tld.is_empty()
+                && (tld.starts_with("xn--") || tld.bytes().all(|b| b.is_ascii_lowercase()))
         })
-        && s.rsplit('.')
-            .next()
-            .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_lowercase()))
+        && purrdf_iri::idna::is_hostname(s)
 }
 
 impl Release {

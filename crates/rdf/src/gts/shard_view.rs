@@ -29,7 +29,7 @@ use purrdf_gts::v2::snapshot::{
     SnapshotBounds, SnapshotError, SnapshotProjection, SnapshotRangeInput, SnapshotReader,
     SnapshotTraffic,
 };
-use purrdf_lex::allocation::{Memory, Resident, Shared, StorageError};
+use purrdf_lex::allocation::{Memory, Resident, Shared, SharedView, StorageError};
 
 use super::dataset_from_gts_v2_snapshot;
 use crate::{RdfDiagnostic, TermValue};
@@ -125,7 +125,7 @@ pub enum ShardQueryError {
     /// A range, framing or authentication operation failed.
     Native(Shared<SnapshotError>),
     /// A compound query could not establish its scan or respect its limits.
-    Compound(Shared<compound::Refusal>),
+    Compound(SharedView<Option<compound::ShardFailure>, compound::ShardFailure>),
     /// Required member intervals or authenticated blocks could not be obtained.
     Incomplete(Shared<Vec<MissingShard>>),
     /// Required dictionary, graph or descriptor pages could not be obtained.
@@ -982,6 +982,9 @@ where
     ) -> Result<compound::Solutions<'q>, ShardQueryError> {
         limits.rows = limits.rows.min(self.limits.rows);
         self.read(|op| {
+            // Both the return value and operation status retain the same transcript.
+            // Obtain its owner before the first callback can fail.
+            let slot = Shared::try_new(None).map_err(|_| ShardQueryError::Allocation)?;
             compound::evaluate_shards(
                 first,
                 steps,
@@ -1014,7 +1017,7 @@ where
                 },
                 |member| op.members.resolve(member),
             )
-            .map_err(|cause| self.account.fail_compound(cause))
+            .map_err(|cause| self.account.fail_compound(slot, cause))
         })
     }
 }

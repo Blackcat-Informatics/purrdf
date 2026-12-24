@@ -512,6 +512,75 @@ mod tests {
         )
     }
 
+    /// Conflicting instructions cannot select a different projection, file or
+    /// receipt. Decode the entire request before asking the host for bytes.
+    #[test]
+    fn repeated_shard_fields_are_refused_before_reading_or_reopening() {
+        use crate::shard_query::execute_shard_request;
+        use purrdf_hash::{hex::Lower, sha2::Sha256};
+        use purrdf_lex::json::record::DecodeError;
+
+        let check = |error: purrdf_core::RdfDiagnostic, pointer: &str| {
+            let cause: &dyn std::error::Error = error.native_cause().unwrap();
+            let record = cause.downcast_ref::<DecodeError>().unwrap();
+            assert_eq!(record.pointer(), pointer);
+            assert!(record.message().contains("duplicate field"));
+        };
+        let (queries, _) = fixture();
+        let id = queries.archive.identity();
+        let files = include_str!("../../../rdf/tests/gts_shard_hosts.json");
+        let request = format!(
+            r#"{{"history":"{}","projection":"visible","files":{files},
+            "query":"ASK {{ ?s ?p ?o }}","mode":"core","pages":[],
+            "workspace":{WORKSPACE},"max_output":1000000}}"#,
+            Lower(&id.history)
+        );
+        let limits = GtsReadLimits::DEFAULT;
+        for (key, pointer) in [("projection", "/projection"), ("file", "/files/0/file")] {
+            let name = format!(r#""{key}":"#);
+            let duplicate = request.replacen(&name, &format!(r#"{name}"other",{name}"#), 1);
+            check(
+                execute_shard_request(duplicate.as_bytes(), limits, |_, _| {
+                    panic!("read before admission")
+                })
+                .unwrap_err(),
+                pointer,
+            );
+        }
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gts/tests/golden/snapshot");
+        execute_shard_request(request.as_bytes(), limits, |name, _| {
+            Ok(std::fs::read(root.join(format!("{name}.bin"))).unwrap())
+        })
+        .unwrap();
+
+        let receipt = queries.receipt().unwrap();
+        let approval = format!(
+            r#"{{"history":"{}","projection":"visible","publication":"{}","state":"{}",
+            "dataset":"{}","manifest":"{}","receipt_sha256":"{}"}}"#,
+            Lower(&id.history),
+            Lower(&id.publication),
+            Lower(&id.state),
+            Lower(&id.dataset),
+            Lower(&id.manifest),
+            Lower(&Sha256::digest(&receipt))
+        );
+        let reopen = |text: &str| {
+            ShardQueries::reopen(
+                std::fs::read(root.join("set-complete.bin")).unwrap(),
+                &receipt,
+                text.as_bytes(),
+                limits,
+            )
+        };
+        let duplicate = approval.replace(
+            r#""receipt_sha256":"#,
+            r#""receipt_sha256":"other","receipt_sha256":"#,
+        );
+        check(reopen(&duplicate).unwrap_err(), "/receipt_sha256");
+        assert_eq!(reopen(&approval).unwrap().archive.identity(), id);
+    }
+
     #[test]
     fn complete_proofs_match_the_authorized_full_fold() {
         use purrdf_core::{DatasetView, SparqlResult, TermValue, ViewTermId};

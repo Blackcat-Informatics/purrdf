@@ -79,6 +79,9 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   grant. Omit that certificate or use `FixedPlan` to skip the setup cost.
   Evidence queries retain certified domain exclusions with their bound
   role and rank. Required discovery also runs on a dictionary miss.
+  Before a compound query reads any range, the view reserves one shared
+  owner for a possible failure. The returned error and operation status
+  share the original refusal and range transcript without copying either.
 
 - **Repeated shard probes.** Accelerator mode retains complete probes
   by their three bound or free positions and exact graph scope. The

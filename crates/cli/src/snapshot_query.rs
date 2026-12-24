@@ -3,7 +3,10 @@
 
 //! File adapter to the shared public shard request.
 
-use crate::{CliError, source::read_raw_bytes_bounded};
+use crate::{
+    CliError,
+    source::{acquire_document, read_snapshot_file},
+};
 use purrdf::gts::reader::GtsReadLimits;
 use purrdf_args::{Arg, ArgError, Kind, Node, Parsed};
 use std::io::Write as _;
@@ -35,13 +38,7 @@ impl Node for Query {
 
 impl Query {
     pub(crate) fn execute(&self, limits: GtsReadLimits) -> Result<(), CliError> {
-        let request =
-            read_raw_bytes_bounded(&self.request, limits.encoded_input_bytes).map_err(|cause| {
-                CliError::DocumentInput {
-                    path: self.request.clone(),
-                    cause,
-                }
-            })?;
+        let request = acquire_document(&self.request, limits.encoded_input_bytes)?;
         let answer =
             purrdf_validate::shard_query::execute_shard_request(&request, limits, |name, left| {
                 if name == "-" {
@@ -50,9 +47,7 @@ impl Query {
                         "supply a file path for every immutable input",
                     ));
                 }
-                read_raw_bytes_bounded(name, left).map_err(|error| {
-                    purrdf_validate::native_error::diagnostic("gts-shard-file", error, None)
-                })
+                read_snapshot_file(name, left)
             })
             .map_err(CliError::Diagnostic)?;
         std::io::stdout()

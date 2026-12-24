@@ -30,6 +30,9 @@ The contract is in the [README](README.md).
   and multiplicity before the remaining joins.
   Supply member ranges through `query_evidence_ranges` after certification
   to release resident publications at the cost of per-query reads.
+  Shard requests and reopening approvals share one allocation account
+  per document across the JSON tree, record fields and arrays. Decoding
+  preserves the original members so duplicate names remain detectable.
 - **Byte-deterministic reports.** The same inputs always produce the same SARIF
   JSON; the crate samples no clock (invocation times are caller-supplied).
 - **One implementation for every host.** Python, WebAssembly, C and the command

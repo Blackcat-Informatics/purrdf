@@ -39,10 +39,10 @@ test("GTS shard inputs admit byte views and return pinned evidence across WASM",
     const { fields } = JSON.parse(set.queryJson(query, "core", (1n << 64n) - 1n));
     assert.equal(fields.result.value.fields.result.value.fields.value.value, true);
     const receipt = fields.evidence.value.fields;
-    assert.equal(receipt.publication.value, files[0].publication);
-    assert.equal(receipt.state.value, files[0].state);
+    assert.deepEqual([receipt.publication.value, receipt.state.value], [files[0].publication, files[0].state]);
     assert.ok(BigInt(receipt.requests.value) > 0n);
     assert.ok(JSON.parse(set.queryGovernedJson(query, "core", 1n << 24n, { fuel: 0n })).fields.tripped);
+    assert.throws(() => set.queryGovernedJson(query, "core", 1n << 24n, { fuel: -(1n << 64n) }), RangeError);
     assert.ok(set.releaseMember(entries[1][0]));
     const read = (pin, at, n) => objects.get(Buffer.from(pin).toString("hex")).subarray(Number(at), Number(at + n));
     const complete = fn => JSON.parse(set.queryEvidenceJson(query, 1n << 20n, "accelerator", fn)).fields.solutions.value.fields.complete.value;

@@ -622,7 +622,10 @@ explicit trusted-input choice.
   bounds these entries and physical callbacks. Declared objects
   retain one record per nested carrier or external callback.
   Member and set transports exchange the same transcript buffer
-  when translating ranks, including on a failed range.
+  when translating ranks, including on a failed range. A failed query
+  moves that buffer into `ShardFailure` alongside the original refusal.
+  This keeps the error larger than a pointer but needs no allocation
+  after a failed callback.
 
 ## Payload reuse
 

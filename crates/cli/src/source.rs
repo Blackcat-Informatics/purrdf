@@ -244,17 +244,26 @@ fn display_path(path: &str) -> &str {
     if path == "-" { "<stdin>" } else { path }
 }
 
-/// Open `path` (or standard input when `path` is `-`) as a byte STREAM, reading nothing.
-///
-/// The counterpart of [`read_raw_bytes`] for the streaming lane. Erased behind
-/// `Box<dyn Read>` because the two arms are different types and the parser only needs
-/// `Read`; the one virtual call per 64 KiB refill is not a measurable cost against
-/// tokenizing the bytes it returns.
-fn open_raw_stream(path: &str) -> std::io::Result<Box<dyn Read>> {
+enum RawStream {
+    Stdin(std::io::StdinLock<'static>),
+    File(std::fs::File),
+}
+
+impl Read for RawStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Stdin(stdin) => stdin.read(buf),
+            Self::File(file) => file.read(buf),
+        }
+    }
+}
+
+/// Open the source without reading ahead or allocating a reader box.
+fn open_raw_stream(path: &str) -> std::io::Result<RawStream> {
     if path == "-" {
-        Ok(Box::new(std::io::stdin().lock()))
+        Ok(RawStream::Stdin(std::io::stdin().lock()))
     } else {
-        Ok(Box::new(std::fs::File::open(path)?))
+        std::fs::File::open(path).map(RawStream::File)
     }
 }
 
@@ -326,6 +335,32 @@ impl purrdf_hash::error::StructuredError for RawReadError {
 pub(crate) fn read_raw_bytes_bounded(path: &str, maximum: usize) -> Result<Vec<u8>, RawReadError> {
     let input = open_raw_stream(path).map_err(RawReadError::Io)?;
     read_stream_bounded(input, maximum, |maximum| RawReadError::Limit { maximum })
+}
+
+/// Acquire a named input with its error context already admitted. A refused
+/// buffer must not require another allocation to remember its path.
+pub(crate) fn acquire_document(path: &str, maximum: usize) -> Result<Vec<u8>, CliError> {
+    use purrdf_lex::allocation::{Memory, Resident};
+    let path = Memory::new(&mut Resident)
+        .string(path)
+        .map_err(RdfDiagnostic::from)?;
+    read_raw_bytes_bounded(&path, maximum).map_err(|cause| CliError::DocumentInput { path, cause })
+}
+
+/// Keep both the file name and the underlying read refusal across the
+/// diagnostic boundary shared by snapshot publication and query callbacks.
+pub(crate) fn read_snapshot_file(path: &str, maximum: usize) -> Result<Vec<u8>, RdfDiagnostic> {
+    acquire_document(path, maximum).map_err(|error| {
+        let storage = match &error {
+            CliError::DocumentInput {
+                cause: RawReadError::Storage(cause),
+                ..
+            } => Some(*cause),
+            CliError::Diagnostic(diagnostic) => diagnostic.storage_error(),
+            _ => None,
+        };
+        purrdf_validate::native_error::diagnostic("gts-shard-file", error, storage)
+    })
 }
 
 fn read_stream_bounded(
@@ -587,9 +622,8 @@ fn with_cli_base_hint(error: &RdfDiagnostic, base: Option<&str>) -> CliError {
     CliError::Runtime(error.to_string())
 }
 
-/// Put a stream into the same shape [`sniff_transport`] returns without looking at a
-/// single byte, for the `--transport none` policy that has already decided there is no
-/// wrapper to find.
+/// Match the stream type from [`sniff_transport`] without reading ahead
+/// when the caller has already selected the transport.
 fn sniff_nothing<R: Read>(reader: R) -> purrdf_rdf::SniffedStream<R> {
     std::io::Cursor::new(Vec::new()).chain(reader)
 }
@@ -728,7 +762,7 @@ pub(crate) fn load_gts_with_forms(
         }
     }
     let prefix = &prefix[..len];
-    let mut decoded = prefix.chain(decoded);
+    let decoded = prefix.chain(decoded);
     let source = display_path(path);
     if !has_gts_v2_opener(prefix) {
         let (bundle, forms) =
@@ -736,8 +770,8 @@ pub(crate) fn load_gts_with_forms(
         return Ok((bundle.dataset, forms));
     }
     check_gts_v2_limits(limits, false, source)?;
-    let bytes = read_stream_bounded(&mut decoded, maximum, |maximum| {
-        RawReadError::DecodedLimit { maximum }
+    let bytes = read_stream_bounded(decoded, maximum, |maximum| RawReadError::DecodedLimit {
+        maximum,
     })
     .map_err(|cause| CliError::DocumentInput {
         path: source.to_owned(),
@@ -1022,9 +1056,9 @@ fn read_gts_bytes_with_transport(
     policy: TransportPolicy,
     maximum: usize,
 ) -> Result<Vec<u8>, CliError> {
-    let mut decoded = open_gts_stream(path, policy, maximum)?;
-    read_stream_bounded(&mut decoded, maximum, |maximum| {
-        RawReadError::DecodedLimit { maximum }
+    let decoded = open_gts_stream(path, policy, maximum)?;
+    read_stream_bounded(decoded, maximum, |maximum| RawReadError::DecodedLimit {
+        maximum,
     })
     .map_err(|cause| CliError::DocumentInput {
         path: display_path(path).to_owned(),
@@ -1036,7 +1070,7 @@ fn open_gts_stream(
     path: &str,
     policy: TransportPolicy,
     maximum: usize,
-) -> Result<Box<dyn Read>, CliError> {
+) -> Result<impl Read, CliError> {
     let document_error = |cause| CliError::DocumentInput {
         path: display_path(path).to_owned(),
         cause,
@@ -1045,25 +1079,14 @@ fn open_gts_stream(
         open_raw_stream(path).map_err(|error| document_error(RawReadError::Io(error)))?,
         maximum,
     );
-    let decoded: Box<dyn Read> = match policy {
-        TransportPolicy::Verbatim => Box::new(
-            transport_reader(source, None)
-                .map_err(|error| document_error(RawReadError::Transport(error)))?,
-        ),
-        TransportPolicy::Forced(encoding) => Box::new(
-            transport_reader(source, Some(encoding))
-                .map_err(|error| document_error(RawReadError::Transport(error)))?,
-        ),
-        TransportPolicy::Detect => {
-            let (encoding, source) = sniff_transport(source, transport_name(path))
-                .map_err(|error| document_error(RawReadError::Io(error)))?;
-            Box::new(
-                transport_reader(source, encoding)
-                    .map_err(|error| document_error(RawReadError::Transport(error)))?,
-            )
-        }
+    let (encoding, stream) = match policy {
+        TransportPolicy::Verbatim => (None, sniff_nothing(source)),
+        TransportPolicy::Forced(encoding) => (Some(encoding), sniff_nothing(source)),
+        TransportPolicy::Detect => sniff_transport(source, transport_name(path))
+            .map_err(|error| document_error(RawReadError::Io(error)))?,
     };
-    Ok(decoded)
+    transport_reader(stream, encoding)
+        .map_err(|error| document_error(RawReadError::Transport(error)))
 }
 
 /// Raw transport input admitted before sniffing or decoder construction.

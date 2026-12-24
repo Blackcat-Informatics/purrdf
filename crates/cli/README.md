@@ -179,7 +179,8 @@ purrdf convert --base http://example.org/ data.ttl data.nt
 
 Run `purrdf snapshot-query request.json` to certify public P10 files and
 return the [SPARQL witnesses](../rdf/README.md#sparql-witnesses) on standard
-output. Supply a trusted JSON request. This command reads every named file
+output. Supply a trusted JSON request with each field exactly once,
+including the fields in each file record. This command reads every named file
 and certifies every publication from its source. Relative paths resolve
 in the working directory. The C interface takes the same request with
 caller-owned buffers.
@@ -249,7 +250,8 @@ a same-origin content policy and never emits a cookie.
 
 ### Host configuration
 
-Supply a closed JSON record of at most 1 MiB. All hex fields use lowercase.
+Supply a closed JSON record of at most 1 MiB. Repeated fields are invalid
+at every level. All hex fields use lowercase.
 
 - `public_key` holds the trusted composite public key in hex. `shapes` holds
   the Turtle SHACL contract. `max_body` bounds one response in bytes.
@@ -262,10 +264,13 @@ Supply a closed JSON record of at most 1 MiB. All hex fields use lowercase.
 - `vocabulary` maps `mount`, `origin`, `request`, `root`, `entry`, `client`,
   `file`, `media`, `algorithm`, `length` and `digest` to distinct predicate IRIs.
 - Each mount gives its `iri`, logical `origin`, requested role `request`,
-  DNS `authority` or null for a disabled mount, `root` and `entry` IRIs,
+  lowercase ASCII DNS `authority` or null for a disabled mount, `root` and `entry` IRIs,
   `default_document` and `static_only` as booleans, a `client` pin and
   a `files` list. Only public sites with `static_only` set to true
   may share a client. Their content policy disables scripts.
+  Use a fully specified host without a trailing dot or an IP address.
+  Internationalized domain labels use their validated ASCII form, such as
+  `xn--p1ai`.
   Each file gives one ASCII `leaf` and a `pin`. A pin contains `iri`,
   `media`, P4 `digest` and byte `length`. Only a declared default document
   exposes the entry at `/`.

@@ -445,25 +445,11 @@ pub enum Refusal {
     Unsupported(usize),
     /// This consultation failed. No result survives a consulted failure.
     Failed(usize, SnapshotError),
-    /// A shard operation failed after range access began.
-    Physical(Box<Self>, Vec<SnapshotRead>),
     /// The operation exceeded its bounds or encountered an invalid pattern.
     Evaluation(SnapshotError),
 }
 
 purrdf_lex::variant_from!(Refusal { Evaluation(SnapshotError) });
-
-impl Refusal {
-    fn with_reads(self, reads: Vec<SnapshotRead>) -> Self {
-        if reads.is_empty() {
-            return self;
-        }
-        match purrdf_lex::allocation::try_boxed(self) {
-            Ok(cause) => Self::Physical(cause, reads),
-            Err(error) => Self::Evaluation(SnapshotError::Allocation(error)),
-        }
-    }
-}
 
 impl core::fmt::Display for Refusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -473,7 +459,6 @@ impl core::fmt::Display for Refusal {
                 f,
                 "snapshot scan {index} does not support the requested order"
             ),
-            Self::Physical(cause, _) => cause.fmt(f),
             Self::Failed(index, cause) => {
                 write!(f, "snapshot scan {index} failed: {cause}")
             }
@@ -484,7 +469,6 @@ impl core::fmt::Display for Refusal {
 
 purrdf_lex::error_source!(Refusal => {
     Self::Failed(_, cause) | Self::Evaluation(cause) => cause,
-    Self::Physical(cause, _) => cause.as_ref(),
 });
 
 impl StructuredError for Refusal {
@@ -494,11 +478,46 @@ impl StructuredError for Refusal {
         Failed(index, cause) => "gts-snapshot-query-scan" {
             "scan" => Unsigned(*index as u128), "cause" => Cause(cause)
         },
-        Physical(cause, reads) => "gts-snapshot-query-physical" {
-            "cause" => Cause(cause.as_ref()),
-            "reads" => List(reads.iter().map(|read| ErrorValue::Record(read)))
-        },
         Evaluation(cause) => "gts-snapshot-query-evaluation" { "cause" => Cause(cause) },
+    }
+}
+
+/// A failed shard query and the ranges attempted before it stopped.
+#[derive(Debug)]
+pub struct ShardFailure {
+    /// The original refusal, including the consultation index on a scan failure.
+    pub cause: Refusal,
+    /// All attempts in order. Empty when the failure precedes the first read.
+    pub reads: Vec<SnapshotRead>,
+}
+
+impl From<SnapshotError> for ShardFailure {
+    fn from(error: SnapshotError) -> Self {
+        Self {
+            cause: error.into(),
+            reads: Vec::new(),
+        }
+    }
+}
+
+impl core::fmt::Display for ShardFailure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.cause.fmt(f)
+    }
+}
+
+impl std::error::Error for ShardFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+impl StructuredError for ShardFailure {
+    purrdf_hash::error_visit! {
+        @record self {cause, reads} => "gts-snapshot-query-physical" {
+            "cause" => Cause(&self.cause),
+            "reads" => List(self.reads.iter().map(|read| ErrorValue::Record(read)))
+        }
     }
 }
 
@@ -545,11 +564,13 @@ impl<'a> Solutions<'a> {
     }
 
     /// Discard unpublished rows on a result construction error and attach
-    /// the attempted ranges to the refusal. A failure to allocate the
-    /// diagnostic itself returns the allocation error.
+    /// the attempted ranges to the refusal without allocating.
     #[must_use]
-    pub fn refuse(self, cause: SnapshotError) -> Refusal {
-        Refusal::Evaluation(cause).with_reads(self.reads)
+    pub fn refuse(self, cause: SnapshotError) -> ShardFailure {
+        ShardFailure {
+            cause: cause.into(),
+            reads: self.reads,
+        }
     }
 
     /// Previously verified global manifest used by [evaluate_shards].
@@ -1028,6 +1049,10 @@ impl StructuredError for ShardScanEvidence {
     clippy::too_many_arguments,
     reason = "member resolution and descriptor discovery share one reader"
 )]
+#[allow(
+    clippy::result_large_err,
+    reason = "the refusal and transcript must survive an allocation failure and fit inside the success result"
+)]
 pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
     first: Driver<'a, '_>,
     steps: &[Step<'a>],
@@ -1041,11 +1066,14 @@ pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
         Option<NativePattern>,
     ) -> Result<Probe<'p>, SnapshotError>,
     mut resolve: impl FnMut(&super::ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
-) -> Result<Solutions<'a>, Refusal> {
+) -> Result<Solutions<'a>, ShardFailure> {
     use super::{QuadOrder, ScanEvidence};
     let dictionary = set.dictionary(trust)?;
     if first.pattern.source != ScanSource::from(*trust) {
-        return Err(Refusal::Binding);
+        return Err(ShardFailure {
+            cause: Refusal::Binding,
+            reads: Vec::new(),
+        });
     }
     reader.transcript = Some(crate::v2::snapshot::transport::Transcript {
         publication: set.identity().publication,
@@ -1159,7 +1187,10 @@ pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
             output.manifest = Some(set.manifest);
             Ok(output)
         }
-        Err(error) => Err(error.with_reads(trace.reads)),
+        Err(cause) => Err(ShardFailure {
+            cause,
+            reads: trace.reads,
+        }),
     }
 }
 

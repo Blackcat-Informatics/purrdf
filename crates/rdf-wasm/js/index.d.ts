@@ -57,9 +57,9 @@ export type QueryResultsFormat =
 export type QueryRawFormat = QueryGraphFormat | QueryResultsFormat;
 
 /**
- * One execution governor's ceiling. The engine's ceilings are 64-bit integers, so the
- * boundary type is `bigint`; a `number` (or an integral numeric string) is coerced for
- * you. Every ceiling is INCLUSIVE — consumption equal to it is admitted — and `0` is a
+ * One execution governor's ceiling. Supply a bigint, a safe integer or a decimal
+ * integer string. Values outside the signed 64-bit range throw a `RangeError`
+ * before conversion to WebAssembly. Every ceiling is inclusive, and `0` is a
  * valid ceiling that trips on the first charged unit of work. Omit the key (or pass
  * `null`/`undefined`) to leave the dimension metered without a reachable ceiling.
  * A negative value is refused.

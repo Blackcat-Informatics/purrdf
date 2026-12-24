@@ -6,9 +6,15 @@
 use super::{ShardInputs, ShardPlan, refused};
 use purrdf_core::RdfDiagnostic;
 use purrdf_gts::reader::{GtsReadLimitError, GtsReadLimits};
-use purrdf_lex::allocation::{Memory, Resident, StorageError};
-use purrdf_lex::json::{self, record::FromJson};
+use purrdf_lex::allocation::{Ceiling, Memory, Resident, StorageError};
+use purrdf_lex::json::{
+    self, Value,
+    record::{DecodeError, FromJsonNative, Record, RecordAllocation, items_with_memory},
+};
 use purrdf_rdf::gts::ShardFile;
+use std::cell::RefCell;
+
+const OPERATION: &str = "gts-shard-operation";
 
 struct Input {
     file: String,
@@ -17,9 +23,19 @@ struct Input {
     state: String,
 }
 
-purrdf_lex::json_record!(impl FromJson for Input as "authenticated GTS input" {
-    "file"=>file:required,"source"=>source:required,"publication"=>publication:required,"state"=>state:required,
-});
+impl Input {
+    fn decode(value: &Value, allocation: &dyn RecordAllocation) -> Result<Self, DecodeError> {
+        let mut fields = Record::new_native(value, "authenticated GTS input", Some(allocation))?;
+        let input = Self {
+            file: fields.required_native("file")?,
+            source: fields.required_native("source")?,
+            publication: fields.required_native("publication")?,
+            state: fields.required_native("state")?,
+        };
+        fields.deny_unknown()?;
+        Ok(input)
+    }
+}
 
 struct Request {
     history: String,
@@ -32,10 +48,35 @@ struct Request {
     max_output: u64,
 }
 
-purrdf_lex::json_record!(impl FromJson for Request as "GTS shard query" {
-    "history"=>history:required,"projection"=>projection:required,"files"=>files:required,"query"=>query:required,
-    "mode"=>mode:required,"pages"=>pages:required,"workspace"=>workspace:required,"max_output"=>max_output:required,
-});
+impl Request {
+    fn decode(
+        value: &Value,
+        allocation: &dyn RecordAllocation,
+        memory: &RefCell<Memory<'_, Ceiling>>,
+    ) -> Result<Self, DecodeError> {
+        let mut fields = Record::new_native(value, "GTS shard query", Some(allocation))?;
+        let request = Self {
+            history: fields.required_native("history")?,
+            projection: fields.required_native("projection")?,
+            files: fields.required_with("files", |items| {
+                items_with_memory(items, memory, Some(allocation), |item| {
+                    Input::decode(item, allocation)
+                })
+            })?,
+            query: fields.required_native("query")?,
+            mode: fields.required_native("mode")?,
+            pages: fields.required_with("pages", |items| {
+                items_with_memory(items, memory, Some(allocation), |item| {
+                    u64::from_json_native(item, Some(allocation))
+                })
+            })?,
+            workspace: fields.required_native("workspace")?,
+            max_output: fields.required_native("max_output")?,
+        };
+        fields.deny_unknown()?;
+        Ok(request)
+    }
+}
 
 fn pin(s: &str) -> Result<[u8; 32], RdfDiagnostic> {
     purrdf_hash::hex::decode_32_canonical(s).ok_or_else(|| {
@@ -50,7 +91,8 @@ fn pin(s: &str) -> Result<[u8; 32], RdfDiagnostic> {
 /// structured JSON. Supply trusted request bytes. Each file pair supplies
 /// its publication then source, set first. The callback receives the exact
 /// name and remaining aggregate file budget. It must authorize each read.
-/// The request document has a separate encoded input limit.
+/// The request document has a separate encoded input limit. Every declared
+/// field occurs exactly once, including inside each file record.
 ///
 /// # Errors
 /// Returns a native diagnostic on invalid request, transport or certification,
@@ -64,8 +106,13 @@ pub fn execute_shard_request(
     if request.len() > limits.encoded_input_bytes {
         return Err(refused(GtsReadLimitError::input(request.len(), limits)));
     }
-    let request = Request::from_json(&json::record::read_document(request).map_err(refused)?)
-        .map_err(refused)?;
+    let request = crate::json_config::decode_record(
+        request,
+        OPERATION,
+        usize::MAX,
+        json::Limits::DEFAULT,
+        Request::decode,
+    )?;
     let history = pin(&request.history)?;
     let plan = ShardPlan::prepare(&request.query)?;
     let mut inputs = ShardInputs::new(limits);
@@ -92,14 +139,20 @@ pub fn execute_shard_request(
     let answer = set.query_evidence(&plan, &request.mode, request.workspace)?;
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
-    let json = crate::native_error::to_json_with_memory(&answer, &mut memory).map_err(refused)?;
+    let json = crate::native_error::to_json_with_memory(&answer, &mut memory)
+        .map_err(|e| crate::native_error::diagnostic(OPERATION, e, e.storage_error()))?;
     json::write_bounded_with_memory(
         &json,
         json::Format::COMPACT,
         request.max_output,
         &mut memory,
     )
-    .map_err(refused)
+    .map_err(|e| match e {
+        json::WriteError::Storage(cause) => {
+            crate::native_error::diagnostic(OPERATION, e, Some(cause))
+        }
+        json::WriteError::Bytes { .. } => refused(e),
+    })
 }
 
 struct Approval {
@@ -112,11 +165,26 @@ struct Approval {
     receipt_sha256: String,
 }
 
-purrdf_lex::json_record!(impl FromJson for Approval as "authorized strict RDF reconstruction" {
-    "history"=>history:required,"publication"=>publication:required,"state"=>state:required,
-    "projection"=>projection:required,"dataset"=>dataset:required,"manifest"=>manifest:required,
-    "receipt_sha256"=>receipt_sha256:required,
-});
+impl Approval {
+    fn decode(value: &Value, allocation: &dyn RecordAllocation) -> Result<Self, DecodeError> {
+        let mut fields = Record::new_native(
+            value,
+            "authorized strict RDF reconstruction",
+            Some(allocation),
+        )?;
+        let approval = Self {
+            history: fields.required_native("history")?,
+            publication: fields.required_native("publication")?,
+            state: fields.required_native("state")?,
+            projection: fields.required_native("projection")?,
+            dataset: fields.required_native("dataset")?,
+            manifest: fields.required_native("manifest")?,
+            receipt_sha256: fields.required_native("receipt_sha256")?,
+        };
+        fields.deny_unknown()?;
+        Ok(approval)
+    }
+}
 
 struct TrustedDigest([u8; 32]);
 impl purrdf_core::SegmentedReceiptAuthority for TrustedDigest {
@@ -133,7 +201,8 @@ impl super::ShardQueries {
     /// Reopen a certified public set under an independently authenticated JSON
     /// approval. Pin the exact receipt with receipt_sha256 and supply the
     /// selected public history, publication, state, projection, dataset and
-    /// manifest. The encoded input ceiling covers all three buffers together.
+    /// manifest. Repeated approval fields are invalid. The encoded input
+    /// ceiling covers all three buffers together.
     ///
     /// # Errors
     /// Returns a diagnostic for an invalid approval, failed authentication,
@@ -153,9 +222,13 @@ impl super::ShardQueries {
         if total > limits.encoded_input_bytes {
             return Err(refused(GtsReadLimitError::input(total, limits)));
         }
-        let approved =
-            Approval::from_json(&json::record::read_document(approval).map_err(refused)?)
-                .map_err(refused)?;
+        let approved = crate::json_config::decode_record(
+            approval,
+            OPERATION,
+            usize::MAX,
+            json::Limits::DEFAULT,
+            |value, allocation, _| Approval::decode(value, allocation),
+        )?;
         let expected = ShardSetIdentity {
             history: pin(&approved.history)?,
             publication: pin(&approved.publication)?,

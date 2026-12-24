@@ -215,6 +215,24 @@ fn signed_origins_require_every_grant_before_publication() {
     policy.max_staged += 1;
     policy.mounts[1].authority = Some("a.example".into());
     assert!(matches!(admit(&policy), Err(Refusal::Conflict)));
+    for host in ["site.xn--x", "Site.xn--p1ai", "127.0.0.1", "a.example."] {
+        policy.mounts[1].authority = Some(host.into());
+        assert!(matches!(admit(&policy), Err(Refusal::Path)), "{host}");
+    }
+    policy.mounts[1].authority = Some("site.xn--p1ai".into());
+    assert!(
+        admit(&policy)
+            .unwrap()
+            .plan(
+                "site.xn--p1ai",
+                "/index.html",
+                "public",
+                HttpRead::default(),
+                None,
+                1
+            )
+            .is_some()
+    );
     policy.mounts[1].authority = Some("b.example".into());
     policy.mounts[1].static_only = false;
     assert!(matches!(admit(&policy), Err(Refusal::Conflict)));

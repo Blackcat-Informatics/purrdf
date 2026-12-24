@@ -326,7 +326,7 @@ impl ShardQueries {
                         move |start: u64, target: &mut [u8]| {
                             read(&pin, start, target).map_err(|cause| {
                                 failure.set(Some(cause));
-                                std::io::Error::other("member range callback failed")
+                                std::io::Error::from(std::io::ErrorKind::Other)
                             })
                         },
                     )))

@@ -5,7 +5,11 @@ use purrdf_core::WorkspaceReservation;
 use purrdf_lex::allocation::{Admission, Memory, Shared, StorageError};
 use std::sync::{Mutex, MutexGuard};
 
-use super::{ShardQueryError, SnapshotError, compound::Refusal, probes::Cache};
+use super::{
+    ShardQueryError, SnapshotError,
+    compound::{Refusal, ShardFailure},
+    probes::Cache,
+};
 
 #[derive(Debug)]
 pub(super) struct Usage {
@@ -79,29 +83,29 @@ impl Account {
         self.usage().failure.get_or_insert(e).clone()
     }
 
-    pub(super) fn fail_compound(&self, mut failure: Refusal) -> ShardQueryError {
+    pub(super) fn fail_compound(
+        &self,
+        mut slot: Shared<Option<ShardFailure>>,
+        mut failure: ShardFailure,
+    ) -> ShardQueryError {
         let mut book = self.usage();
         if let Some(prior) = &book.failure {
             // Grant::resize records the capacity refusal before the storage
             // interface reports AdmissionFailed. Restore that cause when
             // the reader returns it with the attempted ranges.
-            let (ShardQueryError::Capacity, Refusal::Physical(cause, _)) = (prior, &mut failure)
-            else {
-                return prior.clone();
-            };
-            let Refusal::Failed(_, error @ SnapshotError::Storage(StorageError::AdmissionFailed)) =
-                cause.as_mut()
+            let (
+                ShardQueryError::Capacity,
+                Refusal::Failed(_, error @ SnapshotError::Storage(StorageError::AdmissionFailed)),
+            ) = (prior, &mut failure.cause)
             else {
                 return prior.clone();
             };
             *error = SnapshotError::Capacity;
         }
-        let Ok(cause) = Shared::try_new(failure) else {
-            return book
-                .failure
-                .get_or_insert(ShardQueryError::Allocation)
-                .clone();
-        };
+        // compose moves its sole owner here. Only a view of the initialized
+        // payload escapes, so sharing the error never copies or allocates.
+        *slot.get_mut().expect("unpublished failure slot") = Some(failure);
+        let cause = slot.into_view(|value| value.as_ref().expect("initialized above"));
         book.failure
             .insert(ShardQueryError::Compound(cause))
             .clone()

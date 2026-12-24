@@ -9,15 +9,15 @@ use purrdf::gts::v2::{
     sealing::{SealingInputs, SegmentInput},
     snapshot::HttpRead,
 };
-use purrdf_lex::allocation::{Shared, SharedAllocError};
-use purrdf_lex::json::record::{FromJson, read_document};
+use purrdf_lex::allocation::{Shared, SharedAllocError, StorageError, string_with_reserve};
+use purrdf_lex::json::record::{DecodeError, from_slice};
 use purrdf_validate::site::{Policy, Release, Response};
 use std::io::{self, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::{CliError, cli::ServeArgs, source::read_raw_bytes_bounded};
+use crate::{CliError, cli::ServeArgs, source::read_snapshot_file};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTIONS_PER_LISTENER: usize = 4;
@@ -45,7 +45,7 @@ macro_rules! host_causes {
     )+};
 }
 host_causes! {
-    io::Error, crate::source::RawReadError, purrdf_lex::json::Error, purrdf_lex::json::record::DecodeError,
+    io::Error, DecodeError,
     purrdf_hash::hex::HexError, v2::sealing::InputError, purrdf::shapes::ShapesError, purrdf_validate::site::Refusal,
     v2::ReadError,v2::snapshot::ProjectionError,purrdf_core::RdfDiagnostic,
 }
@@ -108,8 +108,8 @@ impl Config {
         if args.archive == "-" || args.policy == "-" {
             return Err("standard input is reserved for site control".into());
         }
-        let bytes = read_raw_bytes_bounded(&args.policy, CONTROL_LIMIT)?;
-        let config = Self::from_json(&read_document(&bytes)?)?;
+        let bytes = read_snapshot_file(&args.policy, CONTROL_LIMIT)?;
+        let config: Self = from_slice(&bytes)?;
         if config.max_body == 0 || config.policy.max_archive == 0 {
             return Err("site limits must be positive".into());
         }
@@ -155,7 +155,7 @@ impl Config {
                 .map_err(|_| HostError::KeyLength(public.len()))?,
         );
         let shapes = purrdf::shapes::engine::parse_shapes(&self.shapes, None)?;
-        let bytes = read_raw_bytes_bounded(
+        let bytes = read_snapshot_file(
             &args.archive,
             self.policy
                 .max_archive
@@ -177,10 +177,25 @@ pub(crate) fn run(
     limits.work.labelling_units = budget.work as u64;
     limits.work.cryptographic_units = budget.work as u64;
     listen(args, limits).map_err(|error| {
+        let storage = match &error {
+            HostError::Cause(cause) => {
+                let cause: &dyn std::error::Error = cause.as_ref();
+                cause
+                    .downcast_ref::<DecodeError>()
+                    .and_then(DecodeError::storage_error)
+                    .or_else(|| {
+                        cause
+                            .downcast_ref::<purrdf_core::RdfDiagnostic>()
+                            .and_then(purrdf_core::RdfDiagnostic::storage_error)
+                    })
+            }
+            HostError::Allocation(_) | HostError::Shared(_) => Some(StorageError::AllocationFailed),
+            _ => None,
+        };
         CliError::Diagnostic(purrdf_validate::native_error::diagnostic(
             "site-host",
             error,
-            None,
+            storage,
         ))
     })
 }
@@ -216,8 +231,8 @@ fn listen(args: &ServeArgs, limits: v2::ReadLimits) -> HostResult<()> {
     let channels = bind_private(&config.channels)?;
     let reload = active.clone();
     let args = ServeArgs {
-        archive: args.archive.clone(),
-        policy: args.policy.clone(),
+        archive: string_with_reserve(&args.archive, String::try_reserve_exact)?,
+        policy: string_with_reserve(&args.policy, String::try_reserve_exact)?,
         port: args.port,
     };
     std::thread::Builder::new()
@@ -346,7 +361,8 @@ fn bind_private(
         if !path.is_absolute() || !dir.is_dir() || dir.permissions().mode() & 0o077 != 0 {
             return Err("use an absolute socket path inside an owner-only directory".into());
         }
-        sockets.push((channel.grant.clone(), UnixListener::bind(path)?));
+        let grant = string_with_reserve(&channel.grant, String::try_reserve_exact)?;
+        sockets.push((grant, UnixListener::bind(path)?));
     }
     Ok(sockets)
 }
@@ -432,16 +448,29 @@ fn request(bytes: &[u8], port: Option<u16>) -> Option<Request<'_>> {
         {
             return None;
         }
-        let slot = match name.to_ascii_lowercase().as_str() {
-            "host" => &mut host,
-            "range" => &mut read.range,
-            "if-match" => &mut read.if_match,
-            "if-range" => &mut read.if_range,
-            "if-none-match" => &mut none_match,
-            "transfer-encoding" | "content-length" | "expect" | "upgrade" | "service-worker" => {
-                return None;
-            }
-            _ => continue,
+        let slot = if name.eq_ignore_ascii_case("host") {
+            &mut host
+        } else if name.eq_ignore_ascii_case("range") {
+            &mut read.range
+        } else if name.eq_ignore_ascii_case("if-match") {
+            &mut read.if_match
+        } else if name.eq_ignore_ascii_case("if-range") {
+            &mut read.if_range
+        } else if name.eq_ignore_ascii_case("if-none-match") {
+            &mut none_match
+        } else if [
+            "transfer-encoding",
+            "content-length",
+            "expect",
+            "upgrade",
+            "service-worker",
+        ]
+        .iter()
+        .any(|field| name.eq_ignore_ascii_case(field))
+        {
+            return None;
+        } else {
+            continue;
         };
         if slot.replace(value.trim_ascii()).is_some() {
             return None;
@@ -449,7 +478,8 @@ fn request(bytes: &[u8], port: Option<u16>) -> Option<Request<'_>> {
     }
     let mut host = host?;
     if let Some((name, number)) = host.rsplit_once(':') {
-        if number != port?.to_string() {
+        let value = purrdf_lex::integer_text::parse_u128(number.as_bytes(), 10).ok()?;
+        if (number.len() > 1 && number.starts_with('0')) || value != u128::from(port?) {
             return None;
         }
         host = name;
@@ -484,10 +514,7 @@ fn handle(
     let Some(request) = request(&header[..used], port) else {
         return stream.write_all(DENIED);
     };
-    let table = active
-        .read()
-        .map_err(|_| io::Error::other("site table poisoned"))?
-        .clone();
+    let table = active.read().map_err(|_| io::ErrorKind::Other)?.clone();
     let Some(response) = table.plan(
         request.host,
         request.target,
@@ -515,29 +542,93 @@ fn reply(stream: &mut impl Write, response: Response<'_>) -> io::Result<()> {
         "'self' 'wasm-unsafe-eval'"
     };
     let r = response.reply;
-    let mut out = io::BufWriter::new(stream);
-    write!(
-        out,
-        "HTTP/1.1 {} \r\nConnection: close\r\nCache-Control: private, no-store\r\nAccept-Ranges: bytes\r\nContent-Type: {}\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src {scripts}; object-src 'none'; worker-src {workers}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n",
-        r.status, response.media
-    )?;
-    if r.status != 304 {
-        write!(out, "Content-Length: {}\r\n", r.length)?;
+    let headers = |out: &mut dyn Write| -> io::Result<()> {
+        write!(
+            out,
+            "HTTP/1.1 {} \r\nConnection: close\r\nCache-Control: private, no-store\r\nAccept-Ranges: bytes\r\nContent-Type: {}\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src {scripts}; object-src 'none'; worker-src {workers}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n",
+            r.status, response.media
+        )?;
+        if r.status != 304 {
+            write!(out, "Content-Length: {}\r\n", r.length)?;
+        }
+        if let Some(etag) = r.etag {
+            write!(out, "ETag: {etag}\r\n")?;
+        }
+        if let Some(range) = r.content_range {
+            write!(out, "Content-Range: {range}\r\n")?;
+        }
+        out.write_all(b"\r\n")
+    };
+    // The media type can exceed the buffer. Nothing has reached the socket
+    // on a short write into the slice, so stream those headers directly.
+    let mut bytes = [0; 1024];
+    let mut remaining = bytes.as_mut_slice();
+    match headers(&mut remaining) {
+        Ok(()) => {
+            let unused = remaining.len();
+            stream.write_all(&bytes[..bytes.len() - unused])?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::WriteZero => headers(stream)?,
+        Err(error) => return Err(error),
     }
-    if let Some(etag) = r.etag {
-        write!(out, "ETag: {etag}\r\n")?;
-    }
-    if let Some(range) = r.content_range {
-        write!(out, "Content-Range: {range}\r\n")?;
-    }
-    out.write_all(b"\r\n")?;
-    out.write_all(r.body)?;
-    out.flush()
+    stream.write_all(r.body)?;
+    stream.flush()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mixed-case header has the same authority, port spelling and
+    /// duplicate policy as its lowercase form.
+    #[test]
+    fn the_host_port_must_name_the_listener_exactly() {
+        let parse = |header| request(header, Some(80)).map(|r| r.host);
+        assert_eq!(
+            parse(b"GET / HTTP/1.1\r\nhOsT: a.example:80\r\n\r\n"),
+            Some("a.example")
+        );
+        assert_eq!(
+            parse(b"GET / HTTP/1.1\r\nHost: a.example:080\r\n\r\n"),
+            None
+        );
+        assert_eq!(
+            parse(b"GET / HTTP/1.1\r\nHost: a.example:+80\r\n\r\n"),
+            None
+        );
+        assert_eq!(parse(b"GET / HTTP/1.1\r\nHost: a.example:81\r\n\r\n"), None);
+        assert_eq!(
+            parse(b"GET / HTTP/1.1\r\nHost: a.example\r\nHOST: a.example\r\n\r\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn long_media_types_leave_one_complete_header_and_body() {
+        use purrdf::gts::v2::snapshot::HttpReply;
+
+        let media = format!("application/{}", "x".repeat(1024));
+        let mut out = Vec::new();
+        reply(
+            &mut out,
+            Response {
+                static_only: true,
+                media: &media,
+                reply: HttpReply {
+                    status: 200,
+                    length: 2,
+                    body: b"ok",
+                    etag: None,
+                    content_range: None,
+                },
+            },
+        )
+        .unwrap();
+        let text = std::str::from_utf8(&out).unwrap();
+        assert_eq!(text.matches("HTTP/1.1").count(), 1);
+        assert!(text.contains(&format!("Content-Type: {media}\r\n")));
+        assert!(text.ends_with("Content-Length: 2\r\n\r\nok"));
+    }
 
     #[test]
     fn a_response_cannot_renew_the_request_deadline() {

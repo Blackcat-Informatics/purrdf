@@ -530,10 +530,9 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
         assert!(matches!(
             capped.compose(probe, &[Step::Join(second)], limits),
             Err(ShardQueryError::Compound(failure))
-                if matches!(&*failure,Refusal::Physical(cause, reads)
-                    if matches!(**cause, Refusal::Evaluation(SnapshotError::Capacity))
-                    && reads.iter().any(|read| read.verified)
-                    && reads.iter().all(|read|read.consultation==0))
+                if matches!(failure.cause, Refusal::Evaluation(SnapshotError::Capacity))
+                    && failure.reads.iter().any(|read| read.verified)
+                    && failure.reads.iter().all(|read|read.consultation==0)
         ));
         let ViewOperationStatus::Failed { evidence, .. } = capped.operation_status() else {
             panic!("the refused join must keep the completed driver")
@@ -567,14 +566,11 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
             let ShardQueryError::Compound(ref cause) = failure else {
                 panic!("expected a compound query refusal")
             };
-            let Refusal::Physical(cause, reads) = &**cause else {
-                panic!("expected physical read evidence for the refused query")
-            };
             assert!(matches!(
-                **cause,
+                cause.cause,
                 Refusal::Failed(0, SnapshotError::Capacity)
             ));
-            let [read] = reads.as_slice() else {
+            let [read] = cause.reads.as_slice() else {
                 panic!("expected one attempted read")
             };
             assert_eq!(
@@ -596,7 +592,9 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
         .unwrap();
         assert!(matches!(
             broken.compose(probe, &[], limits),
-            Err(ShardQueryError::Compound(failure)) if matches!(&*failure,Refusal::Physical(cause, failed) if matches!(**cause,Refusal::Failed(0,SnapshotError::Io(_))) && failed.len()==1 && !failed[0].served && !failed[0].verified && failed[0].expected.is_some())
+            Err(ShardQueryError::Compound(failure))
+                if matches!(failure.cause,Refusal::Failed(0,SnapshotError::Io(_)))
+                && matches!(failure.reads.as_slice(), [read] if !read.served && !read.verified && read.expected.is_some())
         ));
     }
     for blocks in [join_blocks, join_blocks - 1] {
@@ -1379,7 +1377,7 @@ fn bound_paths_and_domains_require_the_selected_graph_and_keep_source_witnesses(
                 |_| Ok(Some(object(&member, 1, &log))),
             );
             assert!(
-                matches!(forged,Err(Refusal::Physical(cause,_)) if matches!(*cause,Refusal::Failed(0,SnapshotError::Selector)))
+                matches!(forged,Err(failure) if !failure.reads.is_empty() && matches!(failure.cause,Refusal::Failed(0,SnapshotError::Selector)))
             );
             let baseline = view(&[], true).compose(absent, &[], limits).unwrap();
             assert_eq!(baseline.count(), Count::Exact(0));

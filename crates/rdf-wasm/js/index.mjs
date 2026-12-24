@@ -324,10 +324,8 @@ function isDirectionalLanguage(value) {
   );
 }
 
-// A governor ceiling as the wasm boundary spells it: a 64-bit integer, i.e. a JS bigint.
-// `undefined` means the caller declined the dimension and is passed through as such —
-// this function invents no ceiling of its own. A negative value is NOT rejected here:
-// Rust refuses it, so the one refusal message lives with the one owner of the rule.
+// WebAssembly narrows a bigint to i64 before Rust can inspect it.
+// Keep representable negative values for Rust's negative-ceiling diagnostic.
 function governorCeiling(value, name) {
   if (value === undefined || value === null) return undefined;
   const valid =
@@ -339,13 +337,11 @@ function governorCeiling(value, name) {
       `query option ${name} must be an integer (number, bigint, or integral string)`,
     );
   }
-  try {
-    return BigInt(value);
-  } catch {
-    throw new TypeError(
-      `query option ${name} must be an integer (number, bigint, or integral string)`,
-    );
+  const ceiling = BigInt(value);
+  if (BigInt.asIntN(64, ceiling) !== ceiling) {
+    throw new RangeError(`query option ${name} must fit a signed 64-bit integer`);
   }
+  return ceiling;
 }
 
 // The option keys that only the GOVERNED entry points enforce. Rust never sees a JS
