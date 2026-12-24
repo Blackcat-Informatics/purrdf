@@ -21,7 +21,7 @@
 /// * **Unique and prefix-free.** Across the whole workspace, no two registered
 ///   domains are equal, and no domain is a byte-prefix of another, so no
 ///   concatenation of a domain and a payload can begin another family's
-///   preimage. `scripts/check-hash-domains.py` collects every
+///   preimage. `helper-census --source-policy hash-domains` collects every
 ///   `Domain::new(…)` literal and holds this on every run; it also refuses a
 ///   domain-shaped literal handed to a hasher without going through a
 ///   `Domain`.

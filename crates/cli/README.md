@@ -851,6 +851,7 @@ consistency true | false | unknown
 The full DL certificate follows the verdict on the same output stream.
 It includes `completeness`, the reverse mapping's boundary list and eight
 search-cost counters. The certificate always accompanies the verdict.
+The `--report` option on the four materializing subcommands cannot redirect it.
 
 | Certificate line | What it counts |
 |---|---|
@@ -1082,7 +1083,7 @@ lane, and under the governors, which bound exactly what they bound without it.
 ```text
 purrdf rules (--shapes <FILE> [--shapes-from <F>] [--shapes-base <IRI>]
                        [--shapes-graph <IRI>]
-              | --srl <FILE> [--srl-base <IRI>])
+              | --srl <FILE> [--srl-base <IRI>] [--srl-draft <DRAFT>])
              [--import <IRI>=<FILE>]... [--explain[=<PATH>]]
              [--max-term-generating-rounds <N>] [--max-generated-terms <N>]
              [--max-stored-facts <N>] [--max-join-steps <N>]
@@ -1098,6 +1099,10 @@ rule sets, and neither specification defines running them together, so naming
 both is a usage error. Both frontends lower to the one rules engine every
 PurRDF host reaches.
 
+`--srl-draft` selects the grammar and variable scope for checks, inference
+and imports. The default `2026-12-22` supports `GROUP`, `WHERE GROUND` and
+`NOT GROUND`. Select `2026-09-19` for rules using `WHERE DATA` or `NOT DATA`.
+
 `reason` writes a closure: the input plus everything entailed. `rules` writes
 only what the rules added. SHACL 1.2 Inference Rules calls these "the inferred
 triples", and SPARQL 1.2 RL's `infer` outputs exactly that graph. The graph is
@@ -1111,6 +1116,18 @@ graph. Without it `$shapesGraph` is an ordinary variable; there is no default IR
 because PurRDF mints no vocabulary. A relative value resolves against the shapes
 document's base. A `--srl` rule set has no shapes graph, so the flag beside
 `--srl` is a usage error (exit `2`).
+
+An SRL file's retrieval IRI identifies the root during import resolution.
+`--srl-base` changes how relative references resolve. Standard input remains
+anonymous even with this option, so every import needs a matching table entry.
+
+For a cycle that names the root by a public IRI, supply a wrapper containing
+only `IMPORTS <https://example.org/root.srl>` on standard input or in a file.
+Pass the local copy as `--import https://example.org/root.srl=root.srl` and
+supply the other imports under their absolute IRIs. The loader reads each
+document once, including the root. Use a `BASE` directive in the root if its
+relative references need a different base. Check the import count with
+`--check` before running inference.
 
 **`--explain`** writes the proof of every inferred triple, to stderr (bare) or
 to `PATH` (`--explain=PATH`), in the output's order:

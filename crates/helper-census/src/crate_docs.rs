@@ -44,16 +44,17 @@ pub(crate) fn run(root: &Path) -> Result<std::process::ExitCode, String> {
 
 /// The package directories (`crates/<name>`, `bindings/<name>`) of `tree`: a
 /// directory holding a manifest, in a stable order.
-pub(crate) fn packages(tree: &dyn Tree) -> Vec<String> {
+pub(crate) fn packages(tree: &dyn Tree) -> Result<Vec<String>, String> {
     let mut packages = Vec::new();
     for root in ROOTS {
-        for (name, is_directory) in tree.list(root) {
+        for (name, is_directory) in tree.list(root).map_err(|e| e.to_string())? {
             if !is_directory {
                 continue;
             }
             let directory = format!("{root}/{name}");
             if tree
                 .list(&directory)
+                .map_err(|e| e.to_string())?
                 .iter()
                 .any(|(entry, dir)| !dir && MANIFESTS.contains(&entry.as_str()))
             {
@@ -61,21 +62,27 @@ pub(crate) fn packages(tree: &dyn Tree) -> Vec<String> {
             }
         }
     }
-    packages
+    Ok(packages)
 }
 
 /// Every violation found in `tree`, in a stable order.
 pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
     let mut problems = Vec::new();
-    let packages = packages(tree);
+    let packages = match packages(tree) {
+        Ok(packages) => packages,
+        Err(error) => return vec![error],
+    };
     for directory in &packages {
-        if tree.read(&format!("{directory}/{GUIDE}")).is_none() {
-            problems.push(format!("{directory} has no {GUIDE}"));
+        if let Err(error) = tree.read(&format!("{directory}/{GUIDE}")) {
+            problems.push(format!("{directory} has no {GUIDE}: {error}"));
         }
     }
-    let Some(text) = tree.read(SUMMARY) else {
-        problems.push(format!("{SUMMARY} is missing"));
-        return problems;
+    let text = match tree.read(SUMMARY) {
+        Ok(text) => text,
+        Err(error) => {
+            problems.push(error.to_string());
+            return problems;
+        }
     };
     let rows = table_links(&text, &mut problems);
     for package in &packages {

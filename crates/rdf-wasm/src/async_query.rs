@@ -239,7 +239,7 @@
 //! and the SHACL engine's ambient scopes, moved as one value at the run's start, at every
 //! suspension, at every resumption and when the run returns), it is borrowed only inside
 //! one call that neither polls nor suspends, it is never written while an evaluation
-//! runs, or it is not compiled into this package. `scripts/check-thread-locals.py` keeps
+//! runs, or it is not compiled into this package. `helper-census --source-policy thread-locals` keeps
 //! that ledger equal to the source in both directions. The evaluator itself keeps no
 //! per-thread evaluation flag: whether an operation runs its row loops sequentially is a
 //! field of its evaluation context, set per evaluation.

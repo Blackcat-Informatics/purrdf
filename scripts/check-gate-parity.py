@@ -117,7 +117,7 @@ INVOCATION = re.compile(  # noqa: E501
 )
 HELPER_POLICY_INVOCATION = re.compile(
     r"\bcargo\s+run\b[^\n;&|#]*?\s(?:-p|--package)\s+helper-census\s+--\s+"
-    r"(--(?:no-features|python-binding-tests|glossary-gate|self-test|check-job-homes|cargo-policy))([^\n;&|#]*)",
+    r"(--(?:no-features|python-binding-tests|glossary-gate|self-test|check-job-homes|source-policy|conformance-sources|cargo-policy))([^\n;&|#]*)",
     re.MULTILINE,
 )
 
@@ -513,7 +513,7 @@ def self_test() -> int:
     # demonstrated: an `echo` in the recipe produced a false refusal naming a gate that
     # does not exist, and a trailing comment silenced a full divergence.
     prose_shapes = {
-        "an echo in a recipe": '\techo "scripts/check-terminal-predicates.py --help"\n',
+        "an echo in a recipe": '\techo "scripts/check-example.py --help"\n',
         "a step name: field": "      - name: Check that python3 scripts/check-foo.py works\n",
         "an inline trailing comment": "        run: true # run python3 scripts/check-foo.py\n",
         "a quoted YAML list item": '          - "python3 scripts/check-qux.py"\n',
@@ -580,8 +580,13 @@ def self_test() -> int:
     else:
         print("OK: self-test — a continuation joins its own line only")
 
-    # A gate present in BOTH but with different arguments is a divergence too:
-    # `--self-test` and the bare run are different rules.
+    # A narrowed or missing source-policy invocation must fail parity.
+    full = "helper-census -- --source-policy"
+    for replacement in ("helper-census -- --help", full + " thread-locals"):
+        if not any("--source-policy" in issue for issue in divergence(real_makefile.replace(full, replacement), real_workflows)):
+            print(f"SELF-TEST FAIL: source policy drift escaped detection: {replacement}")
+            ok = False
+
     argument_drift = real_makefile.replace(
         "\tcargo run -q --locked -p helper-census -- --no-features\n",
         "\tcargo run -q --locked -p helper-census -- --no-features --self-test\n",
@@ -594,14 +599,9 @@ def self_test() -> int:
         print(f"SELF-TEST FAIL: argument drift was not refused (reported: {found})")
         ok = False
 
-    # And the neighbour for that rule: an argument-identical pair is NOT refused.
-    # Without this, "refuse whenever the strings differ at all" would pass above
-    # while refusing every correctly paired gate.
-    if any("check-shared-helpers" in problem for problem in divergence(real_makefile, real_workflows)):
+    if any("--source-policy" in problem for problem in divergence(real_makefile, real_workflows)):
         print("SELF-TEST FAIL: a correctly paired gate with two argument forms was refused")
         ok = False
-    else:
-        print("OK: self-test — a gate paired in both lists with both argument forms is accepted")
 
     if consumer_gate_problems(real_makefile, real_workflows):
         print("SELF-TEST FAIL: excluded consumer gates do not agree in the real tree")

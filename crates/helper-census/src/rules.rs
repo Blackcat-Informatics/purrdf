@@ -92,16 +92,8 @@ use syn::visit::Visit;
 /// The rule id a ledger job's `forbidden.fingerprints` names to take the hits.
 pub(crate) const STD_DEFAULT_HASHER: &str = "rule:std-default-hasher";
 
-/// Rule ids a ledger job may name whose hits another gate computes: the census
-/// accepts the id and reports no hit of its own, and `check-shared-helpers.py`
-/// adds that gate's hits to the job before judging it.
-///
-/// Both are `scripts/check-hash-domains.py`'s rules: `raw-hash-domain`, a
-/// domain-shaped literal handed to a hasher, or declared as a domain constant,
-/// without going through `purrdf_hash::Domain`; and `shared-hash-domain`, one
-/// registered domain opening hashers in two functions of its file. Their reading
-/// of Rust — string escapes, `#[cfg(test)]` items, test-only modules — lives in
-/// that script alone.
+/// The hash domain policy supplies these hits to the shared helper policy.
+/// Both depend on the registration and test module inventory across files.
 pub(crate) const DELEGATED_RULES: [&str; 2] = ["rule:raw-hash-domain", "rule:shared-hash-domain"];
 
 /// The rule id a ledger job's `forbidden.fingerprints` names to forbid a
@@ -837,8 +829,8 @@ impl LexRules<'_> {
     }
 }
 
-/// Visit a macro call's comma-separated expression arguments (so a rule sees
-/// inside `assert!`, `format!` and the like), then the macro itself.
+/// Visit a macro's expression list or both operands of a repeat expression,
+/// then the macro itself.
 pub(crate) fn visit_macro_arguments<V: for<'a> Visit<'a>>(visitor: &mut V, node: &syn::Macro) {
     if let Ok(arguments) = node
         .parse_body_with(syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
@@ -846,6 +838,15 @@ pub(crate) fn visit_macro_arguments<V: for<'a> Visit<'a>>(visitor: &mut V, node:
         for argument in &arguments {
             visitor.visit_expr(argument);
         }
+    } else if let Ok((element, count)) =
+        node.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+            let element = input.parse::<syn::Expr>()?;
+            input.parse::<syn::Token![;]>()?;
+            Ok((element, input.parse::<syn::Expr>()?))
+        })
+    {
+        visitor.visit_expr(&element);
+        visitor.visit_expr(&count);
     }
     syn::visit::visit_macro(visitor, node);
 }

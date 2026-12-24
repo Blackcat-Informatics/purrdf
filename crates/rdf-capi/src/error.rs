@@ -180,7 +180,7 @@ impl PurrdfError {
         }
     }
 
-    fn native_shacl(error: impl purrdf_lex::error::NativeError + 'static) -> Self {
+    pub(crate) fn native_shacl(error: impl purrdf_lex::error::NativeError + 'static) -> Self {
         let diagnostic = purrdf_validate::native_error::diagnostic("shapes-refused", error, None);
         let message = diagnostic.message.clone();
         Self::from_owned_diagnostic_with_message(PurrdfStatus::ParseError, diagnostic, &message)
