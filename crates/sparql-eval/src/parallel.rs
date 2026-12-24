@@ -441,9 +441,9 @@ pub(crate) fn is_parallel_safe_with(
 /// before the loop, at the operator's own `row-expression-evaluation` charge point on the
 /// main thread. Exactly one construct escapes that: an expression-embedded `EXISTS`, which
 /// calls back into `eval_evaluated` and charges the full per-node schedule for its inner
-/// pattern. And because each *chunk* forks its own child — whose `exists_inner_cache`
-/// starts empty — the inner pattern is evaluated once per chunk, and the
-/// chunk count is derived from `purrdf_par::current_num_threads()`. The reported fuel would
+/// pattern. A worker's `exists_inner_cache` starts empty, so a forked loop would evaluate
+/// the inner pattern once per chunk, and the chunk count is derived from
+/// `purrdf_par::current_num_threads()`. The reported fuel would
 /// then be a function of the machine's thread count, which is exactly the dependence the
 /// ordered fold exists to remove; measured on a 1500-row `FILTER EXISTS`, one worker
 /// reported 13507 fuel and eight reported 57036 for the identical query and data.
@@ -452,11 +452,11 @@ pub(crate) fn is_parallel_safe_with(
 /// needs no mention here because [`function_is_unsafe`] already classifies it UNSAFE
 /// outright, so it never reaches a worker on any path.
 ///
-/// So the rule the evaluator applies is: **a governed execution does not fork a row loop
-/// whose expression can re-enter evaluation.** Ungoverned execution is untouched (there is
-/// no meter to be exact about), a governed expression that cannot re-enter keeps full
-/// parallelism (it charges nothing from a worker), and the narrow remainder runs
-/// sequentially — where the charge order is the row order by construction.
+/// So the rule the evaluator applies is: **no execution forks a row loop whose expression
+/// can re-enter evaluation**, with or without a governor. An expression that cannot
+/// re-enter keeps full parallelism (it charges nothing from a worker), and the narrow
+/// remainder runs in row order on one context, where the charge order is the row order
+/// by construction and every `EXISTS` answer the evaluation holds is at hand.
 ///
 /// The walk keeps its own work list of the expression parts still to read, popped in
 /// the order a depth-first reading yields them, and stops at the first `EXISTS` it
