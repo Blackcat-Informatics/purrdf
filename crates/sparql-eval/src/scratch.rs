@@ -893,7 +893,7 @@ impl ScratchInterner {
         )
     }
 
-    /// Count `value`, minted by a forked loop's worker in its copy of this arena, as the
+    /// Count `value`, minted by a forked loop's worker in its extension of this arena, as the
     /// loop's ordered commit replays the worker's mints (`crate::row_checkpoint`): when
     /// this arena holds no equal value, its bytes join [`Self::minted_bytes`] as the
     /// in-order loop's intern would add them, and it is kept as a ghost so that a later
