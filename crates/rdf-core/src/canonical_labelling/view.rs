@@ -101,7 +101,7 @@ use super::nested::{
     leaf_source, nested_term_digest, parse_text_blank_source, term_node_source, text_blank_source,
 };
 use super::{GraphTerm, InputReason, Labelled, Limit, LineSet, Placement, Refusal, optimised};
-use crate::cdt_blank::{cdt_blank_segments, is_cdt_datatype};
+use crate::cdt_blank::cdt_blank_segments;
 use crate::governor::is_stopped;
 use purrdf_lex::allocation::{Admission as StorageAdmission, Memory, StorageError};
 use purrdf_lex::text_out::TextOut;
@@ -658,14 +658,11 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                     direction,
                     encoding,
                 );
-                // Only a composite datatype can name a blank node, so no
-                // other literal is cut into segments.
-                let cut = if is_cdt_datatype(datatype) {
-                    let cut = cdt_blank_segments(lexical, datatype).map_err(ViewError::Storage)?;
-                    (!cut.blanks.is_empty()).then_some(cut)
-                } else {
-                    None
-                };
+                // Only a composite form that names a blank node is lowered
+                // as a node.
+                let cut = cdt_blank_segments(lexical, datatype)
+                    .map_err(ViewError::Storage)?
+                    .filter(|cut| !cut.blanks.is_empty());
                 if let Some(cut) = cut {
                     let source = composite_source(encoding);
                     admit_node(meter, interner, &source)?;
@@ -1254,8 +1251,13 @@ pub(super) fn lowered<D: DatasetView>(
         nested,
         term_nodes,
         candidates,
+        tokens,
+        leaf_bytes,
         ..
     } = lowering;
+    // The walk is over, so its two buffers are released before the nested
+    // terms are finished.
+    drop((tokens, leaf_bytes));
     // A stop observed at the end of the walk is the outcome, not a capacity
     // refusal of the input it interrupted. Without a capacity nothing is judged
     // here, and the engine polls next.
@@ -1597,9 +1599,12 @@ fn grant<E, S: StorageAdmission + ?Sized>(
 /// [`ViewError::Storage`] and nothing is labelled. On success the grant stays
 /// with the returned [`Comparison`], whose `admitted_bytes` states it: release that many bytes
 /// when the comparison is dropped. On any other error the grant is returned
-/// before the error is. Not metered: the present canonical form, the temporary
-/// encoding of one literal while it is interned, the indexes of interned
-/// bytes and repeated lines, the spare capacity of the
+/// before the error is. Not metered: the present canonical form, one buffer
+/// for the encoding of the leaf being lowered and one for the tokens of the
+/// line being lowered (each grows to the longest it has held, with the spare
+/// capacity of a growing vector, and both are released when the last line is
+/// lowered), the indexes of interned bytes and repeated lines, the spare
+/// capacity of the
 /// nested-term tables and the work lists and message buffers of the nested
 /// walks and digests, and the certificates and nested instances held while a
 /// search runs. The admission is the bound of the

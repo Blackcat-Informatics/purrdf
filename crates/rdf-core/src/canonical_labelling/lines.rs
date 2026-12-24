@@ -327,23 +327,44 @@ impl LineSet {
         right: usize,
         position: impl Fn(usize) -> u64 + Copy,
     ) -> Ordering {
+        self.cmp_encoded(left, right, |node| Leaf::Fixed(position(node)))
+    }
+
+    /// Compare the encodings with every leaf free without building either
+    /// line.
+    pub(super) fn cmp_free(&self, left: usize, right: usize) -> Ordering {
+        self.cmp_encoded(left, right, |_| Leaf::Free)
+    }
+
+    /// Compare the encodings of two lines under `leaf` as their bytes compare,
+    /// without building either line.
+    fn cmp_encoded(
+        &self,
+        left: usize,
+        right: usize,
+        leaf: impl Fn(usize) -> Leaf + Copy,
+    ) -> Ordering {
         let mut left = self.lines[left].as_ref();
         let mut right = self.lines[right].as_ref();
-        // Equal tokens end at the same byte boundary. The common case of
-        // different interned leaves compares their bytes in that same slot.
+        // Equal tokens end at the same byte boundary, and so do two blank
+        // leaves that `leaf` encodes alike. The common case of different
+        // interned leaves compares their bytes in that same slot.
         while let (Some((&a, a_tail)), Some((&b, b_tail))) =
             (left.split_first(), right.split_first())
         {
             if a != b {
-                let (Tok::Const(a), Tok::Const(b)) = (a, b) else {
-                    break;
-                };
-                let (a, b) = (&self.consts[a], &self.consts[b]);
-                let prefix = a.len().min(b.len());
-                match a[..prefix].cmp(&b[..prefix]) {
-                    Ordering::Equal if a.len() == b.len() => {}
-                    Ordering::Equal => break,
-                    order => return order,
+                match (a, b) {
+                    (Tok::Const(a), Tok::Const(b)) => {
+                        let (a, b) = (&self.consts[a], &self.consts[b]);
+                        let prefix = a.len().min(b.len());
+                        match a[..prefix].cmp(&b[..prefix]) {
+                            Ordering::Equal if a.len() == b.len() => {}
+                            Ordering::Equal => break,
+                            order => return order,
+                        }
+                    }
+                    (Tok::Blank(a), Tok::Blank(b)) if leaf(a) == leaf(b) => {}
+                    _ => break,
                 }
             }
             left = a_tail;
@@ -352,7 +373,8 @@ impl LineSet {
         // A strict token prefix does not decide the order of the full
         // sequences. Compare the remaining bytes across chunk boundaries.
         let chunk = |&token: &Tok| {
-            encoded_token(&self.consts, token, &mut |node| Leaf::Fixed(position(node)))
+            let mut leaf = leaf;
+            encoded_token(&self.consts, token, &mut leaf)
         };
         compare_chunks(left.iter().map(chunk), right.iter().map(chunk))
     }
@@ -487,6 +509,49 @@ fn fixed_order_compares_flattened_bytes_across_chunk_boundaries() {
     assert_eq!(compare(abc, abcd), Ordering::Less);
     assert_eq!(compare(abd, differently_chunked), Ordering::Greater);
     assert_eq!(compare(abx, az), Ordering::Less);
+}
+
+#[cfg(test)]
+#[test]
+fn free_order_is_the_order_of_the_built_encodings() {
+    let consts: [&[u8]; 6] = [b"a", b"ab", b"b", b"", &[TAG_FREE], &[TAG_FREE, 0]];
+    // Lines that differ only in their blank nodes, a constant whose bytes are
+    // the free tag, a line that is a prefix of another, an empty constant and
+    // the two word tokens.
+    let lines: [&[Tok]; 11] = [
+        &[Tok::Tag(1), Tok::Blank(0), Tok::Const(0)],
+        &[Tok::Tag(1), Tok::Blank(1), Tok::Const(0)],
+        &[Tok::Tag(1), Tok::Blank(1), Tok::Const(1)],
+        &[Tok::Tag(1), Tok::Const(4), Tok::Const(0)],
+        &[Tok::Tag(1), Tok::Const(5), Tok::Blank(0)],
+        &[Tok::Tag(1), Tok::Blank(0), Tok::Count(0)],
+        &[Tok::Tag(1), Tok::Blank(0)],
+        &[Tok::Tag(1), Tok::Blank(1), Tok::Const(3)],
+        &[Tok::Tag(1), Tok::Const(2), Tok::Blank(0)],
+        &[Tok::Tag(2), Tok::Len(1), Tok::Blank(1)],
+        &[Tok::Tag(2), Tok::Count(1), Tok::Blank(0)],
+    ];
+    let set = LineSet {
+        consts: consts.iter().map(|bytes| Box::from(*bytes)).collect(),
+        nodes: vec![Box::from(&b"x"[..]), Box::from(&b"y"[..])],
+        lines: lines.iter().map(|line| Box::from(*line)).collect(),
+    };
+    let built: Vec<Vec<u8>> = (0..lines.len())
+        .map(|line| {
+            let mut out = Vec::new();
+            set.encode(line, |_| Leaf::Free, &mut out);
+            out
+        })
+        .collect();
+    for a in 0..lines.len() {
+        for b in 0..lines.len() {
+            assert_eq!(
+                set.cmp_free(a, b),
+                built[a].cmp(&built[b]),
+                "lines {a} and {b}"
+            );
+        }
+    }
 }
 
 fn encoded_token<'a>(

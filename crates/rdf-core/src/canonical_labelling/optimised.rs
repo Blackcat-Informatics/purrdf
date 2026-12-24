@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use super::budget::{Debits, Meter, Spent, certificate_size, per_item, rounds};
 use super::certificate::{Certificate, Entry, entry_of};
-use super::lines::{Leaf, LineSet};
+use super::lines::LineSet;
 use super::reference::{
     Child, Classes, Comp, ComponentRun, Labelling, LabellingParts, Prepared, Static, Stop, Tree,
     TwinTest, component_count, drive, failure_diagnostics, finish_labelling, fragments_to_queue,
@@ -653,27 +653,15 @@ impl<'a> Engine<'a> {
         let (n, m) = (comp.nodes.len(), comp.lines.len());
         // The line cells: the lines grouped by their encoding with every
         // leaf free, the groups ascending by encoding and each group
-        // ascending by line. One arena holds every encoding, `ends[j]` closes
-        // that of line `j`, and the lines are sorted by encoding and then by
-        // line. The three arrays are released before the refinement.
+        // ascending by line. The lines are ordered by comparing their tokens,
+        // so no encoding is built.
         let line_cells = {
-            let bytes: usize = comp
-                .lines
-                .iter()
-                .map(|&l| self.set.free_len(l) as usize)
-                .sum();
-            let mut arena = Vec::with_capacity(bytes);
-            let mut ends = Vec::with_capacity(m);
-            for &l in &comp.lines {
-                self.set.encode(l, |_| Leaf::Free, &mut arena);
-                ends.push(arena.len());
-            }
-            let encoding = |j: usize| &arena[j.checked_sub(1).map_or(0, |i| ends[i])..ends[j]];
+            let free = |a: usize, b: usize| self.set.cmp_free(comp.lines[a], comp.lines[b]);
             let mut order: Vec<usize> = (0..m).collect();
-            order.sort_unstable_by(|&a, &b| encoding(a).cmp(encoding(b)).then(a.cmp(&b)));
+            order.sort_unstable_by(|&a, &b| free(a, b).then(a.cmp(&b)));
             Side::from_cells(
                 order
-                    .chunk_by(|&a, &b| encoding(a) == encoding(b))
+                    .chunk_by(|&a, &b| free(a, b).is_eq())
                     .map(|cell| cell.iter().copied()),
                 m,
             )
@@ -1679,11 +1667,13 @@ pub(super) fn label_assembly(
 
 /// An upper bound, in bytes, of the arrays the engine builds for the top
 /// components and their first calls over `set`: the incidences and their
-/// labels, the partitions, the line index of the twin test and the encodings
-/// of the lines with every leaf free, proportional to the blank occurrences
-/// (each one counted, so a record that repeats a node is charged for every
-/// repetition), the line tokens, the vertices (7.12) and the structs each top
-/// component holds. It is the admission of
+/// labels, the partitions and the line index of the twin test. The bound is
+/// proportional to the blank occurrences (each one counted, so a record that
+/// repeats a node is charged for every repetition), the line tokens, the
+/// bytes of the lines' encodings with every leaf free, the vertices (7.12)
+/// and the structs each top component holds. Each amount is a fixed part of
+/// the admission, and the engine may hold less than one of them allows. It
+/// is the admission of
 /// [`compare_view_with_memory`](super::compare_view_with_memory); the
 /// certificates and nested instances held while a search runs are not metered
 /// beyond it. `None` when the bound passes the word.
@@ -1701,8 +1691,11 @@ pub(crate) fn working_bytes(set: &LineSet) -> Option<usize> {
     // Per occurrence: an incidence at each end (three words each), the label
     // number and refinement scratch (sixteen words in all). The top-level
     // adjacency is shared across calls. Charge its header once per component.
-    // per token: the line as a key of the twin test (four words); per vertex:
-    // the two partitions, the maps and the queue (thirty-two words).
+    // Per token: four words. Per byte of a line's free encoding: four bytes.
+    // Both are fixed parts of the admission. The twin test borrows each line
+    // as its key and the fresh start compares lines by their tokens, so
+    // neither is the size of a copy. Per vertex: the two partitions, the maps
+    // and the queue (thirty-two words).
     // Per top component: the structs held for it while the engine runs.
     let per_component = size_of::<Comp>()
         .checked_add(size_of::<Index>())?
