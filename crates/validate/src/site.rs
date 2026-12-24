@@ -191,7 +191,7 @@ pub enum Refusal {
     Evidence(io::Error),
     /// Allocation refused.
     Capacity(TryReserveError),
-    /// Compact publication JSON could not be stored.
+    /// A site record or its hostname validation exceeded available storage.
     Record(purrdf_lex::allocation::StorageError),
     /// RDF projection failed.
     Projection(purrdf_rdf::RdfDiagnostic),
@@ -479,14 +479,22 @@ fn component(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn authority(s: &str) -> bool {
-    s.len() <= 253
-        && !s.bytes().any(|byte| byte.is_ascii_uppercase())
-        && s.rsplit_once('.').is_some_and(|(_, tld)| {
+fn authority(s: &str) -> Result<bool, Refusal> {
+    use purrdf_lex::allocation::{Memory, Resident};
+
+    if s.len() > 253
+        || s.bytes().any(|byte| byte.is_ascii_uppercase())
+        || !s.rsplit_once('.').is_some_and(|(_, tld)| {
             !tld.is_empty()
                 && (tld.starts_with("xn--") || tld.bytes().all(|b| b.is_ascii_lowercase()))
         })
-        && purrdf_iri::idna::is_hostname(s)
+    {
+        return Ok(false);
+    }
+    Ok(purrdf_iri::idna::is_hostname_with_memory(
+        s,
+        &mut Memory::new(&mut Resident),
+    )?)
 }
 
 impl Release {
@@ -721,9 +729,12 @@ impl Manifest<'_, '_, '_> {
         for (idx, m) in p.mounts.iter().enumerate() {
             if !component(&m.origin)
                 || !component(&m.request)
-                || m.authority
-                    .as_deref()
-                    .is_some_and(|host| !authority(host) || m.request == "disabled")
+                || m.authority.is_some() && m.request == "disabled"
+            {
+                return Err(Refusal::Path);
+            }
+            if let Some(host) = &m.authority
+                && !authority(host)?
             {
                 return Err(Refusal::Path);
             }

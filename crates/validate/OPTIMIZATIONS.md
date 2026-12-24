@@ -18,6 +18,9 @@ The contract is in the [README](README.md).
   keeps binary digests and lengths in one reserved member vector. The
   compact writer borrows this vector and the Rete metadata and reports
   storage refusals before the host activates the site.
+  Site admission checks each ASCII hostname under a fallible storage
+  account. It releases normalization scratch after each A-label and
+  retains the active routes if a replacement cannot be checked.
 
 - **Public GTS shards.** `ShardInputs` checks the combined encoded
   size of the set, members and sources before allocating each pair.
