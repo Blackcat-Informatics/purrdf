@@ -6,7 +6,7 @@
 use crate::{
     ledger::Ledger,
     rules::RuleHit,
-    source::{self, Tree},
+    source::{self, Discovery, Tree},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -57,7 +57,7 @@ struct Collect<'a> {
     explicit_base: Option<&'a str>,
     directories: Vec<String>,
     test_module: bool,
-    errors: Vec<String>,
+    failure: Option<Discovery>,
 }
 
 fn literal(expr: &Expr) -> Option<Vec<u8>> {
@@ -83,7 +83,7 @@ impl Collect<'_> {
             let paths = match source::module_paths(directory, base, module, self.file) {
                 Ok(paths) => paths,
                 Err(error) => {
-                    self.errors.push(error.to_string());
+                    self.failure = Some(error);
                     return;
                 }
             };
@@ -177,6 +177,9 @@ impl Collect<'_> {
 
 impl Visit<'_> for Collect<'_> {
     fn visit_item(&mut self, item: &syn::Item) {
+        if self.failure.is_some() {
+            return;
+        }
         let test = self.test_module || source::is_test_only(source::item_attrs(item));
         if let syn::Item::Mod(module) = item {
             self.module(module, test);
@@ -190,6 +193,35 @@ impl Visit<'_> for Collect<'_> {
     fn visit_item_static(&mut self, node: &syn::ItemStatic) {
         self.constant(&node.ident, &node.ty, &node.expr);
     }
+    fn visit_impl_item(&mut self, item: &syn::ImplItem) {
+        let attrs = match item {
+            syn::ImplItem::Const(node) => &node.attrs,
+            syn::ImplItem::Fn(node) => &node.attrs,
+            syn::ImplItem::Type(node) => &node.attrs,
+            syn::ImplItem::Macro(node) => &node.attrs,
+            _ => return visit::visit_impl_item(self, item),
+        };
+        if !source::is_test_only(attrs) {
+            visit::visit_impl_item(self, item);
+        }
+    }
+    fn visit_trait_item(&mut self, item: &syn::TraitItem) {
+        let attrs = match item {
+            syn::TraitItem::Const(node) => &node.attrs,
+            syn::TraitItem::Fn(node) => &node.attrs,
+            syn::TraitItem::Type(node) => &node.attrs,
+            syn::TraitItem::Macro(node) => &node.attrs,
+            _ => return visit::visit_trait_item(self, item),
+        };
+        if !source::is_test_only(attrs) {
+            visit::visit_trait_item(self, item);
+        }
+    }
+    fn visit_trait_item_const(&mut self, node: &syn::TraitItemConst) {
+        if let Some((_, value)) = &node.default {
+            self.constant(&node.ident, &node.ty, value);
+        }
+    }
     fn visit_impl_item_const(&mut self, node: &syn::ImplItemConst) {
         self.constant(&node.ident, &node.ty, &node.expr);
     }
@@ -197,9 +229,7 @@ impl Visit<'_> for Collect<'_> {
         self.function(&node.sig, &node.block);
     }
     fn visit_impl_item_fn(&mut self, node: &syn::ImplItemFn) {
-        if !source::is_test_only(&node.attrs) {
-            self.function(&node.sig, &node.block);
-        }
+        self.function(&node.sig, &node.block);
     }
     fn visit_trait_item_fn(&mut self, node: &syn::TraitItemFn) {
         if let Some(body) = &node.default {
@@ -386,12 +416,12 @@ fn iri(data: &[u8]) -> bool {
 }
 
 impl Domains {
-    pub(super) fn scan(&mut self, path: &str, syntax: &syn::File, findings: &mut Vec<String>) {
+    pub(super) fn scan(&mut self, path: &str, syntax: &syn::File) -> Result<(), Discovery> {
         if !path.contains("/src/") {
-            return;
+            return Ok(());
         }
         let Some((dir, leaf)) = path.rsplit_once('/') else {
-            return;
+            return Ok(());
         };
         let directory = if matches!(leaf, "lib.rs" | "main.rs" | "mod.rs") {
             dir.to_owned()
@@ -405,7 +435,9 @@ impl Domains {
             ..Collect::default()
         };
         collect.visit_file(syntax);
-        findings.append(&mut collect.errors);
+        if let Some(error) = collect.failure {
+            return Err(error);
+        }
         for (file, test) in collect.children.drain(..) {
             if test {
                 self.tests.insert(file);
@@ -414,6 +446,7 @@ impl Domains {
             }
         }
         self.files.insert(path.into(), collect.finish());
+        Ok(())
     }
 
     pub(super) fn matched(&self, path: &str, detector: &str, item: &str) -> bool {

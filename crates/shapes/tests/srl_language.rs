@@ -219,7 +219,7 @@ fn governed_inference_stops_inside_candidate_and_reject_only_scans() {
     }
 }
 
-/// A single returned count still charges every candidate visited in the group.
+/// Charge group candidates and empty partition probes before returning a solution.
 fn grouping_charges_inner_candidates() {
     let guarded = srl::parse_and_check(
         &rules("RULE { :x :count ?n } WHERE { NOT { :a :skip true } GROUP { ?s :p ?o } [ ?n := COUNT(*) ] }"),
@@ -227,6 +227,11 @@ fn grouping_charges_inner_candidates() {
     ).unwrap();
     let document = srl::parse_and_check(
         &rules("RULE { :x :count ?n } WHERE { GROUP { ?s :p ?o } [ ?n := COUNT(*) ] }"),
+        None,
+    )
+    .unwrap();
+    let negative = srl::parse_and_check(
+        &rules("RULE { :a :allowed true } WHERE { NOT GROUND { :a ?predicate :missing } }"),
         None,
     )
     .unwrap();
@@ -244,29 +249,37 @@ fn grouping_charges_inner_candidates() {
             governed_run(&guarded, ":a :p 1,2,3,4,5,6,7,8 .", &limit, None, compact),
             Err(SrlError::Execution(_))
         ));
-        let run = |options: &InferOptions| {
-            governed_run(&document, ":a :p 1,2,3,4,5,6,7,8 .", options, None, compact)
-        };
-        let steps = run(&InferOptions::default()).unwrap().join_steps();
-        assert!(steps >= 8);
-        assert_eq!(
-            run(&InferOptions::default().with_max_join_steps(steps))
-                .unwrap()
-                .join_steps(),
-            steps
-        );
-        for limit in [4, steps - 1] {
-            let SrlError::Execution(error) =
-                run(&InferOptions::default().with_max_join_steps(limit)).unwrap_err()
-            else {
-                panic!("missing execution failure")
-            };
-            let purrdf_shapes::rules::RulesError::LimitExceeded(cause) = error.cause.as_ref()
-            else {
-                panic!("unexpected failure: {error:?}")
-            };
-            assert_eq!(cause.limit(), purrdf_shapes::rules::RuleLimit::JoinSteps);
-            assert_eq!(cause.usage().join_steps(), limit + 1);
+        // Both bounds are interned, but their pair matches no row in any partition.
+        for (program, source) in [
+            (&document, ":a :p 1,2,3,4,5,6,7,8 ."),
+            (
+                &negative,
+                ":a :p :b . :other :q :missing ; :r 1 ; :s 2 ; :t 3 ; :u 4 ; :v 5 ; :w 6 .",
+            ),
+        ] {
+            let run =
+                |options: &InferOptions| governed_run(program, source, options, None, compact);
+            let steps = run(&InferOptions::default()).unwrap().join_steps();
+            assert!(steps >= 8);
+            assert_eq!(
+                run(&InferOptions::default().with_max_join_steps(steps))
+                    .unwrap()
+                    .join_steps(),
+                steps
+            );
+            for limit in [4, steps - 1] {
+                let SrlError::Execution(error) =
+                    run(&InferOptions::default().with_max_join_steps(limit)).unwrap_err()
+                else {
+                    panic!("missing execution failure")
+                };
+                let purrdf_shapes::rules::RulesError::LimitExceeded(cause) = error.cause.as_ref()
+                else {
+                    panic!("unexpected failure: {error:?}")
+                };
+                assert_eq!(cause.limit(), purrdf_shapes::rules::RuleLimit::JoinSteps);
+                assert_eq!(cause.usage().join_steps(), limit + 1);
+            }
         }
     }
 }

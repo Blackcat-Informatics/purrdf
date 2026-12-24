@@ -211,6 +211,20 @@ fn an_srl_import_resolves_from_the_import_table() {
         inferred.contains("<http://example.org/ns#a> <http://example.org/ns#q> "),
         "{inferred}"
     );
+
+    // An anonymous entry point can load a named root exactly once even
+    // when the imported document refers back to it.
+    let entry = "IMPORTS <https://example.org/root>";
+    let back = format!("{entry}\n{IMPORTED}");
+    let root = "https://example.org/root";
+    let more = "http://example.org/more";
+    let table = [(root, IMPORTING), (more, back.as_str())];
+    let checked =
+        purrdf_validate::check_rules(entry, None, &table, purrdf_validate::CheckLevel::Stratified)
+            .expect("cyclic table");
+    assert_eq!(checked.imported(), [root, more]);
+    assert_eq!(checked.document().rules().len(), 2);
+    assert_eq!(run(entry, &table).expect("named root"), inferred);
 }
 
 #[test]

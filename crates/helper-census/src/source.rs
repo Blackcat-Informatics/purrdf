@@ -15,8 +15,8 @@
 //! libraries. Their units are marked as not [`Unit::shipping`]. What the walk
 //! never enters:
 //!
-//! * an item or module under a test-only `#[cfg]` (`test`, or an `all(…)` holding
-//!   it) and every `#[test]` function — a test case is not a helper;
+//! * an item or module whose configuration requires `test` and every
+//!   `#[test]` function — a test case is not a helper;
 //! * from a library, binary or build script, a file under a `tests/`, `benches/`
 //!   or `examples/` directory of its package, and from any root a file under
 //!   `generated/` or outside its package, however it is reached.
@@ -54,9 +54,11 @@ const TEST_TARGETS: [(&str, &str); 3] = [
 
 mod inventory;
 mod manifest;
-use inventory::{Discovery, Inventory};
-pub(crate) use inventory::{Disk, Memory, Tree};
+use inventory::Inventory;
+pub(crate) use inventory::{Discovery, Disk, Memory, Tree};
 use manifest::Manifest;
+
+type InspectSource<'a> = dyn FnMut(&str, &syn::File) -> Result<(), Discovery> + 'a;
 
 /// What kind of unit a fingerprinted item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,13 +172,13 @@ pub(crate) struct Workspace {
 impl Workspace {
     /// Walk every package under `crates/` and `bindings/` of `tree`.
     pub(crate) fn walk(tree: &dyn Tree) -> Result<Self, Discovery> {
-        Self::inspect(tree, true, &mut |_, _, _| {})
+        Self::inspect(tree, true, &mut |_, _| Ok(()))
     }
 
     pub(crate) fn inspect(
         tree: &dyn Tree,
         structural: bool,
-        inspect: &mut dyn FnMut(&str, &str, &syn::File),
+        inspect: &mut InspectSource<'_>,
     ) -> Result<Self, Discovery> {
         let mut workspace = Self::default();
         for parent in ["crates", "bindings"] {
@@ -206,7 +208,7 @@ impl Workspace {
         package_dir: &str,
         entries: Vec<(String, bool)>,
         structural: bool,
-        inspect: &mut dyn FnMut(&str, &str, &syn::File),
+        inspect: &mut InspectSource<'_>,
     ) -> Result<(), Discovery> {
         let path = format!("{package_dir}/Cargo.toml");
         let Some(document) = manifest::read(&path, &tree.read_source(&path)?)? else {
@@ -235,7 +237,7 @@ impl Workspace {
         self.counts.reads += parsed.counts.reads;
         self.counts.parses += parsed.counts.parses;
         for (path, source) in parsed.files() {
-            inspect(path, &source.text, &source.syntax);
+            inspect(path, &source.syntax)?;
             if !structural {
                 continue;
             }
@@ -571,11 +573,13 @@ impl Workspace {
         place: &Place<'_>,
         item: &syn::ItemMod,
     ) -> Result<(), Discovery> {
+        let paths = module_paths(place.directory, place.explicit_base, item, place.file)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
         self.define(context, place, &item.ident, &item.attrs, place.module);
         let module = format!("{}::{}", place.module, item.ident);
-        for (child_directory, explicit) in
-            module_paths(place.directory, place.explicit_base, item, place.file)?
-        {
+        for (child_directory, explicit) in paths {
             if let Some((_, items)) = &item.content {
                 let inner = Place {
                     file: place.file,
@@ -1028,40 +1032,24 @@ pub(crate) fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
     }
 }
 
-/// Whether the attributes make an item test-only: `#[test]`, or a `#[cfg]` whose
-/// predicate can only hold under `cfg(test)`.
+/// Whether this is a test or the item's configuration requires `cfg(test)`.
 pub(crate) fn is_test_only(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        if attr.path().is_ident("test") {
-            return true;
-        }
-        if !attr.path().is_ident("cfg") {
+    if attrs.iter().any(|attr| attr.path().is_ident("test")) || helper_census::is_cfg_test(attrs) {
+        return true;
+    }
+    // An unrecognised attribute cannot exempt an item from inspection.
+    // Module discovery reports invalid configuration with its source path.
+    ItemConfig::parse(attrs).is_ok_and(|config| {
+        if config.conditions.is_empty() {
             return false;
         }
-        attr.parse_args::<syn::Meta>()
-            .is_ok_and(|meta| predicate_needs_test(&meta))
+        let guard = Predicate::Group {
+            all: true,
+            terms: config.conditions,
+        };
+        let possible = |test| guard.can_be(true, &mut BTreeMap::from([("test", test)]));
+        !possible(false) && possible(true)
     })
-}
-
-fn predicate_needs_test(meta: &syn::Meta) -> bool {
-    match meta {
-        syn::Meta::Path(_) => helper_census::is_test_predicate(meta),
-        syn::Meta::List(list) => {
-            let Ok(children) = list.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            ) else {
-                return false;
-            };
-            if list.path.is_ident("all") {
-                children.iter().any(predicate_needs_test)
-            } else {
-                list.path.is_ident("any")
-                    && !children.is_empty()
-                    && children.iter().all(predicate_needs_test)
-            }
-        }
-        syn::Meta::NameValue(_) => false,
-    }
 }
 
 type Attributes = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
@@ -1071,13 +1059,18 @@ type Attributes = syn::punctuated::Punctuated<syn::Meta, syn::Token![,]>;
 /// once. Keep the decisions independent of the host running the census.
 #[derive(Clone)]
 enum Predicate {
+    Constant(bool),
     Flag(String),
     Not(Box<Self>),
     Group { all: bool, terms: Vec<Self> },
 }
 
-impl Predicate {
-    fn parse(meta: &syn::Meta) -> syn::Result<Self> {
+impl syn::parse::Parse for Predicate {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(syn::LitBool) {
+            return Ok(Self::Constant(input.parse::<syn::LitBool>()?.value));
+        }
+        let meta = &input.parse::<syn::Meta>()?;
         let Some(name) = meta.path().get_ident() else {
             return Err(syn::Error::new_spanned(
                 meta,
@@ -1100,11 +1093,13 @@ impl Predicate {
                 Ok(Self::Flag(format!("{name}={}", value.value())))
             }
             syn::Meta::List(list) if name == "all" || name == "any" || name == "not" => {
-                let children = list.parse_args_with(Attributes::parse_terminated)?;
+                let children = list.parse_args_with(
+                    syn::punctuated::Punctuated::<Self, syn::Token![,]>::parse_terminated,
+                )?;
                 if name == "not" {
-                    let mut children = children.iter();
+                    let mut children = children.into_iter();
                     if let (Some(child), None) = (children.next(), children.next()) {
-                        return Ok(Self::Not(Box::new(Self::parse(child)?)));
+                        return Ok(Self::Not(Box::new(child)));
                     }
                     return Err(syn::Error::new_spanned(
                         meta,
@@ -1113,19 +1108,19 @@ impl Predicate {
                 }
                 Ok(Self::Group {
                     all: name == "all",
-                    terms: children
-                        .iter()
-                        .map(Self::parse)
-                        .collect::<syn::Result<_>>()?,
+                    terms: children.into_iter().collect(),
                 })
             }
             syn::Meta::List(list) => Ok(Self::Flag(format!("{name}({})", list.tokens))),
         }
     }
+}
 
+impl Predicate {
     /// Return an undecided flag only when no other term settles the result.
     fn evaluate<'a>(&'a self, flags: &BTreeMap<&str, bool>) -> Result<bool, &'a str> {
         match self {
+            Self::Constant(value) => Ok(*value),
             Self::Flag(name) => flags.get(name.as_str()).copied().ok_or(name.as_str()),
             Self::Not(child) => child.evaluate(flags).map(|value| !value),
             Self::Group { all, terms } => {
@@ -1158,12 +1153,20 @@ impl Predicate {
 }
 
 #[derive(Default)]
-struct ModuleChoices {
-    paths: BTreeSet<Option<String>>,
-    explicit: Vec<Predicate>,
+struct ItemConfig {
+    conditions: Vec<Predicate>,
+    explicit: Vec<(String, Predicate)>,
 }
 
-impl ModuleChoices {
+impl ItemConfig {
+    fn parse(attrs: &[syn::Attribute]) -> syn::Result<Self> {
+        let mut config = Self::default();
+        for attr in attrs {
+            config.record(&attr.meta, &mut Vec::new())?;
+        }
+        Ok(config)
+    }
+
     fn record(&mut self, meta: &syn::Meta, enclosing: &mut Vec<Predicate>) -> syn::Result<()> {
         if meta.path().is_ident("path") {
             let syn::Meta::NameValue(pair) = meta else {
@@ -1186,26 +1189,76 @@ impl ModuleChoices {
                 all: true,
                 terms: enclosing.clone(),
             };
-            if when.can_be(true, &mut BTreeMap::new()) {
-                self.paths.insert(Some(text.value()));
-                self.explicit.push(when);
+            self.explicit.push((text.value(), when));
+        } else if let syn::Meta::List(list) = meta {
+            if list.path.is_ident("cfg") {
+                // A conditional cfg only constrains the module when every
+                // enclosing cfg_attr is active.
+                let condition = list.parse_args_with(|input: syn::parse::ParseStream<'_>| {
+                    let predicate = input.parse::<Predicate>()?;
+                    input.parse::<Option<syn::Token![,]>>()?;
+                    Ok(predicate)
+                })?;
+                self.conditions.push(if enclosing.is_empty() {
+                    condition
+                } else {
+                    Predicate::Group {
+                        all: false,
+                        terms: vec![
+                            Predicate::Not(Box::new(Predicate::Group {
+                                all: true,
+                                terms: enclosing.clone(),
+                            })),
+                            condition,
+                        ],
+                    }
+                });
+            } else if list.path.is_ident("cfg_attr") {
+                let (condition, attributes) =
+                    list.parse_args_with(|input: syn::parse::ParseStream<'_>| {
+                        let predicate = input.parse::<Predicate>()?;
+                        input.parse::<syn::Token![,]>()?;
+                        Ok((predicate, Attributes::parse_terminated(input)?))
+                    })?;
+                enclosing.push(condition);
+                for member in attributes {
+                    self.record(&member, enclosing)?;
+                }
+                enclosing.pop();
             }
-        } else if let syn::Meta::List(list) = meta
-            && list.path.is_ident("cfg_attr")
-        {
-            let mut elements = list
-                .parse_args_with(Attributes::parse_terminated)?
-                .into_iter();
-            let Some(first) = elements.next() else {
-                return Err(syn::Error::new_spanned(meta, "empty cfg_attr"));
-            };
-            enclosing.push(Predicate::parse(&first)?);
-            for member in elements {
-                self.record(&member, enclosing)?;
-            }
-            enclosing.pop();
         }
         Ok(())
+    }
+
+    fn paths(self) -> BTreeSet<Option<String>> {
+        let mut paths = BTreeSet::new();
+        if self.explicit.is_empty() && self.conditions.is_empty() {
+            return BTreeSet::from([None]);
+        }
+        let possible = |mut conditions: Vec<Predicate>, choice: Predicate| {
+            conditions.push(choice);
+            Predicate::Group {
+                all: true,
+                terms: conditions,
+            }
+            .can_be(true, &mut BTreeMap::new())
+        };
+        let mut conventional = self.conditions.clone();
+        for (path, when) in self.explicit {
+            if possible(self.conditions.clone(), when.clone()) {
+                paths.insert(Some(path));
+                conventional.push(Predicate::Not(Box::new(when)));
+            }
+        }
+        if (Predicate::Group {
+            all: true,
+            terms: conventional,
+        })
+        .can_be(true, &mut BTreeMap::new())
+        {
+            paths.insert(None);
+        }
+        paths
     }
 }
 
@@ -1218,26 +1271,14 @@ pub(crate) fn module_paths(
     item: &syn::ItemMod,
     file: &str,
 ) -> Result<Vec<(String, bool)>, Discovery> {
-    let mut choices = ModuleChoices::default();
-    for attr in &item.attrs {
-        choices
-            .record(&attr.meta, &mut Vec::new())
-            .map_err(|cause| Discovery::Syntax {
-                path: file.into(),
-                cause,
-            })?;
-    }
-    let explicit = Predicate::Group {
-        all: false,
-        terms: choices.explicit,
-    };
-    if explicit.can_be(false, &mut BTreeMap::new()) {
-        choices.paths.insert(None);
-    }
+    let choices = ItemConfig::parse(&item.attrs).map_err(|cause| Discovery::Syntax {
+        path: file.into(),
+        cause,
+    })?;
     let name = item.ident.to_string();
     let directory = name.strip_prefix("r#").unwrap_or(&name);
     choices
-        .paths
+        .paths()
         .into_iter()
         .map(|path| match path {
             Some(path) => Ok((
@@ -1354,6 +1395,12 @@ mod tests {
         assert!(found.resolve("demo::test_crate::check::probe").is_some());
         assert!(found.resolve("demo::example_crate::demo::probe").is_some());
         for module in [
+            r#"#[cfg_attr(all(false), path="missing.rs")] mod alt;"#,
+            r#"#[cfg_attr(true, path="outer/alt.rs")] mod other;"#,
+            r#"#[cfg(unix)] #[cfg_attr(not(unix), path="missing.rs")] mod alt;"#,
+            r#"#[cfg_attr(unix, path="outer/alt.rs")] #[cfg(unix)] mod other;"#,
+            r#"#[cfg_attr(unix, cfg(false), path="missing.rs")] mod alt;"#,
+            r#"#[cfg(false)] mod missing;"#,
             r#"#[cfg_attr(unix, cfg_attr(not(unix), path="missing.rs"))] mod alt;"#,
             r#"#[cfg_attr(all(unix, target_pointer_width="64"), cfg_attr(not(unix), path="missing.rs"))] mod alt;"#,
             r#"#[cfg_attr(any(unix, windows), cfg_attr(not(any(windows, unix)), path="missing.rs"))] mod alt;"#,
@@ -1381,6 +1428,14 @@ mod tests {
             .insert("crates/example/src/platform.rs".into(), String::new());
         Workspace::walk(&tree).expect("non-Unix module present");
         for (module, expected) in [
+            (
+                r#"#[cfg_attr(all(true),path="missing.rs")] mod alt;"#,
+                "missing.rs",
+            ),
+            (
+                r#"#[cfg(unix)] #[cfg_attr(unix,path="missing.rs")] mod alt;"#,
+                "missing.rs",
+            ),
             (
                 r#"#[cfg_attr(unix, cfg_attr(target_pointer_width="64",path="missing.rs"))] mod platform;"#,
                 "missing.rs",

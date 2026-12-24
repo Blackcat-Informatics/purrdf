@@ -24,6 +24,13 @@ struct Solution<'a> {
     premises: Option<Vec<RowId>>,
 }
 
+/// Only exhaustion can establish that a negated probe has no witness.
+enum ProbeStep<const N: usize> {
+    Row([TermId; N], RowId),
+    Exhausted,
+    Stopped,
+}
+
 /// A resumable indexed probe retains only the current partition and row position.
 struct Probe<'a, const N: usize>
 where
@@ -78,14 +85,22 @@ where
             bound,
         }))
     }
-    fn next(&mut self) -> Option<([TermId; N], RowId)> {
+    fn next(&mut self, charge: &mut dyn FnMut() -> bool) -> ProbeStep<N> {
         loop {
             if let Some((partition, cursor)) = &mut self.cursor
                 && let Some((s, o, id)) = cursor.next()
             {
-                return Some((partition.row(s, o), id));
+                if !charge() {
+                    return ProbeStep::Stopped;
+                }
+                return ProbeStep::Row(partition.row(s, o), id);
             }
-            let partition = self.partitions.next()?;
+            let Some(partition) = self.partitions.next() else {
+                return ProbeStep::Exhausted;
+            };
+            if !charge() {
+                return ProbeStep::Stopped;
+            }
             self.cursor = Some((partition, partition.select(self.bound)));
         }
     }
@@ -164,10 +179,12 @@ where
                     } else {
                         continue;
                     };
-                    while let Some((ids, id)) = probe.next() {
-                        if !charge() {
-                            return Ok(Vec::new());
-                        }
+                    loop {
+                        let (ids, id) = match probe.next(charge) {
+                            ProbeStep::Row(ids, id) => (ids, id),
+                            ProbeStep::Exhausted => break,
+                            ProbeStep::Stopped => return Ok(Vec::new()),
+                        };
                         let [s, p, o] = [ids[0], ids[1], ids[2]]
                             .map(|id| self.codec.try_term(call.model.interner().resolve(id)));
                         let parts = [s?, p?, o?];

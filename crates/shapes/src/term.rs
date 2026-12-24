@@ -1488,6 +1488,50 @@ pub fn term_id_to_native(dataset: &impl ShaclRead, id: TermId) -> Term {
     term_ref_to_native(dataset, dataset.resolve_term(id))
 }
 
+/// Consume an egress cell, admitting nested triples and scope-qualified blank labels.
+pub(crate) fn try_term_value_into_native<S: purrdf_lex::allocation::Admission + ?Sized>(
+    value: TermValue,
+    memory: &mut purrdf_lex::allocation::Memory<'_, S>,
+) -> Result<Term, purrdf_lex::allocation::StorageError> {
+    use ::purrdf_rdf::blank_label::{LabelAlphabet, encode_blank_label_with_memory};
+    use purrdf_core::OwnedTermFoldError;
+
+    value
+        .try_fold_owned_with_memory(
+            |leaf, memory| match leaf {
+                TermValue::Blank { label, scope } => {
+                    let qualified = encode_blank_label_with_memory(
+                        &label,
+                        scope,
+                        LabelAlphabet::Unconstrained,
+                        memory,
+                    )?;
+                    Ok(Term::BlankNode(match qualified {
+                        std::borrow::Cow::Borrowed(_) => label,
+                        std::borrow::Cow::Owned(text) => text,
+                    }))
+                }
+                // IRIs and literals transfer their buffers without allocating.
+                TermValue::Iri(_) | TermValue::Literal { .. } => Ok(term_value_into_native(leaf)),
+                TermValue::Triple { .. } => {
+                    unreachable!("the owned fold visits only atomic leaves")
+                }
+            },
+            |subject, predicate, object, memory| {
+                let Term::NamedNode(predicate) = predicate else {
+                    unreachable!("an aggregate operand retains its IRI predicate")
+                };
+                memory
+                    .boxed(Triple::new(subject, predicate, object))
+                    .map(Term::Triple)
+            },
+            memory,
+        )
+        .map_err(|error| match error {
+            OwnedTermFoldError::Visitor(cause) | OwnedTermFoldError::Storage(cause) => cause,
+        })
+}
+
 /// Consume an egress cell, moving the lexical buffers of atomic terms.
 pub(crate) fn term_value_into_native(value: TermValue) -> Term {
     match value {

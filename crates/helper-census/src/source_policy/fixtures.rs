@@ -147,12 +147,23 @@ fn buffers() -> Result<bool, String> {
         .all(|name| findings.iter().any(|line| line.contains(name))))
 }
 
-fn registry() -> Result<bool, String> {
+fn registry() -> Result<bool, Box<dyn std::error::Error>> {
     let source = r#"
         macro_rules! hash { ($h:ident) => { $h.update(b"raw/v1"); /* $h.update(b"false/v2"); */ } }
         const TAG: Domain=Domain::new(b"record/v1");
         const OTHER: Domain=Domain::new("record/v1/sub".as_bytes());
         const SAME: Domain=Domain::new(br"record/v1");
+        impl Sample {
+            #[cfg(all(test, true))] const ORACLE: Domain=Domain::new(b"record/v1");
+            #[cfg(test)] probe!(h.update(b"test/v3"));
+            #[cfg(any(test, true))] const ACTIVE: Domain=Domain::new(b"active/v1");
+        }
+        trait Label {
+            #[cfg_attr(true, cfg(test))] const FAKE: Domain=Domain::new(b"record/v1");
+            #[cfg(test)] fn check() { h.update(b"test/v4"); }
+            #[cfg(test)] probe!(h.update(b"test/v5"));
+            const DEFAULT: Domain=Domain::new(b"default/v1");
+        }
         pub const RDFS_DOMAIN: &str="http://example.org/domain";
         fn a(h: &mut H){ h.update(TAG.as_bytes()); }
         fn b(h: &mut H){ frame(h,TAG.as_bytes()); h.update(b"\x72aw/v3"); }
@@ -165,25 +176,18 @@ fn registry() -> Result<bool, String> {
     let path = "crates/example/src/lib.rs";
     let mut registry = domains::Domains::default();
     let mut failures = Vec::new();
-    registry.scan(
-        path,
-        &syn::parse_file(source).map_err(|e| e.to_string())?,
-        &mut failures,
-    );
+    registry.scan(path, &syn::parse_file(source)?)?;
     registry.scan(
         "crates/example/src/golden.rs",
-        &syn::parse_file(r#"fn test(){ h.update(b"test/v2"); }"#).map_err(|e| e.to_string())?,
-        &mut failures,
-    );
+        &syn::parse_file(r#"fn test(){ h.update(b"test/v2"); }"#)?,
+    )?;
     for (name, constant) in [("test_support", "TEST_ONLY"), ("production", "LIVE")] {
         registry.scan(
             &format!("crates/example/src/{name}.rs"),
             &syn::parse_file(&format!(
                 r#"const {constant}: Domain=Domain::new(b"extra/v1");"#
-            ))
-            .map_err(|e| e.to_string())?,
-            &mut failures,
-        );
+            ))?,
+        )?;
     }
     let mut hits = Vec::new();
     let table = registry.collect_hits(true, false, &mut hits, &mut failures)?;
@@ -194,6 +198,10 @@ fn registry() -> Result<bool, String> {
         && registry.matched(path, domains::SHARED, "TAG")
         && table.contains("record/v1/sub")
         && table.contains("LIVE")
+        && table.contains("ACTIVE")
+        && table.contains("DEFAULT")
+        && !table.contains("ORACLE")
+        && !table.contains("FAKE")
         && !table.contains("TEST_ONLY")
         && !failures.iter().any(|line| line.contains("test_support"))
         && failures.iter().any(|line| line.contains("duplicate"))
@@ -222,7 +230,7 @@ fn includes() -> Result<bool, String> {
         && findings[2].contains("foreign"))
 }
 
-fn generated() -> Result<bool, String> {
+fn generated() -> Result<bool, Box<dyn std::error::Error>> {
     let ledger = ledger::parse("job = []")?;
     let mut policy = super::Policy {
         selected: BTreeSet::from(super::RULES),
@@ -256,16 +264,17 @@ fn generated() -> Result<bool, String> {
     }
     tree.files
         .insert("crates/fixture/src/gen.rs".into(), "fn unfinished(".into());
-    Ok(policy
-        .extra(&tree, "", &mut workspace)
-        .is_err_and(|error| error.contains("crates/fixture/src/gen.rs")))
+    Ok(matches!(
+        policy.extra(&tree, "", &mut workspace),
+        Err(crate::source::Discovery::Syntax { path, .. }) if path == "crates/fixture/src/gen.rs"
+    ))
 }
 
 pub(crate) fn cases() -> Vec<(&'static str, bool)> {
     [
         (
             "untracked build output outside the selected source scopes",
-            generated(),
+            generated().map_err(|error| error.to_string()),
         ),
         (
             "scanner boundaries and shared resolver aliases",
@@ -277,7 +286,7 @@ pub(crate) fn cases() -> Vec<(&'static str, bool)> {
         ),
         (
             "domain registry literals, prefixes and target exclusions",
-            registry(),
+            registry().map_err(|error| error.to_string()),
         ),
         (
             "path includes stay inside their declaring crate",
