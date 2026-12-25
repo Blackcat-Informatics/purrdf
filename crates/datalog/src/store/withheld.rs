@@ -19,7 +19,8 @@ use super::{
 /// The owner of facts a store asserts without holding their rows.
 ///
 /// Both answers are fixed for the lifetime of the store, and may also cover facts and
-/// terms the store does hold.
+/// terms the store does hold. A fact the owner covers must not be retracted from the
+/// store: a term reclaimed after such a retraction is counted as still withheld.
 pub trait WithheldFacts<const N: usize = 4>: fmt::Debug + Send + Sync {
     /// Whether the fact with exactly these surfaces is asserted.
     fn contains_row(&self, terms: [&str; N]) -> bool;
