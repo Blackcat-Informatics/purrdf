@@ -1759,10 +1759,37 @@ fn resident_head_copy_refuses_under_the_shared_operation_grant() {
     );
 }
 
+/// One sealed layer of default-graph rows, in blocks large enough to hold a
+/// run of them.
+fn row_layer(
+    rows: &[purrdf_core::QuadValues],
+    metadata: SegmentedLayerMetadata,
+) -> Arc<SegmentedLayer> {
+    let mut builder = SegmentedBuilder::new(
+        SegmentedBuildLimits::new(16_384, 1_000_000, 16_384, 4096, 64).unwrap(),
+    )
+    .unwrap();
+    builder
+        .intern_batch(&[TermValue::iri("urn:unused")], |_, _| {})
+        .unwrap();
+    for row in rows {
+        let mut ids = Vec::new();
+        let values = [row.s.clone(), row.p.clone(), row.o.clone()];
+        builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
+        let [s, p, o] = ids[..] else { unreachable!() };
+        builder
+            .push_quad(purrdf_core::QuadIds { s, p, o, g: None })
+            .unwrap();
+    }
+    let image = builder.seal().unwrap();
+    let provider = Arc::new(image.provider());
+    Arc::new(SegmentedLayer::new(provider, image.receipt().clone(), metadata).unwrap())
+}
+
 /// An estimate that is too high refuses a query that fits its ceiling, so an
 /// estimate is the scan's row count, except that a single source's `Exact`
-/// statistic is taken without reading rows. The ranking estimate never falls
-/// below the scan and, over removed rows, is read from the statistics. A single
+/// statistic is taken without reading rows. The ranking estimate is read from the
+/// statistics and resident removals, and may be above or below the scan. A single
 /// source's join domain does not move with what was read; a layered stack's is
 /// the terms it has addressed.
 fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() {
@@ -1829,35 +1856,14 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
         let rows: Vec<_> = (0..total)
             .map(|index| statement(&format!("urn:s:{index}"), "urn:b", None))
             .collect();
-        let layer = |rows: &[purrdf_core::QuadValues], metadata| {
-            let mut builder = SegmentedBuilder::new(
-                SegmentedBuildLimits::new(16_384, 1_000_000, 16_384, 4096, 64).unwrap(),
-            )
-            .unwrap();
-            builder
-                .intern_batch(&[TermValue::iri("urn:unused")], |_, _| {})
-                .unwrap();
-            for row in rows {
-                let mut ids = Vec::new();
-                let values = [row.s.clone(), row.p.clone(), row.o.clone()];
-                builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
-                let [s, p, o] = ids[..] else { unreachable!() };
-                builder
-                    .push_quad(purrdf_core::QuadIds { s, p, o, g: None })
-                    .unwrap();
-            }
-            let image = builder.seal().unwrap();
-            let provider = Arc::new(image.provider());
-            Arc::new(SegmentedLayer::new(provider, image.receipt().clone(), metadata).unwrap())
-        };
         let removals = removal_carrier(&rows[..total - 10]);
         let grant = SegmentedReadLimits::new(64_000_000, 64, 1_000_000, 1_000_000_000, 4);
         let mut stack = SegmentedStack::default();
         stack
             .publish(
                 vec![
-                    layer(&rows, SegmentedLayerMetadata::default()),
-                    layer(
+                    row_layer(&rows, SegmentedLayerMetadata::default()),
+                    row_layer(
                         &[],
                         SegmentedLayerMetadata::new(Some(removals), None).unwrap(),
                     ),
@@ -1878,10 +1884,9 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
             evidence.request_count()
         };
         let before = requests();
-        assert_eq!(
-            view.ranking_estimate(None, Some(p), None, GraphMatch::Any),
-            total as u64
-        );
+        for graph in [GraphMatch::Any, GraphMatch::Default] {
+            assert_eq!(view.ranking_estimate(None, Some(p), None, graph), 10);
+        }
         let spent = requests() - before;
         assert_eq!(
             view.cardinality_estimate(None, Some(p), None, GraphMatch::Any),
@@ -1897,6 +1902,46 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
         "the ranking estimate took {small} then {large} requests"
     );
 
+    // The ranking figure is the header sum less the removals: a row two layers
+    // hold is counted twice, rows that differ between layers are all counted, a
+    // row removed and written again is counted once, and a removal of an absent
+    // row still subtracts, to no less than zero.
+    let layered = |layers: &[(std::ops::Range<usize>, std::ops::Range<usize>)]| {
+        let rows = |range: std::ops::Range<usize>| -> Vec<_> {
+            range
+                .map(|index| statement(&format!("urn:s:{index}"), "urn:b", None))
+                .collect()
+        };
+        let layers = layers
+            .iter()
+            .map(|(added, removed)| {
+                let removals =
+                    (!removed.is_empty()).then(|| removal_carrier(&rows(removed.clone())));
+                row_layer(
+                    &rows(added.clone()),
+                    SegmentedLayerMetadata::new(removals, None).unwrap(),
+                )
+            })
+            .collect();
+        let mut stack = SegmentedStack::default();
+        stack.publish(layers, limits()).unwrap();
+        let snapshot = stack.snapshot().unwrap();
+        let view = snapshot.query(limits()).unwrap();
+        let p = view
+            .term_id_by_value(&TermValue::iri("urn:p"))
+            .unwrap()
+            .unwrap();
+        (
+            view.ranking_estimate(None, Some(p), None, GraphMatch::Any),
+            view.cardinality_estimate(None, Some(p), None, GraphMatch::Any),
+        )
+    };
+    assert_eq!(layered(&[(0..30, 0..0), (0..30, 0..0)]), (60, 30));
+    assert_eq!(layered(&[(0..30, 0..0), (30..40, 0..0)]), (40, 40));
+    let rewritten = [(0..30, 0..0), (0..0, 0..30), (0..30, 0..0)];
+    assert_eq!(layered(&rewritten), (30, 30));
+    assert_eq!(layered(&[(0..30, 0..0), (0..0, 100..140)]), (0, 30));
+
     // The same, of the predicate and of a shared object or subject.
     let after_removing = |removed: usize, hub: bool| {
         let rows: Vec<_> = (0..5_000)
@@ -1908,35 +1953,14 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
                 }
             })
             .collect();
-        let layer = |rows: &[purrdf_core::QuadValues], metadata| {
-            let mut builder = SegmentedBuilder::new(
-                SegmentedBuildLimits::new(16_384, 1_000_000, 16_384, 4096, 64).unwrap(),
-            )
-            .unwrap();
-            builder
-                .intern_batch(&[TermValue::iri("urn:unused")], |_, _| {})
-                .unwrap();
-            for row in rows {
-                let mut ids = Vec::new();
-                let values = [row.s.clone(), row.p.clone(), row.o.clone()];
-                builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
-                let [s, p, o] = ids[..] else { unreachable!() };
-                builder
-                    .push_quad(purrdf_core::QuadIds { s, p, o, g: None })
-                    .unwrap();
-            }
-            let image = builder.seal().unwrap();
-            let provider = Arc::new(image.provider());
-            Arc::new(SegmentedLayer::new(provider, image.receipt().clone(), metadata).unwrap())
-        };
         let removals = removal_carrier(&rows[..removed]);
         let grant = SegmentedReadLimits::new(64_000_000, 64, 1_000_000, 1_000_000_000, 4);
         let mut stack = SegmentedStack::default();
         stack
             .publish(
                 vec![
-                    layer(&rows, SegmentedLayerMetadata::default()),
-                    layer(
+                    row_layer(&rows, SegmentedLayerMetadata::default()),
+                    row_layer(
                         &[],
                         SegmentedLayerMetadata::new(Some(removals), None).unwrap(),
                     ),
@@ -2038,7 +2062,6 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
                             estimate >= rows,
                             "{estimate} < {rows} for {s:?} {p:?} {o:?} {g:?}"
                         );
-                        assert!(view.ranking_estimate(s, p, o, g) >= rows);
                         // A layered stack counts its rows. The head alone has
                         // an `Exact` statistic, which counts its annotation
                         // rows.

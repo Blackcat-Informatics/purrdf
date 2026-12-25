@@ -1461,9 +1461,10 @@ pub trait DatasetView {
     /// joins and to forecast an execution nothing is refused by.
     ///
     /// Unlike [`Self::cardinality_estimate`], it never decides whether a query
-    /// runs, so a view may answer from statistics that count rows a scan would
-    /// drop (removed, shadowed or repeated rows) in exchange for reading no
-    /// row. A planner that compares a forecast with a ceiling uses
+    /// runs, so a view may answer from statistics in exchange for reading no
+    /// row. Such a figure may count rows a scan would drop (removed, shadowed
+    /// or repeated rows) or miss rows it would yield: it is a bound in neither
+    /// direction. A planner that compares a forecast with a ceiling uses
     /// [`Self::cardinality_estimate`] instead.
     ///
     /// The default is [`Self::cardinality_estimate`]. A view that overrides

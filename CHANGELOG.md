@@ -11,9 +11,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 ### Added
 
 - `DatasetView` has three methods with default bodies, which change no existing
-  implementation: `ranking_estimate` and `ranking_cost`, which order joins where
-  no forecast is compared with a ceiling, and `join_domain_size`, the term count
-  a join's size is divided by.
+  implementation: `ranking_estimate` and `ranking_cost`, which order joins for
+  an execution with no caller ceiling, and `join_domain_size`, the term count a
+  join's size is divided by.
 - The loss registry lists the `itp` archive codec and the exports of a logical
   unit. `itp` is a syntax codec that carries named graphs, triple terms and
   declared empty graphs, and it adds 29 rows to
@@ -88,14 +88,30 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 - Planning over a `SegmentedStackQuery` reads fewer rows. A single source
   takes an exact statistic as the estimate for an unbound subject, and divides
   a join by the source's dictionary size, not by the terms planning happened
-  to read. A layered stack whose execution has no caller ceiling plans from
-  the header statistics and reads no row for an unbound subject, except for a
-  predicate and object pair without a tracked frequency and an object under an
-  unbound predicate. Those statistics count removed, shadowed, repeated,
-  reifier and annotation rows, so the join order, the forecast and the fuel
-  spent can differ from a counted plan; the answers do not. A layered stack
-  under a caller ceiling, on anything but UDF depth, counts its rows as
-  before, so it refuses no query for the statistics.
+  to read. A join on one source is therefore priced differently, and the least
+  ceiling a query needs can move in either direction: one random case needs 36
+  intermediate cells where it needed 30. A layered stack whose execution has no
+  caller ceiling plans from the header statistics less the removal rows held in
+  memory, and reads no row for an unbound subject, except for a predicate and
+  object pair without a tracked frequency and an object under an unbound
+  predicate. A row that several layers repeat is counted once for each, and
+  shadowed, reifier and annotation rows are counted, so the join order, the
+  forecast, the fuel and the read requests can differ from a counted plan.
+- A plan from header statistics and a counted plan give equal solutions as a
+  multiset. The sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`,
+  `SAMPLE` and `GROUP_CONCAT` may differ between them, and from earlier
+  releases.
+- Where the two plans differ, a small difference in read requests may remain in
+  either direction, and repeated rows can cost more. With 8 cache slots, 1,000
+  rows held by 5 layers joined to 3,000 rows take 2,776,729 read requests in
+  4,096-byte blocks where the counted plan takes 920,444, and in 512-byte
+  blocks exhaust a grant of 4,000,000 that the counted plan fits with
+  2,453,872. A ceiling gives the counted plan.
+- A plan from header statistics is never refused on its forecast: where that
+  forecast passes the intermediate-cell ceiling, the rows are counted and the
+  counted forecast is judged. A layered stack under a caller ceiling, on
+  anything but UDF depth, counts its rows as before, so it refuses no query for
+  the statistics.
 - `TripleRead` estimates a pattern from its index range instead of counting
   rows.
 

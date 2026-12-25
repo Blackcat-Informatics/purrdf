@@ -3962,7 +3962,9 @@ fn named_node_pattern_to_string(nn: &NamedNodePattern) -> String {
 
 /// Which of a view's statement estimates a plan is built from.
 ///
-/// Both give the same answers; they differ in the join order and the forecast.
+/// Both give the same solutions as a multiset, over possibly different join orders:
+/// the sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`, `SAMPLE` and
+/// `GROUP_CONCAT` may differ between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Estimates {
     /// [`DatasetView::cardinality_estimate`], which an admission decision may
@@ -6312,6 +6314,8 @@ mod tests {
         predicates: [TermId; 3],
         measured: Option<[purrdf_core::AccessCost; 3]>,
         cardinalities: Option<[u64; 3]>,
+        /// Per-predicate ranking figures that differ from the counted rows.
+        ranking: Option<[u64; 3]>,
         supplied_statistics: bool,
         statistics_accuracy: purrdf_core::StatisticsAccuracy,
         cacheable_statistics: bool,
@@ -6335,6 +6339,7 @@ mod tests {
                     AccessCost::new(1_000, 1, 64, ReadResidency::NonResident),
                 ]),
                 cardinalities: None,
+                ranking: None,
                 supplied_statistics: false,
                 statistics_accuracy: purrdf_core::StatisticsAccuracy::Exact,
                 cacheable_statistics: false,
@@ -6353,6 +6358,7 @@ mod tests {
                 predicates: self.predicates,
                 measured: self.measured,
                 cardinalities: self.cardinalities,
+                ranking: self.ranking,
                 supplied_statistics: self.supplied_statistics,
                 statistics_accuracy: self.statistics_accuracy,
                 cacheable_statistics: self.cacheable_statistics,
@@ -6445,6 +6451,32 @@ mod tests {
                 .expect("fixture cardinality fits")
         }
 
+        fn ranking_estimate(
+            &self,
+            s: Option<TermId>,
+            p: Option<TermId>,
+            o: Option<TermId>,
+            g: GraphMatch,
+        ) -> u64 {
+            self.ranking
+                .and_then(|rows| {
+                    let index = self.predicates.iter().position(|&id| Some(id) == p)?;
+                    Some(rows[index])
+                })
+                .unwrap_or_else(|| self.cardinality_estimate(s, p, o, g))
+        }
+        fn ranking_cost(
+            &self,
+            pattern: purrdf_core::ProbePattern,
+            plan: &Self::ProbePlan,
+        ) -> purrdf_core::AccessCost {
+            if self.ranking.is_none() {
+                return self.cost(pattern, plan);
+            }
+            purrdf_core::AccessCost::from_cardinality(
+                self.ranking_estimate(pattern.s, pattern.p, pattern.o, pattern.g),
+            )
+        }
         fn cost(
             &self,
             pattern: purrdf_core::ProbePattern,
@@ -7087,6 +7119,35 @@ mod tests {
         )
         .expect("native distinct-domain replay");
         assert_eq!(native, (700, 700));
+    }
+
+    /// A view whose ranking figures order its patterns against their rows keeps
+    /// a separate cached order for each planning mode.
+    #[test]
+    fn cached_orders_are_kept_per_planning_mode() {
+        let graph = skewed_graph(false);
+        let mut view = HostCost::over(&graph, false);
+        view.ranking = Some([1, 500, 2_000]);
+        let compiled = cost_spokes(&graph, 3);
+        let scope = GraphScope::One(GraphMatch::Default);
+        let cache = crate::plan_cache::BoundedOrderCache::default();
+        for (estimates, expected) in [
+            (Estimates::Ranking, [0, 1, 2]),
+            (Estimates::Exact, [2, 1, 0]),
+            (Estimates::Ranking, [0, 1, 2]),
+        ] {
+            let order = plan_or_cached_order(
+                estimates,
+                &compiled,
+                &view,
+                &scope,
+                &[],
+                Some(crate::plan_cache::OrderCacheRef::Bounded(&cache)),
+                &crate::WorkspaceCapability::resident(),
+            )
+            .expect("cached order");
+            assert_eq!(&*order, &expected, "{estimates:?}");
+        }
     }
 
     #[test]

@@ -65,6 +65,13 @@ per-package pages name the exact entry points.
 - **Cached plans and join orders.** `purrdf-sparql-eval` memoizes parsed plans
   and basic-graph-pattern join orders in bounded caches, orders patterns by
   estimated cost, and streams joins.
+- **Planning without counting.** With no caller ceiling, joins over a layered
+  segmented stack are ordered from header statistics less resident removals.
+  Rows that layers repeat are counted once for each and can cost read requests;
+  a ceiling gives the counted plan. The two plans give equal solutions as a
+  multiset, but the sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`,
+  `SAMPLE` and `GROUP_CONCAT` may differ
+  ([details](../crates/sparql-eval/OPTIMIZATIONS.md)).
 - **Deterministic parallel phases.** `purrdf-sparql-eval` and `purrdf-shapes`
   fork row and validation phases over the `purrdf-par` pool with an ordered fold, so results
   keep a deterministic order. `purrdf-hash` creates no threads; BLAKE3

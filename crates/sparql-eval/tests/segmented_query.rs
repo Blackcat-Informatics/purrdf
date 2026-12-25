@@ -3416,3 +3416,230 @@ fn a_removed_predicate_is_admitted_by_its_remaining_rows() {
         .expect("ten remaining rows fit 1,000 intermediate cells");
     assert_eq!(answers, 10);
 }
+
+/// The rows one layer adds and the rows it removes.
+type LayerRows<'a> = (&'a [[String; 3]], &'a [[String; 3]]);
+
+/// A stack with one sealed layer for each entry: the `ex:<s> ex:<p> ex:<o>`
+/// rows the layer adds and the rows it removes from the layers before it.
+fn stack_of(layers: &[LayerRows<'_>]) -> purrdf_core::SegmentedStack {
+    stack_in_blocks(4096, 64, layers)
+}
+
+/// [`stack_of`] with blocks of `bytes` bytes and `records` records.
+fn stack_in_blocks(
+    bytes: u32,
+    records: u32,
+    layers: &[LayerRows<'_>],
+) -> purrdf_core::SegmentedStack {
+    use purrdf_core::{
+        QuadIds, RdfDatasetBuilder, SegmentedBuildLimits, SegmentedBuilder, SegmentedLayer,
+        SegmentedLayerMetadata, SegmentedStack,
+    };
+
+    let terms = |row: &[String; 3]| {
+        row.each_ref()
+            .map(|name| TermValue::iri(format!("http://example.org/{name}")))
+    };
+    let layers = layers
+        .iter()
+        .map(|&(rows, removed)| {
+            let mut builder = SegmentedBuilder::new(
+                SegmentedBuildLimits::new(16_384, 1_000_000, 16_384, bytes, records).unwrap(),
+            )
+            .unwrap();
+            builder
+                .intern_batch(&[TermValue::iri("http://example.org/unused")], |_, _| {})
+                .unwrap();
+            for row in rows {
+                let mut ids = Vec::new();
+                builder
+                    .intern_batch(&terms(row), |_, id| ids.push(id))
+                    .unwrap();
+                let [s, p, o] = ids[..] else { unreachable!() };
+                builder.push_quad(QuadIds { s, p, o, g: None }).unwrap();
+            }
+            let image = builder.seal().unwrap();
+            let removals = (!removed.is_empty()).then(|| {
+                let mut removals = RdfDatasetBuilder::new();
+                for row in removed {
+                    let [s, p, o] = terms(row).map(|value| removals.intern_value(&value).unwrap());
+                    removals.push_quad(s, p, o, None).unwrap();
+                }
+                removals.freeze().unwrap()
+            });
+            Arc::new(
+                SegmentedLayer::new(
+                    Arc::new(image.provider()),
+                    image.receipt().clone(),
+                    SegmentedLayerMetadata::new(removals, None).unwrap(),
+                )
+                .unwrap(),
+            )
+        })
+        .collect();
+    let mut stack = SegmentedStack::default();
+    stack.publish(layers, distinct_object_limits()).unwrap();
+    stack
+}
+
+/// The rows of `query` over `stack` in the order they are returned, or `None`
+/// where a governor stops it.
+fn rows_under(
+    engine: &NativeSparqlEngine,
+    stack: &purrdf_core::SegmentedStack,
+    query: &str,
+    governors: &QueryGovernors,
+) -> Option<Vec<String>> {
+    rows_within(distinct_object_limits(), engine, stack, query, governors)
+}
+
+/// [`rows_under`] with `limits` on what the query may read.
+fn rows_within(
+    limits: SegmentedReadLimits,
+    engine: &NativeSparqlEngine,
+    stack: &purrdf_core::SegmentedStack,
+    query: &str,
+    governors: &QueryGovernors,
+) -> Option<Vec<String>> {
+    let snapshot = stack.snapshot().unwrap();
+    let view = snapshot.query(limits).unwrap();
+    let query = format!("PREFIX ex: <http://example.org/> {query}");
+    let outcome = engine
+        .query_governed_fallible_view(
+            &view,
+            SparqlRequest {
+                query: &query,
+                base_iri: None,
+                substitutions: &[],
+            },
+            &QueryOptions::EMPTY,
+            governors,
+        )
+        .unwrap();
+    let GovernedFallibleOutcome::Complete(answer) = outcome else {
+        return None;
+    };
+    let (_, rows) = support::solutions(answer.result);
+    Some(rows.iter().map(|row| format!("{row:?}")).collect())
+}
+
+/// The header figure counts a row once for each layer that repeats it, so a
+/// forecast made from it refuses nothing. With no ceiling of the caller's, only
+/// a forecast over the counted rows may.
+#[test]
+fn a_forecast_from_header_statistics_refuses_nothing() {
+    let answers = |stack: &purrdf_core::SegmentedStack, governors: &QueryGovernors, query: &str| {
+        rows_under(&NativeSparqlEngine::new(), stack, query, governors).map(|rows| rows.len())
+    };
+    let star = |predicates: usize| {
+        let patterns = (0..predicates)
+            .map(|p| format!("?s{p} ex:p{p} ?o{p} . "))
+            .collect::<Vec<_>>()
+            .concat();
+        format!("SELECT * WHERE {{ {patterns}}}")
+    };
+    let rows = |predicates: usize, subjects: usize| -> Vec<[String; 3]> {
+        (0..predicates)
+            .flat_map(|p| {
+                (0..subjects).map(move |i| [format!("s{i}"), format!("p{p}"), format!("o{i}")])
+            })
+            .collect()
+    };
+
+    // One row for each of 22 predicates, held by eight layers: the header
+    // figures multiply past every cell count, the rows to one solution.
+    let one = rows(22, 1);
+    let repeated = stack_of(&[(one.as_slice(), &[][..]); 8]);
+    assert_eq!(
+        answers(&repeated, &QueryGovernors::METERED, &star(22)),
+        Some(1)
+    );
+    assert_eq!(
+        answers(
+            &repeated,
+            &QueryGovernors::METERED.with_max_intermediate_cells(1),
+            &star(22)
+        ),
+        None,
+        "the counted rows exceed one cell"
+    );
+
+    // Rows a later layer removes do not reach the forecast either.
+    let all = rows(6, 2_000);
+    let removed: Vec<[String; 3]> = all.iter().filter(|[s, ..]| s != "s0").cloned().collect();
+    assert_eq!(
+        answers(
+            &stack_of(&[(&all, &[]), (&[], &removed)]),
+            &QueryGovernors::METERED,
+            &star(6)
+        ),
+        Some(1)
+    );
+    assert_eq!(
+        answers(
+            &stack_of(&[(&all, &[])]),
+            &QueryGovernors::METERED,
+            &star(6)
+        ),
+        None,
+        "the same product over live rows exceeds every cell count"
+    );
+}
+
+/// A plan from header statistics and a plan from counted rows may visit a join
+/// in different orders: the solutions are the same, their sequence need not be.
+#[test]
+fn ranked_and_counted_plans_give_the_same_solutions() {
+    let a: Vec<[String; 3]> = (0..200)
+        .map(|i| {
+            [
+                format!("s{i}"),
+                "a".into(),
+                format!("m{}", (i * 7 + 5) % 200),
+            ]
+        })
+        .collect();
+    let mut rows: Vec<[String; 3]> = (0..300)
+        .map(|i| [format!("m{i}"), "b".into(), format!("y{i}")])
+        .collect();
+    rows.extend(a.iter().cloned());
+    // The later layer repeats `ex:a`, so its header figure is 400 and its rows
+    // are 200, either side of the 300 `ex:b` rows.
+    let stack = stack_of(&[(&rows, &[]), (&a, &[])]);
+    let query = "SELECT ?s ?m ?y WHERE { ?s ex:a ?m . ?m ex:b ?y }";
+    let run = |governors: &QueryGovernors| {
+        rows_under(&NativeSparqlEngine::new(), &stack, query, governors).expect(query)
+    };
+    let mut ranked = run(&QueryGovernors::METERED);
+    let mut counted = run(&QueryGovernors::METERED.with_max_intermediate_cells(1 << 50));
+    assert_ne!(ranked, counted, "the two plans must differ");
+    ranked.sort();
+    counted.sort();
+    assert_eq!(ranked, counted);
+}
+
+/// Rows a later layer removes must not lead a plan to the larger side of a join
+/// and spend a read grant the smaller side fits. Planning this stack from counted
+/// rows takes 233,472 read requests in all.
+#[test]
+fn removed_rows_do_not_spend_the_read_grant() {
+    let a: Vec<[String; 3]> = (0..3_000)
+        .map(|i| [format!("s{i}"), "a".into(), format!("x{i}")])
+        .collect();
+    let mut rows = a.clone();
+    rows.extend((0..2_999).map(|i| {
+        let i = (i * 7919 + 13) % 2_999;
+        [format!("s{i}"), "b".into(), format!("y{i}")]
+    }));
+    // 3,000 `ex:a` rows of which five remain, against 2,999 `ex:b` rows.
+    let stack = stack_in_blocks(512, 8, &[(&rows, &[]), (&[], &a[5..])]);
+    let answers = rows_within(
+        SegmentedReadLimits::new(1_000_000_000, 8, 233_472, 1 << 40, 8),
+        &NativeSparqlEngine::new(),
+        &stack,
+        "SELECT ?s ?x ?y WHERE { ?s ex:a ?x . ?s ex:b ?y }",
+        &QueryGovernors::METERED,
+    );
+    assert_eq!(answers.map(|rows| rows.len()), Some(5));
+}

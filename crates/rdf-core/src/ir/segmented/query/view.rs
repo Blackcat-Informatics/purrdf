@@ -526,6 +526,50 @@ impl SegmentedStackQuery<'_> {
         )
     }
 
+    /// The removal rows matching `pattern`, read from the resident removal
+    /// carriers. The first source has nothing earlier to remove.
+    fn removed_rows(&self, pattern: ProbePattern<GlobalTermId>) -> u64 {
+        (1..self.source_count())
+            .map(|layer| {
+                let origin = if layer == self.sessions.len() {
+                    SegmentedStackSource::HeadRemovals
+                } else {
+                    SegmentedStackSource::Removals(layer)
+                };
+                let Some(removals) = self.resident(origin) else {
+                    return 0;
+                };
+                let Some(local) = self
+                    .translate_resident_pattern(removals, origin, pattern)
+                    .or_else(|error| self.operation.fail(error))
+                    .ok()
+                    .flatten()
+                else {
+                    return 0;
+                };
+                let matches = |row: &QuadIds| {
+                    local.p.is_none_or(|id| row.p == id)
+                        && local.o.is_none_or(|id| row.o == id)
+                        && local.g.matches(row.g)
+                };
+                // With no graph to filter by, the index run is exactly the rows.
+                let quads = if local.g == GraphMatch::Any {
+                    removals.cardinality_estimate(None, local.p, local.o, local.g)
+                } else {
+                    removals
+                        .quads_for_pattern(None, local.p, local.o, local.g)
+                        .count()
+                };
+                let statements = removals
+                    .reifier_quads_in_graph(local.g)
+                    .chain(removals.annotation_quads_in_graph(local.g))
+                    .filter(matches)
+                    .count();
+                (quads + statements) as u64
+            })
+            .fold(0, u64::saturating_add)
+    }
+
     fn visible_at(&self, layer: usize, row: QuadIds<GlobalTermId>, prefix: usize) -> bool {
         if layer > prefix {
             return false;
@@ -1152,10 +1196,15 @@ impl DatasetView for SegmentedStackQuery<'_> {
             .fold(0_u64, |count, _| count.saturating_add(1))
     }
 
-    /// With an unbound subject, the stack's statistic where one exists, and no
-    /// row is read. It counts removed and repeated rows. A bound subject, a
-    /// pattern without a statistic, and an object under an unbound predicate,
-    /// which the statistics do not narrow by, are counted as by
+    /// With an unbound subject, where every source keeps a statistic for the
+    /// pattern: the sum of those figures less the matching removal rows held in
+    /// memory, and no less than zero, so that no row is read. It counts
+    /// shadowed rows and reifier and annotation rows, and counts a row that
+    /// several layers repeat once per layer; a removal of an absent row still
+    /// subtracts. It is a ranking figure and a bound in neither direction. A
+    /// plan under a ceiling does not use it. A bound
+    /// subject, a pattern without a statistic, and an object under an unbound
+    /// predicate, which the statistics do not narrow by, are counted as by
     /// `cardinality_estimate`.
     fn ranking_estimate(
         &self,
@@ -1164,12 +1213,12 @@ impl DatasetView for SegmentedStackQuery<'_> {
         o: Option<Self::Id>,
         g: GraphMatch<Self::Id>,
     ) -> u64 {
+        let pattern = ProbePattern { s, p, o, g };
         if s.is_none()
             && (p.is_some() || o.is_none())
-            && let Some(count) =
-                crate::SnapshotStatistics::pattern(self, ProbePattern { s, p, o, g })
+            && let Some(count) = crate::SnapshotStatistics::pattern(self, pattern)
         {
-            return count.value;
+            return count.value.saturating_sub(self.removed_rows(pattern));
         }
         self.cardinality_estimate(s, p, o, g)
     }
