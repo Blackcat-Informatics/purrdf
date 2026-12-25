@@ -1759,11 +1759,12 @@ fn resident_head_copy_refuses_under_the_shared_operation_grant() {
     );
 }
 
-/// Planning estimates every pattern, and an estimate that is too high refuses a
-/// query that fits its ceiling. No estimate falls below its scan. A single
-/// source's `Exact` statistic is taken without counting rows. Under an
-/// `UpperBound` statistic a scan of up to 4,096 rows is the estimate, and a
-/// longer one leaves the statistic.
+/// An estimate that is too high refuses a query that fits its ceiling, so an
+/// estimate is the scan's row count, except that a single source's `Exact`
+/// statistic is taken without reading rows. The ranking estimate never falls
+/// below the scan and, over removed rows, is read from the statistics. A single
+/// source's join domain does not move with what was read; a layered stack's is
+/// the terms it has addressed.
 fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() {
     use purrdf_core::{
         FallibleDatasetView, GraphMatch, ProbePattern, SegmentedResidentHead, ViewOperationStatus,
@@ -1799,6 +1800,7 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
             };
             evidence.request_count()
         };
+        let domain = view.join_domain_size();
         let before = requests();
         for (p, o) in [(None, None), (Some(p), None), (Some(p), Some(b))] {
             assert_eq!(
@@ -1812,6 +1814,7 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
                 .count(),
             matching
         );
+        assert_eq!(view.join_domain_size(), domain);
         (estimated - before, requests() - estimated)
     };
     let (small, _) = cost(40);
@@ -1821,9 +1824,80 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
         "estimates took {small} then {large} requests; one scan took {scan}"
     );
 
-    // One layer of 5,000 rows and a later layer that removes some of them. The
-    // rows share an object, or one subject where `hub`. The two estimates are of
-    // the predicate, and of that shared term with nothing else bound.
+    // Rows under one predicate, and a later layer that removes all but ten.
+    let ranked = |total: usize| {
+        let rows: Vec<_> = (0..total)
+            .map(|index| statement(&format!("urn:s:{index}"), "urn:b", None))
+            .collect();
+        let layer = |rows: &[purrdf_core::QuadValues], metadata| {
+            let mut builder = SegmentedBuilder::new(
+                SegmentedBuildLimits::new(16_384, 1_000_000, 16_384, 4096, 64).unwrap(),
+            )
+            .unwrap();
+            builder
+                .intern_batch(&[TermValue::iri("urn:unused")], |_, _| {})
+                .unwrap();
+            for row in rows {
+                let mut ids = Vec::new();
+                let values = [row.s.clone(), row.p.clone(), row.o.clone()];
+                builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
+                let [s, p, o] = ids[..] else { unreachable!() };
+                builder
+                    .push_quad(purrdf_core::QuadIds { s, p, o, g: None })
+                    .unwrap();
+            }
+            let image = builder.seal().unwrap();
+            let provider = Arc::new(image.provider());
+            Arc::new(SegmentedLayer::new(provider, image.receipt().clone(), metadata).unwrap())
+        };
+        let removals = removal_carrier(&rows[..total - 10]);
+        let grant = SegmentedReadLimits::new(64_000_000, 64, 1_000_000, 1_000_000_000, 4);
+        let mut stack = SegmentedStack::default();
+        stack
+            .publish(
+                vec![
+                    layer(&rows, SegmentedLayerMetadata::default()),
+                    layer(
+                        &[],
+                        SegmentedLayerMetadata::new(Some(removals), None).unwrap(),
+                    ),
+                ],
+                grant,
+            )
+            .unwrap();
+        let snapshot = stack.snapshot().unwrap();
+        let view = snapshot.query(grant).unwrap();
+        let p = view
+            .term_id_by_value(&TermValue::iri("urn:p"))
+            .unwrap()
+            .unwrap();
+        let requests = || {
+            let ViewOperationStatus::Ready { evidence } = view.operation_status() else {
+                panic!("the query stays ready");
+            };
+            evidence.request_count()
+        };
+        let before = requests();
+        assert_eq!(
+            view.ranking_estimate(None, Some(p), None, GraphMatch::Any),
+            total as u64
+        );
+        let spent = requests() - before;
+        assert_eq!(
+            view.cardinality_estimate(None, Some(p), None, GraphMatch::Any),
+            10
+        );
+        assert_eq!(view.join_domain_size(), view.term_count());
+        spent
+    };
+    // Its requests are for statistics, so they do not follow the rows.
+    let (small, large) = (ranked(500), ranked(5_000));
+    assert!(
+        large < small * 2,
+        "the ranking estimate took {small} then {large} requests"
+    );
+
+    // The same, of the predicate and of a shared object or subject.
     let after_removing = |removed: usize, hub: bool| {
         let rows: Vec<_> = (0..5_000)
             .map(|index| {
@@ -1885,12 +1959,11 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
         [(None, Some(id("urn:p")), None), (s, None, o)]
             .map(|(s, p, o)| view.cardinality_estimate(s, p, o, GraphMatch::Any))
     };
+    // A layered stack counts the rows that remain, however many were removed.
     assert_eq!(after_removing(4_990, false), [10, 10]);
     assert_eq!(after_removing(904, false), [4_096, 4_096]);
-    // 4,097 rows remain, one past the limit. The predicate's statistic counts
-    // all 5,000; a bound subject and an object alone are still counted.
-    assert_eq!(after_removing(903, false), [5_000, 4_097]);
-    assert_eq!(after_removing(903, true), [5_000, 4_097]);
+    assert_eq!(after_removing(903, false), [4_097, 4_097]);
+    assert_eq!(after_removing(903, true), [4_097, 4_097]);
 
     let graph = "urn:estimate:graph";
     let kept = statement("urn:a", "urn:b", Some(graph));
@@ -1965,9 +2038,10 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
                             estimate >= rows,
                             "{estimate} < {rows} for {s:?} {p:?} {o:?} {g:?}"
                         );
-                        // Every scan here is within the limit, so a layered
-                        // stack is exact. The head alone has an `Exact`
-                        // statistic, which counts its annotation rows.
+                        assert!(view.ranking_estimate(s, p, o, g) >= rows);
+                        // A layered stack counts its rows. The head alone has
+                        // an `Exact` statistic, which counts its annotation
+                        // rows.
                         if sealed || s.is_some() || (p.is_none() && o.is_some()) {
                             assert_eq!(estimate, rows, "{s:?} {p:?} {o:?} {g:?}");
                         }
@@ -1991,6 +2065,38 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
         }
         view.check_ready().unwrap();
     }
+
+    // A pair whose frequency the statistics do not keep, and an object under an
+    // unbound predicate, are counted on one sealed source too.
+    let mut single = SegmentedStack::default();
+    single
+        .publish(
+            vec![statement_layer(
+                [&asserted, &[], &[]],
+                SegmentedLayerMetadata::default(),
+            )],
+            limits(),
+        )
+        .unwrap();
+    let snapshot = single.snapshot().unwrap();
+    let view = snapshot.query(limits()).unwrap();
+    let id = |value: &str| {
+        view.term_id_by_value(&TermValue::iri(value))
+            .unwrap()
+            .unwrap()
+    };
+    let (wide, object) = (id("urn:wide"), id("urn:v:0"));
+    for (p, o) in [(Some(wide), Some(object)), (None, Some(object))] {
+        assert_eq!(
+            view.cardinality_estimate(None, p, o, GraphMatch::Any),
+            1,
+            "{p:?} {o:?}"
+        );
+    }
+    assert_eq!(
+        view.ranking_estimate(None, Some(wide), Some(object), GraphMatch::Any),
+        1
+    );
 }
 
 purrdf_testkit::harness_main!(

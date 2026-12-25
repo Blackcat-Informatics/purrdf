@@ -3039,6 +3039,195 @@ fn authenticated_annotation_ranges_reduce_cold_reads_and_keep_exact_filter() {
     );
 }
 
+/// `ex:s<i> ex:p ex:o<i>` for `n` subjects, every tenth of the range naming
+/// `ex:thing` instead, each statement with a reifier and an `ex:recordedAt`
+/// annotation. A `layered` stack adds a later layer that removes every odd
+/// statement and repeats every fourth one with its reifier and annotation.
+fn annotated_stack(n: usize, layered: bool) -> purrdf_core::SegmentedStack {
+    use purrdf_core::{
+        QuadIds, RdfDatasetBuilder, SegmentedBuildLimits, SegmentedBuilder, SegmentedLayer,
+        SegmentedLayerMetadata, SegmentedStack,
+    };
+
+    let iri = |name: String| TermValue::iri(format!("http://example.org/{name}"));
+    let row = |i: usize| {
+        let object = if i.is_multiple_of(n / 10) {
+            "thing".into()
+        } else {
+            format!("o{i}")
+        };
+        [iri(format!("s{i}")), iri("p".into()), iri(object)]
+    };
+    let layer = |keep: &dyn Fn(usize) -> bool, metadata| {
+        let mut builder = SegmentedBuilder::new(
+            SegmentedBuildLimits::new(200_000, 20_000_000, 200_000, 4096, 64).unwrap(),
+        )
+        .unwrap();
+        for i in (0..n).filter(|&i| keep(i)) {
+            let [s, p, o] = row(i);
+            let triple = TermValue::Triple {
+                s: s.clone().into(),
+                p: p.clone().into(),
+                o: o.clone().into(),
+            };
+            let values = [
+                s,
+                p,
+                o,
+                triple,
+                iri(format!("c{i}")),
+                iri("recordedAt".into()),
+                TermValue::simple_literal(format!("{i:08}")),
+            ];
+            let mut ids = Vec::new();
+            builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
+            let [s, p, o, target, c, at, time] = ids[..] else {
+                unreachable!()
+            };
+            builder.push_quad(QuadIds { s, p, o, g: None }).unwrap();
+            builder.push_reifier(c, target, None).unwrap();
+            builder
+                .push_annotation(QuadIds {
+                    s: c,
+                    p: at,
+                    o: time,
+                    g: None,
+                })
+                .unwrap();
+        }
+        let image = builder.seal().unwrap();
+        Arc::new(
+            SegmentedLayer::new(
+                Arc::new(image.provider()),
+                image.receipt().clone(),
+                metadata,
+            )
+            .unwrap(),
+        )
+    };
+    let mut layers = vec![layer(&|_| true, SegmentedLayerMetadata::default())];
+    if layered {
+        let mut removals = RdfDatasetBuilder::new();
+        for i in (1..n).step_by(2) {
+            let [s, p, o] = row(i).map(|value| removals.intern_value(&value).unwrap());
+            removals.push_quad(s, p, o, None).unwrap();
+        }
+        let removals = removals.freeze().unwrap();
+        layers.push(layer(
+            &|i| i % 4 == 0,
+            SegmentedLayerMetadata::new(Some(removals), None).unwrap(),
+        ));
+    }
+    let mut stack = SegmentedStack::default();
+    stack.publish(layers, annotated_limits()).unwrap();
+    stack
+}
+
+fn annotated_limits() -> SegmentedReadLimits {
+    SegmentedReadLimits::new(1_000_000_000, 100_000, 10_000_000, 1 << 40, 8)
+}
+
+/// The sorted answers of `query` over `stack` and the requests the run spent, or
+/// `None` where an intermediate-cell ceiling refuses it.
+fn annotated_answers(
+    stack: &purrdf_core::SegmentedStack,
+    query: &str,
+    cells: Option<u64>,
+) -> Option<(Vec<String>, usize)> {
+    let snapshot = stack.snapshot().unwrap();
+    let view = snapshot.query(annotated_limits()).unwrap();
+    let query = format!(
+        "PREFIX ex: <http://example.org/> \
+         PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> {query}"
+    );
+    let governors = cells.map_or(QueryGovernors::UNBOUNDED, |cells| {
+        QueryGovernors::METERED.with_max_intermediate_cells(cells)
+    });
+    let outcome = NativeSparqlEngine::new()
+        .query_governed_fallible_view(
+            &view,
+            SparqlRequest {
+                query: &query,
+                base_iri: None,
+                substitutions: &[],
+            },
+            &QueryOptions::EMPTY,
+            &governors,
+        )
+        .unwrap();
+    let GovernedFallibleOutcome::Complete(answer) = outcome else {
+        return None;
+    };
+    let requests = answer.evidence.view.request_count();
+    let mut rows: Vec<_> = support::solutions(answer.result)
+        .1
+        .iter()
+        .map(|row| format!("{row:?}"))
+        .collect();
+    rows.sort();
+    Some((rows, requests))
+}
+
+const LATEST: &str = "SELECT ?s WHERE { VALUES ?e { ex:thing } ?s ?p ?e . \
+    OPTIONAL { ?c rdf:reifies <<( ?s ?p ?e )>> . ?c ex:recordedAt ?t } } ORDER BY DESC(?t)";
+
+/// A join on one source is forecast over the source's terms, not over the terms
+/// planning happened to read, so it stays within a ceiling its rows fit.
+#[test]
+fn joins_on_one_source_are_admitted_under_a_ceiling_their_rows_fit() {
+    let stack = annotated_stack(5_000, false);
+    for (query, expected) in [
+        (LATEST, 10),
+        (
+            "SELECT ?s ?o ?z WHERE { VALUES ?s { ex:s1 ex:s2 } OPTIONAL { ?s ?p ?o . ?o ?q ?z } }",
+            2,
+        ),
+        ("SELECT ?s ?o ?z WHERE { ?s ?p ?o . ?o ?q ?z }", 0),
+    ] {
+        let (rows, _) = annotated_answers(&stack, query, Some(100_000)).expect(query);
+        assert_eq!(rows.len(), expected, "{query}");
+    }
+}
+
+/// Under a ceiling a layered stack is planned from counted rows. The join below
+/// fits in 46,911 cells; a plan from the header statistics, or from a count cut
+/// short, would need more and refuse it.
+#[test]
+fn a_ceiling_over_a_layered_stack_is_judged_by_counted_rows() {
+    let stack = annotated_stack(10_000, true);
+    let query = "SELECT ?s ?o WHERE { ?s ?q ex:thing . ?s ex:p ?o }";
+    let (rows, _) = annotated_answers(&stack, query, Some(46_911)).expect("the join fits");
+    assert_eq!(rows.len(), 10);
+    assert_eq!(annotated_answers(&stack, query, Some(46_910)), None);
+    assert_eq!(
+        annotated_answers(&stack, query, None).map(|(unbounded, _)| unbounded),
+        Some(rows)
+    );
+}
+
+/// Without a ceiling a layered stack plans from its statistics, so planning does
+/// not count the rows a join only probes. The requests are those of the whole
+/// run, evaluation included: they grow with the index blocks the probes read,
+/// and counting adds every block of the predicate.
+#[test]
+fn planning_a_layered_stack_without_a_ceiling_does_not_count_rows() {
+    let query = "SELECT ?s ?o WHERE { ex:s0 ex:p ?x . ?s ex:p ?x . ?s ex:p ?o }";
+    let run = |n: usize| {
+        let stack = annotated_stack(n, true);
+        let (rows, requests) = annotated_answers(&stack, query, None).expect("no ceiling");
+        let (under, counted) =
+            annotated_answers(&stack, query, Some(1 << 50)).expect("a ceiling nothing meets");
+        assert_eq!(rows, under);
+        assert_eq!(rows.len(), 10);
+        (requests, counted)
+    };
+    let ((small, _), (large, counted)) = (run(1_000), run(8_000));
+    assert!(
+        large < small * 4 && large * 4 < counted,
+        "eight times the statements took {small} then {large} requests; counting takes {counted}"
+    );
+}
+
 /// One sealed layer of plain statements: `ex:s<i> ex:name ex:o<i>` for 4,000
 /// subjects, each with its own object, and `ex:s<i> ex:dept ex:d<i%8>` for one
 /// subject in four. The layer keeps no frequency for most `ex:name` objects.

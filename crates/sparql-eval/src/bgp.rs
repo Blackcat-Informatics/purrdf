@@ -1039,6 +1039,7 @@ fn prepare_compiled_bgp<D: DatasetView + Sync>(
         order
     } else {
         plan_or_cached_order(
+            ctx.estimates(),
             compiled,
             ctx.dataset,
             &scope,
@@ -1508,6 +1509,7 @@ const COST_DP_MAX_PATTERNS: usize = 8;
 /// a hit the cached order's length is asserted against `compiled` so a (vanishingly
 /// unlikely) shape-key collision re-plans rather than indexing out of bounds.
 fn plan_or_cached_order<D: DatasetView>(
+    estimates: Estimates,
     compiled: &[CompiledPattern<D::Id>],
     dataset: &D,
     scope: &GraphScope<D::Id>,
@@ -1524,7 +1526,9 @@ fn plan_or_cached_order<D: DatasetView>(
     }
     let Some(cache) = cache else {
         return BgpOrder::from_admitted(
-            cost_based_order_from_admitted(compiled, dataset, scope, initial, workspace)?,
+            cost_based_order_from_admitted(
+                estimates, compiled, dataset, scope, initial, workspace,
+            )?,
             workspace,
         );
     };
@@ -1533,7 +1537,11 @@ fn plan_or_cached_order<D: DatasetView>(
         purrdf_hash::fixed::hash_one(&(snapshot, statistics.source(), statistics.fingerprint()))
     });
     let key = (
-        snapshot,
+        match estimates {
+            Estimates::Exact => snapshot,
+            // A ranked order is never replayed under a ceiling.
+            Estimates::Ranking => purrdf_hash::fixed::hash_one(&(snapshot, true)),
+        },
         bgp_shape_key_seeded_admitted(compiled, scope, initial, workspace)?,
     );
     use crate::plan_cache::OrderCacheRef;
@@ -1556,7 +1564,7 @@ fn plan_or_cached_order<D: DatasetView>(
         return Ok(order);
     }
     let order = BgpOrder::from_admitted(
-        cost_based_order_from_admitted(compiled, dataset, scope, initial, workspace)?,
+        cost_based_order_from_admitted(estimates, compiled, dataset, scope, initial, workspace)?,
         workspace,
     )?;
     match cache {
@@ -1756,6 +1764,7 @@ fn cost_based_order_from<D: DatasetView>(
     initial: &[bool],
 ) -> Vec<usize> {
     cost_based_order_from_admitted(
+        Estimates::Exact,
         compiled,
         dataset,
         scope,
@@ -1768,16 +1777,20 @@ fn cost_based_order_from<D: DatasetView>(
 }
 
 fn cost_based_order_from_admitted<D: DatasetView>(
+    estimates: Estimates,
     compiled: &[CompiledPattern<D::Id>],
     dataset: &D,
     scope: &GraphScope<D::Id>,
     initial: &[bool],
     workspace: &crate::WorkspaceCapability,
 ) -> Result<AdmittedVec<usize>, EvalError> {
-    cost_based_order_captured(compiled, dataset, scope, initial, None, workspace)
+    cost_based_order_captured(
+        estimates, compiled, dataset, scope, initial, None, workspace,
+    )
 }
 
 fn cost_based_order_captured<D: DatasetView>(
+    estimates: Estimates,
     compiled: &[CompiledPattern<D::Id>],
     dataset: &D,
     scope: &GraphScope<D::Id>,
@@ -1793,7 +1806,7 @@ fn cost_based_order_captured<D: DatasetView>(
         }
         return Ok(order);
     }
-    let base = cost_base_captured(compiled, dataset, scope, inputs, workspace)?;
+    let base = cost_base_captured(estimates, compiled, dataset, scope, inputs, workspace)?;
     let domains = pattern_domains(
         compiled,
         dataset,
@@ -1801,7 +1814,7 @@ fn cost_based_order_captured<D: DatasetView>(
         base.iter().map(|cost| cost.rows),
         workspace,
     )?;
-    let terms = dataset.term_count().max(1) as f64;
+    let terms = dataset.join_domain_size().max(1) as f64;
     let columns = cost_columns(compiled, workspace)?;
     if n <= COST_DP_MAX_PATTERNS {
         cost_order_dp_costs_from(
@@ -1827,6 +1840,7 @@ fn cost_based_order_captured<D: DatasetView>(
 }
 
 fn cardinality_base<D: DatasetView>(
+    estimates: Estimates,
     compiled: &[CompiledPattern<D::Id>],
     dataset: &D,
     scope: &GraphScope<D::Id>,
@@ -1834,7 +1848,7 @@ fn cardinality_base<D: DatasetView>(
 ) -> Result<AdmittedVec<f64>, EvalError> {
     let mut base = AdmittedVec::with_capacity(compiled.len(), workspace)?;
     for pattern in compiled {
-        base.push_reserved(base_cardinality(dataset, pattern, scope) as f64);
+        base.push_reserved(base_cardinality(estimates, dataset, pattern, scope) as f64);
     }
     Ok(base)
 }
@@ -2059,10 +2073,11 @@ fn cost_base<D: DatasetView>(
     scope: &GraphScope<D::Id>,
     workspace: &crate::WorkspaceCapability,
 ) -> Result<AdmittedVec<PatternCost>, EvalError> {
-    cost_base_captured(compiled, dataset, scope, None, workspace)
+    cost_base_captured(Estimates::Exact, compiled, dataset, scope, None, workspace)
 }
 
 fn cost_base_captured<D: DatasetView>(
+    estimates: Estimates,
     compiled: &[CompiledPattern<D::Id>],
     dataset: &D,
     scope: &GraphScope<D::Id>,
@@ -2080,6 +2095,7 @@ fn cost_base_captured<D: DatasetView>(
         let inputs = inputs.map(|inputs| inputs[index].as_slice());
         let mut graph_index = 0;
         visit_access_costs_captured(
+            estimates,
             pattern,
             dataset,
             scope,
@@ -2092,7 +2108,7 @@ fn cost_base_captured<D: DatasetView>(
                     || {
                         cost.cardinality_fallback().unwrap_or_else(|| {
                             input.map_or_else(
-                                || dataset.cardinality_estimate(s, p, o, probe.g),
+                                || estimates.rows(dataset, s, p, o, probe.g),
                                 |input| input.cardinality,
                             )
                         })
@@ -2137,6 +2153,7 @@ fn cost_base_captured<D: DatasetView>(
 }
 
 fn visit_access_costs<D: DatasetView>(
+    estimates: Estimates,
     pattern: &CompiledPattern<D::Id>,
     dataset: &D,
     scope: &GraphScope<D::Id>,
@@ -2146,10 +2163,11 @@ fn visit_access_costs<D: DatasetView>(
         Option<purrdf_core::StatisticCount>,
     ),
 ) {
-    visit_access_costs_captured(pattern, dataset, scope, None, visit);
+    visit_access_costs_captured(estimates, pattern, dataset, scope, None, visit);
 }
 
 fn visit_access_costs_captured<D: DatasetView>(
+    estimates: Estimates,
     pattern: &CompiledPattern<D::Id>,
     dataset: &D,
     scope: &GraphScope<D::Id>,
@@ -2172,11 +2190,12 @@ fn visit_access_costs_captured<D: DatasetView>(
         let cost = input.map_or_else(
             || {
                 let plan = dataset.probe_plan(s.is_some(), p.is_some(), o.is_some(), g);
-                dataset.cost(probe, &plan)
+                estimates.cost(dataset, probe, &plan)
             },
             |input| input.cost,
         );
-        let statistic = provider_cardinality_captured(dataset, pattern, probe, input.as_ref());
+        let statistic =
+            provider_cardinality_captured(estimates, dataset, pattern, probe, input.as_ref());
         if cost.cardinality_fallback().is_some()
             && let Some(count) = statistic
         {
@@ -2203,7 +2222,7 @@ fn visit_access_costs_captured<D: DatasetView>(
         } else {
             let ordinary = cost.cardinality_fallback().unwrap_or_else(|| {
                 input.map_or_else(
-                    || dataset.cardinality_estimate(s, p, o, g),
+                    || estimates.rows(dataset, s, p, o, g),
                     |input| input.cardinality,
                 )
             });
@@ -2239,6 +2258,7 @@ pub(crate) fn visit_shape_cost<D: DatasetView + Sync>(
         })?;
     match pattern {
         Some(pattern) => visit_access_costs(
+            ctx.estimates(),
             &pattern,
             ctx.dataset,
             &ctx.active_dataset.scope_for(ctx.active_graph),
@@ -2279,14 +2299,16 @@ fn cardinality_cost_base(base: &[f64]) -> Vec<PatternCost> {
 /// quoted-triple position is treated as unconstrained — a conservative over-estimate,
 /// safe by the multiset invariant. For a FROM/USING merge, sum the per-graph estimates.
 fn base_cardinality<D: DatasetView>(
+    estimates: Estimates,
     dataset: &D,
     cp: &CompiledPattern<D::Id>,
     scope: &GraphScope<D::Id>,
 ) -> u64 {
-    base_cardinality_captured(dataset, cp, scope, None)
+    base_cardinality_captured(estimates, dataset, cp, scope, None)
 }
 
 fn base_cardinality_captured<D: DatasetView>(
+    estimates: Estimates,
     dataset: &D,
     cp: &CompiledPattern<D::Id>,
     scope: &GraphScope<D::Id>,
@@ -2301,12 +2323,12 @@ fn base_cardinality_captured<D: DatasetView>(
         let input = inputs.map(|inputs| &inputs[graph_index]);
         graph_index += 1;
         debug_assert!(input.is_none_or(|input| input.graph == g));
-        if let Some(count) = provider_cardinality_captured(dataset, cp, probe, input) {
+        if let Some(count) = provider_cardinality_captured(estimates, dataset, cp, probe, input) {
             return count.value;
         }
         input
             .map_or_else(
-                || dataset.cardinality_estimate(s, p, o, g),
+                || estimates.rows(dataset, s, p, o, g),
                 |input| input.cardinality,
             )
             .saturating_add(
@@ -2335,14 +2357,16 @@ fn base_cardinality_captured<D: DatasetView>(
 /// Structural statistics preserve native component-range estimates and include
 /// all three RDF streams on backends without those physical ranges.
 fn provider_cardinality<D: DatasetView>(
+    estimates: Estimates,
     dataset: &D,
     pattern: &CompiledPattern<D::Id>,
     probe: purrdf_core::ProbePattern<D::Id>,
 ) -> Option<purrdf_core::StatisticCount> {
-    provider_cardinality_captured(dataset, pattern, probe, None)
+    provider_cardinality_captured(estimates, dataset, pattern, probe, None)
 }
 
 fn provider_cardinality_captured<D: DatasetView>(
+    estimates: Estimates,
     dataset: &D,
     pattern: &CompiledPattern<D::Id>,
     probe: purrdf_core::ProbePattern<D::Id>,
@@ -2354,7 +2378,7 @@ fn provider_cardinality_captured<D: DatasetView>(
         let mut count = statistics.structural_pattern(probe, components)?;
         if dataset.statement_indexes().reifier_components {
             let ordinary = input.map_or_else(
-                || dataset.cardinality_estimate(probe.s, probe.p, probe.o, probe.g),
+                || estimates.rows(dataset, probe.s, probe.p, probe.o, probe.g),
                 |input| input.cardinality,
             );
             // A source can index reifiers without a combined statement estimate.
@@ -2372,7 +2396,7 @@ fn provider_cardinality_captured<D: DatasetView>(
         && dataset.statement_indexes() == purrdf_core::StatementIndexSupport::INDEXED
     {
         let ordinary = input.map_or_else(
-            || dataset.cardinality_estimate(probe.s, probe.p, probe.o, probe.g),
+            || estimates.rows(dataset, probe.s, probe.p, probe.o, probe.g),
             |input| input.cardinality,
         );
         if let Some(statements) = input.map_or_else(
@@ -3936,6 +3960,64 @@ fn named_node_pattern_to_string(nn: &NamedNodePattern) -> String {
     out
 }
 
+/// Which of a view's statement estimates a plan is built from.
+///
+/// Both give the same answers; they differ in the join order and the forecast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Estimates {
+    /// [`DatasetView::cardinality_estimate`], which an admission decision may
+    /// compare against a ceiling.
+    Exact,
+    /// [`DatasetView::ranking_estimate`], for an execution with no ceiling for
+    /// a forecast to be compared against.
+    Ranking,
+}
+
+impl Estimates {
+    /// The estimates an execution under `state` plans from: [`Self::Exact`] when
+    /// the caller set a ceiling on anything a join order can change, because a
+    /// different order then changes what is refused or where execution stops.
+    /// UDF depth is left out: it always carries a default and follows the
+    /// query, not the order.
+    pub(crate) fn for_state(state: Option<&crate::governor::GovernorState>) -> Self {
+        let ceiling = state.is_some_and(|state| {
+            purrdf_core::ResourceDimension::ALL
+                .iter()
+                .any(|&dimension| {
+                    dimension != purrdf_core::ResourceDimension::UdfDepth
+                        && state.caller_ceiling(dimension).is_some()
+                })
+        });
+        if ceiling { Self::Exact } else { Self::Ranking }
+    }
+
+    fn rows<D: DatasetView>(
+        self,
+        dataset: &D,
+        s: Option<D::Id>,
+        p: Option<D::Id>,
+        o: Option<D::Id>,
+        g: GraphMatch<D::Id>,
+    ) -> u64 {
+        match self {
+            Self::Exact => dataset.cardinality_estimate(s, p, o, g),
+            Self::Ranking => dataset.ranking_estimate(s, p, o, g),
+        }
+    }
+
+    fn cost<D: DatasetView>(
+        self,
+        dataset: &D,
+        pattern: purrdf_core::ProbePattern<D::Id>,
+        plan: &D::ProbePlan,
+    ) -> purrdf_core::AccessCost {
+        match self {
+            Self::Exact => dataset.cost(pattern, plan),
+            Self::Ranking => dataset.ranking_cost(pattern, plan),
+        }
+    }
+}
+
 /// What one planner-side walk of a query learns about it, without evaluating it: the
 /// join order the cost model chose for every BGP, and the cardinality that model
 /// predicted.
@@ -3953,6 +4035,8 @@ pub(crate) struct PlanSurvey {
     pub(crate) record_statistics: bool,
     pub(crate) factorized_count: bool,
     pub(crate) factorized_distinct: bool,
+    /// The estimates the surveyed orders and forecasts are built from.
+    pub(crate) input: Estimates,
     pub(crate) certificates: Option<CertifiedBounds>,
     /// The planner's prediction per node, indexed by [`NodeId`] in the tree the survey
     /// walks; `None` where it predicts nothing.
@@ -3985,6 +4069,7 @@ impl PlanSurvey {
             record_statistics: false,
             factorized_count: false,
             factorized_distinct: false,
+            input: Estimates::Exact,
             certificates: None,
             estimates,
             shape: shape.clone(),
@@ -4179,6 +4264,7 @@ pub(crate) fn survey_pattern_plans_admitted<D: DatasetView>(
 ) -> Result<(), EvalError> {
     let workspace = account.capability();
     let root = pattern;
+    let estimates = survey.input;
     /// One pending step of the walk.
     enum Step<'a, I> {
         /// Survey the subtree rooted at the node, evaluated against the graph.
@@ -4238,6 +4324,7 @@ pub(crate) fn survey_pattern_plans_admitted<D: DatasetView>(
                     };
                 seed.rows = if optional { 1 } else { driving_rows };
                 if let Some(positive) = PositivePlan::build_seeded_admitted(
+                    estimates,
                     dataset,
                     active_dataset,
                     graph,
@@ -4325,6 +4412,7 @@ pub(crate) fn survey_pattern_plans_admitted<D: DatasetView>(
             .node_of(pattern)
             .is_some_and(|node| survey.shape.positive_region(node))
             && let Some(positive) = PositivePlan::build_admitted(
+                estimates,
                 dataset,
                 active_dataset,
                 active_graph,
@@ -4395,6 +4483,7 @@ pub(crate) fn survey_pattern_plans_admitted<D: DatasetView>(
                         order: factor_order,
                         ..
                     } = forecast_compiled_bgp(
+                        estimates,
                         dataset,
                         active_dataset,
                         active_graph,
@@ -4454,6 +4543,7 @@ pub(crate) fn survey_pattern_plans_admitted<D: DatasetView>(
                     order: factor_order,
                     ..
                 } = forecast_bgp(
+                    estimates,
                     dataset,
                     active_dataset,
                     active_graph,
@@ -4692,7 +4782,12 @@ fn compile_forecast_bgp<D: DatasetView>(
 
 /// Price the same compiled BGP and initial bound mask that the indexed evaluator
 /// orders. Only certainly-bound input columns contribute selectivity.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the estimate mode is explicit so that no caller plans without choosing it"
+)]
 fn forecast_bgp<D: DatasetView>(
+    estimates: Estimates,
     dataset: &D,
     active_dataset: &ActiveDataset<D::Id>,
     active_graph: GraphMatch<D::Id>,
@@ -4703,6 +4798,7 @@ fn forecast_bgp<D: DatasetView>(
 ) -> Result<BgpForecast, EvalError> {
     let input = compile_forecast_bgp(dataset, patterns, seed, account)?;
     forecast_compiled_bgp(
+        estimates,
         dataset,
         active_dataset,
         active_graph,
@@ -4713,7 +4809,12 @@ fn forecast_bgp<D: DatasetView>(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the estimate mode is explicit so that no caller plans without choosing it"
+)]
 fn forecast_compiled_bgp<D: DatasetView>(
+    estimates: Estimates,
     dataset: &D,
     active_dataset: &ActiveDataset<D::Id>,
     active_graph: GraphMatch<D::Id>,
@@ -4732,7 +4833,7 @@ fn forecast_compiled_bgp<D: DatasetView>(
         None
     } else {
         forecast::prepare(
-            dataset, compiled, &scope, initial, seed.rows, cache, &workspace,
+            estimates, dataset, compiled, &scope, initial, seed.rows, cache, &workspace,
         )?
     };
     if preparation.is_some() {
@@ -4751,6 +4852,7 @@ fn forecast_compiled_bgp<D: DatasetView>(
         AdmittedVec::from_iter_admitted(cached.order.iter().copied(), &workspace)?
     } else {
         cost_based_order_captured(
+            estimates,
             compiled,
             dataset,
             &scope,
@@ -4775,6 +4877,7 @@ fn forecast_compiled_bgp<D: DatasetView>(
         (rows, peak)
     } else {
         replay_cost_estimate_captured(
+            estimates,
             compiled,
             dataset,
             &scope,
@@ -4846,6 +4949,7 @@ fn record_bgp_statistics<D: DatasetView>(
     survey: &mut PlanSurvey,
     account: &crate::workspace::QueryWorkspace<D::ReadError>,
 ) -> Result<(), EvalError> {
+    let estimates = survey.input;
     if !survey.record_statistics {
         return Ok(());
     }
@@ -4877,13 +4981,14 @@ fn record_bgp_statistics<D: DatasetView>(
         return Ok(());
     };
     for (pattern_index, pattern) in compiled.iter().enumerate() {
-        let domains = if base_cardinality(dataset, pattern, &scope) == 0 {
+        let domains = if base_cardinality(estimates, dataset, pattern, &scope) == 0 {
             [None; 3]
         } else {
             predicate_domains(dataset, pattern, &scope)
         };
         let mut record = |graph_index, graph| -> Result<(), EvalError> {
             let rows = provider_cardinality(
+                estimates,
                 dataset,
                 pattern,
                 purrdf_core::ProbePattern {
@@ -4987,6 +5092,7 @@ fn survey_bgp_seeded<D: DatasetView>(
     let BgpForecast {
         estimate, order, ..
     } = forecast_bgp(
+        survey.input,
         dataset,
         active_dataset,
         active_graph,
@@ -5120,6 +5226,7 @@ fn replay_cost_estimate_from_admitted<D: DatasetView>(
     workspace: &crate::WorkspaceCapability,
 ) -> Result<(u64, u64), EvalError> {
     replay_cost_estimate_captured(
+        Estimates::Exact,
         compiled,
         dataset,
         scope,
@@ -5130,7 +5237,12 @@ fn replay_cost_estimate_from_admitted<D: DatasetView>(
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the estimate mode is explicit so that no caller plans without choosing it"
+)]
 fn replay_cost_estimate_captured<D: DatasetView>(
+    estimates: Estimates,
     compiled: &[CompiledPattern<D::Id>],
     dataset: &D,
     scope: &GraphScope<D::Id>,
@@ -5140,16 +5252,17 @@ fn replay_cost_estimate_captured<D: DatasetView>(
     workspace: &crate::WorkspaceCapability,
 ) -> Result<(u64, u64), EvalError> {
     let base = match inputs {
-        None => cardinality_base(compiled, dataset, scope, workspace)?,
+        None => cardinality_base(estimates, compiled, dataset, scope, workspace)?,
         Some(inputs) => AdmittedVec::from_iter_admitted(
             compiled.iter().enumerate().map(|(index, pattern)| {
-                base_cardinality_captured(dataset, pattern, scope, Some(&inputs[index])) as f64
+                base_cardinality_captured(estimates, dataset, pattern, scope, Some(&inputs[index]))
+                    as f64
             }),
             workspace,
         )?,
     };
     let known = pattern_domains(compiled, dataset, scope, base.iter().copied(), workspace)?;
-    let t = dataset.term_count().max(1) as f64;
+    let t = dataset.join_domain_size().max(1) as f64;
     let columns = cost_columns(compiled, workspace)?;
     let precision = Binary64Scope::enter();
     let ops = precision.ops();
@@ -5753,12 +5866,18 @@ mod tests {
             o: None,
             g: GraphMatch::Default,
         };
-        let mut input = forecast::physical_input(&*dataset, &pattern, probe.g);
+        let mut input = forecast::physical_input(Estimates::Exact, &*dataset, &pattern, probe.g);
         assert!(input.statements.is_some());
         for statements in [input.statements, None] {
             input.statements = statements;
-            let count = provider_cardinality_captured(&*dataset, &pattern, probe, Some(&input))
-                .expect("the source supplied a structural count");
+            let count = provider_cardinality_captured(
+                Estimates::Exact,
+                &*dataset,
+                &pattern,
+                probe,
+                Some(&input),
+            )
+            .expect("the source supplied a structural count");
             assert_eq!(count.value, 1);
             assert_eq!(count.accuracy, purrdf_core::StatisticsAccuracy::UpperBound);
         }
@@ -6016,7 +6135,7 @@ mod tests {
         let scope = GraphScope::One(GraphMatch::Any);
         let base: Vec<f64> = compiled
             .iter()
-            .map(|c| base_cardinality(&g.ds, c, &scope) as f64)
+            .map(|c| base_cardinality(Estimates::Exact, &g.ds, c, &scope) as f64)
             .collect();
         let t = g.ds.term_count().max(1) as f64;
         let mut n_cols = 0usize;
@@ -6538,6 +6657,7 @@ mod tests {
                 .capture_direct_errors()
                 .unwrap();
             let result = forecast_bgp(
+                Estimates::Exact,
                 &view,
                 &ActiveDataset::store_default(),
                 GraphMatch::Default,
@@ -6564,6 +6684,7 @@ mod tests {
         let BgpForecast {
             estimate: expected, ..
         } = forecast_bgp(
+            Estimates::Exact,
             &ready,
             &ActiveDataset::store_default(),
             GraphMatch::Default,
@@ -6574,6 +6695,7 @@ mod tests {
         )
         .unwrap();
         let BgpForecast { estimate, .. } = forecast_bgp(
+            Estimates::Exact,
             &ready,
             &ActiveDataset::store_default(),
             GraphMatch::Default,
@@ -6808,7 +6930,9 @@ mod tests {
             let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 compiled
                     .iter()
-                    .map(|pattern| base_cardinality(&host, pattern, &scope) as f64)
+                    .map(|pattern| {
+                        base_cardinality(Estimates::Exact, &host, pattern, &scope) as f64
+                    })
                     .collect::<Vec<_>>()
             }));
             let actual = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -6846,7 +6970,9 @@ mod tests {
             ] {
                 let base: Vec<f64> = compiled
                     .iter()
-                    .map(|pattern| base_cardinality(&*graph.ds, pattern, &scope) as f64)
+                    .map(|pattern| {
+                        base_cardinality(Estimates::Exact, &*graph.ds, pattern, &scope) as f64
+                    })
                     .collect();
                 let native = cost_base(
                     &compiled,
@@ -6983,6 +7109,7 @@ mod tests {
         for (view, expected) in [(&cheap_hot, [0, 1, 2]), (&cheap_rare, [2, 1, 0])] {
             for _ in 0..2 {
                 let order = plan_or_cached_order(
+                    Estimates::Exact,
                     &compiled,
                     view,
                     &scope,
@@ -8092,8 +8219,13 @@ mod survey_tests {
             .shape
             .node_of(pattern)
             .is_some_and(|node| survey.shape.positive_region(node))
-            && let Some(positive) =
-                super::PositivePlan::build(dataset, active_dataset, active_graph, pattern)?
+            && let Some(positive) = super::PositivePlan::build(
+                super::Estimates::Exact,
+                dataset,
+                active_dataset,
+                active_graph,
+                pattern,
+            )?
         {
             return positive.survey(dataset, active_dataset, active_graph, pattern, survey);
         }
@@ -8286,8 +8418,14 @@ mod survey_tests {
             bound: VarSchema::from_vars(bound),
             rows: if optional { 1 } else { driving_rows },
         };
-        let Some(plan) =
-            super::PositivePlan::build_seeded(dataset, active_dataset, graph, right, &seed)?
+        let Some(plan) = super::PositivePlan::build_seeded(
+            super::Estimates::Exact,
+            dataset,
+            active_dataset,
+            graph,
+            right,
+            &seed,
+        )?
         else {
             return Ok(false);
         };

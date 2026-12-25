@@ -96,6 +96,7 @@ struct PlanSurveyContext<'a, 'providers> {
     relations: &'a crate::property_fn::PropertyFunctionRegistry<'providers>,
     factorized_count: bool,
     factorized_distinct: bool,
+    estimates: crate::bgp::Estimates,
 }
 
 impl<'a, 'providers> PlanSurveyContext<'a, 'providers> {
@@ -116,7 +117,14 @@ impl<'a, 'providers> PlanSurveyContext<'a, 'providers> {
                     evidence_source,
                 ),
             factorized_distinct: false,
+            estimates: crate::bgp::Estimates::Exact,
         }
+    }
+
+    /// Survey with the estimates an execution under `state` plans from.
+    fn governed(mut self, state: &GovernorState) -> Self {
+        self.estimates = crate::bgp::Estimates::for_state(Some(state));
+        self
     }
 
     /// A row cursor does not use the retained SELECT executor.
@@ -4013,7 +4021,7 @@ impl NativeSparqlEngine {
         let mut survey = self.survey_plan_admitted(
             dataset,
             &prepared.query,
-            PlanSurveyContext::new(options, !substitutions.is_empty(), false),
+            PlanSurveyContext::new(options, !substitutions.is_empty(), false).governed(state),
             mode,
             workspace,
         )?;
@@ -4032,7 +4040,7 @@ impl NativeSparqlEngine {
             survey = self.survey_plan_admitted(
                 dataset,
                 query,
-                PlanSurveyContext::new(options, false, false),
+                PlanSurveyContext::new(options, false, false).governed(state),
                 mode,
                 workspace,
             )?;
@@ -4100,6 +4108,7 @@ impl NativeSparqlEngine {
         let tree = crate::plan::Tree::build_admitted(query_pattern(query), &capability)?;
         let mut survey = crate::bgp::PlanSurvey::for_shape_admitted(tree.shape(), &capability)?;
         survey.record_statistics = !matches!(mode, PlanSurveyMode::Admission);
+        survey.input = context.estimates;
         survey.factorized_count = context.factorized_count;
         survey.factorized_distinct =
             context.distinct_planning::<D>(query) == DistinctPlanning::Factorized;
@@ -4180,7 +4189,7 @@ impl NativeSparqlEngine {
         let estimate = match self.survey_plan_admitted(
             dataset,
             query,
-            context,
+            context.governed(state),
             PlanSurveyMode::Admission,
             workspace,
         ) {

@@ -899,13 +899,6 @@ impl crate::ContentIdentified for SegmentedStackQuery<'_> {
     }
 }
 
-/// The result rows [`DatasetView::cardinality_estimate`] counts to check an
-/// upper-bound statistic. Where the scan filters no row out, it bounds what one
-/// estimate visits: this many rows and the one that shows there are more,
-/// however many the pattern matches. A pattern within it is ranked and admitted
-/// by its true row count.
-const ESTIMATE_SCAN_LIMIT: u16 = 4_096;
-
 impl DatasetView for SegmentedStackQuery<'_> {
     type Id = GlobalTermId;
     type ReadError = SegmentedError;
@@ -1134,19 +1127,12 @@ impl DatasetView for SegmentedStackQuery<'_> {
 
     /// Upper bound on the rows of `quads_for_pattern`.
     ///
-    /// A bound subject, a pair no source keeps a frequency for, and an object
-    /// under an unbound predicate (which the statistics do not narrow by) are
-    /// counted row by row and are exact.
-    ///
-    /// Every other pattern starts from the stack's statistic. An `Exact`
-    /// statistic is returned as it is, without reading a row block; it includes
-    /// the reifier and annotation rows of the pattern, which the scan does not
-    /// yield. An `UpperBound` statistic (sources that can overlap or remove
-    /// rows) is checked against the scan: a scan of at most
-    /// `ESTIMATE_SCAN_LIMIT` (4,096) rows gives the exact count, and a longer
-    /// one gives the statistic. The limit counts the rows the scan yields. It
-    /// also passes over every removed, shadowed or annotation row it filters
-    /// out on the way, so a stack with many such rows still visits them.
+    /// On a stack of one source, an unbound-subject pattern with an `Exact`
+    /// statistic returns it and reads no row block; it includes the reifier and
+    /// annotation rows of the pattern, which the scan does not yield. Every
+    /// other pattern is counted row by row and is exact: any pattern on a
+    /// layered stack, a bound subject, a pair no source keeps a frequency for,
+    /// and an object under an unbound predicate.
     fn cardinality_estimate(
         &self,
         s: Option<Self::Id>,
@@ -1154,23 +1140,61 @@ impl DatasetView for SegmentedStackQuery<'_> {
         o: Option<Self::Id>,
         g: GraphMatch<Self::Id>,
     ) -> u64 {
-        let statistic = (s.is_none() && (p.is_some() || o.is_none()))
-            .then(|| crate::SnapshotStatistics::pattern(self, ProbePattern { s, p, o, g }))
-            .flatten();
-        let limit = u64::from(ESTIMATE_SCAN_LIMIT);
-        let visit = match statistic {
-            Some(count) if count.accuracy == StatisticsAccuracy::Exact => return count.value,
-            Some(_) => usize::from(ESTIMATE_SCAN_LIMIT) + 1,
-            None => usize::MAX,
-        };
-        let counted = self
-            .quads_for_pattern(s, p, o, g)
-            .take(visit)
-            .fold(0_u64, |count, _| count.saturating_add(1));
-        match statistic {
-            Some(statistic) if counted > limit => statistic.value,
-            _ => counted,
+        if self.source_count() == 1
+            && s.is_none()
+            && let Some(count) =
+                crate::SnapshotStatistics::pattern(self, ProbePattern { s, p, o, g })
+            && count.accuracy == StatisticsAccuracy::Exact
+        {
+            return count.value;
         }
+        self.quads_for_pattern(s, p, o, g)
+            .fold(0_u64, |count, _| count.saturating_add(1))
+    }
+
+    /// With an unbound subject, the stack's statistic where one exists, and no
+    /// row is read. It counts removed and repeated rows. A bound subject, a
+    /// pattern without a statistic, and an object under an unbound predicate,
+    /// which the statistics do not narrow by, are counted as by
+    /// `cardinality_estimate`.
+    fn ranking_estimate(
+        &self,
+        s: Option<Self::Id>,
+        p: Option<Self::Id>,
+        o: Option<Self::Id>,
+        g: GraphMatch<Self::Id>,
+    ) -> u64 {
+        if s.is_none()
+            && (p.is_some() || o.is_none())
+            && let Some(count) =
+                crate::SnapshotStatistics::pattern(self, ProbePattern { s, p, o, g })
+        {
+            return count.value;
+        }
+        self.cardinality_estimate(s, p, o, g)
+    }
+
+    fn ranking_cost(&self, pattern: ProbePattern<Self::Id>, (): &()) -> crate::AccessCost {
+        crate::AccessCost::from_cardinality(
+            self.ranking_estimate(pattern.s, pattern.p, pattern.o, pattern.g),
+        )
+    }
+
+    /// With one source, its dictionary size. Term identifiers are assigned as
+    /// terms are read, so `term_count` follows the query's history.
+    fn join_domain_size(&self) -> u64 {
+        let touched = self.touched_terms() as u64;
+        if self.source_count() != 1 {
+            return touched;
+        }
+        let dictionary = self.sessions.first().map_or_else(
+            || {
+                self.resident(SegmentedStackSource::Head)
+                    .map_or(0, |head| head.term_count() as u64)
+            },
+            DatasetView::term_count,
+        );
+        touched.max(dictionary)
     }
 
     fn quads_for_pattern_with_plan(

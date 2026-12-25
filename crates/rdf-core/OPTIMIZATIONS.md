@@ -114,19 +114,18 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Segmented visibility.** A physical row cannot match a removal if one of
   its terms is missing from the removal dictionary. The lookup skips the
   remaining columns on that carrier.
-- **Segmented stack estimates.** For an unbound subject,
-  `SegmentedStackQuery::cardinality_estimate` starts from the stack's pattern
-  statistic. An exact statistic (a single source) is the estimate: it reads
-  dictionary and statistics blocks and no row block, and it includes the
-  reifier and annotation rows of the pattern. An upper-bound statistic (sources
-  that can overlap or remove rows) is checked by a scan of at most 4,096 result
-  rows and one more: a shorter scan is the exact count, and a longer one leaves
-  the statistic. The scan passes over every removed, shadowed or annotation row
-  it filters out, so the limit does not bound the work on a stack with many of
-  them. Everything else is counted row by row and is exact: a bound subject, a
-  predicate and object pair without a tracked frequency, and an object under an
-  unbound predicate, which the statistics do not narrow by. A `TripleRead`
-  estimate is the length of its index range.
+- **Segmented stack estimates.** `SegmentedStackQuery` answers two estimates.
+  `cardinality_estimate` is what an admission decision compares with a ceiling:
+  a layered stack counts its rows, and a single source takes an `Exact`
+  statistic for an unbound subject, which reads no row block and includes the
+  reifier and annotation rows of the pattern. `ranking_estimate` is what a
+  planner with no ceiling uses: the header statistic for an unbound subject,
+  which reads no row block and counts removed, shadowed and repeated rows, so it
+  can choose another join order. Both count a bound subject and a predicate and
+  object pair without a tracked frequency. They also count an object under an
+  unbound predicate, which the statistics do not narrow by. `join_domain_size`
+  is the dictionary size of a single source. A `TripleRead` estimate is the
+  length of its index range.
 - **Exact dot products.** Updating sixteen lanes in place lets the compiler
   vectorize the widening products of two `f32` inputs. Each product and sum
   still rounds separately, with the same reduction tree and sequential tail.

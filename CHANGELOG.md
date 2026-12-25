@@ -10,6 +10,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Added
 
+- `DatasetView` has three methods with default bodies, which change no existing
+  implementation: `ranking_estimate` and `ranking_cost`, which order joins where
+  no forecast is compared with a ceiling, and `join_domain_size`, the term count
+  a join's size is divided by.
 - The loss registry lists the `itp` archive codec and the exports of a logical
   unit. `itp` is a syntax codec that carries named graphs, triple terms and
   declared empty graphs, and it adds 29 rows to
@@ -30,16 +34,17 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   starts its `EXISTS` caches empty. Answers, their order and the reported
   fuel are unchanged. The SHACL SPARQL surfaces allocate 40, 87 and 50 times
   for each focus node where they allocated 41, 95 and 53.
-- Estimating an unbound-subject pattern over a `SegmentedStackQuery` no longer
-  counts every matching row. Where the stack's statistic is exact, which is a
-  single source, the estimate is that statistic and no row block is read; it
-  includes the reifier and annotation rows of the pattern. Where the statistic
-  is an upper bound, because sources can overlap or remove rows, the estimate
-  is the exact row count up to 4,096 rows and the statistic above that. That
-  scan also passes over the removed, shadowed and annotation rows it filters
-  out, so a stack with many of them still visits them. A bound subject, a
-  predicate and object pair without a tracked frequency, and an object under an
-  unbound predicate are counted row by row.
+- Planning over a `SegmentedStackQuery` reads fewer rows. A single source
+  takes an exact statistic as the estimate for an unbound subject, and divides
+  a join by the source's dictionary size, not by the terms planning happened
+  to read. A layered stack whose execution has no caller ceiling plans from
+  the header statistics and reads no row for an unbound subject, except for a
+  predicate and object pair without a tracked frequency and an object under an
+  unbound predicate. Those statistics count removed, shadowed, repeated,
+  reifier and annotation rows, so the join order, the forecast and the fuel
+  spent can differ from a counted plan; the answers do not. A layered stack
+  under a caller ceiling, on anything but UDF depth, counts its rows as
+  before, so it refuses no query for the statistics.
 - `TripleRead` estimates a pattern from its index range instead of counting
   rows.
 

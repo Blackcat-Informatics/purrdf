@@ -488,7 +488,8 @@ impl NativeSparqlEngine {
                     .survey_plan_admitted(
                         dataset,
                         &prepared.query,
-                        super::PlanSurveyContext::new(options, !substitutions.is_empty(), false),
+                        super::PlanSurveyContext::new(options, !substitutions.is_empty(), false)
+                            .governed(state),
                         super::PlanSurveyMode::Admission,
                         workspace,
                     )
