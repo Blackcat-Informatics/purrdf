@@ -3573,9 +3573,15 @@ impl<I: TermIdentity> HeadTerm<'_, I> {
         }
     }
 
-    /// Whether this is a term a guard computed and the store never held.
-    fn is_generated(&self) -> bool {
-        matches!(self, Self::Fresh(Cow::Owned(_)))
+    /// Whether this is a term a guard computed and no fact of the store carried.
+    fn is_generated<D: TermDictionary<Id = I>, const N: usize>(
+        &self,
+        rel: &RelationStore<D, N>,
+    ) -> bool
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        matches!(self, Self::Fresh(Cow::Owned(surface)) if !rel.withholds_term(surface))
     }
 
     /// This argument's lexical surface.
@@ -4031,7 +4037,7 @@ where
         rel: &RelationStore<D, N>,
         storage: &mut JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>> {
-        let generated = key.terms().iter().any(|term| term.is_generated());
+        let generated = key.terms().iter().any(|term| term.is_generated(rel));
         assert!(
             !generated || !self.entries.is_original(),
             "a positive frozen proof cannot create a guard-owned surface"
@@ -4083,7 +4089,7 @@ where
                 .as_resident()
                 .expect("guard-generated terms use resident winners")
             {
-                if key.terms().iter().any(|term| term.is_generated()) {
+                if key.terms().iter().any(|term| term.is_generated(rel)) {
                     self.generates_terms = true;
                     self.generating_rules.insert(candidate.rule);
                 }
@@ -4594,6 +4600,14 @@ where
         }
         return Ok(());
     }
+    // A withheld fact is present too. It has no row, so nothing assumed it.
+    if snapshot.probe.is_none()
+        && rel
+            .withholds_row(key.terms().map(HeadTerm::as_term))
+            .map_err(EvalError::Source)?
+    {
+        return Ok(());
+    }
     buffer.offer(
         key,
         CandidateView {
@@ -4915,9 +4929,9 @@ where
         let depth = if sparse {
             Vec::new()
         } else {
-            vec![0u32; edb.retained_rows()]
+            vec![0u32; edb.held_rows()]
         };
-        let input_terms = edb.interner().term_count();
+        let input_terms = edb.known_terms();
         let input_facts = edb.retained_live_rows() as u64;
         Self {
             rel: edb,
@@ -5047,11 +5061,7 @@ where
             flags: self.stated,
             term_arena_bytes: self.rel.term_bytes(),
             guard_rounds_or_refused_arena: self.term_generating_rounds,
-            generated_terms: self
-                .rel
-                .interner()
-                .term_count()
-                .saturating_sub(self.input_terms),
+            generated_terms: self.rel.known_terms().saturating_sub(self.input_terms),
             input_terms: self.input_terms,
             limits: self.limits,
         }

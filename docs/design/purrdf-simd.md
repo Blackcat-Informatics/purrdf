@@ -1101,6 +1101,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/shapes/benches/pattern_lookup.rs` | shapes.path-eval, shapes.frontier-dedup |
 | `crates/shapes/benches/pattern_validate.rs` | core.xsd-regex-scan |
 | `crates/shapes/benches/pydantic_package.rs` | shapes.pydantic-emit |
+| `crates/shapes/benches/rules_base_load.rs` | datalog.relation-contains, datalog.gallop-leapfrog, shapes.path-eval, shapes.finish-report |
 | `crates/shapes/benches/rules_divergence.rs` | datalog.relation-contains, datalog.gallop-leapfrog |
 | `crates/shapes/benches/schema_emission_phases.rs` | shapes.schema-compile |
 | `crates/shapes/benches/schema_surface.rs` | shapes.schema-compile |

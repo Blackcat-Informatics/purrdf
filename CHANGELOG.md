@@ -19,6 +19,57 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `nquads12` and `rdf-1.2-dataset`. The new module
   `purrdf_core::loss::conversion` names the thirteen codes with their notes.
   No existing row, code or public item changes.
+- `purrdf_datalog::store::WithheldFacts` and `RelationStore::with_withheld` let a store
+  assert input facts that stay with their owner. An evaluation treats a derivation of
+  one as a derivation of a stored fact and counts its row, terms and term bytes in the
+  usage and against the limits. It never enumerates one, so a program that reads such a
+  fact needs its row inserted.
+
+### Changed
+
+- Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
+  read it with the inferred triples: it reads the data graph itself with those triples as
+  a delta over it. While rules run, a SHACL rule reads the growing graph the same way,
+  unless the answers of its rule set can depend on the order of its solutions, as where a
+  rule mints blank nodes, folds a `SUM`, `AVG`, `MIN` or `MAX`, or checks a shape in a
+  node expression. Such a set still reads a frozen copy, so its inference is unchanged.
+  `srl::infer` and `rules::infer` still return a dataset that is a frozen copy of the
+  whole base graph with the inferred triples.
+- The rule store no longer receives every base triple. It holds those a rule body can
+  read. Where a body reads the store and the base graph has no such triple, it holds one
+  base triple; where no body reads the store, it holds none. It still holds the
+  whole graph when a body has a variable predicate or reads the base graph by name, when
+  a computed term can reach a row a body reads or a later pattern, when fewer than one
+  triple in eight would stay out, and in `srl::infer_triples`.
+- Validation results under `sh:RulesEntailment` can differ where a constraint query
+  depends on the order of its solutions. Such a query now follows the term numbering of
+  the data graph, as it does without the regime. Two kinds of query are affected:
+  - A query that selects by an order it leaves open, for example with `LIMIT` and no
+    `ORDER BY`. State an `ORDER BY` where the selection matters.
+  - A query with an aggregate whose result depends on the order of the solutions it
+    reads. `SUM` and `AVG` over `xsd:float` or `xsd:double` values depend on the order of
+    the additions; where large values cancel, the whole result can change and not only
+    its last digits. `MIN` and `MAX` can return another spelling of the same value.
+    `SAMPLE` can return another value, and `GROUP_CONCAT` another concatenation. `FOLD`,
+    unless an `ORDER BY` of its own leaves no ties, and an aggregate the host registers
+    that depends on order, differ likewise. A filter on such a result can then report
+    other results. An `ORDER BY` of the query does not fix an aggregate. An `ORDER BY`
+    inside `FOLD` fixes that one only if it leaves no ties, for example with
+    `STR(?v)` and `STR(DATATYPE(?v))` as further keys.
+  `COUNT`, a `MIN` or `MAX` over values that all differ, and a query without these forms
+  report as before.
+- The entailed graph that validation reads has no ceiling of its own on terms, rows or
+  bytes. The views of the growing graph that a SHACL rule reads while rules run have none
+  either. Before, a view extended by inferred triples, or by class names only the shapes
+  graph has, applied the default `ViewLimits`, and the run was refused when it passed one
+  of them. Its bookkeeping reached the limit of 536,870,912 auxiliary bytes before the
+  term limit, at about 11 million terms, or about 9 million with added class names; the limit on rows
+  was 67,108,864. This held for `rules::infer` also without validation. `srl::infer`
+  reads no such view. The rule limits bound the new terms: 16,384 term-generating rounds, and a
+  generated-term budget of `max(65,536, 4 × N)` for `N` distinct terms of the base graph.
+  They do not bound the triples rules infer over terms the graph already holds. Rule
+  execution before validation runs with no stored-fact limit, so only the number of such
+  triples and the available memory do.
 
 ### Fixed
 

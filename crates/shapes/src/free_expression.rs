@@ -189,7 +189,12 @@ pub(crate) fn evaluate_parsed(
 ) -> Result<NodeExprEvaluation, ShapesError> {
     let projected = crate::engine::project_dataset(request.data)?;
     let data = crate::engine::build_projected_data(projected, shapes, None)?;
-    let data = crate::engine::with_shapes_graph_subclasses(&data, shapes)?.unwrap_or(data);
+    let data = crate::engine::with_shapes_graph_subclasses(
+        &data,
+        shapes,
+        ::purrdf_rdf::ir::ViewLimits::default(),
+    )?
+    .unwrap_or(data);
     let _function_scope = crate::sparql::enter_function_scope(crate::sparql::bind_in_current_env(
         shapes,
         data.shapes_graph_iri(),
