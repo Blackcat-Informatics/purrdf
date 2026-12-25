@@ -25,8 +25,10 @@
 //! base partition and no-output marker, preserving existing quad contract identities.
 //! Neither internal quad partition reaches RDF output.
 
+use std::hash::Hash;
+
 use crate::error::ShapesError;
-use purrdf_core::FastMap;
+use purrdf_core::{FastMap, FastSet};
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
 use purrdf_datalog::guard::{Guard, GuardReads, GuardSite};
 use purrdf_datalog::store::{Arity, RelationStore, ShapeFact, StoreShape, TermInterner};
@@ -203,6 +205,59 @@ pub(crate) struct SequencePlan<'r> {
     pub(super) result: SequenceResult<'r>,
 }
 
+/// Add `value` to `set`, admitting its slot first.
+fn admit<T: Eq + Hash>(set: &mut FastSet<T>, value: T) -> Result<(), StorageError> {
+    if !set.contains(&value) {
+        set.try_reserve(1)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        set.insert(value);
+    }
+    Ok(())
+}
+
+impl SequencePlan<'_> {
+    /// The variables that can hold a term of no row this sequence read: the targets of
+    /// its assignments and aggregates, and the variables of its triple term patterns.
+    fn computed(&self) -> Result<FastSet<&str>, StorageError> {
+        fn nested<'p>(
+            LoweredTriple(positions): &'p LoweredTriple,
+            out: &mut FastSet<&'p str>,
+        ) -> Result<(), StorageError> {
+            for position in positions {
+                match position {
+                    LoweredPosition::Variable(name) => admit(out, name.as_str())?,
+                    LoweredPosition::Triple(inner) => nested(inner, out)?,
+                    LoweredPosition::Constant(_) => {}
+                }
+            }
+            Ok(())
+        }
+        let mut computed = FastSet::default();
+        for step in &self.steps {
+            match step {
+                Step::Pattern(LoweredTriple(positions)) => {
+                    for position in positions {
+                        if let LoweredPosition::Triple(inner) = position {
+                            nested(inner, &mut computed)?;
+                        }
+                    }
+                }
+                Step::Expression { target, .. } => {
+                    if let Some(target) = target {
+                        admit(&mut computed, target.as_str())?;
+                    }
+                }
+            }
+        }
+        if let SequenceResult::Groups(grouping) = &self.result {
+            for (name, _) in &grouping.assignments {
+                admit(&mut computed, name.as_str())?;
+            }
+        }
+        Ok(computed)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum SequenceResult<'r> {
     Bindings,
@@ -269,6 +324,122 @@ pub(crate) struct Lowered<'r, 'a, const N: usize> {
     pub(crate) guards: FastMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
     /// Whether some atom reads the immutable base.
     pub(crate) uses_base: bool,
+}
+
+impl<const N: usize> Lowered<'_, '_, N>
+where
+    Arity<N>: RuleShape<N>,
+{
+    /// The predicates whose base rows some rule body can read, or `None` when the whole
+    /// base graph has to be in the store.
+    ///
+    /// This is the decision which base rows the store holds. Without the other rows an
+    /// evaluation is the same step for step, join steps and minted labels included, when
+    /// the bodies meet the same rows in the same order. The store orders rows by term
+    /// number, and a base term of no loaded row, constant or data block has no number
+    /// until a rule derives it. So the whole graph is loaded when
+    ///
+    /// - a body reads the named base mirror ([`Self::uses_base`]);
+    /// - a body pattern has a variable or a triple term as its predicate, and so can
+    ///   read any row;
+    /// - a rule can put a computed term — the value of an assignment or an aggregate, a
+    ///   component taken out of a triple term, a built triple term, any output of a SHACL
+    ///   rule — into a row some body reads: equal to an unloaded base term, it would be
+    ///   numbered after the terms it precedes in a full load;
+    /// - a later body element looks a computed term up: the lookup of a term the store
+    ///   knows costs a join step where that of an unknown one costs none.
+    ///
+    /// When no body reads the store at all, the set is empty, whatever the rules derive:
+    /// a SHACL rule reads the evaluation graph as a dataset, never the store.
+    pub(crate) fn base_reads(&self) -> Result<Option<FastSet<String>>, StorageError> {
+        if self.uses_base {
+            return Ok(None);
+        }
+        let mut reads = FastSet::default();
+        let mut computed_lookup = false;
+        // Each rule's variables that can hold a term of no row the rule read.
+        let mut computed: Vec<FastSet<&str>> = Vec::new();
+        Memory::new(&mut Resident).reserve(&mut computed, self.clauses.len())?;
+        for (index, clause) in self.clauses.iter().enumerate() {
+            // Every plain pattern before the first other element joins first.
+            let mut stored: FastSet<&str> = FastSet::default();
+            for atom in clause.body() {
+                let terms = atom.terms();
+                let ClauseTerm::Iri(predicate) = terms[1] else {
+                    return Ok(None);
+                };
+                admit(&mut reads, Memory::new(&mut Resident).string(predicate)?)?;
+                for name in [terms[0], terms[2]]
+                    .into_iter()
+                    .filter_map(ClauseTerm::variable)
+                {
+                    admit(&mut stored, name)?;
+                }
+            }
+            let mut unstored: FastSet<&str> = FastSet::default();
+            for (site, guard) in clause.guards().iter().enumerate() {
+                let outputs = guard.outputs().iter().map(String::as_str);
+                match self.guards.get(&(index, GuardSite::Body(site))) {
+                    // Minted under a prefix no base label has: never a base term.
+                    Some(GuardImpl::FreshBlank) => {}
+                    Some(GuardImpl::Sequence(plan)) => {
+                        let own = plan.computed()?;
+                        for step in &plan.steps {
+                            let Step::Pattern(LoweredTriple([s, p, o])) = step else {
+                                continue;
+                            };
+                            let LoweredPosition::Constant(Term::NamedNode(predicate)) = p else {
+                                return Ok(None);
+                            };
+                            admit(
+                                &mut reads,
+                                Memory::new(&mut Resident).string(predicate.as_str())?,
+                            )?;
+                            for position in [s, o] {
+                                if let LoweredPosition::Variable(name) = position {
+                                    let name = name.as_str();
+                                    computed_lookup |= own.contains(name)
+                                        || (guard.inputs().iter().any(|input| input == name)
+                                            && unstored.contains(name));
+                                }
+                            }
+                        }
+                        for name in outputs.filter(|name| own.contains(name)) {
+                            admit(&mut unstored, name)?;
+                        }
+                    }
+                    _ => {
+                        for name in outputs.filter(|name| !stored.contains(name)) {
+                            admit(&mut unstored, name)?;
+                        }
+                    }
+                }
+            }
+            computed.push(unstored);
+        }
+        if reads.is_empty() {
+            return Ok(Some(reads));
+        }
+        let derives_computed = self
+            .clauses
+            .iter()
+            .zip(&computed)
+            .any(|(clause, computed)| {
+                clause.head_atoms().any(|atom| {
+                    let terms = atom.terms();
+                    let read = match terms[1] {
+                        ClauseTerm::Iri(predicate) => reads.contains(predicate.as_str()),
+                        ClauseTerm::Var(_) => true,
+                        ClauseTerm::Literal(_) | ClauseTerm::DefaultGraph => false,
+                    };
+                    read && [terms[0], terms[2]]
+                        .into_iter()
+                        .filter_map(ClauseTerm::variable)
+                        .any(|name| computed.contains(name))
+                })
+            });
+        Ok((!computed_lookup && !derives_computed).then_some(reads))
+    }
 }
 
 /// Lower `set`. `now`, when given, replaces every `NOW()` call — SPARQL 1.2 RL:

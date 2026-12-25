@@ -148,10 +148,15 @@ impl ClassSupplement {
         }
     }
 
-    /// Bind the shared dictionary and edges to the actual snapshot's namespace.
-    /// Storage and handle-mapping refusals remain failures of this operation.
-    pub(crate) fn apply(&self, data: &ShaclData) -> Result<ShaclData, crate::error::ShapesError> {
-        data.with_class_supplement_from(&self.pairs, || {
+    /// Bind the shared dictionary and edges to the actual snapshot's namespace, under
+    /// `limits` for a view the dictionary has to extend. Storage and handle-mapping
+    /// refusals remain failures of this operation.
+    pub(crate) fn apply(
+        &self,
+        data: &ShaclData,
+        limits: ::purrdf_rdf::ir::ViewLimits,
+    ) -> Result<ShaclData, crate::error::ShapesError> {
+        data.with_class_supplement_from(&self.pairs, limits, || {
             self.terms
                 .get_or_init(|| ShaclData::class_supplement_terms(&self.pairs))
                 .clone()
@@ -360,6 +365,7 @@ impl ShaclData {
     fn with_class_supplement_from(
         &self,
         supplement: &[(String, String)],
+        limits: ::purrdf_rdf::ir::ViewLimits,
         terms: impl FnOnce() -> Result<Arc<RdfDataset>, crate::error::ShapesError>,
     ) -> Result<Self, crate::error::ShapesError> {
         let missing = supplement
@@ -368,7 +374,6 @@ impl ShaclData {
             .any(|iri| self.core.term_id_by_iri(iri).is_none());
         let (core, sparql) = if missing {
             let terms = terms()?;
-            let limits = ::purrdf_rdf::ir::ViewLimits::default();
             let core = Arc::new(self.core.with_extra_terms(Arc::clone(&terms), limits)?);
             let sparql = if self.sparql_view_shares_core_ids() {
                 Arc::clone(&core)

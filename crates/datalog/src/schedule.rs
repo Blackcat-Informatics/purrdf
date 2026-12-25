@@ -464,6 +464,11 @@ where
     assumed
         .try_reserve(assumptions.len())
         .map_err(|_| EvalError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed))?;
+    // The assumed facts in the order their rows were appended.
+    let mut assumed_facts: Vec<&ShapeFact<N>> = Vec::new();
+    assumed_facts
+        .try_reserve_exact(assumptions.len())
+        .map_err(|_| EvalError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed))?;
     for fact in &assumptions {
         if !state.rel.contains_row(Arity::<N>::fact_terms(fact)) {
             state
@@ -477,6 +482,7 @@ where
         if let Some((_, _, row)) = state.rel.insert_row(Arity::<N>::fact_terms(fact))? {
             state.seed_height(row);
             assumed.insert(row);
+            assumed_facts.push(fact);
         }
     }
     check_budget(state)?;
@@ -524,12 +530,12 @@ where
     }
 
     // Withdraw every assumption no rule derived, and whatever the hook retracts with them;
-    // record the derivations of the ones a rule did derive.
-    let rows = state.rel.facts_in_row_order();
-    let withdrawn: Vec<ShapeFact<N>> = rows
-        .iter()
-        .filter(|(row, fact)| assumed.contains(row) && !confirmed.contains_key(fact))
-        .map(|(_, fact)| fact.clone())
+    // record the derivations of the ones a rule did derive. A layer retracts nothing
+    // before this point, so every assumed row is live and the facts are in row order.
+    let withdrawn: Vec<ShapeFact<N>> = assumed_facts
+        .into_iter()
+        .filter(|fact| !confirmed.contains_key(*fact))
+        .cloned()
         .collect();
     if state.derivation_mode == crate::seminaive::DerivationMode::Record {
         state.derivations.extend(

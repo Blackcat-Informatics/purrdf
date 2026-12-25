@@ -72,6 +72,21 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   omitted position until it constructs the output triples.
 - **Semi-naive rules.** `srl::infer` evaluates a recursive rule by per-rule deltas, and skips
   a decomposition anchored at an atom that gained no row (`benches/srl_closure.rs`).
+- **Partial rule store.** The rule store receives only the base rows whose predicate a rule
+  body reads. Where a body reads the store and no base row has such a predicate, it receives
+  the first base row; where no body reads the store, it receives none. The frozen base
+  graph answers for the other rows, and the limits and the usage count them as stored. The
+  whole graph is loaded when a body has a variable predicate or reads the base graph by name,
+  when a computed term can reach a row a body reads or a later pattern, and when fewer than
+  one row in eight would stay out. `srl::infer_triples` always loads the whole graph.
+  `benches/rules_base_load.rs` reports time and allocations for a rule that reads no base
+  row, and for a join that derives nine tenths of the base size.
+- **Shared base graph under the rules regime.** Validation under `sh:RulesEntailment` reads the
+  data graph itself with the inferred triples as a delta over it. A SHACL rule reads the same
+  way when every rule of the set answers by the graph as a set of triples. A rule set that
+  mints blank nodes, selects by an open order, folds a SPARQL `SUM`, `AVG`, `MIN` or `MAX`,
+  or checks a shape in a node expression reads a frozen copy at each rebuild. `COUNT` and the
+  node-expression aggregates keep the shared graph.
 - **Compact triple carrier.** `srl::infer_triples` reads a graph-free `TripleRead` and returns
   an `Inference<TripleDataset>` that keeps compact triple, reifier and annotation tables; no
   quad dataset is materialized.

@@ -185,12 +185,13 @@ where
                             ProbeStep::Exhausted => break,
                             ProbeStep::Stopped => return Ok(Vec::new()),
                         };
+                        // A base triple's row lies below the base boundary.
+                        if plan.base && id.index() >= self.base_rows {
+                            continue;
+                        }
                         let [s, p, o] = [ids[0], ids[1], ids[2]]
                             .map(|id| self.codec.try_term(call.model.interner().resolve(id)));
                         let parts = [s?, p?, o?];
-                        if plan.base && !self.originals.contains(&parts) {
-                            continue;
-                        }
                         let mut candidate = solution.row.try_clone()?;
                         if match_positions(pattern, parts, &mut candidate)? {
                             let premises = if let Some(previous) = &solution.premises {

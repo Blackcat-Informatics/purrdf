@@ -2418,7 +2418,7 @@ impl FunctionRequest {
         )
         .with_shapes_graph(context.and_then(|context| context.shapes_graph.clone()));
         match context.and_then(|context| context.subclasses.as_deref()) {
-            Some(subclasses) => subclasses.apply(&store),
+            Some(subclasses) => subclasses.apply(&store, ::purrdf_rdf::ir::ViewLimits::default()),
             _ => Ok(store),
         }
     }

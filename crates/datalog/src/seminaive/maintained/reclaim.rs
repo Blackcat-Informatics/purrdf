@@ -131,7 +131,10 @@ impl<I: TermIdentity> Frame<I> {
                     if !allow(1) {
                         return Ok(false);
                     }
-                    release(state.rel.interner_mut(), id).map_err(EvalError::from_dictionary)?;
+                    state
+                        .rel
+                        .release_term(id, release)
+                        .map_err(EvalError::from_dictionary)?;
                     assert!(uses.zero.remove(&id));
                     self.cursor += 1;
                 }

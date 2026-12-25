@@ -16,6 +16,10 @@
 //! has no graph position: an explicit Base read selects the retained immutable store,
 //! whose original dictionary IDs are shared with the growing evaluation store.
 //!
+//! Where the base is a frozen dataset, the store holds only the base triples a rule body
+//! can read ([`Lowered::base_reads`](lower::Lowered::base_reads)), and the dataset
+//! answers for the others ([`base`]).
+//!
 //! # The graph a SHACL rule reads
 //!
 //! A SHACL rule is executed by the SHACL machinery over a frozen view of the evaluation
@@ -23,16 +27,29 @@
 //! active query graph" — built anew only when the model has changed since the last one,
 //! so every rule of one concurrently executed group reads one view.
 //!
-//! Within a layer the evaluation graph only grows, so a new view is the last one plus
-//! the triples committed since: a delta over the last COMPACTED view, frozen on its own
-//! and read together with it. The view is compacted — rebuilt whole — when a retraction
-//! rebuilt the store, when a new triple is a reifier declaration or mentions a blank node
-//! (a delta cannot move an earlier triple into a reifier's annotations, and a compacted
-//! view is where a blank node keeps its label), and by the rent-or-buy rule: once the
-//! deltas frozen since the last compaction have cost, in term bytes, as much as the
-//! store holds. Every view reads the same triples a rebuilt one would; only what an
-//! iteration pays for it changes — the size of what the iteration added, not of the
-//! graph.
+//! A view is the base graph, shared and never copied, with the triples the evaluation
+//! added as a delta over it: a small dataset frozen on its own and read together with
+//! the base. Within a layer the evaluation graph only grows, so a new view is the last
+//! one with the triples committed since added to its delta. The delta is rebuilt from
+//! the store, every added triple put in its layer again, when a retraction rebuilt the
+//! store and when a new triple is a reifier declaration or mentions a blank node (a
+//! reifier declaration moves the earlier triples about its subject into its
+//! annotations). By the rent-or-buy rule, once the deltas frozen over one base have
+//! cost, in term bytes, as much as the store holds, the base and the delta are frozen
+//! together into the base of the deltas that follow. Every view reads the same triples
+//! a graph rebuilt whole would; only what an iteration pays for it changes — the size
+//! of what the evaluation added, not of the graph.
+//!
+//! The delta keeps the term numbering of the base graph, where a graph rebuilt whole
+//! numbers its terms again, and the solutions of a query follow that numbering. So the
+//! base graph is shared only when every SHACL rule of the set answers by the graph as a
+//! set of triples ([`rules::answers_by_set`]). A rule set with a rule that answers by
+//! the order of its solutions — it mints blank nodes, whose labels count the solutions,
+//! selects by `LIMIT`, `SAMPLE` or another order the triples do not fix, folds a `SUM`,
+//! `AVG`, `MIN` or `MAX` in that order, or checks a shape in a node expression, whose
+//! constraints can do any of these — or with a shape that finds its focus nodes by a
+//! query, a node expression or a condition, reads a frozen copy of the base graph and
+//! the added triples at each rebuild, with the delta over that copy.
 //!
 //! # Re-executing a shape rule
 //!
@@ -65,7 +82,7 @@
 //! than running into the join-step limit — or, with that raised, for minutes.
 
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -91,8 +108,9 @@ use crate::model::{rdf, sh};
 use crate::rules;
 use crate::shapes::Shapes;
 use crate::shapes::link::GrammarAdmittedShapes;
-use crate::term::{NamedNode, Term, Triple};
+use crate::term::{NamedNode, Term, Triple, term_id_to_native};
 
+mod base;
 mod group;
 
 /// The explanation of one inferred triple: the rule that derived it and the facts its
@@ -319,7 +337,7 @@ pub(crate) fn evaluate_with(
 ) -> Result<Inference, rules::RulesError> {
     let admitted = GrammarAdmittedShapes::admit(shapes).map_err(rules::RulesError::Shapes)?;
     crate::profile::Request::run_rules(shapes, || {
-        match evaluate_from(set, data, admitted, options, reexecution, stop, None) {
+        match evaluate_from::<RdfDataset>(set, data, admitted, options, reexecution, stop, None) {
             // Give dated query and resource errors the original rule coordinates.
             Err(rules::RulesError::Execution(execution)) => {
                 Err(crate::error::ShapesError::RuleExecution(execution).into())
@@ -337,8 +355,9 @@ pub(crate) fn evaluate_with(
 }
 
 /// The prepared data supplies the growing default graph. A raw original, when
-/// retained by the caller, is independent of that projection.
-pub(crate) fn evaluate_from(
+/// retained by the caller, is independent of that projection. The carrier `D` says
+/// how the base graph and the inferred triples are published together.
+pub(crate) fn evaluate_from<D: rules::Entailed>(
     set: &RuleSet<'_>,
     data: &ShaclData,
     admitted: GrammarAdmittedShapes<'_>,
@@ -346,10 +365,9 @@ pub(crate) fn evaluate_from(
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
     original: Option<&RdfDataset>,
-) -> Result<Inference, rules::RulesError> {
-    evaluate_shape::<4, RdfDataset, _>(set, admitted, options, reexecution, stop, || {
+) -> Result<Inference<D>, rules::RulesError> {
+    evaluate_shape::<4, D, _, _>(set, admitted, options, reexecution, stop, || {
         let base = data.core_arc()?;
-        let triples = rules::base_triples(&base);
         Ok(PreparedRuleSource {
             data: Some(data),
             base: Some(Arc::clone(&base)),
@@ -357,16 +375,29 @@ pub(crate) fn evaluate_from(
                 || rules::OriginalRuleBase::View(data.core_view()),
                 rules::OriginalRuleBase::Dataset,
             )),
-            triples,
-            finish: move |inferred: &[[Term; 3]],
+            load: move |sink: Option<&mut BaseSink<'_>>| -> Result<_, rules::RulesError> {
+                if let Some(sink) = sink {
+                    for triple in base_triples(&base) {
+                        sink(triple)?;
+                    }
+                }
+                Ok(
+                    move |inferred: &[[Term; 3]],
                           sources: &[[Term; 3]],
                           reifiers: &FastSet<Term>| {
-                let mut builder = RdfDatasetBuilder::new();
-                rules::push_projection(&mut builder, base.as_ref())?;
-                rules::publish_inference(builder, inferred, sources, reifiers)
+                        D::entail(&base, inferred, sources, reifiers)
+                    },
+                )
             },
         })
     })
+}
+
+/// The base default-graph triples as owned terms — the RDF 1.2 statement layer
+/// included, as `r rdf:reifies <<( s p o )>>` and annotation rows — in the dataset's
+/// order, one at a time.
+fn base_triples(base: &RdfDataset) -> impl Iterator<Item = [Term; 3]> + '_ {
+    base::rows(base).map(|quad| [quad.s, quad.p, quad.o].map(|id| term_id_to_native(base, id)))
 }
 
 /// Evaluate a checked parsed RL program directly over its graph-free read owner.
@@ -381,71 +412,82 @@ pub(crate) fn evaluate_triples(
 ) -> Result<Inference<TripleDataset>, rules::RulesError> {
     let shapes = Shapes::default();
     let admitted = GrammarAdmittedShapes::admit(&shapes).map_err(rules::RulesError::Shapes)?;
-    evaluate_shape::<3, TripleDataset, _>(
+    evaluate_shape::<3, TripleDataset, _, _>(
         set,
         admitted,
         options,
         Reexecution::Incremental,
         stop,
         || {
-            let mut builder = TripleDatasetBuilder::default();
-            let mut triples = Vec::new();
-            let rows = base
-                .quads()
-                .map(|row| (rules::RuleRow::Triple, row))
-                .chain(
-                    base.reifier_quads()
-                        .map(|row| (rules::RuleRow::Reifier, row)),
-                )
-                .chain(
-                    base.annotation_quads()
-                        .map(|row| (rules::RuleRow::Annotation, row)),
-                );
-            for (role, row) in rows {
-                let convert = |id| {
-                    crate::term::try_term_id_to_native(base, id).map_err(|error| {
-                        crate::error::ShapesError::from(purrdf_core::RdfDiagnostic::from(error))
-                    })
-                };
-                let triple = [convert(row.s)?, convert(row.p)?, convert(row.o)?];
-                rules::push_rule_row(&mut builder, &triple, role)?;
-                triples.push(triple);
-            }
             Ok(PreparedRuleSource {
                 data: None,
                 base: None,
                 original: None,
-                triples,
-                finish: move |inferred: &[[Term; 3]],
+                load: move |mut sink: Option<&mut BaseSink<'_>>| -> Result<_, rules::RulesError> {
+                    let mut builder = TripleDatasetBuilder::default();
+                    let rows = base
+                        .quads()
+                        .map(|row| (rules::RuleRow::Triple, row))
+                        .chain(
+                            base.reifier_quads()
+                                .map(|row| (rules::RuleRow::Reifier, row)),
+                        )
+                        .chain(
+                            base.annotation_quads()
+                                .map(|row| (rules::RuleRow::Annotation, row)),
+                        );
+                    for (role, row) in rows {
+                        let convert = |id| {
+                            crate::term::try_term_id_to_native(base, id).map_err(|error| {
+                                crate::error::ShapesError::from(purrdf_core::RdfDiagnostic::from(
+                                    error,
+                                ))
+                            })
+                        };
+                        let triple = [convert(row.s)?, convert(row.p)?, convert(row.o)?];
+                        rules::push_rule_row(&mut builder, &triple, role)?;
+                        if let Some(sink) = &mut sink {
+                            sink(triple)?;
+                        }
+                    }
+                    Ok(
+                        move |inferred: &[[Term; 3]],
                               sources: &[[Term; 3]],
                               reifiers: &FastSet<Term>| {
-                    rules::publish_inference(builder, inferred, sources, reifiers)
+                            rules::publish_inference(builder, inferred, sources, reifiers)
+                        },
+                    )
                 },
             })
         },
     )
 }
 
+/// Where the load of a rule source hands each base triple.
+type BaseSink<'s> = dyn FnMut([Term; 3]) -> Result<(), crate::error::ShapesError> + 's;
+
 /// Input and publication owners prepared only after rule/program validation.
-struct PreparedRuleSource<'a, F> {
+struct PreparedRuleSource<'a, L> {
     data: Option<&'a ShaclData>,
     base: Option<Arc<RdfDataset>>,
     original: Option<rules::OriginalRuleBase<'a>>,
-    triples: Vec<[Term; 3]>,
-    finish: F,
+    /// Hands every base triple to the sink, where there is one, in the source's order
+    /// and one at a time, and returns the publication of the result.
+    load: L,
 }
 
 /// Evaluate the selected physical carrier through the same rule and guard engine.
-fn evaluate_shape<'a, const N: usize, D, F>(
+fn evaluate_shape<'a, const N: usize, D, L, F>(
     set: &RuleSet<'_>,
     admitted: GrammarAdmittedShapes<'_>,
     options: &rules::RuleOptions,
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
-    prepare: impl FnOnce() -> Result<PreparedRuleSource<'a, F>, rules::RulesError>,
+    prepare: impl FnOnce() -> Result<PreparedRuleSource<'a, L>, rules::RulesError>,
 ) -> Result<Inference<D>, rules::RulesError>
 where
     Arity<N>: RuleShape<N>,
+    L: FnOnce(Option<&mut BaseSink<'_>>) -> Result<F, rules::RulesError>,
     F: FnOnce(
         &[[Term; 3]],
         &[[Term; 3]],
@@ -493,6 +535,9 @@ where
             None
         };
         let lowered = lower::lower::<N>(set, now.as_ref())?;
+        let base_reads = lowered
+            .base_reads()
+            .map_err(crate::error::ShapesError::Storage)?;
         let schedule = match set.scheduling {
             Scheduling::Declared => declared_schedule(set),
             Scheduling::Stratified => {
@@ -533,19 +578,9 @@ where
             data,
             base,
             original,
-            triples: base_triples,
-            finish,
+            load,
         } = prepare()?;
 
-        // Every label this evaluation mints — a head blank node, a blank node an assignment
-        // computes, a data block's blank node standardized apart from the base graph ("rdf
-        // merge") — starts with a prefix no base-graph or data-block label starts with.
-        let mint_prefix = unused_label_prefix(
-            base_triples
-                .iter()
-                .chain(&set.data)
-                .flat_map(|triple| triple.iter()),
-        );
         let shapes_graph_iri = data
             .and_then(ShaclData::shapes_graph_iri)
             .map(ToOwned::to_owned)
@@ -561,14 +596,88 @@ where
             }
         }
         let shapes_graph_iri = shapes_graph_iri.filter(|_| shapes.shapes_dataset.quad_count() > 0);
+        // Every constant a clause mentions enters the store through its head or a probe, so
+        // each is registered with the codec first.
+        let codec = Codec::default();
+        for rule in &set.rules {
+            if let IrRuleBody::Elements(element_rule) = &rule.body {
+                register_constants(&codec, element_rule)
+                    .map_err(crate::error::ShapesError::Storage)?;
+            }
+        }
+        let mut labels = LabelPrefixes::default();
+        let mut base_reifies: FastMap<Term, bool> = FastMap::default();
+        // The base rows no body can read stay in the frozen base graph, which answers for
+        // them. A parsed RL program has no frozen base graph: its load consumes the rows
+        // as it publishes them, so its store holds them all.
+        let partial = match (&base, &base_reads) {
+            (Some(base), Some(reads)) => base::selection(base, reads)
+                .map_err(crate::error::ShapesError::Storage)?
+                .map(|selection| (base, selection)),
+            _ => None,
+        };
+        let (mut edb, finish) = if let Some((base, selection)) = partial {
+            let edb = base::load::<N>(
+                base,
+                &selection,
+                &set.data,
+                &codec,
+                &mut labels,
+                &mut base_reifies,
+            )?;
+            (edb, load(None)?)
+        } else {
+            // The base graph enters the store one triple at a time: no second copy of it
+            // is held, only what the store and the codec keep of each term.
+            let mut edb = RuleStore::<N>::with_dictionary(TermInterner::default());
+            let finish = load(Some(&mut |triple: [Term; 3]| {
+                for term in &triple {
+                    labels.see(term);
+                }
+                let [s, p, o] = codec
+                    .triple(&triple)
+                    .map_err(crate::error::ShapesError::Storage)?;
+                edb.insert_row(Arity::<N>::surface_row([
+                    s.as_str(),
+                    p.as_str(),
+                    o.as_str(),
+                ]))
+                .map_err(crate::error::ShapesError::from)?;
+                if lowered.uses_base {
+                    Arity::<N>::seed_base(&mut edb, [&s, &p, &o])
+                        .map_err(crate::error::ShapesError::from)?;
+                }
+                let [subject, predicate, object] = triple;
+                if matches!(&predicate, Term::NamedNode(p) if p.as_str() == rdf::REIFIES) {
+                    *base_reifies.entry(subject).or_insert(false) |=
+                        matches!(object, Term::Triple(_));
+                }
+                Ok(())
+            }))?;
+            (edb, finish)
+        };
+        if lowered.uses_base {
+            edb = Arity::<N>::capture_base(edb).map_err(crate::error::ShapesError::from)?;
+        }
+        let base_rows = edb.row_slots();
+        // Every label this evaluation mints — a head blank node, a blank node an assignment
+        // computes, a data block's blank node standardized apart from the base graph ("rdf
+        // merge") — starts with a prefix no base-graph or data-block label starts with.
+        for term in set.data.iter().flatten() {
+            labels.see(term);
+        }
+        let mint_prefix = labels.unused();
         let mut engine = Engine::<N> {
             shape: std::marker::PhantomData,
-            codec: Codec::default(),
+            codec,
             guards: lowered.guards,
             callback_failure: Cell::default(),
             base,
             original,
-            originals: FastSet::default(),
+            sparql_base: OnceCell::new(),
+            by_set: OnceCell::new(),
+            base_rows,
+            base_reifies,
             shapes: admitted,
             class_supplement: crate::engine::request_subclasses(shapes),
             shapes_graph_iri,
@@ -582,35 +691,6 @@ where
             reexecution,
             records: RefCell::new(FastMap::default()),
         };
-        // Every constant a clause mentions enters the store through its head or a probe, so
-        // each is registered with the codec first.
-        for rule in &set.rules {
-            if let IrRuleBody::Elements(element_rule) = &rule.body {
-                register_constants(&engine.codec, element_rule)
-                    .map_err(crate::error::ShapesError::Storage)?;
-            }
-        }
-        let mut edb = RuleStore::<N>::with_dictionary(TermInterner::default());
-        for triple in base_triples {
-            let [s, p, o] = engine
-                .codec
-                .triple(&triple)
-                .map_err(crate::error::ShapesError::Storage)?;
-            edb.insert_row(Arity::<N>::surface_row([
-                s.as_str(),
-                p.as_str(),
-                o.as_str(),
-            ]))
-            .map_err(crate::error::ShapesError::from)?;
-            if lowered.uses_base {
-                Arity::<N>::seed_base(&mut edb, [&s, &p, &o])
-                    .map_err(crate::error::ShapesError::from)?;
-            }
-            engine.originals.insert(triple);
-        }
-        if lowered.uses_base {
-            edb = Arity::<N>::capture_base(edb).map_err(crate::error::ShapesError::from)?;
-        }
         for triple in &set.data {
             let triple = triple
                 .each_ref()
@@ -645,12 +725,7 @@ where
         check_stop(stop, &usage)?;
 
         // The inference graph: every default-graph fact that is not a base triple.
-        let facts = engine.model_facts(evaluation.facts())?;
-        let mut inferred: Vec<[Term; 3]> = facts
-            .iter()
-            .filter(|triple| !engine.originals.contains(*triple))
-            .cloned()
-            .collect();
+        let mut inferred = engine.added_facts(evaluation.facts())?;
         inferred.sort_by_cached_key(|triple| triple.each_ref().map(ToString::to_string));
 
         let mut explanations: FastMap<[Term; 3], Explanation> = FastMap::default();
@@ -694,7 +769,6 @@ where
             }
         }
 
-        let mut all: Vec<&[Term; 3]> = facts.iter().collect();
         let mut sources: Vec<[Term; 3]> = Vec::new();
         if source_rules {
             for (index, triple) in inferred.iter().enumerate() {
@@ -722,9 +796,14 @@ where
                     explanation.rule.clone(),
                 ]);
             }
-            all.extend(sources.iter());
         }
-        let reifiers = rules::reifier_subjects(all.iter().copied());
+        // The reifiers of the whole graph: the base graph's and the inference graph's.
+        let mut reifiers = rules::reifier_subjects(inferred.iter().chain(&sources));
+        reifiers.extend(
+            std::mem::take(&mut engine.base_reifies)
+                .into_iter()
+                .filter_map(|(reifier, quoted)| quoted.then_some(reifier)),
+        );
         check_stop(stop, &usage)?;
         let dataset = finish(&inferred, &sources, &reifiers)?;
         check_stop(stop, &usage)?;
@@ -1057,8 +1136,8 @@ impl Codec {
     }
 }
 
-/// The evaluation graph as the SHACL rules read it: the last compacted view with the
-/// triples committed since as a delta over it ([`Engine::view`]).
+/// The evaluation graph as the SHACL rules read it: a frozen base with the triples
+/// added to it as a delta over it ([`Engine::view`]).
 struct LiveView {
     /// The store generation the view was built at.
     generation: u64,
@@ -1066,9 +1145,9 @@ struct LiveView {
     rows: u64,
     /// The surface bytes of the triples in the delta.
     delta_bytes: usize,
-    /// The surface bytes every extension since the last compaction re-froze.
+    /// The surface bytes of every delta frozen over this view's base.
     spent: usize,
-    /// The Core graph: the compacted view plus the delta.
+    /// The Core graph: the base plus the delta.
     core: MutableDataset,
     /// The SPARQL dataset including any named shapes or base graph; `None` when
     /// it is the same as the Core graph.
@@ -1078,8 +1157,8 @@ struct LiveView {
 }
 
 impl LiveView {
-    /// A view with no delta over the compacted `core` and `sparql` datasets.
-    fn compacted<const N: usize>(
+    /// A view with no delta over the frozen `core` and `sparql` datasets.
+    fn frozen<const N: usize>(
         generation: u64,
         rows: u64,
         core: Arc<RdfDataset>,
@@ -1099,7 +1178,7 @@ impl LiveView {
             engine
                 .class_supplement
                 .as_deref()
-                .map(|supplement| supplement.apply(&data))
+                .map(|supplement| supplement.apply(&data, rules::overlay_limits()))
                 .transpose()?
                 .unwrap_or(data),
         );
@@ -1115,11 +1194,11 @@ impl LiveView {
     }
 }
 
-/// The store term bytes below which [`Engine::view`] never compacts on account of the
-/// delta's cost: a small store is cheap to rebuild, and a small delta cheap to freeze.
-const COMPACTION_FLOOR_BYTES: usize = 1 << 16;
+/// The store term bytes below which [`Engine::view`] never folds a delta into its base
+/// on account of the delta's cost: a small delta is cheap to freeze again.
+const FOLD_FLOOR_BYTES: usize = 1 << 16;
 
-/// The surface bytes of `term`, the unit a view extension and a compaction are costed in.
+/// The surface bytes of `term`, the unit a view extension and a fold are costed in.
 fn term_bytes(term: &Term) -> usize {
     match term {
         Term::NamedNode(node) => node.as_str().len(),
@@ -1146,8 +1225,23 @@ struct Engine<'r, 'a, const N: usize> {
     base: Option<Arc<RdfDataset>>,
     /// The raw input before projection, when the caller supplied one.
     original: Option<rules::OriginalRuleBase<'a>>,
-    /// The base graph's triples.
-    originals: FastSet<[Term; 3]>,
+    /// The base of the SPARQL dataset a rule queries: the initial Core graph, with the
+    /// shapes graph and the original base graph as named graphs where the rules see
+    /// them. Built on the first view and shared by every later one; it is the initial
+    /// Core graph itself when the rules see neither.
+    sparql_base: OnceCell<Arc<RdfDataset>>,
+    /// Whether every SHACL rule of the set answers by the evaluation graph as a set of
+    /// triples ([`rules::answers_by_set`]), decided at the first view: such a rule set
+    /// reads the base graph with a delta over it, any other one a frozen copy.
+    by_set: OnceCell<bool>,
+    /// The append boundary of the base graph in the store: every row below it is a base
+    /// triple or its mirror. No base row is ever retracted, and the store takes no base
+    /// triple it does not hold for a new one, so every live row from it on was added by
+    /// the evaluation.
+    base_rows: u64,
+    /// Every subject of a base `rdf:reifies` triple, with whether one of those triples
+    /// has a triple term as its object and so declares the subject a reifier.
+    base_reifies: FastMap<Term, bool>,
     /// The shapes.
     shapes: GrammarAdmittedShapes<'a>,
     /// Immutable shapes configuration reused across every actual rule snapshot.
@@ -1165,7 +1259,7 @@ struct Engine<'r, 'a, const N: usize> {
     /// Executions numbered so far, for blank-node minting.
     mints: Cell<u64>,
     /// The label prefix of every blank node an element rule mints (see
-    /// [`unused_label_prefix`]).
+    /// [`LabelPrefixes::unused`]).
     mint_prefix: String,
     /// The expected predicates of each layer.
     expectations: Vec<Vec<String>>,
@@ -1237,14 +1331,34 @@ where
         ])
     }
 
-    /// The evaluation graph's triples, in lexical surface order.
-    fn model_facts(&self, model: &RuleStore<N>) -> Result<Vec<[Term; 3]>, String> {
-        model
-            .facts_sorted()
-            .iter()
-            .filter(|fact| Arity::<N>::is_output(fact))
-            .map(|fact| self.decode_fact(fact))
+    /// The triples the evaluation added to the base graph, in lexical surface order: the
+    /// default-graph rows from the base graph's append boundary on.
+    ///
+    /// # Errors
+    ///
+    /// An internal-invariant breach: a store surface the codec never saw.
+    fn added_facts(&self, model: &RuleStore<N>) -> Result<Vec<[Term; 3]>, String> {
+        let interner = model.interner();
+        let mut surfaces: Vec<[&str; 3]> = model
+            .rows_from(self.base_rows)
+            .filter(|(_, row)| Arity::<N>::is_output_row(model, row))
+            .map(|(_, row)| [row[0], row[1], row[2]].map(|id| interner.resolve(id)))
+            .collect();
+        surfaces.sort_unstable();
+        surfaces
+            .into_iter()
+            .map(|surfaces| {
+                let [s, p, o] = surfaces.map(|surface| self.codec.term(surface));
+                Ok([s?, p?, o?])
+            })
             .collect()
+    }
+
+    /// The reifiers the base graph declares.
+    fn base_reifiers(&self) -> impl Iterator<Item = &Term> {
+        self.base_reifies
+            .iter()
+            .filter_map(|(reifier, quoted)| quoted.then_some(reifier))
     }
 
     /// A triple as a default-graph store fact.
@@ -1262,12 +1376,12 @@ where
     /// SHACL rule reads".
     ///
     /// The view is extended rather than rebuilt when the store has only grown since the
-    /// last one, by triples that change no triple's layer: a delta over the last
-    /// compacted view, holding every triple committed since. The view is compacted — rebuilt
-    /// from the whole store — after a retraction, when a new triple is
-    /// an `r rdf:reifies t` declaration or mentions a blank node (whose identity the
-    /// compacted view keeps by label), and once re-freezing the delta has cost as much as
-    /// a compaction would.
+    /// last one, by triples that change no triple's layer: its delta gains the triples
+    /// committed since. The delta is rebuilt from the whole store ([`Self::rebuild`])
+    /// after a retraction, and when a new triple is an `r rdf:reifies t` declaration or
+    /// mentions a blank node: the points at which the layer of every added triple is
+    /// decided again. Once re-freezing the delta has cost as much as freezing the whole
+    /// graph would, the delta is folded into its base ([`Self::extend`]).
     fn view(&self, model: &RuleStore<N>) -> Result<Rc<ShaclData>, crate::error::ShapesError> {
         let generation = self.generation.get();
         let rows = model.row_slots();
@@ -1287,44 +1401,142 @@ where
                 return Ok(data);
             }
         }
-        let view = self.compact(model, generation)?;
+        let view = self.rebuild(model, generation)?;
         let data = Rc::clone(&view.data);
         *live = Some(view);
         Ok(data)
     }
 
-    /// The evaluation graph rebuilt from the whole store.
-    fn compact(
+    /// Whether the rules read the base graph shared, with a delta over it — see the
+    /// [module docs](self), "The graph a SHACL rule reads". Decided once, where the
+    /// rules execute, because a rule's read set follows the parser options in scope.
+    fn shares_base(&self) -> Result<bool, crate::error::ShapesError> {
+        if let Some(known) = self.by_set.get() {
+            return Ok(*known);
+        }
+        let mut by_set = true;
+        for implementation in self.guards.values() {
+            if let GuardImpl::Producer(producer) = implementation
+                && !rules::answers_by_set(producer.rule, &producer.shapes)?
+            {
+                by_set = false;
+                break;
+            }
+        }
+        Ok(*self.by_set.get_or_init(|| by_set))
+    }
+
+    /// The evaluation graph rebuilt from the whole store: the base graph, shared and
+    /// not copied, with every triple the evaluation added as a delta over it, each in
+    /// the layer the reifiers of the whole graph put it in.
+    ///
+    /// A rule set that does not answer by the graph as a set ([`Self::shares_base`])
+    /// reads one frozen dataset of the base graph and the added triples instead: the
+    /// graph rebuilt whole. So does the full re-execution, which the delta is proven
+    /// against.
+    fn rebuild(
         &self,
         model: &RuleStore<N>,
         generation: u64,
     ) -> Result<LiveView, crate::error::ShapesError> {
-        let facts = self.model_facts(model)?;
-        let reifiers = rules::reifier_subjects(facts.iter());
-        let mut builder = RdfDatasetBuilder::new();
+        let added = self.added_facts(model)?;
+        let mut reifiers = rules::reifier_subjects(added.iter());
+        reifiers.extend(self.base_reifiers().cloned());
         let base = self.base.as_ref().ok_or_else(|| {
             crate::error::ShapesError::from(
                 "internal error: a parsed SPARQL RL program cannot contain a SHACL producer",
             )
         })?;
-        rules::push_projection(&mut builder, base.as_ref())?;
-        for triple in facts.iter().filter(|t| !self.originals.contains(*t)) {
-            rules::push_fact(&mut builder, triple, &reifiers)?;
+        let rows = model.row_slots();
+        if self.reexecution == Reexecution::Full || !self.shares_base()? {
+            let core = <RdfDataset as rules::Entailed>::entail(base, &added, &[], &reifiers)?;
+            let sparql = self.round_base(&core, base)?;
+            return LiveView::frozen(generation, rows, core, sparql, self);
         }
-        let core = builder.freeze().map_err(crate::error::ShapesError::from)?;
-        let sparql = rules::build_round_base(
-            &core,
+        let sparql_base = match self.sparql_base.get() {
+            Some(built) => Arc::clone(built),
+            None => {
+                let built = self.round_base(base, base)?;
+                Arc::clone(self.sparql_base.get_or_init(|| built))
+            }
+        };
+        let over = |under: &Arc<RdfDataset>| -> Result<MutableDataset, crate::error::ShapesError> {
+            let mut overlay = MutableDataset::new(Arc::clone(under));
+            for triple in &added {
+                rules::push_fact(&mut overlay, triple, &reifiers)?;
+            }
+            Ok(overlay)
+        };
+        let core = over(base)?;
+        let sparql = if Arc::ptr_eq(base, &sparql_base) {
+            None
+        } else {
+            Some(over(&sparql_base)?)
+        };
+        // Freezing the delta costs what its triples hold, as an extension's does.
+        let delta_bytes = added.iter().flatten().map(term_bytes).sum::<usize>();
+        let data = self.snapshot(&core, sparql.as_ref())?;
+        Ok(LiveView {
+            generation,
+            rows,
+            delta_bytes,
+            spent: delta_bytes,
+            core,
+            sparql,
+            data,
+        })
+    }
+
+    /// The rule query dataset over `round` as its default graph
+    /// ([`rules::build_round_base`]); `round` itself when the rules see no named graph.
+    fn round_base(
+        &self,
+        round: &Arc<RdfDataset>,
+        base: &Arc<RdfDataset>,
+    ) -> Result<Arc<RdfDataset>, crate::error::ShapesError> {
+        rules::build_round_base(
+            round,
             self.original
                 .unwrap_or(rules::OriginalRuleBase::Dataset(base)),
             self.shapes.shapes(),
             self.shapes_graph_iri.as_deref(),
             self.dataset_law,
-        )?;
-        LiveView::compacted(generation, model.row_slots(), core, sparql, self)
+        )
+    }
+
+    /// `core` and `sparql` as SHACL data: each its base with its delta frozen over it.
+    fn snapshot(
+        &self,
+        core: &MutableDataset,
+        sparql: Option<&MutableDataset>,
+    ) -> Result<Rc<ShaclData>, crate::error::ShapesError> {
+        let limits = rules::overlay_limits();
+        let view =
+            |dataset: &MutableDataset| -> Result<Arc<ShaclDatasetView>, crate::error::ShapesError> {
+                let delta = dataset
+                    .snapshot_view_with_limits(limits)
+                    .map_err(crate::error::ShapesError::from)?;
+                ShaclDatasetView::delta(Arc::new(delta), false, limits)
+                    .map(Arc::new)
+                    .map_err(crate::error::ShapesError::from)
+            };
+        let core = view(core)?;
+        let sparql = match sparql {
+            Some(sparql) => view(sparql)?,
+            None => Arc::clone(&core),
+        };
+        let data = ShaclData::from_views(core, sparql, self.shapes_graph_iri.clone());
+        Ok(Rc::new(
+            self.class_supplement
+                .as_deref()
+                .map(|supplement| supplement.apply(&data, limits))
+                .transpose()?
+                .unwrap_or(data),
+        ))
     }
 
     /// `view` extended by the store rows committed since it was built, or `None` when
-    /// they call for a compaction (see [`Self::view`]).
+    /// they call for a rebuild (see [`Self::view`]).
     fn extend(
         &self,
         view: &mut LiveView,
@@ -1332,21 +1544,22 @@ where
     ) -> Result<Option<Rc<ShaclData>>, crate::error::ShapesError> {
         let rows = model.row_slots();
         let reifies = Term::NamedNode(NamedNode::from(rdf::REIFIES));
-        let mut triples = self.new_triples(model, view.rows)?;
+        // Rows from the view's boundary on: none is a base row.
+        let triples = self.new_triples(model, view.rows)?;
         if triples
             .iter()
             .any(|triple| triple[1] == reifies || triple.iter().any(rules::term_mentions_blank))
         {
             return Ok(None);
         }
-        triples.retain(|triple| !self.originals.contains(triple));
-        // Each extension re-freezes the whole delta; a compaction re-freezes the whole
-        // store. Once the extensions since the last compaction have cost as much as one
-        // more would, compact instead: the rent-or-buy rule, which keeps the total within
-        // twice the cheaper of the two strategies' costs whatever rate the graph grows at.
+        // Each extension re-freezes the whole delta; folding the delta into its base
+        // re-freezes the whole store. Once the deltas frozen since the last fold have cost
+        // as much as a fold would, fold instead: the rent-or-buy rule, which keeps the total
+        // within twice the cheaper of the two strategies' costs whatever rate the graph
+        // grows at.
         let delta_bytes =
             view.delta_bytes + triples.iter().flatten().map(term_bytes).sum::<usize>();
-        let compact = view.spent + delta_bytes > model.term_bytes().max(COMPACTION_FLOOR_BYTES);
+        let fold = view.spent + delta_bytes > model.term_bytes().max(FOLD_FLOOR_BYTES);
         for [subject, predicate, object] in &triples {
             let quad = ::purrdf_rdf::QuadValues::triple(
                 subject.to_term_value(),
@@ -1359,59 +1572,37 @@ where
             }
         }
         view.rows = rows;
-        if compact {
-            // The delta holds no triple whose layer a compaction would change, so
-            // freezing the base and the delta together is the compaction.
+        if fold {
+            // The delta holds every triple in the layer it reads from, so freezing the
+            // base and the delta together changes no triple's layer.
+            let limits = rules::overlay_limits();
             let core = view
                 .core
-                .freeze()
+                .freeze_with_limits(limits)
                 .map_err(crate::error::ShapesError::from)?;
             let sparql = match &view.sparql {
-                Some(sparql) => sparql.freeze().map_err(crate::error::ShapesError::from)?,
+                Some(sparql) => sparql
+                    .freeze_with_limits(limits)
+                    .map_err(crate::error::ShapesError::from)?,
                 None => Arc::clone(&core),
             };
-            *view = LiveView::compacted(view.generation, rows, core, sparql, self)?;
+            *view = LiveView::frozen(view.generation, rows, core, sparql, self)?;
             return Ok(Some(Rc::clone(&view.data)));
         }
         view.delta_bytes = delta_bytes;
         view.spent += delta_bytes;
-        let snapshot =
-            |dataset: &MutableDataset| -> Result<Arc<ShaclDatasetView>, crate::error::ShapesError> {
-                let delta = dataset
-                    .snapshot_view()
-                    .map_err(crate::error::ShapesError::from)?;
-                ShaclDatasetView::delta(
-                    Arc::new(delta),
-                    false,
-                    ::purrdf_rdf::ir::ViewLimits::default(),
-                )
-                .map(Arc::new)
-                .map_err(crate::error::ShapesError::from)
-            };
-        let core = snapshot(&view.core)?;
-        let sparql = match &view.sparql {
-            Some(sparql) => snapshot(sparql)?,
-            None => Arc::clone(&core),
-        };
-        let data = ShaclData::from_views(core, sparql, self.shapes_graph_iri.clone());
-        view.data = Rc::new(
-            self.class_supplement
-                .as_deref()
-                .map(|supplement| supplement.apply(&data))
-                .transpose()?
-                .unwrap_or(data),
-        );
+        view.data = self.snapshot(&view.core, view.sparql.as_ref())?;
         Ok(Some(Rc::clone(&view.data)))
     }
 
-    /// The non-base triples to delete with `doomed`'s reifiers: every inferred
-    /// `r rdf:reifies <<t>>` of a doomed `t`, and every inferred triple about a reifier
-    /// left reifying nothing.
-    fn reifiers_of(&self, facts: &[[Term; 3]], doomed: &FastSet<[Term; 3]>) -> Vec<[Term; 3]> {
+    /// The triples of `added` ([`Self::added_facts`]) to delete with `doomed`'s reifiers:
+    /// every inferred `r rdf:reifies <<t>>` of a doomed `t`, and every inferred triple
+    /// about a reifier left reifying nothing.
+    fn reifiers_of(&self, added: &[[Term; 3]], doomed: &FastSet<[Term; 3]>) -> Vec<[Term; 3]> {
         let reifies = Term::NamedNode(NamedNode::from(rdf::REIFIES));
         let reifies_doomed = |fact: &[Term; 3]| -> bool {
             let [_, predicate, object] = fact;
-            if *predicate != reifies || self.originals.contains(fact) {
+            if *predicate != reifies {
                 return false;
             }
             let Term::Triple(reified) = object else {
@@ -1423,22 +1614,24 @@ where
                 reified.object.clone(),
             ])
         };
-        let mut out: Vec<[Term; 3]> = facts
+        let mut out: Vec<[Term; 3]> = added
             .iter()
             .filter(|f| reifies_doomed(f))
             .cloned()
             .collect();
         let mut orphaned: FastSet<Term> = out.iter().map(|[r, _, _]| r.clone()).collect();
-        // A reifier that still declares another reification is still a reifier.
-        for fact in facts {
+        // A reifier that still declares another reification is still a reifier, whether
+        // the inference graph or the base graph holds the declaration.
+        for fact in added {
             if fact[1] == reifies && !reifies_doomed(fact) {
                 orphaned.remove(&fact[0]);
             }
         }
+        orphaned.retain(|reifier| !self.base_reifies.contains_key(reifier));
         out.extend(
-            facts
+            added
                 .iter()
-                .filter(|fact| orphaned.contains(&fact[0]) && !self.originals.contains(*fact))
+                .filter(|fact| orphaned.contains(&fact[0]))
                 .filter(|fact| !reifies_doomed(fact))
                 .cloned(),
         );
@@ -1868,28 +2061,44 @@ fn rdf_triple_check(triple: &[Term; 3]) -> Result<(), InvalidPosition<&Term>> {
     Ok(())
 }
 
-/// A blank-node label prefix no label among `terms` (nested triple terms included)
-/// starts with: `srl-` lengthened with `x` until none does.
-fn unused_label_prefix<'t>(terms: impl Iterator<Item = &'t Term>) -> String {
-    fn labels<'t>(term: &'t Term, out: &mut Vec<&'t str>) {
+/// The blank-node label prefixes the terms seen so far rule out. A candidate prefix is
+/// `srl-` behind some number of `x`, and a label starts with at most one of them: the one
+/// with as many `x` as the label has in front.
+#[derive(Default)]
+struct LabelPrefixes {
+    /// The numbers of leading `x` a seen label has in front of `srl-`.
+    taken: FastSet<usize>,
+}
+
+impl LabelPrefixes {
+    /// Rule out the prefix each blank-node label of `term` starts with, nested triple
+    /// terms included.
+    fn see(&mut self, term: &Term) {
         match term {
-            Term::BlankNode(label) => out.push(label),
+            Term::BlankNode(label) => {
+                let stem = label.trim_start_matches('x');
+                if stem.starts_with("srl-") {
+                    self.taken.insert(label.len() - stem.len());
+                }
+            }
             Term::Triple(inner) => {
-                labels(&inner.subject, out);
-                labels(&inner.object, out);
+                self.see(&inner.subject);
+                self.see(&inner.object);
             }
             Term::NamedNode(_) | Term::Literal(_) => {}
         }
     }
-    let mut all = Vec::new();
-    for term in terms {
-        labels(term, &mut all);
+
+    /// A prefix no seen label starts with: `srl-` lengthened with `x` until none does.
+    fn unused(&self) -> String {
+        let mut leading = 0;
+        while self.taken.contains(&leading) {
+            leading += 1;
+        }
+        let mut prefix = "x".repeat(leading);
+        prefix.push_str("srl-");
+        prefix
     }
-    let mut prefix = String::from("srl-");
-    while all.iter().any(|label| label.starts_with(prefix.as_str())) {
-        prefix.insert(0, 'x');
-    }
-    prefix
 }
 
 /// A data-block term with its blank nodes standardized apart from the base graph's: the
@@ -1956,9 +2165,9 @@ where
             .iter()
             .map(|fact| self.engine.decode_fact(fact))
             .collect::<Result<_, _>>()?;
-        let facts = self.engine.model_facts(model)?;
+        let added = self.engine.added_facts(model)?;
         Memory::new(&mut Resident)
-            .try_map(&self.engine.reifiers_of(&facts, &doomed), |triple, _| {
+            .try_map(&self.engine.reifiers_of(&added, &doomed), |triple, _| {
                 self.engine.fact(triple)
             })
     }
@@ -1971,24 +2180,23 @@ where
         model: &RuleStore<N>,
     ) -> Result<Vec<RuleFact<N>>, purrdf_datalog::guard::CallbackError> {
         self.engine.generation.set(self.engine.generation.get() + 1);
-        let facts = self.engine.model_facts(model)?;
+        let added = self.engine.added_facts(model)?;
         let temp = Term::NamedNode(NamedNode::from(sh::TEMP_TRIPLE));
         let reifies = Term::NamedNode(NamedNode::from(rdf::REIFIES));
-        let marked: FastSet<Term> = facts
+        let marked: FastSet<Term> = added
             .iter()
-            .filter(|fact| {
-                fact[1] == temp
-                    && !self.engine.originals.contains(*fact)
-                    && crate::shapes::parser_boolean(&fact[2]) == Some(true)
-            })
+            .filter(|fact| fact[1] == temp && crate::shapes::parser_boolean(&fact[2]) == Some(true))
             .map(|[reifier, _, _]| reifier.clone())
             .collect();
         if marked.is_empty() {
             return Ok(Vec::new());
         }
+        // A reified triple goes only when the evaluation added it: one the base graph
+        // asserts stays, and one the store does not hold has nothing to delete.
+        let inferred: FastSet<&[Term; 3]> = added.iter().collect();
         let mut doomed: Vec<[Term; 3]> = Vec::new();
-        for fact in &facts {
-            if self.engine.originals.contains(fact) || !marked.contains(&fact[0]) {
+        for fact in &added {
+            if !marked.contains(&fact[0]) {
                 continue;
             }
             if fact[1] == reifies
@@ -1999,7 +2207,7 @@ where
                     Term::NamedNode(reified.predicate.clone()),
                     reified.object.clone(),
                 ];
-                if !self.engine.originals.contains(&triple) {
+                if inferred.contains(&triple) {
                     doomed.push(triple);
                 }
             }

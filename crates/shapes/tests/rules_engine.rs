@@ -1973,3 +1973,105 @@ fn data_blocks_join_the_inference_graph() {
         "{inferred:?}"
     );
 }
+
+/// A derived triple the base graph already holds is not inferred, though no rule body
+/// reads its predicate; its neighbour the base graph lacks is.
+#[test]
+fn a_derived_base_triple_no_body_reads_is_not_inferred() {
+    let set = RuleSet {
+        rules: vec![element_rule(
+            "tag",
+            vec![pattern(var("x"), "tagged", constant(iri("yes")))],
+            vec![Element::Pattern(pattern(
+                var("x"),
+                "type",
+                constant(iri("Thing")),
+            ))],
+        )],
+        data: vec![],
+        scheduling: Scheduling::Stratified,
+    };
+    let inference = srl::evaluate(
+        &set,
+        &data("ex:a ex:type ex:Thing ; ex:tagged ex:yes . ex:b ex:type ex:Thing ."),
+        &Shapes::default(),
+        &RuleOptions::default(),
+    )
+    .expect("evaluates");
+    assert_eq!(
+        inference.inferred(),
+        [[iri("b"), iri("tagged"), iri("yes")]]
+    );
+}
+
+/// The labels of minted blank nodes do not depend on how much of the base graph the rule
+/// store holds. They follow the order of the matched rows, which the store sorts by term
+/// number once a predicate has more than 64 of them, and a term is numbered where the base
+/// graph first names it, whether or not a rule reads the row that does. Here only a data
+/// block supplies the predicate the rule reads, so the store holds no base row. A second
+/// rule that can read every triple makes the store hold them all, and infers nothing.
+#[test]
+fn a_partial_load_mints_the_labels_of_a_full_load() {
+    const COUNT: usize = 100;
+    let mut partial = format!(
+        "PREFIX : <{EX}>\nRULE {{ ?s :minted ?b }} WHERE {{ ?s :mark ?o SET(?b := BNODE()) }}\nDATA {{\n"
+    );
+    let mut base = String::new();
+    for i in 0..COUNT {
+        writeln!(partial, ":n{i} :mark :n{} .", (i * 7 + 3) % COUNT).expect("write to String");
+        let (s, o) = ((i * 37 + 11) % COUNT, (i * 61 + 5) % COUNT);
+        writeln!(base, "<{EX}n{s}> <{EX}unread> <{EX}n{o}> .").expect("write to String");
+    }
+    partial.push_str("}\n");
+    let full = format!("{partial}RULE {{ ?s :never ?o }} WHERE {{ ?s ?p ?o FILTER(false) }}\n");
+    let base = purrdf_rdf::parse_dataset(base.as_bytes(), "application/n-triples", None)
+        .expect("the base parses");
+    let inferred = |document: &str| {
+        let document = srl::parse_and_check(document, None).expect("checks");
+        srl::infer(&document, &base, &srl::InferOptions::default())
+            .expect("evaluates")
+            .inferred_ntriples()
+    };
+
+    let partial = inferred(&partial);
+    // The data block and one minted triple for each of its rows.
+    assert_eq!(partial.lines().count(), 2 * COUNT, "{partial}");
+    assert_eq!(partial, inferred(&full));
+}
+
+/// The join steps of an evaluation, and so the least join-step limit it completes under, do
+/// not depend on how much of the base graph the rule store holds. Here no base row has a
+/// predicate a rule reads, and the rule that joins runs before the rule that supplies its
+/// rows. A third rule that can read every triple makes the store hold them all; no term is
+/// its subject, so it matches no row and takes no join step.
+#[test]
+fn a_partial_load_takes_the_join_steps_of_a_full_load() {
+    let partial = format!(
+        "PREFIX : <{EX}>\nRULE {{ ?x :d3 ?z }} WHERE {{ ?x :d1 ?y . ?y :d2 ?z }}\nRULE {{ :a :d1 :b . :b :d2 :c }} WHERE {{ }}\n"
+    );
+    let full = format!("{partial}RULE {{ ?o :never ?p }} WHERE {{ :absent ?p ?o }}\n");
+    let base = format!("{PREFIXES}\nex:s ex:unread ex:o , ex:p , ex:q .");
+    let base = parse_turtle_to_dataset(&base, None).expect("the base parses");
+    let run = |document: &str, options: &srl::InferOptions| {
+        let document = srl::parse_and_check(document, None).expect("checks");
+        srl::infer(&document, &base, options)
+    };
+    let outcome = |document: &str| {
+        let inference = run(document, &srl::InferOptions::default()).expect("evaluates");
+        let steps = inference.usage().join_steps();
+        let limited = |steps| {
+            let options = srl::InferOptions::default().with_max_join_steps(steps);
+            run(document, &options).map(|inference| inference.inferred_ntriples())
+        };
+        assert_eq!(
+            limited(steps).expect("completes at its own count"),
+            inference.inferred_ntriples()
+        );
+        let refusal = limited(steps - 1)
+            .expect_err("refused one step below it")
+            .to_string();
+        assert!(refusal.contains("the join-step limit"), "{refusal}");
+        (inference.inferred_ntriples(), *inference.usage(), refusal)
+    };
+    assert_eq!(outcome(&partial), outcome(&full));
+}

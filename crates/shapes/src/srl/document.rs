@@ -837,7 +837,7 @@ impl InferOptions {
     ///
     /// The default and its reasoning are
     /// [`RuleOptions::with_max_term_generating_rounds`]'s; a run past the limit is
-    /// refused as [`SrlError::LimitExceeded`].
+    /// refused as [`SrlError::Execution`] carrying the limit refusal.
     #[must_use]
     pub fn with_max_term_generating_rounds(mut self, rounds: u64) -> Self {
         self.rules = self.rules.with_max_term_generating_rounds(rounds);
@@ -846,7 +846,7 @@ impl InferOptions {
 
     /// Permit exactly `terms` terms inferred beyond the input's; the default and its
     /// reasoning are [`RuleOptions::with_max_generated_terms`]'s, and a run past the
-    /// budget is refused as [`SrlError::LimitExceeded`].
+    /// budget is refused as [`SrlError::Execution`] carrying the limit refusal.
     #[must_use]
     pub fn with_max_generated_terms(mut self, terms: u64) -> Self {
         self.rules = self.rules.with_max_generated_terms(terms);
@@ -856,7 +856,7 @@ impl InferOptions {
     /// Permit an evaluation store of exactly `facts` facts — the base graph, the data
     /// blocks and every inferred triple; the default and its reasoning are
     /// [`RuleOptions::with_max_stored_facts`]'s, and a run past the limit is refused as
-    /// [`SrlError::LimitExceeded`].
+    /// [`SrlError::Execution`] carrying the limit refusal.
     #[must_use]
     pub fn with_max_stored_facts(mut self, facts: u64) -> Self {
         self.rules = self.rules.with_max_stored_facts(facts);
@@ -865,7 +865,7 @@ impl InferOptions {
 
     /// Permit exactly `steps` candidate solutions enumerated by the rule bodies; the
     /// default and its reasoning are [`RuleOptions::with_max_join_steps`]'s, and a run past
-    /// the limit is refused as [`SrlError::LimitExceeded`].
+    /// the limit is refused as [`SrlError::Execution`] carrying the limit refusal.
     #[must_use]
     pub fn with_max_join_steps(mut self, steps: u64) -> Self {
         self.rules = self.rules.with_max_join_steps(steps);
@@ -888,7 +888,8 @@ impl InferOptions {
 /// # Errors
 ///
 /// [`SrlError::Import`] for unresolved imports, [`SrlError::WellFormedness`],
-/// [`SrlError::Stratification`], [`SrlError::LimitExceeded`], [`SrlError::Evaluation`].
+/// [`SrlError::Stratification`], [`SrlError::Evaluation`], and [`SrlError::Execution`]
+/// for a failure of the run, a passed limit included: its cause is the limit refusal.
 pub fn infer(
     document: &RuleSetDocument,
     base: &RdfDataset,

@@ -1470,7 +1470,11 @@ where
         let mut projected =
             u64::try_from(report.term_arena_bytes()).map_err(|_| StorageError::SizeOverflow)?;
         for (index, &surface) in row.iter().enumerate() {
-            if !row[..index].contains(&surface) && self.store.term_id(surface).is_none() {
+            // The report counts the terms of withheld facts already.
+            if !row[..index].contains(&surface)
+                && self.store.term_id(surface).is_none()
+                && !self.store.withholds_term(surface)
+            {
                 let added = u64::try_from(surface.len()).map_err(|_| StorageError::SizeOverflow)?;
                 projected = projected
                     .checked_add(added)

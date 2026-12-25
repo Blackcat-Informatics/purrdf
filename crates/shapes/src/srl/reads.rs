@@ -24,6 +24,12 @@
 //! cannot prove repeatable makes the rule volatile. Each can only cost re-executions;
 //! none can skip one whose answer could have changed.
 //!
+//! [`answers_by_row_order`] is a second question about the same constructs: whether an
+//! answer that is repeatable over one graph can still differ over another graph with the
+//! same triples, whose rows are enumerated in another order. A volatile rule always
+//! counts as one. So does a rule with an aggregate that folds its values in row order,
+//! or one that checks a shape, whose own queries the analysis does not read.
+//!
 //! The focus position is sound because SHACL pre-binding is substitution — the query is
 //! evaluated with every `$this` replaced by the focus node — and the pre-binding
 //! restrictions a shape rule's query is checked against at load ([`crate::rules`])
@@ -96,6 +102,9 @@ pub(crate) enum RuleReads {
 struct Reads {
     /// Some construct makes the rule's answer unrepeatable.
     volatile: bool,
+    /// Some construct's answer can follow the order the graph enumerates its rows in.
+    /// It repeats over one graph, and can differ over another with the same triples.
+    row_order: bool,
     /// The triple shapes read through.
     patterns: BTreeSet<ReadPattern>,
 }
@@ -171,11 +180,15 @@ impl Reads {
                 }
                 NodeRef::Aggregate(aggregate) => {
                     match aggregate.function() {
-                        AggregateFunction::Count
-                        | AggregateFunction::Sum
+                        AggregateFunction::Count => {}
+                        // The additions of `float` and `double` values do not
+                        // reassociate, and the datatypes are known only when the values
+                        // are; `MIN` and `MAX` keep the first of the terms that spell
+                        // the extreme value.
+                        AggregateFunction::Sum
                         | AggregateFunction::Avg
                         | AggregateFunction::Min
-                        | AggregateFunction::Max => {}
+                        | AggregateFunction::Max => self.row_order = true,
                         AggregateFunction::Sample
                         | AggregateFunction::GroupConcat
                         | AggregateFunction::Fold
@@ -213,7 +226,9 @@ impl Reads {
                 self.volatile = true;
                 Flow::Descend
             }
+            // Caller code answers, from whatever order it reads the graph in.
             GraphPattern::Service { .. } | GraphPattern::PropertyFunction(_) => {
+                self.row_order = true;
                 self.any();
                 Flow::Skip
             }
@@ -341,6 +356,8 @@ impl Reads {
                     self.node_expression(item, at_focus);
                 }
             }
+            // An aggregate folds a sequence whose order the terms themselves fix: a
+            // path, an instance set and a union yield theirs in canonical term order.
             NodeExpr::Count { of, .. }
             | NodeExpr::Distinct(of)
             | NodeExpr::Min(of)
@@ -371,16 +388,24 @@ impl Reads {
                 self.node_expression(of, at_focus);
                 self.node_expression(key, false);
             }
-            // Shape conformance and SHACL instance membership read whatever the shape's
-            // constraints and the class hierarchy read.
+            // Shape conformance reads whatever the shape's constraints read, and a
+            // query among them can select by the order of its solutions.
             NodeExpr::Filter { nodes, .. }
             | NodeExpr::FindFirst { nodes, .. }
-            | NodeExpr::MatchAll { nodes, .. }
-            | NodeExpr::InstancesOf(nodes) => {
+            | NodeExpr::MatchAll { nodes, .. } => {
+                self.row_order = true;
                 self.any();
                 self.node_expression(nodes, at_focus);
             }
-            NodeExpr::NodesMatching(_) | NodeExpr::ConformsToShape { .. } => self.any(),
+            NodeExpr::NodesMatching(_) | NodeExpr::ConformsToShape { .. } => {
+                self.row_order = true;
+                self.any();
+            }
+            // SHACL instance membership reads the class hierarchy.
+            NodeExpr::InstancesOf(nodes) => {
+                self.any();
+                self.node_expression(nodes, at_focus);
+            }
             // Caller code the analysis does not read.
             NodeExpr::Call(_)
             | NodeExpr::CustomCall { .. }
@@ -409,6 +434,19 @@ fn mints_blank(term: &TermPattern) -> bool {
 /// reports the error. A property-function registry in scope can turn any triple pattern
 /// into caller code, so under one every SPARQL rule reads every triple.
 pub(crate) fn rule_reads(rule: &Rule) -> RuleReads {
+    read_set(rule).finish()
+}
+
+/// Whether the answer of shape rule `rule` for one focus node can differ between two
+/// graphs that hold the same triples and enumerate their rows in different orders. Every
+/// [`RuleReads::Volatile`] rule counts as one.
+pub(crate) fn answers_by_row_order(rule: &Rule) -> bool {
+    let reads = read_set(rule);
+    reads.volatile || reads.row_order
+}
+
+/// Everything the analysis accumulates over the body of `rule`.
+fn read_set(rule: &Rule) -> Reads {
     let mut reads = Reads::default();
     match &rule.body {
         RuleBody::Triple {
@@ -431,7 +469,8 @@ pub(crate) fn rule_reads(rule: &Rule) -> RuleReads {
                 ..
             }) = parsed
             else {
-                return RuleReads::Volatile;
+                reads.volatile = true;
+                return reads;
             };
             if template
                 .iter()
@@ -439,17 +478,16 @@ pub(crate) fn rule_reads(rule: &Rule) -> RuleReads {
             {
                 reads.volatile = true;
             }
-            if !dataset.default.is_empty()
-                || !dataset.named.is_empty()
-                || crate::sparql::current_property_functions()
-                    .is_some_and(|registry| !registry.is_empty())
-            {
+            let property_functions = crate::sparql::current_property_functions()
+                .is_some_and(|registry| !registry.is_empty());
+            reads.row_order |= property_functions;
+            if !dataset.default.is_empty() || !dataset.named.is_empty() || property_functions {
                 reads.any();
             }
             reads.pattern(&pattern);
         }
     }
-    reads.finish()
+    reads
 }
 
 #[cfg(test)]
@@ -587,6 +625,42 @@ mod tests {
             "not a query",
         ] {
             assert_eq!(sparql(query), RuleReads::Volatile, "{query}");
+        }
+    }
+
+    /// A rule whose answer the triples alone fix keeps reading the base graph shared:
+    /// a join, a `COUNT`, and a node-expression aggregate, which folds its values in
+    /// canonical term order.
+    #[test]
+    fn a_rule_the_triples_alone_answer_does_not_follow_the_row_order() {
+        let construct = |select: &str| {
+            answers_by_row_order(&rule(RuleBody::Sparql {
+                construct: format!(
+                    "CONSTRUCT {{ $this <http://example.org/q> ?r }} WHERE {{ {select} }}"
+                ),
+                parameters: Vec::new(),
+            }))
+        };
+        let aggregate = |function: &str| {
+            construct(&format!(
+                "{{ SELECT $this ({function}(?o) AS ?r) \
+                 WHERE {{ $this <http://example.org/p> ?o }} GROUP BY $this }}"
+            ))
+        };
+        assert!(!construct("$this <http://example.org/p> ?r"));
+        assert!(!aggregate("COUNT"));
+        assert!(aggregate("SUM"));
+        let path = || {
+            Box::new(NodeExpr::Path(Path::Predicate(NamedNode::from(
+                "http://example.org/p",
+            ))))
+        };
+        for object in [NodeExpr::Sum(path()), NodeExpr::Min(path())] {
+            assert!(!answers_by_row_order(&rule(RuleBody::Triple {
+                subject: None,
+                predicate: None,
+                object: Some(object),
+            })));
         }
     }
 

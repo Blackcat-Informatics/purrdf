@@ -1,0 +1,17 @@
+inferred:
+<http://example.org/ns#n10> <http://example.org/ns#picked> <http://example.org/ns#n16> .
+<http://example.org/ns#n19> <http://example.org/ns#picked> <http://example.org/ns#n26> .
+<http://example.org/ns#n3> <http://example.org/ns#picked> <http://example.org/ns#n5> .
+<http://example.org/ns#n4> <http://example.org/ns#picked> <http://example.org/ns#n19> .
+<http://example.org/ns#n5> <http://example.org/ns#picked> <http://example.org/ns#n4> .
+proof:
+derived <http://example.org/ns#n10> <http://example.org/ns#picked> <http://example.org/ns#n16> .
+  rule <http://example.org/ns#Pick>
+derived <http://example.org/ns#n19> <http://example.org/ns#picked> <http://example.org/ns#n26> .
+  rule <http://example.org/ns#Pick>
+derived <http://example.org/ns#n3> <http://example.org/ns#picked> <http://example.org/ns#n5> .
+  rule <http://example.org/ns#Pick>
+derived <http://example.org/ns#n4> <http://example.org/ns#picked> <http://example.org/ns#n19> .
+  rule <http://example.org/ns#Pick>
+derived <http://example.org/ns#n5> <http://example.org/ns#picked> <http://example.org/ns#n4> .
+  rule <http://example.org/ns#Pick>
