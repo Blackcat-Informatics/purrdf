@@ -30,7 +30,21 @@ use crate::{RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfLiteral, TermId};
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CodecName(pub(super) &'static str);
 
+pub(super) fn with_parse_cause(
+    diagnostic: RdfDiagnostic,
+    cause: impl purrdf_hash::error::NativeError + 'static,
+) -> RdfDiagnostic {
+    use purrdf_lex::allocation::{Memory, Resident, retain_native_cause};
+    retain_native_cause(cause)
+        .and_then(|cause| diagnostic.with_native_cause(cause, &mut Memory::new(&mut Resident)))
+        .unwrap_or_else(RdfDiagnostic::from)
+}
+
 impl CodecName {
+    pub(super) fn xml_error(self, error: crate::nesting::XmlReadError) -> RdfDiagnostic {
+        with_parse_cause(self.parse_err(&error), error)
+    }
+
     /// A parse refusal (`native-codec-parse`), worded `"<codec>: <detail>"`.
     pub(super) fn parse_err(self, detail: impl fmt::Display) -> RdfDiagnostic {
         self.diagnostic(
@@ -160,6 +174,7 @@ pub(super) fn check_language_tag_with_memory<
                 &message(&cause),
                 memory,
             )?
+            .with_language_tag_error(tag, cause, memory)?
             .into())
         }
     }

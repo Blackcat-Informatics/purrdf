@@ -488,6 +488,11 @@ thread_local! {
         const { std::cell::Cell::new(0) };
     pub(crate) static LONE_VARIABLE_READ_COUNT: std::cell::Cell<u64> =
         const { std::cell::Cell::new(0) };
+
+    /// Test-only counter of fork-joins started ([`EvalCtx::lend_arena`]) by a context that
+    /// holds `EXISTS` answers its workers do not inherit.
+    pub(crate) static FORK_OVER_EXISTS_ANSWERS_COUNT: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// For the fork-safety walks: `Some(unsafe)` when `body` is a placeholder of `deferred`,
@@ -2914,22 +2919,22 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     ///   `Clone`s `active_graph`/`active_dataset`/`now`/`standpoint_predicates`):
     ///   read-only for the duration of evaluation, so sharing them across workers
     ///   cannot introduce a data race or a cross-worker ordering dependency.
-    /// - **Cloned** (`exists_inner_cache`/`exists_prepared_cache`/
-    ///   `exists_definition_memo`): cheap `Arc`-valued (or, for the definition memo,
-    ///   plain `bool`-valued) maps, so a memo the parent already warmed (e.g. from
-    ///   evaluating an earlier sibling sequentially) is inherited by the child
-    ///   instead of rebuilt — a performance inheritance, not a correctness
-    ///   requirement, since a cache miss just re-derives the same value.
-    ///   Workers inside a certified filtered witness omit the definition memo
-    ///   because the witness cannot consult it.
-    /// - **Cloned base, fresh appends** (`scratch`): input rows carry
+    /// - **Empty** (`exists_inner_cache`/`exists_prepared_cache`/
+    ///   `exists_definition_memo`/`exists_evidence_memo`): no worker answers an
+    ///   `EXISTS`. Each row loop's fork gate asks
+    ///   [`crate::parallel::expression_re_enters_evaluation`], a forked `UNION`'s arms
+    ///   hold only basic graph patterns, joins and unions, and a forked seeded
+    ///   `OPTIONAL`'s right operand is one basic graph pattern. A worker that did answer
+    ///   one would derive the same value again.
+    /// - **Lent base, fresh appends** (`scratch`): input rows carry
     ///   [`crate::scratch::SolutionTerm::Computed`] ids that index into THIS
     ///   context's scratch value table, so a child given a fresh, empty scratch
     ///   could not resolve them (wrong value, or an out-of-bounds panic). The
-    ///   whole [`crate::scratch::ScratchInterner`] (value table AND its
-    ///   value→id dedup index) is cloned instead: the child resolves every
+    ///   child extends the parent's [`crate::scratch::ScratchInterner`] (value table
+    ///   AND its value→id dedup index), lent frozen for the fork-join
+    ///   ([`Self::lend_arena`]): the child resolves every
     ///   existing `Computed` id identically to the parent, and any NEW value it
-    ///   mints is deduped against its own clone of the index exactly as the
+    ///   mints is deduped against the lent index and its own exactly as the
     ///   parent would dedup it. A child's fresh mints are ephemeral — discarded
     ///   for a read-only FILTER predicate (the surviving rows are the original
     ///   rows, nothing new escapes) or, for a minting worker, captured by
@@ -2939,7 +2944,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     ///   [`crate::parallel::reintern_minted_row`] so each freshly-minted cell's
     ///   id is valid in the parent's space (a raw child `ScratchId` is never
     ///   reused in the parent — only the id space, not individual ids, is
-    ///   shared by the clone).
+    ///   shared).
     /// - **Fresh** (`xpath_regex_cache`, `cached_bool_terms`, `xsd_parse_cache`,
     ///   `constructed`): per-worker mutable state that must
     ///   NOT be shared, so each worker mints its own constructed-quad buffer
@@ -2959,46 +2964,58 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     ///   actually observed divergently across workers — copying it here is
     ///   harmless rather than load-bearing.
     ///
-    /// Called by `expr::eval_filter` and `binop::left_outer_join_filtered` to give
-    /// each FILTER-predicate worker its own child context.
-    pub(crate) fn fork_for_worker(&self) -> Result<Self, EvalError> {
+    /// `lent` is the arena this context lent for the fork-join.
+    pub(crate) fn fork_for_worker(
+        &self,
+        lent: Option<&Arc<ScratchInterner>>,
+    ) -> Result<Self, EvalError> {
+        self.fork_with_scratch(lent.map_or_else(
+            || ScratchInterner::after_empty(&self.scratch),
+            ScratchInterner::over,
+        ))
+    }
+
+    /// [`Self::fork_for_worker`] over a copy of this context's arena, for a test that
+    /// reads its parent and its worker side by side.
+    #[cfg(test)]
+    pub(crate) fn fork_copy_for_test(&self) -> Result<Self, EvalError> {
         self.fork_with_scratch(self.scratch.clone())
     }
 
-    /// [`Self::fork_for_worker`] whose arena extends `snapshot`, a frozen copy of this
-    /// context's, instead of copying it: what a governed forked loop's worker takes for
-    /// each block of the loop's items ([`crate::parallel::par_blocks_try_map_init`]), so
-    /// the loop copies the evaluation's arena once rather than once per block.
-    pub(crate) fn fork_for_worker_over(
-        &self,
-        snapshot: &Arc<ScratchInterner>,
-    ) -> Result<Self, EvalError> {
-        self.fork_with_scratch(ScratchInterner::over(snapshot))
+    /// Lend this context's arena to the workers of one fork-join, which extend it
+    /// ([`Self::fork_for_worker`]) rather than copy it: starting a worker costs the
+    /// same whatever the evaluation has computed so far, whether the pool splits the loop
+    /// or one worker runs all of it. `None` for an arena that holds no value: there is
+    /// nothing to lend, and the workers start empty.
+    ///
+    /// Until [`Self::reclaim_arena`] takes the loan back this context holds an empty
+    /// arena, so nothing between the two calls may read or intern a computed term through
+    /// it; the workers do that through their own contexts.
+    pub(crate) fn lend_arena(&mut self) -> Option<Arc<ScratchInterner>> {
+        #[cfg(test)]
+        if !self.exists_inner_cache.is_empty() || !self.exists_definition_memo.is_empty() {
+            FORK_OVER_EXISTS_ANSWERS_COUNT.with(|count| count.set(count.get() + 1));
+        }
+        (self.scratch.computed_count() > 0).then(|| Arc::new(core::mem::take(&mut self.scratch)))
     }
 
-    /// The frozen copy of this context's arena the workers of a governed forked loop over
-    /// `items` items extend ([`Self::fork_for_loop_worker`]); `None` for an ungoverned
-    /// loop, whose chunked workers copy the arena as they always have, and for one that
-    /// does not fork.
-    pub(crate) fn loop_snapshot(&self, items: usize) -> Option<Arc<ScratchInterner>> {
-        // A loop that runs on one chunk copies the arena once anyway; only a loop that
-        // really forks is worth the snapshot.
-        (!self.growth.is_bounded()
-            && self.governors.is_some()
-            && crate::parallel::should_parallelize(self.sequential_operation_required(), items))
-        .then(|| Arc::new(self.scratch.clone()))
-    }
-
-    /// A worker of a forked loop: over `snapshot` ([`Self::loop_snapshot`]) when there is
-    /// one, a copy of this context's arena otherwise.
-    pub(crate) fn fork_for_loop_worker(
-        &self,
-        snapshot: Option<&Arc<ScratchInterner>>,
-    ) -> Result<Self, EvalError> {
-        snapshot.map_or_else(
-            || self.fork_for_worker(),
-            |snapshot| self.fork_for_worker_over(snapshot),
-        )
+    /// Take back what [`Self::lend_arena`] lent, exactly as it was, once every worker is
+    /// gone. Called before the fork-join's own outcome is propagated, so a loop that
+    /// failed leaves the arena in place too.
+    ///
+    /// # Errors
+    ///
+    /// An internal error when a worker still holds the loan. The fork-join primitives drop
+    /// each worker before they return, so none does.
+    pub(crate) fn reclaim_arena(
+        &mut self,
+        lent: Option<Arc<ScratchInterner>>,
+    ) -> Result<(), EvalError> {
+        if let Some(arena) = lent {
+            self.scratch = Arc::try_unwrap(arena)
+                .map_err(|_| EvalError::internal("a worker outlived the arena lent to it"))?;
+        }
+        Ok(())
     }
 
     /// A worker of this context whose arena is `scratch`.
@@ -3048,35 +3065,14 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             language_strings: self.language_strings,
             standpoint_predicates: self.standpoint_predicates.clone(),
             loss_vocabulary: self.loss_vocabulary.clone(),
-            exists_inner_cache: self
-                .exists_inner_cache
-                .clone_entries_admitted(&self.growth, |key, value| Ok((*key, value.clone())))?,
-            exists_prepared_cache: self
-                .exists_prepared_cache
-                .clone_entries_admitted(&self.growth, |key, value| Ok((*key, value.clone())))?,
-            // The marked witness contains only positive leaves and FILTER
-            // operators that cannot enter another evaluation. Its workers
-            // cannot consult the parent's growing definition memo.
-            exists_definition_memo: if self.active_bound_filter_witness() {
-                crate::AdmittedMap::default()
-            } else {
-                self.exists_definition_memo
-                    .clone_entries_admitted(&self.growth, |key, value| {
-                        Ok((
-                            (key.0, key.1, key.2, key.3.clone_admitted(&self.growth)?),
-                            *value,
-                        ))
-                    })?
-            },
-            exists_evidence_memo: self.exists_evidence_memo.clone_entries_admitted(
-                &self.growth,
-                |key, value| {
-                    Ok((
-                        (key.0, key.1, key.2, key.3.clone_admitted(&self.growth)?),
-                        value.clone(),
-                    ))
-                },
-            )?,
+            // EMPTY: no worker answers an `EXISTS` (the gates are listed at
+            // `fork_for_worker`), and the memos hold an entry per graph and
+            // per distinct restriction, so inheriting them would make every loop pay for
+            // the answers of the loops before it.
+            exists_inner_cache: crate::AdmittedMap::default(),
+            exists_prepared_cache: crate::AdmittedMap::default(),
+            exists_definition_memo: crate::AdmittedMap::default(),
+            exists_evidence_memo: crate::AdmittedMap::default(),
             xpath_regex: self.xpath_regex,
             xpath_regex_cache: crate::xpath_regex::Cache::default(),
             cached_bool_terms: [None, None],
@@ -3116,7 +3112,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             // Carried, not reset: a worker evaluating part of a join's right operand (a
             // `UNION` arm) must answer a variable-endpoint `SERVICE` over the same
             // endpoints its parent would. The terms are the parent's, and a worker's
-            // scratch is a clone of the parent's, so they read back the same.
+            // scratch extends the parent's, so they read back the same.
             endpoint_frames: self.endpoint_frames.clone_admitted(&self.growth)?,
             // SHARED: the worker evaluates part of the same tree.
             plan: self.plan.clone(),
@@ -12126,7 +12122,7 @@ mod tests {
 
         let dataset = RdfDatasetBuilder::new().freeze().unwrap();
         let ordinary = EvalCtx::new(&dataset);
-        let ordinary_worker = ordinary.fork_for_worker().unwrap();
+        let ordinary_worker = ordinary.fork_copy_for_test().unwrap();
         assert!(ordinary.native_evidence.lock().unwrap().is_none());
         assert!(ordinary_worker.native_evidence.lock().unwrap().is_none());
         let mut relations = crate::PropertyFunctionRegistry::default();
@@ -12139,7 +12135,7 @@ mod tests {
         let mut unused = EvalCtx::new(&dataset).with_property_functions(&relations);
         unused.install_plan(&tree);
         assert!(!unused.may_have_evidence());
-        let unused_worker = unused.fork_for_worker().unwrap();
+        let unused_worker = unused.fork_copy_for_test().unwrap();
         assert!(!unused_worker.may_have_evidence());
         assert!(unused.native_evidence.lock().unwrap().is_none());
         assert!(unused_worker.native_evidence.lock().unwrap().is_none());
@@ -12152,8 +12148,8 @@ mod tests {
                 .is_virtual()
         );
         assert!(context.native_evidence.lock().unwrap().is_none());
-        let first_worker = context.fork_for_worker().unwrap();
-        let second_worker = context.fork_for_worker().unwrap();
+        let first_worker = context.fork_copy_for_test().unwrap();
+        let second_worker = context.fork_copy_for_test().unwrap();
         let function = context.child_for_user_fn().unwrap().unwrap();
         assert!(
             context

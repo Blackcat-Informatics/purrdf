@@ -128,7 +128,7 @@
 use std::sync::Arc;
 
 use purrdf::{ClosureRelations, EntailmentClosure, GovernedEntailment};
-use purrdf_core::named_graph::{distinct_graph_names, named_graph_refusal};
+use purrdf_core::named_graph::{NamedGraphRefusal, distinct_graph_names};
 use purrdf_core::xsd_regex::xpath::Profile;
 use purrdf_core::{DatasetView, LossLedger, SparqlRequest, SparqlResult};
 use purrdf_entail::EntailError;
@@ -147,7 +147,7 @@ use crate::cli::{CliRegime, LedgerTarget, QueryFormat, ReportTarget};
 use crate::error::{CliError, CliOutcome};
 use crate::format;
 use crate::governors::{self, GovernorFlags};
-use purrdf_validate::query::{CoordinateInputError, CoordinateInputs};
+use purrdf_validate::query::CoordinateInputs;
 
 use crate::ledger;
 use crate::path_relation::{self, PathRelationSpec};
@@ -587,7 +587,7 @@ fn emit_result(
             // Refused BEFORE the serializer runs: a result the requested syntax would
             // silently empty out never reaches stdout. See
             // `refuse_uncarriable_named_graphs`.
-            refuse_uncarriable_named_graphs(&**graph, fmt, results_format)?;
+            refuse_uncarriable_named_graphs(graph, fmt, results_format)?;
             // The universal sink: a star-incapable target (RDF/XML, TriX, HexTuples)
             // projects the RDF-1.2 statement layer and records the drop in the ledger.
             // The graph is freshly constructed, so there is no source codec to seed the
@@ -642,23 +642,19 @@ const QUAD_CAPABLE_REMEDY: &str =
 /// A result carrying ONLY default-graph triples is untouched: the plain
 /// SPARQL 1.1 `CONSTRUCT`/`DESCRIBE` lane serializes to Turtle, N-Triples and RDF/XML
 /// exactly as it always has.
-fn refuse_uncarriable_named_graphs<D: DatasetView>(
-    graph: &D,
+fn refuse_uncarriable_named_graphs(
+    graph: &purrdf_core::RdfDataset,
     fmt: NativeRdfFormat,
     results_format: QueryFormat,
 ) -> Result<(), CliError> {
     if fmt.supports_datasets() {
         return Ok(());
     }
-    let names = distinct_graph_names(graph);
-    if names.is_empty() {
-        return Ok(());
+    let names = distinct_graph_names(graph)?;
+    match NamedGraphRefusal::for_names(names, results_format.token(), QUAD_CAPABLE_REMEDY) {
+        Some(cause) => Err(CliError::NamedGraphs(cause)),
+        None => Ok(()),
     }
-    Err(CliError::Usage(named_graph_refusal(
-        &names,
-        results_format.token(),
-        QUAD_CAPABLE_REMEDY,
-    )))
 }
 
 /// Answer `query` over `dataset` under the resolved entailment plan AND the caller's
@@ -738,7 +734,7 @@ fn refuse_uncarriable_named_graphs<D: DatasetView>(
               target); bundling them into a struct would not shrink the call sites, which \
               already name every field"
 )]
-fn entailed_query<D: DatasetView>(
+fn entailed_query<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
     engine: &NativeSparqlEngine,
     dataset: &D,
     query: &str,
@@ -772,7 +768,7 @@ fn entailed_query<D: DatasetView>(
         Err(purrdf::ReasoningError::Entailment(EntailError::Inconsistent(run))) => {
             report::surface(report_target, run.report(), canonical)?;
             let error: EntailError = EntailError::Inconsistent(run);
-            Err(CliError::Runtime(error.to_string()))
+            Err(CliError::native(error))
         }
         Err(purrdf::ReasoningError::Entailment(other)) => Err(report::entailment_refusal(
             regime,
@@ -788,16 +784,10 @@ fn entailed_query<D: DatasetView>(
         Err(purrdf::ReasoningError::Query(diagnostic))
             if diagnostic.code == ClosureRelations::WITNESS_REFUSAL_CODE =>
         {
-            Err(CliError::Usage(diagnostic.to_string()))
+            Err(CliError::usage(None, diagnostic))
         }
         Err(purrdf::ReasoningError::Query(diagnostic)) => Err(diagnostic.into()),
-        // `ReasoningError` is `#[non_exhaustive]`, so a variant added in its own crate
-        // reaches the CLI without a compile error. It is reported rather than swallowed:
-        // the arms above exist to surface a REPORT alongside the failure where one exists,
-        // and a variant this match has never seen carries none it knows how to find — so
-        // the message is what there is to say, and saying it is strictly better than
-        // exiting on a diagnostic the user never sees.
-        Err(other) => Err(CliError::Runtime(other.to_string())),
+        Err(other) => Err(CliError::native(other)),
     }
 }
 
@@ -964,15 +954,8 @@ pub(crate) fn run(
     report_target: &ReportTarget,
     canonical: &mut crate::canonical::Request,
 ) -> Result<CliOutcome, CliError> {
-    let coordinates =
-        CoordinateInputs::from_parts(options.now, options.entropy_seed).map_err(|error| {
-            let flag = match &error {
-                CoordinateInputError::Now(_) => "--now",
-                CoordinateInputError::EntropySeed(_) => "--entropy-seed",
-                _ => "query coordinates",
-            };
-            CliError::Usage(format!("{flag}: {error}"))
-        })?;
+    let coordinates = CoordinateInputs::from_parts(options.now, options.entropy_seed)
+        .map_err(|error| CliError::coordinates("query coordinates", error))?;
     // A report of a run that will not happen is a request the flag cannot honor, and
     // honoring it with silence is what this pipeline refuses.
     if report_target.is_requested() && options.entailment.is_none() {
@@ -1037,7 +1020,7 @@ pub(crate) fn run(
         .provenance_namespace
         .map(|(prefix, iri)| ProvenanceNamespace::new(prefix, iri))
         .transpose()
-        .map_err(|e| CliError::Usage(format!("--provenance-namespace: {e}")))?;
+        .map_err(|e| CliError::usage(Some("--provenance-namespace"), e))?;
 
     if options.explain {
         // `explain_query_with_options_view` parses, surveys and evaluates the query

@@ -315,7 +315,7 @@ impl<'a> Release<'a> {
         let keys = SignatureInputs::default();
         let file = match read_second_only_with_file_outcome(prefix, limits, &keys, None)? {
             WholeFileRead::Opened(file) => file,
-            WholeFileRead::Unopened(file) => return Err(super::unopened(file)),
+            WholeFileRead::Unopened(file) => return Err(super::unopened(&file)),
         };
         Self::resolve(prefix, admission, file.graph, None, meter)
     }

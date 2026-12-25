@@ -127,3 +127,57 @@ pub(in crate::v2) fn observe(entry: &str, case: &Value) -> Value {
         _ => panic!("unknown P5 field operation {entry}"),
     }
 }
+
+fn frame_claim(input: &[u8], offset: usize) -> (ParityClaim, &[u8]) {
+    use crate::v2::{FrameField, Item};
+    let frame = Item::first(&input[offset..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let claim = ParityClaim::read(&mut frame.read_field(FrameField::Content)).unwrap();
+    (
+        claim,
+        frame.read_field(FrameField::Payload).bytes().unwrap(),
+    )
+}
+
+pub(in crate::v2) fn span_first(input: &[u8], offset: usize) -> u64 {
+    frame_claim(input, offset).0.first
+}
+
+// P5 §6.5. Check the physical table against the closing encoder on this
+// span before reporting the sizes. The digest count excludes CBOR heads.
+pub(in crate::v2) fn span(input: &[u8], offset: usize) -> Value {
+    use crate::v2::{Header, Item};
+    let header = Header::decode(Item::first(input).unwrap().unwrap()).unwrap();
+    let opener = header.identifier().unwrap();
+    let mut recorder = Recorder::new_closing().unwrap();
+    recorder.set_opener(opener);
+    recorder.record(&input[..offset]).unwrap();
+    let encoded = recorder.finish_closing().unwrap().unwrap();
+    let (claim, payload) = frame_claim(input, offset);
+    assert_eq!(claim.geometry, GEOMETRY_ONE);
+    assert_eq!((claim.first, claim.end), (encoded.first, encoded.end));
+    assert_eq!(claim.table_digest, encoded.table);
+    assert_eq!(payload, encoded.payload);
+    let geometry = Geometry::for_span(claim.first, claim.end).unwrap();
+    let table = claim.read_table(payload, geometry, &opener).unwrap();
+    let count = table.geometry.data_shards;
+    Value::object([
+        ("z", Value::from(table.geometry.shard_bytes)),
+        ("N", Value::from(count)),
+        ("D", Value::from(count.div_ceil(DATA_COLUMNS))),
+        ("payload_length", Value::from(payload.len())),
+        (
+            "digest_table_bytes",
+            Value::from(count * super::SHARD_DIGEST_BYTES),
+        ),
+        ("parity_bytes", Value::from(table.parity.len())),
+        (
+            "span",
+            Value::array([claim.first, claim.end].map(Value::from)),
+        ),
+    ])
+}

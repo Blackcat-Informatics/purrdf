@@ -18,6 +18,7 @@ pub(super) use wasm::arithmetic;
 #[cfg(test)]
 std::thread_local! {
     pub(in crate::v2) static ENTRY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static RELEASED_INTENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static READ_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -122,6 +123,8 @@ pub(super) struct Staged {
 
 impl Staged {
     pub(super) fn commit(self, head: &Head) -> Results {
+        #[cfg(test)]
+        RELEASED_INTENTS.set(RELEASED_INTENTS.get() + self.intents.len());
         Results {
             head: *head,
             staged: self,
@@ -313,7 +316,11 @@ impl Dispatch<'_> {
             lua::run(program, &mut handle)?
         };
         if status != 0 || handle.results.outputs.len() != handle.operation.outputs.len() {
-            return Err(Error::InvalidResult);
+            return Err(Error::GuestStatus {
+                status,
+                actual: handle.results.outputs.len(),
+                expected: handle.operation.outputs.len(),
+            });
         }
         handle.fuel.charge(Cost::Instructions, 0)?;
         handle.results.record.charges = handle.fuel.used;

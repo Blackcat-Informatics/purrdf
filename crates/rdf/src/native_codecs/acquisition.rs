@@ -499,7 +499,7 @@ pub(crate) fn resident_error(error: TextError<core::convert::Infallible>) -> Rdf
             cause,
             line,
             column,
-        }) => super::text_parse::iri_err_at(&cause, line, column),
+        }) => super::text_parse::iri_err_at(cause, line, column),
         ControlledError::Native(NativeParseError::Lexical {
             cause,
             line,

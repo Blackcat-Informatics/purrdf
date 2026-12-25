@@ -247,6 +247,25 @@ purrdf_lex::constructors! {
     }
 }
 
+impl purrdf_hash::error::StructuredError for RdfTerm {
+    purrdf_hash::error_visit! {
+        Iri(iri)=>"rdf-model-iri"{"iri"=>Iri(iri)},
+        BlankNode(label)=>"rdf-model-blank"{"label"=>Text(label)},
+        Literal(literal)=>"rdf-model-literal"{"literal"=>Record(literal)},
+        Triple(triple)=>"rdf-model-triple"{"triple"=>Record(triple.as_ref())},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for RdfTriple {
+    purrdf_hash::error_visit! {
+        @record self {subject,predicate,object,location}=>"rdf-model-statement"{
+            "subject"=>Term(&self.subject),"predicate"=>Iri(&self.predicate),
+            "object"=>Term(&self.object),
+            "location"=>Value(self.location.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,|location|purrdf_hash::error::ErrorValue::Record(location))),
+        }
+    }
+}
+
 impl RdfTerm {
     /// A literal term.
     #[must_use]

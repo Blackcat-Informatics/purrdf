@@ -133,9 +133,20 @@ pub fn read_record_fields<'de>(
                     ModelError::mismatch(path, "representable record member count")
                 })?;
             }
-            Some(Event::End) if members.is_none_or(|count| count == seen) => return Ok(()),
-            Some(Event::Field(_) | Event::End) => {
-                return Err(ModelError::mismatch(path, "declared record member count"));
+            Some(Event::End) => {
+                return ModelError::check_count(
+                    path,
+                    "declared record member count",
+                    members,
+                    seen,
+                );
+            }
+            Some(Event::Field(_)) => {
+                return Err(ModelError::detailed(
+                    path,
+                    "declared record member count",
+                    crate::Detail::Excess { declared: seen },
+                ));
             }
             _ => return Err(ModelError::mismatch(path, "record field or end of record")),
         }

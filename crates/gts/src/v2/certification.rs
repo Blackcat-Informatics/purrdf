@@ -387,7 +387,11 @@ pub struct Report<V = Verified> {
     pub length: u64,
     /// Relation of the remaining bytes to the last accepted link.
     pub suffix: Suffix,
-    /// Current complete operation outcome.
+    /// P11 verdict for the carrier walk, including the checkpoint and suffix.
+    /// A certified carrier can cover bytes from an ineligible registry.
+    /// Use [`Self::status`] for whole-file acceptance.
+    pub carrier_status: Status,
+    /// Complete operation outcome including registry eligibility.
     pub status: Status,
     /// Relationship of the caller-supplied checkpoint to the retained head.
     pub checkpoint: CheckpointRelation,
@@ -419,6 +423,17 @@ pub enum Error<E> {
     Signer(CmsSuite),
     /// Malformed timestamp token, generation time or message imprint.
     Timestamp,
+    /// A timestamp token contains a calendar value outside RFC 3339.
+    TimestampCalendar {
+        /// The signing attribute is present instead of the generation-time field.
+        signing_time: bool,
+        /// Original ASN.1 time tag.
+        tag: u8,
+        /// Original calendar digits with the UTCTime century restored.
+        digits: [u8; 14],
+        /// Native calendar failure and position in the RFC 3339 representation.
+        cause: purrdf_xsd::rfc3339::ParseError,
+    },
     /// A revision, signing policy or critical timestamp extension is unsupported.
     Unsupported,
     /// Invalid ASN.1 DER evidence.
@@ -431,6 +446,10 @@ pub enum Error<E> {
     Wire(WireError),
     /// The top-level CBOR stream is malformed or is not GTS v2.
     Framing,
+    /// The stream violates the structural CBOR grammar.
+    Structure(purrdf_lex::cbor::StructuralError),
+    /// The structural walk exceeded its depth or size allowance.
+    StructureCapacity(purrdf_lex::cbor::StructuralError),
     /// A segment in the observed prefix declares a noncurrent registry.
     Registry(u64),
     /// The certification's encoding or segment framing is invalid.
@@ -454,14 +473,18 @@ impl<E: std::fmt::Display> std::fmt::Display for Error<E> {
             Self::Unsupported => f.write_str(
                 "unsupported certification revision, signing policy or timestamp extension",
             ),
-            Self::Timestamp => {
+            Self::Timestamp | Self::TimestampCalendar { .. } => {
                 f.write_str("invalid timestamp token, generation time or evidence imprint")
             }
             Self::Der => f.write_str("invalid ASN.1 DER evidence"),
-            Self::Capacity => f.write_str("certification work exceeds the selected limits"),
+            Self::Capacity | Self::StructureCapacity(_) => {
+                f.write_str("certification work exceeds the selected limits")
+            }
             Self::Io(cause) => write!(f, "certification processing failed ({cause})"),
             Self::Wire(cause) => write!(f, "invalid certification CBOR ({cause})"),
-            Self::Framing => f.write_str("invalid GTS certification stream framing"),
+            Self::Framing | Self::Structure(_) => {
+                f.write_str("invalid GTS certification stream framing")
+            }
             Self::Registry(code) => {
                 write!(f, "GTS certification requires registry 3, found {code}")
             }
@@ -479,12 +502,17 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
         Retrospective(cause) => "gts-v2-certification-retrospective" { "cause" => Cause(cause) },
         Signer(suite) => "gts-v2-certification-signer" { "suite" => Code(match suite {CmsSuite::MlDsa87Sha512=>"ml-dsa-87-sha512",CmsSuite::MlDsa87Shake256=>"ml-dsa-87-shake256",CmsSuite::SlhDsaSha2_256s=>"slh-dsa-sha2-256s-sha512"}) },
         Timestamp => "gts-v2-certification-timestamp" {},
+        TimestampCalendar{signing_time,tag,digits,cause}=>"gts-v2-certification-timestamp-calendar"{
+            "signing_time"=>Boolean(*signing_time),"tag"=>Unsigned(u128::from(*tag)),"digits"=>Bytes(digits),"cause"=>Cause(cause),
+        },
         Unsupported => "gts-v2-certification-unsupported" {},
         Der => "gts-v2-certification-der" {},
         Capacity => "gts-v2-certification-capacity" {},
         Io(cause) => "gts-v2-certification-io" {"cause"=>Cause(cause.as_ref())},
         Wire(cause) => "gts-v2-certification-wire" {"cause"=>Cause(cause)},
         Framing => "gts-v2-certification-framing" {},
+        Structure(cause) => "gts-v2-certification-structure" {"cause"=>Cause(cause)},
+        StructureCapacity(cause) => "gts-v2-certification-structure-capacity" {"cause"=>Cause(cause)},
         Registry(code) => "gts-v2-certification-registry" { "version" => Unsigned(u128::from(*code)) },
         Carrier => "gts-v2-certification-carrier" {},
         Policy => "gts-v2-certification-policy" {},
@@ -503,7 +531,9 @@ impl Error<TrustError> {
                 TrustKind::Untrusted | TrustKind::Revoked => Status::Untrusted,
                 TrustKind::Refused => Status::Refused,
             },
-            Self::Unsupported | Self::Capacity | Self::Io(_) => Status::Refused,
+            Self::Unsupported | Self::Capacity | Self::StructureCapacity(_) | Self::Io(_) => {
+                Status::Refused
+            }
             _ => Status::Invalid,
         }
     }
@@ -512,7 +542,9 @@ impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Evidence(e) | Self::Retrospective(e) => Some(e),
+            Self::Structure(e) | Self::StructureCapacity(e) => Some(e),
             Self::Io(e) => Some(e),
+            Self::TimestampCalendar { cause, .. } => Some(cause),
             Self::Wire(e) => Some(e),
             _ => None,
         }
@@ -1309,8 +1341,10 @@ impl<'a, P: Evidence> Stream<'a, P> {
             let advance = self.framer.advance(chunk).map_err(|e| {
                 self.length = self.framer.offset();
                 match e.kind() {
-                    DecodeErrorKind::Depth { .. } | DecodeErrorKind::TooLong => Error::Capacity,
-                    _ => Error::Framing,
+                    DecodeErrorKind::Depth { .. } | DecodeErrorKind::TooLong => {
+                        Error::StructureCapacity(e)
+                    }
+                    _ => Error::Structure(e),
                 }
             })?;
             let (taken, done) = match advance {
@@ -1345,7 +1379,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
     fn complete(&mut self, raw: &[u8]) -> Result<(), Error<TrustError>> {
         let start = self.length - raw.len() as u64;
         let item = Item::first(raw)
-            .map_err(|_| Error::Framing)?
+            .map_err(Error::Structure)?
             .ok_or(Error::Framing)?;
         // Continue checking the original digests and signatures for diagnostics.
         // A later carrier cannot make a noncurrent prefix eligible for certification.
@@ -1411,7 +1445,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
         }
         let frame = item
             .frame()
-            .map_err(|_| Error::Framing)?
+            .map_err(Error::Structure)?
             .ok_or(Error::Carrier)?;
         let (offset, prefix) = opener
             .filter(|(offset, _)| *offset > 0)
@@ -1472,16 +1506,21 @@ impl<'a, P: Evidence> Stream<'a, P> {
             _ if self.checkpoint_seen => CheckpointRelation::Ancestor,
             _ => CheckpointRelation::Unseen,
         };
-        let status = match (&self.failure, suffix, checkpoint) {
+        let carrier_status = match (&self.failure, suffix, checkpoint) {
             (Some(error), _, _) => error.status(),
             (_, Suffix::Torn, _) => Status::Torn,
             (_, _, CheckpointRelation::Unseen) => Status::CheckpointMismatch,
             (_, _, _) if self.verified.is_none() => Status::Absent,
-            (_, Suffix::Certified, _) if self.opener_failure.is_some() => Status::Invalid,
             (_, Suffix::Certified, _) => Status::Certified,
             (_, Suffix::Uncertified, _) => Status::UncertifiedSuffix,
         };
+        let status = if carrier_status == Status::Certified && self.opener_failure.is_some() {
+            Status::Invalid
+        } else {
+            carrier_status
+        };
         Report {
+            carrier_status,
             status,
             checkpoint,
             requested_checkpoint: self.checkpoint.clone(),

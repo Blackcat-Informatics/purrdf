@@ -310,8 +310,15 @@ pub(super) fn check_structure<'a>(
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("a readable canonical segment has an opener"))?;
     let header = Header::decode(opener).map_err(io::Error::other)?;
-    if header.registry_version().get() != crate::v2::REGISTRY_VERSION || header.lineage().is_some()
-    {
+    // P7 §4.3 compares both historical claims against header constant one.
+    // A matching opener already supplies the exact anchor for the frame checks.
+    let declared = header.registry_version().get();
+    let canonical = if declared <= 2 {
+        1
+    } else {
+        crate::v2::REGISTRY_VERSION
+    };
+    if declared != canonical || header.lineage().is_some() {
         return Ok(Check::Failed {
             offset,
             position: 0,

@@ -252,3 +252,237 @@ impl<'a> GraphReader<'a, '_> {
         }
     }
 }
+
+/// Limits that P7 §2.1 applies to the targets of hostile marks. The read's
+/// capacity and work credits remain independent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkLimits {
+    /// Per-frame limits and decoded total over frames of the marked scope.
+    pub payload: crate::v2::PayloadCapacity,
+    /// Walk limit for a targeted fold outside the guaranteed class.
+    pub labelling_units: u64,
+    /// Maximum number of lines in each targeted fold.
+    pub labelled_lines: u64,
+    /// Maximum rebuilt length in a marked scope.
+    pub rebuilt_bytes: u64,
+    /// Maximum formed length in a marked scope.
+    pub formed_bytes: u64,
+    /// Maximum weight of each targeted fold.
+    pub labelled_bytes: u64,
+}
+
+/// All fields unbounded. A present value still records the marks input.
+impl Default for MarkLimits {
+    fn default() -> Self {
+        Self {
+            payload: crate::v2::PayloadCapacity {
+                stored_bytes_per_frame: u64::MAX,
+                decoded_bytes_per_frame: u64::MAX,
+                decoded_bytes_per_read: u64::MAX,
+            },
+            labelling_units: u64::MAX,
+            labelled_lines: u64::MAX,
+            rebuilt_bytes: u64::MAX,
+            formed_bytes: u64::MAX,
+            labelled_bytes: u64::MAX,
+        }
+    }
+}
+
+// A refusal persists only within this scope. The caller separately charges
+// the total of the read at the step defined for each resource.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::v2) struct ScopeTotal {
+    limit: u64,
+    charged: u64,
+    refused: bool,
+}
+
+impl ScopeTotal {
+    pub(in crate::v2) const fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            charged: 0,
+            refused: false,
+        }
+    }
+    pub(in crate::v2) fn charge(&mut self, amount: u64) -> Result<(), u64> {
+        let requested = self.charged.checked_add(amount);
+        if !self.refused
+            && let Some(total) = requested
+            && total <= self.limit
+        {
+            self.charged = total;
+            return Ok(());
+        }
+        self.refused = true;
+        Err(requested.unwrap_or(u64::MAX))
+    }
+}
+
+// Each start stores the greatest end through that start. A binary search
+// tests membership in the union even for many overlapping hostile ranges.
+#[derive(Default)]
+pub(in crate::v2) struct MarkedFolds {
+    spans: Vec<(u64, u64)>,
+    scopes: Vec<u64>,
+    byte_target: bool,
+}
+
+impl MarkedFolds {
+    pub(in crate::v2) fn covers(&self, ordinal: u64, has_frames: bool) -> bool {
+        if self.scopes.binary_search(&ordinal).is_ok() {
+            return true;
+        }
+        if !has_frames {
+            return false;
+        }
+        let before = self.spans.partition_point(|&(start, _)| start <= ordinal);
+        self.spans[..before]
+            .last()
+            .is_some_and(|&(_, end)| ordinal <= end)
+    }
+
+    pub(in crate::v2) const fn any(&self) -> bool {
+        self.byte_target || !self.scopes.is_empty()
+    }
+}
+
+impl super::RdfGraph<'_> {
+    pub(in crate::v2) fn marked_folds(&self) -> Result<MarkedFolds, ReadError> {
+        use crate::v2::header::{ApplicableMark, MarkTarget, inspect_marks};
+        let mut spans = Vec::new();
+        let mut scopes = Vec::new();
+        let mut byte_target = false;
+        for opener in &self.resync_openers {
+            let offset = opener.offset;
+            let bytes = self
+                .state_source
+                .input()
+                .and_then(|input| input.get(offset..))
+                .ok_or(ReadError {
+                    offset,
+                    failure: ReadFailure::MissingContent,
+                })?;
+            inspect_marks(
+                bytes,
+                offset as u64,
+                |mark, displacement| -> Result<(), ReadFailure> {
+                    let span = match mark {
+                        ApplicableMark::Diagnostic(_) => return Ok(()),
+                        ApplicableMark::Hostile(MarkTarget::Scope) => {
+                            if scopes.last() != Some(&opener.segment) {
+                                push(&mut scopes, opener.segment)?;
+                            }
+                            return Ok(());
+                        }
+                        ApplicableMark::Hostile(MarkTarget::Bytes { offset, length }) => {
+                            byte_target = true;
+                            // The declared end precedes the opener, so the translated end fits.
+                            let start = offset + displacement;
+                            let end = start + length;
+                            let frames = &self.frame_wire;
+                            let first =
+                                frames.partition_point(|f| ((f.offset + f.length) as u64) <= start);
+                            let after = frames.partition_point(|f| (f.offset as u64) < end);
+                            let covered = &frames[first..after];
+                            let (Some(a), Some(b)) = (covered.first(), covered.last()) else {
+                                return Ok(());
+                            };
+                            (a.segment, b.segment)
+                        }
+                    };
+                    push(&mut spans, span)?;
+                    Ok(())
+                },
+            )
+            .map_err(|failure| ReadError { offset, failure })?;
+        }
+        spans.sort_unstable();
+        let mut high = 0;
+        for (_, end) in &mut spans {
+            high = high.max(*end);
+            *end = high;
+        }
+        Ok(MarkedFolds {
+            spans,
+            scopes,
+            byte_target,
+        })
+    }
+}
+
+// A closing parity frame below a hostile opener resumes a file after a
+// single undelimitable byte. P5 selects it even when P7 refuses its use.
+#[test]
+fn a_resuming_parity_frame_spends_the_scope_once_after_the_scan() {
+    use super::{
+        PayloadOutcome, PayloadUnchecked, ReadGraph, ReadLimits, SignatureInputs, WholeFileRead,
+        report_header::ReaderClaim, shallow_file_outcome,
+    };
+    use crate::v2::{
+        ParityFindingKind, PayloadRefusal,
+        forward::FrameFold,
+        header::{HEADER_CONTEXT, ResyncMarker},
+    };
+    use purrdf_lex::cbor::head;
+
+    let mut file = ResyncMarker::BYTES.to_vec();
+    file.extend([
+        3, 1, 0x81, 1, 0x81, 1, 0, 0x81, 1, 0x81, 0x84, 1, 0x81, 1, 1, 0x80,
+    ]);
+    let mut hash = Hasher::new_derive_key(HEADER_CONTEXT);
+    hash.update(&[0x8a]);
+    hash.update(&file[1..]);
+    let opener = *hash.finalize().as_bytes();
+    head::write_bytes(&mut file, &opener).unwrap();
+    file.push(0xff);
+    let offset = file.len();
+    let length = crate::v2::writer::close_test_span(&mut file, &opener);
+
+    let mut limits = ReadLimits::default();
+    limits.second_generation.payload.decoded_bytes_per_read = length;
+    for (nested, allowance) in [(false, 0), (true, 0), (true, length)] {
+        let mut mark = MarkLimits::default();
+        mark.payload.decoded_bytes_per_read = allowance;
+        let inputs = SignatureInputs::default().with_marks(&mark);
+        let WholeFileRead::Opened(read) = shallow_file_outcome(
+            &file,
+            limits,
+            &inputs,
+            None,
+            None,
+            ReaderClaim::Core,
+            nested,
+        )
+        .unwrap() else {
+            panic!("marked segment")
+        };
+        let ReadGraph::Second(graph) = read.graph else {
+            panic!("generation 2")
+        };
+        assert_eq!(graph.parity_recoveries[0].offset, offset);
+        assert_eq!(graph.whole_read_charge.decoded, length);
+        let frame = &graph.frame_wire[0];
+        assert_eq!(frame.fold, FrameFold::NotContent);
+        assert_eq!(graph.left_out, 1);
+        let refused = allowance < length;
+        assert_eq!(
+            frame.payload,
+            if refused {
+                PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity)
+            } else {
+                PayloadOutcome::Verified
+            }
+        );
+        assert_eq!(
+            graph
+                .parity_findings
+                .iter()
+                .any(|finding| finding.offset == offset
+                    && finding.kind
+                        == ParityFindingKind::Unchecked(PayloadRefusal::TotalDecoded(length))),
+            refused
+        );
+    }
+}

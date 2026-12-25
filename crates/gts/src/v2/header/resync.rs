@@ -152,19 +152,35 @@ pub fn inspect_resync_diagnostics(
     mut visit: impl FnMut(ResyncDiagnostic),
 ) -> Result<(), WireError> {
     Header::decode_resync(item)?;
-    let mut prefix = ResyncPrefix::read(item.bytes(), false)?;
-    let Some(displacement) = actual_offset.checked_sub(prefix.place) else {
-        return Ok(());
-    };
+    inspect_marks(item.bytes(), actual_offset, |mark, displacement| {
+        if let ApplicableMark::Diagnostic(mut mark) = mark {
+            mark.relocate(displacement);
+            visit(mark);
+        }
+        Ok(())
+    })
+}
+
+pub(in crate::v2) fn inspect_marks<E: From<WireError>>(
+    bytes: &[u8],
+    actual_offset: u64,
+    mut visit: impl FnMut(ApplicableMark, u64) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut prefix = ResyncPrefix::read(bytes, false)?;
+    let displacement = actual_offset.checked_sub(prefix.place);
     prefix.read_past()?;
     for _ in 0..prefix.fields.array()? {
         let remaining = prefix.fields.remaining();
         let start = prefix.fields.offset();
         prefix.fields.closed_value()?;
         let mark = &remaining[..prefix.fields.offset() - start];
-        if let Some(ApplicableMark::Diagnostic(mut mark)) = applicable_mark(mark, prefix.place) {
-            mark.relocate(displacement);
-            visit(mark);
+        if let Some(mark) = applicable_mark(mark, prefix.place) {
+            // Only byte targets require a placeable range.
+            if let Some(delta) = displacement {
+                visit(mark, delta)?;
+            } else if matches!(mark, ApplicableMark::Hostile(MarkTarget::Scope)) {
+                visit(mark, 0)?;
+            }
         }
     }
     Ok(())
@@ -524,11 +540,12 @@ impl<'a> ResyncPrefix<'a> {
     ) -> Result<(Header<'a>, &'a [u8], usize), WireError> {
         let holds_hash = self.header.hash_algorithm.get() == BLAKE3_256;
         let past = self.read_past()?;
-        let marks_ignored = read_marks(&mut self.fields, comparison, self.place)?;
+        let (marks_ignored, hostile_scope) = read_marks(&mut self.fields, comparison, self.place)?;
         self.header.resync = Some(ResyncDeclaration {
             offset: self.place,
             past,
             marks_ignored,
+            hostile_scope,
         });
         let identifier_offset = self.fields.offset();
         let stored = read_digest(&mut self.fields, holds_hash)?;
@@ -552,8 +569,9 @@ fn read_marks(
     fields: &mut Fields<'_>,
     comparison: &mut Option<MarkComparison>,
     declared_offset: u64,
-) -> Result<u64, WireError> {
+) -> Result<(u64, bool), WireError> {
     let count = fields.array()?;
+    let mut hostile_scope = false;
     let mut ignored = 0;
     let mut previous: Option<(usize, &[u8])> = None;
     for index in 0..count {
@@ -584,20 +602,24 @@ fn read_marks(
         }
         fields.closed_value()?;
         let mark = &remaining[..fields.offset() - offset];
-        // Advisory grammar never changes the opener outcome. Only the
-        // report uses this judgement, after closed grammar and list order.
-        ignored += u64::from(applicable_mark(mark, declared_offset).is_none());
+        // Only applicable marks can affect the scope. Placement of a byte
+        // target is decided later against the file, independently of scope.
+        match applicable_mark(mark, declared_offset) {
+            None => ignored += 1,
+            Some(ApplicableMark::Hostile(MarkTarget::Scope)) => hostile_scope = true,
+            Some(_) => {}
+        }
         previous = Some((offset, mark));
     }
-    Ok(ignored)
+    Ok((ignored, hostile_scope))
 }
 
-enum ApplicableMark {
-    Hostile,
+pub(in crate::v2) enum ApplicableMark {
+    Hostile(MarkTarget),
     Diagnostic(ResyncDiagnostic),
 }
 
-enum MarkTarget {
+pub(in crate::v2) enum MarkTarget {
     Scope,
     Bytes { offset: u64, length: u64 },
 }
@@ -608,7 +630,7 @@ fn applicable_mark(mark: &[u8], declared_offset: u64) -> Option<ApplicableMark> 
     let kind = fields.uint().ok()?;
     let target = mark_target(&mut fields, declared_offset)?;
     let applicable = match (kind, length, target) {
-        (1, 4, _) => {
+        (1, 4, target) => {
             capacity_field(&mut fields)?;
             let mut previous = 0;
             for _ in 0..fields.array().ok()? {
@@ -620,7 +642,7 @@ fn applicable_mark(mark: &[u8], declared_offset: u64) -> Option<ApplicableMark> 
                 previous = field;
                 fields.uint().ok()?;
             }
-            ApplicableMark::Hostile
+            ApplicableMark::Hostile(target)
         }
         (2, 5, MarkTarget::Bytes { offset, length }) => {
             // P1-96 judges advice against the reader's registry, including

@@ -16,7 +16,7 @@ use purrdf_sparql_eval::{
 
 #[cfg(test)]
 use crate::data::ShaclData;
-use crate::error::{FailureClass, ShapesError};
+use crate::error::{DeclarationFailure, FailureClass, ShapesError};
 use crate::expression::{
     CustomFunction, FnCall, NodeExpr, ShapeArg, SparqlCallForm, eval_custom_function_call,
     eval_node_expr, sparql_ns_lowering,
@@ -147,7 +147,8 @@ impl Parser<'_> {
             self.data,
             &self.prefix_resolver,
             self.profile,
-        )?;
+        )
+        .map_err(|error| self.retain_native_refusal(error))?;
         self.target_types = self.parse_sparql_target_types()?;
         let index = self.custom_fns.clone();
         let bodies = self.parse_custom_function_bodies(&index)?;
@@ -240,16 +241,9 @@ impl Parser<'_> {
                     iri.as_str()
                 ));
             }
-            let (func, _) = self
-                .parse_one_sparql_function(&id)
-                .map_err(|(rule, message)| {
-                    crate::error::IllFormedDeclaration::new(
-                        format!("the sh:SPARQLFunction <{}>", iri.as_str()),
-                        rule,
-                        message,
-                    )
-                    .to_string()
-                })?;
+            let (func, _) = self.parse_one_sparql_function(&id).map_err(|failure| {
+                failure.restore(self, || format!("the sh:SPARQLFunction <{}>", iri.as_str()))
+            })?;
             registry.insert(iri.as_str().to_owned(), func);
         }
         Ok(())
@@ -281,7 +275,7 @@ impl Parser<'_> {
     /// built-in or a blank node is refused by `parse_sparql_functions` itself.
     pub(crate) fn check_sparql_function_declarations(
         &self,
-    ) -> Vec<crate::error::IllFormedDeclaration> {
+    ) -> Result<Vec<crate::error::IllFormedDeclaration>, purrdf_lex::allocation::StorageError> {
         let mut violations = Vec::new();
         for id in self.sparql_function_ids() {
             let Term::NamedNode(iri) = &id else {
@@ -309,14 +303,11 @@ impl Parser<'_> {
                         .borrow_mut()
                         .insert(iri.as_str().to_owned(), prebinding);
                 }
-                Err((rule, message)) => violations.push(crate::error::IllFormedDeclaration::new(
-                    format!("the sh:SPARQLFunction <{}>", iri.as_str()),
-                    rule,
-                    message,
-                )),
+                Err(failure) => violations
+                    .push(failure.named(|| format!("the sh:SPARQLFunction <{}>", iri.as_str()))?),
             }
         }
-        violations
+        Ok(violations)
     }
 
     /// Parse a single `sh:SPARQLFunction` declaration node into a [`UserFunction`],
@@ -333,8 +324,7 @@ impl Parser<'_> {
     fn parse_one_sparql_function(
         &self,
         id: &Term,
-    ) -> Result<(UserFunction, Option<crate::shapes::QueryRefusal>), crate::error::RuleViolation>
-    {
+    ) -> Result<(UserFunction, Option<crate::shapes::QueryRefusal>), DeclarationFailure> {
         // ── Parameters, ordered by (sh:order, predicate IRI) ──────────────────
         struct RawParam {
             order: f64,
@@ -362,7 +352,8 @@ impl Parser<'_> {
                             "sh:SPARQLFunction <{id}> has a sh:parameter without an IRI \
                              sh:path/sh:predicate"
                         ),
-                    ));
+                    )
+                        .into());
                 }
             };
             let var = purrdf_iri::local_name(&predicate).to_owned();
@@ -373,7 +364,8 @@ impl Parser<'_> {
                         "sh:SPARQLFunction <{id}> has a sh:parameter whose predicate \
                          <{predicate}> has an empty local name and yields no usable variable"
                     ),
-                ));
+                )
+                    .into());
             }
             // A parameter must not shadow a SHACL/SHACL-AF pre-bound or reserved
             // variable (SHACL §3.2.1, SHACL-AF §5.2) — e.g. `this` would clobber the
@@ -393,7 +385,8 @@ impl Parser<'_> {
                         "sh:SPARQLFunction <{id}> parameter variable ?{var} is a SHACL/SHACL-AF \
                          reserved name"
                     ),
-                ));
+                )
+                    .into());
             }
             // SHACL Advanced Features orders parameters by "the parameters' numeric
             // values of sh:order"; no numbered rule states the datatype, so these two
@@ -417,7 +410,8 @@ impl Parser<'_> {
                             "sh:SPARQLFunction <{id}> parameter ?{var} has a non-literal \
                              sh:order {other}"
                         ),
-                    ));
+                    )
+                        .into());
                 }
             };
             let optional = match self.first_object_of(&p_node, sh::OPTIONAL) {
@@ -432,7 +426,8 @@ impl Parser<'_> {
                                 "sh:SPARQLFunction <{id}> parameter ?{var} has a non-boolean \
                                  sh:optional '{other}'"
                             ),
-                        ));
+                        )
+                            .into());
                     }
                 },
                 Some(other) => {
@@ -442,7 +437,8 @@ impl Parser<'_> {
                             "sh:SPARQLFunction <{id}> parameter ?{var} has a non-literal \
                              sh:optional {other}"
                         ),
-                    ));
+                    )
+                        .into());
                 }
             };
             let constraint = self.type_constraint_of(&p_node);
@@ -475,7 +471,8 @@ impl Parser<'_> {
                          collides",
                         p.var
                     ),
-                ));
+                )
+                    .into());
             }
         }
 
@@ -494,7 +491,8 @@ impl Parser<'_> {
                          optional one",
                         p.var
                     ),
-                ));
+                )
+                    .into());
             }
         }
         let required = raw.iter().filter(|p| !p.optional).count();
@@ -533,7 +531,8 @@ impl Parser<'_> {
                         "sh:SPARQLFunction <{id}> declares a sh:bodyExpression alongside a \
                          sh:select/sh:ask body; exactly one body is required"
                     ),
-                ));
+                )
+                    .into());
             }
             return Err((
                 BODY_RULE,
@@ -542,7 +541,8 @@ impl Parser<'_> {
                      sh:ListParameterExpressionFunction or sh:NamedParameterExpressionFunction, \
                      so nothing would ever evaluate that body"
                 ),
-            ));
+            )
+                .into());
         }
         let (raw_body, kind) = match (select, ask) {
             (Some(s), None) => (s, UserFnBody::Select),
@@ -554,7 +554,8 @@ impl Parser<'_> {
                         "sh:SPARQLFunction <{id}> declares both sh:select and sh:ask (exactly one \
                          is required)"
                     ),
-                ));
+                )
+                    .into());
             }
             (None, None) => {
                 return Err((
@@ -563,7 +564,7 @@ impl Parser<'_> {
                         "sh:SPARQLFunction <{id}> is missing its sh:select/sh:ask/sh:bodyExpression \
                          body"
                     ),
-                ));
+                ).into());
             }
         };
         let header = self
@@ -586,12 +587,24 @@ impl Parser<'_> {
         // the algebra is discarded — the same division
         // `purrdf-retrieval`'s `hoistable_clauses` documents: the blind parse is
         // about grammar, and the registry-aware parse stays the authority.
-        let form = SparqlParser::new().parse_query(&body_text).map_err(|e| {
-            (
-                BODY_RULE,
-                format!("sh:SPARQLFunction <{id}> has an unparsable body query: {e}"),
-            )
-        })?;
+        let form = match SparqlParser::new().parse_query(&body_text) {
+            Ok(form) => form,
+            Err(cause) => {
+                return Err(DeclarationFailure::syntax(
+                    BODY_RULE,
+                    |cause| {
+                        format!("sh:SPARQLFunction <{id}> has an unparsable body query: {cause}")
+                    },
+                    body_text,
+                    cause,
+                    || {
+                        Ok(crate::sparql::QuerySite::Function {
+                            node: id.try_clone()?,
+                        })
+                    },
+                ));
+            }
+        };
         match (&form, kind) {
             (Query::Select { pattern, .. }, UserFnBody::Select) => {
                 // "SELECT queries return exactly one result variable": the value a call
@@ -607,7 +620,8 @@ impl Parser<'_> {
                              {projected} variables; a SPARQL-based function's SELECT query \
                              returns exactly one result variable"
                         ),
-                    ));
+                    )
+                        .into());
                 }
             }
             (Query::Ask { .. }, UserFnBody::Ask) => {}
@@ -618,7 +632,8 @@ impl Parser<'_> {
                         "sh:SPARQLFunction <{id}> body form does not match its sh:select/sh:ask \
                          declaration"
                     ),
-                ));
+                )
+                    .into());
             }
         }
         // The pre-binding restrictions, over the parameter variables the call pre-binds.
@@ -1047,6 +1062,17 @@ mod tests {
                 "{failure:?} fails the query"
             );
         }
-        assert!(call(ShapesError::Prebinding(PrebindingViolation::new("d", "m"))).is_err());
+        assert!(
+            call(ShapesError::Prebinding(PrebindingViolation::new(
+                "d",
+                crate::shapes::QueryRefusal::Dated(crate::profile::AdmissionRefusal::new(
+                    crate::profile::ShaclProfile::WD_20260918,
+                    crate::profile::QueryPurpose::Function,
+                    crate::profile::AdmissionReason::Service,
+                    None,
+                ))
+            )))
+            .is_err()
+        );
     }
 }

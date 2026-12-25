@@ -589,7 +589,7 @@ pub async fn union<'d>(
                                 read.stream.workspace().cloned().unwrap_or_else(
                                     purrdf_sparql_eval::WorkspaceCapability::resident,
                                 );
-                            match ProducerStatus::failed_admitted(&error, &workspace) {
+                            match ProducerStatus::protocol(error, &workspace) {
                                 Ok(status) => producer.status = Some(status),
                                 Err(error) => {
                                     let error = ProtocolError::NativeFailure(error);
@@ -748,7 +748,12 @@ async fn settle_reads(
             {
                 return Err(ProtocolError::AttestationMoved {
                     stratum: read.stratum.as_str().to_owned(),
-                    reason: format!("announced {:?}, settled {attestation:?}", read.attestation),
+                    reason: crate::WitnessError::changed(
+                        &read.attestation,
+                        attestation,
+                        None,
+                        result.candidates.workspace(),
+                    )?,
                 });
             }
             Ok(settled)

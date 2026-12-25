@@ -68,10 +68,7 @@ impl RoutedPackagePlan {
             .cloned()
             .collect::<Vec<_>>();
         if !missing.is_empty() || !stale.is_empty() {
-            return Err(PydanticError::new(format!(
-                "Pydantic topology must cover $defs exactly; missing routes={missing:?}, stale \
-                 routes={stale:?}"
-            )));
+            return Err(crate::SchemaEmissionError::Routes { missing, stale }.into());
         }
 
         let mut modules = BTreeMap::new();

@@ -30,6 +30,119 @@ use crate::{StopSignal, governor::is_stopped};
 /// The reference engine's own limit on the limited units of a search.
 pub const ENGINE_LIMIT: u64 = 1 << 34;
 
+/// Evidence from the reference labeller on one admitted fold.
+///
+/// Node indices in the partitions and entry tokens identify the sources
+/// of `lines`. The canonical positions are in `labelled.placements`.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct FoldInspection {
+    /// The admitted lines, including all generated term records.
+    pub lines: LineSet,
+    /// The reference labelling of those lines.
+    pub labelled: Labelled,
+    /// Charges by kind in the limited walk.
+    pub walk: super::WalkTotals,
+    /// Admitted weight of this input in bytes.
+    pub weight: u64,
+    /// Node cells after fresh refinement, grouped by input component in
+    /// discovery order. Cells follow colour order within a component.
+    pub fresh_cells: Vec<Vec<Vec<usize>>>,
+}
+
+/// A token of an admitted line before canonical positions are assigned.
+/// Constant bytes borrow their encoding from the admitted fold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceToken<'a> {
+    /// A structural tag byte.
+    Tag(u8),
+    /// The annotation count.
+    Count(u64),
+    /// The number of record terms.
+    Length(u64),
+    /// An encoded constant or record payload.
+    Constant(&'a [u8]),
+    /// A node index in the original line set.
+    Node(usize),
+}
+
+impl FoldInspection {
+    /// Visit the admitted lines and their tokens in source order.
+    pub fn source_entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = impl ExactSizeIterator<Item = SourceToken<'_>>> {
+        self.lines.lines.iter().map(|line| {
+            line.iter().map(|token| match *token {
+                Tok::Tag(tag) => SourceToken::Tag(tag),
+                Tok::Count(n) => SourceToken::Count(n),
+                Tok::Len(n) => SourceToken::Length(n),
+                Tok::Const(id) => SourceToken::Constant(&self.lines.consts[id]),
+                Tok::Blank(id) => SourceToken::Node(id),
+            })
+        })
+    }
+}
+
+/// Inspect a bounded fold with the reference engine. The input contract
+/// of [`super::label_fold`] applies. The callback receives the input and
+/// digest of each scoped blank and nested term hashed during lowering.
+/// Earlier callbacks remain observable if a later step fails.
+///
+/// Use this diagnostic on small inputs. It explores every searched child,
+/// retains the initial partitions and can recurse once per component node.
+/// The two capacity bounds apply to the size and weight of this one fold.
+/// The reference walk uses the engine limit in `limits`, independently
+/// of read credit.
+///
+/// # Errors
+/// Returns a fold admission, source or labelling error as for
+/// [`super::label_fold`]. Returns [`super::ViewError::Storage`] when
+/// the initial partitions cannot be retained.
+pub fn inspect_fold<'a, R: super::FoldRecord>(
+    lines: impl Iterator<Item = super::FoldLine>,
+    records: impl Iterator<Item = R> + Clone,
+    lookup: impl Fn(usize) -> Option<super::FoldTerm<'a>>,
+    limits: super::FoldLabelling,
+    maximum_lines: u64,
+    maximum_bytes: u64,
+    mut hashed: impl FnMut(&[u8], [u8; 32]),
+) -> Result<FoldInspection, super::ViewError<R::Error>> {
+    let mut capacity = super::LabellingCapacity::new(maximum_lines, maximum_bytes);
+    let lines =
+        super::fold_input::lower_fold(lines, records, lookup, limits, &mut capacity, |bytes| {
+            let digest = super::nested::nested_term_digest(bytes);
+            hashed(bytes, digest);
+            digest
+        })?;
+    let mut fresh_cells = Vec::new();
+    let (labelled, _, walk) = walk_with_partitions(
+        &lines,
+        limits.limit.get(),
+        false,
+        false,
+        None,
+        super::view::lift_halt,
+        |runs| {
+            use purrdf_lex::allocation::{Memory, Resident};
+            fresh_cells = Memory::new(&mut Resident)
+                .try_map(runs, |run, memory| {
+                    memory.try_map(run.pair.sides[0].cells.values(), |cell, memory| {
+                        memory.collect(cell.iter().map(|&local| run.comp.nodes[local]))
+                    })
+                })
+                .map_err(super::ViewError::Storage)?;
+            Ok(())
+        },
+    )?;
+    Ok(FoldInspection {
+        lines,
+        labelled,
+        walk: walk.totals(),
+        weight: capacity.total(),
+        fresh_cells,
+    })
+}
+
 /// A top component in local indices.
 pub(crate) struct Comp {
     /// Global node index of each local node.
@@ -315,7 +428,7 @@ struct Engine<'a> {
     /// against the best so far, nested calls by insertion sort.
     comparison_units: u64,
     /// The twin test and the twin classes found, persisted over the component.
-    twin: TwinTest,
+    twin: TwinTest<'a>,
     failures: Vec<(u64, u64, usize)>,
     /// The caller's stop signal, polled at each call.
     stop: Option<&'a dyn StopSignal>,
@@ -495,7 +608,14 @@ impl<'a> Engine<'a> {
         }
         let s = fixed.len() as u64;
         let mut units = Units::default();
-        let mut entries = Vec::new();
+        // The complete lines are counted first, so the entries take one
+        // allocation of their final length and the certificate holds no
+        // spare capacity.
+        let complete = lines
+            .iter()
+            .filter(|&&l| self.comp.occ[l].iter().all(|&x| fixed_now[x].is_some()))
+            .count();
+        let mut entries = Vec::with_capacity(complete);
         for &l in lines {
             // A line is complete when every occurrence has a path position.
             let positions: Option<Vec<u64>> =
@@ -1042,10 +1162,10 @@ fn apply_queue_rule(queue: &mut Queue, side: usize, c: u64, fragments: &[(u64, u
 /// The twin test of 7.10 over the lines of one top component, and the twin
 /// classes found so far, kept for the whole component (a union-find). Both
 /// engines test through it.
-pub(crate) struct TwinTest {
+pub(crate) struct TwinTest<'a> {
     classes: Classes,
-    /// The component's lines as typed values.
-    lines: FastMap<Box<[Tok]>, ()>,
+    /// The component's lines as typed values, which the line set owns.
+    lines: FastMap<&'a [Tok], ()>,
     /// The start charge of each line of the component (8.1(a)).
     start_charge: Vec<u64>,
 }
@@ -1086,15 +1206,11 @@ impl Classes {
     }
 }
 
-impl TwinTest {
-    pub(crate) fn new(set: &LineSet, comp: &Comp, start_charge: Vec<u64>) -> Self {
+impl<'a> TwinTest<'a> {
+    pub(crate) fn new(set: &'a LineSet, comp: &Comp, start_charge: Vec<u64>) -> Self {
         Self {
             classes: Classes::new(comp.nodes.len()),
-            lines: comp
-                .lines
-                .iter()
-                .map(|&l| (set.lines[l].clone(), ()))
-                .collect(),
+            lines: comp.lines.iter().map(|&l| (&*set.lines[l], ())).collect(),
             start_charge,
         }
     }
@@ -1154,7 +1270,7 @@ impl TwinTest {
                         other => other,
                     })
                     .collect();
-                self.lines.contains_key(&image)
+                self.lines.contains_key(&*image)
             })
     }
 }
@@ -1756,20 +1872,41 @@ pub(crate) fn label_walked(
     tracing: bool,
     stop: Option<&dyn StopSignal>,
 ) -> Result<(Labelled, Vec<ComponentTrace>, Walk), Halt> {
+    walk_with_partitions(
+        set,
+        limit,
+        force_search,
+        tracing,
+        stop,
+        std::convert::identity,
+        |_| Ok(()),
+    )
+}
+
+fn walk_with_partitions<E>(
+    set: &LineSet,
+    limit: u64,
+    force_search: bool,
+    tracing: bool,
+    stop: Option<&dyn StopSignal>,
+    lift: fn(Halt) -> E,
+    fresh: impl FnOnce(&[Run<'_>]) -> Result<(), E>,
+) -> Result<(Labelled, Vec<ComponentTrace>, Walk), E> {
     if is_stopped(stop) {
-        return Err(Halt::Stopped);
+        return Err(lift(Halt::Stopped));
     }
     let Prepared {
         comps,
         statics,
         allowance,
         split_charge,
-    } = prepare(set).map_err(Halt::Refused)?;
+    } = prepare(set).map_err(|e| lift(Halt::Refused(e)))?;
     let runs: Vec<Run<'_>> = comps
         .iter()
         .zip(statics)
         .map(|(comp, stat)| Run::new(set, comp, stat, tracing, stop))
         .collect();
+    fresh(&runs)?;
     drive(
         set,
         &comps,
@@ -1780,6 +1917,7 @@ pub(crate) fn label_walked(
         tracing,
         None,
     )
+    .map_err(lift)
     .map(|(assembly, traces, walk)| (assembly.into_labelled(set), traces, walk))
 }
 
@@ -1922,7 +2060,7 @@ pub(super) fn drive<R: ComponentRun>(
     let (assembly, traces) = assemble(
         set,
         comps,
-        &labellings,
+        labellings,
         failures,
         allowance,
         split_charge,
@@ -1968,7 +2106,9 @@ impl Assembly {
     pub(super) fn into_labelled(self, set: &LineSet) -> Labelled {
         let mut lines: Vec<Box<[u8]>> = (0..set.lines.len())
             .map(|line| {
-                let mut encoded = Vec::new();
+                // A fixed leaf has one length at every position, so the
+                // buffer is reserved once at the length the line takes.
+                let mut encoded = Vec::with_capacity(set.fixed_len(line).unwrap_or(0));
                 set.encode(
                     line,
                     |blank| Leaf::Fixed(self.placements[blank].position),
@@ -1999,11 +2139,12 @@ impl Assembly {
 }
 
 /// Assemble components in their canonical order, placements, identities and
-/// the structural record. `failures` are the first failures, ascending.
+/// the structural record. `failures` are the first failures, ascending. The
+/// certificate of each labelling moves into the result.
 fn assemble(
     set: &LineSet,
     comps: &[Comp],
-    labellings: &[Labelling],
+    mut labellings: Vec<Labelling>,
     failures: Vec<FailureDiagnostic>,
     allowance: u64,
     split_charge: u64,
@@ -2016,7 +2157,7 @@ fn assemble(
     let mut twin_units = 0;
     let mut comparison_units = 0;
     let mut stopped = (0, 0);
-    for l in labellings {
+    for l in &labellings {
         explored = explored.saturating_add(l.explored);
         twin_units += l.twin_units;
         comparison_units += l.comparison_units;
@@ -2054,12 +2195,12 @@ fn assemble(
     let mut groups: Vec<Factor> = Vec::new();
     let mut traces = Vec::new();
     let mut totals: BTreeMap<[u8; 32], u64> = BTreeMap::new();
-    for l in labellings {
+    for l in &labellings {
         *totals.entry(l.identity).or_default() += 1;
     }
     let mut seen: BTreeMap<[u8; 32], u64> = BTreeMap::new();
     for &i in &order {
-        let (l, comp) = (&labellings[i], &comps[i]);
+        let (l, comp) = (&mut labellings[i], &comps[i]);
         if tracing {
             traces.push(ComponentTrace {
                 nodes: comp.nodes.clone(),
@@ -2083,17 +2224,6 @@ fn assemble(
                 },
             };
         }
-        components.push(Component {
-            identity: l.identity,
-            offset,
-            nodes: comp.nodes.len() as u64,
-            copy_index,
-            smallest_node: comp.nodes[l.smallest_node],
-            certificate: l.tree.cert.clone(),
-            twin_units: l.twin_units,
-            w: l.w,
-        });
-        offset += comp.nodes.len() as u64;
         let r = &l.record;
         *histogram.entry(bits(r.blank_nodes) - 1).or_default() += 1;
         record.single_node_components += u64::from(r.blank_nodes == 1);
@@ -2127,6 +2257,28 @@ fn assemble(
             process(&l.tree, k, &mut factors);
             groups.extend(factors);
         }
+        // The positions, the trace and the factors above are the last reads
+        // of the certificate, so it moves into the result and leaves an empty
+        // one behind.
+        let certificate = std::mem::replace(
+            &mut l.tree.cert,
+            Certificate {
+                s: 0,
+                entries: Vec::new(),
+                nested: Vec::new(),
+            },
+        );
+        components.push(Component {
+            identity: l.identity,
+            offset,
+            nodes: comp.nodes.len() as u64,
+            copy_index,
+            smallest_node: comp.nodes[l.smallest_node],
+            certificate,
+            twin_units: l.twin_units,
+            w: l.w,
+        });
+        offset += comp.nodes.len() as u64;
         record.components.push(l.record.clone());
     }
     record.units.fix = record

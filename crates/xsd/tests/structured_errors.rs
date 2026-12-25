@@ -16,7 +16,12 @@ fn xsd_parser_and_exact_division_retain_original_lexical_and_typed_cause() {
         let error = parse(text, datatype).expect_err("the input is outside this value space");
         let record = Capture::read(&error);
         assert_eq!(record.code, expected);
-        assert_eq!(record.events.len(), 3);
+        if record.code == "xsd-invalid-lexical" {
+            assert_eq!(record.events.len(), 4);
+            assert!(matches!(record.field("cause"), ErrorValue::Absent));
+        } else {
+            assert_eq!(record.events.len(), 3);
+        }
         assert!(matches!(record.field("datatype"), ErrorValue::Iri(iri) if iri == datatype.iri()));
         assert!(matches!(record.field("lexical"), ErrorValue::Text(value) if value == text));
         assert!(matches!(record.field("reason"), ErrorValue::Text(reason) if !reason.is_empty()));

@@ -875,7 +875,9 @@ const fn malformed_extent(reason: u64, position: u64, offset: u64, length: u64) 
 fn labelling_finding(refusal: &ContentLabellingRefusal) -> io::Result<WireFinding> {
     let reason = match refusal {
         ContentLabellingRefusal::Lowering(LoweringRefusal::Size { .. }) => 85,
-        ContentLabellingRefusal::Lowering(LoweringRefusal::Weight { .. }) => 91,
+        ContentLabellingRefusal::Lowering(
+            LoweringRefusal::InputWeight { .. } | LoweringRefusal::Weight { .. },
+        ) => 91,
         ContentLabellingRefusal::Lowering(LoweringRefusal::TermNode { .. }) => 92,
         ContentLabellingRefusal::Engine(Refusal::Width { .. }) => 32,
         ContentLabellingRefusal::Engine(Refusal::Limit { .. }) => 33,

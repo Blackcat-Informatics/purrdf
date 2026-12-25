@@ -329,7 +329,7 @@ impl Folder<'_, '_, '_> {
                     });
                     let detail = error.diagnostic_detail();
                     self.emit_blob_refusal(
-                        BlobRefusalKind::ByteBudget,
+                        (BlobRefusalKind::ByteBudget, &error),
                         Some(&digest),
                         true,
                         None,

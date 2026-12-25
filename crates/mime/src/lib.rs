@@ -23,7 +23,7 @@ mod transfer;
 mod ownership_tests;
 
 pub use decode::decode_document;
-pub use error::MimeError;
+pub use error::{MimeError, TransferFailure};
 pub use model::{
     DecodedAttachment, Document, Header, MediaType, Part, Problem, ProblemKind, SourceDocument,
     Structure, StructureKind, TransferEncoding,

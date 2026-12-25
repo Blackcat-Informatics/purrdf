@@ -150,6 +150,10 @@ impl SegmentVerifier {
         self.incomplete_prefix
     }
 
+    pub(super) const fn next_term(&self) -> u128 {
+        self.next_term
+    }
+
     pub(super) const fn ordinary_count(&self) -> u64 {
         self.range.count().get() - 1
     }
@@ -263,11 +267,12 @@ impl SegmentVerifier {
         budget: &mut PayloadBudget,
     ) -> Result<SegmentFrame<'a>, SegmentCheckError> {
         let mut next_budget = budget.clone();
+        next_budget.at_frame(self.next_term, 0..self.ordinary_count());
         let checked = frame
             .check(self.predecessor(), witness, self.registry, &mut next_budget)
             .map_err(SegmentCheckError::Payload)?;
         let accepted = self.accept_checked(frame, checked, budget, None, None)?;
-        *budget = next_budget;
+        budget.accept_charges(&next_budget);
         Ok(accepted)
     }
 

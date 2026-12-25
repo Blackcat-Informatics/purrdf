@@ -249,6 +249,295 @@ impl core::fmt::Debug for AdmissionEnvironment<'_> {
     }
 }
 
+/// The concrete contradiction that prevents admission or compilation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlanDefect {
+    /// The plan binds an invalid producer IRI.
+    ProducerIri {
+        /// Original native refusal.
+        cause: crate::PlanError,
+    },
+    /// A registry IRI failed validation.
+    RegistryIri {
+        /// Original native refusal.
+        cause: crate::PlanError,
+        /// Rejected IRI text.
+        iri: String,
+    },
+    /// The plan records a different row declaration from the invocation.
+    CandidateRows {
+        /// Plan stratum.
+        stratum: Iri,
+        /// Recorded row count.
+        rows: u64,
+        /// Rows the invocation declares, if bounded.
+        actual: Option<u64>,
+    },
+    /// The binding conflicts with the registry ranking.
+    WrongStratum {
+        /// Producer IRI.
+        producer: String,
+        /// Bound stratum.
+        bound: Iri,
+        /// Registry stratum.
+        expected: Iri,
+    },
+    /// The named scope has no available producer.
+    UnavailableScope {
+        /// Producer IRI.
+        producer: String,
+    },
+    /// The registry has no such producer.
+    UnknownProducer {
+        /// Producer IRI.
+        producer: String,
+    },
+    /// The producer declares no such stratum.
+    UnknownStratum {
+        /// Producer IRI.
+        producer: String,
+        /// Plan stratum.
+        stratum: Iri,
+    },
+    /// A selected stratum lacks a depth.
+    MissingDepth {
+        /// Producer IRI.
+        producer: String,
+        /// Plan stratum.
+        stratum: Iri,
+    },
+    /// A binding names a term outside the request.
+    UnknownTerm {
+        /// Producer IRI.
+        producer: String,
+        /// Zero-based request term index.
+        index: u32,
+        /// Request term count.
+        count: usize,
+    },
+    /// Two bindings occupy the same stratum.
+    DuplicateBinding {
+        /// Plan stratum.
+        stratum: Iri,
+        /// First producer IRI.
+        first: String,
+        /// Conflicting producer IRI.
+        second: String,
+    },
+    /// An unserved term is outside the request.
+    UnknownUnserved {
+        /// Zero-based request term index.
+        index: u32,
+        /// Request term count.
+        count: usize,
+    },
+    /// A term appears twice in the unserved list.
+    DuplicateUnserved {
+        /// Zero-based request term index.
+        index: u32,
+    },
+    /// A bound term is also marked unserved.
+    BoundUnserved {
+        /// Zero-based request term index.
+        index: u32,
+        /// Producer IRI.
+        producer: String,
+    },
+    /// The candidate plan failed certification.
+    Candidate {
+        /// Original native refusal.
+        cause: crate::CandidatePlanError,
+    },
+    /// Caller ordering conflicts with a score prefix.
+    CallerOrdering {
+        /// Requested score prefix length.
+        limit: usize,
+    },
+    /// A stratum has no admitted placement.
+    NoPlacement {
+        /// Producer IRI.
+        producer: String,
+    },
+    /// The compiler cannot find a registry declaration.
+    NoDeclaration {
+        /// Producer IRI.
+        producer: String,
+    },
+    /// The compiler cannot find a ranked capability.
+    NoRank {
+        /// Producer IRI.
+        producer: String,
+    },
+    /// The producer declares no arguments.
+    NoArguments {
+        /// Producer IRI.
+        producer: String,
+    },
+    /// The candidate position is unavailable.
+    CandidatePosition {
+        /// Producer IRI.
+        producer: String,
+        /// Declared argument position.
+        position: usize,
+        /// Total argument count.
+        arity: usize,
+        /// Whether the position already has a value.
+        bound: bool,
+    },
+    /// The block position is unavailable.
+    BlockPosition {
+        /// Producer IRI.
+        producer: String,
+        /// Declared argument position.
+        position: usize,
+        /// Total argument count.
+        arity: usize,
+        /// Whether the position already has a value.
+        bound: bool,
+    },
+    /// The shared rank position is unavailable.
+    RankPosition {
+        /// Producer IRI.
+        producer: String,
+        /// Declared argument position.
+        position: usize,
+        /// Total argument count.
+        arity: usize,
+        /// Whether the position already has a value.
+        bound: bool,
+    },
+}
+
+impl purrdf_hash::error::StructuredError for PlanDefect {
+    purrdf_hash::error_visit! {
+    ProducerIri{cause}=>"plan-defect-producer-iri" {"cause"=>Cause(cause)},
+    RegistryIri{cause,iri}=>"plan-defect-registry-iri" {"cause"=>Cause(cause),"iri"=>Iri(iri)},
+    CandidateRows{stratum,rows,actual}=>"plan-defect-candidate-rows" {"stratum"=>Iri(stratum.as_str()),"rows"=>Unsigned(u128::from(*rows)),"actual"=>Value(actual.map_or(purrdf_hash::error::ErrorValue::Absent,|v|purrdf_hash::error::ErrorValue::Unsigned(u128::from(v))))},
+    WrongStratum{producer,bound,expected}=>"plan-defect-wrong-stratum" {"producer"=>Iri(producer),"bound"=>Iri(bound.as_str()),"expected"=>Iri(expected.as_str())},
+    UnavailableScope{producer}=>"plan-defect-unavailable-scope" {"producer"=>Iri(producer)},
+    UnknownProducer{producer}=>"plan-defect-unknown-producer" {"producer"=>Iri(producer)},
+    UnknownStratum{producer,stratum}=>"plan-defect-unknown-stratum" {"producer"=>Iri(producer),"stratum"=>Iri(stratum.as_str())},
+    MissingDepth{producer,stratum}=>"plan-defect-missing-depth" {"producer"=>Iri(producer),"stratum"=>Iri(stratum.as_str())},
+    UnknownTerm{producer,index,count}=>"plan-defect-unknown-term" {"producer"=>Iri(producer),"index"=>Unsigned(u128::from(*index)),"count"=>Unsigned(*count as u128)},
+    DuplicateBinding{stratum,first,second}=>"plan-defect-duplicate-binding" {"stratum"=>Iri(stratum.as_str()),"first"=>Iri(first),"second"=>Iri(second)},
+    UnknownUnserved{index,count}=>"plan-defect-unknown-unserved" {"index"=>Unsigned(u128::from(*index)),"count"=>Unsigned(*count as u128)},
+    DuplicateUnserved{index}=>"plan-defect-duplicate-unserved" {"index"=>Unsigned(u128::from(*index))},
+    BoundUnserved{index,producer}=>"plan-defect-bound-unserved" {"index"=>Unsigned(u128::from(*index)),"producer"=>Iri(producer)},
+    Candidate{cause}=>"plan-defect-candidate" {"cause"=>Cause(cause)},
+    CallerOrdering{limit}=>"plan-defect-caller-ordering" {"limit"=>Unsigned(*limit as u128)},
+    NoPlacement{producer}=>"plan-defect-no-placement" {"producer"=>Iri(producer)},
+    NoDeclaration{producer}=>"plan-defect-no-declaration" {"producer"=>Iri(producer)},
+    NoRank{producer}=>"plan-defect-no-rank" {"producer"=>Iri(producer)},
+    NoArguments{producer}=>"plan-defect-no-arguments" {"producer"=>Iri(producer)},
+    CandidatePosition{producer,position,arity,bound}=>"plan-defect-candidate-position" {"producer"=>Iri(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
+    BlockPosition{producer,position,arity,bound}=>"plan-defect-block-position" {"producer"=>Iri(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
+    RankPosition{producer,position,arity,bound}=>"plan-defect-rank-position" {"producer"=>Iri(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
+        }
+}
+purrdf_hash::error_sources!(PlanDefect,patterns
+    Self::RegistryIri{cause,..}|Self::ProducerIri{cause}=>cause,
+    Self::Candidate{cause}=>cause,
+);
+impl fmt::Display for PlanDefect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ProducerIri { cause } => write!(f, "plan binds invalid producer IRI {cause}"),
+            Self::RegistryIri { cause, iri } => {
+                write!(f, "registry declares invalid IRI {iri:?}: {cause}")
+            }
+            Self::CandidateRows { stratum, rows, .. } => write!(
+                f,
+                "candidate stratum {stratum} records row declaration {rows} that its actual invocation does not declare"
+            ),
+            Self::WrongStratum {
+                producer,
+                bound,
+                expected,
+            } => write!(
+                f,
+                "producer {producer} is bound to stratum {bound}, but the registry ranks it under {expected}"
+            ),
+            Self::UnavailableScope { producer } => {
+                write!(f, "scope names an unavailable producer {producer}")
+            }
+            Self::UnknownProducer { producer } => write!(
+                f,
+                "plan binds producer {producer} that the registry does not declare"
+            ),
+            Self::UnknownStratum { producer, stratum } => write!(
+                f,
+                "producer {producer} is bound to stratum {stratum}, which the registry does not declare for it"
+            ),
+            Self::MissingDepth { producer, stratum } => write!(
+                f,
+                "producer {producer} is bound to stratum {stratum}, but the plan records no depth for it, so the producer would never be compiled"
+            ),
+            Self::UnknownTerm {
+                producer,
+                index,
+                count,
+            } => write!(
+                f,
+                "producer {producer} references request term {index}, but the plan carries {count} term(s)"
+            ),
+            Self::DuplicateBinding {
+                stratum,
+                first,
+                second,
+            } => write!(
+                f,
+                "stratum {stratum} carries two bindings, {first} and {second}, but one stratum carries one producer: their ranks are assigned by different lists and can only be concatenated, which ranks the second's best row below every row of the first. Merge producers that share a scoring law into one producer, or give producers that score differently a stratum each"
+            ),
+            Self::UnknownUnserved { index, count } => write!(
+                f,
+                "the plan records request term {index} as unserved, but it carries {count} term(s)"
+            ),
+            Self::DuplicateUnserved { index } => write!(
+                f,
+                "the plan records request term {index} as unserved more than once"
+            ),
+            Self::BoundUnserved { index, .. } => write!(
+                f,
+                "the plan records request term {index} as unserved, but binds it to a producer"
+            ),
+            Self::Candidate { cause } => write!(f, "{cause}"),
+            Self::CallerOrdering { .. } => write!(
+                f,
+                "caller-key fusion cannot use a score-prefix bounded plan; replan with ReadBound::CallerOrdered or Complete"
+            ),
+            Self::NoPlacement { producer } => write!(
+                f,
+                "producer {producer} was admitted without a placement, so there is no invocation to emit"
+            ),
+            Self::NoDeclaration { producer } => write!(
+                f,
+                "producer {producer} has no registry declaration to compile against"
+            ),
+            Self::NoRank { producer } => write!(
+                f,
+                "producer {producer} declares no ranked capability to compile against"
+            ),
+            Self::NoArguments { producer } => write!(
+                f,
+                "producer {producer} declares zero arguments, so a call cannot name a candidate"
+            ),
+            Self::CandidatePosition { producer, .. } => write!(
+                f,
+                "producer {producer} projects a candidate from a position that is not a free argument"
+            ),
+            Self::BlockPosition { producer, .. } => write!(
+                f,
+                "producer {producer} projects each row's block from a position that is not a free argument"
+            ),
+            Self::RankPosition { producer, .. } => write!(
+                f,
+                "producer {producer} projects its shared rank from a position that is not a free argument"
+            ),
+        }
+    }
+}
+
 /// A semantic refusal to admit a plan.
 ///
 /// Every variant names the exact violated dimension — [`AdmissionError::dimension`]
@@ -466,19 +755,31 @@ pub enum AdmissionError {
         producer: Box<Iri>,
         /// The stable name of the placement rule that refused.
         rule: &'static str,
-        /// What that rule refused, in words.
-        detail: String,
-        /// The invocation's own access-pattern code, when one was derived.
-        invocation: Option<String>,
-        /// Every access pattern the registry declares for the producer.
-        declared: Vec<String>,
+        /// Original placement refusal, including the invocation and declared modes when known.
+        cause: PlacementError,
     },
 
-    /// The plan is internally inconsistent or a registry declaration could not
-    /// be read — a structural defect rather than a policy refusal.
+    /// A constant could not be rendered after placement.
+    Rendering {
+        /// The bound producer.
+        producer: Box<Iri>,
+        /// Original constant refusal.
+        cause: crate::render::RenderError,
+    },
+    /// Retaining the original admission failure exhausted resident storage.
+    Storage(purrdf_lex::allocation::StorageError),
+    /// A registered producer could not describe its declarations.
+    RegistryDeclaration(Box<purrdf_sparql_eval::EvalError>),
+    /// The original registry could not produce its content fingerprint.
+    RegistryFingerprint(Box<purrdf_sparql_eval::EvalError>),
+    /// The read order or a hard constraint failed planning validation.
+    Plan(Box<crate::PlanError>),
+    /// A producer failed while reporting hard constraint support.
+    CandidateScope(Box<purrdf_sparql_eval::EvalError>),
+    /// The plan is internally inconsistent.
     MalformedPlan {
         /// What is inconsistent.
-        reason: String,
+        reason: Box<PlanDefect>,
     },
     /// A selected producer has no original pre-depth hard-constraint path.
     UnsupportedCandidateScope {
@@ -499,8 +800,14 @@ impl purrdf_hash::error::StructuredError for AdmissionError {
         RegistryMismatch { expected_instance, got_instance } => "retrieval-admission-registry-mismatch" { "expected_instance" => Record(expected_instance), "got_instance" => Record(got_instance) },
         RegistryFingerprintMismatch { expected, got } => "retrieval-admission-fingerprint-mismatch" { "expected" => Text(expected), "got" => Text(got) },
         InvalidPlanVersion { version } => "retrieval-admission-invalid-plan-version" { "version" => Unsigned(u128::from(*version)) },
-        UnsatisfiablePlacement { producer, rule, detail, invocation, declared } => "retrieval-admission-unsatisfiable-placement" { "producer" => Iri(producer.as_str()), "rule" => Code(rule), "detail" => Text(detail), "invocation" => Value(invocation.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)), "declared" => List(declared.iter().map(|value| purrdf_hash::error::ErrorValue::Code(value))) },
-        MalformedPlan { reason } => "retrieval-admission-malformed-plan" { "reason" => Text(reason) },
+        UnsatisfiablePlacement { producer, rule, cause } => "retrieval-admission-unsatisfiable-placement" { "producer" => Iri(producer.as_str()), "rule" => Code(rule), "cause" => Cause(cause) },
+        Rendering { producer, cause } => "retrieval-admission-rendering" { "producer" => Iri(producer.as_str()), "cause" => Cause(cause) },
+        Storage(cause) => "retrieval-admission-storage" { "cause" => Cause(cause) },
+        MalformedPlan { reason } => "retrieval-admission-malformed-plan" { "reason" => Cause(reason.as_ref()) },
+        RegistryDeclaration(cause) => "retrieval-admission-registry-declaration" { "cause" => Cause(&**cause) },
+        RegistryFingerprint(cause) => "retrieval-admission-registry-fingerprint" { "cause" => Cause(&**cause) },
+        Plan(cause) => "retrieval-admission-plan" { "cause" => Cause(&**cause) },
+        CandidateScope(cause) => "retrieval-admission-candidate-scope" { "cause" => Cause(&**cause) },
         UnsupportedCandidateScope { producer } => "retrieval-admission-unsupported-candidate-scope" { "producer" => Iri(producer) },
     }
 }
@@ -583,20 +890,59 @@ impl fmt::Display for AdmissionError {
             Self::UnsatisfiablePlacement {
                 producer,
                 rule,
-                detail,
-                ..
+                cause,
             } => write!(
                 f,
-                "producer {producer} cannot be invoked for the plan's request terms ({rule}): {detail}"
+                "producer {producer} cannot be invoked for the plan's request terms ({rule}): {cause}"
             ),
+            Self::Rendering { producer, cause } => write!(
+                f,
+                "producer {producer} cannot be invoked for the plan's request terms (unrenderable): {cause}"
+            ),
+            Self::Storage(cause) => cause.fmt(f),
             Self::MalformedPlan { reason } => write!(f, "plan is malformed: {reason}"),
+            Self::Plan(cause) => write!(f, "plan is malformed: {cause}"),
+            Self::CandidateScope(cause) => write!(f, "plan is malformed: {cause}"),
+            Self::RegistryDeclaration(cause) => write!(
+                f,
+                "plan is malformed: registry declarations could not be read: {cause}"
+            ),
+            Self::RegistryFingerprint(cause) => write!(
+                f,
+                "plan is malformed: registry content fingerprint could not be read: {cause}"
+            ),
         }
     }
 }
 
-impl std::error::Error for AdmissionError {}
+purrdf_hash::error_sources!(AdmissionError, patterns
+    Self::RegistryDeclaration(cause) | Self::RegistryFingerprint(cause) | Self::CandidateScope(cause) => cause.as_ref(),
+    Self::Plan(cause) => cause.as_ref(),
+    Self::MalformedPlan{reason}=>reason.as_ref(),
+    Self::Storage(cause) => cause,
+    Self::Rendering { cause, .. } => cause,
+    Self::UnsatisfiablePlacement { cause, .. } => cause,
+);
 
 impl AdmissionError {
+    pub(crate) fn build_defect(
+        build: impl FnOnce(
+            &mut purrdf_lex::allocation::Memory<'_, purrdf_lex::allocation::Resident>,
+        ) -> Result<PlanDefect, purrdf_lex::allocation::StorageError>,
+    ) -> Self {
+        let mut resident = purrdf_lex::allocation::Resident;
+        let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+        build(&mut memory).map_or_else(Self::Storage, Self::malformed)
+    }
+    pub(crate) fn malformed(defect: PlanDefect) -> Self {
+        Self::retain(defect, |reason| Self::MalformedPlan { reason })
+    }
+    fn retain<T>(cause: T, wrap: fn(Box<T>) -> Self) -> Self {
+        purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .boxed(cause)
+            .map_or_else(Self::Storage, wrap)
+    }
+
     /// The name of the violated dimension.
     ///
     /// The spelling is part of the diagnostic contract: it is the label a caller
@@ -614,8 +960,15 @@ impl AdmissionError {
             Self::RegistryMismatch { .. } => "registry_instance_mismatch",
             Self::RegistryFingerprintMismatch { .. } => "registry_fingerprint_mismatch",
             Self::InvalidPlanVersion { .. } => "invalid_plan_version",
-            Self::UnsatisfiablePlacement { .. } => "unsatisfiable_placement",
-            Self::MalformedPlan { .. } => "malformed_plan",
+            Self::UnsatisfiablePlacement { .. } | Self::Rendering { .. } => {
+                "unsatisfiable_placement"
+            }
+            Self::Storage(_) => "storage",
+            Self::MalformedPlan { .. }
+            | Self::Plan(_)
+            | Self::CandidateScope(_)
+            | Self::RegistryDeclaration(_)
+            | Self::RegistryFingerprint(_) => "malformed_plan",
             Self::UnsupportedCandidateScope { .. } => "unsupported_candidate_scope",
         }
     }
@@ -1109,18 +1462,14 @@ fn carried_request_terms(plan: ReadPlan<'_>, descriptor: Option<&PfDescriptor>) 
 /// Raised where the placement runs, which is this waist: the mode an invocation has is
 /// what decides the row bound its depth is judged against, so a binding that cannot be
 /// placed at all is refused before any depth is compared to a number derived from it.
-fn unsatisfiable(binding: &ProducerBinding, error: &PlacementError) -> AdmissionError {
-    match Iri::parse(&binding.producer) {
+fn unsatisfiable(binding: &ProducerBinding, error: PlacementError) -> AdmissionError {
+    match producer_iri(&binding.producer) {
         Ok(producer) => AdmissionError::UnsatisfiablePlacement {
-            producer: Box::new(producer),
+            producer,
             rule: error.rule(),
-            detail: error.to_string(),
-            invocation: error.invocation(),
-            declared: error.declared(),
+            cause: error,
         },
-        Err(invalid) => AdmissionError::MalformedPlan {
-            reason: format!("plan binds invalid producer IRI {invalid}"),
-        },
+        Err(refusal) => refusal,
     }
 }
 
@@ -1130,11 +1479,38 @@ fn unsatisfiable(binding: &ProducerBinding, error: &PlacementError) -> Admission
 /// practice; carrying the failure as a `MalformedPlan` rather than panicking keeps
 /// a hostile registry declaration from aborting the caller.
 fn registry_iri(text: &str) -> Result<Box<Iri>, AdmissionError> {
-    Iri::parse(text)
-        .map(Box::new)
-        .map_err(|error| AdmissionError::MalformedPlan {
-            reason: format!("registry declares invalid IRI {text:?}: {error}"),
+    admitted_iri(text, |cause| {
+        AdmissionError::build_defect(|m| {
+            Ok(PlanDefect::RegistryIri {
+                cause,
+                iri: m.string(text)?,
+            })
         })
+    })
+}
+pub(crate) fn producer_iri(text: &str) -> Result<Box<Iri>, AdmissionError> {
+    admitted_iri(text, |cause| {
+        AdmissionError::malformed(PlanDefect::ProducerIri { cause })
+    })
+}
+fn admitted_iri(
+    text: &str,
+    refused: impl FnOnce(crate::PlanError) -> AdmissionError,
+) -> Result<Box<Iri>, AdmissionError> {
+    let mut resident = purrdf_lex::allocation::Resident;
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+    match purrdf_core::parse_iri_with_memory(text, &mut memory) {
+        Ok(iri) => memory
+            .boxed(Iri::from(iri))
+            .map_err(AdmissionError::Storage),
+        Err(purrdf_core::IriReadError::Storage(cause)) => Err(AdmissionError::Storage(cause)),
+        Err(purrdf_core::IriReadError::Lexical(source)) => {
+            Err(refused(crate::PlanError::InvalidIri {
+                text: memory.string(text).map_err(AdmissionError::Storage)?,
+                source,
+            }))
+        }
+    }
 }
 
 /// Read the registry's declarations, refusing a registry that cannot describe
@@ -1142,9 +1518,7 @@ fn registry_iri(text: &str) -> Result<Box<Iri>, AdmissionError> {
 fn describe(registry: &PropertyFunctionRegistry<'_>) -> Result<Vec<PfDescriptor>, AdmissionError> {
     registry
         .describe()
-        .map_err(|error| AdmissionError::MalformedPlan {
-            reason: format!("registry declarations could not be read: {error}"),
-        })
+        .map_err(|cause| AdmissionError::retain(cause, AdmissionError::RegistryDeclaration))
 }
 
 /// Admit `plan` against `env`, returning the registry view `compile` emits from.
@@ -1176,9 +1550,7 @@ pub(crate) fn admit_plan<'a>(
     env: &AdmissionEnvironment<'_>,
 ) -> Result<AdmittedRegistry<'a>, AdmissionError> {
     plan.validate_order_bound()
-        .map_err(|error| AdmissionError::MalformedPlan {
-            reason: error.to_string(),
-        })?;
+        .map_err(|cause| AdmissionError::retain(cause, AdmissionError::Plan))?;
     admit_read(
         ReadPlan {
             version: plan.version,
@@ -1226,18 +1598,19 @@ pub(crate) fn admit_candidates<'a>(
         env,
     )?;
     for (stratum, rows) in &parts.declared_rows {
-        if admitted
+        let actual = admitted
             .stratum_row_bounds
             .get(stratum)
             .copied()
-            .and_then(RowBound::rows)
-            != Some(*rows)
-        {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "candidate stratum {stratum} records row declaration {rows} that its actual invocation does not declare"
-                ),
-            });
+            .and_then(RowBound::rows);
+        if actual != Some(*rows) {
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(PlanDefect::CandidateRows {
+                    stratum: Iri::from(stratum.as_kernel_iri().clone_with_memory(m)?),
+                    rows: *rows,
+                    actual,
+                })
+            }));
         }
     }
     Ok(admitted)
@@ -1248,11 +1621,8 @@ fn admit_read<'a>(
     env: &AdmissionEnvironment<'_>,
 ) -> Result<AdmittedRegistry<'a>, AdmissionError> {
     for constraint in plan.constraints {
-        crate::planner::validate_term(constraint).map_err(|error| {
-            AdmissionError::MalformedPlan {
-                reason: error.to_string(),
-            }
-        })?;
+        crate::planner::validate_term(constraint)
+            .map_err(|cause| AdmissionError::retain(cause, AdmissionError::Plan))?;
     }
     // 1. The plan's layout version must be one this build writes. A plan read
     //    from JSON bypasses `from_canonical_bytes`'s own gate, so it is
@@ -1266,12 +1636,10 @@ fn admit_read<'a>(
     // 2. The durable content fingerprint is checked first so a registry whose
     //    declared shape moved reports that dimension even when its live instance
     //    also differs.
-    let fingerprint =
-        env.registry
-            .content_fingerprint()
-            .map_err(|error| AdmissionError::MalformedPlan {
-                reason: format!("registry content fingerprint could not be read: {error}"),
-            })?;
+    let fingerprint = env
+        .registry
+        .content_fingerprint()
+        .map_err(|cause| AdmissionError::retain(cause, AdmissionError::RegistryFingerprint))?;
     if plan.registry_content_fingerprint != fingerprint {
         return Err(AdmissionError::RegistryFingerprintMismatch {
             expected: plan.registry_content_fingerprint.to_owned(),
@@ -1365,12 +1733,13 @@ fn admit_read<'a>(
             });
         };
         if &binding.stratum != stratum {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "producer {producer} is bound to stratum {}, but the registry ranks it under {stratum}",
-                    binding.stratum
-                ),
-            });
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(PlanDefect::WrongStratum {
+                    producer: m.string(producer)?,
+                    bound: Iri::from(binding.stratum.as_kernel_iri().clone_with_memory(m)?),
+                    expected: Iri::from(stratum.as_kernel_iri().clone_with_memory(m)?),
+                })
+            }));
         }
         // Held to the terms it can receive, not merely to the ones it matches:
         // an accepted shape with no placement reaches no argument position, so
@@ -1428,18 +1797,18 @@ fn admit_read<'a>(
     for binding in plan.producer_bindings {
         if !plan.constraints.is_empty() {
             let relation = env.registry.resolve(&binding.producer).ok_or_else(|| {
-                AdmissionError::MalformedPlan {
-                    reason: format!("scope names an unavailable producer {}", binding.producer),
-                }
+                AdmissionError::build_defect(|m| {
+                    Ok(PlanDefect::UnavailableScope {
+                        producer: m.string(&binding.producer)?,
+                    })
+                })
             })?;
             let supported = purrdf_sparql_eval::property_fn::declaration_contained(
                 &binding.producer,
                 "candidate scope support",
                 || relation.supports_candidate_scope(),
             )
-            .map_err(|error| AdmissionError::MalformedPlan {
-                reason: error.to_string(),
-            })?;
+            .map_err(|cause| AdmissionError::retain(cause, AdmissionError::CandidateScope))?;
             if !supported {
                 return Err(AdmissionError::UnsupportedCandidateScope {
                     producer: binding.producer.clone(),
@@ -1447,12 +1816,11 @@ fn admit_read<'a>(
             }
         }
         let Some(descriptor) = descriptors.get(&binding.producer) else {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "plan binds producer {} that the registry does not declare",
-                    binding.producer
-                ),
-            });
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(PlanDefect::UnknownProducer {
+                    producer: m.string(&binding.producer)?,
+                })
+            }));
         };
         // Read once, and it answers both of the next two questions: which
         // stratum the registry ranks this producer under, and which of the
@@ -1464,30 +1832,30 @@ fn admit_read<'a>(
             .as_ref()
             .filter(|ranked| ranked.stratum.as_str() == binding.stratum.as_str())
         else {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "producer {} is bound to stratum {}, which the registry does not declare for it",
-                    binding.producer, binding.stratum
-                ),
-            });
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(PlanDefect::UnknownStratum {
+                    producer: m.string(&binding.producer)?,
+                    stratum: Iri::from(binding.stratum.as_kernel_iri().clone_with_memory(m)?),
+                })
+            }));
         };
         if !plan.stratum_depths.contains_key(&binding.stratum) {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "producer {} is bound to stratum {}, but the plan records no depth for it, so the producer would never be compiled",
-                    binding.producer, binding.stratum
-                ),
-            });
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(PlanDefect::MissingDepth {
+                    producer: m.string(&binding.producer)?,
+                    stratum: Iri::from(binding.stratum.as_kernel_iri().clone_with_memory(m)?),
+                })
+            }));
         }
         for index in &binding.request_terms {
             let Some(term) = plan.request_terms.get(*index as usize) else {
-                return Err(AdmissionError::MalformedPlan {
-                    reason: format!(
-                        "producer {} references request term {index}, but the plan carries {} term(s)",
-                        binding.producer,
-                        plan.request_terms.len()
-                    ),
-                });
+                return Err(AdmissionError::build_defect(|m| {
+                    Ok(PlanDefect::UnknownTerm {
+                        producer: m.string(&binding.producer)?,
+                        index: *index,
+                        count: plan.request_terms.len(),
+                    })
+                }));
             };
             // A binding is the claim that the producer received the term, so the
             // index must name a term the declaration can receive. The planner
@@ -1533,19 +1901,16 @@ fn admit_read<'a>(
             plan.request_terms,
             &binding.request_terms,
         )
-        .map_err(|error| unsatisfiable(binding, &error))?;
+        .map_err(|error| unsatisfiable(binding, error))?;
         stratum_invocations.insert(binding.stratum.clone(), invocation);
         if let Some(held) = stratum_bindings.insert(binding.stratum.clone(), binding) {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "stratum {} carries two bindings, {} and {}, but one stratum carries one \
-                     producer: their ranks are assigned by different lists and can only be \
-                     concatenated, which ranks the second's best row below every row of the \
-                     first. Merge producers that share a scoring law into one producer, or give \
-                     producers that score differently a stratum each",
-                    binding.stratum, held.producer, binding.producer
-                ),
-            });
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(PlanDefect::DuplicateBinding {
+                    stratum: Iri::from(binding.stratum.as_kernel_iri().clone_with_memory(m)?),
+                    first: m.string(&held.producer)?,
+                    second: m.string(&binding.producer)?,
+                })
+            }));
         }
     }
 
@@ -1566,33 +1931,27 @@ fn admit_read<'a>(
     let mut seen_unserved: BTreeSet<u32> = BTreeSet::new();
     for entry in plan.unserved_terms {
         if entry.request_term as usize >= plan.request_terms.len() {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "the plan records request term {} as unserved, but it carries {} term(s)",
-                    entry.request_term,
-                    plan.request_terms.len()
-                ),
-            });
+            return Err(AdmissionError::malformed(PlanDefect::UnknownUnserved {
+                index: entry.request_term,
+                count: plan.request_terms.len(),
+            }));
         }
         if !seen_unserved.insert(entry.request_term) {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "the plan records request term {} as unserved more than once",
-                    entry.request_term
-                ),
-            });
+            return Err(AdmissionError::malformed(PlanDefect::DuplicateUnserved {
+                index: entry.request_term,
+            }));
         }
-        if plan
+        if let Some(binding) = plan
             .producer_bindings
             .iter()
-            .any(|binding| binding.request_terms.contains(&entry.request_term))
+            .find(|binding| binding.request_terms.contains(&entry.request_term))
         {
-            return Err(AdmissionError::MalformedPlan {
-                reason: format!(
-                    "the plan records request term {} as unserved, but binds it to a producer",
-                    entry.request_term
-                ),
-            });
+            return Err(AdmissionError::build_defect(|m| {
+                Ok(PlanDefect::BoundUnserved {
+                    index: entry.request_term,
+                    producer: m.string(&binding.producer)?,
+                })
+            }));
         }
     }
 

@@ -9,6 +9,10 @@ cover what the build does for a caller and how a caller shapes use of it.
 
 ## Automatic
 
+- **Graph formats.** Default format selection stops at the first named
+  graph, including graphs on reifiers and annotations. Explicit rejection
+  of a single-graph syntax collects all distinct graph terms for inspection.
+
 - `queryGtsAttachments` checks the image and literal against their
   transfer ceilings before each copy. Disable indexing to omit the
   relation lookup arrays and scan every selected body. Statement

@@ -87,6 +87,17 @@ pub enum ColumnarError {
     },
     /// Logical capacity or physical storage refused RDF reconstruction.
     Storage(purrdf_lex::allocation::StorageError),
+    /// A physical vector reservation failed.
+    Reserve {
+        /// Requested total capacity in elements.
+        target: usize,
+        /// Bytes per element.
+        width: usize,
+        /// Original allocator failure.
+        cause: std::collections::TryReserveError,
+    },
+    /// The shared diagnostic allocation failed.
+    Shared(purrdf_lex::allocation::SharedAllocError),
     /// Original content-store integrity refusal during projection.
     ContentStore(purrdf_core::ContentStoreError),
     /// Original staged-payload source I/O failure.
@@ -209,6 +220,8 @@ impl purrdf_hash::error::StructuredError for ColumnarError {
         OrdinalOutOfRange { ordinal, rows } => "columnar-ordinal-out-of-range" {
             "table" => Code(ordinal.table().name()), "ordinal" => Unsigned(u128::from(ordinal.index())), "rows" => Unsigned(u128::from(*rows)),
         },
+        Reserve{target,width,cause}=>"columnar-reserve"{"target"=>Unsigned(*target as u128),"width"=>ByteCount(*width as u128),"cause"=>Cause(cause)},
+        Shared(cause)=>"columnar-shared"{"cause"=>Cause(cause)},
         Storage(cause) => "columnar-storage" { "cause" => Cause(cause) },
         ContentStore(cause) => "columnar-content-store" { "cause" => Cause(cause) },
         BlobRead(cause) => "columnar-blob-read" { "cause" => Cause(cause) },
@@ -268,7 +281,7 @@ impl ColumnarError {
     pub(crate) fn zstd(context: &'static str, reason: ZstdReason) -> Self {
         match purrdf_lex::allocation::Shared::try_new(reason) {
             Ok(reason) => Self::Zstd { context, reason },
-            Err(_) => Self::Storage(purrdf_lex::allocation::StorageError::AllocationFailed),
+            Err(cause) => Self::Shared(cause),
         }
     }
 
@@ -335,6 +348,15 @@ impl fmt::Display for ColumnarError {
                 ordinal.table().file_name(),
                 ordinal.index()
             ),
+            Self::Reserve {
+                target,
+                width,
+                cause,
+            } => write!(
+                f,
+                "columnar storage for {target} elements of {width} bytes: {cause}"
+            ),
+            Self::Shared(error) => write!(f, "columnar storage: {error}"),
             Self::Storage(error) => write!(f, "columnar storage: {error}"),
             Self::ContentStore(cause) => {
                 write!(f, "columnar content store is malformed: {cause}")
@@ -414,6 +436,8 @@ purrdf_lex::error_source!(ColumnarError => {
     Self::Compact { reason, .. } => reason,
     Self::Metadata { reason, .. } => reason,
     Self::Projection { reason, .. } => reason,
+    Self::Reserve{cause,..}=>cause,
+    Self::Shared(cause)=>cause,
     Self::Storage(cause) => cause,
     Self::ContentStore(cause) => cause,
     Self::BlobRead(cause) => cause,

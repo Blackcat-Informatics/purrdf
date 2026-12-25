@@ -34,7 +34,7 @@ impl std::fmt::Debug for Licence {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
     Storage(purrdf_lex::allocation::StorageError),
     Stopped,

@@ -7,10 +7,10 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
-use super::fields::{Fields, OptionShape, push};
+use super::fields::{Fields, push};
 use super::{
     ContentError, DIGEST_LENGTH, FrameCheck, FrameEnvelope, FrameField, FrameType, LinkState,
-    MalformedReason, PayloadState, REGISTRY_VERSION, Range, WireError,
+    PayloadState, Range, WireError,
 };
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -245,21 +245,10 @@ pub(super) fn read_content_digest(
     fields: &mut Fields<'_>,
     registry: NonZeroU64,
 ) -> Result<Option<Digest>, ContentError> {
-    Ok(match fields.option_shape()? {
-        OptionShape::Absent => None,
-        OptionShape::Present => Some(*fields.fixed_bytes::<DIGEST_LENGTH>()?),
-        OptionShape::Unknown {
-            code, tag_offset, ..
-        } if code != 0 && registry.get() > REGISTRY_VERSION => {
-            return Err(ContentError::UnknownEnumeration {
-                code,
-                offset: tag_offset,
-            });
-        }
-        OptionShape::Unknown { tag_offset, .. } => {
-            return Err(WireError::new(MalformedReason::UnregisteredValue, tag_offset).into());
-        }
-    })
+    Ok(fields
+        .content_present(registry)?
+        .then(|| fields.fixed_bytes::<DIGEST_LENGTH>().copied())
+        .transpose()?)
 }
 
 /// An accelerator item outside the frame chain and parity stream.
@@ -286,6 +275,23 @@ pub enum IndexStorageProblem {
     Malformed(WireError),
 }
 
+impl purrdf_hash::error::StructuredError for IndexStorageItem {
+    purrdf_hash::error_visit! {
+        Offsets => "gts-v2-index-storage-offsets" {},
+        Locator => "gts-v2-index-storage-locator" {},
+        SnapshotLocator => "gts-v2-index-storage-snapshot-locator" {},
+
+    }
+}
+
+impl purrdf_hash::error::StructuredError for IndexStorageProblem {
+    purrdf_hash::error_visit! {
+        ClaimMismatch => "gts-v2-index-storage-claim-mismatch" {},
+        Misplaced => "gts-v2-index-storage-misplaced" {},
+        Malformed(cause) => "gts-v2-index-storage-malformed" { "cause" => Cause(cause) },
+    }
+}
+
 impl IndexStorageProblem {
     /// P1-17 assigns a wire grammar finding to misplaced closing items.
     pub(super) const fn malformed(self) -> bool {
@@ -309,6 +315,16 @@ pub struct IndexStorageFinding {
     pub item: IndexStorageItem,
     /// The claim or placement failure.
     pub problem: IndexStorageProblem,
+}
+
+impl purrdf_hash::error::StructuredError for IndexStorageFinding {
+    purrdf_hash::error_visit! {
+        @record self {segment,position,offset,length,item,problem} => "gts-v2-index-storage-finding" {
+            "segment" => Unsigned(u128::from(self.segment)), "position" => Unsigned(u128::from(self.position)),
+            "offset" => ByteCount(self.offset as u128), "length" => ByteCount(self.length as u128),
+            "item" => Record(&self.item), "problem" => Cause(&self.problem),
+        }
+    }
 }
 
 struct StorageClaim {

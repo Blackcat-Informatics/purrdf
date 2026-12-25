@@ -152,12 +152,23 @@ fn parser_diagnostic_with_memory<A: Admission + ?Sized>(
 /// `iri-not-absolute-by-grammar` cannot drift between this codec and any other. The
 /// message is the error's own `Display`, which already names the offending reference
 /// verbatim and tells the user to add `@base`/`BASE` or pass a base.
-pub(super) fn iri_err_at(error: &IriError, line: u64, column: u32) -> RdfDiagnostic {
-    RdfDiagnostic::from_iri(error).with_location(RdfLocation {
+pub(super) fn iri_err_at(error: IriError, line: u64, column: u32) -> RdfDiagnostic {
+    let mut diagnostic = RdfDiagnostic::from_iri_cause(error);
+    if diagnostic.storage_error().is_some() {
+        return diagnostic;
+    }
+    let location = Memory::new(&mut Resident).boxed(RdfLocation {
         line: Some(line),
         column: Some(column),
         ..RdfLocation::default()
-    })
+    });
+    match location {
+        Ok(location) => {
+            diagnostic.location = Some(location);
+            diagnostic
+        }
+        Err(cause) => cause.into(),
+    }
 }
 
 /// U+FEFF ZERO WIDTH NO-BREAK SPACE, the scalar a UTF-8 byte order mark spells
@@ -1379,7 +1390,7 @@ fn parse_one_line(
     }
     let tokens = tokenize(line).map_err(|e| {
         let col = e.byte_offset().map_or(1, |at| column_in_raw(raw, at));
-        err_at(e.to_string(), lineno, col)
+        super::syntax::with_parse_cause(err_at(e.to_string(), lineno, col), e)
     })?;
     // N-Triples and N-Quads [4] and [5] require case-sensitive VERSION
     // followed by exactly one short double-quoted string and no dot.
@@ -1862,7 +1873,7 @@ fn absolute_iri_by_grammar(
     column: u32,
 ) -> Result<Iri, RdfDiagnostic> {
     base.resolve_absolute_only(value)
-        .map_err(|e| iri_err_at(&e, line_no, column))
+        .map_err(|e| iri_err_at(e, line_no, column))
 }
 
 /// Validate the language part of an `@lang[--dir]` tag.

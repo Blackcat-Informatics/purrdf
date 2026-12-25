@@ -70,25 +70,15 @@ pub struct RelationAttestations {
     /// # This count is a fact about the SCHEDULE, not about the index
     ///
     /// Unlike the two declaration sets beside it, this number is not a function of what
-    /// was attested, and it is **not comparable across runs** — not even across two runs
-    /// of the same query over the same data on the same machine.
+    /// was attested: it counts how often the evaluation entered the relation, which
+    /// depends on the plan and on what the evaluation memoized. No contract makes it
+    /// equal between two runs, so a receipt is never compared on it.
     ///
-    /// The lane where it moves is an expression-embedded `EXISTS` under the parallel row
-    /// loop. Each chunk of driving rows is evaluated on a forked child whose
-    /// `exists_inner_cache` is a snapshot taken at fork time, so the inner pattern — and
-    /// therefore any relation inside it — is re-entered once per chunk, and the chunk
-    /// count is derived from the runtime's thread count. A thousand driving rows can
-    /// charge this relation once or once per worker for exactly the same index and exactly
-    /// the same answer.
-    ///
-    /// It is the same dependence `crate::parallel`'s `expression_re_enters_evaluation`
-    /// documents for the fuel meter, which is worth reading for the measured numbers — but
-    /// the remedy recorded there does not reach this field. That rule forces the loop
-    /// sequential only while a governor is **engaged**, because what it protects is an
-    /// exact meter; a witnessed run under a budget that declines every ceiling (the
-    /// `UNBOUNDED` governors `purrdf-retrieval` runs every unit under, for one) has no
-    /// engaged governor and forks exactly as before. So this count can differ between two
-    /// runs of one query over one dataset that differ only in the budget they were given.
+    /// A row loop does not vary it. A loop whose expression reaches an `EXISTS` runs in
+    /// row order on one context, with or without a governor
+    /// (`crate::parallel`'s `expression_re_enters_evaluation`), so the inner pattern of
+    /// an `EXISTS`, and any relation inside it, is entered as often on eight threads as
+    /// on one.
     ///
     /// What does NOT move with it is every other field of this ledger: the generation a
     /// re-entered invocation pins is the same generation, and the reason it gives for a

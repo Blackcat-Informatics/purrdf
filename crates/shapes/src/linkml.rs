@@ -488,88 +488,174 @@ pub struct LinkmlPackage {
 }
 
 /// A malformed LinkML configuration, document, or projection input.
-/// Native loss and schema-import causes remain owned beyond the caller's inputs.
+/// Native catalog, loss and schema-import causes remain owned beyond the caller's inputs.
 #[derive(Debug, Clone)]
-pub struct LinkmlError {
-    detail: String,
-    cause: Option<LinkmlCause>,
+pub struct LinkmlError(LinkmlFailure);
+
+#[derive(Debug, Clone)]
+enum LinkmlFailure {
+    Context {
+        detail: String,
+        cause: Option<LinkmlCause>,
+    },
+    Catalog {
+        cause: crate::SchemaCatalogError,
+        rendered: std::sync::OnceLock<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
 enum LinkmlCause {
+    Iri {
+        label: String,
+        value: String,
+        cause: purrdf_lex::allocation::NativeCause,
+    },
+    Yaml(Box<purrdf_lex::yaml::Error>),
+    Storage(purrdf_lex::allocation::StorageError),
     Loss(Box<::purrdf_rdf::LossSoundnessError>),
     Import(Box<crate::schema_import::SchemaImportError>),
     StackFloor(purrdf_stack::FloorError),
 }
 
-purrdf_lex::constructors! {
-    impl LinkmlError {
-        /// An authored LinkML refusal with verbatim presentation.
-        pub fn new(detail) -> Self { cause: None };
+impl From<crate::SchemaCatalogError> for LinkmlError {
+    fn from(cause: crate::SchemaCatalogError) -> Self {
+        Self(LinkmlFailure::Catalog {
+            cause,
+            rendered: std::sync::OnceLock::new(),
+        })
     }
 }
 
 impl LinkmlError {
+    /// An authored LinkML refusal with verbatim presentation.
+    pub fn new(detail: impl Into<String>) -> Self {
+        Self(LinkmlFailure::Context {
+            detail: detail.into(),
+            cause: None,
+        })
+    }
+
     /// The original human-readable context, verbatim.
+    /// Catalog failures cache the rendering on the first call.
     #[must_use]
     pub fn detail(&self) -> &str {
-        &self.detail
+        match &self.0 {
+            LinkmlFailure::Context { detail, .. } => detail,
+            LinkmlFailure::Catalog { cause, rendered } => {
+                rendered.get_or_init(|| cause.to_string())
+            }
+        }
     }
 
     fn native_cause(&self) -> Option<&(dyn purrdf_lex::error::NativeError + 'static)> {
-        match &self.cause {
+        let cause = match &self.0 {
+            LinkmlFailure::Catalog { cause, .. } => return Some(cause),
+            LinkmlFailure::Context { cause, .. } => cause,
+        };
+        match cause {
+            Some(LinkmlCause::Iri { cause, .. }) => Some(&***cause),
             Some(LinkmlCause::Loss(cause)) => Some(cause.as_ref()),
+            Some(LinkmlCause::Yaml(cause)) => Some(cause.as_ref()),
+            Some(LinkmlCause::Storage(cause)) => Some(cause),
             Some(LinkmlCause::Import(cause)) => Some(cause.as_ref()),
             Some(LinkmlCause::StackFloor(cause)) => Some(cause),
             None => None,
         }
     }
 
+    fn storage(cause: purrdf_lex::allocation::StorageError) -> Self {
+        Self(LinkmlFailure::Context {
+            detail: cause.to_string(),
+            cause: Some(LinkmlCause::Storage(cause)),
+        })
+    }
     fn import(cause: crate::schema_import::SchemaImportError) -> Self {
-        Self {
-            detail: format!("LinkML import model: {cause}"),
-            cause: Some(LinkmlCause::Import(Box::new(cause))),
-        }
+        purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .boxed(cause)
+            .map_or_else(Self::storage, |cause| {
+                Self(LinkmlFailure::Context {
+                    detail: format!("LinkML import model: {cause}"),
+                    cause: Some(LinkmlCause::Import(cause)),
+                })
+            })
+    }
+    fn yaml(cause: purrdf_lex::yaml::Error) -> Self {
+        purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .boxed(cause)
+            .map_or_else(Self::storage, |cause| {
+                Self(LinkmlFailure::Context {
+                    detail: format!("invalid LinkML YAML: {cause}"),
+                    cause: Some(LinkmlCause::Yaml(cause)),
+                })
+            })
     }
 
     fn stack_floor(detail: std::fmt::Arguments<'_>, cause: purrdf_stack::FloorError) -> Self {
-        Self {
+        Self(LinkmlFailure::Context {
             detail: format!("{detail}: {cause}"),
             cause: Some(LinkmlCause::StackFloor(cause)),
-        }
+        })
     }
 }
 
 impl From<::purrdf_rdf::LossSoundnessError<&str>> for LinkmlError {
     fn from(cause: ::purrdf_rdf::LossSoundnessError<&str>) -> Self {
-        Self {
-            detail: cause.to_string(),
-            cause: Some(LinkmlCause::Loss(Box::new(cause.into_owned()))),
-        }
+        let mut resident = purrdf_lex::allocation::Resident;
+        let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+        cause
+            .try_into_owned_with(|text| memory.string(text))
+            .and_then(|owned| memory.boxed(owned))
+            .map_or_else(Self::storage, |cause| {
+                Self(LinkmlFailure::Context {
+                    detail: cause.to_string(),
+                    cause: Some(LinkmlCause::Loss(cause)),
+                })
+            })
     }
 }
 
 impl PartialEq for LinkmlError {
     fn eq(&self, other: &Self) -> bool {
-        self.detail == other.detail
+        self.detail() == other.detail()
     }
 }
 impl Eq for LinkmlError {}
 
 impl std::fmt::Display for LinkmlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.detail)
+        match &self.0 {
+            LinkmlFailure::Context { detail, .. } => f.write_str(detail),
+            LinkmlFailure::Catalog { cause, .. } => cause.fmt(f),
+        }
     }
 }
 
 purrdf_hash::error_sources!(LinkmlError, native native_cause);
 
 impl purrdf_lex::error::StructuredError for LinkmlError {
-    purrdf_hash::error_visit! {
-        @record self { detail, cause } => "message-LinkmlError" {
-            "detail" => Text(&self.detail),
-            "cause" => Value(self.native_cause().map_or(purrdf_lex::error::ErrorValue::Absent, |cause| purrdf_lex::error::ErrorValue::Cause(cause))),
+    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+        use purrdf_hash::error::ErrorValue;
+        match &self.0 {
+            LinkmlFailure::Context {
+                cause: Some(LinkmlCause::Iri { label, value, .. }),
+                ..
+            } => {
+                visitor.variant("linkml-iri");
+                visitor.value(Some("field"), ErrorValue::Text(label));
+                visitor.value(Some("iri"), ErrorValue::Iri(value));
+            }
+            LinkmlFailure::Context { detail, .. } => {
+                visitor.variant("message-LinkmlError");
+                visitor.value(Some("detail"), ErrorValue::Message(detail));
+            }
+            LinkmlFailure::Catalog { .. } => visitor.variant("catalog-LinkmlError"),
         }
+        visitor.value(
+            Some("cause"),
+            self.native_cause()
+                .map_or(ErrorValue::Absent, |cause| ErrorValue::Cause(cause)),
+        );
     }
 }
 
@@ -607,7 +693,7 @@ pub fn parse_linkml(input: &str) -> Result<LinkmlDocument, LinkmlError> {
             ..purrdf_lex::yaml::Limits::DEFAULT
         },
     )
-    .map_err(|error| LinkmlError::new(format!("invalid LinkML YAML: {error}")))?;
+    .map_err(LinkmlError::yaml)?;
     LinkmlDocument::from_value(value)
 }
 
@@ -886,15 +972,30 @@ fn required_string<'a>(
 }
 
 fn validate_absolute_iri(label: &str, value: &str) -> Result<(), LinkmlError> {
-    match purrdf_iri::BaseIri::parse(value) {
-        Ok(_) => Ok(()),
-        Err(purrdf_iri::IriError::NonAbsoluteBase(_)) => Err(LinkmlError::new(format!(
-            "{label} {value:?} must be absolute"
-        ))),
-        Err(error) => Err(LinkmlError::new(format!(
-            "{label} {value:?} is invalid: {error}"
-        ))),
-    }
+    purrdf_iri::BaseIri::parse(value)
+        .map(|_| ())
+        .map_err(|error| {
+            let detail = if matches!(error, purrdf_iri::IriError::NonAbsoluteBase(_)) {
+                format!("{label} {value:?} must be absolute")
+            } else {
+                format!("{label} {value:?} is invalid: {error}")
+            };
+            let context = (|| {
+                let mut resident = purrdf_lex::allocation::Resident;
+                let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+                Ok(LinkmlCause::Iri {
+                    label: memory.string(label)?,
+                    value: memory.string(value)?,
+                    cause: purrdf_lex::allocation::retain_native_cause(error)?,
+                })
+            })();
+            context.map_or_else(LinkmlError::storage, |cause| {
+                LinkmlError(LinkmlFailure::Context {
+                    detail,
+                    cause: Some(cause),
+                })
+            })
+        })
 }
 
 fn validate_identifier(label: &str, value: &str) -> Result<(), LinkmlError> {
@@ -955,7 +1056,7 @@ mod tests {
         ));
         let fields = Capture::read(&retained);
         let imported = fields.child("cause");
-        assert_eq!(imported.code, "message-SchemaImportError");
+        assert_eq!(imported.code, "schema-import-loss");
         assert!(matches!(
             imported.child("cause").field("code"),
             ErrorValue::Code("undeclared")
@@ -1284,13 +1385,29 @@ prefixes:
   linkml: https://example.org/linkml/
 default_prefix: ex
 ";
-        assert!(
-            parse_linkml(duplicate)
-                .unwrap_err()
-                .to_string()
-                .contains("repeats a key")
+        let rejected = parse_linkml(duplicate).unwrap_err();
+        assert!(rejected.to_string().contains("repeats a key"));
+        let direct = purrdf_lex::yaml::read(duplicate).unwrap_err();
+        assert_eq!(
+            std::error::Error::source(&rejected)
+                .unwrap()
+                .downcast_ref::<purrdf_lex::yaml::Error>(),
+            Some(&direct)
+        );
+        let fields = purrdf_testkit::error_capture::Capture::read(&rejected);
+        assert_eq!(
+            fields.child("cause").child("kind").code,
+            "yaml-duplicate-key"
         );
 
+        validate_absolute_iri("id", "https://example.org/schema").unwrap();
+        let relative = validate_absolute_iri("id", "relative").unwrap_err();
+        let captured = purrdf_testkit::error_capture::Capture::read(&relative);
+        assert_eq!(captured.child("cause").code, "iri-non-absolute-base");
+        assert!(matches!(
+            captured.field("iri"),
+            purrdf_hash::error::ErrorValue::Iri("relative")
+        ));
         let tagged = r"
 id: https://example.org/schema
 name: Schema

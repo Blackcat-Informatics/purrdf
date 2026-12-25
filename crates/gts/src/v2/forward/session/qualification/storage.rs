@@ -53,7 +53,7 @@ fn registry_three_storage_observations() {
 }
 
 // The supplier filter reads to EOF before emitting its one frame.
-fn reference(payload: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) fn reference(payload: &[u8]) -> io::Result<Vec<u8>> {
     let mut child = Command::new(settings("GTS_ZSTD_REFERENCE"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -134,6 +134,13 @@ fn projection(graph: &RdfGraph<'_>) -> Json {
             ),
         ])
     });
+    Json::object([
+        ("blob_set", Json::array(entries)),
+        ("blob_declaration_lines", blob_declaration_lines(graph)),
+    ])
+}
+
+pub(super) fn blob_declaration_lines(graph: &RdfGraph<'_>) -> Json {
     let file = graph
         .read_labelling()
         .unwrap()
@@ -153,14 +160,10 @@ fn projection(graph: &RdfGraph<'_>) -> Json {
         assert_eq!(terms, 0_u64.to_be_bytes());
         Some(Json::from(hex::encode(payload)))
     });
-    Json::object([
-        ("blob_set", Json::array(entries)),
-        ("blob_declaration_lines", Json::array(lines)),
-    ])
+    Json::array(lines)
 }
 
-// Re-encode the newly constructed segment, never the scheduled input.
-fn reference_bytes(bytes: &[u8], limits: ReadLimits) -> Vec<u8> {
+pub(super) fn reference_bytes(bytes: &[u8], limits: ReadLimits) -> Vec<u8> {
     let keys = SignatureInputs::default();
     let WholeFileRead::Opened(file) =
         read_core_with_file_outcome(bytes, limits, &keys, None).unwrap()

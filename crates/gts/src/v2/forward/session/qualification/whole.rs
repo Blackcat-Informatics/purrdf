@@ -171,6 +171,47 @@ fn sealing_input(value: &Json) -> SealingInputs {
     SealingInputs::new(&direct, &held).expect("scheduled sealing inputs")
 }
 
+pub(super) fn operands(case: &Json, dispatch: bool) -> (Vec<Vec<u8>>, Option<SealingInputs>) {
+    let field = |key: &str| case.get("read").and_then(|r| r.get(key));
+    let claim = if dispatch {
+        "first_and_second"
+    } else {
+        "second_only"
+    };
+    if let Some(readers) = field("readers") {
+        assert_eq!(text(readers), claim);
+    }
+    if let Some(version) = field("registry_version") {
+        assert_eq!(uint(version), crate::v2::REGISTRY_VERSION);
+    }
+    assert!(field("profiles").is_none_or(|profiles| array(profiles).is_empty()),);
+    assert!(matches!(field("marks"), None | Some(Json::Null)));
+    let public_keys: Vec<_> = field("held_keys").map_or_else(Vec::new, |held| {
+        array(held)
+            .iter()
+            .map(|key| hex::decode(text(held_fields(key)[2])).expect("held key"))
+            .collect()
+    });
+    let sealing = match field("sealing_input") {
+        None | Some(Json::Null) => None,
+        Some(value) if value.as_array().is_some_and(Vec::is_empty) => None,
+        Some(value) => Some(sealing_input(value)),
+    };
+    (public_keys, sealing)
+}
+pub(super) fn keys<'a>(
+    case: &Json,
+    public_keys: &'a [Vec<u8>],
+    keys: Option<&'a Value>,
+) -> SignatureInputs<'a> {
+    let field = |key: &str| case.get("read").and_then(|r| r.get(key));
+    match (field("trusted_keys"), field("held_keys")) {
+        (None, None) => keys.map_or_else(SignatureInputs::default, implicit_keys),
+        (Some(_), Some(_)) => signature_inputs(&case["read"], public_keys),
+        _ => panic!("incomplete key inputs"),
+    }
+}
+
 pub(super) fn observe(
     frozen: &super::Frozen,
     job: &Json,
@@ -194,42 +235,12 @@ pub(super) fn observe(
     let read = case.get("read");
     let field = |key: &str| read.and_then(|values| values.get(key));
     let dispatch = inputs.readers.reads_first();
-    let claim = if dispatch {
-        "first_and_second"
-    } else {
-        "second_only"
-    };
-    if let Some(readers) = field("readers") {
-        assert_eq!(text(readers), claim, "{id}");
-    }
-    if let Some(version) = field("registry_version") {
-        assert_eq!(uint(version), crate::v2::REGISTRY_VERSION, "{id}");
-    }
-    assert!(
-        field("profiles").is_none_or(|profiles| array(profiles).is_empty()),
-        "{id}"
-    );
-    assert!(matches!(field("marks"), None | Some(Json::Null)), "{id}");
     assert!(field("read_failure").is_none(), "{id}");
     let holder = field("holds_reference_encoder")
         .is_some_and(|flag| flag.as_bool().expect("encoder capability"));
     assert!(storage_case || !holder, "{id}");
-    let public_keys: Vec<_> = field("held_keys").map_or_else(Vec::new, |held| {
-        array(held)
-            .iter()
-            .map(|key| hex::decode(text(held_fields(key)[2])).expect("held key"))
-            .collect()
-    });
-    let signatures = match (field("trusted_keys"), field("held_keys")) {
-        (None, None) => implicit_keys(&inputs.keys),
-        (Some(_), Some(_)) => signature_inputs(&case["read"], &public_keys),
-        _ => panic!("{id}: incomplete key inputs"),
-    };
-    let sealing = match field("sealing_input") {
-        None | Some(Json::Null) => None,
-        Some(value) if value.as_array().is_some_and(Vec::is_empty) => None,
-        Some(value) => Some(sealing_input(value)),
-    };
+    let (public_keys, sealing) = operands(case, dispatch);
+    let signatures = keys(case, &public_keys, Some(&inputs.keys));
     let mut file = if let ReaderClaim::Single(profile) = inputs.readers {
         read_profile_with_dispatch(bytes, profile, limits, &signatures, sealing.as_ref())
     } else if dispatch {

@@ -153,7 +153,7 @@ impl PremiseImports {
     /// # Errors
     ///
     /// Everything [`report::materialize_reported_with_imports`] refuses.
-    pub(crate) fn materialize<D: DatasetView>(
+    pub(crate) fn materialize<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
         &self,
         view: &D,
         plan: Materialization<'_>,

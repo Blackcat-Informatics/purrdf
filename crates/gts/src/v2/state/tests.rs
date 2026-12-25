@@ -8,6 +8,7 @@ mod handoff;
 #[cfg(target_os = "linux")]
 mod host;
 mod observation;
+pub(super) mod operations;
 pub(super) mod page;
 mod receipt;
 mod session;
@@ -59,6 +60,18 @@ enum Parameters {
     #[default]
     FullWidth,
     Minutes,
+    Status,
+    Unsigned,
+    Neighbour,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Descriptor {
+    #[default]
+    Valid,
+    StaleSchema,
+    WrongAbi,
+    UnknownImport,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -68,26 +81,32 @@ struct Program<'a> {
     code: &'a [u8],
     indexed: bool,
     missing: bool,
-    stale_schema: bool,
+    descriptor: Descriptor,
     suppress_duplicate: Option<bool>,
 }
 
-fn operation_writer(
-    private: bool,
-    program: Option<Program<'_>>,
-) -> (SegmentWriter<Vec<u8>>, Admission) {
-    let n = |i: u64| Value::from(i);
-    let absent = || Array(vec![n(1)]);
-    let text = |s: &str| Text(s.into());
-    let bound = |i: i64| Array(vec![n(2), Bytes(i.to_le_bytes().to_vec())]);
-    let pin = |bytes: &[u8]| {
-        let name = ValueName::of(bytes);
-        Array(vec![
-            Array(vec![n(1), Bytes(name.digest.to_vec())]),
-            n(name.length),
-        ])
-    };
-    let schema = encode(&Array(vec![
+fn n(i: u64) -> Value {
+    Value::from(i)
+}
+fn absent() -> Value {
+    Array(vec![n(1)])
+}
+fn text(s: &str) -> Value {
+    Text(s.into())
+}
+fn bound(i: i64) -> Value {
+    Array(vec![n(2), Bytes(i.to_le_bytes().to_vec())])
+}
+fn pin(bytes: &[u8]) -> Value {
+    let name = ValueName::of(bytes);
+    Array(vec![
+        Array(vec![n(1), Bytes(name.digest.to_vec())]),
+        n(name.length),
+    ])
+}
+
+fn crate_schema() -> Vec<u8> {
+    encode(&Array(vec![
         Array(vec![
             n(1),
             text("temperature"),
@@ -108,13 +127,69 @@ fn operation_writer(
             bound(65535),
             absent(),
         ]),
-    ]));
-    let layout = encode(&Array(vec![
+    ]))
+}
+
+fn crate_layout(offset: u64, stride: u64) -> Vec<u8> {
+    encode(&Array(vec![
         Array(vec![n(1), n(0), n(16), n(32), Array(vec![n(2), n(1024)])]),
-        Array(vec![n(2), n(16), n(16), n(32), absent()]),
-    ]));
+        Array(vec![n(2), n(offset), n(16), n(stride), absent()]),
+    ]))
+}
+
+fn add_asset(
+    writer: &mut SegmentWriter<Vec<u8>>,
+    rdf: &mut RdfFold,
+    links: &mut ReferenceFold,
+    name: &str,
+    body: &[u8],
+) {
+    let iri = format!("https://example.org/{name}");
+    let term = rdf.intern_term(Term::Iri(iri.into())).unwrap();
+    let digest = writer.add_blob(body, None).unwrap();
+    links.bindings.push(Binding {
+        term: ResolvedLeaf::Named(term),
+        referent: Referent::Blob(digest),
+    });
+}
+
+fn status_assets() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let dictionary = encode(&Array(
+        [0, 1, 3]
+            .map(|v| Array(vec![n(v), text(&format!("status{v}"))]))
+            .to_vec(),
+    ));
+    let schema = encode(&Array(vec![Array(vec![
+        n(1),
+        text("status"),
+        text("one"),
+        text("enum"),
+        n(1024),
+        bound(0),
+        bound(3),
+        Array(vec![n(2), pin(&dictionary)]),
+    ])]));
+    let layout = encode(&Array(vec![Array(vec![n(1), n(0), n(2), n(2), absent()])]));
+    let mut initial = vec![0; 256];
+    initial[64] = 0xf3;
+    (schema, layout, initial, dictionary)
+}
+
+fn assets(status: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    if status {
+        return status_assets();
+    }
     let mut initial = vec![0; 132];
     initial[30] = 44;
+    (crate_schema(), crate_layout(16, 32), initial, vec![])
+}
+
+fn operation_writer(
+    private: bool,
+    program: Option<Program<'_>>,
+) -> (SegmentWriter<Vec<u8>>, Admission) {
+    let status = program.is_some_and(|p| matches!(p.parameters, Parameters::Status));
+    let (schema, layout, mut initial, dictionary) = assets(status);
     if matches!(
         program,
         Some(Program {
@@ -141,7 +216,11 @@ fn operation_writer(
         pin(&schema),
         pin(&layout),
         pin(&initial),
-        Array(vec![n(64), n(68)]),
+        Array(if status {
+            vec![n(256)]
+        } else {
+            vec![n(64), n(68)]
+        }),
         protection,
         absent(),
     ]));
@@ -154,13 +233,10 @@ fn operation_writer(
         ("image", &initial),
         ("definition", &definition),
     ] {
-        let iri = format!("https://example.org/{name}");
-        let term = rdf.intern_term(Term::Iri(iri.into())).unwrap();
-        let digest = writer.add_blob(body, None).unwrap();
-        links.bindings.push(Binding {
-            term: ResolvedLeaf::Named(term),
-            referent: Referent::Blob(digest),
-        });
+        add_asset(&mut writer, &mut rdf, &mut links, name, body);
+    }
+    if status {
+        add_asset(&mut writer, &mut rdf, &mut links, "dictionary", &dictionary);
     }
     if let Some(Program {
         parameters,
@@ -168,14 +244,25 @@ fn operation_writer(
         code,
         indexed,
         missing,
-        stale_schema,
+        descriptor,
         suppress_duplicate,
     }) = program
     {
         let iri = "https://example.org/execute";
         let program = "https://example.org/program";
-        let minutes = matches!(parameters, Parameters::Minutes);
+        let minutes = !matches!(parameters, Parameters::FullWidth);
+        let width = if matches!(parameters, Parameters::Unsigned) || !minutes {
+            8
+        } else {
+            2
+        };
         let range = || {
+            if matches!(parameters, Parameters::Status) {
+                return Array(vec![Array(vec![n(1), n(257), n(2)])]);
+            }
+            if matches!(parameters, Parameters::Neighbour) {
+                return Array(vec![Array(vec![n(2), n(7), n(2)])]);
+            }
             if minutes {
                 return Array(vec![Array(vec![n(2), n(7), n(1)])]);
             }
@@ -189,7 +276,7 @@ fn operation_writer(
                 text("amount"),
                 text("uint"),
                 text(if minutes { "minutes" } else { "one" }),
-                n(if minutes { 2 } else { 8 }),
+                n(width),
             ])])
         };
         let descriptor = encode(&Array(vec![
@@ -197,12 +284,16 @@ fn operation_writer(
             Array(vec![text(program), pin(code)]),
             text("run"),
             text(runtime),
-            n(1),
+            n(if matches!(descriptor, Descriptor::WrongAbi) {
+                2
+            } else {
+                1
+            }),
             Array(vec![
                 text("https://example.org/definition"),
                 pin(&definition),
             ]),
-            pin(if stale_schema {
+            pin(if matches!(descriptor, Descriptor::StaleSchema) {
                 b"different schema"
             } else {
                 &schema
@@ -210,7 +301,15 @@ fn operation_writer(
             pin(&layout),
             parameter(),
             parameter(),
-            if minutes {
+            if matches!(descriptor, Descriptor::UnknownImport) {
+                Array(vec![
+                    text("read"),
+                    text("input"),
+                    text("other"),
+                    text("write"),
+                    text("output"),
+                ])
+            } else if minutes {
                 Array(vec![
                     text("read"),
                     text("input"),
@@ -302,11 +401,15 @@ struct File {
     writes: usize,
     bytes: u64,
     fail_write: Option<usize>,
+    stop_after: Option<usize>,
+    unreadable: Option<usize>,
+    status: bool,
     flushes: usize,
     fail_flush: Option<usize>,
     read_error: Option<io::ErrorKind>,
     receipt_revoked: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     guest: Option<super::guest::Grant<'static>>,
+    flush_after: Option<usize>,
 }
 
 impl File {
@@ -323,11 +426,15 @@ impl File {
             writes: 0,
             bytes: 0,
             fail_write: None,
+            stop_after: None,
+            unreadable: None,
+            status: false,
             flushes: 0,
             fail_flush: None,
             read_error: None,
             receipt_revoked: None,
             guest: None,
+            flush_after: None,
         }
     }
 }
@@ -366,9 +473,10 @@ impl Storage for File {
         })
     }
     fn grant(&self, _: &Request<'_>, access: Access) -> Result<(), Error> {
-        if access.value.bits == 16
-            && ((access.field == 2 && access.presence.is_none())
-                || (access.field == 1 && self.fence.is_some() && access.presence.is_some()))
+        if (self.status && access.field == 1 && access.value.bits == 2)
+            || access.value.bits == 16
+                && ((access.field == 2 && access.presence.is_none())
+                    || (access.field == 1 && self.fence.is_some() && access.presence.is_some()))
         {
             Ok(())
         } else {
@@ -387,6 +495,12 @@ impl Storage for File {
             return Err(cause.into());
         }
         let start = usize::try_from(offset).unwrap();
+        if self
+            .unreadable
+            .is_some_and(|at| (start..start + bytes.len()).contains(&at))
+        {
+            return Err(io::Error::other("unavailable decision"));
+        }
         self.reads += bytes.len() as u64;
         bytes.copy_from_slice(&self.data[start..start + bytes.len()]);
         Ok(())
@@ -406,6 +520,12 @@ impl Storage for File {
         }
         self.data[start..start + bytes.len()].copy_from_slice(bytes);
         self.bytes += bytes.len() as u64;
+        if self.flush_after == Some(start + bytes.len()) {
+            self.barrier(pin)?;
+        }
+        if self.stop_after == Some(start + bytes.len()) {
+            return Err(io::Error::other("interrupted after field"));
+        }
         Ok(())
     }
     fn barrier(&mut self, _: FilePin) -> io::Result<()> {

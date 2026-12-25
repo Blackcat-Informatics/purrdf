@@ -5,13 +5,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrdf_core::csv::{CsvErrorKind, Dialect, Encoding, LineTerminators, Trim, read_table};
+use purrdf_core::csv::{Dialect, Encoding, LineTerminators, Trim, read_table};
 use purrdf_iri::langtag::identity_fold;
 use purrdf_iri::terminals::{self, is_ws};
 use purrdf_regex::Regex;
 use purrdf_xsd::{XsdDatatype, parse as parse_xsd, value_cmp};
 
-use super::super::ProjectionError;
+use super::super::{ProjectionError, ProjectionErrorKind};
 use super::config::CsvwConfig;
 use super::input::{CsvwInput, CsvwWarning, CsvwWarningKind};
 use super::model::{
@@ -68,18 +68,8 @@ fn parse_table(
         skip_blank_rows: table.dialect.skip_blank_rows,
         ..cell_dialect(table)?
     };
-    let parsed = read_table(&dialect, bytes).map_err(|error| match error.kind() {
-        CsvErrorKind::NotUtf8 { .. } => {
-            ProjectionError::syntax(format!("CSVW table is not UTF-8: {error}")).at_path(&table.url)
-        }
-        CsvErrorKind::EmptyLineTerminator => {
-            ProjectionError::configuration("CSVW line terminators must not be empty")
-        }
-        CsvErrorKind::UnterminatedQuote => {
-            ProjectionError::syntax("CSVW table ends inside a quoted field")
-        }
-        _ => ProjectionError::syntax(format!("invalid CSVW table: {error}")).at_path(&table.url),
-    })?;
+    let parsed = read_table(&dialect, bytes)
+        .map_err(|error| ProjectionError::csv_read(error).at_path(&table.url))?;
     table.comments.extend(parsed.comments);
     let headers: Vec<(usize, Vec<String>)> = parsed
         .header_rows
@@ -115,7 +105,7 @@ fn parse_table(
             ));
             row.cells.truncate(source_columns);
         }
-        let row_url = table_fragment_iri(&table.url, &format!("row={source_number}"), "CSVW")?;
+        let row_url = table_fragment_iri(&table.url, &format!("row={source_number}"))?;
         *budget = budget
             .checked_add(1 + table.schema.columns.len())
             .ok_or_else(|| ProjectionError::limit("CSVW record count overflow"))?;
@@ -879,23 +869,40 @@ fn valid_xml_name(value: &str, colon: bool) -> bool {
     terminals::is_xml_name(value)
 }
 
-/// Resolve the fragment `#fragment` against the table URL `table_url`: a row
-/// (`row=N`) or column property IRI of the table. `owner` names the table's
-/// projection in a refusal.
+/// Resolve a CSVW term while retaining the caller's error category for a malformed base.
 ///
 /// # Errors
+/// Returns the native IRI failure with the base and reference that caused it.
+pub(super) fn resolve_term(
+    base: &str,
+    reference: &str,
+    (kind, field): (ProjectionErrorKind, &'static str),
+    target: &'static str,
+) -> Result<String, ProjectionError> {
+    let parsed = purrdf_iri::parse(base)
+        .map_err(|cause| ProjectionError::resolution(kind, field, base, reference, cause))?;
+    parsed
+        .resolve(reference)
+        .map(purrdf_iri::Iri::into_text)
+        .map_err(|cause| {
+            ProjectionError::resolution(ProjectionErrorKind::Term, target, base, reference, cause)
+        })
+}
+
+/// Resolve a row or column fragment against the table URL.
 ///
+/// # Errors
 /// Returns a term error for an invalid table URL or resolved IRI.
 pub(super) fn table_fragment_iri(
     table_url: &str,
     fragment: &str,
-    owner: &str,
 ) -> Result<String, ProjectionError> {
-    let base = purrdf_iri::parse(table_url)
-        .map_err(|error| ProjectionError::term(format!("invalid {owner} table URL: {error}")))?;
-    base.resolve(&format!("#{fragment}"))
-        .map(|iri| iri.as_str().to_owned())
-        .map_err(|error| ProjectionError::term(format!("invalid {owner} fragment URL: {error}")))
+    resolve_term(
+        table_url,
+        &format!("#{fragment}"),
+        (ProjectionErrorKind::Term, "CSVW table URL"),
+        "CSVW fragment URL",
+    )
 }
 
 /// Whether the XSD local name `local` is one of the date/time datatypes a

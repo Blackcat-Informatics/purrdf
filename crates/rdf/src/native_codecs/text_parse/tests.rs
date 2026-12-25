@@ -719,6 +719,14 @@ fn langtag_validation_column_points_at_langtag() {
     assert!(e.message.contains("invalid language tag"));
     // The reason reaches the user, not just the verdict.
     assert_eq!(e.code, "langtag-subtag-length-over-eight");
+    let copy = e.clone();
+    drop(e);
+    let attachments = purrdf_testkit::error_capture::Capture::read(&copy).child("attachments");
+    assert!(matches!(
+        attachments.field("language_tag"),
+        purrdf_hash::error::ErrorValue::Text("toolongprimary")
+    ));
+    assert_eq!(attachments.child("native_cause").code, copy.code);
 }
 
 /// A REFUSAL IS A CLAIM TOO — the N-Triples / N-Quads half.
@@ -1007,6 +1015,11 @@ fn doc_langtags_are_held_to_the_bounded_terminal_in_both_directions() {
         let Err(error) = verdict(refused) else {
             panic!("{refused:?} must be refused by the `LANGTAG` terminal")
         };
+        let attachments = purrdf_testkit::error_capture::Capture::read(&error).child("attachments");
+        assert!(
+            matches!(attachments.field("language_tag"),purrdf_hash::error::ErrorValue::Text(tag) if tag==refused)
+        );
+        assert_eq!(attachments.child("native_cause").code, error.code);
         assert!(
             error.message.contains("invalid language tag"),
             "{refused:?}: {}",

@@ -43,7 +43,10 @@ use std::collections::BTreeSet;
 use purrdf_iri::json_escape::{JsonEscapes, push_body};
 
 mod completeness;
+pub mod conversion;
+mod mismatch;
 mod occurrence;
+pub use mismatch::LossDifference;
 mod profile;
 pub use completeness::LossCompletenessError;
 pub use occurrence::{
@@ -290,18 +293,7 @@ impl LossLedger {
     /// notes and locations are retained independently of code descriptions.
     pub fn render_json_in(&self, profile: &LossProfile) -> String {
         let mut sorted = self.entries.clone();
-        sorted.sort_by(|a, b| {
-            a.from
-                .cmp(&b.from)
-                .then_with(|| a.to.cmp(&b.to))
-                .then_with(|| a.code.cmp(&b.code))
-                .then_with(|| {
-                    a.site
-                        .cmp(&b.site)
-                        .then_with(|| a.subject.cmp(&b.subject))
-                        .then_with(|| a.detail.cmp(&b.detail))
-                })
-        });
+        sorted.sort_by(LossEntry::canonical_cmp);
         render_versioned(&sorted, profile)
     }
 }
@@ -910,6 +902,7 @@ const SYNTAX_CODECS: &[&str] = &[
     "hextuples",
     "trix",
     "pack",
+    "itp",
 ];
 
 /// Projection codecs: lossy targets that select a semantic subset of the
@@ -943,7 +936,7 @@ pub fn canonical_codec_name(name: &str) -> &'static str {
 pub fn supports_quads(name: &str) -> bool {
     match canonical_codec_name(name) {
         "nquads" | "trig" | "jsonld" | "jsonld-star" | "yaml-ld-star" | "gts" | "hextuples"
-        | "trix" | "pack" => true,
+        | "trix" | "pack" | "itp" => true,
         "turtle" | "ntriples" | "rdfxml" | "owl-rdf12" => false,
         // Projection codecs do not carry named graphs.
         "owl-dl" | "owl-el" | "datalog" | "n3" | "nemo" | "gufo" | "canonical-rdf12" => false,
@@ -957,7 +950,7 @@ pub fn supports_quads(name: &str) -> bool {
 pub fn supports_stars(name: &str) -> bool {
     match canonical_codec_name(name) {
         "turtle" | "ntriples" | "nquads" | "trig" | "jsonld-star" | "yaml-ld-star" | "gts"
-        | "owl-rdf12" | "pack" => true,
+        | "owl-rdf12" | "pack" | "itp" => true,
         "jsonld" | "rdfxml" | "hextuples" | "trix" => false,
         // Projection codecs do not carry star syntax.
         "owl-dl" | "owl-el" | "datalog" | "n3" | "nemo" | "gufo" | "canonical-rdf12" => false,
@@ -992,15 +985,15 @@ const NAMED_GRAPH_DROPPED_NOTE: &str = "The target syntax has no named-graph con
 
 /// `true` when the syntax codec can write a named graph that holds no row: TriG's
 /// `<g> { }`, the JSON-LD family's `{"@id": g, "@graph": []}`, TriX's empty
-/// `<graph>` element and a PACK's zero-row named partition. N-Quads names a graph
-/// only on a row, the single-graph syntaxes have no graph construct, and the frozen GTS
-/// payload has no declarations slot.
+/// `<graph>` element, a PACK's zero-row named partition and the declared graphs of
+/// an ITP archive. N-Quads names a graph only on a row, the single-graph syntaxes have
+/// no graph construct, and the frozen GTS payload has no declarations slot.
 ///
 /// Panics on unknown codec name.
 fn carries_empty_named_graphs(name: &str) -> bool {
     matches!(
         canonical_codec_name(name),
-        "trig" | "jsonld" | "jsonld-star" | "yaml-ld-star" | "trix" | "pack"
+        "trig" | "jsonld" | "jsonld-star" | "yaml-ld-star" | "trix" | "pack" | "itp"
     )
 }
 
@@ -1033,6 +1026,26 @@ fn empty_named_graph_entries() -> Vec<LossEntry> {
                 detail: Vec::new(),
             });
         }
+    }
+    entries
+}
+
+/// The registered losses of the exports of a logical unit ([`conversion`]): every code
+/// for each record target, and [`conversion::ASSET`] alone for each RDF 1.2 target,
+/// which holds the assertions and not the source documents.
+fn logical_unit_export_entries() -> Vec<LossEntry> {
+    let mut entries = Vec::new();
+    for to in ["csv", "json"] {
+        entries.extend_from_slice(contract_profile("unit", to, conversion::EXPORT).entries());
+    }
+    for to in [
+        "trig12",
+        "turtle12",
+        "ntriples12",
+        "nquads12",
+        "rdf-1.2-dataset",
+    ] {
+        entries.extend_from_slice(contract_profile("unit", to, &[conversion::ASSET]).entries());
     }
     entries
 }
@@ -2286,7 +2299,8 @@ fn schema_shacl_entries(source: &'static str) -> Vec<LossEntry> {
 /// syntax/projection transcode matrix over `SYNTAX_CODECS` × `(SYNTAX_CODECS ∪
 /// PROJECTION_CODECS)` and the non-syntax shapes pair `("shacl", "json-schema")`),
 /// the registered profile of the runtime [`LOSS_EMPTY_NAMED_GRAPH_DROPPED`] code
-/// ([`empty_named_graph_entries`]), and the standalone JSON Schema emitter profiles.
+/// ([`empty_named_graph_entries`]), the exports of a logical unit
+/// ([`logical_unit_export_entries`]), and the standalone JSON Schema emitter profiles.
 ///
 /// [`loss_matrix_json`] renders these rows (with their `note` text intact) and
 /// [`LossProfile::builtin`] indexes their pair-scoped code descriptions — both
@@ -2311,6 +2325,7 @@ fn registry_entries() -> Vec<LossEntry> {
     }
     entries.extend(transcode_and_shapes_entries());
     entries.extend(empty_named_graph_entries());
+    entries.extend(logical_unit_export_entries());
     entries.extend(json_schema_pydantic_entries());
     entries.extend(json_schema_linkml_entries());
     entries.extend(json_schema_typescript_entries());
@@ -3138,6 +3153,24 @@ mod tests {
             detail: vec![LossDetail::count("rows", 3)],
         });
         assert!(!ledger.is_empty());
+        let mut ordered = ledger.clone();
+        let mut tied = ledger.entries()[0].clone();
+        tied.note = Cow::Borrowed("a separate occurrence");
+        ordered.record(tied.clone());
+        let mut later = tied.clone();
+        later.code = Cow::Borrowed("z-last");
+        ordered.record(later.clone());
+        let mut shifted = LossLedger::new();
+        shifted.record(later);
+        shifted.record(ledger.entries()[0].clone());
+        shifted.record(tied);
+        assert_eq!(ordered.first_difference(&shifted).unwrap(), None);
+        shifted.entries.swap(1, 2);
+        let delta = ordered.first_difference(&shifted).unwrap().unwrap();
+        drop(shifted);
+        assert_eq!(delta.index, 0);
+        assert_eq!(delta.expected.as_deref(), Some(&ordered.entries()[0]));
+        assert_eq!(delta.actual.as_deref(), Some(&ordered.entries()[1]));
 
         let rendered = ledger.render_json();
         assert_eq!(

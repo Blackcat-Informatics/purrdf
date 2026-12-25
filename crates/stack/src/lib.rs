@@ -359,6 +359,14 @@ pub struct WalkRefusal {
     pub cause: MarginRefusal,
 }
 
+impl purrdf_hash::error::StructuredError for WalkRefusal {
+    purrdf_hash::error_visit! {
+        @record self{construct,cause}=>"stack-walk-refusal"{
+            "construct"=>Code(self.construct),"cause"=>Cause(&self.cause),
+        }
+    }
+}
+
 /// The bytes of stack left below the calling frame before the floor, or `0` when the
 /// frame is already below it, [`EXHAUSTED`] is installed, or the floor cannot be read
 /// (see [`try_remaining`] for the cause).
@@ -1757,6 +1765,17 @@ mod tests {
                 cause: MarginRefusal::UnknownFloor(error),
             })
         );
+        use purrdf_hash::error::ErrorValue;
+        let walk = walk.unwrap_err();
+        let fields = purrdf_testkit::error_capture::Capture::read(&walk);
+        assert!(matches!(
+            fields.field("construct"),
+            ErrorValue::Code("outer")
+        ));
+        assert!(matches!(
+            fields.child("cause").child("cause").field("code"),
+            ErrorValue::Signed(12)
+        ));
         assert!(!recovered.0, "a thread whose floor reads is not low");
         assert!(recovered.1.is_ok_and(|left| left > MARGIN_BYTES));
     }

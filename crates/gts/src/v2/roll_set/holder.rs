@@ -493,7 +493,7 @@ fn resource_failure(failure: &ReadFailure) -> bool {
         ReadFailure::ItemDepth { limit, .. } | ReadFailure::DetectionDepth { limit, .. } => {
             *limit < NESTING_LIMIT
         }
-        ReadFailure::NestingBound { limit } => *limit < NESTING_LIMIT as u64,
+        ReadFailure::NestingBound { limit, .. } => *limit < NESTING_LIMIT as u64,
         ReadFailure::BundleReport(error) => {
             error.kind() == io::ErrorKind::OutOfMemory
                 || error
@@ -501,7 +501,7 @@ fn resource_failure(failure: &ReadFailure) -> bool {
                     .get_ref()
                     .is_some_and(<dyn std::error::Error + Send + Sync>::is::<TryReserveError>)
         }
-        ReadFailure::ItemCapacity(_)
+        ReadFailure::ItemCapacity { .. }
         | ReadFailure::DetectionBytes { .. }
         | ReadFailure::DetectionWork { .. }
         | ReadFailure::Stopped(_)

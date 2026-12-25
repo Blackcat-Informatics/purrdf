@@ -274,7 +274,8 @@ fn a_body_that_is_not_utf8_is_refused() {
         None,
         b"ASK { ?s ?p \"\xff\" }",
     ));
-    assert_eq!(refused, ProtocolError::NonUtf8Body { valid_up_to: 13 });
+    assert!(matches!(refused, ProtocolError::NonUtf8Body { cause }
+        if cause.valid_up_to() == 13 && cause.error_len() == Some(1)));
     let request = ok(ProtocolRequest::parse(
         "POST",
         SPARQL_QUERY,

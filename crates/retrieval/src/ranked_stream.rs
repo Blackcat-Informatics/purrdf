@@ -649,10 +649,173 @@ pub enum ProducerReceipt {
     /// The producer could not run. It emits no rows.
     ExecutionFailed {
         /// A human-readable reason, carried verbatim.
-        reason: purrdf_lex::allocation::OwnedText,
+        reason: ProducerReason,
     },
     /// The producer declined the request terms it was given. It emits no rows.
     TermsRejected,
+}
+
+impl purrdf_hash::error::StructuredError for ProducerReceipt {
+    purrdf_hash::error_visit! {
+        Exhausted { rows_emitted } => "retrieval-receipt-exhausted" { "rows_emitted" => Unsigned(u128::from(*rows_emitted)) },
+        DepthReached { rank } => "retrieval-receipt-depth-reached" { "rank" => Unsigned(u128::from(*rank)) },
+        RowBoundReached { rank } => "retrieval-receipt-row-bound-reached" { "rank" => Unsigned(u128::from(*rank)) },
+        SuppliedQueryEnded { rank } => "retrieval-receipt-supplied-query-ended" { "rank" => Unsigned(u128::from(*rank)) },
+        CeilingReached { bound } => "retrieval-receipt-ceiling-reached" { "bound" => Record(bound) },
+        ExecutionFailed { reason } => "retrieval-receipt-execution-failed" { "reason" => Record(reason) },
+        TermsRejected => "retrieval-receipt-terms-rejected" {},
+    }
+}
+
+/// A producer's failure text and the native cause behind it, when one exists.
+/// The spelling remains available for canonical union output. Inspection borrows
+/// the cause and never runs the producer or allocates a replacement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProducerReason {
+    text: purrdf_lex::allocation::OwnedText,
+    cause: Option<ProducerCause>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProducerCause {
+    Lookup(purrdf_sparql_eval::SharedWorkspace<crate::compile::LookupRefusal>),
+    Evaluation(purrdf_sparql_eval::SharedWorkspace<purrdf_sparql_eval::EvaluationFailure>),
+    Protocol(purrdf_sparql_eval::SharedWorkspace<ProtocolError>),
+}
+
+impl ProducerReason {
+    pub(crate) fn lookup(
+        error: crate::compile::LookupRefusal,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+        stratum: &impl std::fmt::Display,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        let text=workspace.authored_text(&format_args!("stratum {stratum}: the exclusion lookup its contract declared could not be derived from its query: {error}"))?.into();
+        let cause = purrdf_sparql_eval::SharedWorkspace::new_admitted(error, workspace)?;
+        Ok(Self {
+            text,
+            cause: Some(ProducerCause::Lookup(cause)),
+        })
+    }
+
+    pub(crate) fn evaluation(
+        error: purrdf_sparql_eval::EvaluationFailure,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+        render: impl FnOnce(
+            &purrdf_sparql_eval::EvaluationFailure,
+        )
+            -> Result<purrdf_lex::allocation::SharedText, purrdf_sparql_eval::EvalError>,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        let text = render(&error)?.into();
+        let cause = purrdf_sparql_eval::SharedWorkspace::new_admitted(error, workspace)?;
+        Ok(Self {
+            text,
+            cause: Some(ProducerCause::Evaluation(cause)),
+        })
+    }
+
+    pub(crate) fn protocol(
+        error: ProtocolError,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        let text = workspace.authored_text(&error)?.into();
+        let cause = purrdf_sparql_eval::SharedWorkspace::new_admitted(error, workspace)?;
+        Ok(Self {
+            text,
+            cause: Some(ProducerCause::Protocol(cause)),
+        })
+    }
+
+    pub(crate) fn clone_admitted(
+        &self,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        Ok(Self {
+            text: self
+                .text
+                .try_clone_with(|text| workspace.authored_text(text))?,
+            cause: self.cause.clone(),
+        })
+    }
+}
+
+impl<T: Into<purrdf_lex::allocation::OwnedText>> From<T> for ProducerReason {
+    fn from(value: T) -> Self {
+        Self {
+            text: value.into(),
+            cause: None,
+        }
+    }
+}
+
+impl std::ops::Deref for ProducerReason {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for ProducerReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ProducerReason {
+    purrdf_hash::error_visit! {
+        @record self {text,cause} => "retrieval-producer-reason" {
+            "text" => Value(if self.cause.is_some(){purrdf_hash::error::ErrorValue::Text(&self.text)}else{purrdf_hash::error::ErrorValue::Message(&self.text)}),
+            "cause" => Value(match &self.cause {
+                Some(ProducerCause::Evaluation(cause))=> purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
+                Some(ProducerCause::Lookup(cause))=>purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
+                Some(ProducerCause::Protocol(cause))=> purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
+                None => purrdf_hash::error::ErrorValue::Absent,
+            }),
+        }
+    }
+}
+
+/// The original reason a ranked read or exclusion lookup failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamFailure {
+    /// Text supplied by the stream.
+    Message(String),
+    /// A producer invocation failed after publishing rows.
+    Invocation(purrdf_sparql_eval::EvalError),
+    /// Execution failed under the original workspace admission.
+    Execution(purrdf_sparql_eval::SharedWorkspace<crate::ExecutionError>),
+}
+
+impl StreamFailure {
+    pub(crate) fn execution(
+        cause: crate::ExecutionError,
+        workspace: &purrdf_sparql_eval::WorkspaceCapability,
+    ) -> Result<Self, purrdf_sparql_eval::EvalError> {
+        purrdf_sparql_eval::SharedWorkspace::new_admitted(cause, workspace).map(Self::Execution)
+    }
+}
+
+impl std::fmt::Display for StreamFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message(text) => f.write_str(text),
+            Self::Invocation(cause) => cause.fmt(f),
+            Self::Execution(cause) => match cause.as_ref() {
+                crate::ExecutionError::SourceDiagnostic(original) => original.fmt(f),
+                other => other.fmt(f),
+            },
+        }
+    }
+}
+
+purrdf_hash::error_sources!(StreamFailure, patterns Self::Invocation(cause) => cause, Self::Execution(cause) => cause.as_ref());
+
+impl purrdf_hash::error::StructuredError for StreamFailure {
+    purrdf_hash::error_visit! {
+        Message(text) => "ranked-stream-message" { "message" => Message(text) },
+        Invocation(cause) => "ranked-stream-invocation" { "cause" => Cause(cause) },
+        Execution(cause) => "ranked-stream-execution" { "cause" => Cause(cause.as_ref()) },
+    }
 }
 
 /// A producer's violation of the ranked-stream protocol.
@@ -1038,8 +1201,8 @@ pub enum ProtocolError {
     ExclusionLookupFailed {
         /// The stratum whose lookup failed.
         stratum: String,
-        /// The underlying refusal, rendered.
-        reason: String,
+        /// The underlying refusal.
+        reason: StreamFailure,
     },
 
     /// A stream was asked for an exclusion verdict while declaring
@@ -1077,11 +1240,11 @@ pub enum ProtocolError {
     /// dropping it would leave a host with a count and nothing to fix.
     ReadFailed {
         /// The stratum whose read failed.
-        stratum: String,
+        stratum: Box<str>,
         /// How many rows the stream had handed out before the failure.
         rows_before: u64,
-        /// The producer's or the executor's own refusal, rendered.
-        reason: String,
+        /// The producer's or the executor's own refusal.
+        reason: StreamFailure,
     },
 
     /// The read behind a stream ended under a different attestation from the one it
@@ -1106,9 +1269,8 @@ pub enum ProtocolError {
     AttestationMoved {
         /// The stratum whose read moved.
         stratum: String,
-        /// Both sides of the disagreement, or the witness rule the read's own receipt
-        /// broke, rendered.
-        reason: String,
+        /// Original witness rule or both sides of the disagreement.
+        reason: crate::WitnessError,
     },
 
     /// An exclusion lookup was answered under a different attestation from the one
@@ -1138,9 +1300,8 @@ pub enum ProtocolError {
     ExclusionAttestationMoved {
         /// The stratum whose lookup was answered elsewhere.
         stratum: String,
-        /// Both sides of the disagreement, or the witness rule the lookup's own
-        /// receipt broke, rendered.
-        reason: String,
+        /// Original witness rule or both sides of the disagreement.
+        reason: crate::WitnessError,
     },
 }
 
@@ -1161,11 +1322,11 @@ impl purrdf_hash::error::StructuredError for ProtocolError {
         NeverEndingSource => "ranked-stream-never-ending-source" {},
         UncomputableContribution { rank, reason } => "ranked-stream-uncomputable-contribution" { "rank" => Unsigned(u128::from(*rank)), "reason" => Text(reason) },
         ExclusionContradicted { item, stratum } => "ranked-stream-exclusion-contradicted" { "item" => Text(item), "stratum" => Iri(stratum) },
-        ExclusionLookupFailed { stratum, reason } => "ranked-stream-exclusion-lookup-failed" { "stratum" => Iri(stratum), "reason" => Text(reason) },
+        ExclusionLookupFailed { stratum, reason } => "ranked-stream-exclusion-lookup-failed" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
         ExclusionUnavailable => "ranked-stream-exclusion-unavailable" {},
-        ReadFailed { stratum, rows_before, reason } => "ranked-stream-read-failed" { "stratum" => Iri(stratum), "rows_before" => Unsigned(u128::from(*rows_before)), "reason" => Text(reason) },
-        AttestationMoved { stratum, reason } => "ranked-stream-attestation-moved" { "stratum" => Iri(stratum), "reason" => Text(reason) },
-        ExclusionAttestationMoved { stratum, reason } => "ranked-stream-exclusion-attestation-moved" { "stratum" => Iri(stratum), "reason" => Text(reason) },
+        ReadFailed { stratum, rows_before, reason } => "ranked-stream-read-failed" { "stratum" => Iri(stratum), "rows_before" => Unsigned(u128::from(*rows_before)), "reason" => Cause(reason) },
+        AttestationMoved { stratum, reason } => "ranked-stream-attestation-moved" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
+        ExclusionAttestationMoved { stratum, reason } => "ranked-stream-exclusion-attestation-moved" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
     }
 }
 
@@ -1278,6 +1439,11 @@ impl std::error::Error for ProtocolError {
         match self {
             Self::NativeFailure(error) => Some(error),
             Self::Ordering(error) => Some(error),
+            Self::AttestationMoved { reason, .. }
+            | Self::ExclusionAttestationMoved { reason, .. } => Some(reason),
+            Self::ReadFailed { reason, .. } | Self::ExclusionLookupFailed { reason, .. } => {
+                Some(reason)
+            }
             _ => None,
         }
     }

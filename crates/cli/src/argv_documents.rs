@@ -137,7 +137,7 @@ impl ImportRole {
 ///
 /// # Errors
 ///
-/// [`CliError::Usage`] for the first pair that breaks a rule above.
+/// A usage error for the first pair that breaks a rule above.
 pub(crate) fn parse_import_pairs<'a>(
     specs: &'a [String],
     role: ImportRole,
@@ -179,8 +179,8 @@ pub(crate) fn parse_import_pairs<'a>(
         }
         scope.resolve(iri).map_err(|error| {
             argv_iri_refusal(
-                &format!("{flag} {spec}"),
-                &error,
+                flag,iri,&format!("{flag} {spec}"),
+                error,
                 relative_code,
                 &format!(
                     "the ontology-IRI half `{iri}` is a relative IRI reference. It is matched against \

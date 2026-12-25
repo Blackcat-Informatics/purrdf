@@ -768,6 +768,22 @@ impl<E: purrdf_hash::error::NativeError + 'static> PreparedDiagnosticCause<E> {
 }
 
 impl RetainedDiagnostic {
+    /// Retain an independently admitted native cause and its diagnostic under
+    /// the original workspace. The cause owns all grants for its nested buffers.
+    ///
+    /// # Errors
+    /// Returns the original admission, allocation or presentation failure.
+    pub fn from_admitted_cause(
+        code: &'static str,
+        cause: impl purrdf_hash::error::NativeError + 'static,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<Self, EvalError> {
+        Self::from_native(
+            cause,
+            |_| code,
+            crate::workspace::LexicalFrame::new(workspace),
+        )
+    }
     /// Retain the original evaluator failure independently of the rendered
     /// diagnostic. Explicit resident copies keep that original cause grant.
     pub(crate) fn from_evaluation(

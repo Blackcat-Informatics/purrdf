@@ -264,6 +264,18 @@ pub struct ListFault<Id> {
     pub members: usize,
 }
 
+impl<Id: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for ListFault<Id>
+{
+    purrdf_hash::error_visit! {
+        @record self { kind, node, members } => "rdf-list-fault" {
+            "kind" => Record(&self.kind),
+            "node" => Record(&self.node),
+            "members" => Unsigned(self.members as u128),
+        }
+    }
+}
+
 /// The strict walker of an RDF Collection over any edge source, as an iterator
 /// that allocates nothing: each item is the next member, in list order, and a
 /// malformed collection ends the walk with one [`ListFault`] item.
@@ -1628,6 +1640,16 @@ mod tests {
         assert_eq!(faults.len(), 1);
         let fault = faults[0].unwrap_err();
         assert_eq!(fault.kind, ListErrorKind::Cycle);
+        let record = purrdf_testkit::error_capture::Capture::read(&fault);
+        assert_eq!(record.child("kind").code, "rdf-list-cycle");
+        assert!(matches!(
+            record.child("node").field("value"),
+            purrdf_hash::error::ErrorValue::Unsigned(0)
+        ));
+        assert!(matches!(
+            record.field("members"),
+            purrdf_hash::error::ErrorValue::Unsigned(2)
+        ));
         assert_eq!(fault.node, 0);
         assert_eq!(fault.members, 2);
         let members: Vec<u32> = members.into_iter().map(Result::unwrap).collect();

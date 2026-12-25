@@ -643,7 +643,7 @@ fn a_forked_worker_shares_one_accounting_state() {
     let parent = EvalCtx::new(&*dataset).with_governors(Arc::clone(&state));
 
     let worker = parent
-        .fork_for_worker()
+        .fork_copy_for_test()
         .expect("resident worker owner admission");
     let callee = parent
         .child_for_user_fn()

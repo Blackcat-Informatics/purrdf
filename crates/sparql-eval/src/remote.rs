@@ -118,6 +118,13 @@ pub struct ResolvedBindings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RemoteError {
+    /// A non-success HTTP response.
+    HttpStatus {
+        /// Target IRI of the request.
+        iri: String,
+        /// Original response status.
+        status: crate::HttpStatus,
+    },
     /// The endpoint was unreachable / the request failed at the transport layer.
     ///
     /// The text is the host transport's own message: it is data the host supplied,
@@ -316,6 +323,7 @@ purrdf_hash::error_sources!(
 
 impl purrdf_hash::error::StructuredError for RemoteError {
     purrdf_hash::error_visit! {
+        HttpStatus {iri,status} => "service-http-status" {"iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code()))},
         Transport(message) => "service-transport" { "message" => Message(message) },
         Decode(message) => "service-decode" { "message" => Message(message) },
         ResultsDecode { endpoint, cause } => "service-results-decode" {
@@ -349,6 +357,7 @@ impl purrdf_hash::error::StructuredError for RemoteError {
 impl core::fmt::Display for RemoteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::HttpStatus { iri, status } => write!(f, "transport: <{iri}> answered {status}"),
             Self::Transport(m) => write!(f, "transport: {m}"),
             Self::Decode(m) => write!(f, "decode: {m}"),
             Self::ResultsDecode { endpoint, cause } => {

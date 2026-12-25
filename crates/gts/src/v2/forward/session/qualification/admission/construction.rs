@@ -42,6 +42,7 @@ fn whole<'a>(bytes: &'a [u8], keys: Option<&'a sealing::SealingInputs>) -> RdfGr
 
 pub(super) fn dispatch(bytes: &[u8]) -> Fields {
     assert!(!bytes.starts_with(&[0x87, 1, 2]));
+    let structural = AppendOutcome::inspect(bytes, false).unwrap();
     let mut calls = 0;
     let observed = append_checked(
         bytes.to_vec(),
@@ -78,6 +79,7 @@ pub(super) fn dispatch(bytes: &[u8]) -> Fields {
         }
         other => panic!("unexpected append {other:?}"),
     };
+    assert_eq!(code, structural as u64);
     vec![(
         "append_outcome",
         Json::object([("code", Json::from(code)), ("outcome", Json::from(label))]),

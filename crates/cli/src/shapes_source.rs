@@ -428,8 +428,10 @@ pub(crate) fn resolve_shapes_graph(
         .map(|iri| Some(iri.as_str().to_owned()))
         .map_err(|error| {
             argv_iri_refusal(
+                "--shapes-graph",
+                raw,
                 &format!("--shapes-graph `{raw}`"),
-                &error,
+                error,
                 "iri-relative-no-base",
                 "a relative IRI reference has no base in scope, so it names no graph to expose \
                  the shapes under. This is a command-line value, so no `@base` you write in a \

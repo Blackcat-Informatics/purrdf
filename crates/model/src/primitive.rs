@@ -397,15 +397,22 @@ impl<'de, T: Decode<'de> + Describe> Decode<'de> for Vec<T> {
             let at = path.index(values.len());
             let read = reader.read(&at, ReadHint::Value(T::describe().shape))?;
             match read {
-                Some(Event::End) if members.is_none_or(|count| count == values.len()) => {
+                Some(Event::End) => {
+                    ModelError::check_count(&at, "sequence member", members, values.len())?;
                     return Ok(values);
                 }
-                Some(Event::End) | None => {
+                None => {
                     return Err(ModelError::mismatch(&at, "sequence member"));
                 }
                 Some(event) => {
                     if members == Some(values.len()) {
-                        return Err(ModelError::mismatch(&at, "end of sequence"));
+                        return Err(ModelError::detailed(
+                            &at,
+                            "end of sequence",
+                            crate::Detail::Excess {
+                                declared: values.len(),
+                            },
+                        ));
                     }
                     let value = crate::record::decode_from_event(
                         event,

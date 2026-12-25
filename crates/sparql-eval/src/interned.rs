@@ -50,9 +50,18 @@ use crate::scratch::SolutionTerm;
 use crate::solution::{Solution, SolutionSeq};
 
 /// Retain a provider error while keeping the dataset borrow out of the cause.
-struct ProviderReadCause<E> {
+pub(crate) struct ProviderReadCause<E> {
     error: E,
     visit: ReadErrorVisitor<E>,
+}
+
+impl<E> ProviderReadCause<E> {
+    pub(crate) fn of<D: DatasetView<ReadError = E>>(error: E) -> Self {
+        Self {
+            error,
+            visit: D::visit_read_error,
+        }
+    }
 }
 
 type ReadErrorVisitor<E> = for<'error> fn(&'error E, &mut dyn ErrorVisitor<'error>);
@@ -95,10 +104,9 @@ impl<E> PointReadError<E> {
     fn lookup<D: DatasetView<ReadError = E>>(error: TermLookupError<E>) -> Self {
         let cause = match error {
             TermLookupError::ForeignId => TermLookupError::ForeignId,
-            TermLookupError::Read(error) => TermLookupError::Read(ProviderReadCause {
-                error,
-                visit: D::visit_read_error,
-            }),
+            TermLookupError::Read(error) => {
+                TermLookupError::Read(ProviderReadCause::of::<D>(error))
+            }
         };
         Self(PointReadFailure::Lookup(cause))
     }

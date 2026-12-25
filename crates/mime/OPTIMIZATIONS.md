@@ -7,6 +7,12 @@ contract is in [SPEC.md](SPEC.md).
 
 ## Automatic
 
+- **Transfer refusals.** A failed decode stores the decoder's native
+  cause inline. Validation and digest computation borrow the unfolded field
+  used by the RDF projection. An attachment refusal reads the unsupported
+  token from that field and takes a fallible copy so it can outlive the
+  document. If the field is malformed, the refusal keeps its full value.
+
 - **Borrowed original octets.** `analyze` works over the caller's bytes. Headers,
   parts and structures are ranges into the source; `Header::raw` returns a
   source slice, and `Header::unfolded` copies only on request.

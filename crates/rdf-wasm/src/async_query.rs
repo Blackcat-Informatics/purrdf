@@ -163,7 +163,8 @@
 //! `LOAD` source is authorized against the job's catalog before any effect is issued: a
 //! refusal is the catalog's [`LoadError::Denied`] (`native-sparql-load-denied`). A `LOAD`
 //! effect answered with a transport failure becomes [`LoadError::Transport`]
-//! (`native-sparql-load-failed`), a document that does not parse [`LoadError::Decode`]
+//! (`native-sparql-load-failed`), an unknown media type [`LoadError::DecodeDiagnostic`],
+//! malformed RDF [`LoadError::Document`]
 //! (`native-sparql-load-decode`), a denial the host delivers [`LoadError::HostDenied`]
 //! (`native-sparql-load-host-denied`), whose message reads "the host denied the request:
 //! …", and a fault the host's handler delivers [`LoadError::Fault`]
@@ -183,7 +184,8 @@
 //!
 //! [`LoadError::Denied`]: purrdf_sparql_eval::LoadError::Denied
 //! [`LoadError::Transport`]: purrdf_sparql_eval::LoadError::Transport
-//! [`LoadError::Decode`]: purrdf_sparql_eval::LoadError::Decode
+//! [`LoadError::DecodeDiagnostic`]: purrdf_sparql_eval::LoadError::DecodeDiagnostic
+//! [`LoadError::Document`]: purrdf_sparql_eval::LoadError::Document
 //! [`LoadError::HostDenied`]: purrdf_sparql_eval::LoadError::HostDenied
 //! [`LoadError::Fault`]: purrdf_sparql_eval::LoadError::Fault
 //! [`MAX_LOAD_REDIRECTS`]: purrdf_sparql_eval::remote_http::MAX_LOAD_REDIRECTS
@@ -282,7 +284,7 @@ use purrdf_sparql_eval::{
     ServiceCatalog as NativeServiceCatalog, ServiceCredential, ServiceProfile, ServiceRequest,
     ServiceResolver, StopCause, StopSignal, TrippedGovernor, WallDeadline,
 };
-use purrdf_sparql_results::ProvenanceNamespace;
+use purrdf_validate::governors::GovernorPartsError;
 use wasm_bindgen::convert::TryFromJsValue;
 use wasm_bindgen::prelude::*;
 
@@ -615,9 +617,7 @@ enum FailureKind {
     Transport,
     /// The host's policy refused the request.
     Denied,
-    /// The `LOAD` document arrived and could not be parsed. Decided here, never
-    /// delivered by name.
-    Decode,
+
     /// The host's handler failed to answer the effect: it threw, rejected, returned a
     /// value the protocol does not define, or named a failure kind it does not define.
     /// The invocation failed through the host's own defect, not the endpoint's.
@@ -658,7 +658,7 @@ enum Delivered {
         base: Option<String>,
     },
     /// A dataset the host already holds, for a `LOAD` effect.
-    Graph(Arc<RdfDataset>),
+    Graph(Result<Arc<RdfDataset>, purrdf_core::RdfDiagnostic>),
     /// A redirect for a `LOAD` effect: the `Location` the host was told to go to.
     Redirect(String),
     /// A typed failure.
@@ -1693,7 +1693,7 @@ fn service_answer(
         (
             SuspendStatus::Answered,
             Some(Delivered::Failure {
-                kind: FailureKind::Transport | FailureKind::Decode,
+                kind: FailureKind::Transport,
                 message,
             }),
         ) => Err(HttpFailure::Transport(message)),
@@ -1782,7 +1782,10 @@ fn load_answer(
             }));
         }
         (SuspendStatus::Answered, Some(Delivered::Graph(dataset))) => {
-            return Ok(HttpOutcome::Dataset(dataset));
+            return Ok(match dataset {
+                Ok(dataset) => HttpOutcome::Dataset(dataset),
+                Err(cause) => HttpOutcome::DatasetFailure(cause),
+            });
         }
         (SuspendStatus::Answered, Some(Delivered::Redirect(location))) => {
             return Ok(HttpOutcome::Response(
@@ -1796,13 +1799,7 @@ fn load_answer(
                 message,
             }),
         ) => return Err(HttpFailure::Transport(message)),
-        (
-            SuspendStatus::Answered,
-            Some(Delivered::Failure {
-                kind: FailureKind::Decode,
-                message,
-            }),
-        ) => return Err(HttpFailure::Decode(message)),
+
         // The catalog's own refusal never reaches the host (the resolver applies it before
         // the exchange), so a denial delivered here is the host's own decision.
         (
@@ -2124,7 +2121,7 @@ impl HttpExchange for JspiLoadExchange {
 
 /// The decoder a job's `LOAD` documents are parsed with: by media type, or by any format
 /// name `Dataset.parse` accepts.
-type LoadDecoder = fn(&[u8], &str, &str) -> Result<Arc<RdfDataset>, String>;
+struct LoadDecoder;
 
 /// The `LOAD` source a job with a host `LOAD` handler installs: the native resolver over
 /// [`JspiLoadExchange`], asking for every parseable RDF syntax, and gated by `catalog`
@@ -2138,7 +2135,7 @@ fn load_resolver(
         JspiLoadExchange {
             watch: Arc::clone(watch),
         },
-        parse_load_document as LoadDecoder,
+        LoadDecoder,
         load_accept(),
     );
     match (network_profile, catalog) {
@@ -3060,13 +3057,7 @@ impl AsyncJob {
     /// Answer `LOAD` effect `seq` with a snapshot of an existing dataset.
     #[wasm_bindgen(js_name = deliverGraphDataset)]
     pub fn deliver_graph_dataset(&self, seq: u32, dataset: &Dataset) -> DeliveryStatus {
-        let delivered = match dataset.view().freeze() {
-            Ok(frozen) => Delivered::Graph(frozen),
-            Err(diagnostic) => Delivered::Failure {
-                kind: FailureKind::Decode,
-                message: diagnostic.to_string(),
-            },
-        };
+        let delivered = Delivered::Graph(dataset.view().freeze());
         self.inner.watch.slots.deliver(seq, delivered)
     }
 
@@ -3542,14 +3533,17 @@ fn unknown_failure_kind(kind: &str, target: &str) -> String {
     )
 }
 
-/// Parse a `LOAD` document delivered by the host, against `base`.
-fn parse_load_document(
-    bytes: &[u8],
-    media_type: &str,
-    base: &str,
-) -> Result<Arc<RdfDataset>, String> {
-    let media_type = resolve_media_type(media_type)?;
-    parse_dataset(bytes, media_type, Some(base)).map_err(|diagnostic| diagnostic.to_string())
+impl purrdf_sparql_eval::DocumentDecoder for LoadDecoder {
+    fn decode(
+        &self,
+        bytes: &[u8],
+        media_type: &str,
+        base: &str,
+    ) -> Result<Arc<RdfDataset>, purrdf_sparql_eval::LoadError> {
+        let media_type = resolve_media_type(media_type)
+            .map_err(purrdf_sparql_eval::LoadError::DecodeDiagnostic)?;
+        parse_dataset(bytes, media_type, Some(base)).map_err(Into::into)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3842,38 +3836,42 @@ pub(crate) enum OptionValue {
 /// Why an options object was refused: a key or value of the wrong type is a `TypeError`,
 /// every other refusal an `Error`; both carry [`OPTIONS_CODE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OptionsError {
-    message: String,
-    type_error: bool,
+pub(crate) enum OptionsError {
+    Type(String),
+    Refused(String),
+    Governor(GovernorPartsError),
+    Negative(crate::query::NegativeCeiling),
+    Snapshot(purrdf_core::RdfDiagnostic),
 }
 
 impl OptionsError {
     fn type_error(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            type_error: true,
-        }
+        Self::Type(message.into())
     }
-
     fn refused(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            type_error: false,
-        }
+        Self::Refused(message.into())
     }
-
     pub(crate) fn to_js(&self) -> JsValue {
-        if self.type_error {
-            coded_type_error(&self.message, OPTIONS_CODE)
-        } else {
-            coded_error(&self.message, OPTIONS_CODE)
+        match self {
+            Self::Type(message) => coded_type_error(message, OPTIONS_CODE),
+            Self::Refused(message) => coded_error(message, OPTIONS_CODE),
+            Self::Governor(cause) => crate::query::governor_failure(*cause).to_js(),
+            Self::Negative(cause) => cause.to_js(),
+            Self::Snapshot(cause) => {
+                crate::operation::coded_native_error(&cause.to_string(), OPTIONS_CODE, cause)
+            }
         }
     }
 }
 
 impl fmt::Display for OptionsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        match self {
+            Self::Type(message) | Self::Refused(message) => f.write_str(message),
+            Self::Snapshot(cause) => cause.fmt(f),
+            Self::Governor(cause) => f.write_str(&crate::query::governor_parts_message(*cause)),
+            Self::Negative(cause) => cause.fmt(f),
+        }
     }
 }
 
@@ -4041,10 +4039,7 @@ fn read_option(
                     .snapshot()
                     .map_err(|_| refused())?;
                 let snapshot = Dataset::try_from_js_value(snapshot).map_err(|_| refused())?;
-                let frozen = snapshot
-                    .view()
-                    .freeze()
-                    .map_err(|diagnostic| OptionsError::refused(diagnostic.to_string()))?;
+                let frozen = snapshot.view().freeze().map_err(OptionsError::Snapshot)?;
                 services.push((endpoint, frozen));
             }
             Ok(OptionValue::LocalServices(services))
@@ -4367,14 +4362,17 @@ impl AsyncJobOptions {
             ceilings.get("maxUdfDepth").copied(),
             Some(unlimited_udf_depth),
         )
-        .map_err(OptionsError::refused)?
+        .map_err(OptionsError::Negative)?
         .with_no_ceiling(no_ceiling);
-        options.ceilings.ceilings().map_err(OptionsError::refused)?;
+        options
+            .ceilings
+            .ceilings()
+            .map_err(OptionsError::Governor)?;
         if kind == AsyncOperationKind::UpdateGoverned {
             options
                 .ceilings
                 .update_ceilings()
-                .map_err(OptionsError::refused)?;
+                .map_err(OptionsError::Governor)?;
         }
         options.quantum = count_option(
             "yieldEveryPolls",
@@ -4581,36 +4579,81 @@ fn is_header_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
 }
 
-/// Refuse a header a host `fetch` would throw on, with the reason, before any request.
-fn check_header(name: &str, value: &str) -> Result<(), String> {
+#[derive(Debug)]
+enum ProfileError {
+    Json(json::Error),
+    Record(DecodeError),
+    Capability(String),
+    Headers,
+    Pair(usize),
+    HeaderName { context: &'static str, name: String },
+    HeaderValue { context: &'static str, name: String },
+    Timeout(u64),
+}
+
+impl purrdf_hash::error::StructuredError for ProfileError {
+    purrdf_hash::error_visit! {
+        Json(cause)=>"service-profile-json"{"cause"=>Cause(cause)},
+        Record(cause)=>"service-profile-record"{"cause"=>Cause(cause)},
+        Capability(name)=>"service-profile-unknown-capability"{"name"=>Text(name)},
+        Headers=>"service-profile-headers"{},
+        Pair(index)=>"service-profile-header-pair"{"index"=>Unsigned(*index as u128)},
+        HeaderName{context,name}=>"service-profile-header-name"{"context"=>Code(context),"name"=>Text(name)},
+        HeaderValue{context,name}=>"service-profile-header-value"{"context"=>Code(context),"name"=>Text(name)},
+        Timeout(ms)=>"service-profile-timeout"{"milliseconds"=>Unsigned(u128::from(*ms)),"minimum"=>Unsigned(1),"maximum"=>Unsigned(u128::from(MAX_TIMEOUT_MS))},
+    }
+}
+
+impl fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("service profile")?;
+        if let Self::HeaderName { context, .. } | Self::HeaderValue { context, .. } = self
+            && *context != "headers"
+        {
+            write!(f, " {context}")?;
+        }
+        match self {
+            Self::Json(error)=>write!(f,": {error}"),
+            Self::Record(error)=>write!(f,": {error}"),
+            Self::Capability(name)=>write!(f,": unknown capability {name:?} (expected query, network or credentials)"),
+            Self::Headers=>f.write_str(": headers must be an array of [name, value] pairs (order and repeated names are significant, which an object cannot express)"),
+            Self::Pair(index)=>write!(f,": every header must be a [name, value] pair of strings, invalid entry at index {index}"),
+            Self::HeaderName{name,..}=>write!(f,": header name {name:?} is not an HTTP token"),
+            Self::HeaderValue{name,..}=>write!(f,": the value of header {name:?} contains a line break or NUL"),
+            Self::Timeout(ms)=>write!(f,": timeoutMs must be an integer from 1 to {MAX_TIMEOUT_MS} (the longest delay a JavaScript timer honours), got {ms}"),
+        }
+    }
+}
+purrdf_hash::error_sources!(ProfileError,patterns Self::Json(cause)=>cause,Self::Record(cause)=>cause,);
+
+/// Retain the header name and location only. Its value may be a credential.
+fn check_header(context: &'static str, name: &str, value: &str) -> Result<(), ProfileError> {
     if !is_header_name(name) {
-        return Err(format!("header name {name:?} is not an HTTP token"));
+        return Err(ProfileError::HeaderName {
+            context,
+            name: name.to_owned(),
+        });
     }
     if value.contains(['\r', '\n', '\0']) {
-        return Err(format!(
-            "the value of header {name:?} contains a line break or NUL"
-        ));
+        return Err(ProfileError::HeaderValue {
+            context,
+            name: name.to_owned(),
+        });
     }
     Ok(())
 }
 
 /// Parse one service profile document.
-fn parse_profile(json: &str) -> Result<ServiceProfile, String> {
-    let document = json::read(json).map_err(|error| format!("service profile: {error}"))?;
-    let profile =
-        ProfileJson::from_json(&document).map_err(|error| format!("service profile: {error}"))?;
+fn parse_profile(json: &str) -> Result<ServiceProfile, ProfileError> {
+    let document = json::read(json).map_err(ProfileError::Json)?;
+    let profile = ProfileJson::from_json(&document).map_err(ProfileError::Record)?;
     let mut capabilities = ServiceCapabilities::NONE;
-    for name in &profile.capabilities {
+    for name in profile.capabilities {
         let capability = match name.as_str() {
             "query" => ServiceCapability::Query,
             "network" => ServiceCapability::Network,
             "credentials" => ServiceCapability::Credentials,
-            other => {
-                return Err(format!(
-                    "service profile: unknown capability {other:?} (expected query, network \
-                     or credentials)"
-                ));
-            }
+            _ => return Err(ProfileError::Capability(name)),
         };
         capabilities = capabilities.grant(capability);
     }
@@ -4618,49 +4661,32 @@ fn parse_profile(json: &str) -> Result<ServiceProfile, String> {
     match &profile.headers {
         None => {}
         Some(Value::Array(pairs)) => {
-            for pair in pairs {
-                let (name, value) = match pair.as_array().map(Vec::as_slice) {
-                    Some([Value::String(name), Value::String(value)]) => {
-                        (name.clone(), value.clone())
-                    }
-                    _ => {
-                        return Err(format!(
-                            "service profile: every header must be a [name, value] pair of \
-                             strings, got {pair}"
-                        ));
-                    }
+            for (index, pair) in pairs.iter().enumerate() {
+                let Some([Value::String(name), Value::String(value)]) =
+                    pair.as_array().map(Vec::as_slice)
+                else {
+                    return Err(ProfileError::Pair(index));
                 };
-                check_header(&name, &value).map_err(|error| format!("service profile: {error}"))?;
-                out = out.with_header(name, value);
+                check_header("headers", name, value)?;
+                out = out.with_header(name.clone(), value.clone());
             }
         }
-        Some(_) => {
-            return Err(
-                "service profile: headers must be an array of [name, value] pairs (order and \
-                 repeated names are significant, which an object cannot express)"
-                    .to_owned(),
-            );
-        }
+        Some(_) => return Err(ProfileError::Headers),
     }
     if let Some(credential) = profile.credential {
-        check_header(&credential.header, &credential.value)
-            .map_err(|error| format!("service profile credential: {error}"))?;
+        check_header("credential", &credential.header, &credential.value)?;
         out = out.with_credential(ServiceCredential::Header {
             name: credential.header,
             value: credential.value,
         });
     }
     if let Some(user_agent) = profile.user_agent {
-        check_header("User-Agent", &user_agent)
-            .map_err(|error| format!("service profile userAgent: {error}"))?;
+        check_header("userAgent", "User-Agent", &user_agent)?;
         out = out.with_user_agent(user_agent);
     }
     if let Some(ms) = profile.timeout_ms {
         if ms == 0 || ms > MAX_TIMEOUT_MS {
-            return Err(format!(
-                "service profile: timeoutMs must be an integer from 1 to {MAX_TIMEOUT_MS} (the \
-                 longest delay a JavaScript timer honours), got {ms}"
-            ));
+            return Err(ProfileError::Timeout(ms));
         }
         out = out.with_timeout(Duration::from_millis(ms));
     }
@@ -4685,15 +4711,18 @@ impl ServiceCatalog {
     #[wasm_bindgen(js_name = addService)]
     pub fn add_service(&mut self, endpoint: String, profile_json: &str) -> Result<(), JsValue> {
         self.add_service_message(endpoint, profile_json)
-            .map_err(|message| coded_error(&message, OPTIONS_CODE))
+            .map_err(|cause| {
+                crate::operation::coded_native_error(&cause.to_string(), OPTIONS_CODE, &cause)
+            })
     }
 
     /// Apply the profile `profileJson` to every service with no entry of its own — the
     /// explicit opt-out of deny-by-default.
     #[wasm_bindgen(js_name = setFallback)]
     pub fn set_fallback(&mut self, profile_json: &str) -> Result<(), JsValue> {
-        self.set_fallback_message(profile_json)
-            .map_err(|message| coded_error(&message, OPTIONS_CODE))
+        self.set_fallback_message(profile_json).map_err(|cause| {
+            crate::operation::coded_native_error(&cause.to_string(), OPTIONS_CODE, &cause)
+        })
     }
 
     /// Apply `profileJson` to every service with no entry of its own. This is the
@@ -4713,13 +4742,17 @@ impl ServiceCatalog {
 }
 
 impl ServiceCatalog {
-    fn add_service_message(&mut self, endpoint: String, profile_json: &str) -> Result<(), String> {
+    fn add_service_message(
+        &mut self,
+        endpoint: String,
+        profile_json: &str,
+    ) -> Result<(), ProfileError> {
         let profile = parse_profile(profile_json)?;
         self.inner = std::mem::take(&mut self.inner).with_service(endpoint, profile);
         Ok(())
     }
 
-    fn set_fallback_message(&mut self, profile_json: &str) -> Result<(), String> {
+    fn set_fallback_message(&mut self, profile_json: &str) -> Result<(), ProfileError> {
         let profile = parse_profile(profile_json)?;
         self.inner = std::mem::take(&mut self.inner).with_fallback(profile);
         Ok(())
@@ -4729,6 +4762,18 @@ impl ServiceCatalog {
 // ---------------------------------------------------------------------------
 // Starting a job
 // ---------------------------------------------------------------------------
+
+pub(crate) fn coordinate_input_failure(
+    cause: purrdf_validate::query::CoordinateInputError,
+) -> JobError {
+    let diagnostic = purrdf_core::RdfDiagnostic::from_native_error(
+        OPTIONS_CODE,
+        format!("query option now: {cause}"),
+        cause,
+    )
+    .unwrap_or_else(Into::into);
+    JobError::diagnostic_message(diagnostic)
+}
 
 /// Freeze `dataset`, build the operation and register the job. An update claims the
 /// dataset first: a second asynchronous update of it cannot begin while this one is in
@@ -4749,13 +4794,12 @@ fn begin_job(
         options.now.as_deref(),
         options.entropy_seed,
     )
-    .map_err(|error| JobError::message(OPTIONS_CODE, format!("query option now: {error}")))?;
+    .map_err(coordinate_input_failure)?;
     let provenance = match &options.provenance {
         None => None,
-        Some((prefix, iri)) => Some(
-            ProvenanceNamespace::new(prefix.clone(), iri.clone())
-                .map_err(|error| JobError::message(OPTIONS_CODE, error.to_string()))?,
-        ),
+        Some((prefix, iri)) => {
+            crate::query::build_provenance_namespace(Some(prefix.clone()), Some(iri.clone()))?
+        }
     };
     let update_claim = match kind {
         AsyncOperationKind::Update | AsyncOperationKind::UpdateGoverned => {
@@ -4902,7 +4946,7 @@ fn begin_shacl_job(
         options.now.as_deref(),
         options.entropy_seed,
     )
-    .map_err(|error| JobError::message(OPTIONS_CODE, format!("query option now: {error}")))?;
+    .map_err(coordinate_input_failure)?;
     request
         .select_coordinates(coordinates)
         .map_err(|message| JobError::message(OPTIONS_CODE, message))?;
@@ -5036,10 +5080,11 @@ pub use tests::{__purrdf_test_exchange_terminal, __purrdf_test_open_exchange};
 
 impl purrdf_hash::error::StructuredError for OptionsError {
     purrdf_hash::error_visit! {
-        @record self { message, type_error } => "options" {
-            "message" => Message(&self.message),
-            "type_error" => Boolean(self.type_error),
-        }
+        Type(message)=>"options"{"message"=>Message(message),"type_error"=>Boolean(true)},
+        Refused(message)=>"options"{"message"=>Message(message),"type_error"=>Boolean(false)},
+        Negative(cause)=>"options-negative-ceiling"{"cause"=>Cause(cause)},
+        Governor(cause)=>"options-governor"{"cause"=>Cause(cause)},
+        Snapshot(cause)=>"options-snapshot"{"cause"=>Cause(cause)},
     }
 }
 
@@ -5681,11 +5726,25 @@ mod tests {
     fn a_profile_with_an_unknown_key_is_refused() {
         let error =
             parse_profile(r#"{"capabilities":["query"],"retries":3}"#).expect_err("unknown key");
-        assert!(error.contains("retries"), "{error}");
+        assert_eq!(
+            purrdf_testkit::error_capture::Capture::read(&error)
+                .child("cause")
+                .code,
+            "json-record-decode"
+        );
+        let invalid = parse_profile("{").unwrap_err();
+        assert_eq!(
+            purrdf_testkit::error_capture::Capture::read(&invalid)
+                .child("cause")
+                .code,
+            "json-document"
+        );
+        assert!(error.to_string().contains("retries"), "{error}");
         assert!(parse_profile(r#"{"capabilities":["query"],"timeoutMs":3}"#).is_ok());
         assert!(
             parse_profile("{}")
                 .expect_err("capabilities are required")
+                .to_string()
                 .contains("capabilities")
         );
     }
@@ -5696,13 +5755,19 @@ mod tests {
     fn a_profile_is_a_closed_record_at_every_level() {
         let error = parse_profile(r#"{"capabilities":["query"],"userAgent":"a","userAgent":"b"}"#)
             .expect_err("a repeated member");
-        assert!(error.contains("duplicate field `userAgent`"), "{error}");
+        assert!(
+            error.to_string().contains("duplicate field `userAgent`"),
+            "{error}"
+        );
         assert!(parse_profile(r#"{"capabilities":["query"],"userAgent":"a"}"#).is_ok());
         let error = parse_profile(
             r#"{"capabilities":["credentials"],"credential":{"header":"X-K","value":"v","scheme":"s"}}"#,
         )
         .expect_err("an undeclared credential member");
-        assert!(error.contains("unknown field `scheme`"), "{error}");
+        assert!(
+            error.to_string().contains("unknown field `scheme`"),
+            "{error}"
+        );
         assert!(
             parse_profile(
                 r#"{"capabilities":["credentials"],"credential":{"header":"X-K","value":"v"}}"#
@@ -5710,11 +5775,11 @@ mod tests {
             .is_ok()
         );
         let error = parse_profile(r#"{"capabilities":null}"#).expect_err("null capabilities");
-        assert!(error.contains("capabilities"), "{error}");
+        assert!(error.to_string().contains("capabilities"), "{error}");
         assert!(parse_profile(r#"{"capabilities":[]}"#).is_ok());
         let error = parse_profile(r#"{"capabilities":["query"],"timeoutMs":1.5}"#)
             .expect_err("a fractional timeout");
-        assert!(error.contains("timeoutMs"), "{error}");
+        assert!(error.to_string().contains("timeoutMs"), "{error}");
     }
 
     /// A timeout the host's timer could not honour is refused; the longest one it can is
@@ -5726,7 +5791,10 @@ mod tests {
                 r#"{{"capabilities":["query"],"timeoutMs":{refused}}}"#
             ))
             .expect_err("out of range");
-            assert!(error.contains("timeoutMs"), "{refused}: {error}");
+            assert!(
+                error.to_string().contains("timeoutMs"),
+                "{refused}: {error}"
+            );
         }
         for accepted in [1_u64, MAX_TIMEOUT_MS] {
             let profile = parse_profile(&format!(
@@ -5741,7 +5809,7 @@ mod tests {
     fn a_profile_with_an_unknown_capability_is_refused() {
         let error =
             parse_profile(r#"{"capabilities":["query","teleport"]}"#).expect_err("unknown name");
-        assert!(error.contains("teleport"), "{error}");
+        assert!(error.to_string().contains("teleport"), "{error}");
         let profile = parse_profile(r#"{"capabilities":["query","network","credentials"]}"#)
             .expect("known names");
         for capability in [
@@ -5758,6 +5826,7 @@ mod tests {
         assert!(
             parse_profile(r#"{"capabilities":["query"],"headers":{"X-A":"1"}}"#)
                 .expect_err("an object loses order")
+                .to_string()
                 .contains("pairs")
         );
         assert!(
@@ -5767,6 +5836,12 @@ mod tests {
             parse_profile(r#"{"capabilities":["query"],"headers":[["X-A","1\r\nX-B: 2"]]}"#)
                 .is_err()
         );
+        let invalid=parse_profile(r#"{"capabilities":["credentials"],"credential":{"header":"X-Key","value":"hidden\ntext"}}"#).unwrap_err();
+        assert_eq!(
+            purrdf_testkit::error_capture::Capture::read(&invalid).code,
+            "service-profile-header-value"
+        );
+        assert!(!invalid.to_string().contains("hidden"));
         let profile = parse_profile(
             r#"{"capabilities":["query","network","credentials"],
                 "headers":[["X-B","2"],["X-A","1"],["X-B","3"]],
@@ -5982,8 +6057,7 @@ mod tests {
             let delivered = lock(&deliveries).next().flatten();
             load_answer(request.target, ANSWERED, None, delivered, slots)
         };
-        let resolver =
-            HttpGraphResolver::new(exchange, parse_load_document as LoadDecoder, load_accept());
+        let resolver = HttpGraphResolver::new(exchange, LoadDecoder, load_accept());
         let resolver = match catalog {
             Some(catalog) => resolver.with_catalog(catalog.clone()),
             None => resolver,
@@ -6013,7 +6087,7 @@ mod tests {
     #[test]
     fn load_deliveries_map_onto_the_load_seam() {
         let slots = slots();
-        let held = parse_load_document(REMOTE_NT.as_bytes(), "text/turtle", DOC).expect("parses");
+        let held = parse_dataset(REMOTE_NT.as_bytes(), "text/turtle", Some(DOC));
         let (result, _) = load_through(DOC, None, vec![Some(Delivered::Graph(held))], &slots);
         assert_eq!(
             result
@@ -6041,13 +6115,15 @@ mod tests {
         let (undecodable, _) = load_through(
             DOC,
             None,
-            vec![failure(FailureKind::Decode, "not Turtle")],
+            vec![document("not Turtle", "text/turtle", None)],
             &slots,
         );
         assert_eq!(
-            undecodable.expect_err("a decode failure").code(),
+            undecodable.as_ref().unwrap_err().code(),
             "native-sparql-load-decode"
         );
+        let error = undecodable.unwrap_err();
+        assert!(matches!(error, LoadError::Document(_)));
         let (denied, _) = load_through(
             DOC,
             None,
@@ -6125,7 +6201,10 @@ mod tests {
             vec![document(REMOTE_NT, "text/x-unknown", None)],
             &slots,
         );
-        assert!(matches!(result, Err(LoadError::Decode(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(LoadError::DecodeDiagnostic(_))),
+            "{result:?}"
+        );
     }
 
     /// A redirect the host delivers is followed by the native resolver: its location is
@@ -6157,7 +6236,7 @@ mod tests {
             &slots,
         );
         assert!(
-            matches!(&result, Err(LoadError::Transport(message)) if message.contains("not a resolvable IRI")),
+            matches!(&result, Err(LoadError::Redirect {location,..}) if location=="http://exa mple.org/"),
             "{result:?}"
         );
         assert_eq!(
@@ -6173,7 +6252,7 @@ mod tests {
         let chain: Vec<Option<Delivered>> = (0..=hops).map(|_| moved("/again")).collect();
         let (result, effects) = load_through(DOC, None, chain, &slots);
         assert!(
-            matches!(&result, Err(LoadError::Transport(message)) if message.starts_with("exceeded 5 redirect hops")),
+            matches!(&result, Err(LoadError::RedirectLimit{attempted, limit,..}) if *limit==MAX_LOAD_REDIRECTS && *attempted==limit+1),
             "{result:?}"
         );
         assert_eq!(effects.len(), hops + 1);
@@ -6507,7 +6586,10 @@ mod tests {
             let (result, _) = load_through(DOC, None, vec![delivered], slots);
             match (result, parses) {
                 (Ok(graph), true) => assert_eq!(graph.quads().count(), 1),
-                (Err(LoadError::Decode(_)), false) => {}
+                (Err(LoadError::DecodeDiagnostic(_)), false) => {
+                    assert_eq!(media_type, "text/x-unknown");
+                }
+                (Err(LoadError::Document(_)), false) => assert_eq!(media_type, "text/turtle"),
                 (other, _) => panic!("{media_type}: unexpected {other:?}"),
             }
             assert!(slots.fault().is_none(), "{media_type}");

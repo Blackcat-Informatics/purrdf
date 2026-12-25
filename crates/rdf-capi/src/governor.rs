@@ -486,12 +486,17 @@ unsafe fn decode_parts(
 
 /// The ABI's wording of a [`GovernorPartsError`].
 fn parts_error(error: GovernorPartsError) -> PurrdfError {
-    match error {
-        GovernorPartsError::AnswerCapOnUpdate => PurrdfError::new(
+    let diagnostic = purrdf_validate::native_error::diagnostic("governor-parts", error, None);
+    if matches!(error, GovernorPartsError::AnswerCapOnUpdate { .. })
+        && diagnostic.storage_error().is_none()
+    {
+        PurrdfError::from_owned_diagnostic_with_message(
             PurrdfStatus::InvalidArgument,
+            diagnostic,
             "max_answers is not accepted by governed UPDATE: UPDATE has no answer sequence",
-        ),
-        other => PurrdfError::new(PurrdfStatus::InvalidArgument, other.to_string()),
+        )
+    } else {
+        PurrdfError::from_owned_diagnostic_plain(PurrdfStatus::InvalidArgument, diagnostic)
     }
 }
 

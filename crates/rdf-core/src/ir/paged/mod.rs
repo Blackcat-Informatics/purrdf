@@ -85,6 +85,7 @@
 //! global order. Testing eligibility does not open a page or build an index.
 
 pub(crate) mod admission;
+mod drift;
 pub(crate) mod graph_index;
 pub(crate) mod persist;
 pub mod provider;
@@ -106,6 +107,7 @@ use graph_index::GraphPageIndex;
 use purrdf_lex::allocation::{Memory, Resident};
 use summary::{PageStream, PageSummary};
 
+pub use drift::{PageDataError, PageDrift, PageSummaryField};
 pub use persist::PartsCodecError;
 pub use provider::{
     CountingDemandProvider, InMemoryPageProvider, PageFault, PageFaultKind, PageGeneration, PageId,
@@ -119,6 +121,7 @@ pub use stack::{
     PagedStackSnapshot, PagedStackSnapshotError, StackPageOrigin, StackSource,
     canonical_paged_seal,
 };
+pub use summary::PageSummaryError;
 pub use translation::PageTranslation;
 
 /// One page of a [`PagedDataset`]: its [`PageId`], the local↔global
@@ -146,31 +149,32 @@ pub(crate) struct PageSlot {
 }
 
 impl PageSlot {
-    fn shape_mismatch(&self, materialization: &PageMaterialization) -> Option<String> {
+    fn shape_mismatch(&self, materialization: &PageMaterialization) -> Option<PageDrift> {
         let page = materialization.dataset.as_ref();
         if materialization.byte_len != self.byte_len {
-            return Some(format!(
-                "byte charge changed from sealed {} to materialized {}",
-                self.byte_len, materialization.byte_len
-            ));
+            return Some(PageDrift::ByteCharge {
+                expected: self.byte_len,
+                actual: materialization.byte_len,
+            });
         }
         if page.term_count() != self.translation.term_count() {
-            return Some(format!(
-                "term count changed from sealed {} to materialized {}",
-                self.translation.term_count(),
-                page.term_count()
-            ));
+            return Some(PageDrift::TermCount {
+                expected: self.translation.term_count(),
+                actual: page.term_count(),
+            });
         }
-        if u64::try_from(page.quad_count()).expect("bounded page count fits u64") != self.quad_count
-        {
-            return Some(format!(
-                "quad count changed from sealed {} to materialized {}",
-                self.quad_count,
-                page.quad_count()
-            ));
+        let quads = u64::try_from(page.quad_count()).expect("bounded page count fits u64");
+        if quads != self.quad_count {
+            return Some(PageDrift::QuadCount {
+                expected: self.quad_count,
+                actual: quads,
+            });
         }
         if page.capabilities() != self.caps {
-            return Some("page capabilities changed after sealing".to_owned());
+            return Some(PageDrift::Capabilities {
+                expected: self.caps,
+                actual: page.capabilities(),
+            });
         }
         None
     }
@@ -179,9 +183,9 @@ impl PageSlot {
         &self,
         materialization: &PageMaterialization,
         dictionary: &GlobalDictionary,
-    ) -> Option<String> {
-        if let Some(message) = self.shape_mismatch(materialization) {
-            return Some(message);
+    ) -> Option<PageDrift> {
+        if let Some(cause) = self.shape_mismatch(materialization) {
+            return Some(cause);
         }
         let page = materialization.dataset.as_ref();
         // Equal counts do not certify the local-to-global map.
@@ -194,7 +198,7 @@ impl PageSlot {
                 .resolve(local)
                 .map_ids(|id| self.translation.to_global(id));
             if translated != dictionary.resolve(global) {
-                return Some(format!("term value changed at local index {local_index}"));
+                return Some(PageDrift::TermValue(local_index));
             }
         }
         None
@@ -211,6 +215,8 @@ impl PageSlot {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PagedFreezeError {
+    /// Statistics metadata could not be decoded.
+    Statistics(super::pack::bits::PackBitsError),
     /// Logical capacity or physical storage refusal while sealing metadata.
     Storage(purrdf_lex::allocation::StorageError),
     /// A page could not be materialized by the provider.
@@ -236,6 +242,13 @@ pub enum PagedFreezeError {
     /// seal refuses rather than collapse the duplicate. Boxed to keep the enum (and
     /// therefore the seal `Result`) small.
     QuadOverlap(Box<PagedQuadOverlap>),
+    /// A page could not be summarized from its own tables.
+    Summary {
+        /// The page being frozen or verified.
+        page: PageId,
+        /// Original summary refusal.
+        cause: PageSummaryError,
+    },
     /// A page's freshly re-derived `PageSummary` disagrees with the one it was
     /// sealed with — its materialized content has drifted since certification.
     ///
@@ -243,17 +256,17 @@ pub enum PagedFreezeError {
     /// graph-to-page index) trusts the sealed summary to authorize SKIPPING a page
     /// without materializing it. A page that IS materialized has its sealed summary
     /// digest re-checked as it is admitted, in every build profile, and reports the
-    /// drift on its own surface ([`PageFault::invalid_data`] or
+    /// drift on its own surface ([`PageFaultKind::Drift`] or
     /// [`PagedQueryError::InvalidData`]); this variant is the freeze-time surface's
     /// counterpart, raised by [`PagedDataset::verify_parts`] — which materializes
     /// every page unconditionally and so also reaches the pages a pruning decision
-    /// would have skipped — and by [`PagedDataset::from_provider`] when a page cannot
-    /// be summarized honestly at all.
+    /// would have skipped. A page that cannot be summarized reports
+    /// [`Self::Summary`].
     SummaryDrift {
         /// The page whose materialized content no longer matches its sealed summary.
         page: PageId,
-        /// Diagnostic detail describing the disagreement.
-        message: String,
+        /// First discrepancy in verification order.
+        cause: PageDrift,
     },
 }
 
@@ -314,9 +327,7 @@ impl From<StatisticsMergeError> for PagedFreezeError {
     fn from(error: StatisticsMergeError) -> Self {
         match error {
             StatisticsMergeError::Storage(error) => Self::Storage(error),
-            StatisticsMergeError::Encoding(error) => {
-                Self::Page(PageFault::invalid_data(PageId(0), error.to_string()))
-            }
+            StatisticsMergeError::Encoding(error) => Self::Statistics(error),
         }
     }
 }
@@ -350,9 +361,19 @@ impl std::fmt::Display for PagedFreezeError {
                 o.object,
                 o.graph
             ),
-            Self::SummaryDrift { page, message } => write!(
+            Self::Summary {
+                page,
+                cause: cause @ (PageSummaryError::Storage(_) | PageSummaryError::IdentityStorage(_)),
+            } => write!(f, "storage refusal summarizing page {}: {cause}", page.0),
+            Self::Summary { page, cause } => write!(
                 f,
-                "page {}'s materialized content disagrees with its sealed summary: {message}",
+                "page {}'s materialized content disagrees with its sealed summary: {cause}",
+                page.0
+            ),
+            Self::Statistics(error) => write!(f, "invalid encoded page statistics: {error}"),
+            Self::SummaryDrift { page, cause } => write!(
+                f,
+                "page {}'s materialized content disagrees with its sealed summary: {cause}",
                 page.0
             ),
         }
@@ -364,11 +385,13 @@ impl std::error::Error for PagedFreezeError {
         match self {
             Self::Storage(error) => Some(error),
             Self::Page(fault) => Some(fault),
+            Self::Summary { cause, .. } => Some(cause),
             Self::LogicalCountExhausted
             | Self::GenerationMismatch { .. }
             | Self::PageCountMismatch { .. }
-            | Self::QuadOverlap(_)
-            | Self::SummaryDrift { .. } => None,
+            | Self::QuadOverlap(_) => None,
+            Self::SummaryDrift { cause, .. } => Some(cause),
+            Self::Statistics(cause) => Some(cause),
         }
     }
 }
@@ -393,8 +416,12 @@ impl purrdf_hash::error::StructuredError for PagedFreezeError {
             "graph" => Value(overlap.graph.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
                 |value| purrdf_hash::error::ErrorValue::Record(value))),
         },
-        SummaryDrift { page, message } => "paged-freeze-summary-drift" {
-            "page" => Unsigned(u128::from(page.0)), "message" => Text(message),
+        Summary{page,cause}=>"paged-freeze-summary"{
+            "page"=>Unsigned(u128::from(page.0)),"cause"=>Cause(cause),
+        },
+        Statistics(cause)=>"paged-freeze-statistics"{"cause"=>Cause(cause)},
+        SummaryDrift { page, cause } => "paged-freeze-summary-drift" {
+            "page" => Unsigned(u128::from(page.0)), "cause" => Cause(cause),
         },
     }
 }
@@ -435,8 +462,8 @@ impl PagePart {
     /// against it.
     ///
     /// # Errors
-    /// [`PagedFreezeError::SummaryDrift`] if the page names a term or graph its own
-    /// tables lack, [`PagedFreezeError::Storage`] if the dictionary or summary
+    /// [`PagedFreezeError::Summary`] if the page names a term or graph its own
+    /// tables lack or summary storage fails, [`PagedFreezeError::Storage`] if the dictionary
     /// cannot be admitted, and [`PagedFreezeError::LogicalCountExhausted`] if the
     /// quad count does not fit.
     pub fn seal(
@@ -448,9 +475,9 @@ impl PagePart {
         let translation =
             PageTranslation::try_build(page, dictionary).map_err(|error| match error {
                 translation::TranslationError::Storage(error) => PagedFreezeError::Storage(error),
-                translation::TranslationError::Summary(defect) => PagedFreezeError::SummaryDrift {
+                translation::TranslationError::Summary(cause) => PagedFreezeError::Summary {
                     page: page_id,
-                    message: defect.to_string(),
+                    cause,
                 },
             })?;
         Ok(Self {
@@ -724,20 +751,20 @@ impl PagedDataset {
     /// wrong generation; [`PagedFreezeError::GenerationMismatch`] if the provider
     /// changes snapshots during the seal; [`PagedFreezeError::PageCountMismatch`] if
     /// its page count changes; or [`PagedFreezeError::QuadOverlap`] if two pages share
-    /// a global quad.
+    /// a global quad. [`PagedFreezeError::Storage`] reports a page table size or allocation refusal.
     pub fn from_provider(provider: Arc<dyn PageProvider>) -> Result<Self, PagedFreezeError> {
         let generation = provider.generation();
         let page_count = provider.page_count();
         let mut dictionary = GlobalDictionary::new();
         let mut caps = RdfStoreCapabilities::plain_rdf();
         let mut total_quads = 0_u64;
-        let mut pages: Vec<PageSlot> =
-            Vec::with_capacity(usize::try_from(page_count).map_err(|_| {
-                PagedFreezeError::Page(PageFault::invalid_data(
-                    PageId(0),
-                    "page metadata does not fit a local allocation",
-                ))
-            })?);
+        let count = usize::try_from(page_count).map_err(|_| {
+            PagedFreezeError::Storage(purrdf_lex::allocation::StorageError::SizeOverflow)
+        })?;
+        let mut pages: Vec<PageSlot> = Vec::new();
+        Memory::new(&mut Resident)
+            .reserve(&mut pages, count)
+            .map_err(PagedFreezeError::Storage)?;
         // G3 refusal ledgers: the first page on which each global quad was seen, kept
         // PER composed stream. A second sighting on a LATER page is a non-disjoint
         // overlap in that stream. The paged read path concatenates each stream across
@@ -778,11 +805,8 @@ impl PagedDataset {
                     translation::TranslationError::Storage(error) => {
                         PagedFreezeError::Storage(error)
                     }
-                    translation::TranslationError::Summary(defect) => {
-                        PagedFreezeError::SummaryDrift {
-                            page: id,
-                            message: defect.to_string(),
-                        }
+                    translation::TranslationError::Summary(cause) => {
+                        PagedFreezeError::Summary { page: id, cause }
                     }
                 },
             )?;
@@ -1341,8 +1365,8 @@ impl PagedDataset {
                 materialization.generation,
             ));
         }
-        if let Some(message) = slot.shape_mismatch(&materialization) {
-            return Err(PageFault::invalid_data(id, message));
+        if let Some(cause) = slot.shape_mismatch(&materialization) {
+            return Err(PageFault::drift(id, cause));
         }
         // UNCONDITIONAL certification, in every build profile: recompute the page's
         // O(1) summary digest from the freshly materialized content and compare it to
@@ -1361,28 +1385,21 @@ impl PagedDataset {
         // assertion — the content is provider-supplied, exactly like the four checks
         // above.
         let digest = PageSummary::digest_of(&materialization.dataset)
-            .map_err(|defect| PageFault::invalid_data(id, defect.to_string()))?;
+            .map_err(|defect| PageFault::summary(id, defect))?;
         if digest != slot.translation.summary().digest() {
-            return Err(PageFault::invalid_data(
+            return Err(PageFault::drift(
                 id,
-                summary_drift_message(slot.translation.summary(), digest, &materialization.dataset),
+                summary_drift(slot.translation.summary(), digest, &materialization.dataset),
             ));
         }
         // Match query admission: diagnose structural drift first, then refuse
         // remaining content changes even when every summary count is unchanged.
         // The recomputed identity commits to the sorted row digests, so this
         // refusal holds against a provider that chooses the rows it returns.
-        if materialization
-            .dataset
-            .frozen_snapshot_identity()
-            .map_err(|defect| PageFault::invalid_data(id, defect.to_string()))?
-            != slot.translation.summary().snapshot_identity
-        {
-            return Err(PageFault::invalid_data(
-                id,
-                "page content identity changed after sealing",
-            ));
-        }
+        slot.translation
+            .summary()
+            .verify_identity(&materialization.dataset)
+            .map_err(|defect| PageFault::summary(id, defect))?;
         let _ = slot.resident.set(materialization.dataset);
         Ok(slot
             .resident
@@ -1420,6 +1437,7 @@ impl PagedDataset {
     /// [`PagedFreezeError::Page`] if the provider cannot materialize a page;
     /// [`PagedFreezeError::GenerationMismatch`] if a materialization reports a
     /// different generation than this dataset's certified one; or
+    /// [`PagedFreezeError::Summary`] for summary or content identity failure, or
     /// [`PagedFreezeError::SummaryDrift`], naming the first page whose metadata
     /// disagrees with its seal.
     pub fn verify_parts(&self) -> Result<(), PagedFreezeError> {
@@ -1431,33 +1449,27 @@ impl PagedDataset {
                     actual: materialization.generation,
                 });
             }
-            if let Some(message) = slot.metadata_mismatch(&materialization, &self.dictionary) {
+            if let Some(cause) = slot.metadata_mismatch(&materialization, &self.dictionary) {
                 return Err(PagedFreezeError::SummaryDrift {
                     page: slot.id,
-                    message,
+                    cause,
                 });
             }
-            let fresh =
-                PageSummary::seal(&materialization.dataset).map_err(|error| match error {
-                    summary::SummarySealError::Contents(defect) => PagedFreezeError::SummaryDrift {
-                        page: slot.id,
-                        message: defect.to_string(),
-                    },
-                    summary::SummarySealError::Storage(error) => PagedFreezeError::Storage(error),
-                })?;
+            let failure = |cause| PagedFreezeError::Summary {
+                page: slot.id,
+                cause,
+            };
+            let fresh = PageSummary::seal(&materialization.dataset).map_err(failure)?;
             let sealed = slot.translation.summary();
             if let Some(field) = sealed.first_disagreeing_field(&fresh) {
                 return Err(PagedFreezeError::SummaryDrift {
                     page: slot.id,
-                    message: format!(
-                        "page {}: the summary sealed at construction time does not match the \
-                         summary re-derived from the page's current materialized content — the \
-                         fields disagree first at `{field}`, and a pruning decision trusting the \
-                         sealed summary could skip or misroute rows this page actually holds",
-                        slot.id.0
-                    ),
+                    cause: PageDrift::Field(field),
                 });
             }
+            sealed
+                .check_identity(fresh.snapshot_identity)
+                .map_err(failure)?;
         }
         Ok(())
     }
@@ -1470,22 +1482,12 @@ impl PagedDataset {
 /// Both halves are shared verbatim by the two admission surfaces
 /// ([`PagedDataset::page`] and [`PagedQueryView`]'s materialization validator) so the
 /// same drift reads the same way whichever one catches it.
-pub(crate) fn summary_drift_message(
-    sealed: &PageSummary,
-    observed: u64,
-    page: &RdfDataset,
-) -> String {
-    let mut message = format!(
-        "materialized content no longer matches the summary it was sealed with: the sealed \
-         summary digests to {:#018x}, the materialized page to {observed:#018x}",
-        sealed.digest()
-    );
-    if let Some(field) = disagreeing_field(sealed, page) {
-        message.push_str(" (the summaries disagree first at `");
-        message.push_str(field);
-        message.push_str("`)");
+fn summary_drift(sealed: &PageSummary, observed: u64, page: &RdfDataset) -> PageDrift {
+    PageDrift::Digest {
+        expected: sealed.digest(),
+        actual: observed,
+        field: disagreeing_field(sealed, page),
     }
-    message
 }
 
 /// Name the first summary field the materialized `page` disagrees with `sealed` on.
@@ -1500,13 +1502,14 @@ pub(crate) fn summary_drift_message(
 /// Gated with `cfg!`, not `#[cfg]`: the body is then type-checked in every profile,
 /// so a release build cannot break on code a debug build never compiled, and the
 /// constant-false branch folds away at opt-level 3 exactly as an attribute would.
-fn disagreeing_field(sealed: &PageSummary, page: &RdfDataset) -> Option<&'static str> {
+fn disagreeing_field(
+    sealed: &PageSummary,
+    page: &RdfDataset,
+) -> Result<Option<PageSummaryField>, PageSummaryError> {
     if !cfg!(debug_assertions) {
-        return None;
+        return Ok(None);
     }
-    PageSummary::seal(page)
-        .ok()
-        .and_then(|fresh| sealed.first_disagreeing_field(&fresh))
+    Ok(sealed.first_disagreeing_field(&PageSummary::seal(page)?))
 }
 
 impl PagedDataset {

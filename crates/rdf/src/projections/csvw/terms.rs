@@ -4,7 +4,7 @@
 //! Caller-declared, deterministic RDF term inventories in CSVW.
 
 use super::super::selection::{GraphSelection, SubjectSelector};
-use super::table::table_fragment_iri;
+use super::table::resolve_term;
 use crate::direction_json::{direction_from_json, direction_to_json};
 use crate::projections::loss::{graph_subject, record_logical_loss, record_row_loss};
 use crate::projections::source_rows::{SourceAnnotation, SourceQuad, SourceReifier};
@@ -1013,10 +1013,14 @@ impl<'a> TermsProjector<'a> {
                 rows.push(CsvwRow {
                     number,
                     source_number: number,
-                    url: table_fragment_iri(
+                    url: resolve_term(
                         &declaration.table_url,
-                        &format!("row={number}"),
-                        "CSVW terms",
+                        &format!("#row={number}"),
+                        (
+                            super::super::ProjectionErrorKind::Term,
+                            "CSVW terms table URL",
+                        ),
+                        "CSVW terms fragment URL",
                     )?,
                     titles: vec![subject.to_owned()],
                     cells,

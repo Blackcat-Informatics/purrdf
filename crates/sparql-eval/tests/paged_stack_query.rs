@@ -917,22 +917,25 @@ fn source_faults_are_operational_sticky_and_refuse_compacted_artifacts() {
                 .expect_err("failure after head cannot publish head"),
         );
         match (mode, &error) {
-            (1, PagedQueryError::Provider { .. })
-            | (4 | 5, PagedQueryError::InvalidData { .. }) => {}
-            (
-                2,
-                PagedQueryError::Stopped {
-                    cause: StopCause::Cancelled,
-                    ..
-                },
-            )
-            | (
-                3,
-                PagedQueryError::Stopped {
-                    cause: StopCause::Deadline,
-                    ..
-                },
-            ) => {}
+            (5, PagedQueryError::InvalidData { .. }) => {}
+            (_, PagedQueryError::SourcePage(fault)) => {
+                use purrdf_core::PageFaultKind;
+                let PageFaultKind::SourcePage {
+                    source: 0,
+                    original: PageId(0),
+                    cause: Ok(inner),
+                } = &fault.kind
+                else {
+                    panic!("{fault:?}")
+                };
+                assert!(matches!(
+                    (mode, &inner.kind),
+                    (1, PageFaultKind::Provider)
+                        | (2, PageFaultKind::Stopped(StopCause::Cancelled))
+                        | (3, PageFaultKind::Stopped(StopCause::Deadline))
+                        | (4, PageFaultKind::InvalidData)
+                ));
+            }
             _ => panic!("wrong operational root: {mode}: {error:?}"),
         }
         assert_eq!(provider.reads.load(Ordering::Relaxed), 1);

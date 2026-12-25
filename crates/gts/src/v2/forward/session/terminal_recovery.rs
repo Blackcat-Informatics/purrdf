@@ -76,8 +76,13 @@ impl Stream<'_> {
                 point.segment_end = (self.next_ordinal != 0).then_some(boundary);
                 output.declared = false;
                 let mut credit = self.context.work.projection();
-                let observation =
-                    self.retain_pending_prefix(observation, (budget, &mut credit), output, None)?;
+                let observation = self.retain_pending_prefix(
+                    observation,
+                    (budget, &mut credit),
+                    output,
+                    None,
+                    self.context.work.openings_only,
+                )?;
                 output.spent = Some(credit.spent()?);
                 Ok(Some(EndRecovery {
                     finding: None,
@@ -104,157 +109,189 @@ impl Stream<'_> {
                 let length = recovered.start.saturating_sub(offset);
                 let damage = recovery_damage(damaged_bytes, offset, length)?;
                 let opener = recovered.start;
-                let mut projection = Stream::with_shared_signatures(
-                    self.limits,
-                    Arc::clone(&self.context.signatures),
-                    self.context.sealing,
-                    self.context.payload_mode,
-                    self.context.work.clone(),
-                )
-                .with_nesting_depth(self.nesting_depth);
-                // All these bytes are part of the same source observation.
-                // Borrow the live index, including its partial candidates.
-                projection.projected_window = Some(self.recovery_window());
-                projection.readers = self.readers;
-                projection.origin = self.origin;
-                projection.context.failures = self.context.failures.try_clone()?;
-                projection.context.selection = output.selection;
-                projection.context.payload = budget.clone();
-                projection.context.formed = self.context.formed.clone();
-                projection.context.values = self.context.values.suffix();
-                projection.observed = self.limits.items - run.remaining_items();
-                projection.next_ordinal = self.next_ordinal;
-                projection.left_out = self.left_out;
-                projection.context.visibility = self.context.visibility;
-                let mut previous = self.previous_link();
-                if let Some(segment) = &self.segment {
-                    let retains_pending = self.pending.is_some()
-                        && self
-                            .previous
-                            .as_ref()
-                            .is_some_and(|previous| previous.prefix.start() < failed.start());
-                    let storage = if retains_pending {
-                        let mut scope = segment.end_chain()?;
-                        let mut credit = projection.context.work.projection();
-                        let mut end = EndBudgets {
-                            sealing: self.context.sealing,
-                            cryptographic: &mut credit,
-                            failures: projection.context.failures.try_clone()?,
-                            payload: &mut projection.context.payload,
-                            payload_mode: projection.context.payload_mode,
-                            formed: projection.context.formed.clone(),
-                            values: self.context.values.suffix(),
-                            visibility: projection.context.visibility,
-                            skipped_registry: None,
-                            output: output.nested(true),
+                let replay = |output: &mut EndOutput<'_>,
+                              recovered: super::Recovered,
+                              work: super::ForwardWork<'_>| {
+                    let mut projection = Stream::with_shared_signatures(
+                        self.limits,
+                        Arc::clone(&self.context.signatures),
+                        self.context.sealing,
+                        self.context.payload_mode,
+                        work,
+                    )
+                    .with_nesting_depth(self.nesting_depth);
+                    // All these bytes are part of the same source observation.
+                    // Borrow the live index, including its partial candidates.
+                    projection.projected_window = Some(self.recovery_window());
+                    projection.readers = self.readers;
+                    projection.origin = self.origin;
+                    projection.context.failures = self.context.failures.try_clone()?;
+                    projection.context.selection = output.selection;
+                    projection.context.payload = budget.clone();
+                    projection.context.formed = self.context.formed.clone();
+                    projection.context.values = self.context.values.suffix();
+                    projection.observed = self.limits.items - run.remaining_items();
+                    projection.next_ordinal = self.next_ordinal;
+                    projection.left_out = self.left_out;
+                    projection.context.visibility = self.context.visibility;
+                    let mut previous = self.previous_link();
+                    if let Some(segment) = &self.segment {
+                        let retains_pending = self.pending.is_some()
+                            && self
+                                .previous
+                                .as_ref()
+                                .is_some_and(|previous| previous.prefix.start() < failed.start());
+                        let storage = if retains_pending {
+                            let mut scope = segment.end_chain()?;
+                            let mut credit = projection.context.work.projection();
+                            let mut end = EndBudgets {
+                                openings_only: projection.context.work.openings_only,
+                                sealing: self.context.sealing,
+                                cryptographic: &mut credit,
+                                failures: projection.context.failures.try_clone()?,
+                                payload: &mut projection.context.payload,
+                                payload_mode: projection.context.payload_mode,
+                                formed: projection.context.formed.clone(),
+                                values: self.context.values.suffix(),
+                                visibility: projection.context.visibility,
+                                skipped_registry: None,
+                                output: output.nested(true),
+                            };
+                            projection.left_out += scope.settle_pending(
+                                self.pending.as_ref(),
+                                self.previous.as_ref(),
+                                None,
+                                &mut end,
+                                &self.context.signatures,
+                            )?;
+                            projection.context.failures = end.failures;
+                            let spent = end.cryptographic.spent()?;
+                            projection.context.work.resume(spent)?;
+                            projection.context.formed = end.formed;
+                            projection.context.values = end.values;
+                            projection.context.visibility = end.visibility;
+                            projection.context.visibility.settle(&scope.authentication);
+                            previous = Some((*scope.chain.head(), scope.lineage_ordinal));
+                            scope.project_progress(output, damage);
+                            output.uncommitted_tail(scope.ordinal, &scope.chain);
+                            scope.storage.findings()
+                        } else {
+                            (output.deliver)(EndEvent::SegmentProgress(segment.progress(damage)));
+                            if let Some(finding) = segment
+                                .cadence
+                                .and_then(|cadence| cadence.finding(segment.ordinal))
+                            {
+                                (output.deliver)(EndEvent::Profile(finding));
+                            }
+                            projection
+                                .context
+                                .visibility
+                                .settle(&segment.authentication);
+                            output.uncommitted_tail(segment.ordinal, &segment.chain);
+                            segment.storage.findings()
                         };
-                        projection.left_out += scope.settle_pending(
-                            self.pending.as_ref(),
-                            self.previous.as_ref(),
-                            None,
-                            &mut end,
-                            &self.context.signatures,
-                        )?;
-                        projection.context.failures = end.failures;
-                        let spent = end.cryptographic.spent()?;
-                        projection.context.work.resume(spent)?;
-                        projection.context.formed = end.formed;
-                        projection.context.values = end.values;
-                        projection.context.visibility = end.visibility;
-                        projection.context.visibility.settle(&scope.authentication);
-                        previous = Some((*scope.chain.head(), scope.lineage_ordinal));
-                        scope.project_progress(output, damage);
-                        output.uncommitted_tail(scope.ordinal, &scope.chain);
-                        scope.storage.findings()
-                    } else {
-                        (output.deliver)(EndEvent::SegmentProgress(segment.progress(damage)));
-                        if let Some(finding) = segment
-                            .cadence
-                            .and_then(|cadence| cadence.finding(segment.ordinal))
-                        {
-                            (output.deliver)(EndEvent::Profile(finding));
+                        storage
+                            .into_iter()
+                            .flatten()
+                            .filter(|finding| finding.offset < opener)
+                            .for_each(|f| output.storage(f));
+                    }
+                    let mut project = |event: Event<'_>| match event {
+                        Event::Sealing(notice) => (output.deliver)(EndEvent::Sealing(notice)),
+                        Event::Profile(finding) => (output.deliver)(EndEvent::Profile(finding)),
+                        Event::Opener(opener) => (output.deliver)(EndEvent::Opener(opener)),
+                        Event::SegmentClosed(progress) => {
+                            (output.deliver)(EndEvent::SegmentProgress(progress));
                         }
-                        projection
-                            .context
-                            .visibility
-                            .settle(&segment.authentication);
-                        output.uncommitted_tail(segment.ordinal, &segment.chain);
-                        segment.storage.findings()
+
+                        Event::Fold(frame) => (output.deliver)(EndEvent::Frame(frame)),
+                        Event::FoldReplaced(frame) => (output.deliver)(EndEvent::Replaced(frame)),
+                        Event::Storage { finding, .. } => output.storage(finding),
+                        Event::UncommittedTail { segment, tail } => {
+                            (output.deliver)(EndEvent::UncommittedTail(segment, tail));
+                        }
+                        Event::ItemFinding(item) => (output.deliver)(EndEvent::ItemFinding(item)),
+                        Event::SegmentRecoveryRefusal(refusal) => {
+                            (output.deliver)(EndEvent::SegmentRecoveryRefusal(refusal));
+                        }
+
+                        _ => {}
                     };
-                    storage
-                        .into_iter()
-                        .flatten()
-                        .filter(|finding| finding.offset < opener)
-                        .for_each(|f| output.storage(f));
-                }
-                let mut project = |event: Event<'_>| match event {
-                    Event::Sealing(notice) => (output.deliver)(EndEvent::Sealing(notice)),
-                    Event::Profile(finding) => (output.deliver)(EndEvent::Profile(finding)),
-                    Event::Opener(opener) => (output.deliver)(EndEvent::Opener(opener)),
-                    Event::SegmentClosed(progress) => {
-                        (output.deliver)(EndEvent::SegmentProgress(progress));
+                    projection.resume(offset, damage, recovered, previous, &mut project)?;
+                    for (start, bytes) in [
+                        (start, before),
+                        (failed.start(), failed_bytes),
+                        (following.start(), after),
+                    ] {
+                        let skip = at.saturating_sub(start).min(bytes.len() as u64) as usize;
+                        projection.consume(&bytes[skip..], &mut project)?;
                     }
-
-                    Event::Fold(frame) => (output.deliver)(EndEvent::Frame(frame)),
-                    Event::FoldReplaced(frame) => (output.deliver)(EndEvent::Replaced(frame)),
-                    Event::Storage { finding, .. } => output.storage(finding),
-                    Event::UncommittedTail { segment, tail } => {
-                        (output.deliver)(EndEvent::UncommittedTail(segment, tail));
+                    projection.project_recovered_suffix(
+                        end,
+                        read_failure.is_some(),
+                        &mut project,
+                    )?;
+                    let limit_before_failure = if let Some(failure) = read_failure {
+                        projection.stop.replace(failure)
+                    } else {
+                        None
+                    };
+                    let mut observation = projection.retained_observation(
+                        end,
+                        &mut projection.context.payload.clone(),
+                        output,
+                    )?;
+                    if output.work_from.is_none() {
+                        output.work_from = Some(projection.previous.as_ref().map_or_else(
+                            || projection.input.prefix.start(),
+                            |item| item.prefix.start(),
+                        ));
                     }
-                    Event::ItemFinding(item) => (output.deliver)(EndEvent::ItemFinding(item)),
-                    Event::SegmentRecoveryRefusal(refusal) => {
-                        (output.deliver)(EndEvent::SegmentRecoveryRefusal(refusal));
+                    if output.spent.is_none() {
+                        output.spent = Some(projection.context.work.credit().spent()?);
                     }
-
-                    _ => {}
+                    // The report can describe an earlier boundary after private replay.
+                    // Its input position still includes the in-flight bytes.
+                    if !terminal {
+                        observation.point.position = following.end();
+                    }
+                    // The recovered walk can hit its item limit inside the bytes
+                    // already received. The source failure still names its request.
+                    if let Some(limit) = limit_before_failure {
+                        observation.point.damage_before_failure = Some(limit);
+                    }
+                    Ok(Some(EndRecovery {
+                        finding: Some(RecoveryFinding::Recovered {
+                            opener,
+                            damage,
+                            resync,
+                        }),
+                        projection: Some(observation),
+                    }))
                 };
-                projection.resume(offset, damage, recovered, previous, &mut project)?;
-                for (start, bytes) in [
-                    (start, before),
-                    (failed.start(), failed_bytes),
-                    (following.start(), after),
-                ] {
-                    let skip = at.saturating_sub(start).min(bytes.len() as u64) as usize;
-                    projection.consume(&bytes[skip..], &mut project)?;
+                // A scan can expose several complete frames together, even
+                // inside a single lost item. Debit R11 for the entire recovered
+                // suffix before the first verification at that source boundary.
+                let mut work = self.context.work.clone();
+                if !work.openings_only
+                    && self.context.sealing.offers_keys()
+                    && !self.context.signatures.held_keys().is_empty()
+                {
+                    let mut openings = work.clone();
+                    openings.openings_only = true;
+                    let mut discard = |_| {};
+                    let mut scratch = EndOutput::at_point(end, &mut discard);
+                    scratch.declared = output.declared;
+                    let copy = super::Recovered {
+                        start: recovered.start,
+                        length: recovered.length,
+                        bytes: crate::v2::fields::copy_bytes(&recovered.bytes)?,
+                        past: recovered.past.clone(),
+                    };
+                    replay(&mut scratch, copy, openings)?;
+                    work.resume(scratch.spent.ok_or(ReadFailure::MissingContent)?)?;
                 }
-                projection.project_recovered_suffix(end, read_failure.is_some(), &mut project)?;
-                let limit_before_failure = if let Some(failure) = read_failure {
-                    projection.stop.replace(failure)
-                } else {
-                    None
-                };
-                let mut observation = projection.retained_observation(
-                    end,
-                    &mut projection.context.payload.clone(),
-                    output,
-                )?;
-                if output.work_from.is_none() {
-                    output.work_from = Some(projection.previous.as_ref().map_or_else(
-                        || projection.input.prefix.start(),
-                        |item| item.prefix.start(),
-                    ));
-                }
-                if output.spent.is_none() {
-                    output.spent = Some(projection.context.work.credit().spent()?);
-                }
-                // The report can describe an earlier boundary after private replay.
-                // Its input position still includes the in-flight bytes.
-                if !terminal {
-                    observation.point.position = following.end();
-                }
-                // The recovered walk can hit its item limit inside the bytes
-                // already received. The source failure still names its request.
-                if let Some(limit) = limit_before_failure {
-                    observation.point.damage_before_failure = Some(limit);
-                }
-                Ok(Some(EndRecovery {
-                    finding: Some(RecoveryFinding::Recovered {
-                        opener,
-                        damage,
-                        resync,
-                    }),
-                    projection: Some(observation),
-                }))
+                replay(output, recovered, work)
             }
         }
     }
@@ -384,7 +421,7 @@ impl Stream<'_> {
                 }
                 // P1 §6.7 step 4 charges the failing frame before the
                 // candidate, even if recovery discards that frame.
-                if !framed || provisional.is_some() {
+                if !framed {
                     let prior = held
                         .as_ref()
                         .filter(|f| f.link.effective_identifier.is_some());
@@ -399,11 +436,11 @@ impl Stream<'_> {
                             .transpose()?,
                     };
                     let payload = budget.payload_mode.checked(frame.check_payload_with(
-                        wire.payload,
+                        wire.payload.before_prefix(),
                         budget.payload,
                         &targets,
                     ))?;
-                    prepared = Some(PendingPayload::save(payload));
+                    prepared = Some(PendingPayload::deferred(payload));
                 }
                 framed
             } else if let Some(current) = item {
@@ -589,12 +626,28 @@ impl Stream<'_> {
             };
             let ordinal = *next_ordinal;
             if let (Some((link, malformed)), Some(frame)) = (provisional, envelope) {
+                // A passing witness waits for the preceding frame's
+                // decoded inner length and dictionary reservations.
+                let chain = scope.as_ref().ok_or(ReadFailure::MissingContent)?;
+                let ordinary = chain.chain.next_ordinary();
+                chain
+                    .content
+                    .position_payload(budget.payload, &chain.summaries, ordinary);
+                let targets = chain
+                    .direct
+                    .layered(chain.base_direct, ordinary)
+                    .with_spool(budget.payload_mode.spool());
+                let payload = budget.payload_mode.checked(frame.check_payload_with(
+                    frame.payload_wire(chain.registry),
+                    budget.payload,
+                    &targets,
+                ))?;
                 held = Some(HeldFrame {
                     malformed,
                     frame,
                     link,
                     extent,
-                    payload: prepared.ok_or(ReadFailure::MissingContent)?,
+                    payload: PendingPayload::save(payload),
                 });
             } else {
                 point.left_out += self.retain_end_item(

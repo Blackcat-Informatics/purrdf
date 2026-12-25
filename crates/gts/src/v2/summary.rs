@@ -107,6 +107,12 @@ pub(super) struct Intervals {
     source_ends: [u64; 6],
 }
 
+impl Intervals {
+    pub(super) const fn summary_window(&self, position: u64) -> std::ops::Range<u64> {
+        self.end..position
+    }
+}
+
 fn error(reason: MalformedReason, offset: usize) -> Working {
     WireError::new(reason, offset).into()
 }
@@ -123,12 +129,24 @@ fn error(reason: MalformedReason, offset: usize) -> Working {
 /// decoded length, then the payload in the order of its bytes. A code that a
 /// later registry assigns is [`Working::Later`].
 pub(super) fn check(
-    mut content: Fields<'_>,
+    content: Fields<'_>,
     payload: &[u8],
     position: u64,
     registry: NonZeroU64,
     intervals: &mut Intervals,
 ) -> Result<(), Working> {
+    let end = check_header(content, payload.len(), intervals.summary_window(position))?;
+    entries(payload, registry)?;
+    intervals.end = end;
+    Ok(())
+}
+
+/// P5-23a checks the interval and the decoded length before any entry.
+pub(super) fn check_header(
+    mut content: Fields<'_>,
+    length: usize,
+    window: std::ops::Range<u64>,
+) -> Result<u64, Working> {
     content.record(2)?;
     let at_first = content.offset();
     let first = content.uint()?;
@@ -139,21 +157,19 @@ pub(super) fn check(
     if count == 0 {
         return Err(error(MalformedReason::OutOfRange, at_count));
     }
-    let Some(room) = position.checked_sub(first) else {
+    let Some(room) = window.end.checked_sub(first) else {
         return Err(error(MalformedReason::OutOfRange, at_first));
     };
     if count > room {
         return Err(error(MalformedReason::OutOfRange, at_count));
     }
-    if first < intervals.end {
+    if first < window.start {
         return Err(error(MalformedReason::UnorderedOrRepeated, at_first));
     }
-    if payload.len() > PAYLOAD_LIMIT {
+    if length > PAYLOAD_LIMIT {
         return Err(error(MalformedReason::OutOfRange, 0));
     }
-    entries(payload, registry)?;
-    intervals.end = first + count;
-    Ok(())
+    Ok(first + count)
 }
 
 /// The interval of a `summary` content record.

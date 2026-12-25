@@ -70,7 +70,7 @@ pub(crate) use purrdf_core::vocab::rdf::LANG_STRING as RDF_LANG_STRING;
 /// Every variant is a refusal to write text that would mean something other than
 /// the value it was handed. None of them is a policy choice.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RenderError {
+pub enum RenderError {
     /// A blank node in an argument position is a non-distinguished variable, so
     /// it is free rather than ground and cannot be written as a constant.
     BlankNotGround {
@@ -460,17 +460,13 @@ fn is_langtag(tag: &str) -> bool {
 ///
 /// # Errors
 ///
-/// A human-readable reason when the text is not one canonical term. The reason
-/// is a diagnostic, not a parser position: this is a refusal to guess, and a
-/// caller repairs its own codec rather than reading a column number.
-pub(crate) fn decode_term(text: &str) -> Result<TermValue, String> {
-    decode_term_admitted(text, &WorkspaceCapability::resident())
-        .map(|value| {
-            value
-                .into_resident()
-                .expect("resident decoder has no bounded account")
-        })
-        .map_err(|error| error.to_string())
+/// Returns the original decoder refusal for malformed canonical terms.
+pub(crate) fn decode_term(text: &str) -> Result<TermValue, EvalError> {
+    decode_term_admitted(text, &WorkspaceCapability::resident()).map(|value| {
+        value
+            .into_resident()
+            .expect("resident decoder has no bounded account")
+    })
 }
 
 /// Decode with admission preceding every lexical, traversal and box allocation.

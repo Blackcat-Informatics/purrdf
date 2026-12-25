@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use purrdf_core::bytes::put_u64_le;
 use purrdf_core::{
     GlobalDictionary, PageFault, PageGeneration, PageId, PageMaterialization, PagePart,
-    PageProvider, PagedDataset, PagedFreezeError, PagedQueryError, PagedQueryLimits,
-    PagedQueryView, PartsCodecError,
+    PageProvider, PagedDataset, PagedFreezeError, PagedQueryLimits, PagedQueryView,
+    PartsCodecError,
 };
 use purrdf_gts::v2::{ReadCapacity, SignatureInputs};
 use purrdf_hash::Domain;
 use purrdf_hash::blake3;
+use purrdf_hash::hex::Digest32;
 use purrdf_lex::allocation::StorageError;
 
 use super::generation_two::{GtsV2DatasetError, read_scoped_rdf_dataset};
@@ -593,6 +594,66 @@ struct Segment {
     scopes: u64,
 }
 
+/// Evidence that a segment differs from the index used to open its set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentMismatch {
+    /// The segment size changed.
+    Length {
+        /// Indexed byte count.
+        expected: u64,
+        /// Observed byte count.
+        actual: u64,
+    },
+    /// A segment with the indexed length has different content.
+    Digest {
+        /// Indexed content digest.
+        expected: Digest32,
+        /// Observed content digest.
+        actual: Digest32,
+    },
+    /// The decoded blank node scopes differ from the index.
+    BlankScopes {
+        /// Indexed number of scopes.
+        expected: u64,
+        /// Decoded number of scopes.
+        actual: u64,
+    },
+}
+
+impl fmt::Display for SegmentMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Length { expected, actual } => write!(
+                f,
+                "segment length differs from the index: expected {expected} bytes, got {actual}"
+            ),
+            Self::Digest { expected, actual } => write!(
+                f,
+                "segment bytes differ from the bytes the index was built over: expected {expected}, got {actual}"
+            ),
+            Self::BlankScopes { expected, actual } => write!(
+                f,
+                "segment blank scope count differs from the index: expected {expected}, got {actual}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SegmentMismatch {}
+impl purrdf_hash::error::StructuredError for SegmentMismatch {
+    purrdf_hash::error_visit! {
+        Length { expected, actual } => "gts-segment-length" {
+            "expected" => ByteCount(u128::from(*expected)), "actual" => ByteCount(u128::from(*actual)),
+        },
+        Digest { expected, actual } => "gts-segment-digest" {
+            "expected" => Record(expected), "actual" => Record(actual),
+        },
+        BlankScopes { expected, actual } => "gts-segment-blank-scopes" {
+            "expected" => Unsigned(u128::from(*expected)), "actual" => Unsigned(u128::from(*actual)),
+        },
+    }
+}
+
 /// The page provider of one opened set.
 struct SegmentProvider {
     source: Arc<dyn SegmentSource>,
@@ -611,16 +672,6 @@ impl PageProvider for SegmentProvider {
     }
 
     fn materialize(&self, page: PageId) -> Result<PageMaterialization, PageFault> {
-        self.materialize_fallible(page)
-            .map_err(|error| match error {
-                PagedQueryError::InvalidData { message, .. } => {
-                    PageFault::invalid_data(page, message)
-                }
-                error => PageFault::provider(page, error.to_string()),
-            })
-    }
-
-    fn materialize_fallible(&self, page: PageId) -> Result<PageMaterialization, PagedQueryError> {
         let segment = usize::try_from(page.0)
             .ok()
             .and_then(|index| self.segments.get(index))
@@ -628,14 +679,26 @@ impl PageProvider for SegmentProvider {
         let bytes = self
             .source
             .segment(page.0)
-            .map_err(|cause| PagedQueryError::provider_read(page, cause))?;
-        if bytes.len() as u64 != segment.byte_len
-            || blake3::hash(&bytes).as_bytes() != &segment.digest
-        {
-            return Err(PagedQueryError::InvalidData {
+            .map_err(|cause| PageFault::provider_read(page, cause))?;
+        let actual = bytes.len() as u64;
+        if actual != segment.byte_len {
+            return Err(PageFault::invalid_native(
                 page,
-                message: "segment bytes differ from the bytes the index was built over".into(),
-            });
+                SegmentMismatch::Length {
+                    expected: segment.byte_len,
+                    actual,
+                },
+            ));
+        }
+        let actual = *blake3::hash(&bytes).as_bytes();
+        if actual != segment.digest {
+            return Err(PageFault::invalid_native(
+                page,
+                SegmentMismatch::Digest {
+                    expected: segment.digest.into(),
+                    actual: actual.into(),
+                },
+            ));
         }
         let (dataset, scopes) = read_scoped_rdf_dataset(
             &bytes,
@@ -643,12 +706,15 @@ impl PageProvider for SegmentProvider {
             &SignatureInputs::default(),
             segment.scope_base,
         )
-        .map_err(|cause| PagedQueryError::provider_native(page, cause))?;
+        .map_err(|cause| PageFault::provider_native(page, cause))?;
         if scopes != segment.scopes {
-            return Err(PagedQueryError::InvalidData {
+            return Err(PageFault::invalid_native(
                 page,
-                message: "segment blank scope count differs from the index".into(),
-            });
+                SegmentMismatch::BlankScopes {
+                    expected: segment.scopes,
+                    actual: scopes,
+                },
+            ));
         }
         Ok(PageMaterialization::new(
             dataset,

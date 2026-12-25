@@ -413,8 +413,11 @@ fn changed_materialization_metadata_is_invalid_data() {
         error,
         PagedQueryError::InvalidData {
             page: PageId(0),
-            ref message
-        } if message.contains("40") && message.contains("41")
+            cause: purrdf_core::PageDataError::Drift(purrdf_core::PageDrift::ByteCharge {
+                expected: 40,
+                actual: 41
+            })
+        }
     ));
     assert_eq!(evidence.requested_pages, vec![PageId(0)]);
     assert_eq!(evidence.consumed_pages, 0);

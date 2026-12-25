@@ -259,6 +259,32 @@ fn shared_rank_columns_validate_integer_values_without_renumbering() {
 }
 
 #[test]
+fn invalid_candidate_kind_keeps_the_original_read_name() {
+    let registry = mocks();
+    let depths = CandidateDepths::new([(iri("lexical"), 3), (iri("vector"), 1)]).unwrap();
+    let plan = plan_candidates(&[lexical_term()], &depths, &registry, &NoDepthStatistics).unwrap();
+    let mut bytes = plan.canonical_bytes();
+    assert_eq!(CandidatePlan::from_canonical_bytes(&bytes).unwrap(), plan);
+    let kind = b"candidate-union";
+    let offset = bytes
+        .windows(kind.len())
+        .position(|value| value == kind)
+        .unwrap();
+    bytes[offset] = b'X';
+    let error = CandidatePlan::from_canonical_bytes(&bytes).unwrap_err();
+    let reason = purrdf_testkit::error_capture::Capture::read(&error).child("reason");
+    assert_eq!(reason.code, "candidate-read-kind");
+    assert!(matches!(
+        reason.field("actual"),
+        purrdf_hash::error::ErrorValue::Text("Xandidate-union")
+    ));
+    assert!(matches!(
+        reason.field("expected"),
+        purrdf_hash::error::ErrorValue::Code("candidate-union")
+    ));
+}
+
+#[test]
 fn independent_depths_compile_and_run_identical_prefixes_under_both_schedules() {
     let registry = mocks();
     let depths = CandidateDepths::new([(iri("lexical"), 3), (iri("vector"), 1)]).unwrap();
@@ -838,6 +864,13 @@ fn an_actual_partial_native_failure_keeps_its_rank_and_healthy_sibling_evidence(
     assert_eq!(failed.rows_materialised, Some(1));
     assert_eq!(failed.rows_emitted, Some(1));
     assert!(!failed.receipt_verified && !failed.completed_prefix);
+    let error = failed.read_error.as_ref().expect("partial read refusal");
+    let reason = purrdf_testkit::error_capture::Capture::read(error).child("reason");
+    assert_eq!(reason.code, "ranked-stream-invocation");
+    assert!(matches!(
+        reason.child("cause").field("message"),
+        purrdf_hash::error::ErrorValue::Message("native candidate test producer refused")
+    ));
     assert!(matches!(
         failed.read_error,
         Some(ProtocolError::ReadFailed { rows_before: 1, .. })

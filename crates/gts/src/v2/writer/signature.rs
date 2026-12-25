@@ -394,6 +394,24 @@ impl<W: Write> SegmentWriter<W> {
     }
 }
 
+// P6-52. The algorithm and the width of each identifier are fixed,
+// so a composite list is ordered by the identifier bytes alone.
+pub(in crate::v2) fn order_composite<T>(
+    signers: &mut [T],
+    key: impl Fn(&T) -> Digest,
+) -> Result<(), SignatureWriteError> {
+    signers.sort_unstable_by_key(&key);
+    for pair in signers.windows(2) {
+        if key(&pair[0]) == key(&pair[1]) {
+            return Err(SignatureWriteError::DuplicateKey {
+                algorithm: COMPOSITE,
+                key_id: key(&pair[0]),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn prepare_signatures(
     keys: &[SigningKeyRef<'_>],
     header: &Digest,
@@ -407,15 +425,7 @@ fn prepare_signatures(
     for &key in keys {
         signers.push(Signer::from_key(key)?);
     }
-    signers.sort_unstable_by_key(|signer| signer.key_id);
-    for pair in signers.windows(2) {
-        if pair[0].key_id == pair[1].key_id {
-            return Err(SignatureWriteError::DuplicateKey {
-                algorithm: COMPOSITE,
-                key_id: pair[0].key_id,
-            });
-        }
-    }
+    order_composite(&mut signers, |signer| signer.key_id)?;
     let mut output = Buffer::default();
     head::write_head(&mut output, head::ARRAY, keys.len() as u64)?;
     for signer in &signers {

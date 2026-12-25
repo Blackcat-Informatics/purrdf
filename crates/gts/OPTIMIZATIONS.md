@@ -8,6 +8,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 
 ## Automatic
 
+- **Item refusals.** The reader and its lookahead keep the wire boundary,
+  refused byte length and item limit inline. Strict materialization and
+  state import expose these fields without rescanning the input.
+
 - `v2::AttachmentRead` retains visible file lines, reference evidence,
   verified blobs and clear unit indexes together. It maps a declaration
   to its first verified body. Only an index for that exact occurrence
@@ -718,14 +722,15 @@ to answer indexed graph and member queries.
 
 ## Trade-offs
 
-- A registry 3 read measures the nesting of the decoded payload of a frame of
-  a nesting type (bindings, suppressions, snapshots; a payload of terms is
-  walked too and gives the same result) larger than 1024
-  bytes with one structural walk before its content decoder walks it again.
-  A smaller payload cannot hold an item at depth 1025 and is not walked. The
-  second walk is kept so that the refusal follows the order of the content
-  decoder's own findings; a payload with no item at depth 1025 pays the extra
-  pass only.
+- For bindings, suppressions and snapshots larger than 1024 bytes, a
+  structural walk checks the decoded payload before the content decoder
+  reads it. Under a later registry the walk also covers CBOR grammars
+  where a future tag can interrupt decoding. At depth 1025 the decoder
+  judges only the preceding bytes, using the next term ID and summary
+  interval from the segment prefix. A broken link precludes the content
+  check. A forward read can repeat the structural walk when a witness
+  fails to heal the link. Binary payloads have no CBOR root and incur no
+  walk. Payloads of at most 1024 bytes cannot reach the refusal depth.
 - `read_with_limits` first drives the input through the streaming fold and then,
   if every ceiling holds, materializes the graph, so admission costs an extra
   pass over the input. Use `read` only for input you trust.
@@ -814,7 +819,13 @@ repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
   changed subject. When one boundary decides a held frame and the frame that
   heals it, the openings of both run before the signature checks of either,
   and a keys frame whose layout the new frame decides is delivered after those
-  debits. The payload decoding of a held sealed frame is charged to the
+  debits. A complete framing loss with both opening and signature keys
+  requires a preliminary walk of the bounded recovery window. The walk
+  charges openings in order and retains their outcomes in the projection
+  ledger. The reporting walk reuses those outcomes before checking signatures.
+  The preliminary walk holds direct payloads in memory to avoid appending
+  them twice to an archive spool.
+  The payload decoding of a held sealed frame is charged to the
   payload credit before the payload of the frame that heals it. A sealed frame
   opens only while content runs, and in a segment of a registry newer than the
   second the fold of a held frame can stop content on an enumeration that
@@ -828,6 +839,17 @@ repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
   held frame's fold stops content; it has no opening, so none of its debits
   depends on the stop. A segment of the first two registries has no
   enumeration to stop on.
+- Checked appends traverse Bundle members before writing to verify their
+  registries. When the read stops early, a structural pass from the first
+  opener checks declarations across P1 recovery windows. It uses the
+  default decoded total for recovery candidates, retains per-frame parity
+  limits and skips ordinary payload decoding. An incomplete Bundle check
+  prevents publication.
+- With `SignatureInputs::with_marks`, the whole reader orders byte targets by
+  their first covered segment and keeps a running maximum end. Each
+  segment needs one binary search over the intervals. Scope limits use
+  separate counters that reset at each opener. A marked frame still spends
+  its decoded bytes against the file total before any scope refusal.
 - While a complete loss is pending, each item boundary charges the recovery
   prefix to the live credit, before the events of the boundary, and a failed
   debit ends the live read at that stage. The live credit keeps a ledger of

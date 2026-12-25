@@ -13,6 +13,29 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   source text before the walk opens the next one. The work list holds eight
   entries inline and admits further storage through the allocation interface.
 
+- **Package verification.** Name maps retain only the first differing
+  key and its original values, including nested JSON. Forward losses use
+  the ledger's canonical order and retain the first unequal occurrence.
+
+- **Schema emission.** A failed package check retains both versions of
+  the first differing artifact, including absence. A rejected GraphQL
+  value retains its original JSON tree and codec direction. Inspect
+  these fields by reference to avoid another copy.
+
+- **Shape loading.** `LintReport::load_cause` borrows the original
+  refusal, including any nested query or declaration. The first call to
+  `load_error` formats and caches the message for the life of the report.
+  A rejected node expression reuses the owning term from its prefix
+  scope to identify the shape field alongside the original query.
+
+- **Schema import failures.** The JSON reader's refusal stays inline, with
+  its original byte offset and allocation cause. Only the first `detail()`
+  call retains a formatted string. Property import borrows the array items
+  and contained constants while it lowers cardinality. It retains the
+  original JSON pointer through array alternatives and embedded triples.
+  A refusal copies the rejected operands into admitted storage so inspection
+  can borrow them after the source document is released.
+
 - **Rule grouping.** The group guard probes Datalog partitions with the
   available predicate, subject and object bindings. Each input solution
   retains its inner mappings through the aggregate folds. Initial positive
@@ -92,7 +115,9 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   bytes. Verified import parses those bytes again and checks the package
   against a fresh emission. Standalone emitters borrow the source during
   validation and rendering. Only a successful package that needs the
-  source pays for a copy.
+  source pays for a copy. Catalog errors carry the JSON reader error and
+  byte offset inline. The four emitters borrow the original cause during
+  inspection. LinkML caches the catalog message on demand for `detail()`.
 - **Schema coverage memory.** `SchemaCompileRequest::with_coverage_memory_limit(bytes)`
   bounds the class/property coverage relation. The builder counts the cells and the
   provenance they hold from the facts alone, before it allocates any cell or row, and

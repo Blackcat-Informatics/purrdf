@@ -14,6 +14,9 @@ use crate::owl_dl::graph::changes::{
 use crate::owl_dl::proof::{DlProof, DlProofError, RefutationReplay, capture::Capture};
 
 mod branch;
+mod detail;
+pub use detail::CausalSupportDetail;
+pub(crate) use detail::Failure;
 mod schema;
 pub use schema::CausalSchema;
 mod syntax;
@@ -82,7 +85,12 @@ impl purrdf_hash::error::StructuredError for CausalSupportKind {
     }
 }
 
-pub(crate) fn support_error(run: usize, clash: usize, error: &slice::Error) -> DlProofError {
+pub(crate) fn support_error(
+    run: usize,
+    clash: usize,
+    merge: bool,
+    error: &slice::Error,
+) -> DlProofError {
     use crate::owl_dl::roles::LicenceError;
     let kind = match error {
         slice::Error::Storage(original)
@@ -107,9 +115,12 @@ pub(crate) fn support_error(run: usize, clash: usize, error: &slice::Error) -> D
     };
     DlProofError::CausalSupport {
         run: Some(run),
-        clash: Some(clash),
+        clash: (!merge).then_some(clash),
         kind,
-        detail: format!("{error:?}"),
+        detail: CausalSupportDetail(Failure::Support {
+            cause: *error,
+            merge: merge.then_some(clash),
+        }),
     }
 }
 

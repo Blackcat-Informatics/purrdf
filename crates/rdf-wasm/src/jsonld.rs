@@ -13,21 +13,23 @@ use wasm_bindgen::prelude::*;
 fn capture_error(error: host::ByteCaptureError, operation: Operation) -> JsValue {
     match error {
         host::ByteCaptureError::Host(error) => error,
-        host::ByteCaptureError::Length => operation::coded_error(
+        host::ByteCaptureError::Length => operation::coded_native_error(
             &format!(
                 "document {} buffer byte length exceeds the portable unsigned range",
                 operation.name()
             ),
             operation.byte_length_code(),
+            &error,
         ),
         host::ByteCaptureError::Limit { maximum, .. } => {
-            operation::native_diagnostic_to_js(purrdf_core::RdfDiagnostic::error(
+            let diagnostic = purrdf_core::RdfDiagnostic::error(
                 operation.input_limit_code(),
                 format!(
                     "document {} input exceeds {maximum} bytes",
                     operation.name()
                 ),
-            ))
+            );
+            operation::attach_native_fields(operation::native_diagnostic_to_js(diagnostic), &error)
         }
         host::ByteCaptureError::Storage(error) => operation::native_diagnostic_to_js(error.into()),
     }

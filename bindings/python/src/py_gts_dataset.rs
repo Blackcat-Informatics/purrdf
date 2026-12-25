@@ -30,7 +30,7 @@ use crate::py_gts::rdf_format;
 use crate::py_gts_view::PyGtsReadLimits;
 use crate::py_jsonld::{PyCompiledJsonLdContext, options_from_inputs, serialize_frozen};
 use crate::py_store::PyRdfFormat;
-use crate::py_store::presentation::native_error;
+use crate::py_store::presentation::{native_error, native_error_with_message};
 use crate::{RdfLookaside, canonical_flat_nquads, gts_write};
 
 /// A Python handle to a frozen [`crate::RdfDataset`].
@@ -145,9 +145,10 @@ impl PyRdfDataset {
         let inner = py
             .detach(move || {
                 crate::parse_dataset(&bytes, rdf_format(format).media_type(), base.as_deref())
-                    .map_err(|e| format!("parse error: {e}"))
             })
-            .map_err(PyValueError::new_err)?;
+            .map_err(|error| {
+                native_error_with_message(py, format!("parse error: {error}"), &error)
+            })?;
         Ok(Self {
             inner: inner.into(),
         })
@@ -164,7 +165,7 @@ impl PyRdfDataset {
             .map_err(|error| match error {
                 GtsDatasetReadError::Legacy(diagnostic)
                 | GtsDatasetReadError::GenerationTwo(diagnostic) => native_error(py, &diagnostic),
-                error => PyValueError::new_err(error.to_string()),
+                error => crate::py_gts::native_gts_error(error),
             })?;
         Ok(Self::from_frozen(dataset))
     }
@@ -229,7 +230,13 @@ impl PyRdfDataset {
             .detach(|| {
                 purrdf_columnar::project(self.inner.as_ref(), &purrdf_core::ContentStore::new())
             })
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| {
+                crate::py_store::presentation::with_native_error(
+                    py,
+                    PyValueError::new_err(error.to_string()),
+                    Some(&error),
+                )
+            })?;
         crate::py_gts_view::columnar_rows_dict(py, &projection)
     }
 
@@ -243,7 +250,13 @@ impl PyRdfDataset {
                     purrdf_columnar::Compression::Uncompressed,
                 )
             })
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            .map_err(|error| {
+                crate::py_store::presentation::with_native_error(
+                    py,
+                    PyValueError::new_err(error.to_string()),
+                    Some(&error),
+                )
+            })?;
         crate::py_gts_view::columnar_parquet_dict(py, &encoded.files)
     }
 
@@ -310,7 +323,7 @@ impl PyRdfDataset {
         let dataset = &self.inner;
         let bytes = py
             .detach(|| gts_write::to_gts(dataset.as_ref(), &RdfLookaside::default(), profile))
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(|error| native_error(py, &error))?;
         Ok(PyBytes::new(py, &bytes).unbind())
     }
 

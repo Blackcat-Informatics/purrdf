@@ -103,6 +103,12 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
+        file: "crates/gts/src/v2/state/guest/mod.rs",
+        name: "RELEASED_INTENTS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
         file: "crates/gts/src/v2/frame.rs",
         name: "BODY_BYTES",
         safety: Safety::NotCompiledIn,
@@ -456,6 +462,12 @@ pub const LEDGER: &[ThreadLocal] = &[
     ThreadLocal {
         file: "crates/sparql-eval/src/eval.rs",
         name: "LONE_VARIABLE_READ_COUNT",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/sparql-eval/src/eval.rs",
+        name: "FORK_OVER_EXISTS_ANSWERS_COUNT",
         safety: Safety::NotCompiledIn,
         reason: TEST_ONLY,
     },

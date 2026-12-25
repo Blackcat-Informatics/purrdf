@@ -326,6 +326,7 @@ enum Detail {
     Float32(u32),
     Float64(u64),
     Count { declared: usize, actual: usize },
+    Excess { declared: usize },
     Depth { limit: usize, attempted: u128 },
 }
 
@@ -333,6 +334,7 @@ impl StructuredError for Detail {
     purrdf_hash::error_visit! {
         Float32(bits) => "model-nonfinite-f32" { "value" => Value(ErrorValue::Float32Bits(*bits)) },
         Float64(bits) => "model-nonfinite-f64" { "value" => Value(ErrorValue::Float64Bits(*bits)) },
+        Excess{declared}=>"model-excess-members"{"declared"=>Unsigned(*declared as u128),"minimum"=>Unsigned(*declared as u128 + 1)},
         Count { declared, actual } => "model-member-count" { "declared" => Unsigned(*declared as u128), "actual" => Unsigned(*actual as u128) },
         Depth { limit, attempted } => "model-depth" { "limit" => Unsigned(*limit as u128), "attempted" => Unsigned(*attempted) },
     }
@@ -379,6 +381,29 @@ impl ModelError {
             path: path.capture(),
             kind: ModelErrorKind::Mismatch { expected },
         }
+    }
+
+    /// Validate the count at a compound value's closing boundary.
+    ///
+    /// # Errors
+    /// Returns the declared and observed member counts when they differ.
+    #[doc(hidden)]
+    pub fn check_count(
+        path: &ModelPath<'_>,
+        expected: &'static str,
+        members: Option<usize>,
+        actual: usize,
+    ) -> Result<(), Self> {
+        if let Some(declared) = members
+            && declared != actual
+        {
+            return Err(Self::detailed(
+                path,
+                expected,
+                Detail::Count { declared, actual },
+            ));
+        }
+        Ok(())
     }
 
     #[cold]

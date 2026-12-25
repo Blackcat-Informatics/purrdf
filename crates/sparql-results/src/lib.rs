@@ -120,7 +120,72 @@ impl purrdf_hash::error::StructuredError for SparqlResultsFormat {
     }
 }
 
+/// The caller's format token cannot select the requested results operation.
+#[derive(Debug)]
+pub enum ResultsFormatError {
+    /// No results format recognizes this exact caller input.
+    Unknown(String),
+    /// The format is recognized but has no reader.
+    NoReader {
+        /// Caller spelling, including whitespace.
+        token: String,
+        /// The resolved format.
+        format: SparqlResultsFormat,
+    },
+    /// Storage for the rejected token was refused.
+    Storage(purrdf_lex::allocation::StorageError),
+}
+
+impl std::fmt::Display for ResultsFormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown(name) => write!(
+                f,
+                "unknown SPARQL results format `{name}` (expected json/xml/csv/tsv or a SPARQL results media type)"
+            ),
+            Self::NoReader { token, .. } => write!(
+                f,
+                "parsing SPARQL results `{token}` is not supported (JSON/XML only)"
+            ),
+            Self::Storage(cause) => cause.fmt(f),
+        }
+    }
+}
+
+purrdf_hash::error_sources!(ResultsFormatError,patterns Self::Storage(cause)=>cause,);
+
+impl purrdf_hash::error::StructuredError for ResultsFormatError {
+    purrdf_hash::error_visit! {
+        Unknown(token) => "sparql-results-unknown-format" { "token" => Text(token) },
+        NoReader {token,format} => "sparql-results-no-reader" { "token" => Text(token), "format" => Record(format) },
+        Storage(cause) => "sparql-results-format-storage" { "cause" => Cause(cause) },
+    }
+}
+
+impl ResultsFormatError {
+    /// Report a recognized output format without an available reader.
+    /// Retain the storage refusal if the supplied token cannot be copied.
+    #[must_use]
+    pub fn no_reader(token: &str, format: SparqlResultsFormat) -> Self {
+        purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .string(token)
+            .map_or_else(Self::Storage, |token| Self::NoReader { token, format })
+    }
+}
+
 impl SparqlResultsFormat {
+    /// Resolve a required format with the same spellings as [`Self::from_name`].
+    ///
+    /// # Errors
+    /// Retain an unknown token verbatim or the storage failure capturing it.
+    pub fn require_name(name: &str) -> Result<Self, ResultsFormatError> {
+        Self::from_name(name).ok_or_else(|| {
+            purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+                .string(name)
+                .map_or_else(ResultsFormatError::Storage, ResultsFormatError::Unknown)
+        })
+    }
+
     /// Every format, in the order a server prefers them when a client accepts all four:
     /// JSON first, the default.
     pub const ALL: [Self; 4] = [Self::Json, Self::Xml, Self::Csv, Self::Tsv];

@@ -842,7 +842,7 @@ codecs, and re-serialized into N-Quads. That crossing is lossless by constructio
 **realized** drop is refused rather than recorded, because a lossily transcoded ontology is
 a different ontology and the verdict would be about that one.
 
-**Two things go to stdout, always.** The one-line verdict —
+The command writes the one-line verdict to standard output.
 
 ```text
 consistency true | false | unknown

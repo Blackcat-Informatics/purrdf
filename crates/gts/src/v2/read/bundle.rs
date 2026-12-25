@@ -738,7 +738,7 @@ struct Visited {
     outgoing: Vec<(Digest, ChildBody)>,
 }
 
-fn unopened_capacity(file: super::UnopenedFile<'_>) -> bool {
+fn unopened_capacity(file: &super::UnopenedFile<'_>) -> bool {
     file.finding.wire_fields().exceeds_capacity()
         || file
             .recovery
@@ -772,7 +772,7 @@ fn visit(
     let payload = match read {
         WholeFileRead::Unopened(file) => {
             apply_charge(file.charge, allowance)?;
-            tree.consequences.capacity_limited = unopened_capacity(file);
+            tree.consequences.capacity_limited = unopened_capacity(&file);
             if tree.consequences.capacity_limited {
                 admission = Admission::Capacity;
             }

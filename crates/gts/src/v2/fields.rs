@@ -89,6 +89,12 @@ impl purrdf_hash::error::StructuredError for WireError {
     }
 }
 
+impl purrdf_hash::error::StructuredError for MalformedReason {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        visitor.variant(self.code());
+    }
+}
+
 impl MalformedReason {
     pub(super) const fn code(self) -> &'static str {
         match self {
@@ -330,6 +336,28 @@ impl<'a> Fields<'a> {
                 MalformedReason::UnregisteredValue,
                 tag_offset,
             )),
+        }
+    }
+
+    /// P2-62 applies to an option tag in a verified content record or payload.
+    pub(super) fn content_present(
+        &mut self,
+        registry: NonZeroU64,
+    ) -> Result<bool, super::ContentError> {
+        match self.option_shape()? {
+            OptionShape::Absent => Ok(false),
+            OptionShape::Present => Ok(true),
+            OptionShape::Unknown { code, tag_offset }
+                if code != 0 && registry.get() > REGISTRY_VERSION =>
+            {
+                Err(super::ContentError::UnknownEnumeration {
+                    code,
+                    offset: tag_offset,
+                })
+            }
+            OptionShape::Unknown { tag_offset, .. } => {
+                Err(WireError::new(MalformedReason::UnregisteredValue, tag_offset).into())
+            }
         }
     }
 

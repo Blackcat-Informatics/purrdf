@@ -16,7 +16,7 @@ use std::fmt;
 use purrdf_core::xsd_regex::xpath::{Limits, Profile};
 use purrdf_sparql_algebra::Query;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Identity {
     #[default]
     Legacy,
@@ -32,7 +32,7 @@ enum Identity {
 /// The default is [`Self::LEGACY`], which preserves the compatibility law.
 /// Dated handles identify their exact Core, SPARQL and required XPath editions;
 /// no unknown date is mapped to a nearby edition or to the default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShaclProfile(Identity);
 
 /// The native roles added after the Recommendation. This list also bounds the
@@ -585,7 +585,7 @@ impl Request {
 /// AF rules, functions and targets, and draft node expressions retain their own
 /// role bindings. Choosing one of these roles audits pre-binding; declarations
 /// and extension applicability are checked by their respective shape parsers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum QueryPurpose {
     /// An `sh:sparql` SELECT constraint, with `$this` pre-bound.
@@ -664,7 +664,7 @@ impl QueryPurpose {
 }
 
 /// Why a query cannot be admitted under the selected pre-binding law.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum AdmissionReason {
     /// Contextual application algebra requires its dedicated preparation route.
@@ -696,7 +696,7 @@ impl purrdf_hash::error::StructuredError for AdmissionReason {
 }
 
 /// A structured query-admission failure, separate from a data violation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AdmissionRefusal {
     profile: ShaclProfile,
     purpose: QueryPurpose,

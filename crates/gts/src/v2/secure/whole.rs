@@ -129,7 +129,7 @@ pub(in crate::v2) fn observe_input<'input, 'policy>(
 
 fn incomplete_read(failure: &ReadFailure) -> bool {
     match failure {
-        ReadFailure::ItemCapacity(_) | ReadFailure::Generation(_) => true,
+        ReadFailure::ItemCapacity { .. } | ReadFailure::Generation(_) => true,
         ReadFailure::Framing(cause) => matches!(
             cause.kind(),
             purrdf_lex::cbor::DecodeErrorKind::Malformed(_)

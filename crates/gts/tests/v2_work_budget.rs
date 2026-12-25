@@ -332,6 +332,22 @@ fn inspect_bundle_work(mut observe: Option<&mut dyn FnMut(usize, BundleWorkField
             "{label}"
         );
         assert_eq!(stop.child, expected_child, "{label}");
+        let record = purrdf_testkit::error_capture::Capture::read(&stop);
+        if let Some(child) = expected_child {
+            assert!(
+                matches!(record.child("child").field("name"), purrdf_hash::error::ErrorValue::Bytes(digest) if digest == child.name)
+            );
+        } else {
+            assert!(matches!(
+                record.field("child"),
+                purrdf_hash::error::ErrorValue::Absent
+            ));
+        }
+        if let ReadStopped::Budget { stage, .. } = stop.stopped {
+            assert!(
+                matches!(record.child("stopped").field("stage"),purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(stage.code()))
+            );
+        }
         let stage = match &case["diagnostic_stage"] {
             json::Value::Null => case["stop"].as_array().unwrap()[2].as_u64(),
             present => {
@@ -991,6 +1007,45 @@ fn stop_stages(file: &SealedAndSigned, sealing: &SealingInputs) -> Vec<StageTag>
         }
     }
     stages
+}
+
+/// A scanned opener and all its following frames first appear inside one
+/// complete lost byte string. The later opening precedes the earlier
+/// signature only when the records first appear at the same boundary.
+#[test]
+fn a_recovered_segment_debits_all_openings_before_its_first_signature() {
+    use purrdf_gts::v2::SegmentWriter;
+    let mut source = SealedAndSigned::repeated();
+    let sealing = source.sealing();
+    let before_signature = (0..1 << 12)
+        .find(|&credit| {
+            source.forward(&[], credit, &sealing).stop == Some(StageTag::SignatureVerification)
+        })
+        .unwrap();
+    let mut prefix = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let at = prefix.len() as u64 + 3;
+    let mut body = SegmentWriter::append_resync(
+        Vec::new(),
+        at,
+        std::num::NonZeroUsize::MIN,
+        |bytes, opener| {
+            bytes.extend_from_slice(opener);
+            Ok(at + opener.len() as u64)
+        },
+    )
+    .unwrap()
+    .into_inner();
+    body.extend_from_slice(&source.wire);
+    cbor::head::write_bytes(&mut prefix, &body).unwrap();
+    assert_eq!(prefix.len() - body.len(), at as usize);
+    source.wire = prefix;
+    for cuts in [&[][..], &[at as usize, source.wire.len() - 1]] {
+        assert_eq!(
+            source.forward(cuts, before_signature, &sealing).stop,
+            Some(StageTag::SealedOpening)
+        );
+        assert_eq!(source.forward(cuts, 1 << 12, &sealing).stop, None);
+    }
 }
 
 /// A boundary that decides two frames makes the openings of both before the

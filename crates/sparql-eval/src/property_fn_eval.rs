@@ -1866,25 +1866,164 @@ impl FilterContext {
 /// as it would have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallReadRefusal {
-    /// The sentence naming what stands in the way.
-    reason: String,
+    issue: CallReadIssue,
 }
 
 impl CallReadRefusal {
+    const fn new(issue: CallReadIssue) -> Self {
+        Self { issue }
+    }
+
+    /// Retain the original read refusal and its buffers under the execution workspace.
+    ///
+    /// # Errors
+    /// Return the original size, admission or allocation refusal.
+    pub fn into_diagnostic_admitted(
+        self,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<crate::RetainedDiagnostic, EvalError> {
+        let mut frame = crate::workspace::LexicalFrame::new(workspace);
+        let column = match &self.issue {
+            CallReadIssue::Dropped { column, .. }
+            | CallReadIssue::Lost { column, .. }
+            | CallReadIssue::Unbound(column)
+            | CallReadIssue::NoCall(column) => column.capacity(),
+            CallReadIssue::Form(_) | CallReadIssue::Blocked(_) => 0,
+        };
+        frame.resize_live(column)?;
+        crate::RetainedDiagnostic::from_native(self, |_| "native-sparql-query-eval", frame)
+    }
+
     /// The refusal's sentence.
     #[must_use]
-    pub fn reason(&self) -> &str {
-        &self.reason
+    pub fn reason(&self) -> String {
+        self.issue.to_string()
     }
 }
 
 impl std::fmt::Display for CallReadRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.reason)
+        std::fmt::Display::fmt(&self.issue, f)
     }
 }
 
 impl std::error::Error for CallReadRefusal {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LostSource {
+    operator: &'static str,
+    detail: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CallReadIssue {
+    Form(&'static str),
+
+    Dropped {
+        column: String,
+        operator: LostSource,
+    },
+    Unbound(String),
+    Lost {
+        column: String,
+        operator: LostSource,
+    },
+    NoCall(String),
+    Blocked(Barrier),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Barrier {
+    Dataset { default: usize, named: usize },
+    NoProjection,
+    Offset(usize),
+    Node(&'static str),
+    Filter(LostSource),
+    Join(&'static str),
+    Bind,
+    Apply,
+}
+
+impl purrdf_hash::error::StructuredError for CallReadIssue {
+    purrdf_hash::error_visit! {
+        Form(form) => "call-read-form" {"form"=>Code(form)},
+        Dropped {column,operator} => "call-read-dropped" {"column"=>Text(column),"operator"=>Code(operator.operator),"detail"=>Text(operator.detail)},
+        Unbound(column) => "call-read-unbound" {"column"=>Text(column)},
+        Lost {column,operator} => "call-read-lost" {"column"=>Text(column),"operator"=>Code(operator.operator),"detail"=>Text(operator.detail)},
+        NoCall(column) => "call-read-no-call" {"column"=>Text(column)},
+        Blocked(cause) => "call-read-blocked" {"cause"=>Record(cause)},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Barrier {
+    purrdf_hash::error_visit! {
+        Dataset {default,named} => "call-read-dataset" {"default"=>Unsigned(*default as u128),"named"=>Unsigned(*named as u128)},
+        NoProjection => "call-read-no-projection" {},
+        Offset(start) => "call-read-offset" {"start"=>Unsigned(*start as u128)},
+        Node(kind) => "call-read-node" {"kind"=>Code(kind)},
+        Filter(reason) => "call-read-filter" {"reason"=>Code(reason.operator),"detail"=>Text(reason.detail)},
+        Join(kind) => "call-read-join" {"kind"=>Code(kind)},
+        Bind => "call-read-computed-bind" {},
+        Apply => "call-read-contextual-application" {},
+    }
+}
+
+impl std::fmt::Display for CallReadIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Form(_) => f.write_str(
+                "an on-demand call read is a SELECT over the default dataset; this is not a SELECT",
+            ),
+            Self::Dropped { column, operator } => {
+                write!(
+                    f,
+                    "its ?{column} column is bound by a call only beneath {}, which does not answer that call's values",
+                    operator.detail
+                )
+            }
+            Self::Unbound(column) => {
+                write!(
+                    f,
+                    "no pattern of the query binds a ?{column} column in its answer"
+                )
+            }
+            Self::Lost { column, operator } => {
+                write!(
+                    f,
+                    "its ?{column} column can take a value no property-function call emitted, through {}",
+                    operator.detail
+                )
+            }
+            Self::NoCall(column) => {
+                write!(
+                    f,
+                    "no property-function call binds its ?{column} column: every value it takes comes from a triple pattern, a path, VALUES or a SERVICE, none of which is a call that could be asked"
+                )
+            }
+            Self::Blocked(cause) => cause.fmt(f),
+        }
+    }
+}
+impl std::fmt::Display for Barrier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut blocked = |node: &dyn std::fmt::Display| {
+            write!(
+                f,
+                "an on-demand call read is one property-function call under projections, OFFSET-free LIMITs, variable-renaming BINDs and row-by-row FILTERs; this query has {node} there"
+            )
+        };
+        match self {
+            Self::Dataset {..}=>f.write_str("an on-demand call read is a SELECT over the default dataset; this is a query with a dataset clause"),
+            Self::NoProjection=>blocked(&"no projection"),
+            Self::Offset(_)=>blocked(&"an OFFSET"),
+            Self::Node(kind)=>blocked(&format_args!("{} {kind} node",if matches!(*kind,"OrderBy"|"Unfold") {"an"}else{"a"})),
+            Self::Filter(reason)=>blocked(&format_args!("a FILTER whose predicate {}",reason.detail)),
+            Self::Join(kind)=>blocked(&format_args!("a join of the call with another pattern (a {kind} node)")),
+            Self::Bind=>blocked(&"a computed BIND"),
+            Self::Apply=>blocked(&"a contextual application"),
+        }
+    }
+}
 
 /// What a `SELECT` query's answer is drawn from, as far as its property-function calls
 /// go: which of its calls every value of each projected column comes from, and whether
@@ -1987,9 +2126,9 @@ pub struct CallReadShape<'q> {
     columns: Vec<Provenance<'q>>,
     /// Variables a node dropped from the solutions while a call bound them, beside the
     /// operator that dropped them — so a column no call reaches names why.
-    dropped: Vec<(Variable, String)>,
+    dropped: Vec<(Variable, LostSource)>,
     /// The one call and its operators, or why the query is not that.
-    read: Result<OneCall<'q>, String>,
+    read: Result<OneCall<'q>, Barrier>,
 }
 
 /// One variable of a subtree's solutions, as [`CallReadShape`]'s walk derives it.
@@ -2006,7 +2145,7 @@ struct Provenance<'q> {
     sources: Vec<Alternative<'q>>,
     /// The operator that let it take a value no source emitted, where a call bound it
     /// below that operator.
-    lost: Option<String>,
+    lost: Option<LostSource>,
 }
 
 /// One alternative of a column's sources: calls, each beside the call variable that
@@ -2162,19 +2301,11 @@ impl<'q> ColumnSource<'q> {
 
 /// One call under the operators a read on demand passes rows through.
 #[derive(Clone, Debug)]
-struct OneCall<'q> {
+pub(crate) struct OneCall<'q> {
     /// The call.
     call: &'q PropertyFunctionCall,
     /// The operators above it, innermost first.
     operators: Vec<&'q GraphPattern>,
-}
-
-/// The words every refusal of a read on demand begins with.
-fn not_one_call(node: &str) -> String {
-    format!(
-        "an on-demand call read is one property-function call under projections, OFFSET-free \
-         LIMITs, variable-renaming BINDs and row-by-row FILTERs; this query has {node} there"
-    )
 }
 
 impl<'q> CallReadShape<'q> {
@@ -2188,20 +2319,21 @@ impl<'q> CallReadShape<'q> {
             pattern, dataset, ..
         } = query
         else {
-            return Err(CallReadRefusal {
-                reason: "an on-demand call read is a SELECT over the default dataset; this is \
-                         not a SELECT"
-                    .to_owned(),
-            });
+            let form = match query {
+                Query::Ask { .. } => "ask",
+                Query::Describe { .. } => "describe",
+                Query::Construct { .. } => "construct",
+                Query::Select { .. } => unreachable!("a SELECT passed the form check"),
+            };
+            return Err(CallReadRefusal::new(CallReadIssue::Form(form)));
         };
         let mut walk = ShapeWalk::over(pattern);
         let (columns, read) = walk.walk(pattern);
         let read = if !dataset.default.is_empty() || !dataset.named.is_empty() {
-            Err(
-                "an on-demand call read is a SELECT over the default dataset; this is a query \
-                 with a dataset clause"
-                    .to_owned(),
-            )
+            Err(Barrier::Dataset {
+                default: dataset.default.len(),
+                named: dataset.named.len(),
+            })
         } else {
             read.and_then(|read| {
                 if read
@@ -2211,7 +2343,7 @@ impl<'q> CallReadShape<'q> {
                 {
                     Ok(read)
                 } else {
-                    Err(not_one_call("no projection"))
+                    Err(Barrier::NoProjection)
                 }
             })
         };
@@ -2252,40 +2384,33 @@ impl<'q> CallReadShape<'q> {
     /// source of it — naming the operator that lets it take a value no call emitted
     /// where one is to blame, and otherwise saying that nothing binding it is a call.
     pub fn sources_of(&self, column: &str) -> Result<Vec<Vec<ColumnSource<'q>>>, CallReadRefusal> {
-        let refused = |reason: String| CallReadRefusal { reason };
         let Some(provenance) = self
             .columns
             .iter()
             .find(|provenance| provenance.name.as_str() == column)
         else {
-            return Err(refused(
-                match self
-                    .dropped
-                    .iter()
-                    .find(|(name, _)| name.as_str() == column)
-                {
-                    Some((_, operator)) => format!(
-                        "its ?{column} column is bound by a call only beneath {operator}, which \
-                         does not answer that call's values"
-                    ),
-                    None => {
-                        format!("no pattern of the query binds a ?{column} column in its answer")
-                    }
+            let issue = match self
+                .dropped
+                .iter()
+                .find(|(name, _)| name.as_str() == column)
+            {
+                Some((_, operator)) => CallReadIssue::Dropped {
+                    column: column.to_owned(),
+                    operator: *operator,
                 },
-            ));
+                None => CallReadIssue::Unbound(column.to_owned()),
+            };
+            return Err(CallReadRefusal::new(issue));
         };
         if provenance.sources.is_empty() {
-            return Err(refused(match &provenance.lost {
-                Some(operator) => format!(
-                    "its ?{column} column can take a value no property-function call emitted, \
-                     through {operator}"
-                ),
-                None => format!(
-                    "no property-function call binds its ?{column} column: every value it takes \
-                     comes from a triple pattern, a path, VALUES or a SERVICE, none of which is a \
-                     call that could be asked"
-                ),
-            }));
+            let issue = match provenance.lost {
+                Some(operator) => CallReadIssue::Lost {
+                    column: column.to_owned(),
+                    operator,
+                },
+                None => CallReadIssue::NoCall(column.to_owned()),
+            };
+            return Err(CallReadRefusal::new(issue));
         }
         Ok(provenance
             .sources
@@ -2309,12 +2434,13 @@ impl<'q> CallReadShape<'q> {
     /// (see the type's docs), a `FILTER` whose predicate cannot be evaluated row by row,
     /// or a call reached without a projection.
     pub fn read_on_demand(&self) -> Result<(), CallReadRefusal> {
+        self.one_call().map(|_| ())
+    }
+
+    pub(crate) fn one_call(&self) -> Result<&OneCall<'q>, CallReadRefusal> {
         self.read
             .as_ref()
-            .map(|_| ())
-            .map_err(|reason| CallReadRefusal {
-                reason: reason.clone(),
-            })
+            .map_err(|reason| CallReadRefusal::new(CallReadIssue::Blocked(*reason)))
     }
 
     /// The `index`-th call as the source of a column carried by its `variable`, with
@@ -2691,7 +2817,7 @@ struct ShapeWalk<'q> {
     /// variable a sub-`SELECT` between does not project renamed (see [`Self::fresh`]).
     graphs: Vec<NamedNodePattern>,
     /// Variables dropped beneath an operator that does not answer them.
-    dropped: Vec<(Variable, String)>,
+    dropped: Vec<(Variable, LostSource)>,
     /// Every variable the query writes, and every one [`Self::fresh`] minted.
     taken: crate::DetHashSet<Variable>,
 }
@@ -2741,7 +2867,7 @@ impl<'q> ShapeWalk<'q> {
     fn walk(
         &mut self,
         pattern: &'q GraphPattern,
-    ) -> (Vec<Provenance<'q>>, Result<OneCall<'q>, String>) {
+    ) -> (Vec<Provenance<'q>>, Result<OneCall<'q>, Barrier>) {
         let mut frames: Vec<WalkFrame<'q>> = vec![WalkFrame::Enter(pattern)];
         let mut results: Vec<Walked<'q>> = Vec::new();
         while let Some(frame) = frames.pop() {
@@ -2960,10 +3086,7 @@ impl<'q> ShapeWalk<'q> {
                         lost: None,
                     })
                     .collect();
-                results.push((
-                    columns,
-                    Err(not_one_call(&format!("a {} node", node_kind(pattern)))),
-                ));
+                results.push((columns, Err(Barrier::Node(node_kind(pattern)))));
             }
         }
     }
@@ -3002,7 +3125,7 @@ impl<'q> ShapeWalk<'q> {
                 let read = if start == 0 {
                     extended(read, pattern)
                 } else {
-                    Err(not_one_call("an OFFSET"))
+                    Err(Barrier::Offset(start))
                 };
                 (columns, read)
             }
@@ -3010,20 +3133,17 @@ impl<'q> ShapeWalk<'q> {
                 let (columns, read) = pop_result(results);
                 let read = match filter_reads_row_by_row(expr) {
                     Ok(()) => extended(read, pattern),
-                    Err(why) => Err(not_one_call(&format!("a FILTER whose predicate {why}"))),
+                    Err(why) => Err(Barrier::Filter(why)),
                 };
                 (columns, read)
             }
             Resume::Named { pattern } => {
                 let (columns, _) = pop_result(results);
-                (
-                    columns,
-                    Err(not_one_call(&format!("a {} node", node_kind(pattern)))),
-                )
+                (columns, Err(Barrier::Node(node_kind(pattern))))
             }
             Resume::OrderBy => {
                 let (columns, _) = pop_result(results);
-                (columns, Err(not_one_call("an OrderBy node")))
+                (columns, Err(Barrier::Node("OrderBy")))
             }
             Resume::Extend {
                 pattern,
@@ -3054,9 +3174,12 @@ impl<'q> ShapeWalk<'q> {
                             name: variable.clone(),
                             always: false,
                             sources: Vec::new(),
-                            lost: Some(COMPUTED.to_owned()),
+                            lost: Some(LostSource {
+                                operator: "computed",
+                                detail: COMPUTED,
+                            }),
                         }),
-                        Err(not_one_call("a computed BIND")),
+                        Err(Barrier::Bind),
                     ),
                 };
                 match column {
@@ -3113,14 +3236,14 @@ impl<'q> ShapeWalk<'q> {
                 } else {
                     conjunction(left_columns, right_columns)
                 };
-                (columns, Err(not_one_call("a contextual application")))
+                (columns, Err(Barrier::Apply))
             }
             Resume::LeftJoin => {
                 let (right_columns, _) = pop_result(results);
                 let (left_columns, _) = pop_result(results);
                 (
                     optional(left_columns, right_columns),
-                    Err(not_one_call("a LeftJoin node")),
+                    Err(Barrier::Node("LeftJoin")),
                 )
             }
             Resume::Minus => {
@@ -3137,13 +3260,22 @@ impl<'q> ShapeWalk<'q> {
                         .find(|column| column.name == right.name)
                     {
                         Some(left) if left.sources.is_empty() => {
-                            left.lost.get_or_insert_with(|| MINUS.to_owned());
+                            left.lost.get_or_insert(LostSource {
+                                operator: "minus",
+                                detail: MINUS,
+                            });
                         }
                         Some(_) => {}
-                        None => self.dropped.push((right.name.clone(), MINUS.to_owned())),
+                        None => self.dropped.push((
+                            right.name.clone(),
+                            LostSource {
+                                operator: "minus",
+                                detail: MINUS,
+                            },
+                        )),
                     }
                 }
-                (left_columns, Err(not_one_call("a Minus node")))
+                (left_columns, Err(Barrier::Node("Minus")))
             }
             // The pairwise merge, folded over the arms in order — the merge the
             // left-nested binary chain applied, the first arm's columns as they are.
@@ -3156,10 +3288,7 @@ impl<'q> ShapeWalk<'q> {
                         Some(before) => union(before, arm_columns),
                     });
                 }
-                (
-                    columns.unwrap_or_default(),
-                    Err(not_one_call("a Union node")),
-                )
+                (columns.unwrap_or_default(), Err(Barrier::Node("Union")))
             }
             Resume::Graph { name } => {
                 let (mut columns, _) = pop_result(results);
@@ -3171,18 +3300,24 @@ impl<'q> ShapeWalk<'q> {
                         // value the inner pattern's calls emitted is still one of theirs.
                         Some(column) => {
                             if column.sources.is_empty() {
-                                column.lost.get_or_insert_with(|| GRAPH.to_owned());
+                                column.lost.get_or_insert(LostSource {
+                                    operator: "graph",
+                                    detail: GRAPH,
+                                });
                             }
                         }
                         None => columns.push(Provenance {
                             name: variable.clone(),
                             always: true,
                             sources: Vec::new(),
-                            lost: Some(GRAPH.to_owned()),
+                            lost: Some(LostSource {
+                                operator: "graph",
+                                detail: GRAPH,
+                            }),
                         }),
                     }
                 }
-                (columns, Err(not_one_call("a Graph node")))
+                (columns, Err(Barrier::Node("Graph")))
             }
             Resume::Group {
                 variables,
@@ -3201,11 +3336,14 @@ impl<'q> ShapeWalk<'q> {
                             name: variable.clone(),
                             always: false,
                             sources: Vec::new(),
-                            lost: Some("an aggregate".to_owned()),
+                            lost: Some(LostSource {
+                                operator: "aggregate",
+                                detail: "an aggregate",
+                            }),
                         },
                     );
                 }
-                (columns, Err(not_one_call("a Group node")))
+                (columns, Err(Barrier::Node("Group")))
             }
             Resume::Unfold { element, companion } => {
                 let (mut columns, _) = pop_result(results);
@@ -3216,11 +3354,14 @@ impl<'q> ShapeWalk<'q> {
                             name: variable.clone(),
                             always: false,
                             sources: Vec::new(),
-                            lost: Some("an UNFOLD".to_owned()),
+                            lost: Some(LostSource {
+                                operator: "unfold",
+                                detail: "an UNFOLD",
+                            }),
                         },
                     );
                 }
-                (columns, Err(not_one_call("an Unfold node")))
+                (columns, Err(Barrier::Node("Unfold")))
             }
         };
         results.push(walked);
@@ -3229,7 +3370,7 @@ impl<'q> ShapeWalk<'q> {
 
 /// What the walk of one node yields: its variables' sources, and the one call it is
 /// with the operators above it, or the refusal.
-type Walked<'q> = (Vec<Provenance<'q>>, Result<OneCall<'q>, String>);
+type Walked<'q> = (Vec<Provenance<'q>>, Result<OneCall<'q>, Barrier>);
 
 /// One frame of [`ShapeWalk::walk`]'s stack: a node still to be entered, or a node
 /// whose operands are being walked.
@@ -3390,24 +3531,21 @@ fn lateral_atoms<'q>(
 fn join_read<'q>(
     pattern: &'q GraphPattern,
     left: &GraphPattern,
-    right_read: Result<OneCall<'q>, String>,
-) -> Result<OneCall<'q>, String> {
+    right_read: Result<OneCall<'q>, Barrier>,
+) -> Result<OneCall<'q>, Barrier> {
     if matches!(left, GraphPattern::Bgp { patterns } if patterns.is_empty()) {
         right_read
     } else {
-        Err(not_one_call(&format!(
-            "a join of the call with another pattern (a {} node)",
-            node_kind(pattern)
-        )))
+        Err(Barrier::Join(node_kind(pattern)))
     }
 }
 
 /// `read` with `operator` above it, where the operator passes rows through a read on
 /// demand.
 fn extended<'q>(
-    read: Result<OneCall<'q>, String>,
+    read: Result<OneCall<'q>, Barrier>,
     operator: &'q GraphPattern,
-) -> Result<OneCall<'q>, String> {
+) -> Result<OneCall<'q>, Barrier> {
     read.map(|mut read| {
         read.operators.push(operator);
         read
@@ -3489,10 +3627,10 @@ fn conjunction<'q>(left: Vec<Provenance<'q>>, right: Vec<Provenance<'q>>) -> Vec
                 let lost = if sources.is_empty()
                     && (!left.sources.is_empty() || !right.sources.is_empty())
                 {
-                    Some(
-                        "a join whose sides can each leave it unbound where the other binds it"
-                            .to_owned(),
-                    )
+                    Some(LostSource {
+                        operator: "join",
+                        detail: "a join whose sides can each leave it unbound where the other binds it",
+                    })
                 } else {
                     None
                 };
@@ -3521,14 +3659,20 @@ fn optional<'q>(left: Vec<Provenance<'q>>, right: Vec<Provenance<'q>>) -> Vec<Pr
             // The required side always binds it, so its value is always that side's.
             Some(left) if left.always => {
                 if left.sources.is_empty() && !right.sources.is_empty() {
-                    left.lost.get_or_insert_with(|| OPTIONAL.to_owned());
+                    left.lost.get_or_insert(LostSource {
+                        operator: "optional",
+                        detail: OPTIONAL,
+                    });
                 }
             }
             // Either side may supply it.
             Some(left) => {
                 let sources = either_holds(&left.sources, &right.sources);
                 if sources.is_empty() && (!left.sources.is_empty() || !right.sources.is_empty()) {
-                    left.lost = Some(OPTIONAL.to_owned());
+                    left.lost = Some(LostSource {
+                        operator: "optional",
+                        detail: OPTIONAL,
+                    });
                 }
                 left.sources = sources;
             }
@@ -3565,7 +3709,10 @@ fn union<'q>(left: Vec<Provenance<'q>>, right: Vec<Provenance<'q>>) -> Vec<Prove
             Some(left) => {
                 let sources = either_holds(&left.sources, &right.sources);
                 if sources.is_empty() && (!left.sources.is_empty() || !right.sources.is_empty()) {
-                    left.lost = Some(UNION.to_owned());
+                    left.lost = Some(LostSource {
+                        operator: "union",
+                        detail: UNION,
+                    });
                 }
                 left.sources = sources;
                 left.always &= right.always;
@@ -3590,7 +3737,7 @@ fn union<'q>(left: Vec<Provenance<'q>>, right: Vec<Provenance<'q>>) -> Vec<Prove
 /// before its arguments), every part read whole before the part after it. The parts
 /// still to be read are kept on a work list, pushed reversed so they come off in that
 /// order, and a predicate of any depth is read without a machine-stack frame per level.
-fn filter_reads_row_by_row(expr: &Expression) -> Result<(), &'static str> {
+fn filter_reads_row_by_row(expr: &Expression) -> Result<(), LostSource> {
     use crate::governor::soundness::{ExpressionPart, visit_expression_parts};
 
     /// One part still to be read.
@@ -3615,10 +3762,23 @@ fn filter_reads_row_by_row(expr: &Expression) -> Result<(), &'static str> {
                 });
                 pending[first..].reverse();
             }
-            Part::Exists => return Err("embeds EXISTS"),
-            Part::Call(Function::Custom(_)) => return Err("calls a custom function"),
+            Part::Exists => {
+                return Err(LostSource {
+                    operator: "exists",
+                    detail: "embeds EXISTS",
+                });
+            }
+            Part::Call(Function::Custom(_)) => {
+                return Err(LostSource {
+                    operator: "custom-function",
+                    detail: "calls a custom function",
+                });
+            }
             Part::Call(function) if crate::parallel::function_is_builtin_stateful(function) => {
-                return Err("calls a builtin that draws per-query state");
+                return Err(LostSource {
+                    operator: "query-state",
+                    detail: "calls a builtin that draws per-query state",
+                });
             }
             Part::Call(_) => {}
         }
@@ -3627,12 +3787,31 @@ fn filter_reads_row_by_row(expr: &Expression) -> Result<(), &'static str> {
 }
 
 /// The variant name of `pattern`, for a refusal that names the node in the way.
-fn node_kind(pattern: &GraphPattern) -> String {
-    let name = format!("{pattern:?}");
-    name.split([' ', '(', '{'])
-        .next()
-        .unwrap_or("an operator")
-        .to_owned()
+const fn node_kind(pattern: &GraphPattern) -> &'static str {
+    match pattern {
+        GraphPattern::Bgp { .. } => "Bgp",
+        GraphPattern::Path { .. } => "Path",
+        GraphPattern::Join { .. } => "Join",
+        GraphPattern::LeftJoin { .. } => "LeftJoin",
+        GraphPattern::Lateral { .. } => "Lateral",
+        GraphPattern::Filter { .. } => "Filter",
+        GraphPattern::Union { .. } => "Union",
+        GraphPattern::Graph { .. } => "Graph",
+        GraphPattern::Extend { .. } => "Extend",
+        GraphPattern::Minus { .. } => "Minus",
+        GraphPattern::Service { .. } => "Service",
+        GraphPattern::Values { .. } => "Values",
+        GraphPattern::OrderBy { .. } => "OrderBy",
+        GraphPattern::Project { .. } => "Project",
+        GraphPattern::ProjectStar { .. } => "ProjectStar",
+        GraphPattern::Distinct { .. } => "Distinct",
+        GraphPattern::Reduced { .. } => "Reduced",
+        GraphPattern::Slice { .. } => "Slice",
+        GraphPattern::Group { .. } => "Group",
+        GraphPattern::PropertyFunction(_) => "PropertyFunction",
+        GraphPattern::Unfold { .. } => "Unfold",
+        GraphPattern::Apply { .. } => "Apply",
+    }
 }
 
 /// Record every variable `term` binds as a call variable read by itself, once, in
@@ -3686,17 +3865,13 @@ fn call_variables<'q>(
 /// The shape's refusal, and every failure the governed lane raises before the
 /// invocation's first row.
 pub(crate) fn open_call_cursor<'query>(
-    shape: &CallReadShape<'_>,
+    read: &OneCall<'_>,
     registry: &crate::property_fn::PropertyFunctionRegistry<'query>,
     filtering: FilterContext,
     candidate_scope: Option<&dyn crate::CandidateScope>,
     workspace: &crate::WorkspaceCapability,
     geo: &purrdf_geo_kernel::GeoProfile,
 ) -> Result<CallCursor<'query>, EvalError> {
-    let read = shape
-        .read
-        .as_ref()
-        .map_err(|reason| EvalError::unsupported(reason.clone()))?;
     let call = read.call;
     let relation = registry.resolve(&call.iri).ok_or_else(|| {
         crate::error::NativeDiagnostic::error(
@@ -4495,7 +4670,7 @@ fn reaches_with_memory(
 
 impl purrdf_hash::error::StructuredError for CallReadRefusal {
     purrdf_hash::error_visit! {
-        @record self { reason } => "call-read-refusal" { "reason" => Message(&self.reason) }
+        @record self { issue } => "call-read-refusal" { "issue"=>Record(&self.issue) }
     }
 }
 
@@ -6196,7 +6371,7 @@ mod tests {
                         })
                         .collect::<Vec<_>>()
                 })
-                .map_err(|refusal| refusal.reason().to_owned())
+                .map_err(|refusal| refusal.reason())
         };
         assert_eq!(sources(&plain, "c"), Ok(vec![vec!["c".to_owned()]]));
 
@@ -6244,7 +6419,7 @@ mod tests {
                 .expect("a SELECT")
                 .sources_of(column)
                 .map(|alternatives| alternatives.iter().map(Vec::len).collect::<Vec<_>>())
-                .map_err(|refusal| refusal.reason().to_owned())
+                .map_err(|refusal| refusal.reason())
         };
         // A plain key and a renaming condition keep the call.
         for query in [
@@ -6522,10 +6697,10 @@ mod walk_tests {
     };
 
     use super::{
-        Arg, COMPUTED, CallContext, Enclosing, OneCall, Provenance, ShapeWalk, arg_value,
-        bind_column, call_variables, compile_arg, conjunction, extended, filter_reads_row_by_row,
-        join_read, lateral_atoms, node_kind, not_one_call, optional, slot_for, triple_is_ground,
-        unify_term, union, unobserved_positions,
+        Arg, Barrier, COMPUTED, CallContext, Enclosing, LostSource, OneCall, Provenance, ShapeWalk,
+        arg_value, bind_column, call_variables, compile_arg, conjunction, extended,
+        filter_reads_row_by_row, join_read, lateral_atoms, node_kind, optional, slot_for,
+        triple_is_ground, unify_term, union, unobserved_positions,
     };
     use crate::DetHashMap;
     use crate::error::EvalError;
@@ -6734,18 +6909,27 @@ mod walk_tests {
         }
     }
 
-    fn reference_filter_reads_row_by_row(expr: &Expression) -> Result<(), &'static str> {
+    fn reference_filter_reads_row_by_row(expr: &Expression) -> Result<(), LostSource> {
         use crate::governor::soundness::{ExpressionPart, visit_expression_parts};
-        let mut refused: Result<(), &'static str> = Ok(());
+        let mut refused: Result<(), LostSource> = Ok(());
         visit_expression_parts(expr, &mut |part| {
             refused = match part {
                 ExpressionPart::Sub(sub) => reference_filter_reads_row_by_row(sub),
-                ExpressionPart::Exists(_) => Err("embeds EXISTS"),
-                ExpressionPart::Call(Function::Custom(_)) => Err("calls a custom function"),
+                ExpressionPart::Exists(_) => Err(LostSource {
+                    operator: "exists",
+                    detail: "embeds EXISTS",
+                }),
+                ExpressionPart::Call(Function::Custom(_)) => Err(LostSource {
+                    operator: "custom-function",
+                    detail: "calls a custom function",
+                }),
                 ExpressionPart::Call(function)
                     if crate::parallel::function_is_builtin_stateful(function) =>
                 {
-                    Err("calls a builtin that draws per-query state")
+                    Err(LostSource {
+                        operator: "query-state",
+                        detail: "calls a builtin that draws per-query state",
+                    })
                 }
                 ExpressionPart::Call(_) => Ok(()),
             };
@@ -6783,7 +6967,7 @@ mod walk_tests {
         fn reference_walk(
             &mut self,
             pattern: &'q GraphPattern,
-        ) -> (Vec<Provenance<'q>>, Result<OneCall<'q>, String>) {
+        ) -> (Vec<Provenance<'q>>, Result<OneCall<'q>, Barrier>) {
             match pattern {
                 GraphPattern::PropertyFunction(call) => {
                     let index = self.calls.len();
@@ -6863,7 +7047,7 @@ mod walk_tests {
                     let read = if *start == 0 {
                         extended(read, pattern)
                     } else {
-                        Err(not_one_call("an OFFSET"))
+                        Err(Barrier::Offset(*start))
                     };
                     (columns, read)
                 }
@@ -6871,20 +7055,17 @@ mod walk_tests {
                     let (columns, read) = self.reference_walk(inner);
                     let read = match filter_reads_row_by_row(expr) {
                         Ok(()) => extended(read, pattern),
-                        Err(why) => Err(not_one_call(&format!("a FILTER whose predicate {why}"))),
+                        Err(why) => Err(Barrier::Filter(why)),
                     };
                     (columns, read)
                 }
                 GraphPattern::Distinct { inner } | GraphPattern::Reduced { inner } => {
                     let (columns, _) = self.reference_walk(inner);
-                    (
-                        columns,
-                        Err(not_one_call(&format!("a {} node", node_kind(pattern)))),
-                    )
+                    (columns, Err(Barrier::Node(node_kind(pattern))))
                 }
                 GraphPattern::OrderBy { inner, .. } => {
                     let (columns, _) = self.reference_walk(inner);
-                    (columns, Err(not_one_call("an OrderBy node")))
+                    (columns, Err(Barrier::Node("OrderBy")))
                 }
                 GraphPattern::Extend {
                     inner,
@@ -6908,9 +7089,12 @@ mod walk_tests {
                                 name: variable.clone(),
                                 always: false,
                                 sources: Vec::new(),
-                                lost: Some(COMPUTED.to_owned()),
+                                lost: Some(LostSource {
+                                    operator: "computed",
+                                    detail: COMPUTED,
+                                }),
                             }),
-                            Err(not_one_call("a computed BIND")),
+                            Err(Barrier::Bind),
                         ),
                     };
                     match column {
@@ -6937,7 +7121,7 @@ mod walk_tests {
                     } else {
                         conjunction(left_columns, right_columns)
                     };
-                    (columns, Err(not_one_call("a contextual application")))
+                    (columns, Err(Barrier::Apply))
                 }
                 GraphPattern::Lateral { left, right } => {
                     let (left_columns, _) = self.reference_walk(left);
@@ -6955,7 +7139,7 @@ mod walk_tests {
                     let (right_columns, _) = self.reference_walk(right);
                     (
                         optional(left_columns, right_columns),
-                        Err(not_one_call("a LeftJoin node")),
+                        Err(Barrier::Node("LeftJoin")),
                     )
                 }
                 GraphPattern::Minus { left, right } => {
@@ -6972,13 +7156,22 @@ mod walk_tests {
                             .find(|column| column.name == right.name)
                         {
                             Some(left) if left.sources.is_empty() => {
-                                left.lost.get_or_insert_with(|| MINUS.to_owned());
+                                left.lost.get_or_insert(LostSource {
+                                    operator: "minus",
+                                    detail: MINUS,
+                                });
                             }
                             Some(_) => {}
-                            None => self.dropped.push((right.name.clone(), MINUS.to_owned())),
+                            None => self.dropped.push((
+                                right.name.clone(),
+                                LostSource {
+                                    operator: "minus",
+                                    detail: MINUS,
+                                },
+                            )),
                         }
                     }
-                    (left_columns, Err(not_one_call("a Minus node")))
+                    (left_columns, Err(Barrier::Node("Minus")))
                 }
                 GraphPattern::Union { arms } => {
                     let mut columns: Option<Vec<Provenance<'q>>> = None;
@@ -6989,10 +7182,7 @@ mod walk_tests {
                             Some(before) => union(before, arm_columns),
                         });
                     }
-                    (
-                        columns.unwrap_or_default(),
-                        Err(not_one_call("a Union node")),
-                    )
+                    (columns.unwrap_or_default(), Err(Barrier::Node("Union")))
                 }
                 GraphPattern::Graph { name, inner } => {
                     self.graphs.push(name.clone());
@@ -7003,18 +7193,24 @@ mod walk_tests {
                         match columns.iter_mut().find(|column| column.name == *variable) {
                             Some(column) => {
                                 if column.sources.is_empty() {
-                                    column.lost.get_or_insert_with(|| GRAPH.to_owned());
+                                    column.lost.get_or_insert(LostSource {
+                                        operator: "graph",
+                                        detail: GRAPH,
+                                    });
                                 }
                             }
                             None => columns.push(Provenance {
                                 name: variable.clone(),
                                 always: true,
                                 sources: Vec::new(),
-                                lost: Some(GRAPH.to_owned()),
+                                lost: Some(LostSource {
+                                    operator: "graph",
+                                    detail: GRAPH,
+                                }),
                             }),
                         }
                     }
-                    (columns, Err(not_one_call("a Graph node")))
+                    (columns, Err(Barrier::Node("Graph")))
                 }
                 GraphPattern::Group {
                     inner,
@@ -7034,11 +7230,14 @@ mod walk_tests {
                                 name: variable.clone(),
                                 always: false,
                                 sources: Vec::new(),
-                                lost: Some("an aggregate".to_owned()),
+                                lost: Some(LostSource {
+                                    operator: "aggregate",
+                                    detail: "an aggregate",
+                                }),
                             },
                         );
                     }
-                    (columns, Err(not_one_call("a Group node")))
+                    (columns, Err(Barrier::Node("Group")))
                 }
                 GraphPattern::Unfold {
                     inner,
@@ -7054,11 +7253,14 @@ mod walk_tests {
                                 name: variable.clone(),
                                 always: false,
                                 sources: Vec::new(),
-                                lost: Some("an UNFOLD".to_owned()),
+                                lost: Some(LostSource {
+                                    operator: "unfold",
+                                    detail: "an UNFOLD",
+                                }),
                             },
                         );
                     }
-                    (columns, Err(not_one_call("an Unfold node")))
+                    (columns, Err(Barrier::Node("Unfold")))
                 }
                 GraphPattern::Bgp { .. }
                 | GraphPattern::Path { .. }
@@ -7078,10 +7280,7 @@ mod walk_tests {
                             lost: None,
                         })
                         .collect();
-                    (
-                        columns,
-                        Err(not_one_call(&format!("a {} node", node_kind(pattern)))),
-                    )
+                    (columns, Err(Barrier::Node(node_kind(pattern))))
                 }
             }
         }
@@ -7716,7 +7915,13 @@ mod walk_tests {
         })
         .expect("spawn");
         assert_eq!(atoms, DEPTH + 1);
-        assert_eq!(embedded, Err("embeds EXISTS"));
+        assert_eq!(
+            embedded,
+            Err(LostSource {
+                operator: "exists",
+                detail: "embeds EXISTS"
+            })
+        );
         assert_eq!(admitted, Ok(()));
     }
 
@@ -7724,7 +7929,7 @@ mod walk_tests {
     /// calls met, their contexts, the dropped columns and the names taken.
     fn walk_key(
         walk: &ShapeWalk<'_>,
-        (columns, read): &(Vec<Provenance<'_>>, Result<OneCall<'_>, String>),
+        (columns, read): &(Vec<Provenance<'_>>, Result<OneCall<'_>, Barrier>),
     ) -> String {
         let read = read.as_ref().map(|read| {
             (

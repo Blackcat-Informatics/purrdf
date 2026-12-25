@@ -10,7 +10,6 @@ use super::result::{
 use crate::v2::read::Credit;
 use crate::v2::{
     FrameEnvelope, FrameField, FrameType, MalformedReason, PayloadBudget, ReadFailure,
-    UnknownFrameType,
     fields::Fields,
     sealing::{
         InnerKind, KeyTable, MemberLayout, OpenedInner, OpeningCounts, PendingKey, SealError,
@@ -530,10 +529,7 @@ pub(super) fn refusal(
             OpaqueReason::UnsupportedCritical
         }
         other => {
-            let mut finding = ContentFinding::read(other, true)?;
-            if let ContentFinding::Unknown { kind, .. } = &mut finding {
-                *kind = UnknownFrameType::Critical(FrameType::Sealed as u64);
-            }
+            let finding = ContentFinding::read(other, FrameType::Sealed)?;
             findings.content = Some(finding);
             finding.reason()
         }

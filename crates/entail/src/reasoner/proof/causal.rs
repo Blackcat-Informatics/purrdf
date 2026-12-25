@@ -4,7 +4,9 @@
 //! Question-bound causal capture in the original native service verification loop.
 
 use super::{DlCertificate, DlProofContext, DlProofError, Question, ServiceProof, ServiceReplay};
-use crate::owl_dl::proof::source::causal::{CausalRefutation, CausalSupportKind, support_error};
+use crate::owl_dl::proof::source::causal::{
+    CausalRefutation, CausalSupportDetail, CausalSupportKind, Failure, support_error,
+};
 use crate::owl_dl::{
     Kb,
     proof::{RefutationReplay, capture::Capture},
@@ -29,7 +31,7 @@ pub(super) fn unavailable(
     run: usize,
     clash: Option<usize>,
     kind: CausalSupportKind,
-    detail: String,
+    detail: CausalSupportDetail,
 ) -> DlProofError {
     DlProofError::CausalSupport {
         run: Some(run),
@@ -67,22 +69,17 @@ impl Captures {
                 run,
                 None,
                 CausalSupportKind::Unclosed,
-                format!("{replay:?}; captured clashes={}", capture.clashes.len()),
+                CausalSupportDetail(Failure::Unclosed {
+                    replay: Memory::new(&mut Resident)
+                        .boxed(replay)
+                        .map_err(DlProofError::Storage)?,
+                    captured: capture.clashes.len(),
+                }),
             ));
         }
         for clash in &capture.clashes {
             if let Err(error) = &clash.support {
-                let error = support_error(run, clash.index, error);
-                return Err(if clash.merge {
-                    match error {
-                        DlProofError::CausalSupport { kind, detail, .. } => {
-                            unavailable(run, None, kind, format!("merge {}: {detail}", clash.index))
-                        }
-                        original => original,
-                    }
-                } else {
-                    error
-                });
+                return Err(support_error(run, clash.index, clash.merge, error));
             }
         }
         let mut memory = Memory::resume(&mut self.storage, self.live);

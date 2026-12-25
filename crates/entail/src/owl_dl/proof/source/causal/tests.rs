@@ -924,12 +924,20 @@ fn public_causal_refuses_missing_and_unclosed_support_with_original_native_error
         assert_eq!(native.branches, []);
         native.root = crate::owl_dl::proof::BranchOutcome::Unrecorded;
     });
+    let error = unclosed
+        .verify_prepared_causal(&Question::Consistency, Some(answer.certificate()), &ctx)
+        .unwrap_err();
     assert!(matches!(
-        unclosed.verify_prepared_causal(&Question::Consistency, Some(answer.certificate()), &ctx),
-        Err(DlProofError::CausalSupport {
+        &error,
+        DlProofError::CausalSupport {
             kind: CausalSupportKind::Unclosed,
             ..
-        })
+        }
+    ));
+    let detail = purrdf_testkit::error_capture::Capture::read(&error).child("detail");
+    assert!(matches!(
+        detail.child("replay").field("unrecorded"),
+        purrdf_hash::error::ErrorValue::Unsigned(1)
     ));
     let wrong = rewrite(proof, |native| native.contract[0] ^= 1);
     assert!(matches!(
@@ -950,12 +958,23 @@ fn public_causal_refuses_missing_and_unclosed_support_with_original_native_error
         unreachable!()
     };
     kb.inputs = crate::owl_dl::input_source::Inputs::default();
+    let error = proof
+        .verify_prepared_causal(&Question::Consistency, Some(answer.certificate()), &ctx)
+        .unwrap_err();
     assert!(matches!(
-        proof.verify_prepared_causal(&Question::Consistency, Some(answer.certificate()), &ctx),
-        Err(DlProofError::CausalSupport {
+        &error,
+        DlProofError::CausalSupport {
             kind: CausalSupportKind::Input,
             ..
-        })
+        }
+    ));
+    let input = purrdf_testkit::error_capture::Capture::read(&error)
+        .child("detail")
+        .child("cause")
+        .child("input");
+    assert!(matches!(
+        input.field("index"),
+        purrdf_hash::error::ErrorValue::Unsigned(_)
     ));
 }
 
@@ -1000,6 +1019,7 @@ fn public_causal_cancellation_preserves_the_original_native_refusal() {
         support_error(
             0,
             0,
+            false,
             &slice::Error::Storage(purrdf_lex::allocation::StorageError::SizeOverflow)
         ),
         DlProofError::Storage(purrdf_lex::allocation::StorageError::SizeOverflow)
