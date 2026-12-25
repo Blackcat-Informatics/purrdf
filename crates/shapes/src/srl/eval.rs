@@ -45,10 +45,11 @@
 //! base graph is shared only when every SHACL rule of the set answers by the graph as a
 //! set of triples ([`rules::answers_by_set`]). A rule set with a rule that answers by
 //! the order of its solutions — it mints blank nodes, whose labels count the solutions,
-//! or selects by `LIMIT`, `SAMPLE` or another order the triples do not fix — or with a
-//! shape that finds its focus nodes by a query, a node expression or a condition, reads
-//! a frozen copy of the base graph and the added triples at each rebuild, with the
-//! delta over that copy.
+//! selects by `LIMIT`, `SAMPLE` or another order the triples do not fix, folds a `SUM`,
+//! `AVG`, `MIN` or `MAX` in that order, or checks a shape in a node expression, whose
+//! constraints can do any of these — or with a shape that finds its focus nodes by a
+//! query, a node expression or a condition, reads a frozen copy of the base graph and
+//! the added triples at each rebuild, with the delta over that copy.
 //!
 //! # Re-executing a shape rule
 //!
@@ -610,9 +611,9 @@ where
         // them. A parsed RL program has no frozen base graph: its load consumes the rows
         // as it publishes them, so its store holds them all.
         let partial = match (&base, &base_reads) {
-            (Some(base), Some(reads)) => {
-                base::selection(base, reads).map(|selection| (base, selection))
-            }
+            (Some(base), Some(reads)) => base::selection(base, reads)
+                .map_err(crate::error::ShapesError::Storage)?
+                .map(|selection| (base, selection)),
             _ => None,
         };
         let (mut edb, finish) = if let Some((base, selection)) = partial {

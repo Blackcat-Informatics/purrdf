@@ -249,6 +249,116 @@ fn rules_that_answer_by_solution_order_infer_as_over_a_copy_of_the_graph() {
     }
 }
 
+/// A rule whose answer follows the row order of the graph, without cutting its own
+/// solutions, infers what it infers over a copy of the graph. The order reaches the
+/// answer through a shape a node expression checks, whose query keeps the first
+/// solutions; through a sum of doubles, whose additions do not reassociate; and through
+/// a minimum or maximum, which keeps the first of the terms with the extreme value. A
+/// node-expression aggregate folds its values in canonical term order over either graph.
+#[test]
+fn rules_that_follow_the_row_order_infer_as_over_a_copy_of_the_graph() {
+    const VALUES: usize = 29;
+    let mut data = String::from("@prefix shnex: <http://www.w3.org/ns/shacl-node-expr#> .\n");
+    let one = |i: usize| {
+        let zeros = "0".repeat(i);
+        format!("\"{zeros}1\"^^<{}>", purrdf_xsd::datatype::XSD_INTEGER)
+    };
+    // The first statements number the values. The second give each hub three spellings
+    // of one, and three doubles whose sum depends on which two are added first.
+    for i in 0..VALUES {
+        let negated = (i + 12) % VALUES;
+        writeln!(
+            data,
+            "ex:n{i} ex:names {i}.1E0 , 1.{i}E17 , -1.{negated}E17 , {} .",
+            one(i)
+        )
+        .expect("write to String");
+    }
+    for i in 0..VALUES {
+        let [second, third] = [(i + 7) % VALUES, (i + 12) % VALUES];
+        writeln!(
+            data,
+            "ex:h{i} ex:double {i}.1E0 , 1.{second}E17 , -1.{second}E17 ; ex:one {} , {} , {} .",
+            one(i),
+            one(second),
+            one(third)
+        )
+        .expect("write to String");
+    }
+    data.push_str(
+        r#"ex:First a sh:NodeShape ; sh:sparql [ sh:select
+  "SELECT $this WHERE { { SELECT $this ?s WHERE { ?s <http://example.org/ns#p> ?o } LIMIT 9 } FILTER (?s = $this) }" ] .
+"#,
+    );
+    let expression = |target: &str, object: &str| {
+        format!(
+            "ex:R a sh:NodeShape ; {target} ; sh:rule [ a sh:TripleRule ; sh:subject sh:this ; \
+             sh:predicate ex:out ; sh:object {object} ] .\n"
+        )
+    };
+    let aggregate = |function: &str, predicate: &str| {
+        format!(
+            "ex:R a sh:SPARQLRule ; sh:construct \"PREFIX ex: <http://example.org/ns#> \
+             CONSTRUCT {{ ?s ex:out ?r }} WHERE {{ {{ SELECT ?s ({function}(?v) AS ?r) \
+             WHERE {{ ?s ex:{predicate} ?v }} GROUP BY ?s }} }}\" .\n"
+        )
+    };
+    let nodes = "sh:targetSubjectsOf ex:p";
+    let hubs = "sh:targetSubjectsOf ex:one";
+    let differing: Vec<_> = [
+        (
+            "filterShape",
+            expression(nodes, "[ sh:filterShape ex:First ; sh:nodes sh:this ]"),
+        ),
+        (
+            "findFirst",
+            expression(
+                nodes,
+                "[ shnex:findFirst ex:First ; shnex:nodes [ sh:path ex:p ] ]",
+            ),
+        ),
+        (
+            "matchAll",
+            expression(nodes, "[ shnex:matchAll ex:First ; shnex:nodes sh:this ]"),
+        ),
+        (
+            "nodesMatching",
+            expression(hubs, "[ shnex:nodesMatching ex:First ]"),
+        ),
+        (
+            "conformsToShape",
+            expression(nodes, "[ shnex:conformsToShape ( sh:this ex:First ) ]"),
+        ),
+        ("SUM", aggregate("SUM", "double")),
+        ("AVG", aggregate("AVG", "double")),
+        ("MIN", aggregate("MIN", "one")),
+        ("MAX", aggregate("MAX", "one")),
+        (
+            "shnex:sum",
+            expression(hubs, "[ shnex:sum [ sh:path ex:double ] ]"),
+        ),
+        (
+            "shnex:min",
+            expression(hubs, "[ shnex:min [ sh:path ex:one ] ]"),
+        ),
+        (
+            "shnex:max",
+            expression(hubs, "[ shnex:max [ sh:path ex:one ] ]"),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(case, rules)| {
+        let (shapes, data) = load_turtle(&shuffled(&format!("{data}{rules}")));
+        let options = RuleOptions::default();
+        let incremental = observe(&data, &shapes, &options, Reexecution::Incremental);
+        let copied = observe(&data, &shapes, &options, Reexecution::Full);
+        assert!(copied.contains("#out>"), "{case}: {copied}");
+        (incremental != copied).then_some(case)
+    })
+    .collect();
+    assert!(differing.is_empty(), "{differing:?} follow another order");
+}
+
 /// A focus node whose condition fails while a triple its rule reads is added, and holds
 /// again later, is executed again when it does: under the full re-execution it would be,
 /// over a graph that has gained what it reads.

@@ -74,7 +74,7 @@ use crate::expression::{NodeExpr, RecursionGuard, eval_planned_node_expr};
 use crate::model::{rdf, sh};
 use crate::shapes::link::GrammarAdmittedShapes;
 use crate::shapes::{Path, Shape, Shapes, Target};
-use crate::srl::reads::{Anchor, ReadPattern, RuleReads};
+use crate::srl::reads::{Anchor, ReadPattern};
 use crate::srl::{self, Inference};
 
 pub use crate::sparql::coordinates::{RuleCoordinates, RuleReceiptError, RuleSources};
@@ -1737,14 +1737,15 @@ fn selects_by_core_targets(rule: &Rule, shape: &Shape) -> Result<bool, crate::er
 }
 
 /// Whether every execution of `rule` for `shapes` answers by the evaluation graph as a
-/// set of triples: its body is not [`RuleReads::Volatile`] and each linked shape
+/// set of triples: its body does not
+/// [answer by row order](srl::reads::answers_by_row_order) and each linked shape
 /// [selects its focus nodes by core targets](selects_by_core_targets). The inference of
 /// such a rule is the same over two graphs that hold the same triples, whatever numbers
 /// their terms have.
 ///
-/// A rule that mints blank nodes, or selects by an order the triples do not fix,
-/// answers by the order of its solutions, which follows the term numbering of the
-/// graph it reads.
+/// A rule that mints blank nodes, selects by an order the triples do not fix, folds a
+/// `SUM`, `AVG`, `MIN` or `MAX`, or checks a shape in a node expression answers by the
+/// order of its solutions, which follows the term numbering of the graph it reads.
 ///
 /// # Errors
 ///
@@ -1753,7 +1754,7 @@ pub(crate) fn answers_by_set(
     rule: &Rule,
     shapes: &[&Shape],
 ) -> Result<bool, crate::error::ShapesError> {
-    if srl::reads::rule_reads(rule) == RuleReads::Volatile {
+    if srl::reads::answers_by_row_order(rule) {
         return Ok(false);
     }
     for shape in shapes {
@@ -2740,8 +2741,10 @@ impl RuleFactSink for purrdf_core::TripleDatasetBuilder {
 ///
 /// A view over a base and a delta is charged the base's terms, rows and bytes again, and
 /// the delta's dictionary repeats every base term an added row mentions. The base graph
-/// was admitted where it was frozen and the rule limits bound what a run adds, so no
-/// ceiling here refuses a graph the materialized result holds.
+/// was admitted where it was frozen, so no ceiling here refuses a graph the materialized
+/// result holds. The rule limits bound the new terms a run adds. Triples over terms the
+/// graph already holds count only against a stored-fact or join-step limit the caller
+/// states.
 pub(crate) fn overlay_limits() -> ::purrdf_rdf::ViewLimits {
     ::purrdf_rdf::ViewLimits {
         max_terms: usize::MAX,

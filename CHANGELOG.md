@@ -30,10 +30,11 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,
-  unless the answers of its rule set depend on the order of its solutions, as where a
-  rule mints blank nodes. Such a set still reads a frozen copy, so its inference is
-  unchanged. `srl::infer` and `rules::infer` still return a dataset that is a frozen copy
-  of the whole base graph with the inferred triples.
+  unless the answers of its rule set can depend on the order of its solutions, as where a
+  rule mints blank nodes, folds a `SUM`, `AVG`, `MIN` or `MAX`, or checks a shape in a
+  node expression. Such a set still reads a frozen copy, so its inference is unchanged.
+  `srl::infer` and `rules::infer` still return a dataset that is a frozen copy of the
+  whole base graph with the inferred triples.
 - The rule store no longer receives every base triple. It holds those a rule body can
   read. Where a body reads the store and the base graph has no such triple, it holds one
   base triple; where no body reads the store, it holds none. It still holds the
@@ -45,8 +46,11 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   numbering of the data graph, as it does without the regime. State an `ORDER BY` where
   the selection matters.
 - The entailed graph that validation reads has no ceiling of its own on terms, rows or
-  bytes. The rule limits bound its growth: 16,384 term-generating rounds, and a
+  bytes. The rule limits bound the new terms: 16,384 term-generating rounds, and a
   generated-term budget of `max(65,536, 4 × N)` for `N` distinct terms of the base graph.
+  They do not bound the triples rules infer over terms the graph already holds. Rule
+  execution before validation runs with no stored-fact limit, so only the number of such
+  triples and the available memory do.
 
 ### Fixed
 

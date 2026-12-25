@@ -25,10 +25,10 @@
 //! base partition and no-output marker, preserving existing quad contract identities.
 //! Neither internal quad partition reaches RDF output.
 
-use std::collections::BTreeSet;
+use std::hash::Hash;
 
 use crate::error::ShapesError;
-use purrdf_core::FastMap;
+use purrdf_core::{FastMap, FastSet};
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
 use purrdf_datalog::guard::{Guard, GuardReads, GuardSite};
 use purrdf_datalog::store::{Arity, RelationStore, ShapeFact, StoreShape, TermInterner};
@@ -205,40 +205,56 @@ pub(crate) struct SequencePlan<'r> {
     pub(super) result: SequenceResult<'r>,
 }
 
+/// Add `value` to `set`, admitting its slot first.
+fn admit<T: Eq + Hash>(set: &mut FastSet<T>, value: T) -> Result<(), StorageError> {
+    if !set.contains(&value) {
+        set.try_reserve(1)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        set.insert(value);
+    }
+    Ok(())
+}
+
 impl SequencePlan<'_> {
     /// The variables that can hold a term of no row this sequence read: the targets of
     /// its assignments and aggregates, and the variables of its triple term patterns.
-    fn computed(&self) -> BTreeSet<&str> {
-        fn nested<'p>(LoweredTriple(positions): &'p LoweredTriple, out: &mut BTreeSet<&'p str>) {
+    fn computed(&self) -> Result<FastSet<&str>, StorageError> {
+        fn nested<'p>(
+            LoweredTriple(positions): &'p LoweredTriple,
+            out: &mut FastSet<&'p str>,
+        ) -> Result<(), StorageError> {
             for position in positions {
                 match position {
-                    LoweredPosition::Variable(name) => {
-                        out.insert(name);
-                    }
-                    LoweredPosition::Triple(inner) => nested(inner, out),
+                    LoweredPosition::Variable(name) => admit(out, name.as_str())?,
+                    LoweredPosition::Triple(inner) => nested(inner, out)?,
                     LoweredPosition::Constant(_) => {}
                 }
             }
+            Ok(())
         }
-        let mut computed = BTreeSet::new();
+        let mut computed = FastSet::default();
         for step in &self.steps {
             match step {
                 Step::Pattern(LoweredTriple(positions)) => {
                     for position in positions {
                         if let LoweredPosition::Triple(inner) = position {
-                            nested(inner, &mut computed);
+                            nested(inner, &mut computed)?;
                         }
                     }
                 }
                 Step::Expression { target, .. } => {
-                    computed.extend(target.as_deref());
+                    if let Some(target) = target {
+                        admit(&mut computed, target.as_str())?;
+                    }
                 }
             }
         }
         if let SequenceResult::Groups(grouping) = &self.result {
-            computed.extend(grouping.assignments.iter().map(|(name, _)| name.as_str()));
+            for (name, _) in &grouping.assignments {
+                admit(&mut computed, name.as_str())?;
+            }
         }
-        computed
+        Ok(computed)
     }
 }
 
@@ -335,37 +351,39 @@ where
     ///
     /// When no body reads the store at all, the set is empty, whatever the rules derive:
     /// a SHACL rule reads the evaluation graph as a dataset, never the store.
-    pub(crate) fn base_reads(&self) -> Result<Option<BTreeSet<String>>, StorageError> {
+    pub(crate) fn base_reads(&self) -> Result<Option<FastSet<String>>, StorageError> {
         if self.uses_base {
             return Ok(None);
         }
-        let mut reads = BTreeSet::new();
+        let mut reads = FastSet::default();
         let mut computed_lookup = false;
         // Each rule's variables that can hold a term of no row the rule read.
-        let mut computed: Vec<BTreeSet<&str>> = Vec::new();
+        let mut computed: Vec<FastSet<&str>> = Vec::new();
+        Memory::new(&mut Resident).reserve(&mut computed, self.clauses.len())?;
         for (index, clause) in self.clauses.iter().enumerate() {
             // Every plain pattern before the first other element joins first.
-            let mut stored: BTreeSet<&str> = BTreeSet::new();
+            let mut stored: FastSet<&str> = FastSet::default();
             for atom in clause.body() {
                 let terms = atom.terms();
                 let ClauseTerm::Iri(predicate) = terms[1] else {
                     return Ok(None);
                 };
-                reads.insert(Memory::new(&mut Resident).string(predicate)?);
-                stored.extend(
-                    [terms[0], terms[2]]
-                        .into_iter()
-                        .filter_map(ClauseTerm::variable),
-                );
+                admit(&mut reads, Memory::new(&mut Resident).string(predicate)?)?;
+                for name in [terms[0], terms[2]]
+                    .into_iter()
+                    .filter_map(ClauseTerm::variable)
+                {
+                    admit(&mut stored, name)?;
+                }
             }
-            let mut unstored: BTreeSet<&str> = BTreeSet::new();
+            let mut unstored: FastSet<&str> = FastSet::default();
             for (site, guard) in clause.guards().iter().enumerate() {
                 let outputs = guard.outputs().iter().map(String::as_str);
                 match self.guards.get(&(index, GuardSite::Body(site))) {
                     // Minted under a prefix no base label has: never a base term.
                     Some(GuardImpl::FreshBlank) => {}
                     Some(GuardImpl::Sequence(plan)) => {
-                        let own = plan.computed();
+                        let own = plan.computed()?;
                         for step in &plan.steps {
                             let Step::Pattern(LoweredTriple([s, p, o])) = step else {
                                 continue;
@@ -373,7 +391,10 @@ where
                             let LoweredPosition::Constant(Term::NamedNode(predicate)) = p else {
                                 return Ok(None);
                             };
-                            reads.insert(Memory::new(&mut Resident).string(predicate.as_str())?);
+                            admit(
+                                &mut reads,
+                                Memory::new(&mut Resident).string(predicate.as_str())?,
+                            )?;
                             for position in [s, o] {
                                 if let LoweredPosition::Variable(name) = position {
                                     let name = name.as_str();
@@ -383,9 +404,15 @@ where
                                 }
                             }
                         }
-                        unstored.extend(outputs.filter(|name| own.contains(name)));
+                        for name in outputs.filter(|name| own.contains(name)) {
+                            admit(&mut unstored, name)?;
+                        }
                     }
-                    _ => unstored.extend(outputs.filter(|name| !stored.contains(name))),
+                    _ => {
+                        for name in outputs.filter(|name| !stored.contains(name)) {
+                            admit(&mut unstored, name)?;
+                        }
+                    }
                 }
             }
             computed.push(unstored);

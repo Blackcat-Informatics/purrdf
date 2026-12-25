@@ -54,8 +54,8 @@ report-only posture and the lane laws of the others.
 The Rust benches are the source of truth for engine-level layout and algorithm
 choices — the shipped design is whichever the bench numbers pick, not
 whichever sounds fast (see README, "Fast by measurement, not by assertion").
-They live under `crates/*/benches/`. The workspace registers 111 `[[bench]]`
-targets in total; this section and the inventory table below document 35 of
+They live under `crates/*/benches/`. The workspace registers 164 `[[bench]]`
+targets in total; this section and the inventory table below document 41 of
 them — the ones with a story worth telling about a hot path or a design
 trade-off. The rest run under `make bench` like any other target and are
 simply not narrated here:
@@ -660,11 +660,10 @@ and allocation observations do not establish latency.
 
 ### Native benchmark inventory
 
-This table documents 35 of the 111 `[[bench]]` targets registered across the
-workspace's `Cargo.toml` files — the subset narrated in the prose list above,
-in the same order. It is not a claim of completeness: `cargo bench -p <crate>
---bench <name>` reaches every registered target whether or not it has a row
-here.
+This table documents 40 of the 164 `[[bench]]` targets registered across the
+workspace's `Cargo.toml` files; the prose list above narrates most of them. It
+is not a claim of completeness: `cargo bench -p <crate> --bench <name>` reaches
+every registered target whether or not it has a row here.
 
 | Bench | What it measures |
 | --- | --- |

@@ -21,7 +21,6 @@
 //!
 //! [`Lowered::base_reads`]: crate::srl::lower::Lowered::base_reads
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ::purrdf_rdf::{QuadIds, RdfDataset, TermId, TermRef};
@@ -147,11 +146,19 @@ impl Selection {
 
 /// The rows of `base` the store receives when its bodies read the predicates `reads`, or
 /// `None` when too few rows stay out for a partial load to pay.
-pub(super) fn selection(base: &RdfDataset, reads: &BTreeSet<String>) -> Option<Selection> {
-    let loaded: FastSet<TermId> = reads
-        .iter()
-        .filter_map(|predicate| base.term_id_by_iri(predicate))
-        .collect();
+pub(super) fn selection(
+    base: &RdfDataset,
+    reads: &FastSet<String>,
+) -> Result<Option<Selection>, StorageError> {
+    let mut loaded: FastSet<TermId> = FastSet::default();
+    loaded
+        .try_reserve(reads.len())
+        .map_err(|_| StorageError::AllocationFailed)?;
+    loaded.extend(
+        reads
+            .iter()
+            .filter_map(|predicate| base.term_id_by_iri(predicate)),
+    );
     let (mut total, mut left_out) = (0usize, 0usize);
     for row in rows(base) {
         total += 1;
@@ -164,11 +171,13 @@ pub(super) fn selection(base: &RdfDataset, reads: &BTreeSet<String>) -> Option<S
         None
     };
     left_out -= usize::from(first.is_some());
-    (left_out > 0 && left_out >= total / LEFT_OUT_SHARE).then_some(Selection {
-        loaded,
-        first,
-        ordered,
-    })
+    Ok(
+        (left_out > 0 && left_out >= total / LEFT_OUT_SHARE).then_some(Selection {
+            loaded,
+            first,
+            ordered,
+        }),
+    )
 }
 
 /// Load the selected rows; the store answers for the others. Tells `labels` and

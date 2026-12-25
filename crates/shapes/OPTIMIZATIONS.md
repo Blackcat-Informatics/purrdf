@@ -84,7 +84,9 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 - **Shared base graph under the rules regime.** Validation under `sh:RulesEntailment` reads the
   data graph itself with the inferred triples as a delta over it. A SHACL rule reads the same
   way when every rule of the set answers by the graph as a set of triples. A rule set that
-  mints blank nodes, or that selects by an open order, reads a frozen copy at each rebuild.
+  mints blank nodes, selects by an open order, folds a SPARQL `SUM`, `AVG`, `MIN` or `MAX`,
+  or checks a shape in a node expression reads a frozen copy at each rebuild. `COUNT` and the
+  node-expression aggregates keep the shared graph.
 - **Compact triple carrier.** `srl::infer_triples` reads a graph-free `TripleRead` and returns
   an `Inference<TripleDataset>` that keeps compact triple, reifier and annotation tables; no
   quad dataset is materialized.

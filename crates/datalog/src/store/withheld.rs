@@ -12,8 +12,8 @@
 use std::sync::Arc;
 
 use super::{
-    Arity, DictionaryTerm, RelationStore, StorageError, StoreShape, TermDictionary, fmt,
-    try_map_row,
+    Arity, DictionaryError, DictionaryTerm, RelationStore, StorageError, StoreShape,
+    TermDictionary, fmt, try_map_row,
 };
 
 /// The owner of facts a store asserts without holding their rows.
@@ -154,11 +154,215 @@ where
         Ok(admitted)
     }
 
+    /// The withheld terms among `terms` the dictionary does not know, looked up here.
+    pub(super) fn withheld_lookup(
+        &self,
+        terms: &[DictionaryTerm<'_, D::Id>; N],
+    ) -> Result<Admitted, DictionaryError<D::Error>> {
+        if self.withheld.is_none() {
+            return Ok(Admitted::default());
+        }
+        let known = try_map_row(*terms, |term| match term {
+            DictionaryTerm::Id(id) => Ok(Some(id)),
+            DictionaryTerm::Surface(surface) => self.interner.lookup_term(surface),
+        })
+        .map_err(DictionaryError::Source)?;
+        Ok(self.withheld_admission(&known, terms)?)
+    }
+
+    /// Release `id` from the dictionary through `release`. A withheld fact that carries
+    /// the term still asserts it, so its count and bytes return to the withheld ones.
+    pub(crate) fn release_term(
+        &mut self,
+        id: D::Id,
+        release: impl FnOnce(&mut D, D::Id) -> Result<(), DictionaryError<D::Error>>,
+    ) -> Result<(), DictionaryError<D::Error>> {
+        let returned = if self.withheld.is_some() {
+            let surface = self
+                .interner
+                .resolve_term(id)
+                .map_err(DictionaryError::Source)?;
+            let surface = surface.as_ref();
+            self.withholds_term(surface).then_some(surface.len())
+        } else {
+            None
+        };
+        release(&mut self.interner, id)?;
+        if let (Some(withheld), Some(bytes)) = (&mut self.withheld, returned) {
+            withheld.terms = withheld.terms.saturating_add(1);
+            withheld.term_bytes = withheld.term_bytes.saturating_add(bytes);
+        }
+        Ok(())
+    }
+
     /// Count terms the dictionary now holds with the store's own only.
     pub(super) fn admit_withheld(&mut self, admitted: Admitted) {
         if let Some(withheld) = &mut self.withheld {
             withheld.terms = withheld.terms.saturating_sub(admitted.terms);
             withheld.term_bytes = withheld.term_bytes.saturating_sub(admitted.bytes);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chase::{ChaseError, chase_with};
+    use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
+    use crate::dictionary::ReclaimDictionary;
+    use crate::guard::NoGuards;
+    use crate::seminaive::{
+        BudgetReport, BudgetResource, EvalOptions, Maintained, ResumeProgress, SessionContext,
+        compile,
+    };
+    use crate::store::{ReclaimingInterner, TermInterner};
+    use purrdf_hash::hex::Digest32;
+    use purrdf_lex::allocation::Resident;
+
+    const HELD: [&str; 3] = ["a", "edge", "b"];
+    const UNREAD: [&str; 3] = ["a", "unread", "withheld"];
+
+    /// The one fact [`UNREAD`].
+    #[derive(Debug)]
+    struct Unread;
+
+    impl WithheldFacts<3> for Unread {
+        fn contains_row(&self, terms: [&str; 3]) -> bool {
+            terms == UNREAD
+        }
+
+        fn contains_term(&self, surface: &str) -> bool {
+            UNREAD.contains(&surface)
+        }
+    }
+
+    /// Both facts over `dictionary`: with a row each, or with [`UNREAD`] withheld.
+    fn facts<D: TermDictionary + Default>(dictionary: D, held: bool) -> RelationStore<D, 3>
+    where
+        D::Error: fmt::Debug,
+    {
+        let mut store = RelationStore::with_dictionary(dictionary);
+        store
+            .insert_terms(HELD.map(DictionaryTerm::Surface))
+            .unwrap();
+        if held {
+            store
+                .insert_terms(UNREAD.map(DictionaryTerm::Surface))
+                .unwrap();
+            return store;
+        }
+        let unknown = ["unread", "withheld"]
+            .into_iter()
+            .filter(|term| store.interner.lookup_term(term).unwrap().is_none());
+        let (terms, bytes) = unknown.fold((0, 0), |(terms, bytes), term| {
+            (terms + 1, bytes + term.len())
+        });
+        store.with_withheld(Arc::new(Unread), 1, terms, bytes)
+    }
+
+    fn atom(subject: ClauseTerm, predicate: &str, object: ClauseTerm) -> ClauseAtom<3> {
+        ClauseAtom::triple(subject, ClauseTerm::literal(predicate), object)
+    }
+
+    /// `?x path <object>` for every `?x edge ?y`.
+    fn program(object: ClauseTerm) -> Vec<DlClause<3>> {
+        vec![DlClause::datalog(
+            atom(ClauseTerm::var("x"), "path", object),
+            vec![atom(ClauseTerm::var("x"), "edge", ClauseTerm::var("y"))],
+        )]
+    }
+
+    /// The budget of a saturated maintained model of `store`, after `admitted`.
+    fn maintained<D: ReclaimDictionary>(
+        store: RelationStore<D, 3>,
+        admitted: Option<[&str; 3]>,
+    ) -> BudgetReport {
+        let program = compile(program(ClauseTerm::var("y"))).unwrap();
+        let options = EvalOptions::default();
+        let context = SessionContext {
+            snapshot: Digest32::new([1; 32]),
+            guards: Digest32::new([2; 32]),
+            evidence: Digest32::new([3; 32]),
+        };
+        let mut model = Maintained::<u64, Resident, _, 3>::new_reclaiming(
+            &program, store, &NoGuards, context, options,
+        )
+        .unwrap();
+        assert!(matches!(
+            model.resume(options, None),
+            Ok(ResumeProgress::Complete)
+        ));
+        if let Some(terms) = admitted {
+            model
+                .admit_terms(terms.map(DictionaryTerm::Surface))
+                .unwrap();
+        }
+        model.budget()
+    }
+
+    /// A chase under an arena limit that the input and what it derives fill exactly
+    /// admits a derived row with a withheld term, whose bytes the input already counts,
+    /// and refuses the row with a term neither the store nor its withheld facts know.
+    #[test]
+    fn a_chase_counts_the_bytes_of_a_withheld_term_once() {
+        let derive = |object: &str, held: bool, limit: u64| {
+            chase_with(
+                &program(ClauseTerm::literal(object)),
+                facts(TermInterner::default(), held),
+                &EvalOptions::default().with_max_term_arena_bytes(limit),
+                None,
+            )
+            .map(|outcome| outcome.budget())
+        };
+        let limit = u64::try_from("aedgebunreadwithheldpath".len()).unwrap();
+        assert_eq!(
+            derive("withheld", false, limit).unwrap(),
+            derive("withheld", true, limit).unwrap()
+        );
+        assert!(matches!(
+            derive("unknown!", false, limit),
+            Err(ChaseError::BudgetExhausted {
+                resource: BudgetResource::TermArenaBytes,
+                ..
+            })
+        ));
+    }
+
+    /// A maintained model that takes a withheld term into its dictionary counts it as a
+    /// model of all the facts does: as an input term, with its bytes once.
+    #[test]
+    fn an_admitted_withheld_term_is_no_generated_term() {
+        let budget = |held| maintained(facts(ReclaimingInterner::default(), held), Some(UNREAD));
+        assert_eq!(budget(false), budget(true));
+    }
+
+    /// Reclaiming a dictionary term that only a withheld fact uses keeps it in the
+    /// counts; a term no fact uses leaves them.
+    #[test]
+    fn a_reclaimed_term_of_a_withheld_fact_stays_counted() {
+        let budget = |held, numbered: &'static str| {
+            let mut dictionary = ReclaimingInterner::default();
+            dictionary
+                .with_interned([DictionaryTerm::Surface(numbered)], |_, _| Ok(()))
+                .unwrap();
+            maintained(facts(dictionary, held), None)
+        };
+        assert_eq!(budget(false, "withheld"), budget(true, "withheld"));
+        assert_eq!(budget(false, "stray"), budget(true, "stray"));
+    }
+
+    /// A refused dictionary transaction moves no withheld term out of the counts.
+    #[test]
+    fn a_refused_admission_keeps_the_withheld_counts() {
+        let mut store = facts(TermInterner::default(), false);
+        let counts = (store.known_terms(), store.term_bytes());
+        let terms = UNREAD.map(DictionaryTerm::Surface);
+        let refused = store.intern_terms_checked(terms, |_, _| {
+            Err::<(), _>(DictionaryError::Storage(StorageError::AllocationFailed))
+        });
+        assert!(refused.is_err());
+        assert_eq!((store.known_terms(), store.term_bytes()), counts);
+        store.intern_terms(terms).unwrap();
+        assert_eq!((store.known_terms(), store.term_bytes()), counts);
     }
 }

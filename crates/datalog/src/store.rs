@@ -2063,7 +2063,10 @@ where
         terms: [DictionaryTerm<'_, D::Id>; N],
         validate: impl FnOnce(&D, [D::Id; N]) -> Result<T, DictionaryError<D::Error>>,
     ) -> Result<T, DictionaryError<D::Error>> {
-        self.interner.with_interned(terms, validate)
+        let admitted = self.withheld_lookup(&terms)?;
+        let result = self.interner.with_interned(terms, validate)?;
+        self.admit_withheld(admitted);
+        Ok(result)
     }
 
     /// Construct new native metadata before transferring it to supplemental ownership.
@@ -2763,7 +2766,8 @@ where
         &self.interner
     }
 
-    /// Exclusive term-lifetime edits are confined to the model's verified owner.
+    /// Number terms no row holds, for a store a test builds.
+    #[cfg(test)]
     pub(crate) fn interner_mut(&mut self) -> &mut D {
         &mut self.interner
     }
