@@ -59,10 +59,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `COUNT`, a `MIN` or `MAX` over values that all differ, and a query without these forms
   report as before.
 - The entailed graph that validation reads has no ceiling of its own on terms, rows or
-  bytes. The views a SHACL rule reads while rules run have none either: they no longer
-  apply the default `ViewLimits`, under which a view above 16,777,216 terms or
-  67,108,864 rows was refused, also in `srl::infer` and `rules::infer` without
-  validation. The rule limits bound the new terms: 16,384 term-generating rounds, and a
+  bytes. The views of the growing graph that a SHACL rule reads while rules run have none
+  either. Before, a view extended by inferred triples, or by class names only the shapes
+  graph has, applied the default `ViewLimits`, and the run was refused when it passed one
+  of them. Its bookkeeping reached the limit of 536,870,912 auxiliary bytes before the
+  term limit, at about 11 million terms, or about 9 million with added class names; the limit on rows
+  was 67,108,864. This held for `rules::infer` also without validation. `srl::infer`
+  reads no such view. The rule limits bound the new terms: 16,384 term-generating rounds, and a
   generated-term budget of `max(65,536, 4 × N)` for `N` distinct terms of the base graph.
   They do not bound the triples rules infer over terms the graph already holds. Rule
   execution before validation runs with no stored-fact limit, so only the number of such
