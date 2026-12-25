@@ -30,6 +30,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   starts its `EXISTS` caches empty. Answers, their order and the reported
   fuel are unchanged. The SHACL SPARQL surfaces allocate 40, 87 and 50 times
   for each focus node where they allocated 41, 95 and 53.
+- A `FILTER` comparison on an annotation value no longer replaces the lookup
+  of a bound reifier with a walk over every annotation of the predicate. The
+  walk ran once for each joined row, so its cost followed the dataset and not
+  the matching rows. Answers are unchanged.
 
 ## [5.1.3] - 2026-12-23
 

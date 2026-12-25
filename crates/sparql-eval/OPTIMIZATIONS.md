@@ -24,10 +24,12 @@ contract; this file covers cost.
   and positive witnesses use ordinary path semantics. Direct conjunctive
   filters lend parsed bounds to the object scan. Eligible backends can
   skip disjoint value ranges while the full filter still checks every
-  returned candidate. For one graph the join planner can rank patterns
-  sharing a subject variable by the estimated number of rows whose
-  subjects have every requested predicate. A zero estimate has no
-  exclusion force and cannot reduce a workspace bound.
+  returned candidate. An annotation scan uses the range only while its
+  reifier is unbound; a bound reifier reads its own annotations. For
+  one graph the join planner can rank patterns sharing a subject
+  variable by the estimated number of rows whose subjects have every
+  requested predicate. A zero estimate has no exclusion force and
+  cannot reduce a workspace bound.
 
 - **Ordered subject joins.** Each dependent arm can offer a cursor
   over the driver's subject interval. If the view declines that range,
