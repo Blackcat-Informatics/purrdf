@@ -486,10 +486,9 @@ RDF/JS 形态的 API 还暴露 SPARQL、SHACL、推理、投影与静态的 RDF 
 | [`purrdf-par`](./crates/par/) | 结构化并行：线程池、分块计划、join 与有序排序。 |
 | [`purrdf-wasm`](./crates/rdf-wasm/) | 面向 JavaScript 的引擎与 ESM 绑定。 |
 | [`purrdf-testkit`](./crates/testkit/) | 已发布的开发库：黄金文件、性质与基准测试框架。 |
-| [`purrdf-alloc-probe`](./crates/alloc-probe/) | 已发布的开发库：分配度量。 |
 | [`purrdf-conformance-kit`](./crates/conformance-kit/) | 已发布的开发库：一致性评分。 |
 
-这 42 个 crate 发布到 crates.io。C ABI、CLI、Python 扩展、一致性测试框架与基准工具位于
+这 41 个 crate 发布到 crates.io。C ABI、CLI、Python 扩展、一致性测试框架与基准工具位于
 同一个工作区，但不作为 Cargo 包发布。共享的第一方词法、编解码、哈希与签名基础层缩小了
 外部依赖面；每项共享工作都有唯一一个强制执行的归属。没有任何语义性的 Cargo feature，
 因此安装时的 feature 选择无法改变载体的行为。

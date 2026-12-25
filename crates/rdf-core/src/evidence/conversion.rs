@@ -113,8 +113,8 @@ impl<'a> LossCauses<'a> {
     }
 }
 
-impl purrdf_hash::error::StructuredError for LossCauseError<'_> {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LossCauseError<'_> {
+    thin_rust_error::error_visit! {
         EmptyCode => "loss-cause-empty-code" {},
         DuplicateCode(code) => "loss-cause-duplicate-code" { "code" => Text(code) },
         MissingCode(code) => "loss-cause-missing-code" { "code" => Text(code) },

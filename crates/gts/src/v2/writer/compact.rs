@@ -80,8 +80,8 @@ pub enum CompactionStop {
     BlobDigest(ValueName),
 }
 
-impl purrdf_hash::error::StructuredError for CompactionStop {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CompactionStop {
+    thin_rust_error::error_visit! {
         TotalFormed {offset,total} => "gts-v2-compaction-total-formed" {
             "offset" => ByteCount(*offset as u128), "total" => ByteCount(u128::from(*total)),
         },

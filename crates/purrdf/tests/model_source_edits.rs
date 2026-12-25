@@ -315,11 +315,11 @@ fn conflicts_precede_replacement_and_escaped_bytes_count_against_the_limit() {
     assert_eq!(limit.code, "model-edit-output-limit");
     assert!(matches!(
         limit.field("attempted"),
-        purrdf::error::ErrorValue::ByteCount(11)
+        thin_rust_error::ErrorValue::ByteCount(11)
     ));
     assert!(matches!(
         limit.field("limit"),
-        purrdf::error::ErrorValue::ByteCount(10)
+        thin_rust_error::ErrorValue::ByteCount(10)
     ));
     let (_, text) = doc
         .edit::<String>(&profile, &[replace("\n\n\n\n")])

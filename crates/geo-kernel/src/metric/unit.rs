@@ -17,8 +17,8 @@ pub enum MetricDimension {
     Area,
 }
 
-impl purrdf_hash::error::StructuredError for MetricDimension {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MetricDimension {
+    thin_rust_error::error_visit! {
         Length => "metric-dimension-length" {},
         Area => "metric-dimension-area" {},
     }
@@ -32,8 +32,8 @@ pub enum MetricUnitDirection {
     /// Convert a quantity in a declared input unit to SI units.
     ToMetres,
 }
-impl purrdf_hash::error::StructuredError for MetricUnitDirection {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MetricUnitDirection {
+    thin_rust_error::error_visit! {
         FromMetres => "metric-unit-from-metres" {},
         ToMetres => "metric-unit-to-metres" {},
     }
@@ -230,7 +230,7 @@ mod tests {
                     assert_eq!(cause.dimension, dimension);
                     assert_eq!(cause.direction, direction);
                     assert!(cause.divisor.is_none());
-                    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                     let last = error.clone();
                     assert_eq!(window.close().allocations, 0);
                     drop(error);

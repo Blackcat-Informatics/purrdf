@@ -92,8 +92,8 @@ pub enum GuardOperation {
     LiteralComparison,
 }
 
-impl purrdf_hash::error::StructuredError for GuardOperation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GuardOperation {
+    thin_rust_error::error_visit! {
         Callback => "datalog-guard-callback" {},
         NotEqual => "datalog-guard-not-equal" {},
         LiteralComparison => "datalog-guard-literal-comparison" {},
@@ -145,8 +145,8 @@ pub struct UndeterminedComparison {
     pub reason: LiteralComparisonRefusal,
 }
 
-impl purrdf_hash::error::StructuredError for UndeterminedComparison {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UndeterminedComparison {
+    thin_rust_error::error_visit! {
         @record self { operands, operation, negated, reason } => "datalog-comparison-undetermined" {
             "reason" => Record(&self.reason),
             "operation" => Record(&self.operation),
@@ -157,9 +157,9 @@ impl purrdf_hash::error::StructuredError for UndeterminedComparison {
     }
 }
 
-fn operand_evidence(literal: Option<&RdfLiteral>) -> purrdf_hash::error::ErrorValue<'_> {
-    use purrdf_hash::error::ErrorValue;
-    literal.map_or(ErrorValue::Absent, |literal| ErrorValue::Term(literal))
+fn operand_evidence(literal: Option<&RdfLiteral>) -> thin_rust_error::ErrorValue<'_> {
+    use thin_rust_error::ErrorValue;
+    literal.map_or(ErrorValue::Absent, |literal| ErrorValue::Record(literal))
 }
 
 /// One guard literal: a native filter or caller code over named inputs and outputs.
@@ -358,8 +358,8 @@ pub enum GuardSite {
     },
 }
 
-impl purrdf_hash::error::StructuredError for GuardSite {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GuardSite {
+    thin_rust_error::error_visit! {
         Body(index) => "guard-site-body" { "index" => Unsigned(*index as u128) },
         Negation { negation, guard } => "guard-site-negation" { "negation" => Unsigned(*negation as u128), "guard" => Unsigned(*guard as u128) },
     }
@@ -525,8 +525,8 @@ pub enum CallbackDiagnostic {
     },
 }
 
-impl purrdf_hash::error::StructuredError for CallbackDiagnostic {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CallbackDiagnostic {
+    thin_rust_error::error_visit! {
         Message(message) => "datalog-callback-message" { "message" => Message(message) },
         MissingImplementation{rule,site}=>"datalog-callback-missing-implementation"{"rule"=>Unsigned(*rule as u128),"site"=>Record(site)},
         NoEvaluator { rule, guard } => "datalog-callback-no-evaluator" { "rule" => Unsigned(*rule as u128), "guard" => Text(guard) },
@@ -562,10 +562,8 @@ impl fmt::Display for CallbackDiagnostic {
 
 impl std::error::Error for CallbackDiagnostic {}
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for CallbackError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for CallbackError<E> {
+    thin_rust_error::error_visit! {
         Source(cause) => "datalog-callback-source" { "cause" => Cause(cause) },
         Storage(cause) => "datalog-callback-storage" { "cause" => Cause(cause) },
         Evaluation(message) => "datalog-callback-evaluation" { "message" => Message(message) },
@@ -610,11 +608,11 @@ impl<E: std::error::Error + 'static> std::error::Error for CallbackError<E> {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> CallbackError<E> {
+thin_rust_error::variant_from!(impl<E> CallbackError<E> {
     Storage(purrdf_lex::allocation::StorageError),
     Evaluation(String),
 });
-purrdf_lex::variant_from!(impl<E> CallbackError<E> { Evaluation(&str) as ToString::to_string });
+thin_rust_error::variant_from!(impl<E> CallbackError<E> { Evaluation(&str) as ToString::to_string });
 
 /// The evaluator for a program that has no guards: any call is an error, because a
 /// guarded program evaluated without its guards' meaning has no answer.

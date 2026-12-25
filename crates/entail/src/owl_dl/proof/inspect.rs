@@ -6,10 +6,10 @@
 use super::{
     DlProofError, NodeRef, ProofAlternative, ProofFact, ProofGround, ProofRole, ReservedRef,
 };
-use purrdf_hash::error::{ErrorValue, StructuredError};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 impl StructuredError for ProofRole {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { property, inverse } => "owl-proof-role" {
             "property" => Unsigned(u128::from(self.property)),
             "inverse" => Boolean(self.inverse),
@@ -18,7 +18,7 @@ impl StructuredError for ProofRole {
 }
 
 impl StructuredError for NodeRef {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Individual(id) => "owl-proof-node-individual" { "id" => Unsigned(u128::from(*id)) },
         Reserved(root) => "owl-proof-node-reserved" { "root" => Record(root.as_ref()) },
         Anonymous(id) => "owl-proof-node-anonymous" { "id" => Unsigned(u128::from(*id)) },
@@ -26,7 +26,7 @@ impl StructuredError for NodeRef {
 }
 
 impl StructuredError for ReservedRef {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { origin, role, filler, index } => "owl-proof-reserved-root" {
             "origin" => Record(&self.origin),
             "role" => Record(&self.role),
@@ -37,7 +37,7 @@ impl StructuredError for ReservedRef {
 }
 
 impl StructuredError for ProofFact {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Concept { node, concept } => "owl-proof-fact-concept" {
             "node" => Record(node), "concept" => Unsigned(u128::from(*concept)),
         },
@@ -51,7 +51,7 @@ impl StructuredError for ProofFact {
 }
 
 impl StructuredError for ProofGround {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Concept { node, concept } => "owl-proof-ground-concept" {
             "node" => Record(node), "concept" => Unsigned(u128::from(*concept)),
         },
@@ -75,7 +75,7 @@ impl StructuredError for ProofGround {
 }
 
 impl StructuredError for ProofAlternative {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { atoms } => "owl-proof-alternative" {
             "atoms" => List(self.atoms.iter().map(|atom| ErrorValue::Record(atom))),
         }
@@ -83,7 +83,7 @@ impl StructuredError for ProofAlternative {
 }
 
 impl<E: StructuredError> StructuredError for DlProofError<E> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         UnsaturatedIntroduction { clause, node, predecessor } => "owl-proof-unsaturated-introduction" {
             "clause" => Unsigned(*clause as u128), "node" => Record(node.as_ref()),
             "predecessor" => Record(predecessor.as_ref()),

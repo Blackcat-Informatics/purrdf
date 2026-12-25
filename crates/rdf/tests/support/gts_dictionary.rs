@@ -412,7 +412,7 @@ impl TermStorage for Files {
             .cancel_after
             .is_some_and(|limit| self.reads + self.writes >= limit)
         {
-            return Err(purrdf_hash::error::io_error(
+            return Err(thin_rust_error::io_error(
                 std::io::ErrorKind::Interrupted,
                 purrdf_testkit::error_capture::CallerRefusal { limit: u128::MAX },
             )

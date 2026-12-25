@@ -124,8 +124,8 @@ pub enum GraphFault {
     RenderedTypeChanged,
 }
 
-use purrdf_hash::error::StructuredError;
 use std::fmt;
+use thin_rust_error::StructuredError;
 
 impl fmt::Display for ProfileFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -143,7 +143,7 @@ impl fmt::Display for ProfileFault {
 }
 
 impl StructuredError for ProfileFault {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         NamespaceLength => "namespace-length" {},
         NamespaceSuffix => "namespace-suffix" {},
         TaskCount => "task-count" {},
@@ -167,7 +167,7 @@ impl fmt::Display for IdentityFault {
 }
 
 impl StructuredError for IdentityFault {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Empty => "empty" {},
         Missing => "missing" {},
         Repeated => "repeated" {},
@@ -204,7 +204,7 @@ impl fmt::Display for EditFault {
 }
 
 impl StructuredError for EditFault {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         UnknownOccurrence => "unknown-occurrence" {},
         WrongKind(stated, found) => "wrong-kind" {
             "stated" => Code(stated.name()),
@@ -253,7 +253,7 @@ impl fmt::Display for GraphFault {
 }
 
 impl StructuredError for GraphFault {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         NamedGraph => "named-graph" {},
         Reifier => "reifier" {},
         Annotation => "annotation" {},

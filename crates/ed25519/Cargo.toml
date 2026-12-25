@@ -29,6 +29,7 @@ path = "src/lib.rs"
 name = "purrdf_ed25519"
 
 [dependencies]
+thin-rust-error.workspace = true
 # The base16 codec the `Debug` renderings of keys and signatures print with.
 purrdf-hash = { workspace = true }
 

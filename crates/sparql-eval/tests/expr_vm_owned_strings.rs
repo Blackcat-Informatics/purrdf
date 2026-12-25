@@ -6,10 +6,11 @@
 mod support;
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 thread_local! {
-    static TEXT_WINDOW: std::cell::RefCell<Option<purrdf_alloc_probe::CurrentThreadWindow>> = const { std::cell::RefCell::new(None) };
+    static TEXT_WINDOW: std::cell::RefCell<Option<thin_rust_alloc_probe::CurrentThreadWindow>> = const { std::cell::RefCell::new(None) };
 }
 
 struct TextRelease(std::sync::Arc<std::sync::atomic::AtomicI64>);
@@ -37,7 +38,7 @@ fn shallow_authored_leaf_clone_keeps_original_text_until_last_owner() {
     for kind in 0..3 {
         observed.store(i64::MIN, Ordering::Relaxed);
         TEXT_WINDOW.with(|window| {
-            *window.borrow_mut() = Some(purrdf_alloc_probe::CurrentThreadWindow::open());
+            *window.borrow_mut() = Some(thin_rust_alloc_probe::CurrentThreadWindow::open());
         });
         let text = "x".repeat(32_768);
         let native = SharedText::try_from_admitted(text, TextRelease(observed.clone())).unwrap();
@@ -102,7 +103,7 @@ fn bounded_matrix(query: &str, mut check: impl FnMut(&RetainedSparqlResult)) {
     };
     for entry in 0..4 {
         let source = open_with_evidence(&image, CEILING, 2, 16_384);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = match entry {
             0 => {
                 engine
@@ -152,7 +153,7 @@ fn bounded_matrix(query: &str, mut check: impl FnMut(&RetainedSparqlResult)) {
             source.evidence().peak_bytes(),
         );
         let live = source.evidence().live_bytes();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let kept = result.clone();
         drop(result);
         let measured = window.close();

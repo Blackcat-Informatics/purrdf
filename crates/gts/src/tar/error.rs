@@ -5,7 +5,7 @@
 
 use crate::{codec::CodecError, files::FileError};
 use core::fmt;
-use purrdf_hash::error::{ErrorValue, IoFailure};
+use thin_rust_error::{ErrorValue, IoFailure};
 
 /// A tar import/export failure with its original native context.
 #[derive(Debug)]
@@ -340,8 +340,8 @@ purrdf_lex::error_source!(TarError => {
     Self::PaxRecordUtf8 { cause, .. } => cause,
 });
 
-impl purrdf_hash::error::StructuredError for TarError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TarError {
+    thin_rust_error::error_visit! {
         Inventory(cause) => "gts-tar-inventory" { "cause" => Cause(cause) },
         Transport(cause) => "gts-tar-transport" { "cause" => Cause(cause) },
         Refused { path, kind, option } => "gts-tar-refused" { "path" => Text(path), "kind" => Code(kind.as_str()), "option" => Code(option) },

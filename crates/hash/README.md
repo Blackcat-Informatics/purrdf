@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
   </a>
 </p>
 
-# `purrdf-hash` — Zero-Dependency BLAKE3, MD5, SHA-1, SHA-2, SHA-3, SHAKE, CRC-32 and a Fixed-Key Table Hasher
+# `purrdf-hash` — BLAKE3, MD5, SHA-1, SHA-2, SHA-3, SHAKE, CRC-32 and a Fixed-Key Table Hasher
 
 [![crates.io](https://img.shields.io/crates/v/purrdf-hash.svg)](https://crates.io/crates/purrdf-hash)
 [![docs.rs](https://docs.rs/purrdf-hash/badge.svg)](https://docs.rs/purrdf-hash)

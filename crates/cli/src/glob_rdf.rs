@@ -331,8 +331,8 @@ fn emit(output: &RdfDataset, to: purrdf_rdf::NativeRdfFormat) -> Result<(), CliE
         })
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Parse(cause) => "glob-rdf-parse" { "cause" => Cause(&**cause) },
         Serialize(cause) => "glob-rdf-serialize" { "cause" => Cause(cause) },
         Io(cause) => "glob-rdf-io" { "cause" => Cause(cause) },
@@ -349,8 +349,8 @@ impl purrdf_hash::error::StructuredError for Failure {
             "role" => Code(role),
             "subject" => Text(subject),
             "predicate" => Value(predicate.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Text,
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Text,
             )),
             "count" => Unsigned(*count as u128),
         },

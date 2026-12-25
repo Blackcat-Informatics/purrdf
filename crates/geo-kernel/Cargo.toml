@@ -25,6 +25,7 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-core = { workspace = true }
 purrdf-hash = { workspace = true }
 purrdf-iri = { workspace = true }
@@ -32,7 +33,7 @@ purrdf-lex = { workspace = true }
 purrdf-xsd = { workspace = true }
 
 [dev-dependencies]
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 purrdf-stack = { workspace = true }
 purrdf-testkit = { workspace = true }
 

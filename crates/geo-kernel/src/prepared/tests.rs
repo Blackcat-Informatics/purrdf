@@ -9,8 +9,8 @@ use std::sync::Arc;
 #[test]
 fn empty_native_polygon_refusal_retains_original_interior_selection() {
     use crate::GeometryDomainError;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let reference = GeographicReference::wgs84();
     for (interior, closed_support) in [
@@ -699,7 +699,7 @@ fn cold_wide_reference_entries_refuse_before_rendering_or_copying() {
             let owned_end = end.clone();
             let azimuth = Rat::from_i64(90);
             let length = Metres::new(Rat::one());
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = match entry {
                 0 => PreparedCoordinate::from_source_in_context(&source, &reference, &mut context)
                     .map(|_| ()),

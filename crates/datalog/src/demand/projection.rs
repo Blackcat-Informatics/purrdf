@@ -112,7 +112,7 @@ pub(crate) enum Error<E> {
     Native(DictionaryError<E>),
     Identity,
 }
-purrdf_lex::variant_from!(impl<E> Error<E> { Native(DictionaryError<E>) });
+thin_rust_error::variant_from!(impl<E> Error<E> { Native(DictionaryError<E>) });
 impl<E> From<StorageError> for Error<E> {
     fn from(error: StorageError) -> Self {
         Self::Native(DictionaryError::Storage(error))

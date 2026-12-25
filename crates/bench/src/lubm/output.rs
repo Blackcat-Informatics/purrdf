@@ -110,7 +110,7 @@ pub fn generate_directory(spec: &Spec, output: &Path) -> io::Result<Receipt> {
         .create_new(true)
         .open(&pending)?;
     let json = purrdf_model::json::record_string(&receipt)
-        .map_err(|cause| purrdf_hash::error::io_error(io::ErrorKind::Other, cause))?;
+        .map_err(|cause| thin_rust_error::io_error(io::ErrorKind::Other, cause))?;
     file.write_all(json.as_bytes())?;
     file.write_all(b"\n")?;
     file.flush()?;

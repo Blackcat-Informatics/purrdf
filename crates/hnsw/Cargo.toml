@@ -13,6 +13,7 @@ keywords = ["hnsw", "ann", "vector", "search", "deterministic"]
 categories = ["algorithms", "data-structures"]
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-core = { workspace = true }
 purrdf-sparql-eval = { workspace = true }
 # The XSD value space, for the relation's canonical `xsd:double` distances and its
@@ -31,7 +32,7 @@ purrdf-hash = { workspace = true }
 purrdf-lex = { workspace = true }
 
 [dev-dependencies]
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # The shared `harness = false` runner for the native corpus and focused WASM
 # path-admission cases. Path-only and unpublished, so it is stripped from the
 # packaged manifest; wasm32-clean, so it needs no target gate.

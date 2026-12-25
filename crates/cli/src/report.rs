@@ -72,9 +72,7 @@ use crate::source::{self, TransportPolicy, ViewOp};
 /// rule document, an unsatisfiable tableau — with no report to write, so nothing is
 /// surfaced and nothing is implied about a closure that was never assembled. A passed
 /// stored-fact or join-step limit names the flag that raises it.
-pub(crate) fn materialize_reported<
-    D: DatasetView<ReadError: purrdf_hash::error::StructuredError>,
->(
+pub(crate) fn materialize_reported<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
     dataset: &D,
     plan: Materialization<'_>,
     limits: &MaterializeLimits,
@@ -152,7 +150,7 @@ fn unreached_import_advice(iris: &[String], unanchored: &[String]) -> String {
     message
 }
 
-fn advised<E: purrdf_hash::error::NativeError + 'static>(
+fn advised<E: thin_rust_error::NativeError + 'static>(
     message: String,
     error: EntailError<E>,
 ) -> CliError {
@@ -168,7 +166,7 @@ fn advised<E: purrdf_hash::error::NativeError + 'static>(
 
 /// Surface the report of a materialization run and hand back its closure, or render its
 /// refusal. See [`materialize_reported`].
-fn reported<E: purrdf_hash::error::NativeError + 'static>(
+fn reported<E: thin_rust_error::NativeError + 'static>(
     regime: &str,
     outcome: Result<(Arc<RdfDataset>, ReasoningReport), EntailError<E>>,
     limits: &MaterializeLimits,
@@ -203,7 +201,7 @@ fn reported<E: purrdf_hash::error::NativeError + 'static>(
 /// The CLI's rendering of an entailment refusal from `service`: a passed evaluation limit
 /// names the command line's own flag (`--max-stored-facts`, `--max-join-steps`) through the
 /// shared boundary renderer, and every other refusal is [`import_refusal`]'s.
-pub(crate) fn entailment_refusal<E: purrdf_hash::error::NativeError + 'static>(
+pub(crate) fn entailment_refusal<E: thin_rust_error::NativeError + 'static>(
     regime: &str,
     error: EntailError<E>,
     service: RegimeService,
@@ -226,7 +224,7 @@ pub(crate) fn entailment_refusal<E: purrdf_hash::error::NativeError + 'static>(
 /// an import no `--import` pair resolves (exit 1, naming the pair that resolves it), a pair
 /// the premise's closure never reaches (a usage error, exit 2), and every other variant as
 /// its own diagnostic. Every entailment subcommand renders these through this one function.
-pub(crate) fn import_refusal<E: purrdf_hash::error::NativeError + 'static>(
+pub(crate) fn import_refusal<E: thin_rust_error::NativeError + 'static>(
     error: EntailError<E>,
 ) -> CliError {
     let message = match &error {

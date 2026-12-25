@@ -11,11 +11,11 @@
 //! reallocations a doubling vector makes. The allocator counts operations, not
 //! time, so the verdict is the same on a loaded machine.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_sparql_algebra::{
     GraphPattern, ParserOptions, Query, SparqlParser, try_pattern_to_select_query,
 };
 use std::fmt::Write as _;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

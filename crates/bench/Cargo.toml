@@ -34,7 +34,8 @@ name = "lubm-check"
 path = "src/lubm_check_main.rs"
 
 [dependencies]
-# The generator's SplitMix64 stream is `purrdf_hash::mix`, the zero-dependency
+thin-rust-error.workspace = true
+# The generator's SplitMix64 stream is `purrdf_hash::mix`, the root
 # root every crate may reach. W3C terms come from their shared vocabulary home.
 # Actual graph and query-result acceptance uses the existing RDF/model and
 # SPARQL Results homes rather than a private scanner or result parser.

@@ -41,8 +41,8 @@ pub struct Rational {
     denominator: Integer,
 }
 
-impl purrdf_hash::error::StructuredError for Rational {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Rational {
+    thin_rust_error::error_visit! {
         @record self { numerator, denominator } => "xsd-rational" {
             "numerator" => Record(&self.numerator), "denominator" => Record(&self.denominator)
         }

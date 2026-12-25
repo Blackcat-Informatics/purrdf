@@ -61,8 +61,8 @@ purrdf_lex::error_source!(CodecError => {
     Self::Failed(detail) => detail,
 });
 
-impl purrdf_hash::error::StructuredError for CodecError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CodecError {
+    thin_rust_error::error_visit! {
         Unavailable { reason, detail } => "gts-codec-unavailable" {
             "reason" => Code(reason), "detail" => Cause(detail),
         },
@@ -106,8 +106,8 @@ impl fmt::Display for CodecUnavailable {
 
 purrdf_lex::error_source!(CodecUnavailable => { Self::Decrypt { cause, .. } => cause });
 
-impl purrdf_hash::error::StructuredError for CodecUnavailable {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CodecUnavailable {
+    thin_rust_error::error_visit! {
         MissingKey(name) => "gts-codec-missing-key" { "codec" => Text(name) },
         UnknownCodec(name) => "gts-codec-unknown" { "codec" => Text(name) },
         WriterCodec(name) => "gts-codec-writer-unknown" { "codec" => Text(name) },
@@ -229,8 +229,8 @@ purrdf_lex::error_source!(CodecFailure => {
     Self::ZstdTruncated(cause) => cause,
 });
 
-impl purrdf_hash::error::StructuredError for CodecFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CodecFailure {
+    thin_rust_error::error_visit! {
         Gzip(cause) => "gts-codec-gzip" { "cause" => Cause(cause) },
         ZstdDecodeDictionary(cause) => "gts-codec-zstd-decode-dictionary" { "cause" => Cause(cause) },
         ZstdEncodeDictionary(cause) => "gts-codec-zstd-encode-dictionary" { "cause" => Cause(cause) },

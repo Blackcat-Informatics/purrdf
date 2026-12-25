@@ -833,7 +833,7 @@ mod tests {
         assert_eq!(fields.code, "json-output-bytes");
         assert!(matches!(
             fields.field("limit"),
-            purrdf_hash::error::ErrorValue::ByteCount(16)
+            thin_rust_error::ErrorValue::ByteCount(16)
         ));
         assert!(iri.to_canonical_json(limits()).is_ok());
         let oversized = vec![b'x'; 17];

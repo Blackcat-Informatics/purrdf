@@ -3,8 +3,8 @@
 
 //! Native ShExJ materialization requirements and original refused values.
 use core::fmt;
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::json::{Value, record::DecodeError};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 /// A ShExJ object discriminator recognized by the reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl JsonType {
     }
 }
 impl StructuredError for JsonType {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Schema => "shexj-type-schema" {},
         ShapeAnd => "shexj-type-shape-and" {},
         ShapeOr => "shexj-type-shape-or" {},
@@ -143,7 +143,7 @@ impl fmt::Display for JsonContext {
     }
 }
 impl StructuredError for JsonContext {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Type(value) => "shexj-context-type" { "type" => Record(value) },
         ObjectLiteral => "shexj-context-object-literal" {},
         ShapeAndOr => "shexj-context-shape-and-or" {},
@@ -295,7 +295,7 @@ impl JsonMember {
     }
 }
 impl StructuredError for JsonMember {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Context => "shexj-member-context" {},
         Type => "shexj-member-type" {},
         Imports => "shexj-member-imports" {},
@@ -370,7 +370,7 @@ impl JsonExpectation {
     }
 }
 impl StructuredError for JsonExpectation {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         String => "shexj-expect-string" {}, Number => "shexj-expect-number" {}, Boolean => "shexj-expect-boolean" {}, Array => "shexj-expect-array" {},
         UnsignedInteger => "shexj-expect-unsigned-integer" { "minimum" => Unsigned(0), "maximum" => Unsigned(u128::from(u64::MAX)), "negative_zero" => Boolean(false) },
         SignedInteger => "shexj-expect-signed-integer" { "minimum" => Signed(i128::from(i64::MIN)), "maximum" => Signed(i128::from(i64::MAX)) },
@@ -401,7 +401,7 @@ impl PartialEq for JsonOffered {
 }
 impl Eq for JsonOffered {}
 impl StructuredError for JsonOffered {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { value } => "shexj-offered" { "value" => Record(&self.value) }
     }
 }
@@ -518,7 +518,7 @@ pub enum JsonMemberReason {
     },
 }
 impl StructuredError for JsonMemberReason {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Object { context, offered, cause } => "shexj-object" { "context" => Record(context), "offered" => Record(offered), "cause" => Cause(cause) },
         Type { context, expected, found } => "shexj-type" { "context" => Record(context), "expected" => Record(expected), "found" => Text(found) },
         Missing { context, member } => "shexj-missing" { "context" => Record(context), "member" => Record(member) },

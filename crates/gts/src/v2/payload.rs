@@ -347,8 +347,8 @@ impl std::error::Error for PayloadResourceError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PayloadResourceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PayloadResourceError {
+    thin_rust_error::error_visit! {
         SpoolLength => "gts-v2-payload-spool-length" {},
         Spool(cause) => "gts-v2-payload-spool" { "cause" => Cause(cause) },
         AddressSpace(length) => "gts-v2-payload-address-space" { "length" => ByteCount(u128::from(*length)) },

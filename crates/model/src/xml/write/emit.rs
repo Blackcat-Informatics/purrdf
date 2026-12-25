@@ -279,7 +279,7 @@ impl<'a, S: Sink + ?Sized> Emitter<'a, '_, '_, S> {
         result.map_err(|cause| {
             ModelError::sink(
                 self.base,
-                purrdf_hash::error::io_error(io::ErrorKind::Other, cause),
+                thin_rust_error::io_error(io::ErrorKind::Other, cause),
             )
         })
     }

@@ -43,14 +43,14 @@ fn main() {
         ("purrdf-rdf", "rdf"),
         ("purrdf-gts", "gts"),
         ("purrdf-sparql-eval", "sparql-eval"),
-        ("purrdf-alloc-probe", "alloc-probe"),
     ] {
         let path = source.join("crates").join(directory);
         let path = checked_path(&path);
         manifest.push_str(&format!("{name} = {{ path = \"{path}\" }}\n"));
     }
     manifest.push_str(
-        "purrdf-testkit = { path = \"crates/testkit\" }\n\
+        "thin-rust-alloc-probe = { workspace = true }\n\
+         purrdf-testkit = { path = \"crates/testkit\" }\n\
          [[bin]]\nname=\"timing\"\npath=\"src/timing.rs\"\n\
          [[bin]]\nname=\"allocations\"\npath=\"src/allocations.rs\"\n\
          [workspace.package]\n",

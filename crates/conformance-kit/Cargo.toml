@@ -15,6 +15,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-core.workspace = true
 purrdf-iri.workspace = true
 purrdf-lex.workspace = true

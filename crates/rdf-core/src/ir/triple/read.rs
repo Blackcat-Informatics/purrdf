@@ -24,8 +24,8 @@ pub enum TripleReadError {
     SharedOwnership(SharedCloneError),
 }
 
-impl purrdf_hash::error::StructuredError for TripleReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TripleReadError {
+    thin_rust_error::error_visit! {
         NamedGraphsUnsupported => "triple-read-named-graphs-unsupported" {},
         Storage(cause) => "triple-read-storage" { "cause" => Cause(cause) },
         SharedOwnership(cause) => "triple-read-shared-ownership" { "cause" => Cause(cause) },
@@ -48,7 +48,7 @@ purrdf_lex::error_source!(TripleReadError {
     Storage,
     SharedOwnership
 });
-purrdf_lex::variant_from!(TripleReadError { Storage(StorageError) });
+thin_rust_error::variant_from!(TripleReadError { Storage(StorageError) });
 
 impl From<TripleReadError> for RdfDiagnostic {
     fn from(error: TripleReadError) -> Self {
@@ -353,9 +353,9 @@ impl DatasetView for TripleRead<'_> {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
-        purrdf_hash::error::StructuredError::visit(error, visitor);
+        thin_rust_error::StructuredError::visit(error, visitor);
     }
     type TermGuard<'a>
         = TermRef<'a>

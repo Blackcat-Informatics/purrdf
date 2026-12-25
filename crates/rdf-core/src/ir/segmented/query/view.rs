@@ -904,9 +904,9 @@ impl DatasetView for SegmentedStackQuery<'_> {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
-        purrdf_hash::error::StructuredError::visit(error, visitor);
+        thin_rust_error::StructuredError::visit(error, visitor);
     }
     type TermGuard<'a>
         = SegmentedStackTermGuard<'a>

@@ -101,8 +101,8 @@ impl std::fmt::Display for MmrStateError {
 
 impl std::error::Error for MmrStateError {}
 
-impl purrdf_hash::error::StructuredError for MmrStateError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MmrStateError {
+    thin_rust_error::error_visit! {
         PeakCount { count, expected, actual } => "gts-mmr-peak-count" {
             "count" => Unsigned(u128::from(*count)), "expected" => Unsigned(*expected as u128),
             "actual" => Unsigned(*actual as u128),
@@ -1085,7 +1085,7 @@ mod tests {
                         Value::Bytes(bytes.clone()),
                     ])]),
                 ])));
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let leaf = leaf_hash(coordinate, &bytes);
                 let parent = parent_hash(63, &bytes, &bytes);
                 let root = root_hash(coordinate, &peaks);
@@ -1104,7 +1104,7 @@ mod tests {
         // Existing frontier capacity accommodates the resulting single peak;
         // all three parents must carry through fixed-size internal digests.
         let mut frontier = MmrPeaks::from_parts(7, synthetic_peaks(7)).expect("valid frontier");
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         frontier.push(&[42; 32]).expect("append fits");
         let measured = window.close();
         assert_eq!(frontier.count(), 8);
@@ -1113,7 +1113,7 @@ mod tests {
         assert_eq!(measured.allocations, 1, "{measured:?}");
         assert_eq!(measured.requested_bytes, 32, "{measured:?}");
 
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let root = frontier.root();
         let measured = window.close();
         assert_eq!(root.len(), 32);
@@ -1123,8 +1123,8 @@ mod tests {
 
     #[test]
     fn original_frontier_and_envelope_refusals_expose_native_fields() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let error = MmrPeaks::from_parts(u64::MAX, Vec::new()).unwrap_err();
         let fields = Capture::read(&error);
         assert_eq!(fields.code, "gts-mmr-peak-count");

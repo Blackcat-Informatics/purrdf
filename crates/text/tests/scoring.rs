@@ -907,7 +907,7 @@ fn explaining_an_unknown_document_is_a_data_error() {
     assert_eq!(refusal.code, "text-data-explain-absent-document");
     assert!(matches!(
         refusal.field("document"),
-        purrdf_hash::error::ErrorValue::Unsigned(999)
+        thin_rust_error::ErrorValue::Unsigned(999)
     ));
     assert_eq!(
         error.to_string(),

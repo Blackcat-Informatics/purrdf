@@ -24,9 +24,9 @@
 //! Set `PURRDF_GTS_ID_QUADS=<n>` to measure the allocations and peak working
 //! bytes of the snapshot content ID alone, after building the same fixture.
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_gts::wire::{canonical, iter_items};
 use purrdf_lex::cbor::{Value, encoded_len};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[path = "../tests/support/gts_emit.rs"]
 mod fixture;

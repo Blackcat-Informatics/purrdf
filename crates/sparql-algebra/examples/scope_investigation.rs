@@ -8,8 +8,8 @@ mod candidates;
 
 use std::collections::BTreeMap;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_lex::json::{self, Object, Value};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

@@ -19,6 +19,7 @@ exclude = ["codegen/**"]
 workspace = true
 
 [dependencies]
+thin-rust-error.workspace = true
 capnp.workspace = true
 purrdf-core.workspace = true
 purrdf-events.workspace = true
@@ -27,5 +28,5 @@ purrdf-lex.workspace = true
 purrdf-sparql-eval.workspace = true
 
 [dev-dependencies]
-purrdf-alloc-probe.workspace = true
+thin-rust-alloc-probe.workspace = true
 purrdf-testkit.workspace = true

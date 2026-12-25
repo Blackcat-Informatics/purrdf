@@ -3,12 +3,12 @@
 //! Instruction and allocation counts for a contiguous fixed image column.
 #![allow(missing_docs)]
 
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_model::layout::{
     FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec, PhysicalSpec, PlacementSpec, SchemaSpec,
     StateImage,
 };
 use purrdf_testkit::bench::counter::{CountRows, run_prepared_count_rows};
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -93,6 +93,6 @@ fn main() {
             assert_eq!(output, values);
             measured
         },
-        &|work| purrdf_alloc_probe::whole_process_report(work),
+        &|work| thin_rust_alloc_probe::whole_process_report(work),
     );
 }

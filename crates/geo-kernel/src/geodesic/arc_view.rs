@@ -1552,7 +1552,7 @@ mod tests {
                 Capture::read(&error).child("cause").code,
                 "metric-negative-travel"
             );
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let last = error.clone();
             assert_eq!(window.close().allocations, 0);
             drop(error);
@@ -1670,7 +1670,7 @@ mod tests {
             .unwrap();
             context.begin(0).unwrap();
             let mut retained = 0;
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = meridian_plane_degrees_admitted(
                 &start,
                 &azimuth,

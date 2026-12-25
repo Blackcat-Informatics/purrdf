@@ -93,8 +93,8 @@ impl core::fmt::Display for FixtureGrammarError {
 
 impl core::error::Error for FixtureGrammarError {}
 
-impl purrdf_hash::error::StructuredError for FixtureGrammarError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FixtureGrammarError {
+    thin_rust_error::error_visit! {
         OutsideSection { line, text } => "reasoning-fixture-outside-section" { "line" => Unsigned(*line as u128), "text" => Text(text) },
         MissingName { line, directive } => "reasoning-fixture-missing-name" { "line" => Unsigned(*line as u128), "directive" => Code(directive) },
         NestedCase { line } => "reasoning-fixture-nested-case" { "line" => Unsigned(*line as u128) },
@@ -370,16 +370,16 @@ impl core::error::Error for FixtureError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for FixtureError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FixtureError {
+    thin_rust_error::error_visit! {
         SchemaOutput { condition, expected, produced } => "reasoning-fixture-schema-output" {
             "condition" => Text(condition.message()), "expected" => Text(expected), "produced" => Text(produced),
         },
         SchemaMissing { name } => "reasoning-fixture-schema-missing" { "name" => Text(name) },
         SchemaControl { name, expected, produced } => "reasoning-fixture-schema-control" {
             "name" => Text(name),
-            "expected" => List(expected.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
-            "produced" => List(produced.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+            "expected" => List(expected.iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
+            "produced" => List(produced.iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
         },
         SchemaInventory { expected, produced } => "reasoning-fixture-schema-inventory" {
             "expected" => Unsigned(*expected as u128), "produced" => Unsigned(*produced as u128),
@@ -394,8 +394,8 @@ impl purrdf_hash::error::StructuredError for FixtureError {
         MissingCausalCase => "reasoning-fixture-missing-causal-case" { "name" => Code("recursive-nominal-introduction") },
         Invariant { condition, actual, cause } => "reasoning-fixture-invariant" {
             "condition" => Text(condition.message()),
-            "actual" => Value(actual.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
-            "cause" => Value(cause.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+            "actual" => Value(actual.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
+            "cause" => Value(cause.as_deref().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause))),
         },
         RefusalEvidence { expected, cause } => "reasoning-fixture-refusal-evidence" { "expected" => Text(expected), "cause" => Cause(cause.as_ref()) },
     }

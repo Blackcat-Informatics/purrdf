@@ -18,6 +18,7 @@ categories = ["encoding", "parser-implementations"]
 workspace = true
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-core.workspace = true
 # The workspace root: the profile and document identity preimages open under
 # registered `purrdf_hash::Domain` constants.
@@ -31,7 +32,7 @@ purrdf-model.workspace = true
 # The workspace's shared counting allocator, for the `ordered_json_alloc` bench
 # probe. Path-only and unpublished, so it is stripped from the packaged manifest;
 # std-only and dependency-free, so it is wasm32-clean and needs no target gate.
-purrdf-alloc-probe.workspace = true
+thin-rust-alloc-probe.workspace = true
 purrdf-rdf.workspace = true
 purrdf-sparql-eval.workspace = true
 # The shared test support, and the `harness = false` runner `tests/roundtrip.rs`

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Scalar and physical-line authoring retain their distinct interpretations.
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_markdown::syntax::AuthoringLinkForm;
 use purrdf_markdown::{
     CodeSpanLimits, SyntaxError, SyntaxLimits, authoring, replace_code_spans, syntax,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

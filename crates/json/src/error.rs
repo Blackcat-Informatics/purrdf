@@ -62,8 +62,8 @@ pub enum JsonError {
     Cover(ReconstructError),
 }
 
-impl purrdf_hash::error::StructuredError for JsonError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for JsonError {
+    thin_rust_error::error_visit! {
         Interrupted { at } => "json-cover-interrupted" { "at" => ByteCount(*at as u128) },
         Storage(cause) => "json-cover-storage" { "cause" => Cause(cause) },
         Iri(cause) => "json-cover-iri" { "cause" => Cause(cause) },
@@ -106,9 +106,9 @@ impl std::fmt::Display for JsonError {
     }
 }
 
-purrdf_hash::error_sources!(JsonError, Storage, Iri, Rdf, Cover);
+thin_rust_error::error_sources!(JsonError, Storage, Iri, Rdf, Cover);
 
-purrdf_lex::variant_from!(JsonError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(JsonError { Storage(purrdf_lex::allocation::StorageError) });
 
 pub(crate) fn metadata(subject: &str, field: &'static str) -> JsonError {
     JsonError::Metadata {

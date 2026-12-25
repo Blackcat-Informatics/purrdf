@@ -4,10 +4,10 @@
 //! Actual allocator evidence over independent production factors. Input creation
 //! and compilation are outside each window; complete evaluation remains inside.
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause};
 use purrdf_datalog::seminaive::compile;
 use purrdf_datalog::store::RelationStore;
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

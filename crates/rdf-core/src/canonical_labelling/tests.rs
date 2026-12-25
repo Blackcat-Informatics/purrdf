@@ -1053,7 +1053,7 @@ pub(super) fn corpus() -> Vec<Vec<Line>> {
 /// node `u64(i)` of the rebuilt lines takes the position `i`.
 #[test]
 fn every_certificate_rebuilds_to_itself() {
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     let (_, labelled) = label(&quads(&[("a", "<p>", "<b>")]));
     let mut certificate = labelled.components[0].certificate.clone();
     rebuild(&certificate).expect("local position zero is defined");

@@ -27,7 +27,7 @@ path = "src/main.rs"
 # normal dependency rather than a dev one because the measuring is what the
 # binary is for; safe because this crate is `publish = false` and so never
 # carries the probe into a released manifest.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # The kernel: dataset builder, pack container, paged tier, governor and
 # accounting vocabulary the envelope is stated in.
 purrdf-core = { workspace = true }

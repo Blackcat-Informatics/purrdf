@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(capture.code, "ustar-truncated-padding");
         assert!(matches!(
             capture.field("available"),
-            purrdf_hash::error::ErrorValue::ByteCount(184)
+            thin_rust_error::ErrorValue::ByteCount(184)
         ));
     }
 

@@ -18,7 +18,7 @@ use purrdf_testkit::harness::without_host_clock_or_entropy;
 use purrdf_xsd::{XsdDatatype, XsdValue};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn supplied_inputs_repeat_complete_results_without_host_reads() {
     let dataset = RdfDatasetBuilder::new().freeze().unwrap();
@@ -303,7 +303,7 @@ fn bounded_coordinate_owners_price_real_allocations_and_release_after_last_outpu
         evidence.live_bytes() - evidence.unpinned_cache_bytes() - evidence.bookkeeping_bytes()
     };
     let before = owner_balance(&source.evidence());
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let found = without_host_clock_or_entropy(|| {
         engine
             .query_prepared_governed_fallible_view(
@@ -333,7 +333,7 @@ fn bounded_coordinate_owners_price_real_allocations_and_release_after_last_outpu
     let original_live = source.evidence().live_bytes();
     let original_owners = owner_balance(&source.evidence());
     assert!(original_owners > before);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let retained = found.clone();
     drop(found);
     let measurement = window.close();
@@ -635,17 +635,17 @@ fn update_receipts_release_the_resident_owner_after_the_last_clone() {
     // Initialize shared runtime machinery outside the measured lifecycle.
     drop(execute());
     for _ in 0..3 {
-        let lifecycle = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let lifecycle = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let coordinates = execute();
         let held = lifecycle.close().retained_bytes;
         assert!(held > 0);
-        let cloning = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let cloning = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let last = coordinates.clone();
         let measured = cloning.close();
         assert_eq!(measured.allocations, 0);
         assert_eq!(measured.requested_bytes, 0);
         drop(coordinates);
-        let release = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let release = thin_rust_alloc_probe::CurrentThreadWindow::open();
         drop(last);
         assert_eq!(release.close().retained_bytes, -held);
     }

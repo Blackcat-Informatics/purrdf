@@ -199,13 +199,13 @@ impl fmt::Display for UsageError {
 
 impl std::error::Error for UsageError {}
 
-impl purrdf_hash::error::StructuredError for UsageKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UsageKind {
+    thin_rust_error::error_visit! {
         UnknownArgument { argument } => "usage-unknown-argument" { "argument" => Text(argument) },
         UnknownSubcommand { name } => "usage-unknown-subcommand" { "name" => Text(name) },
         MissingValue { option, legal } => "usage-missing-value" {
             "option" => Text(option),
-            "legal" => List(legal.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+            "legal" => List(legal.iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
         },
         UnexpectedValue { option, value } => "usage-unexpected-value" {
             "option" => Text(option),
@@ -216,7 +216,7 @@ impl purrdf_hash::error::StructuredError for UsageKind {
             "option" => Text(option),
             "value" => Text(value),
             "reason" => Message(reason),
-            "legal" => List(legal.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+            "legal" => List(legal.iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
         },
         Repeated { option } => "usage-repeated" { "option" => Text(option) },
         Requires { option, needs } => "usage-requires" {
@@ -228,18 +228,18 @@ impl purrdf_hash::error::StructuredError for UsageKind {
             "other" => Text(other),
         },
         MissingRequired { options } => "usage-missing-required" {
-            "options" => List(options.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+            "options" => List(options.iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
         },
         MissingSubcommand { command, subcommands } => "usage-missing-subcommand" {
             "command" => Text(command),
-            "subcommands" => List(subcommands.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+            "subcommands" => List(subcommands.iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
         },
         Declaration { message } => "usage-declaration" { "message" => Message(message) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for UsageError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UsageError {
+    thin_rust_error::error_visit! {
         @record self { kind, usage } => "usage" {
             "kind" => Record(&self.kind),
             "usage" => Message(&self.usage),

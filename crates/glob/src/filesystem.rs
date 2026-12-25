@@ -6,8 +6,8 @@
 use core::error::Error;
 use core::fmt;
 use core::ops::Range;
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::Memory;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 use super::{
     Account, Admission, CompiledGlobSet, MatchError, Mode, Resident, SetMatchError, StorageError,

@@ -11,6 +11,7 @@ license = "(MIT OR Apache-2.0 OR MulanPSL-2.0) AND Unicode-3.0"
 documentation = "https://docs.rs/purrdf-regex"
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-hash.workspace = true
 
 [lints]

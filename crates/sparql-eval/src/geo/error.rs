@@ -10,8 +10,8 @@ use purrdf_geo_kernel::GeoError;
 struct GeographicFailure(GeoError);
 purrdf_hash::debug_non_exhaustive!(GeographicFailure {});
 
-impl purrdf_hash::error::StructuredError for GeographicFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeographicFailure {
+    thin_rust_error::error_visit! {
         @tuple self (_error) => "geo-evaluator-failure" { "cause" => Cause(&self.0) }
     }
 }
@@ -197,8 +197,8 @@ mod tests {
     #[test]
     fn actual_geographic_arity_failure_retains_declared_and_supplied_counts() {
         use crate::geo::functions::GeofFunction;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let error = GeofFunction::Distance.check_argument_count(1).unwrap_err();
         let fields = Capture::read(&error)
@@ -243,8 +243,8 @@ mod tests {
 
     #[test]
     fn native_source_transport_never_formats_the_original_cause() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::{CallerRefusal, Capture};
+        use thin_rust_error::ErrorValue;
 
         let original = GeoError::native_source(CallerRefusal { limit: u128::MAX });
         for error in [

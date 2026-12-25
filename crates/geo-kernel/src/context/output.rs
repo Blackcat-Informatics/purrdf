@@ -15,8 +15,8 @@ pub struct MaterializedOutputReceipt {
     token: Retained<()>,
     bytes: u64,
 }
-impl purrdf_hash::error::StructuredError for MaterializedOutputReceipt {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MaterializedOutputReceipt {
+    thin_rust_error::error_visit! {
         @record self { token, bytes } => "materialized-output-receipt" {
             // The token is resource authority, not semantic data. Inspection
             // neither exposes its address nor clones its ownership capability.
@@ -221,8 +221,8 @@ mod tests {
     #[test]
     fn output_receipts_track_identity_clones_and_grown_registry_storage() {
         use crate::{ContextConfigError, OutputReceiptReason};
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let mut context = MetricContext::wgs84().unwrap();
         let mut progress = WorkProgress::new(None);
         let mut receipts = Vec::new();
@@ -265,7 +265,7 @@ mod tests {
             fields.field("live_owners"),
             ErrorValue::Unsigned(3)
         ));
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let last = live.clone();
         assert_eq!(window.close().allocations, 0);
         for receipt in receipts {

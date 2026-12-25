@@ -369,8 +369,8 @@ pub enum DatasetFailurePhase {
     AugmentedFreeze,
 }
 
-impl purrdf_hash::error::StructuredError for DatasetFailurePhase {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DatasetFailurePhase {
+    thin_rust_error::error_visit! {
         Build => "entailment-dataset-build" {},
         AugmentedFreeze => "entailment-augmented-freeze" {},
     }
@@ -378,7 +378,7 @@ impl purrdf_hash::error::StructuredError for DatasetFailurePhase {
 
 /// Why a closure could not be produced.
 ///
-/// [`purrdf_hash::error::StructuredError`] exposes the original variant, fields
+/// [`thin_rust_error::StructuredError`] exposes the original variant, fields
 /// and nested causes without formatting or cloning them. Generic source-read
 /// failures remain the caller's type and are inspectable when that type provides
 /// the same trait. Inconsistent runs retain both their original witness and
@@ -622,10 +622,8 @@ pub enum EntailError<E = std::convert::Infallible> {
     Canonicalization(purrdf_core::CanonError<E>),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for EntailError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for EntailError<E> {
+    thin_rust_error::error_visit! {
         Storage(cause) => "entailment-storage" { "cause" => Cause(cause) },
         Build(message) => "entailment-build" { "message" => Message(message) },
         Dataset { phase, cause } => "entailment-dataset" {
@@ -640,7 +638,7 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
         PositiveUpdate(cause) => "entailment-positive-update" { "cause" => Cause(cause.as_ref()) },
         RoleHierarchy(cause) => "entailment-role-hierarchy" { "cause" => Cause(cause) },
         PropertyKind { property, conflict } => "entailment-property-kind" {
-            "property" => Iri(property), "conflict" => Boolean(*conflict),
+            "property" => Identifier(property), "conflict" => Boolean(*conflict),
         },
         ProofsNotRecorded => "entailment-proofs-not-recorded" {},
         Evaluate(cause) => "entailment-evaluate" { "cause" => Cause(cause) },
@@ -653,13 +651,13 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
         Inconsistent(run) => "entailment-inconsistent" { "run" => Record(run.as_ref()) },
         Unsatisfiable => "entailment-unsatisfiable" {},
         UnsupportedRegime(regime) => "entailment-unsupported-regime" { "regime" => Code(regime.name()) },
-        UnresolvedImport(iri) => "entailment-unresolved-import" { "iri" => Iri(iri) },
+        UnresolvedImport(iri) => "entailment-unresolved-import" { "iri" => Identifier(iri) },
         UnreachedImport { iris, unanchored } => "entailment-unreached-import" {
-            "iris" => List(iris.iter().map(|iri| purrdf_hash::error::ErrorValue::Iri(iri))),
-            "unanchored" => List(unanchored.iter().map(|iri| purrdf_hash::error::ErrorValue::Iri(iri))),
+            "iris" => List(iris.iter().map(|iri| thin_rust_error::ErrorValue::Identifier(iri))),
+            "unanchored" => List(unanchored.iter().map(|iri| thin_rust_error::ErrorValue::Identifier(iri))),
         },
         IncompatibleImports(conflicts) => "entailment-incompatible-imports" {
-            "conflicts" => List(conflicts.iter().map(|conflict| purrdf_hash::error::ErrorValue::Record(conflict))),
+            "conflicts" => List(conflicts.iter().map(|conflict| thin_rust_error::ErrorValue::Record(conflict))),
         },
         MatchBudget => "entailment-match-budget" {},
         Stopped => "entailment-stopped" {},
@@ -728,15 +726,15 @@ impl EntailError {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> EntailError<E> { Storage(purrdf_lex::allocation::StorageError) });
-purrdf_lex::variant_from!(impl<E> EntailError<E> { OwlSyntax(OwlSyntaxError) via Box::new });
-purrdf_lex::variant_from!(impl<E> EntailError<E> {
+thin_rust_error::variant_from!(impl<E> EntailError<E> { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(impl<E> EntailError<E> { OwlSyntax(OwlSyntaxError) via Box::new });
+thin_rust_error::variant_from!(impl<E> EntailError<E> {
     Maintenance(purrdf_datalog::seminaive::MaintenanceError<purrdf_datalog::store::TermExpired>) via Box::new
 });
-purrdf_lex::variant_from!(impl<E> EntailError<E> { RifXml(RifXmlError) via Box::new });
-purrdf_lex::variant_from!(impl<E> EntailError<E> { RifVariable(RifVariableError) });
-purrdf_lex::variant_from!(impl<E> EntailError<E> { Decision(DlCertificate) via Box::new });
-purrdf_lex::variant_from!(impl<E> EntailError<E> { KeyMembership(KeyMembershipError) via Box::new });
+thin_rust_error::variant_from!(impl<E> EntailError<E> { RifXml(RifXmlError) via Box::new });
+thin_rust_error::variant_from!(impl<E> EntailError<E> { RifVariable(RifVariableError) });
+thin_rust_error::variant_from!(impl<E> EntailError<E> { Decision(DlCertificate) via Box::new });
+thin_rust_error::variant_from!(impl<E> EntailError<E> { KeyMembership(KeyMembershipError) via Box::new });
 
 impl<E> From<purrdf_core::RdfDiagnostic> for EntailError<E> {
     fn from(error: purrdf_core::RdfDiagnostic) -> Self {

@@ -18,7 +18,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{
     RdfDataset, RdfDatasetBuilder, RdfDiagnostic, SparqlRequest, SparqlResult, TermValue,
 };
@@ -26,6 +25,7 @@ use purrdf_sparql_eval::{
     EvalError, EvalOptions, GovernedOutcome, InProcessServiceResolver, NativeSparqlEngine,
     PreparedQuery, QueryGovernors, QueryOptions, StopCause, StopSignal,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

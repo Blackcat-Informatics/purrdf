@@ -6,8 +6,8 @@ use std::{convert::Infallible, fmt, str::Utf8Error};
 use capnp::ErrorKind;
 use purrdf_core::RdfDiagnostic;
 use purrdf_core::ir::NativeBuildError;
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::allocation::StorageError;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 const fn transport_code(kind: ErrorKind) -> &'static str {
     match kind {
@@ -289,7 +289,7 @@ pub(crate) fn product<E>(lhs: usize, rhs: usize) -> Result<usize, Error<E>> {
 }
 
 impl<View: StructuredError> StructuredError for Error<View> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Transport(cause) => "rdf-capnp-transport" {
             "kind" => Code(transport_code(cause.kind)),
             "extra" => Message(cause.extra()),
@@ -444,7 +444,7 @@ impl<View: std::error::Error + 'static> std::error::Error for Error<View> {
     }
 }
 
-purrdf_lex::variant_from!(impl<View> Error<View> {
+thin_rust_error::variant_from!(impl<View> Error<View> {
     Transport(capnp::Error),
     UnknownArm(capnp::NotInSchema),
     Utf8(Utf8Error),

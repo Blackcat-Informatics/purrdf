@@ -270,6 +270,19 @@
       "source": "https://crates.io/crates/structured-zstd/0.0.49"
     },
     {
+      "id": "thin-rust-error-0.1.0",
+      "license": "MIT OR Apache-2.0 OR MulanPSL-2.0",
+      "notices": [
+        "dependencies/thin-rust-error-0.1.0/LICENSE-APACHE",
+        "dependencies/thin-rust-error-0.1.0/LICENSE-MIT",
+        "dependencies/thin-rust-error-0.1.0/LICENSE-MULAN"
+      ],
+      "repository": "https://github.com/Blackcat-Informatics/thin-rust",
+      "scope": "resolved normal/build input, including target-specific alternatives",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "7799c10efcbe003c7270d5bafcec00140090c136519ce1c25c8d79551200ff11"
+    },
+    {
       "id": "toml-test",
       "license": "MIT",
       "notices": [
@@ -394,7 +407,7 @@
     "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
     "LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
-    "NOTICE.txt": "903ec6d4591ebf954cb925a7ae2266e30c1294cd18b7bef27b363e75c89ecbc8",
+    "NOTICE.txt": "af0c15a3da18c85106634729b5357cd50e92ef79a4eb72ac58fa6f67e8bee208",
     "dependencies/cfg-if-1.0.5/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
     "dependencies/cfg-if-1.0.5/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
     "dependencies/getrandom-0.4.3/LICENSE-APACHE": "aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf",
@@ -402,6 +415,9 @@
     "dependencies/libc-0.2.191/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
     "dependencies/libc-0.2.191/LICENSE-MIT": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e",
     "dependencies/r-efi-6.0.0/AUTHORS": "d027e91dbc9cdbb2f1190068e498bd6b61cff022b6a032b191021ba658d96111",
+    "dependencies/thin-rust-error-0.1.0/LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "dependencies/thin-rust-error-0.1.0/LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
+    "dependencies/thin-rust-error-0.1.0/LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
     "dependencies/windows-link-0.2.1/license-apache-2.0": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
     "dependencies/windows-link-0.2.1/license-mit": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
     "dependencies/windows-sys-0.61.2/license-apache-2.0": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",

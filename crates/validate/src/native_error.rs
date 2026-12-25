@@ -3,10 +3,10 @@
 
 //! Exact JSON rendering of the native error-inspection protocol for host errors.
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError, retain_native_cause};
 use purrdf_lex::control::ControlledError;
 use purrdf_lex::json::{Object, OutputLayout, Value};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// Own an original native failure through the shared diagnostic boundary.
 /// A supplied storage cause preserves its native classification. Failure to retain
@@ -14,7 +14,7 @@ use purrdf_lex::json::{Object, OutputLayout, Value};
 #[must_use]
 pub fn diagnostic(
     code: &str,
-    error: impl purrdf_hash::error::NativeError + 'static,
+    error: impl thin_rust_error::NativeError + 'static,
     storage: Option<StorageError>,
 ) -> purrdf_core::RdfDiagnostic {
     use purrdf_core::RdfDiagnostic;
@@ -75,7 +75,7 @@ impl std::fmt::Display for InspectionError {
         }
     }
 }
-purrdf_hash::error_sources!(InspectionError, patterns
+thin_rust_error::error_sources!(InspectionError, patterns
     Self(InspectionFailure::Storage(cause)) => cause,
 );
 impl StructuredError for InspectionError {
@@ -223,7 +223,6 @@ impl<'error, S: Admission + ?Sized> ErrorVisitor<'error> for Inspector<'_, 'erro
             let kind = match value {
                 ErrorValue::Cause(source) => return this.child(name, "cause", source),
                 ErrorValue::Record(source) => return this.child(name, "record", source),
-                ErrorValue::Term(source) => return this.child(name, "term", source),
                 ErrorValue::Absent => "absent",
                 ErrorValue::Unsigned(_) => "unsigned",
                 ErrorValue::Signed(_) => "signed",
@@ -235,7 +234,7 @@ impl<'error, S: Admission + ?Sized> ErrorVisitor<'error> for Inspector<'_, 'erro
                 ErrorValue::Code(_) => "code",
                 ErrorValue::Text(_) => "text",
                 ErrorValue::Message(_) => "message",
-                ErrorValue::Iri(_) => "iri",
+                ErrorValue::Identifier(_) => "identifier",
                 ErrorValue::Bytes(_) => "bytes",
             };
             this.append(name, Cell::Scalar { kind, value })
@@ -328,7 +327,7 @@ fn scalar_layout(value: ErrorValue<'_>) -> Result<OutputLayout, InspectionError>
         ErrorValue::Code(value)
         | ErrorValue::Text(value)
         | ErrorValue::Message(value)
-        | ErrorValue::Iri(value) => value.len(),
+        | ErrorValue::Identifier(value) => value.len(),
         ErrorValue::Bytes(value) => bounded(value.len().checked_mul(2))?,
         _ => {
             return Err(InspectionError::protocol(
@@ -515,7 +514,7 @@ fn scalar_value<S: Admission + ?Sized>(
         ErrorValue::Code(value)
         | ErrorValue::Text(value)
         | ErrorValue::Message(value)
-        | ErrorValue::Iri(value) => memory.string(value)?,
+        | ErrorValue::Identifier(value) => memory.string(value)?,
         ErrorValue::Bytes(value) => {
             let mut text = String::new();
             memory.reserve_string(&mut text, bounded(value.len().checked_mul(2))?)?;
@@ -661,7 +660,7 @@ mod tests {
                 ("flag", ErrorValue::Boolean(true)),
                 ("text", ErrorValue::Text(self.text)),
                 ("code", ErrorValue::Code("example")),
-                ("iri", ErrorValue::Iri("https://example.org/")),
+                ("iri", ErrorValue::Identifier("https://example.org/")),
                 ("message", ErrorValue::Message("authored")),
                 ("absent", ErrorValue::Absent),
                 ("cause", ErrorValue::Cause(&self.cause)),
@@ -710,7 +709,7 @@ mod tests {
         memory.reserve(&mut original, 17).unwrap();
         let baseline = memory.admitted_bytes();
         let bound = core::cell::Cell::new(None);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let value = to_json_with_admission(&source, &mut memory, |layout| {
             bound.set(Some(layout));
             Ok::<_, usize>(())

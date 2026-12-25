@@ -864,8 +864,8 @@ mod tests {
 
     #[test]
     fn an_undeclared_crs_unit_is_refused_and_a_declared_one_is_not() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let vocab = vocab();
         let original = crs(CRS_B);
@@ -876,15 +876,15 @@ mod tests {
         drop((error, vocab, original));
         let fields = Capture::read(&clone).child("cause");
         assert_eq!(fields.code, "vocabulary-undeclared-unit");
-        assert!(matches!(fields.field("crs"), ErrorValue::Iri(CRS_B)));
+        assert!(matches!(fields.field("crs"), ErrorValue::Identifier(CRS_B)));
         assert!(!clone.is_expression_error());
         assert!(std::error::Error::source(&clone).is_some());
     }
 
     #[test]
     fn a_measurement_in_the_wrong_unit_is_refused_and_the_right_one_is_not() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let vocab = vocab();
         let requested = DEGREE.to_owned();
@@ -894,16 +894,22 @@ mod tests {
         drop((vocab, requested));
         let fields = Capture::read(&error).child("cause");
         assert_eq!(fields.code, "vocabulary-unit-mismatch");
-        assert!(matches!(fields.field("crs"), ErrorValue::Iri(CRS_A)));
-        assert!(matches!(fields.field("declared"), ErrorValue::Iri(METRE)));
-        assert!(matches!(fields.field("requested"), ErrorValue::Iri(DEGREE)));
+        assert!(matches!(fields.field("crs"), ErrorValue::Identifier(CRS_A)));
+        assert!(matches!(
+            fields.field("declared"),
+            ErrorValue::Identifier(METRE)
+        ));
+        assert!(matches!(
+            fields.field("requested"),
+            ErrorValue::Identifier(DEGREE)
+        ));
         assert!(error.is_expression_error());
     }
 
     #[test]
     fn the_metric_family_needs_both_a_metre_iri_and_a_metre_crs() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         // No metre declared at all.
         let no_metre = GeoVocabBuilder::new(CORE, FUNC, crs(CRS_A), crs(CRS_A))
@@ -915,7 +921,7 @@ mod tests {
         drop(no_metre);
         let fields = Capture::read(&error).child("cause");
         assert_eq!(fields.code, "vocabulary-missing-metre");
-        assert!(matches!(fields.field("crs"), ErrorValue::Iri(CRS_A)));
+        assert!(matches!(fields.field("crs"), ErrorValue::Identifier(CRS_A)));
         assert!(!error.is_expression_error());
 
         // A metre IRI, but a system measured in degrees.
@@ -940,8 +946,8 @@ mod tests {
 
     #[test]
     fn a_repeated_identical_declaration_is_accepted_and_a_conflicting_one_is_not() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let builder = GeoVocabBuilder::new(CORE, FUNC, crs(CRS_A), crs(CRS_A))
             .expect("namespaces")
@@ -955,16 +961,22 @@ mod tests {
         let error = builder.declare_crs_unit(&crs(CRS_A), DEGREE).unwrap_err();
         let fields = Capture::read(&error).child("cause");
         assert_eq!(fields.code, "vocabulary-conflicting-unit");
-        assert!(matches!(fields.field("crs"), ErrorValue::Iri(CRS_A)));
-        assert!(matches!(fields.field("first"), ErrorValue::Iri(METRE)));
-        assert!(matches!(fields.field("second"), ErrorValue::Iri(DEGREE)));
+        assert!(matches!(fields.field("crs"), ErrorValue::Identifier(CRS_A)));
+        assert!(matches!(
+            fields.field("first"),
+            ErrorValue::Identifier(METRE)
+        ));
+        assert!(matches!(
+            fields.field("second"),
+            ErrorValue::Identifier(DEGREE)
+        ));
         assert!(!error.is_expression_error());
     }
 
     #[test]
     fn empty_declarations_keep_the_original_vocabulary_role_and_carrier() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let builder = GeoVocabBuilder::new(CORE, FUNC, crs(CRS_A), crs(CRS_A)).unwrap();
         let errors = [
@@ -990,7 +1002,7 @@ mod tests {
             assert!(!error.is_expression_error());
             match code {
                 "vocabulary-empty-unit" => {
-                    assert!(matches!(fields.field("crs"), ErrorValue::Iri(CRS_B)));
+                    assert!(matches!(fields.field("crs"), ErrorValue::Identifier(CRS_B)));
                 }
                 "vocabulary-empty-namespace" => assert_eq!(
                     fields.child("namespace").code,
@@ -1039,8 +1051,8 @@ mod tests {
     #[test]
     fn geometry_type_is_inert_until_the_simple_features_namespace_is_declared() {
         use crate::geom::GeometryKind;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let original = vocab();
         let error = original

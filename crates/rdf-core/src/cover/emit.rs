@@ -26,8 +26,8 @@ pub enum EmitError {
     Cover(ReconstructError),
 }
 
-impl purrdf_hash::error::StructuredError for EmitError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EmitError {
+    thin_rust_error::error_visit! {
         Range { start, end, byte_length } => "cover-emit-range" { "start" => ByteCount(u128::from(*start)), "end" => ByteCount(u128::from(*end)), "byte_length" => ByteCount(u128::from(*byte_length)) },
         Cover(cause) => "cover-emit-cover" { "cause" => Cause(cause) },
     }
@@ -60,7 +60,7 @@ impl std::error::Error for EmitError {
     }
 }
 
-purrdf_lex::variant_from!(EmitError { Cover(ReconstructError) });
+thin_rust_error::variant_from!(EmitError { Cover(ReconstructError) });
 
 /// A complete, verified cover whose verbatim spans borrow their original bytes.
 ///

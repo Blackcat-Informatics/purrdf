@@ -30,10 +30,10 @@ impl core::hash::Hash for CrsError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CrsError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CrsError {
+    thin_rust_error::error_visit! {
         Empty => "crs-empty-identifier" {},
-        Iri { iri, cause } => "crs-invalid-identifier" { "iri" => Iri(iri), "cause" => Cause(cause) },
+        Iri { iri, cause } => "crs-invalid-identifier" { "iri" => Identifier(iri), "cause" => Cause(cause) },
     }
 }
 

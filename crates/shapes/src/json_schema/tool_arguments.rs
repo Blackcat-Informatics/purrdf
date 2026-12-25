@@ -189,8 +189,8 @@ pub enum ToolRepresentationError {
     NumericInvariant,
 }
 
-impl purrdf_hash::error::StructuredError for ToolRepresentationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ToolRepresentationError {
+    thin_rust_error::error_visit! {
         AnnotatedMetadata => "tool-representation-annotated-metadata" {},
         DynamicDeactivation => "tool-representation-dynamic-deactivation" {},
         PropertyPath => "tool-representation-property-path" {},
@@ -255,11 +255,11 @@ impl ToolSchemaError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ToolSchemaError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ToolSchemaError {
+    thin_rust_error::error_visit! {
         InvalidRoot { shape } => "tool-schema-invalid-root" { "shape" => Text(shape) },
-        IncompleteBinding { shape, predicate } => "tool-schema-incomplete-binding" { "shape" => Text(shape), "predicate" => Iri(predicate) },
-        DuplicateBinding { shape, predicate } => "tool-schema-duplicate-binding" { "shape" => Text(shape), "predicate" => Iri(predicate) },
+        IncompleteBinding { shape, predicate } => "tool-schema-incomplete-binding" { "shape" => Text(shape), "predicate" => Identifier(predicate) },
+        DuplicateBinding { shape, predicate } => "tool-schema-duplicate-binding" { "shape" => Text(shape), "predicate" => Identifier(predicate) },
         AmbiguousBinding { shape, member } => "tool-schema-ambiguous-binding" { "shape" => Text(shape), "member" => Text(member) },
         UnsupportedConstruct { location, predicate, reason } => "tool-schema-unsupported-construct" {
             "location" => Text(location), "predicate" => Value(optional_predicate(predicate.as_deref())), "reason" => Cause(reason)
@@ -279,9 +279,9 @@ impl purrdf_hash::error::StructuredError for ToolSchemaError {
     }
 }
 
-fn optional_predicate(predicate: Option<&str>) -> purrdf_hash::error::ErrorValue<'_> {
-    use purrdf_hash::error::ErrorValue;
-    predicate.map_or(ErrorValue::Absent, ErrorValue::Iri)
+fn optional_predicate(predicate: Option<&str>) -> thin_rust_error::ErrorValue<'_> {
+    use thin_rust_error::ErrorValue;
+    predicate.map_or(ErrorValue::Absent, ErrorValue::Identifier)
 }
 
 impl std::fmt::Display for ToolSchemaError {

@@ -45,8 +45,8 @@ pub enum DeclarationLayer {
     RuleSet,
 }
 
-impl purrdf_hash::error::StructuredError for DeclarationLayer {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DeclarationLayer {
+    thin_rust_error::error_visit! {
         Ontology => "declaration-layer-ontology" {},
         StoreProfile => "declaration-layer-store-profile" {},
         RuleSet => "declaration-layer-rule-set" {},
@@ -62,8 +62,8 @@ pub struct DeclarationSource {
     pub identity: String,
 }
 
-impl purrdf_hash::error::StructuredError for DeclarationSource {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DeclarationSource {
+    thin_rust_error::error_visit! {
         @record self { layer, identity } => "declaration-source" {
             "layer" => Record(&self.layer), "identity" => Text(&self.identity)
         }
@@ -77,15 +77,15 @@ pub struct NeverDeriveDeclarations {
     predicates: BTreeMap<String, BTreeSet<DeclarationSource>>,
 }
 
-impl purrdf_hash::error::StructuredError for NeverDeriveDeclarations {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for NeverDeriveDeclarations {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         let Self { predicates } = self;
         visitor.variant("never-derive-declarations");
         visitor.begin_list(Some("predicates"), predicates.len());
         for (predicate, sources) in predicates {
             visitor.begin_record(None, "never-derive-predicate");
-            visitor.value(Some("predicate"), ErrorValue::Iri(predicate));
+            visitor.value(Some("predicate"), ErrorValue::Identifier(predicate));
             visit_list(
                 visitor,
                 Some("sources"),
@@ -178,8 +178,8 @@ pub struct DerivationStep {
     pub predicate: String,
 }
 
-impl purrdf_hash::error::StructuredError for DerivationStep {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DerivationStep {
+    thin_rust_error::error_visit! {
         @record self { rule, predicate } => "declaration-derivation-step" {
             "rule" => Unsigned(self.rule as u128), "predicate" => Text(&self.predicate)
         }
@@ -209,12 +209,12 @@ pub enum AdmissionRefusal {
     ProgramChanged,
 }
 
-impl purrdf_hash::error::StructuredError for AdmissionRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AdmissionRefusal {
+    thin_rust_error::error_visit! {
         ProtectedHead { predicate, sources, chain } => "admission-protected-head" {
-            "predicate" => Iri(predicate),
-            "sources" => List(sources.iter().map(|source| purrdf_hash::error::ErrorValue::Record(source))),
-            "chain" => List(chain.iter().map(|step| purrdf_hash::error::ErrorValue::Record(step)))
+            "predicate" => Identifier(predicate),
+            "sources" => List(sources.iter().map(|source| thin_rust_error::ErrorValue::Record(source))),
+            "chain" => List(chain.iter().map(|step| thin_rust_error::ErrorValue::Record(step)))
         },
         UndecidableHead { rule, declarations } => "admission-undecidable-head" {
             "rule" => Unsigned(*rule as u128), "declarations" => Record(declarations)

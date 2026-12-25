@@ -16,13 +16,14 @@ documentation = "https://docs.rs/purrdf-glob"
 workspace = true
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-core.workspace = true
 purrdf-hash.workspace = true
 purrdf-iri.workspace = true
 purrdf-lex.workspace = true
 
 [dev-dependencies]
-purrdf-alloc-probe.workspace = true
+thin-rust-alloc-probe.workspace = true
 purrdf-testkit.workspace = true
 
 [[test]]

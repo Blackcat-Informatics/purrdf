@@ -47,8 +47,8 @@ pub enum SchemaObstruction {
     Allocation,
 }
 
-impl purrdf_hash::error::StructuredError for SchemaObstruction {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SchemaObstruction {
+    thin_rust_error::error_visit! {
         Work { spent, limit } => "owl-schema-work" {
             "spent" => Unsigned(u128::from(*spent)), "limit" => Unsigned(u128::from(*limit)),
         },
@@ -1104,7 +1104,7 @@ mod owner_tests {
     use super::*;
     use crate::reasoner::SchemaPreparationBudget;
     use crate::reasoner::schema_tests::shared_schema;
-    use purrdf_alloc_probe::CurrentThreadWindow;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     #[test]
     fn original_preparation_layouts_cover_allocator_peak_and_retained_evidence() {

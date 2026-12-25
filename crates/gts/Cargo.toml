@@ -21,6 +21,7 @@ all-features = true
 workspace = true
 
 [dependencies]
+thin-rust-error.workspace = true
 # The shared L1 canonical labeller for the generation 2 file fold.
 purrdf-core = { workspace = true }
 # P12 physical fields use the shared compiled spans and masked image writes.
@@ -63,7 +64,7 @@ purrdf-ed25519 = { workspace = true }
 # SHA-1 — only for OpenPGP v4 key fingerprints (RFC 4880 §12.2), not used as a
 # general-purpose hash — and the fixed-key `FixedHasher` (no runtime seeding,
 # wasm-clean) for the segment-decode / event-bridge dedup maps and the digest
-# index. The workspace's zero-dependency hashing leaf.
+# index. The workspace's hashing root.
 purrdf-hash = { workspace = true }
 # Native AES-256-GCM (COSE_Encrypt0, §9.3) and RFC 8452 AES-256-GCM-SIV (P8
 # inner frames). Callers provide the nonce/IV through the portable core API, so
@@ -77,7 +78,7 @@ purrdf-stack = { workspace = true }
 # The workspace's shared counting allocator, for the `authoring` bench probes.
 # Path-only and unpublished, so it is stripped from the packaged manifest;
 # std-only and dependency-free, so it is wasm32-clean and needs no target gate.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # Isolated temporary directories under the target directory for the unpack
 # tests. Path-only and unpublished, so it is stripped from the packaged manifest.
 purrdf-testkit = { workspace = true }

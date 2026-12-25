@@ -4,9 +4,9 @@
 //! A grammar refusal keeps the token, the name or the counts the parser refused, and its
 //! presentation text is unchanged.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_algebra::{NamedNode, ParseError, ParserOptions, Query, SparqlParser};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 fn refusal(query: &str) -> ParseError {
     SparqlParser::new()
@@ -149,7 +149,7 @@ fn an_unknown_extension_function_names_its_iri() {
     assert_eq!(reason.code, "sparql-syntax-unknown-extension-function");
     assert!(matches!(
         reason.field("iri"),
-        ErrorValue::Iri("https://example.org/fn/nonesuch")
+        ErrorValue::Identifier("https://example.org/fn/nonesuch")
     ));
     assert!(
         error

@@ -102,7 +102,7 @@ fn refuse(message: &str) -> JsError {
     JsError::new(message)
 }
 
-pub(crate) fn gts_error_to_js(error: impl purrdf_lex::error::NativeError + 'static) -> JsValue {
+pub(crate) fn gts_error_to_js(error: impl thin_rust_error::NativeError + 'static) -> JsValue {
     native_diagnostic_to_js_with_message(purrdf_validate::native_error::diagnostic(
         "gts-operation-refused",
         error,

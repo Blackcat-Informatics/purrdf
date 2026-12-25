@@ -182,7 +182,7 @@ enum HeightFailure {
     Evaluation(EvalError),
     Storage(purrdf_lex::allocation::StorageError),
 }
-purrdf_lex::variant_from!(HeightFailure { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(HeightFailure { Storage(purrdf_lex::allocation::StorageError) });
 
 /// Admit pattern height under the original physical traversal account.
 pub(crate) fn admit_pattern_with_memory(

@@ -209,7 +209,6 @@ Cost on each frontier:
 | `purrdf-args` | [crates/args/OPTIMIZATIONS.md](../crates/args/OPTIMIZATIONS.md) | One table-driven walk over `OsString` arguments; no flag |
 | `purrdf-cli` | [crates/cli/OPTIMIZATIONS.md](../crates/cli/OPTIMIZATIONS.md) | Pack container for repeated reads, prepared SHACL products, `shape --no-labelling`, `--fuel` and `--deadline` governors, entailment limits, `--explain` |
 | `purrdf-testkit` | [crates/testkit/OPTIMIZATIONS.md](../crates/testkit/OPTIMIZATIONS.md) | Bench time options, `--save-baseline` and `--baseline`, batched setup, property depth |
-| `purrdf-alloc-probe` | [crates/alloc-probe/OPTIMIZATIONS.md](../crates/alloc-probe/OPTIMIZATIONS.md) | `CountingAllocator` with thread and whole-process windows |
 | `purrdf-conformance-kit` | [crates/conformance-kit/OPTIMIZATIONS.md](../crates/conformance-kit/OPTIMIZATIONS.md) | Bounded solution comparison, explicit `GraphMatch` selection, typed outcome and inventory records |
 | `purrdf-sparql-conformance` | [crates/sparql-conformance/OPTIMIZATIONS.md](../crates/sparql-conformance/OPTIMIZATIONS.md) | Select the corpus, libtest filter and threads, bounded SHACL and RDFC peer replay |
 | `purrdf-shacl-conformance` | [crates/shacl-conformance/OPTIMIZATIONS.md](../crates/shacl-conformance/OPTIMIZATIONS.md) | No speed or memory option; choose the corpus and cases to grade |
@@ -232,7 +231,7 @@ points below are its essentials.
   `cargo bench -p <package> --bench <name>` runs one. `--quick` shortens a run;
   `--save-baseline NAME` and `--baseline NAME` compare runs, and a comparison
   reports a regression only when its whole interval lies above plus 1%.
-- **Allocation measurement.** `purrdf_alloc_probe` supplies a counting allocator
+- **Allocation measurement.** `thin_rust_alloc_probe` supplies a counting allocator
   with current-thread and whole-process windows. Report allocation calls,
   requested bytes, retained-byte delta and peak working bytes. Requested bytes
   are traffic; retained bytes and peak live bytes are the memory a change leaves

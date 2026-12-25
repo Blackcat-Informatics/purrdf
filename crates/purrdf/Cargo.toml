@@ -25,6 +25,7 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-hash.workspace = true
 purrdf-core.workspace = true
 purrdf-columnar = { workspace = true }
@@ -92,7 +93,7 @@ purrdf-regex.workspace = true
 purrdf-lex = { workspace = true }
 
 [dev-dependencies]
-purrdf-alloc-probe.workspace = true
+thin-rust-alloc-probe.workspace = true
 purrdf-par.workspace = true
 # Runs the deep-structure tests on a stack of a stated size: a fresh thread
 # natively, the running stack under a fresh floor on wasm32.

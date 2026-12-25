@@ -104,8 +104,8 @@ impl std::error::Error for CanonicalServiceError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CanonicalServiceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CanonicalServiceError {
+    thin_rust_error::error_visit! {
         Text(message) => "canonical-service-message" { "message" => Message(message) },
         PolicySyntax { input } => "canonical-policy-syntax" { "input" => Text(input) },
         PolicyOverflow { input, cause } => "canonical-policy-overflow" {
@@ -117,7 +117,7 @@ impl purrdf_hash::error::StructuredError for CanonicalServiceError {
     }
 }
 
-purrdf_lex::variant_from!(CanonicalServiceError { Text(String) });
+thin_rust_error::variant_from!(CanonicalServiceError { Text(String) });
 
 /// Decode one required policy: `unlimited`, or a canonical unsigned decimal limit.
 /// Every host uses this exact grammar; omission never selects a finite ceiling.

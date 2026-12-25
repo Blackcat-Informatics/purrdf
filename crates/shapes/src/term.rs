@@ -281,33 +281,33 @@ impl Term {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Term {
-    purrdf_hash::error_visit! {
-        NamedNode(value) => "shacl-term-iri" { "iri" => Iri(value.as_str()) },
+impl thin_rust_error::StructuredError for Term {
+    thin_rust_error::error_visit! {
+        NamedNode(value) => "shacl-term-iri" { "iri" => Identifier(value.as_str()) },
         BlankNode(label) => "shacl-term-blank" { "label" => Text(label) },
         Literal(value) => "shacl-term-literal" { "value" => Record(value) },
         Triple(value) => "shacl-term-triple" { "value" => Record(value.as_ref()) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for Literal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Literal {
+    thin_rust_error::error_visit! {
         @record self { lexical, datatype, language, direction } => "shacl-literal" {
-            "lexical_form" => Text(&self.lexical), "datatype" => Iri(&self.datatype),
+            "lexical_form" => Text(&self.lexical), "datatype" => Identifier(&self.datatype),
             "language" => Value(self.language.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+                thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
             "direction" => Value(self.direction.map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Code(value.as_str()))),
+                thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Code(value.as_str()))),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for Triple {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Triple {
+    thin_rust_error::error_visit! {
         @record self { subject, predicate, object } => "shacl-triple" {
-            "subject" => Term(&self.subject), "predicate" => Iri(self.predicate.as_str()),
-            "object" => Term(&self.object),
+            "subject" => Record(&self.subject), "predicate" => Identifier(self.predicate.as_str()),
+            "object" => Record(&self.object),
         }
     }
 }

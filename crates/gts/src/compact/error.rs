@@ -4,8 +4,8 @@
 //! Original compaction refusals; presentation never replaces native values.
 
 use core::fmt;
-use purrdf_hash::error::ErrorValue;
 use purrdf_lex::cbor::Value;
+use thin_rust_error::ErrorValue;
 
 use crate::{
     codec::CodecError, cose::Sign1Error, dict::DictError, mmr::Hex32Error, model::Diagnostic,
@@ -49,8 +49,8 @@ impl fmt::Display for TimestampError {
     }
 }
 purrdf_lex::error_source!(TimestampError { Parse });
-impl purrdf_hash::error::StructuredError for TimestampError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TimestampError {
+    thin_rust_error::error_visit! {
         Parse(cause) => "gts-compact-timestamp-parse" { "cause" => Cause(cause) },
         Zone { minutes } => "gts-compact-timestamp-zone" {
             "minutes" => Value(minutes.map_or(ErrorValue::Absent, |minutes| ErrorValue::Signed(i128::from(minutes))))
@@ -74,8 +74,8 @@ impl fmt::Display for Base64UrlError {
     }
 }
 impl std::error::Error for Base64UrlError {}
-impl purrdf_hash::error::StructuredError for Base64UrlError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Base64UrlError {
+    thin_rust_error::error_visit! {
         Length { actual } => "gts-base64url-length" { "actual" => ByteCount(*actual as u128) },
         Padding => "gts-base64url-padding" { "byte" => Unsigned(u128::from(b'=')) },
         Alphabet { byte } => "gts-base64url-alphabet" { "byte" => Unsigned(u128::from(*byte)) },
@@ -374,8 +374,8 @@ purrdf_lex::error_source!(CompactRefusedError => {
     Self::SignPackaging(cause) => cause,
 });
 
-impl purrdf_hash::error::StructuredError for CompactRefusedError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CompactRefusedError {
+    thin_rust_error::error_visit! {
         ReadLimit(cause) => "gts-compact-read-limit" { "cause" => Cause(cause) },
         EmptyDictionaryName => "gts-compact-empty-dictionary-name" {},
         DuplicateDictionary { name } => "gts-compact-duplicate-dictionary" { "name" => Text(name) },
@@ -391,7 +391,7 @@ impl purrdf_hash::error::StructuredError for CompactRefusedError {
         EvidenceProfile => "gts-compact-evidence-profile" {},
         FrameSuppression { target } => "gts-compact-frame-suppression" { "target" => Record(target) },
         BlobDecode { digest, cause } => "gts-compact-blob-decode" { "digest" => Text(digest), "cause" => Cause(cause) },
-        Literal { node, predicate, object } => "gts-compact-literal" { "node" => Unsigned(*node as u128), "predicate" => Iri(predicate), "object" => Unsigned(*object as u128) },
+        Literal { node, predicate, object } => "gts-compact-literal" { "node" => Unsigned(*node as u128), "predicate" => Identifier(predicate), "object" => Unsigned(*object as u128) },
         AmbiguousProvenance { source_heads } => "gts-compact-ambiguous-provenance" { "source_heads" => List(source_heads.iter().map(|head| ErrorValue::Bytes(head))) },
         MissingProvenance { source_heads } => "gts-compact-missing-provenance" { "source_heads" => List(source_heads.iter().map(|head| ErrorValue::Bytes(head))) },
         RepeatedRoots { node, count } => "gts-compact-repeated-roots" { "node" => Unsigned(*node as u128), "count" => Unsigned(*count as u128) },
@@ -400,7 +400,7 @@ impl purrdf_hash::error::StructuredError for CompactRefusedError {
         SourceHeadPrefix { node, actual } => "gts-compact-source-head-prefix" { "node" => Unsigned(*node as u128), "actual" => Text(actual) },
         SourceHead { node, cause } => "gts-compact-source-head" { "node" => Unsigned(*node as u128), "cause" => Cause(cause) },
         DetachedLiteral { node, cause } => "gts-compact-detached-literal" { "node" => Unsigned(*node as u128), "cause" => Cause(cause.as_ref()) },
-        DetachedLiteralCount { node, predicate, count } => "gts-compact-detached-literal-count" { "node" => Unsigned(*node as u128), "predicate" => Iri(predicate), "count" => Unsigned(*count as u128) },
+        DetachedLiteralCount { node, predicate, count } => "gts-compact-detached-literal-count" { "node" => Unsigned(*node as u128), "predicate" => Identifier(predicate), "count" => Unsigned(*count as u128) },
         DetachedSourceFrame { node, cause } => "gts-compact-detached-source-frame" { "node" => Unsigned(*node as u128), "cause" => Cause(cause) },
         DetachedEncoding { node, cause } => "gts-compact-detached-encoding" { "node" => Unsigned(*node as u128), "cause" => Cause(cause) },
         FrameMissingCose { frame_id } => "gts-compact-frame-missing-cose" { "frame_id" => Bytes(frame_id) },

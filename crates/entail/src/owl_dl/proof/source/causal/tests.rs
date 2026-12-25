@@ -937,7 +937,7 @@ fn public_causal_refuses_missing_and_unclosed_support_with_original_native_error
     let detail = purrdf_testkit::error_capture::Capture::read(&error).child("detail");
     assert!(matches!(
         detail.child("replay").field("unrecorded"),
-        purrdf_hash::error::ErrorValue::Unsigned(1)
+        thin_rust_error::ErrorValue::Unsigned(1)
     ));
     let wrong = rewrite(proof, |native| native.contract[0] ^= 1);
     assert!(matches!(
@@ -974,7 +974,7 @@ fn public_causal_refuses_missing_and_unclosed_support_with_original_native_error
         .child("input");
     assert!(matches!(
         input.field("index"),
-        purrdf_hash::error::ErrorValue::Unsigned(_)
+        thin_rust_error::ErrorValue::Unsigned(_)
     ));
 }
 

@@ -15,7 +15,7 @@ pub struct RetainedNativeFailure {
 impl RetainedNativeFailure {
     pub(crate) fn new(
         kind: super::NativeDiagnosticKind,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, crate::EvalError> {
         crate::retained::PreparedDiagnosticCause::new(
@@ -31,7 +31,7 @@ impl RetainedNativeFailure {
     /// successful construction and structural inspection never format the cause.
     pub fn error(
         kind: super::NativeDiagnosticKind,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
         workspace: &crate::WorkspaceCapability,
     ) -> crate::EvalError {
         match Self::new(kind, cause, workspace) {
@@ -48,7 +48,7 @@ impl RetainedNativeFailure {
 
     /// Borrow the original typed cause, including its standard downcast identity.
     #[must_use]
-    pub fn cause(&self) -> &(dyn purrdf_hash::error::NativeError + 'static) {
+    pub fn cause(&self) -> &(dyn thin_rust_error::NativeError + 'static) {
         &**self.cause
     }
 }
@@ -63,8 +63,8 @@ impl PartialEq for RetainedNativeFailure {
 
 impl Eq for RetainedNativeFailure {}
 
-impl purrdf_hash::error::StructuredError for RetainedNativeFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RetainedNativeFailure {
+    thin_rust_error::error_visit! {
         @record self { kind, cause } => "eval-retained-native-failure" {
             "kind" => Record(&self.kind),
             "cause" => Cause(self.cause()),
@@ -93,10 +93,10 @@ impl std::error::Error for RetainedNativeFailure {
 mod tests {
     use super::RetainedNativeFailure;
     use crate::workspace::owned_row_regressions::account;
-    use purrdf_alloc_probe::CurrentThreadWindow;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::{CallerRefusal, Capture};
     use std::sync::atomic::Ordering;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn retained_native_failure_preserves_function_promotion_without_formatting() {

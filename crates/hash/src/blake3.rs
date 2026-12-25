@@ -489,8 +489,8 @@ impl<E: core::error::Error + 'static> core::error::Error for UpdateError<E> {
         }
     }
 }
-impl<E: crate::error::StructuredError> crate::error::StructuredError for UpdateError<E> {
-    crate::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for UpdateError<E> {
+    thin_rust_error::error_visit! {
         LengthOverflow { before, added } => "blake3-length-overflow" {
             "before" => Unsigned(u128::from(*before)), "added" => Unsigned(*added as u128)
         },

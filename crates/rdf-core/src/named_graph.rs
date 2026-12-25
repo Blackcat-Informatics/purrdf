@@ -51,7 +51,7 @@ pub fn has_named_graphs(dataset: &crate::RdfDataset) -> bool {
 ///
 /// # Errors
 /// Returns the original provider, term lookup or storage refusal.
-pub fn distinct_graph_names<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+pub fn distinct_graph_names<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
     view: &D,
 ) -> Result<Vec<(String, TermValue)>, RdfDiagnostic> {
     view.checked_read(|view| {
@@ -140,13 +140,13 @@ impl<T> std::fmt::Display for NamedGraphRefusal<T> {
 
 impl<T: std::fmt::Debug> std::error::Error for NamedGraphRefusal<T> {}
 
-impl<T: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<T: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for NamedGraphRefusal<T>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {names,target,remedy} => "named-graph-refusal" {
-            "names" => List(self.names.iter().map(|(_,term)|purrdf_hash::error::ErrorValue::Term(term))),
-            "spellings"=>List(self.names.iter().map(|(name,_)|purrdf_hash::error::ErrorValue::Text(name))),
+            "names" => List(self.names.iter().map(|(_,term)|thin_rust_error::ErrorValue::Record(term))),
+            "spellings"=>List(self.names.iter().map(|(name,_)|thin_rust_error::ErrorValue::Text(name))),
             "count" => Unsigned(self.names.len() as u128),
             "target" => Text(&self.target),
             "remedy" => Text(self.remedy),
@@ -290,18 +290,18 @@ mod tests {
             event,
             purrdf_testkit::error_capture::Event::Value(
                 None,
-                purrdf_hash::error::ErrorValue::Text("_:purrdfesc_a_000020b")
+                thin_rust_error::ErrorValue::Text("_:purrdfesc_a_000020b")
             )
         )));
         let terms = inspected.records("names");
         assert_eq!(terms.len(), 3);
         assert!(matches!(
             terms[0].field("iri"),
-            purrdf_hash::error::ErrorValue::Iri("https://example.org/g")
+            thin_rust_error::ErrorValue::Identifier("https://example.org/g")
         ));
         assert!(matches!(
             terms[2].field("label"),
-            purrdf_hash::error::ErrorValue::Text("a b")
+            thin_rust_error::ErrorValue::Text("a b")
         ));
     }
 }

@@ -29,12 +29,12 @@ type HostResult<T> = Result<T, HostError>;
 enum HostError {
     Configuration(&'static str),
     KeyLength(usize),
-    Cause(Box<dyn purrdf_hash::error::NativeError>),
+    Cause(Box<dyn thin_rust_error::NativeError>),
     Allocation(std::collections::TryReserveError),
     Shared(SharedAllocError),
 }
 
-purrdf_lex::variant_from!(HostError { Configuration(&'static str), Allocation(std::collections::TryReserveError), Shared(SharedAllocError) });
+thin_rust_error::variant_from!(HostError { Configuration(&'static str), Allocation(std::collections::TryReserveError), Shared(SharedAllocError) });
 macro_rules! host_causes {
     ($($kind:ty),+ $(,)?) => {$(
         impl From<$kind> for HostError {
@@ -70,8 +70,8 @@ purrdf_lex::error_source!(HostError => {
     Self::Allocation(cause)=>cause,
     Self::Shared(cause)=>cause,
 });
-impl purrdf_hash::error::StructuredError for HostError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HostError {
+    thin_rust_error::error_visit! {
         Configuration(message)=>"site-configuration"{"message"=>Text(message)},
         KeyLength(n)=>"site-publisher-key-length"{"observed"=>ByteCount(*n as u128),"expected"=>ByteCount(purrdf::gts::cose::composite::PUBLIC_KEY_LENGTH as u128)},
         Cause(cause)=>"site-host"{"cause"=>Cause(cause.as_ref())},

@@ -154,7 +154,7 @@ impl Default for RecallOptions<'_> {
 #[non_exhaustive]
 pub enum MemoryError {
     /// Reading or writing the package file failed.
-    Io(purrdf_hash::error::IoFailure),
+    Io(thin_rust_error::IoFailure),
     /// The claim text was empty.
     EmptyClaim,
     /// The confidence was not finite or fell outside `[0, 1]`.
@@ -197,15 +197,15 @@ impl fmt::Display for MemoryError {
 
 purrdf_lex::error_source!(MemoryError { Io, Author });
 
-impl purrdf_hash::error::StructuredError for MemoryError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MemoryError {
+    thin_rust_error::error_visit! {
         Io(cause) => "gts-memory-io" { "cause" => Cause(cause) },
         EmptyClaim => "gts-memory-empty-claim" {},
         InvalidConfidence { actual } => "gts-memory-invalid-confidence" { "actual" => Float64Bits(actual.to_bits()) },
         EmptyTool => "gts-memory-empty-tool" {},
         EmptyInvocation => "gts-memory-empty-invocation" {},
         EmptyGeneratedEntity => "gts-memory-empty-generated-entity" {},
-        UnknownClaim(claim) => "gts-memory-unknown-claim" { "claim" => Iri(claim) },
+        UnknownClaim(claim) => "gts-memory-unknown-claim" { "claim" => Identifier(claim) },
         Author(cause) => "gts-memory-author" { "cause" => Cause(cause) },
     }
 }

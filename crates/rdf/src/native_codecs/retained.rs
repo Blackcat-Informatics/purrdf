@@ -307,8 +307,8 @@ impl core::fmt::Display for BorrowedReadError {
 
 impl std::error::Error for BorrowedReadError {}
 
-impl purrdf_hash::error::StructuredError for BorrowedReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BorrowedReadError {
+    thin_rust_error::error_visit! {
         WorkspaceUnavailable => "retained-rdf-workspace-unavailable" {},
     }
 }
@@ -359,9 +359,9 @@ impl DatasetView for BorrowedDataset<'_> {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
-        purrdf_hash::error::StructuredError::visit(error, visitor);
+        thin_rust_error::StructuredError::visit(error, visitor);
     }
     type TermGuard<'a>
         = TermRef<'a>
@@ -483,25 +483,25 @@ impl DatasetView for BorrowedDataset<'_> {
     }
 }
 
-impl<A: Admission, C: Progress> purrdf_hash::error::StructuredError for ParseRefusal<'_, A, C>
+impl<A: Admission, C: Progress> thin_rust_error::StructuredError for ParseRefusal<'_, A, C>
 where
-    C::Error: purrdf_hash::error::StructuredError,
+    C::Error: thin_rust_error::StructuredError,
 {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("parse-refusal");
         visitor.value(Some("cause"), ErrorValue::Cause(self.cause()));
         visitor.value(Some("input"), ErrorValue::Bytes(self.input()));
         visitor.value(
             Some("base"),
             self.document_base_iri()
-                .map_or(ErrorValue::Absent, ErrorValue::Iri),
+                .map_or(ErrorValue::Absent, ErrorValue::Identifier),
         );
         visitor.begin_list(Some("prefixes"), self.document_prefixes().count());
         for (prefix, namespace) in self.document_prefixes() {
             visitor.begin_record(None, "document-prefix");
             visitor.value(Some("prefix"), ErrorValue::Text(prefix));
-            visitor.value(Some("namespace"), ErrorValue::Iri(namespace));
+            visitor.value(Some("namespace"), ErrorValue::Identifier(namespace));
             visitor.end_record();
         }
         visitor.end_list();

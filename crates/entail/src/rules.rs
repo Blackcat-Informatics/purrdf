@@ -908,8 +908,8 @@ pub fn extensions(regime: Regime) -> &'static [RuleId] {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ParseRuleIdError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ParseRuleIdError {
+    thin_rust_error::error_visit! {
         @tuple self (unrecognized) => "parse-rule-id" { "unrecognized" => Text(unrecognized) }
     }
 }

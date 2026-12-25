@@ -30,8 +30,7 @@ path = "src/lib.rs"
 name = "purrdf_cdt"
 
 [dependencies]
-# The uppercase hex digits of the `\uXXXX` / `\UXXXXXXXX` escapes the writer emits.
-purrdf-hash = { workspace = true }
+thin-rust-error.workspace = true
 purrdf-lex = { workspace = true }
 # Absolute-IRI validation for every IRIREF the grammar admits.
 purrdf-iri = { workspace = true }
@@ -51,4 +50,4 @@ purrdf-stack = { workspace = true }
 purrdf-testkit = { workspace = true }
 
 # Real allocator evidence for original native storage admission.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }

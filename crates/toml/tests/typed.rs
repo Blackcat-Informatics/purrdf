@@ -5,7 +5,6 @@
 
 use std::borrow::Cow;
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_model::{
     Codec, Compound, Decode, Describe, Description, Encode, Event, InputLimits, Model, ModelError,
     ModelErrorKind, ModelPath, OrderedMap, PathSegment, ReadHint, Scalar, Shape, TemporalKind,
@@ -14,6 +13,7 @@ use purrdf_model::{
 use purrdf_testkit::error_capture::Capture;
 use purrdf_toml::Bounds;
 use purrdf_toml::typed::{LocalDate, LocalDateTime, LocalTime, OffsetDateTime, Toml};
+use thin_rust_error::ErrorValue;
 
 // Keep this consumer independent of a particular derive implementation.
 macro_rules! record {

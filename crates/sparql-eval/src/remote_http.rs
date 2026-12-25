@@ -453,8 +453,8 @@ pub enum HttpFailure {
     ExchangeIdExhausted,
 }
 
-impl purrdf_hash::error::StructuredError for HttpFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HttpFailure {
+    thin_rust_error::error_visit! {
         Transport(message)=>"http-transport"{"message"=>Message(message)},
         Denied(message)=>"http-denied"{"message"=>Message(message)},
         Fault(message)=>"http-fault"{"message"=>Message(message)},

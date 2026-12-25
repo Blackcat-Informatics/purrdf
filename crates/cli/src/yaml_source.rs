@@ -127,8 +127,8 @@ impl std::error::Error for Failure {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Boundary(cause) => "cli-yaml-source-boundary" { "cause" => Cause(cause) },
         Rdf(cause) => "cli-yaml-source-rdf" { "cause" => Cause(cause) },
         Input { path, cause } => "cli-yaml-source-input" { "path" => Text(path), "cause" => Cause(cause) },

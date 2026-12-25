@@ -6,8 +6,8 @@
 use super::*;
 use crate::reasoner::schema_tests::Fixture;
 use crate::reasoner::{Reasoner, Verdict};
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_iri::vocab::{owl, rdf, rdfs};
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 /// Independent preparation for a tiny authored input; no corpus factory is involved.
 fn checked_fixture(input: &purrdf_core::RdfDataset) -> (DlProof, DlProofContext<'static>) {

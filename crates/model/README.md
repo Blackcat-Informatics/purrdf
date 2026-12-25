@@ -82,7 +82,7 @@ Use `json::write_record` for compact JSON under a byte ceiling. Borrowed
 records and sequences share the default JSON reader depth limit of 128.
 A depth refusal reports the attempted count and limit.
 
-Inspect failures through `purrdf_model::error::StructuredError`. The
+Inspect failures through `thin_rust_error::StructuredError`. The
 visitor borrows the model path, typed operands and nested causes. Keep
 the error until inspection ends. Use `Display` for human-readable output.
 

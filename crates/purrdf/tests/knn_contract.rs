@@ -493,9 +493,9 @@ fn a_zero_norm_vector_is_refused_under_cosine_and_admitted_under_the_metrics_tha
 
 #[test]
 fn a_corrupted_artifact_is_a_data_error_rather_than_a_panic() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_sparql_eval::NativeDiagnosticKind;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let mut built = fixture(&DistanceMetric::SquaredEuclidean, &points());
     let open = |fixture: &Fixture| {

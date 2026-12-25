@@ -96,8 +96,8 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         InvalidPublicKey => "mldsa65-invalid-public-key" {},
         InvalidSecretKey => "mldsa65-invalid-secret-key" {},
         InvalidSignature => "mldsa65-invalid-signature" {},

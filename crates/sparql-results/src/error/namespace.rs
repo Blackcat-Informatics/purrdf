@@ -25,14 +25,14 @@ pub enum NamespaceRefusal {
     Relative(String),
 }
 
-impl purrdf_hash::error::StructuredError for NamespaceRefusal {
-    purrdf_hash::error_visit! {
-        MissingPrefix(iri) => "results-namespace-missing-prefix" { "iri" => Iri(iri) },
+impl thin_rust_error::StructuredError for NamespaceRefusal {
+    thin_rust_error::error_visit! {
+        MissingPrefix(iri) => "results-namespace-missing-prefix" { "iri" => Identifier(iri) },
         MissingIri(prefix) => "results-namespace-missing-iri" { "prefix" => Text(prefix) },
         Prefix(prefix) => "results-namespace-prefix" { "prefix" => Text(prefix) },
         Reserved(prefix) => "results-namespace-reserved" { "prefix" => Text(prefix) },
-        Iri { iri, cause } => "results-namespace-iri" { "iri" => Iri(iri), "cause" => Cause(cause) },
-        Relative(iri) => "results-namespace-relative" { "iri" => Iri(iri) },
+        Iri { iri, cause } => "results-namespace-iri" { "iri" => Identifier(iri), "cause" => Cause(cause) },
+        Relative(iri) => "results-namespace-relative" { "iri" => Identifier(iri) },
     }
 }
 

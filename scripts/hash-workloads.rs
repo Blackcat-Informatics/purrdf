@@ -219,7 +219,7 @@ pub fn entry(allocations: bool) {
         for _ in 0..3 {
             black_box(run());
         }
-        let window = purrdf_alloc_probe::WholeProcessWindow::open();
+        let window = thin_rust_alloc_probe::WholeProcessWindow::open();
         let product = black_box(run());
         let stats = window.close();
         println!(

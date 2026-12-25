@@ -8,15 +8,15 @@ mod purremb;
 
 use purrdf_core::distance::{BuildShape, Exact};
 use purrdf_core::{DistanceMetric, IndexId};
-use purrdf_hash::error::ErrorValue;
 use purrdf_hnsw::error::GuardPayloadRefusal;
 use purrdf_hnsw::relation::HnswSpace;
 use purrdf_hnsw::{HnswIndex, Params, VectorMatrix};
 use purrdf_sparql_eval::KnnGuard;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn matrix_and_parameter_producers_keep_original_operands() {
     // Refusal and inspection consume only the original input and preallocated
@@ -32,7 +32,7 @@ fn matrix_and_parameter_producers_keep_original_operands() {
         let data = vec![0.0, -0.0, 1.0, -1.0, f32::from_bits(bits), f32::NAN];
         let root_events = Vec::with_capacity(3);
         let value_events = Vec::with_capacity(1);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = VectorMatrix::from_f32(2, 3, data).unwrap_err();
         let copy = error.clone();
         drop(error);
@@ -66,7 +66,7 @@ fn matrix_and_parameter_producers_keep_original_operands() {
         let data = vec![0.0, -0.0, 1.0, -1.0, f64::from_bits(bits), f64::NAN];
         let root_events = Vec::with_capacity(3);
         let value_events = Vec::with_capacity(1);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = VectorMatrix::new(2, 3, data).unwrap_err();
         let copy = error.clone();
         drop(error);
@@ -124,7 +124,7 @@ fn matrix_and_parameter_producers_keep_original_operands() {
 
     let root_events = Vec::with_capacity(4);
     let cause_events = Vec::with_capacity(8);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let error = VectorMatrix::new(usize::MAX, 2, Vec::new()).unwrap_err();
     let root = Capture::read_with_buffer(&error, root_events);
     let ErrorValue::Cause(cause) = root.field("cause") else {
@@ -324,7 +324,7 @@ fn computed_distance_keeps_its_original_cause_without_inspection_allocations() {
     .unwrap_err();
     let root_events = Vec::with_capacity(2);
     let cause_events = Vec::with_capacity(1);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let copy = error.clone();
     drop(error);
     let root = Capture::read_with_buffer(&copy, root_events);

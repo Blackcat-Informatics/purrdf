@@ -55,10 +55,10 @@ impl<E: core::fmt::Display> core::fmt::Display for SelectStreamError<E> {
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for SelectStreamError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Evaluation(error) => "sparql-select-stream-evaluation" { "cause" => Cause(error) },
         Serialize(error) => "sparql-select-stream-serialize" { "cause" => Cause(error) },
         Incomplete(completion) => "sparql-select-stream-incomplete" { "completion" => Record(completion) },

@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 use crate::{Limits, Profile, SourceDocument, Vocabulary, analyze, project};
 

@@ -30,6 +30,7 @@ path = "src/lib.rs"
 name = "purrdf_sparql_algebra"
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-iri = { workspace = true }
 purrdf-xsd = { workspace = true }
 # The SEP-0009 composite datatypes (`cdt:List` / `cdt:Map`): the closed function
@@ -61,7 +62,7 @@ purrdf-testkit = { workspace = true }
 purrdf-regex.workspace = true
 # The counting allocator `tests/chain_parse_is_linear.rs` measures a chain's parse
 # with. Path-only and unpublished, so it is stripped from the packaged manifest.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 
 [[bench]]
 name = "tokenize"

@@ -25,12 +25,13 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+thin-rust-error.workspace = true
 # The published, caller-reproducible derivation-identity recipe for a backward
 # proof (`resolve_fol::derivation_id`) is a SHA-1 Merkle fold over each node's
 # content-addressed rule identity and its premises' identities — SHA-1 because
 # that is the digest the consuming reasoning lane keys its cross-lane derivation
 # IDs on, and byte-for-byte parity with it is the whole point. The workspace's
-# zero-dependency digest leaf computes it: pure integer arithmetic with no
+# digest root computes it: pure integer arithmetic with no
 # getrandom/thread/fs pull, so it stays wasm32-unknown-unknown-clean.
 purrdf-hash = { workspace = true }
 # The arity-generic binding-pattern adornment lattice (backward magic-sets
@@ -47,7 +48,7 @@ purrdf-par = { workspace = true }
 
 [dev-dependencies]
 purrdf-testkit = { workspace = true }
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 
 [[bench]]
 # Semi-naive join latency along the three axes a join's cost actually has: the

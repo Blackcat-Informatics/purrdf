@@ -180,7 +180,6 @@ one in [`scripts/release-crates.sh`](../scripts/release-crates.sh), which the
 workflow, the bootstrap script and the crates.io preflight all source, and which
 `scripts/check-doc-claims.py` checks this list against:
 
-- `purrdf-alloc-probe`
 - `purrdf-hash`
 - `purrdf-regex`
 - `purrdf-testkit`
@@ -306,7 +305,7 @@ first tagged run can publish the complete workspace in dependency order.
 
 ### Bootstrap: complete (ledger empty)
 
-All 47 release crates have crates.io records. Configure the Trusted Publisher
+All 46 release crates have crates.io records. Configure the Trusted Publisher
 entry and enable **Require trusted publishing** for every release crate before
 tagging. The strict preflight verifies `trustpub_only=true` on each record.
 Confirm the publisher entry in the crate settings because crates.io does not
@@ -447,10 +446,10 @@ against the same archive version.
   umbrella separately from the standalone consumer.
 - Run the [typed JSON comparison](examples/model-comparison/README.md)
   separately and save both the timing and allocation evidence with build
-  and host conditions. Point the manifest's `purrdf-model`,
-  `purrdf-testkit` and `purrdf-alloc-probe` paths at the extracted candidate
+  and host conditions. Point the manifest's `purrdf-model` and
+  `purrdf-testkit` paths at the extracted candidate
   archives, not at checkout directories, and confirm with `cargo metadata`
-  that all three resolve to those archives before measuring. Its
+  that both resolve to those archives before measuring. Its
   comparison-only dependencies must not appear in the release-package graphs.
 
 ## Linux CLI packages

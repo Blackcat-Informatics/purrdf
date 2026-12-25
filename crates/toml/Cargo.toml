@@ -16,6 +16,7 @@ documentation = "https://docs.rs/purrdf-toml"
 workspace = true
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-core.workspace = true
 purrdf-lex.workspace = true
 purrdf-xsd.workspace = true

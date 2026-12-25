@@ -3,11 +3,11 @@
 
 //! Native range allocation/refusal controls over independently known value sets.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_xsd::range::{
     self, Cardinality, DataRange, Facet, Satisfiability, Storage, StorageError,
 };
 use purrdf_xsd::{XsdDatatype, XsdValue};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

@@ -361,6 +361,18 @@ distinct = "internal to pyo3's CPython binding; PurRDF has no Python FFI of its 
 holder = "pyo3"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = true, proc_macro = false }
 
+[packages.thin-rust-alloc-probe]
+category = "bench"
+reason = "the counting allocator and measurement windows of tests, benches, examples and the envelope probe"
+distinct = "first-party code of the thin-rust foundation, taken from the registry; the workspace has no allocator probe of its own"
+metrics = { direct = true, exclusive_closure = 1, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.thin-rust-error]
+category = "runtime"
+reason = "borrowed inspection of structured errors, with the producer, source and conversion macros every crate declares its errors with"
+distinct = "first-party code of the thin-rust foundation, taken from the registry; the workspace has no error inspection of its own"
+metrics = { direct = true, exclusive_closure = 1, release = true, wasm = true, build_script = false, proc_macro = false }
+
 [packages.unicode-ident]
 category = "transitive:proc-macro2"
 reason = "Unicode identifier tables for proc-macro2"

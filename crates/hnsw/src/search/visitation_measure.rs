@@ -9,13 +9,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_core::{SegmentedBuildLimits, SegmentedBuilder, SegmentedReadLimits, SparqlRequest};
 use purrdf_sparql_eval::{
     AdmittedMap, BindingPattern, EvalError, ExtensionEnv, NativeSparqlEngine, PfArgs, PfArity,
     PfCursor, PfRow, PropertyFunction, PropertyFunctionRegistry, QueryOptions, Volatility,
     WorkspaceCapability, WorkspaceCursor,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 use super::{PAGE_WORDS, Stamps, Visited};
 use crate::HnswError;

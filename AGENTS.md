@@ -203,7 +203,7 @@ holds the detail):
 | `purrdf-text`, `purrdf-retrieval` | Full-text search with exact BM25; ranked retrieval plans and fusion |
 | `purrdf-json`, `purrdf-toml`, `purrdf-markdown`, `purrdf-org`, `purrdf-mime`, `purrdf-jsonschema`, `purrdf-glob` | Lossless document covers and validators, each under its shipped specification |
 | `purrdf-validate` | The string boundary every language binding and host routes through |
-| `purrdf-hash` | The zero-dependency root: digests, the fixed-key table hasher, shared small kernels, error inspection |
+| `purrdf-hash` | The root of the crate graph: digests, the fixed-key table hasher, shared small kernels |
 | `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, escapers, Unicode normalization |
 | `purrdf-regex` | Unicode regular expressions, Boolean search, ordered captures and replacement |
 | `purrdf-iri`, `purrdf-xsd`, `purrdf-events`, `purrdf-cdt` | IRIs and W3C vocabulary terms; XSD values and exact arithmetic; the event protocol; composite datatypes |
@@ -213,7 +213,7 @@ holds the detail):
 | `purrdf-wasm` (`crates/rdf-wasm`), `purrdf-capi` (`crates/rdf-capi`), `bindings/python` | WebAssembly, C and Python bindings |
 | `purrdf-args` | The declarative argument parser the `purrdf` command is declared with |
 | `purrdf-cli` | The `purrdf` command |
-| `purrdf-testkit`, `purrdf-alloc-probe`, `purrdf-conformance-kit` | Published development libraries: goldens, properties, benches; allocation measurement; conformance grading |
+| `purrdf-testkit`, `purrdf-conformance-kit` | Published development libraries: goldens, properties, benches; conformance grading |
 | `purrdf-sparql-conformance`, `purrdf-shacl-conformance`, `purrdf-hash-conformance` | Conformance harnesses |
 | `helper-census`, `wasm-link`, `purrdf-bench`, `purrdf-envelope-probe` | Host tools: the structural census, the Cargo policy checks and the non-Rust ratchet, the wasm post-link step, the scale corpus, the hardware envelope |
 
@@ -251,9 +251,10 @@ replaced and refuses them on every edge.
 
   It runs in the commit hooks, in `make check` and in CI. The integration
   branch defaults to `origin/main`; `PURRDF_RATCHET_BASE` names another.
-* **Kernel ring-fence.** `purrdf-core` never depends on PyO3. `purrdf-hash`
-  has zero runtime dependencies. Each ring-fenced crate depends only on what
-  its `layers.toml` row lists (`make rdf-core-hygiene`,
+* **Kernel ring-fence.** `purrdf-core` never depends on PyO3. `purrdf-hash`,
+  the root, has no dependency outside first-party crates that themselves have
+  no dependency: it depends on `thin-rust-error` and on nothing else. Each
+  ring-fenced crate depends only on what its `layers.toml` row lists (`make rdf-core-hygiene`,
   `helper-census --cargo-policy layers ring-fence`).
 * **One home per job.** Call the home `helpers-ledger.toml` names; never write
   a second body. `helper-census --source-policy shared-helpers` fails on an unresolvable
@@ -354,7 +355,7 @@ PurRDF is a hot-path backbone over an immutable, value-interned dataset.
 
 * **Measure first.** A claimed improvement is shown against the same behavioral
   contract, on the shared harness (`purrdf_testkit::bench`,
-  `purrdf_alloc_probe`), by work counters, allocation counts, requested and
+  `thin_rust_alloc_probe`), by work counters, allocation counts, requested and
   retained bytes, with host and build conditions stated. Add or extend a bench
   when you claim a win. A single run must not get dearer for work that only
   pays back on a later one.
@@ -384,7 +385,7 @@ crates.io: `purrdf-args`, `purrdf-capi`, `purrdf-sparql-conformance`,
 `purrdf-shacl-conformance`, `purrdf-hash-conformance`, `purrdf-cli`,
 `purrdf-envelope-probe`, `purrdf-bench`, `wasm-link`, `helper-census`, and
 `purrdf-python` (PyPI via maturin instead). The published development libraries
-`purrdf-alloc-probe`, `purrdf-testkit` and `purrdf-conformance-kit` keep explicit
+`purrdf-testkit` and `purrdf-conformance-kit` keep explicit
 versions and precede their consumers in publication order. Tagging and
 publishing are the owner's decision; an agent prepares, and does not tag.
 
@@ -418,10 +419,10 @@ before writing or reviewing Rust. Its core, as it applies here:
   `new()` with `purrdf_hash::default_from_new!` only when it must be `const`
   or differs. A constructor that is one conversion uses
   `purrdf_lex::constructors!`, a `From` that wraps a source into one variant
-  uses `purrdf_lex::variant_from!`, and an error that is one message uses
+  uses `thin_rust_error::variant_from!`, and an error that is one message uses
   `purrdf_lex::message_error!`.
 * **Errors are typed.** Keep semantic failure data in the error and keep the
-  native cause (`source`). Inspect through `purrdf_hash::error`
+  native cause (`source`). Inspect through `thin_rust_error`
   (`StructuredError`, `error_visit!`); render with `Display` only at the
   presentation boundary. Propagate with `?`. No `unwrap`, `expect` or panic for
   invalid input or resource exhaustion in production paths; an unavoidable

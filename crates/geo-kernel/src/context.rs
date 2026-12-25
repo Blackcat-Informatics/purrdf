@@ -2665,9 +2665,10 @@ mod tests {
     #[test]
     fn context_configuration_refusals_keep_original_capacities_and_baselines() {
         use crate::{ContextConfigError, PreparationBaselineReason, SourcePreparationError};
-        use purrdf_hash::{Backend as _, error::ErrorValue};
+        use purrdf_hash::Backend as _;
         use purrdf_testkit::error_capture::Capture;
         use purrdf_xsd::math::FloatProductBackend;
+        use thin_rust_error::ErrorValue;
 
         let mut context = MetricContext::wgs84().unwrap();
         let limit = context.policy().limits().max_scratch_destinations;
@@ -2753,7 +2754,7 @@ mod tests {
             ] {
                 assert!(matches!(&error, GeoError::SourcePreparation(cause)
                     if **cause == SourcePreparationError::ChildBaseline { absorbing, reason, requested_work: work, requested_workspace: storage, available_work, available_workspace }));
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let last = error.clone();
                 assert_eq!(window.close().allocations, 0);
                 drop(error);
@@ -2811,8 +2812,8 @@ mod tests {
 
     #[test]
     fn requested_scratch_growth_preserves_live_values_and_refuses_before_allocation() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
         use purrdf_xsd::integer::LimbScratchError;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
 
         let mut context =
             MetricContext::new(GeographicReference::wgs84(), ExecutionPolicy::unbounded()).unwrap();
@@ -2876,7 +2877,7 @@ mod tests {
     #[test]
     fn sequential_children_share_wide_immutable_reference_operands_without_allocating() {
         let original = crate::Rat::from_int(crate::Int::one().shl(4096).add(&crate::Int::one()));
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let copied = original.clone();
         let control = window.close();
         assert!(control.allocations > 0);
@@ -2905,7 +2906,7 @@ mod tests {
         parent.set_retained_workspace(baseline).unwrap();
         parent.admit_workspace(17).unwrap();
         let mut surviving_reference = None;
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for _ in 0..64 {
             let child = parent.remaining_child().unwrap();
             assert_eq!(child.reference(), parent.reference());
@@ -3270,7 +3271,7 @@ mod tests {
         drop(sibling_value);
         let mut second = parent.remaining_child().unwrap();
         assert_eq!(second.geodesic_coefficients_owned_bytes, 0);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let warm = evaluate(&mut second);
         let measured = window.close();
         assert_eq!(measured.allocations, 0);
@@ -3324,10 +3325,10 @@ mod tests {
         let mut context = MetricContext::wgs84().unwrap();
         let mut observer = RejectGrowth { observed: 0 };
         let mut progress = super::WorkProgress::new(Some(&mut observer));
-        let instrument = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let instrument = thin_rust_alloc_probe::CurrentThreadWindow::open();
         std::hint::black_box(Vec::<u8>::with_capacity(512));
         assert_eq!(instrument.close().allocations, 1);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = context.prepare_integer_scratch_for_observed(0, &mut progress);
         let measured = window.close();
         assert_eq!(result, Err(GeoError::MemoryExhausted { limit: 1 }));
@@ -3494,7 +3495,7 @@ mod tests {
         );
         assert!(!evaluated.get());
         assert_eq!(budget, original);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let refusal = budget.worker_context_metered(&reference, &mut receipt);
         let allocations = window.close();
         assert!(matches!(refusal, Err(GeoError::Cancelled)));

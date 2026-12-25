@@ -109,13 +109,13 @@ impl fmt::Display for ImportRefusal {
     }
 }
 
-purrdf_hash::error_sources!(ImportRefusal, patterns
+thin_rust_error::error_sources!(ImportRefusal, patterns
     Self::InvalidKey(cause) => cause.as_ref(),
     Self::Document(cause) => cause.as_ref(),
 );
 
-impl purrdf_hash::error::StructuredError for ImportRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ImportRefusal {
+    thin_rust_error::error_visit! {
         Unresolved => "srl-import-unresolved" {},
         MissingEntry => "srl-import-missing-entry" {},
         RelativeKey => "srl-import-relative-key" {},
@@ -205,28 +205,28 @@ pub enum SrlError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for SrlError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SrlError {
+    thin_rust_error::error_visit! {
         RuleWellFormedness(cause) => "srl-rule-well-formedness" { "cause" => Cause(cause) },
         Execution(cause) => "srl-execution" { "cause" => Cause(cause.as_ref()) },
         TripleSource(cause) => "srl-triple-source" { "cause" => Cause(cause) },
         Shapes(cause) => "srl-shapes" { "cause" => Cause(cause) },
         Syntax { document, offset, line, column, cause } => "srl-syntax" {
             "offset" => ByteCount(*offset as u128),
-            "document" => Value(document.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Iri)),
+            "document" => Value(document.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Identifier)),
             "line" => Unsigned(u128::from(*line)), "column" => Unsigned(u128::from(*column)),
             "cause" => Cause(cause.as_ref()),
         },
-        Import { iri, cause } => "srl-import" { "iri" => Iri(iri), "cause" => Cause(cause) },
+        Import { iri, cause } => "srl-import" { "iri" => Identifier(iri), "cause" => Cause(cause) },
         UnreachedImports { iris } => "srl-unreached-imports" {
-            "iris" => List(iris.iter().map(|iri| purrdf_hash::error::ErrorValue::Iri(iri))),
+            "iris" => List(iris.iter().map(|iri| thin_rust_error::ErrorValue::Identifier(iri))),
         },
         WellFormedness { rule, cause } => "srl-well-formedness" {
             "rule" => Record(rule.as_ref()), "cause" => Cause(cause),
         },
         Stratification { rule, depends_on, cycle } => "srl-stratification" {
             "rule" => Record(rule.as_ref()), "depends_on" => Record(depends_on.as_ref()),
-            "cycle" => List(cycle.iter().map(|rule| purrdf_hash::error::ErrorValue::Record(rule))),
+            "cycle" => List(cycle.iter().map(|rule| thin_rust_error::ErrorValue::Record(rule))),
         },
         LimitExceeded(cause) => "srl-limit-exceeded" { "cause" => Cause(cause.as_ref()) },
         Stopped { cause } => "srl-stopped" { "cause" => Cause(cause.as_ref()) },
@@ -410,22 +410,22 @@ impl RuleLocation {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RuleLocation {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for RuleLocation {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("srl-rule-location");
         visitor.value(Some("index"), ErrorValue::Unsigned(self.index as u128));
         visitor.value(
             Some("iri"),
-            self.iri
-                .as_ref()
-                .map_or(ErrorValue::Absent, |iri| ErrorValue::Iri(iri.as_str())),
+            self.iri.as_ref().map_or(ErrorValue::Absent, |iri| {
+                ErrorValue::Identifier(iri.as_str())
+            }),
         );
         visitor.value(
             Some("document"),
             self.document
                 .as_deref()
-                .map_or(ErrorValue::Absent, ErrorValue::Iri),
+                .map_or(ErrorValue::Absent, ErrorValue::Identifier),
         );
         visitor.value(Some("line"), ErrorValue::Unsigned(u128::from(self.line)));
         visitor.value(

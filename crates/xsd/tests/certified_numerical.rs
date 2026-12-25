@@ -23,7 +23,7 @@ use purrdf_xsd::{
 };
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 const ELEMENTARY: [i128; 5] = [
     3_141_592_653_590, // pi
@@ -235,7 +235,7 @@ fn bounded_rational_ownership_and_rounding_replay() {
         .unwrap()
     };
     let copied = copy();
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let copied = copied.into_shared();
     let retained = copied.clone();
     // Sharing preserves the original admitted destination; it must neither
@@ -259,7 +259,7 @@ fn bounded_rational_ownership_and_rounding_replay() {
         source.numerator().into_owned(),
     )
     .unwrap();
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let inverse = escaped.recip().expect("positive canonical reciprocal");
     drop(escaped);
     assert_eq!(scratch.available(), scratch.destination_capacity() - 2);
@@ -294,7 +294,7 @@ fn reusable_taylor_pool_admission_and_allocation_replay() {
     };
     run(&mut math).unwrap();
     let retained = math.workspace_reserved();
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for _ in 0..16 {
         run(&mut math).unwrap();
     }
@@ -303,7 +303,7 @@ fn reusable_taylor_pool_admission_and_allocation_replay() {
     assert_eq!(receipt.requested_bytes, 0);
     assert_eq!(math.workspace_reserved(), retained);
     let mut refused = CoordinateMath::new(MathLimits::DEFAULT).unwrap();
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = with_taylor_workspace_observed(
         8,
         4,
@@ -320,7 +320,7 @@ fn reusable_taylor_pool_admission_and_allocation_replay() {
 }
 
 fn bounded_ieee_canonical_allocation_replay() {
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for value in [
         0.0,
         -0.0,
@@ -341,7 +341,7 @@ fn bounded_ieee_canonical_allocation_replay() {
     let receipt = allocations.close();
     assert_eq!(receipt.allocations, 0);
     assert_eq!(receipt.requested_bytes, 0);
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let owned = canonical_double(-f64::MIN_POSITIVE);
     let receipt = allocations.close();
     const EXPECTED: &str = "-2.2250738585072014E-308";
@@ -376,7 +376,7 @@ fn finite_decimal_scale_admission_and_original_limb_replay() {
         ..MathLimits::DEFAULT
     })
     .unwrap();
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     math.admit_exact_cost(cost).unwrap();
     assert_eq!(
         source.finite_decimal_scale_in(&scratch).unwrap(),
@@ -407,7 +407,7 @@ fn finite_decimal_scale_admission_and_original_limb_replay() {
         ),
     ] {
         let mut refused = CoordinateMath::new(limits).unwrap();
-        let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = (|| {
             refused.admit_exact_cost(cost)?;
             let scratch = LimbScratch::new(8, 1024).map_err(MathError::LimbScratch)?;
@@ -437,7 +437,7 @@ fn admitted_comparison_branches_and_original_limb_replay() {
     let scratch = LimbScratch::new(8, 32).unwrap();
     let negative = right.neg();
     let mut math = CoordinateMath::new(MathLimits::DEFAULT).unwrap();
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for (a, b, expected, stages) in cases {
         let mut calls = 0;
         let result = a.compare_admitted_in(b, &scratch, |cost, evaluate| {
@@ -472,7 +472,7 @@ fn admitted_comparison_branches_and_original_limb_replay() {
     })
     .unwrap();
     let mut evaluated = false;
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = long.compare_admitted(&left, |cost, evaluate| {
         refused.admit_exact_cost(cost)?;
         evaluated = true;
@@ -491,7 +491,7 @@ fn admitted_comparison_branches_and_original_limb_replay() {
     // The cross-product phase remains separately admitted after the source
     // scan; a refusal there cannot run the heap-allocating original product.
     let mut evaluated = 0;
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = left.compare_admitted(&unequal, |_, evaluate| {
         if evaluated == 1 {
             return Err(MathError::WorkspaceExhausted);
@@ -532,7 +532,7 @@ fn integer_difference_interval_admission_and_original_limb_replay() {
         ..MathLimits::DEFAULT
     })
     .unwrap();
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     math.admit_exact_cost(cost).unwrap();
     assert!(
         left.difference_in_integer_interval_in(&right, -180, 180, &scratch)
@@ -566,7 +566,7 @@ fn integer_difference_interval_admission_and_original_limb_replay() {
         ),
     ] {
         let mut refused = CoordinateMath::new(limits).unwrap();
-        let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = (|| {
             refused.admit_exact_cost(cost)?;
             let scratch = LimbScratch::new(8, 1024).map_err(MathError::LimbScratch)?;

@@ -27,6 +27,7 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+thin-rust-error.workspace = true
 # Native SPARQL parser. Used at shape-load to reject non-SELECT
 # SHACL-SPARQL queries (ASK/CONSTRUCT/DESCRIBE) — they parse but cannot bind ?this
 # and would panic at eval. Use SparqlParser to parse and match Query::Select.
@@ -93,7 +94,7 @@ purrdf-gts = { workspace = true }
 # for the pool-parallel validation phases. Path-only and unpublished, so it is
 # stripped from the packaged manifest; std-only and dependency-free, so unlike
 # the three harness crates below it is wasm32-clean and needs no target gate.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # Rust parser for the structural source census (`tests/product_model_census.rs`).
 # The declarative SHACL model's totality guarantee — a codec covers every variant
 # and every field — is only mechanical if the variant/field set is READ from the

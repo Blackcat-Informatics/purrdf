@@ -582,9 +582,9 @@ fn elements_of_any_size_compare_by_every_digit() {
 }
 
 // Original native storage receipts are measured against the real allocator.
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_cdt::CdtTripleTerm;
 use purrdf_cdt::memory::{Admission, Storage, StorageError};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static NATIVE_ALLOCATOR: CountingAllocator = CountingAllocator;

@@ -46,7 +46,7 @@ pub enum EncodedReadError<C, O> {
     },
 }
 
-purrdf_lex::variant_from!(impl<C,O> EncodedReadError<C,O> { Storage(StorageError) });
+thin_rust_error::variant_from!(impl<C,O> EncodedReadError<C,O> { Storage(StorageError) });
 
 impl<C: core::fmt::Display, O: core::fmt::Display> core::fmt::Display for EncodedReadError<C, O> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -84,10 +84,10 @@ impl<C: std::error::Error + 'static, O: std::error::Error + 'static> std::error:
         }
     }
 }
-impl<C: purrdf_hash::error::StructuredError, O: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for EncodedReadError<C, O>
+impl<C: thin_rust_error::StructuredError, O: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for EncodedReadError<C, O>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Codec(cause)=>"encoded-read-codec" {"cause"=>Record(cause)},
         Control(cause)=>"encoded-read-control" {"cause"=>Record(cause)},
         Storage(cause)=>"encoded-read-storage" {"cause"=>Cause(cause)},
@@ -96,8 +96,8 @@ impl<C: purrdf_hash::error::StructuredError, O: purrdf_hash::error::StructuredEr
         Limit {resource,required,limit}=>"encoded-read-limit" {"resource"=>Code(resource),"required"=>ByteCount(u128::from(*required)),"limit"=>ByteCount(u128::from(*limit))},
         Parse {diagnostic,source}=>"encoded-read-parse" {
             "cause"=>Cause(diagnostic),
-            "start"=>Value(source.map_or(purrdf_hash::error::ErrorValue::Absent,|range|purrdf_hash::error::ErrorValue::ByteCount(u128::from(range.start)))),
-            "end"=>Value(source.map_or(purrdf_hash::error::ErrorValue::Absent,|range|purrdf_hash::error::ErrorValue::ByteCount(u128::from(range.end))))
+            "start"=>Value(source.map_or(thin_rust_error::ErrorValue::Absent,|range|thin_rust_error::ErrorValue::ByteCount(u128::from(range.start)))),
+            "end"=>Value(source.map_or(thin_rust_error::ErrorValue::Absent,|range|thin_rust_error::ErrorValue::ByteCount(u128::from(range.end))))
         },
     }
 }

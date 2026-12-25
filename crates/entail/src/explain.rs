@@ -210,8 +210,8 @@ impl std::error::Error for ExplainError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ExplainError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExplainError {
+    thin_rust_error::error_visit! {
         NotDerived { conclusion } => "explanation-not-derived" { "conclusion" => Text(conclusion) },
         BackwardDisagreement { conclusion } => "explanation-backward-disagreement" { "conclusion" => Text(conclusion) },
         NotEntailed => "explanation-not-entailed" {},
@@ -1810,8 +1810,8 @@ mod tests {
     /// last owner releases the resident inventory; query count does not rebuild it.
     #[test]
     fn prepared_query_growth_and_last_owner_release_are_measured() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
         use purrdf_datalog::seminaive::RoundExecution;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
 
         let source = chain();
         let subject = TermValue::iri(TOM);

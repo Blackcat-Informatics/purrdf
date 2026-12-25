@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::json::Value;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 pub(crate) const WORKSPACE: &str = "crates/gts/fuzz";
 
@@ -247,7 +247,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl StructuredError for Error {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         MissingField { field } => "cargo-fuzz-missing-field" { "field" => Code(field) },
         InvalidFieldType { field, expected } => "cargo-fuzz-invalid-field-type" {
             "field" => Code(field),
@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(captured.code, "cargo-fuzz-missing-approved-node");
         assert!(matches!(
             captured.field("id"),
-            purrdf_hash::error::ErrorValue::Text("jobs")
+            thin_rust_error::ErrorValue::Text("jobs")
         ));
         for spelling in [r#""kind":null"#, r#""kind":"dev""#] {
             let changed = EXACT.replace(r#""kind":"build""#, spelling);
@@ -624,7 +624,7 @@ mod tests {
             let captured = purrdf_testkit::error_capture::Capture::read(&error);
             assert_eq!(captured.code, "cargo-fuzz-rejected-edge");
             assert!(
-                matches!(captured.field("dependency_id"), purrdf_hash::error::ErrorValue::Text(actual) if actual == id)
+                matches!(captured.field("dependency_id"), thin_rust_error::ErrorValue::Text(actual) if actual == id)
             );
         }
         assert!(

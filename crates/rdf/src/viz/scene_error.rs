@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use purrdf_hash::error::{ErrorValue, StructuredError};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 use super::{VizEndpoint, VizPort, VizPortKind};
 
@@ -110,7 +110,7 @@ impl fmt::Display for VizSceneError {
 impl std::error::Error for VizSceneError {}
 
 impl StructuredError for VizSceneError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         DuplicateIds { nodes, unique_nodes, edges, unique_edges } => "rdf-viz-scene-duplicate-ids" {
             "nodes" => Unsigned(*nodes as u128), "unique_nodes" => Unsigned(*unique_nodes as u128),
             "edges" => Unsigned(*edges as u128), "unique_edges" => Unsigned(*unique_edges as u128),
@@ -131,14 +131,14 @@ impl StructuredError for VizSceneError {
 }
 
 impl StructuredError for VizEndpoint {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         NodePort { node, port } => "rdf-viz-node-port" { "node" => Text(node), "port" => Text(port) },
         EdgeAnchor { edge, anchor } => "rdf-viz-edge-anchor" { "edge" => Text(edge), "anchor" => Text(anchor) },
     }
 }
 
 impl StructuredError for VizPort {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { id, kind } => "rdf-viz-port" {
             "id" => Text(&self.id),
             "kind" => Code(match self.kind {

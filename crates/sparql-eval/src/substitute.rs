@@ -4493,7 +4493,7 @@ pub(crate) enum GroundFailure {
     Operational(crate::EvalError),
 }
 
-purrdf_lex::variant_from!(GroundFailure { Operational(crate::EvalError) });
+thin_rust_error::variant_from!(GroundFailure { Operational(crate::EvalError) });
 
 impl GroundFailure {
     fn diagnostic(

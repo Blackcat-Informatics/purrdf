@@ -217,7 +217,7 @@ pub(super) enum TermBuildError<E> {
     Storage(StorageError),
 }
 
-purrdf_lex::variant_from!(impl<E> TermBuildError<E> { Storage(StorageError) });
+thin_rust_error::variant_from!(impl<E> TermBuildError<E> { Storage(StorageError) });
 
 fn intern<'a, S: Admission + ?Sized>(
     term: LedgerTerm<'a>,

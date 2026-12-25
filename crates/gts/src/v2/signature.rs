@@ -532,16 +532,16 @@ pub enum SignatureStatus {
     Unverified(SignatureUnverified),
 }
 
-impl purrdf_hash::error::StructuredError for SignatureStatus {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SignatureStatus {
+    thin_rust_error::error_visit! {
         Valid => "gts-v2-signature-valid" {},
         Invalid(reason) => "gts-v2-signature-invalid" { "reason" => Record(reason) },
         Unverified(reason) => "gts-v2-signature-unverified" { "reason" => Record(reason) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for SignatureInvalid {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SignatureInvalid {
+    thin_rust_error::error_visit! {
         KeyMismatch => "gts-v2-signature-key-mismatch" {},
         ValueLength => "gts-v2-signature-value-length" {},
         Ed25519(cause) => "gts-v2-signature-ed25519" { "cause" => Cause(cause) },
@@ -550,8 +550,8 @@ impl purrdf_hash::error::StructuredError for SignatureInvalid {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SignatureUnverified {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SignatureUnverified {
+    thin_rust_error::error_visit! {
         UnknownAlgorithm => "gts-v2-signature-unknown-algorithm" {},
         KeyNotHeld => "gts-v2-signature-key-not-held" {},
     }

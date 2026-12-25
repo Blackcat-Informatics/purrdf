@@ -7,10 +7,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use crate::dictionary::{DictionaryError, DictionaryLimits};
-use purrdf_hash::error::IoFailure;
 use purrdf_lex::cbor::{
     EncodedItem, Limits, ReplayBuffer, StructuralCursor, StructuralError, StructuralRange, Value,
 };
+use thin_rust_error::IoFailure;
 
 /// Retained identity of one caller-owned immutable source, decoding capability
 /// snapshot or policy. Clones share identity; another owner is always distinct.
@@ -128,8 +128,8 @@ pub struct BindingChange {
     /// Currently observed capability generation.
     pub actual_capability_generation: u64,
 }
-impl purrdf_hash::error::StructuredError for BindingChange {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BindingChange {
+    thin_rust_error::error_visit! {
         @record self { same_source, same_capabilities, same_policy, expected_generation,
             actual_generation, expected_length, actual_length,
             expected_capability_generation, actual_capability_generation } => "gts-indexed-binding-change" {
@@ -173,7 +173,7 @@ pub enum IndexedError {
     /// A bounded local quantity cannot represent the requested operation.
     Overflow(&'static str),
 }
-purrdf_lex::variant_from!(IndexedError {
+thin_rust_error::variant_from!(IndexedError {
     Io(IoFailure),
     Structure(StructuralError),
     Dictionary(DictionaryError),
@@ -231,15 +231,15 @@ impl std::error::Error for IndexedError {
     }
 }
 impl IndexedError {
-    pub(super) fn native(cause: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub(super) fn native(cause: impl thin_rust_error::NativeError + 'static) -> Self {
         match crate::model::retain_native_cause(cause) {
             Ok(cause) => Self::Native(cause),
             Err(cause) => Self::Dictionary(DictionaryError::Storage(cause)),
         }
     }
 }
-impl purrdf_hash::error::StructuredError for IndexedError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexedError {
+    thin_rust_error::error_visit! {
         ReferencePreparationRequired(segment) => "gts-indexed-reference-preparation-required" { "segment" => Unsigned(u128::from(*segment)) },
         PolicyMismatch(part) => "gts-indexed-policy-mismatch" { "part" => Code(part) },
         FullVerificationRequired(policy) => "gts-indexed-full-verification-required" { "policy" => Code(policy) },

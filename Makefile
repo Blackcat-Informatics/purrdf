@@ -328,7 +328,7 @@ test-gts-selected-blobs: ## Check bounded selected-blob import and native scope 
 	cargo test -p purrdf-rdf --test gts_selected_blobs --locked
 	cargo test -p purrdf-shapes --test shared_shapes_dataset --locked
 
-doc: ## Build docs for the 47 publishable crates with rustdoc warnings denied.
+doc: ## Build docs for the 46 publishable crates with rustdoc warnings denied.
 	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --exclude purrdf-capi --exclude purrdf-python --exclude purrdf-sparql-conformance --exclude purrdf-cli --locked
 
 book-samples: ## Regenerate deterministic SVG visualization samples embedded in The PurRDF Book.
@@ -765,7 +765,8 @@ rdf-core-hygiene: ## Prove the kernel ring-fence: no PyO3 in purrdf-core; the ro
 		echo "$$tree" | grep 'pyo3 v'; exit 1; \
 	fi; \
 	echo "OK: purrdf-core has no PyO3 normal dependency"
-	@# The root (`root` in layers.toml) must have zero runtime dependencies, and
+	@# The root (`root` in layers.toml) may depend only on `foundation` packages,
+	@# first-party registry crates that themselves have no dependency, and
 	@# every crate whose row carries `external` may depend only on its row's
 	@# `deps` and `external`, counting every target's normal edges.
 	cargo run -q --locked -p helper-census -- --cargo-policy ring-fence

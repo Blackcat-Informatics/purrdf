@@ -14,8 +14,8 @@ pub enum VocabularyNamespace {
     SimpleFeatures,
 }
 
-impl purrdf_hash::error::StructuredError for VocabularyNamespace {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for VocabularyNamespace {
+    thin_rust_error::error_visit! {
         Core => "vocabulary-namespace-core" {},
         Function => "vocabulary-namespace-function" {},
         SimpleFeatures => "vocabulary-namespace-simple-features" {},
@@ -74,19 +74,19 @@ pub enum VocabularyError {
     EmptyMetre,
 }
 
-impl purrdf_hash::error::StructuredError for VocabularyError {
-    purrdf_hash::error_visit! {
-        UnregisteredOutputUnit { unit } => "vocabulary-unregistered-output-unit" { "unit" => Iri(unit) },
-        UndeclaredUnit { crs } => "vocabulary-undeclared-unit" { "crs" => Iri(crs) },
+impl thin_rust_error::StructuredError for VocabularyError {
+    thin_rust_error::error_visit! {
+        UnregisteredOutputUnit { unit } => "vocabulary-unregistered-output-unit" { "unit" => Identifier(unit) },
+        UndeclaredUnit { crs } => "vocabulary-undeclared-unit" { "crs" => Identifier(crs) },
         UnitMismatch { crs, declared, requested } => "vocabulary-unit-mismatch" {
-            "crs" => Iri(crs), "declared" => Iri(declared), "requested" => Iri(requested)
+            "crs" => Identifier(crs), "declared" => Identifier(declared), "requested" => Identifier(requested)
         },
-        MissingMetre { crs } => "vocabulary-missing-metre" { "crs" => Iri(crs) },
+        MissingMetre { crs } => "vocabulary-missing-metre" { "crs" => Identifier(crs) },
         MissingSimpleFeatures { kind } => "vocabulary-missing-simple-features" { "kind" => Code(kind.geojson_type()) },
         EmptyNamespace(namespace) => "vocabulary-empty-namespace" { "namespace" => Record(namespace) },
-        EmptyUnit { crs } => "vocabulary-empty-unit" { "crs" => Iri(crs) },
+        EmptyUnit { crs } => "vocabulary-empty-unit" { "crs" => Identifier(crs) },
         ConflictingUnit { crs, first, second } => "vocabulary-conflicting-unit" {
-            "crs" => Iri(crs), "first" => Iri(first), "second" => Iri(second)
+            "crs" => Identifier(crs), "first" => Identifier(first), "second" => Identifier(second)
         },
         EmptyMetre => "vocabulary-empty-metre" {},
     }

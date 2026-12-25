@@ -124,8 +124,8 @@ impl std::error::Error for SyntaxError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for SyntaxError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SyntaxError {
+    thin_rust_error::error_visit! {
         Limit { position, resource, actual, limit } => "markdown-syntax-limit" {
             "byte" => ByteCount(position.byte as u128), "line" => Unsigned(position.line as u128), "column" => Unsigned(position.column as u128),
             "resource" => Code(*resource), "actual" => Unsigned(u128::from(*actual)), "limit" => Unsigned(u128::from(*limit)),

@@ -3,9 +3,9 @@
 
 //! Original source identity survives the producer and its borrowed input.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_markdown::{Profile, SourceDocument, Vocabulary, analyze};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 fn source_iri_cause_survives_input_disposal() {
     let profile = Profile::new(
@@ -27,7 +27,7 @@ fn source_iri_cause_survives_input_disposal() {
     assert_eq!(captured.code, "markdown-malformed-source-id");
     assert!(matches!(
         captured.field("id"),
-        ErrorValue::Iri("https://example.org/%")
+        ErrorValue::Identifier("https://example.org/%")
     ));
     let cause = std::error::Error::source(&error).unwrap();
     assert!(cause.downcast_ref::<purrdf_core::IriError>().is_some());

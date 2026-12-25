@@ -247,8 +247,8 @@ pub fn from_update_parts(
     from_parts(parts, stop)
 }
 
-impl purrdf_hash::error::StructuredError for GovernorPartsError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GovernorPartsError {
+    thin_rust_error::error_visit! {
         CeilingWithNoCeiling { dimension, limit } => "governor-parts-ceiling-with-no-ceiling" {
             "limit" => Unsigned(u128::from(*limit)),
             "dimension" => Record(dimension),

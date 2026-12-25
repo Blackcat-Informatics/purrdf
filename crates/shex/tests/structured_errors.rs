@@ -3,10 +3,10 @@
 
 //! Original ShEx producer fields through the portable public interface.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_shex::{check_structure, parse_shape_map, parse_shexc};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -541,7 +541,7 @@ fn shexj_ingress_retains_original_json_causes_and_precedence() {
     assert_eq!(fields.code, "shex-import");
     assert!(matches!(
         fields.field("iri"),
-        ErrorValue::Iri("https://example.org/import")
+        ErrorValue::Identifier("https://example.org/import")
     ));
     assert_eq!(fields.child("cause").code, "shex-json-read");
     assert_eq!(

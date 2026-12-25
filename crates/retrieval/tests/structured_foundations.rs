@@ -3,12 +3,12 @@
 
 //! Borrowed foundation owners used by retrieval and its native failures.
 
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_retrieval::fixture::PRECISION_12;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 #[derive(Debug)]
 struct SpawnCause(u64);
@@ -22,7 +22,7 @@ impl core::fmt::Display for SpawnCause {
 impl std::error::Error for SpawnCause {}
 
 impl StructuredError for SpawnCause {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @tuple self (count) => "spawn-cause-control" {
             "count" => Unsigned(u128::from(*count)),
         }
@@ -31,7 +31,7 @@ impl StructuredError for SpawnCause {
 
 fn stack_refusals_borrow_original_native_causes_and_full_width_counts() {
     let error = purrdf_stack::StackError::Spawn(
-        purrdf_hash::error::io_error(std::io::ErrorKind::Other, SpawnCause(u64::MAX)).into(),
+        thin_rust_error::io_error(std::io::ErrorKind::Other, SpawnCause(u64::MAX)).into(),
     );
     let captured = Capture::read(&error);
     assert_eq!(captured.code, "stack-spawn");
@@ -78,7 +78,7 @@ fn scoped_bases_retain_the_original_iri_and_directive_provenance() {
     let captured = Capture::read(&copied);
     assert!(matches!(
         captured.child("iri").field("iri"),
-        ErrorValue::Iri("https://example.org/original/base/")
+        ErrorValue::Identifier("https://example.org/original/base/")
     ));
     let origin = captured.child("origin");
     assert!(
@@ -170,7 +170,7 @@ fn retrieval_actual_iri_failures_keep_original_nested_cause() {
     drop(input);
     let failure = purrdf_retrieval::SearchError::from(original);
     let events = Vec::with_capacity(4);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let capture = Capture::read_with_buffer(&failure, events);
     assert_eq!(window.close().allocations, 0);
     assert_eq!(capture.code, "retrieval-search-plan");
@@ -178,7 +178,7 @@ fn retrieval_actual_iri_failures_keep_original_nested_cause() {
     assert_eq!(plan.code, "retrieval-plan-invalid-iri");
     assert!(matches!(
         plan.field("text"),
-        ErrorValue::Iri("not an iri λ")
+        ErrorValue::Identifier("not an iri λ")
     ));
     let native = std::error::Error::source(&failure)
         .unwrap()
@@ -211,8 +211,12 @@ fn retrieval_protocol_lists_preserve_order_and_full_width_counts() {
         },
     ] {
         let fields = Capture::read(&error);
-        assert!(matches!(fields.field("stratum"), ErrorValue::Iri(value) if value == stratum));
-        assert!(matches!(fields.field("named_by"), ErrorValue::Iri(value) if value == named_by));
+        assert!(
+            matches!(fields.field("stratum"), ErrorValue::Identifier(value) if value == stratum)
+        );
+        assert!(
+            matches!(fields.field("named_by"), ErrorValue::Identifier(value) if value == named_by)
+        );
     }
     let error = purrdf_retrieval::ProtocolError::UnbackedDomainDeclaration {
         stratum: "https://example.org/stratum".into(),
@@ -354,7 +358,7 @@ fn canonical_utf8_refusals_keep_native_causes_after_input_disposal() {
             "plan canonical encoding carries invalid UTF-8 in lexical text"
         );
         let events = Vec::with_capacity(16);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let capture = Capture::read_with_buffer(&error, events);
         let measured = window.close();
         assert_eq!((measured.allocations, measured.requested_bytes), (0, 0));
@@ -424,7 +428,7 @@ fn profile_decoder_refusals_keep_original_causes_and_owners() {
         let reason_events = Vec::with_capacity(8);
         let plan_events = Vec::with_capacity(8);
         let utf8_events = Vec::with_capacity(8);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let capture = Capture::read_with_buffer(&error, events);
         let ErrorValue::Cause(reason) = capture.field("reason") else {
             panic!("the profile reason must remain a borrowed cause");
@@ -471,7 +475,9 @@ fn profile_decoder_refusals_keep_original_causes_and_owners() {
     let capture = Capture::read(&error);
     let plan = capture.child("reason").child("source");
     assert_eq!(plan.code, "retrieval-plan-invalid-iri");
-    assert!(matches!(plan.field("text"), ErrorValue::Iri(text) if text == " ttps://example.org/λ"));
+    assert!(
+        matches!(plan.field("text"), ErrorValue::Identifier(text) if text == " ttps://example.org/λ")
+    );
     assert_eq!(plan.child("source").code, Capture::read(native).code);
 }
 

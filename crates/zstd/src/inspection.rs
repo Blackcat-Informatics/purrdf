@@ -8,10 +8,10 @@
 //! extents retain their units, and signed bit positions and probability lists
 //! retain their original values. No inspection path renders or clones a cause.
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 impl StructuredError for crate::decoding::errors::FrameDescriptorError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     InvalidFrameContentSizeFlag { got } => "zstd-frame-descriptor-invalid-frame-content-size-flag" {
     "got" => Unsigned(u128::from(*got)),
     },
@@ -19,7 +19,7 @@ impl StructuredError for crate::decoding::errors::FrameDescriptorError {
 }
 
 impl StructuredError for crate::decoding::errors::FrameHeaderError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     WindowTooBig { got } => "zstd-frame-header-window-too-big" {
     "got" => ByteCount(u128::from(*got)),
     },
@@ -116,7 +116,7 @@ impl StructuredError for crate::decoding::errors::BlockHeaderReadError {
 }
 
 impl StructuredError for crate::decoding::errors::BlockTypeError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     InvalidBlocktypeNumber { num } => "zstd-block-type-invalid-blocktype-number" {
     "num" => Unsigned(u128::from(*num)),
     },
@@ -124,7 +124,7 @@ impl StructuredError for crate::decoding::errors::BlockTypeError {
 }
 
 impl StructuredError for crate::decoding::errors::BlockSizeError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     BlockSizeTooLarge { size } => "zstd-block-size-block-size-too-large" {
     "size" => ByteCount(u128::from(*size)),
     },
@@ -203,7 +203,7 @@ impl StructuredError for crate::decoding::errors::DecodeBlockContentError {
 }
 
 impl StructuredError for crate::decoding::errors::DecodeBufferError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     NotEnoughBytesInDictionary { got, need } => "zstd-decode-buffer-not-enough-bytes-in-dictionary" {
     "got" => ByteCount(*got as u128),
     "need" => ByteCount(*need as u128),
@@ -223,7 +223,7 @@ impl StructuredError for crate::decoding::errors::DecodeBufferError {
 }
 
 impl StructuredError for crate::decoding::errors::DictionaryDecodeError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     BadMagicNum { got } => "zstd-dictionary-decode-bad-magic-num" {
     "got" => Bytes(got),
     },
@@ -359,7 +359,7 @@ impl StructuredError for crate::decoding::errors::FrameDecoderError {
 }
 
 impl StructuredError for crate::decoding::errors::DecompressLiteralsError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     MissingCompressedSize => "zstd-decompress-literals-missing-compressed-size" {},
     MissingNumStreams => "zstd-decompress-literals-missing-num-streams" {},
     GetBitsError(cause) => "zstd-decompress-literals-get-bits-error" {
@@ -394,7 +394,7 @@ impl StructuredError for crate::decoding::errors::DecompressLiteralsError {
 }
 
 impl StructuredError for crate::decoding::errors::ExecuteSequencesError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     DecodebufferError(cause) => "zstd-execute-sequences-decodebuffer-error" {
     "cause" => Cause(cause),
     },
@@ -412,7 +412,7 @@ impl StructuredError for crate::decoding::errors::ExecuteSequencesError {
 }
 
 impl StructuredError for crate::decoding::errors::DecodeSequenceError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     GetBitsError(cause) => "zstd-decode-sequence-get-bits-error" {
     "cause" => Cause(cause),
     },
@@ -445,7 +445,7 @@ impl StructuredError for crate::decoding::errors::DecodeSequenceError {
 }
 
 impl StructuredError for crate::decoding::errors::LiteralsSectionParseError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     IllegalLiteralSectionType { got } => "zstd-literals-section-parse-illegal-literal-section-type" {
     "got" => Unsigned(u128::from(*got)),
     },
@@ -460,7 +460,7 @@ impl StructuredError for crate::decoding::errors::LiteralsSectionParseError {
 }
 
 impl StructuredError for crate::decoding::errors::SequencesHeaderParseError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     NotEnoughBytes { need_at_least, got } => "zstd-sequences-header-parse-not-enough-bytes" {
     "need_at_least" => ByteCount(u128::from(*need_at_least)),
     "got" => ByteCount(*got as u128),
@@ -469,7 +469,7 @@ impl StructuredError for crate::decoding::errors::SequencesHeaderParseError {
 }
 
 impl StructuredError for crate::decoding::errors::FSETableError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     AccLogIsZero => "zstd-fse-table-acc-log-is-zero" {},
     AccLogTooBig { got, max } => "zstd-fse-table-acc-log-too-big" {
     "got" => Unsigned(u128::from(*got)),
@@ -501,7 +501,7 @@ impl StructuredError for crate::decoding::errors::FSETableError {
 }
 
 impl StructuredError for crate::decoding::errors::FSEDecoderError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     GetBitsError(cause) => "zstd-fse-decoder-get-bits-error" {
     "cause" => Cause(cause),
     },
@@ -514,7 +514,7 @@ impl StructuredError for crate::decoding::errors::FSEDecoderError {
 }
 
 impl StructuredError for crate::decoding::errors::HuffmanTableError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     GetBitsError(cause) => "zstd-huffman-table-get-bits-error" {
     "cause" => Cause(cause),
     },
@@ -561,7 +561,7 @@ impl StructuredError for crate::decoding::errors::HuffmanTableError {
 }
 
 impl StructuredError for crate::decoding::errors::HuffmanDecoderError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     GetBitsError(cause) => "zstd-huffman-decoder-get-bits-error" {
     "cause" => Cause(cause),
     },
@@ -569,7 +569,7 @@ impl StructuredError for crate::decoding::errors::HuffmanDecoderError {
 }
 
 impl StructuredError for crate::decoding::FrameSizeError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     Header(cause) => "zstd-frame-size-header" {
     "cause" => Cause(cause),
     },
@@ -580,7 +580,7 @@ impl StructuredError for crate::decoding::FrameSizeError {
 }
 
 impl StructuredError for crate::bit_io::GetBitsError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     TooManyBits { num_requested_bits, limit } => "zstd-get-bits-too-many-bits" {
     "num_requested_bits" => Unsigned(*num_requested_bits as u128),
     "limit" => Unsigned(u128::from(*limit)),
@@ -593,7 +593,7 @@ impl StructuredError for crate::bit_io::GetBitsError {
 }
 
 impl StructuredError for crate::blocks::block::BlockType {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     Raw => "zstd-block-type-raw" {},
     RLE => "zstd-block-type-rle" {},
     Compressed => "zstd-block-type-compressed" {},

@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_core::{
     DatasetView, QuadIds, RdfDataset, RdfDatasetBuilder, SegmentedBuildLimits, SegmentedBuilder,
     SegmentedError, SegmentedImage, SegmentedReadLimits, SegmentedSession, SparqlRequest,
@@ -18,9 +17,10 @@ use purrdf_sparql_eval::{
 use purrdf_text::{
     Analyzer, GraphSelector, TermOccurrenceRelation, TextIndex, TextIndexConfig, TextSearchRelation,
 };
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 const CEILING: u64 = 8_000_000;
 const NOTE: &str = "http://example.org/note";

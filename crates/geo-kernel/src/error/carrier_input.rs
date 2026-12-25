@@ -21,8 +21,8 @@ pub enum CarrierInputReason {
     RadiusDatatype,
 }
 
-impl purrdf_hash::error::StructuredError for CarrierInputReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CarrierInputReason {
+    thin_rust_error::error_visit! {
         ExpectedLiteral => "carrier-input-expected-literal" {},
         UnknownDatatype => "carrier-input-unknown-datatype" {},
         MissingParsedSource => "carrier-input-missing-parsed-source" {},
@@ -42,10 +42,10 @@ pub struct CarrierInputError {
     owned_bytes: usize,
 }
 
-impl purrdf_hash::error::StructuredError for CarrierInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CarrierInputError {
+    thin_rust_error::error_visit! {
         @record self { reason, value, owned_bytes } => "carrier-input" {
-            "reason" => Record(&self.reason), "value" => Term(&self.value),
+            "reason" => Record(&self.reason), "value" => Record(&self.value),
             "owned_bytes" => ByteCount(self.owned_bytes as u128)
         }
     }

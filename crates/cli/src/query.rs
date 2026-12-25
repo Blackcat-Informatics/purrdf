@@ -734,7 +734,7 @@ fn refuse_uncarriable_named_graphs(
               target); bundling them into a struct would not shrink the call sites, which \
               already name every field"
 )]
-fn entailed_query<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+fn entailed_query<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
     engine: &NativeSparqlEngine,
     dataset: &D,
     query: &str,

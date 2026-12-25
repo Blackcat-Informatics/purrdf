@@ -4,7 +4,6 @@
 //! Bounded emission: a document written to a sink one definition at a time is
 //! the schema the materialized compilation builds, and holds less memory.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_lex::json;
 use purrdf_shapes::json_schema::{
     SchemaCompileError, SchemaCompileRequest, SchemaDocument, compile_schema_relation,
@@ -12,6 +11,7 @@ use purrdf_shapes::json_schema::{
 };
 use purrdf_testkit::prop::prelude::*;
 use std::io::{self, Write};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[path = "support/coverage_corpus.rs"]
 mod coverage_corpus;

@@ -39,8 +39,8 @@ pub(super) enum Failure {
     SourceRdf(map_rdf::Failure),
 }
 
-purrdf_lex::variant_from!(Failure { Fold(FoldError), SourceRdf(map_rdf::Failure) });
-purrdf_hash::error_sources!(Failure, Fold, SourceRdf);
+thin_rust_error::variant_from!(Failure { Fold(FoldError), SourceRdf(map_rdf::Failure) });
+thin_rust_error::error_sources!(Failure, Fold, SourceRdf);
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -491,8 +491,8 @@ fn generated(fold: &mut RdfFold, id: u64) -> Result<TermId, FoldError> {
     })
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Fold(cause) => "conversion-value-fold" { "cause" => Cause(cause) },
         NodeCount => "conversion-value-node-count" {},
         MissingSourceTerm(id) => "conversion-value-missing-source-term" {

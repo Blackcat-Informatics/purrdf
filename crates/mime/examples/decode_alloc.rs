@@ -3,8 +3,8 @@
 
 //! Measure verified RDF read-back with the same span count and different binary payload sizes.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_mime::{Limits, Profile, SourceDocument, Vocabulary, analyze, decode_document, project};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

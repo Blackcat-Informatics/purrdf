@@ -22,22 +22,22 @@ workspace = true
 
 [lib]
 # rlib-only foundation whose runtime dependencies are the lexical layer
-# `purrdf-lex` and the zero-dependency root `purrdf-hash` (layers.toml). It must stay wasm-clean. It does NOT depend on
+# `purrdf-lex` and the error inspection crate `thin-rust-error` (layers.toml). It must stay wasm-clean. It does NOT depend on
 # `purrdf-core` — the dependency points the other way.
 crate-type = ["rlib"]
 path = "src/lib.rs"
 name = "purrdf_iri"
 
 [dependencies]
+thin-rust-error.workspace = true
 # The grammar terminals, the byte-class scanners and the JSON string escaper,
 # re-exported as `purrdf_iri::{terminals, scan, json_escape}`.
 purrdf-lex = { workspace = true }
-# The base16 digit reader and uppercase writer behind percent-encoding, and the
-# fixed-key table hasher test-side maps use.
-purrdf-hash = { workspace = true }
 
 [dev-dependencies]
-purrdf-alloc-probe = { workspace = true }
+# The fixed-key table hasher test-side maps use.
+purrdf-hash = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # Round-trip / idempotency property tests (parse -> serialize, normalize twice)
 # on the shared property harness. Path-only and unpublished, so it is stripped
 # from the packaged manifest.

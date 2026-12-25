@@ -3,10 +3,10 @@
 
 //! Lossless Python snapshots of the native closed error-inspection algebra.
 
-use purrdf_lex::error::{ErrorValue, ErrorVisitor, StructuredError};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 enum Frame<'py> {
     Record {
@@ -101,11 +101,13 @@ impl<'error, 'py> Inspector<'_, 'error, 'py> {
             ErrorValue::Message(value) => {
                 ("message", value.into_pyobject(self.py)?.into_any().unbind())
             }
-            ErrorValue::Iri(value) => ("iri", value.into_pyobject(self.py)?.into_any().unbind()),
+            ErrorValue::Identifier(value) => (
+                "identifier",
+                value.into_pyobject(self.py)?.into_any().unbind(),
+            ),
             ErrorValue::Bytes(value) => ("bytes", PyBytes::new(self.py, value).into_any().unbind()),
             ErrorValue::Cause(value) => return self.compound("cause", value),
             ErrorValue::Record(value) => return self.compound("record", value),
-            ErrorValue::Term(value) => return self.compound("term", value),
         };
         value_node(self.py, kind, value)
     }

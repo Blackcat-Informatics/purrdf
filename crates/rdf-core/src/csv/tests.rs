@@ -656,7 +656,7 @@ fn a_sink_failure_is_an_io_error() {
             Err(std::io::Error::other("full"))
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            Err(purrdf_hash::error::io_error(
+            Err(thin_rust_error::io_error(
                 std::io::ErrorKind::Other,
                 CallerRefusal { limit: u128::MAX },
             ))
@@ -672,7 +672,7 @@ fn a_sink_failure_is_an_io_error() {
     let retained = error.clone();
     drop(error);
     let cause = std::error::Error::source(&retained).unwrap();
-    assert!(cause.is::<purrdf_hash::error::IoFailure>());
+    assert!(cause.is::<thin_rust_error::IoFailure>());
     let original = Capture::read(&retained)
         .child("kind")
         .child("cause")
@@ -681,7 +681,7 @@ fn a_sink_failure_is_an_io_error() {
     assert_eq!(original.code, "caller-refused");
     assert!(matches!(
         original.field("limit"),
-        purrdf_hash::error::ErrorValue::Unsigned(u128::MAX)
+        thin_rust_error::ErrorValue::Unsigned(u128::MAX)
     ));
 }
 

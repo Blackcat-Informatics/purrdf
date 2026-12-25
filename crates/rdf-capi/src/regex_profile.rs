@@ -114,7 +114,7 @@ pub(crate) fn validation_error(
 }
 
 fn native_validation_error(
-    error: impl purrdf_lex::error::NativeError + 'static,
+    error: impl thin_rust_error::NativeError + 'static,
     status: PurrdfStatus,
 ) -> PurrdfError {
     let diagnostic = purrdf_validate::native_error::diagnostic("shapes-refused", error, None);

@@ -52,13 +52,13 @@ impl fmt::Display for OperationRefusal {
     }
 }
 
-purrdf_hash::error_sources!(OperationRefusal, patterns
+thin_rust_error::error_sources!(OperationRefusal, patterns
     Self::Parse(error) => error.as_ref(),
     Self::Storage(error) => error,
 );
 
-impl purrdf_hash::error::StructuredError for OperationRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OperationRefusal {
+    thin_rust_error::error_visit! {
         Parse(cause) => "sparql-protocol-parse" { "cause" => Cause(cause.as_ref()) },
         Storage(cause) => "sparql-protocol-parse-storage" { "cause" => Cause(cause) },
         ExpectedQueryForm { word, at } => "sparql-protocol-expected-query-form" {
@@ -107,8 +107,8 @@ impl std::error::Error for FormRefusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for FormRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FormRefusal {
+    thin_rust_error::error_visit! {
         Body(cause) => "sparql-protocol-form-body" { "cause" => Cause(cause) },
         Component { input, cause } => "sparql-protocol-form-component" {
             "input" => Text(input), "cause" => Cause(cause),

@@ -25,6 +25,7 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+thin-rust-error.workspace = true
 # The slice catalog/emitters/linters parse via the native
 # `gts` text codecs (`parse_dataset`) into the `RdfDataset` IR and query it directly.
 purrdf-rdf = { workspace = true }

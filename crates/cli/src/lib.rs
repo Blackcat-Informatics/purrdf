@@ -1410,8 +1410,8 @@ fn dispatch_with_request(
 mod tests {
     use std::error::Error as _;
 
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     use super::*;
 

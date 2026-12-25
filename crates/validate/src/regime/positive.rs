@@ -41,8 +41,8 @@ impl std::error::Error for PositiveIntegerError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PositiveIntegerError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PositiveIntegerError {
+    thin_rust_error::error_visit! {
         @record self { offered, target, target_bytes, cause } => "positive-limit-integer" {
             "offered" => Text(&self.offered), "target" => Code(self.target),
             "target-bytes" => Unsigned(self.target_bytes as u128), "cause" => Cause(&self.cause),

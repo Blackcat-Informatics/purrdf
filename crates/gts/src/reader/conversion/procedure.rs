@@ -198,7 +198,7 @@ pub enum ConversionError {
     /// The diagnostic identifies the stage when available.
     ReadStopped(v2::ReadStop),
     /// Allocation, storage or implementation failure outside the semantic result.
-    Physical(Box<dyn purrdf_hash::error::NativeError>),
+    Physical(Box<dyn thin_rust_error::NativeError>),
     /// Native storage refusal, retained inline without allocating an error owner.
     Allocation(TryReserveError),
 }
@@ -228,7 +228,7 @@ impl Error for ConversionError {
     }
 }
 
-purrdf_lex::variant_from!(ConversionError { Stopped(ConversionStop), Allocation(TryReserveError) });
+thin_rust_error::variant_from!(ConversionError { Stopped(ConversionStop), Allocation(TryReserveError) });
 
 impl From<SegmentWriteError> for ConversionError {
     fn from(error: SegmentWriteError) -> Self {
@@ -1243,15 +1243,15 @@ fn stop(reason: ConversionReason, offset: u64) -> ConversionError {
     ConversionStop { reason, offset }.into()
 }
 
-fn physical(error: impl purrdf_hash::error::NativeError + 'static) -> ConversionError {
+fn physical(error: impl thin_rust_error::NativeError + 'static) -> ConversionError {
     match purrdf_lex::allocation::try_boxed(error) {
         Ok(cause) => ConversionError::Physical(cause),
         Err(cause) => ConversionError::Allocation(cause),
     }
 }
 
-impl purrdf_hash::error::StructuredError for ConversionReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ConversionReason {
+    thin_rust_error::error_visit! {
         SourceDamaged => "conversion-source-damaged" {},
         SourceNotDecodable => "conversion-source-not-decodable" {},
         UnrepresentableTerm => "conversion-unrepresentable-term" {},
@@ -1262,8 +1262,8 @@ impl purrdf_hash::error::StructuredError for ConversionReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ConversionStop {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ConversionStop {
+    thin_rust_error::error_visit! {
         @record self { reason, offset } => "conversion-stop" {
             "reason" => Record(&self.reason),
             "offset" => ByteCount(u128::from(self.offset)),
@@ -1271,8 +1271,8 @@ impl purrdf_hash::error::StructuredError for ConversionStop {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ConversionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ConversionError {
+    thin_rust_error::error_visit! {
         Stopped(stop) => "conversion-stopped" { "stop" => Record(stop) },
         ReadStopped(stop) => "conversion-read-stopped" { "stop" => Cause(stop) },
         Physical(cause) => "conversion-physical" { "cause" => Cause(&**cause) },
@@ -2350,7 +2350,7 @@ mod tests {
         capacity.read.items = 1;
         let peak = |segments| {
             let bytes = header.repeat(segments);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = convert(&bytes, capacity);
             let measurement = window.close();
             assert!(

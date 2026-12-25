@@ -25,6 +25,7 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+thin-rust-error.workspace = true
 # The frozen RDF 1.2 IR (RdfDataset / builder / TermValue). The reasoner indexes
 # purrdf terms directly and emits a derived dataset — no external reasoner, no
 # string round-trip. purrdf-core is wasm32-unknown-unknown-clean, keeping this
@@ -42,7 +43,7 @@ purrdf-lex = { workspace = true }
 purrdf-datalog = { workspace = true }
 # The XSD value space. OWL 2 Profiles §4.3 Table 8 quantifies over "the data value of a
 # literal", which is arithmetic over values rather than a join over triples, so the chase
-# decides it with the repository's own zero-dependency, wasm-clean kernel crate instead of
+# decides it with the repository's own wasm-clean kernel crate instead of
 # comparing lexical forms and calling it datatype reasoning. purrdf-xsd is already a
 # transitive dependency of every artifact that ships this crate, so the edge costs
 # essentially nothing, and it stays wasm32-unknown-unknown-clean.
@@ -73,7 +74,7 @@ purrdf-testkit = { workspace = true }
 # The workspace's counting allocator, registered by the graph tests to assert that a
 # neighbourhood read allocates nothing once its scratch has grown to the graph. Test-only and
 # path-only, like testkit.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 
 [[test]]
 name = "recorded_stop"

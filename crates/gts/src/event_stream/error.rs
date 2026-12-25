@@ -5,7 +5,7 @@
 
 use crate::model::Diagnostic;
 use purrdf_events::EventTermId;
-use purrdf_hash::error::ErrorValue;
+use thin_rust_error::ErrorValue;
 
 #[derive(Debug)]
 pub(super) enum EventRefusal {
@@ -93,8 +93,8 @@ impl core::fmt::Display for EventRefusal {
 
 purrdf_lex::error_source!(EventRefusal { Reader });
 
-impl purrdf_hash::error::StructuredError for EventRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EventRefusal {
+    thin_rust_error::error_visit! {
         Datatype { id } => "gts-event-datatype" { "id" => Unsigned(u128::from(id.0)) },
         Direction { token } => "gts-event-direction" { "token" => Text(token) },
         DirectionLanguage { direction, language } => "gts-event-direction-language" { "direction" => Text(direction), "language" => Value(language.as_deref().map_or(ErrorValue::Absent, ErrorValue::Text)) },

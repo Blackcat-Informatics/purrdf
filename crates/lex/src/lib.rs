@@ -5,7 +5,7 @@
 //! PurRDF workspace.
 //!
 //! A pure-Rust, wasm-clean crate whose one runtime dependency is the
-//! zero-dependency [`purrdf_hash`] root (its hex-digit reader). Every reader and
+//! [`purrdf_hash`] root (its hex-digit reader). Every reader and
 //! writer above it — the IRI parser, the Turtle/TriG/N-Triples/N-Quads codecs,
 //! the SPARQL lexer, the SPARQL results writers, JSON-LD, JSON Schema and the
 //! GTS container — decides token boundaries and escapes with the code here, so
@@ -70,8 +70,7 @@
 //! * **Constructors** — [`constructors!`](macro@crate::constructors), the one spelling of an inherent
 //!   constructor whose whole body is a conversion: a caller's text taken as
 //!   `impl Into<String>` into a variant or a newtype field
-//!   ([`constructors!`]), a `new` that is the type's `Default`, and a `From`
-//!   impl that wraps a lower layer's value into a variant ([`variant_from!`]).
+//!   ([`constructors!`]), and a `new` that is the type's `Default`.
 //! * **Crockford Base32** — [`crockford`], the text form of a 128-bit ULID.
 //! * **JSON documents** — [`json`], the one RFC 8259 reader, value and writer:
 //!   a pull [`json::Reader`] with byte offsets, streaming skips and an
@@ -146,9 +145,6 @@ pub mod constructors;
 pub mod control;
 pub mod crockford;
 pub mod diagnostic;
-pub mod visual_fingerprint;
-/// Borrowed typed error inspection shared by all native producers.
-pub use purrdf_hash::error;
 pub mod gb18030;
 pub mod html;
 pub mod integer_text;
@@ -165,6 +161,7 @@ pub mod terminals;
 pub mod text_out;
 pub mod unicode;
 mod unicode_tables;
+pub mod visual_fingerprint;
 pub mod walk;
 pub mod xml;
 pub mod yaml;

@@ -923,7 +923,6 @@ floor of 0 and says so. A crate-level row names no function and has no cells.
 | `validate.crate` | `purrdf-validate` | — | — | — | — | — | — | leave | a dispatch layer over `purrdf-shapes` and `purrdf-shex`, whose rows are above; `crates/validate/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `facade.multimodal-read` | `purrdf` | `retrieval::search` over the real `text::TextSearchRelation` and `hnsw::relation::HnswRelation` producers; the per-candidate exclusion lookup's text side, `TextSearchRelation::holdings_owned` | `crates/text/src/relation.rs:1148` | `multimodal_on_demand_read` | — | I | a membership point lookup: a binary search of the subject side index, then one of the term dictionary and the document's postings per `(document, term)` | leave | the real multimodal benchmark instantiates the generic text relation and is compiled to assembly without linking or executing. This row measures its governed membership point lookup, whose subject, term and posting searches retain their existing index homes. The fused read uses `retrieval.fusion-frontier` and `retrieval.rrf`, over the text producer's `text.bm25f` and the HNSW beam's existing search, cache and exact-distance rows. HNSW candidate exclusion uses the existing canonical-term row lookup and resolved-handle distance kernel | scalar on both builds | text lookup v0·f0·r0 | text lookup v0·f0·r0 | text lookup v0·f0·r0 | text lookup v0·f0·r0 | text lookup v0·f0·r0 | text lookup v0·f0·r0 | text lookup v0·f0·r0 |
 | `bench.crate` | `purrdf-bench` | — | — | — | — | — | — | leave | bench-lane infrastructure, not a runtime path; `crates/bench/benches/` does not exist | — | — | — | — | — | — | — | — |
-| `alloc-probe.crate` | `purrdf-alloc-probe` | — | — | — | — | — | — | leave | a counting allocator for the allocation benches, not a runtime path; `crates/alloc-probe/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `testkit.crate` | `purrdf-testkit` | — | — | — | — | — | — | leave | shared test support (goldens, temporary paths, frozen vectors, the `harness = false` runner, the property harness), not a runtime path; `crates/testkit/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `envelope-probe.crate` | `purrdf-envelope-probe` | — | — | — | — | — | — | leave | a resource-envelope measurement tool, not a runtime path; `crates/envelope-probe/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `sparql-conformance.crate` | `purrdf-sparql-conformance` | — | — | — | — | — | — | leave | the W3C conformance harness; its hot paths are the evaluator's rows; `crates/sparql-conformance/benches/` does not exist | — | — | — | — | — | — | — | — |
@@ -1174,7 +1173,6 @@ when a member has no row.
 | Member | Directory | `benches/` | §4.1 rows |
 |---|---|---|---|
 | `purrdf-python` | `bindings/python` | absent | `python.crate` |
-| `purrdf-alloc-probe` | `crates/alloc-probe` | absent | `alloc-probe.crate` |
 | `purrdf-bench` | `crates/bench` | absent | `bench.crate` |
 | `purrdf-cdt` | `crates/cdt` | absent | `cdt.crate` |
 | `purrdf-capnp` | `crates/capnp` | absent | `capnp.crate` |

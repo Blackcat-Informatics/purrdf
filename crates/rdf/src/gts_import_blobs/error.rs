@@ -5,14 +5,14 @@
 
 use super::{GtsBlobLimits, GtsBlobUsage};
 use purrdf_gts::model::DiagnosticCause;
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// Original CBOR sink refusal, with the caller's exact metadata allowance.
 #[derive(Debug)]
 pub(super) struct MetadataBudgetRefusal {
     pub limit: usize,
     pub written: usize,
-    pub cause: purrdf_hash::error::IoFailure,
+    pub cause: thin_rust_error::IoFailure,
 }
 
 impl core::fmt::Display for MetadataBudgetRefusal {
@@ -32,7 +32,7 @@ impl std::error::Error for MetadataBudgetRefusal {
 }
 
 impl StructuredError for MetadataBudgetRefusal {
-    purrdf_hash::error_visit! { @record self { limit, written, cause } => "gts-blob-metadata-limit" {
+    thin_rust_error::error_visit! { @record self { limit, written, cause } => "gts-blob-metadata-limit" {
         "limit" => ByteCount(self.limit as u128),
         "written" => ByteCount(self.written as u128),
         "cause" => Cause(&self.cause),
@@ -89,7 +89,7 @@ pub struct GtsBlobRetentionRefusal {
 impl GtsBlobRetentionRefusal {
     /// Borrow the original refusal without copying or rendering its fields.
     #[must_use]
-    pub fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+    pub fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         match self.cause.as_ref()? {
             DiagnosticCause::Native(cause) => Some(&***cause),
             DiagnosticCause::Storage(cause) => Some(cause),
@@ -120,7 +120,7 @@ impl core::fmt::Display for GtsBlobRetentionRefusal {
     }
 }
 
-purrdf_hash::error_sources!(GtsBlobRetentionRefusal, native native_cause);
+thin_rust_error::error_sources!(GtsBlobRetentionRefusal, native native_cause);
 
 impl StructuredError for GtsBlobRetentionRefusal {
     fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
@@ -162,7 +162,7 @@ impl StructuredError for GtsBlobRetentionRefusal {
 }
 
 impl StructuredError for GtsBlobLimits {
-    purrdf_hash::error_visit! { @record self { max_encoded_bytes, max_decoded_bytes, max_total_decoded_bytes, max_metadata_bytes, max_frame_decoded_bytes } => "gts-blob-limits" {
+    thin_rust_error::error_visit! { @record self { max_encoded_bytes, max_decoded_bytes, max_total_decoded_bytes, max_metadata_bytes, max_frame_decoded_bytes } => "gts-blob-limits" {
         "max_encoded_bytes" => ByteCount(self.max_encoded_bytes as u128),
         "max_decoded_bytes" => ByteCount(self.max_decoded_bytes as u128),
         "max_total_decoded_bytes" => ByteCount(self.max_total_decoded_bytes as u128),
@@ -172,7 +172,7 @@ impl StructuredError for GtsBlobLimits {
 }
 
 impl StructuredError for GtsBlobUsage {
-    purrdf_hash::error_visit! { @record self { retained_payload_bytes, retained_refusal_metadata_bytes, peak_payload_bytes, peak_retained_bytes, peak_selected_digests } => "gts-blob-usage" {
+    thin_rust_error::error_visit! { @record self { retained_payload_bytes, retained_refusal_metadata_bytes, peak_payload_bytes, peak_retained_bytes, peak_selected_digests } => "gts-blob-usage" {
         "retained_payload_bytes" => ByteCount(self.retained_payload_bytes as u128),
         "retained_refusal_metadata_bytes" => ByteCount(self.retained_refusal_metadata_bytes as u128),
         "peak_payload_bytes" => ByteCount(self.peak_payload_bytes as u128),

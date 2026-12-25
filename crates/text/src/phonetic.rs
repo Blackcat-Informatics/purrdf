@@ -86,8 +86,8 @@ impl core::fmt::Display for PhoneticRefusal {
 
 impl std::error::Error for PhoneticRefusal {}
 
-impl purrdf_hash::error::StructuredError for PhoneticRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PhoneticRefusal {
+    thin_rust_error::error_visit! {
         SurfaceWordCount { observed } => "text-phonetic-surface-word-count" {
             "observed" => Unsigned(*observed as u128),
         },

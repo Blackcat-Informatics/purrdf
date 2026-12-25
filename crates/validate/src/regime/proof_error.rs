@@ -115,8 +115,8 @@ impl core::error::Error for ProofDocumentError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProofDocumentError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProofDocumentError {
+    thin_rust_error::error_visit! {
         AnswerPrefix { keyword, offered } => "reasoning-answer-prefix" { "keyword" => Code(keyword), "offered" => Text(offered) },
         AnswerTerms { keyword, offered } => "reasoning-answer-terms" { "keyword" => Code(keyword), "offered" => Text(offered) },
         AnswerVerdict { keyword, offered } => "reasoning-answer-verdict" { "keyword" => Code(keyword), "offered" => Text(offered) },
@@ -126,7 +126,7 @@ impl purrdf_hash::error::StructuredError for ProofDocumentError {
         },
         Banner { offered } => "reasoning-proof-banner" {
             "expected" => Code(super::DL_PROOF_BANNER),
-            "offered" => Value(offered.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+            "offered" => Value(offered.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
         },
         NotRecorded => "reasoning-proof-not-recorded" {},
         MissingBody => "reasoning-proof-missing-body" {},

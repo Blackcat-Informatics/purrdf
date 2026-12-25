@@ -10,7 +10,6 @@
 //! structured error inspection, never through rendered text.
 
 use purrdf_core::{RdfDataset, RdfDatasetBuilder};
-use purrdf_hash::error::ErrorValue;
 use purrdf_rdf::resource::{Cardinality, Field, Mapping, ValueKind};
 use purrdf_shapes::engine::parse_shapes;
 use purrdf_shapes::json_schema::{Namespaces, SchemaCompileRequest, SchemaSurfaceMode};
@@ -22,6 +21,7 @@ use purrdf_shapes::shapes::{Constraint, NodeKindValue, Path};
 use purrdf_shapes::term::NamedNode;
 use purrdf_testkit::error_capture::Capture;
 use purrdf_xsd::XsdDatatype;
+use thin_rust_error::ErrorValue;
 
 const BOOK: &str = "https://example.org/Book";
 const PERSON: &str = "https://example.org/Person";

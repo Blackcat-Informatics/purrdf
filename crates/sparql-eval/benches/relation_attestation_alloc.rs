@@ -60,13 +60,13 @@ use support::with_env;
 use std::hint::black_box;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_core::binding_pattern::BindingPattern;
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, SparqlRequest, TermValue};
 use purrdf_sparql_eval::{
     EvalError, ExtensionEnv, IndexGeneration, NativeSparqlEngine, PfArgs, PfArity, PfCursor, PfRow,
     PropertyFunction, PropertyFunctionRegistry, QueryGovernors, Volatility,
 };
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 // ---------------------------------------------------------------------------
 // The tracking allocator

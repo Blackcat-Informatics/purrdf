@@ -5834,7 +5834,7 @@ impl std::error::Error for EvaluationFailure {
     }
 }
 
-purrdf_lex::variant_from!(EvaluationFailure {
+thin_rust_error::variant_from!(EvaluationFailure {
     Diagnostic(RdfDiagnostic),
     RetainedDiagnostic(crate::RetainedDiagnostic),
 });
@@ -8311,8 +8311,8 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
     ))
 }
 
-impl purrdf_hash::error::StructuredError for EvaluationFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EvaluationFailure {
+    thin_rust_error::error_visit! {
         Diagnostic(cause) => "evaluation-failure-diagnostic" { "cause" => Cause(cause) },
         RetainedDiagnostic(cause) => "evaluation-failure-retained-diagnostic" { "cause" => Cause(cause) },
         Evaluation(cause) => "evaluation-failure-evaluation" { "cause" => Cause(cause) },

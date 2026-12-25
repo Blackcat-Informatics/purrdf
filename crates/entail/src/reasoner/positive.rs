@@ -105,20 +105,20 @@ pub enum PositiveUpdateRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PositiveUpdateRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PositiveUpdateRefusal {
+    thin_rust_error::error_visit! {
         ProofEncoding { cause } => "positive-proof-encoding" { "cause" => Cause(cause.as_ref()) },
         RetentionLimit { resource, attempted, limit } => "positive-retention-limit" {
             "resource" => Code(resource), "attempted" => Unsigned(*attempted), "limit" => Unsigned(*limit),
         },
-        MissingTerm { term } => "positive-source-term-removed" { "term" => Term(term) },
+        MissingTerm { term } => "positive-source-term-removed" { "term" => Record(term) },
         RemovedStatement { layer, subject, predicate, object, graph } => "positive-source-statement-removed" {
-            "layer" => Code(layer.name()), "subject" => Term(subject), "predicate" => Term(predicate), "object" => Term(object),
-            "graph" => List(graph.iter().map(|term| purrdf_hash::error::ErrorValue::Term(term))),
+            "layer" => Code(layer.name()), "subject" => Record(subject), "predicate" => Record(predicate), "object" => Record(object),
+            "graph" => List(graph.iter().map(|term| thin_rust_error::ErrorValue::Record(term))),
         },
-        RemovedGraph { graph } => "positive-source-graph-removed" { "graph" => Term(graph) },
+        RemovedGraph { graph } => "positive-source-graph-removed" { "graph" => Record(graph) },
         FrozenSchema { subject, predicate, object } => "positive-frozen-schema" {
-            "subject" => Term(subject), "predicate" => Term(predicate), "object" => Term(object),
+            "subject" => Record(subject), "predicate" => Record(predicate), "object" => Record(object),
         },
     }
 }
@@ -166,7 +166,7 @@ impl std::fmt::Display for PositiveUpdateRefusal {
         }
     }
 }
-purrdf_hash::error_sources!(PositiveUpdateRefusal, patterns Self::ProofEncoding { cause } => cause.as_ref());
+thin_rust_error::error_sources!(PositiveUpdateRefusal, patterns Self::ProofEncoding { cause } => cause.as_ref());
 
 /// Actual source-frontier and parser operations of the latest successful advance.
 /// Complete-state and legacy proof identities are separate whole-source

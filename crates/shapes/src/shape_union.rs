@@ -299,7 +299,7 @@ mod tests {
         let capture = purrdf_testkit::error_capture::Capture::read(refusal.as_ref());
         assert!(matches!(
             capture.field("operation"),
-            purrdf_hash::error::ErrorValue::Code("missing-generated")
+            thin_rust_error::ErrorValue::Code("missing-generated")
         ));
         drop(capture);
         fs::remove_dir_all(repo.join("shapes")).unwrap();
@@ -311,14 +311,12 @@ mod tests {
             panic!("discovery retains its native I/O failure");
         };
         let source = std::error::Error::source(refusal.as_ref()).unwrap();
-        let native = source
-            .downcast_ref::<purrdf_hash::error::IoFailure>()
-            .unwrap();
+        let native = source.downcast_ref::<thin_rust_error::IoFailure>().unwrap();
         assert_eq!(native.kind(), std::io::ErrorKind::NotADirectory);
         assert!(native.raw_os_error().is_some());
         let capture = purrdf_testkit::error_capture::Capture::read(refusal.as_ref());
         assert!(
-            matches!(capture.field("path"), purrdf_hash::error::ErrorValue::Bytes(bytes) if bytes == repo.join("shapes").as_os_str().as_encoded_bytes())
+            matches!(capture.field("path"), thin_rust_error::ErrorValue::Bytes(bytes) if bytes == repo.join("shapes").as_os_str().as_encoded_bytes())
         );
         let _ = fs::remove_dir_all(&repo);
     }

@@ -30,9 +30,9 @@ use crate::error::PlanError;
 #[derive(Clone)]
 pub struct Iri(purrdf_sparql_eval::OwnedIri);
 
-impl purrdf_hash::error::StructuredError for Iri {
-    purrdf_hash::error_visit! {
-        @tuple self (_owner) => "retrieval-iri" { "value" => Iri(self.as_str()) }
+impl thin_rust_error::StructuredError for Iri {
+    thin_rust_error::error_visit! {
+        @tuple self (_owner) => "retrieval-iri" { "value" => Identifier(self.as_str()) }
     }
 }
 
@@ -126,8 +126,8 @@ impl Ord for Iri {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Term(purrdf_lex::allocation::OwnedText);
 
-impl purrdf_hash::error::StructuredError for Term {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Term {
+    thin_rust_error::error_visit! {
         @tuple self (_owner) => "retrieval-term" { "lexical_form" => Text(self.as_str()) }
     }
 }

@@ -982,7 +982,7 @@ fn an_empty_or_non_iri_set_is_refused_and_a_named_one_is_accepted() {
     assert_eq!(captured.code, "shacl-conformance-invalid-iri");
     assert!(matches!(
         captured.field("input"),
-        purrdf_hash::error::ErrorValue::Text("not an iri")
+        thin_rust_error::ErrorValue::Text("not an iri")
     ));
     assert!(matches!(
         ConformanceDisallows::from_iris(["relative"]),

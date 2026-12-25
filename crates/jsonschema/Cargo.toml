@@ -39,6 +39,7 @@ path = "src/lib.rs"
 name = "purrdf_jsonschema"
 
 [dependencies]
+thin-rust-error.workspace = true
 # The engine every translated ECMA-262 `pattern` runs on.
 purrdf-regex.workspace = true
 # `$id`/`$ref`/`$dynamicRef` resolution: the workspace's single RFC 3986 §5
@@ -57,7 +58,7 @@ purrdf-xsd = { workspace = true }
 purrdf-lex = { workspace = true }
 
 [dev-dependencies]
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # Runs the deep-structure tests on a stack of a stated size: a fresh thread
 # natively, the running stack under a fresh floor on wasm32.
 purrdf-stack = { workspace = true }

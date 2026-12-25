@@ -381,8 +381,8 @@ pub enum WeightError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for WeightError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WeightError {
+    thin_rust_error::error_visit! {
         Overflow { lhs, rhs } => "datalog-weight-overflow" { "lhs" => Signed(i128::from(*lhs)), "rhs" => Signed(i128::from(*rhs)) },
     }
 }
@@ -1477,8 +1477,8 @@ pub struct Fact<G = String> {
     pub graph: G,
 }
 
-impl<G: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for Fact<G> {
-    purrdf_hash::error_visit! {
+impl<G: thin_rust_error::StructuredError> thin_rust_error::StructuredError for Fact<G> {
+    thin_rust_error::error_visit! {
         @record self { subject, predicate, object, graph } => "datalog-fact" {
             "subject" => Text(&self.subject), "predicate" => Text(&self.predicate),
             "object" => Text(&self.object), "graph" => Record(&self.graph)

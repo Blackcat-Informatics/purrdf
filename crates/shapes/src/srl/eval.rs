@@ -1770,27 +1770,27 @@ enum InvalidPosition<T = Term> {
     Predicate(T),
 }
 
-impl purrdf_hash::error::StructuredError for Origin {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Origin {
+    thin_rust_error::error_visit! {
         Data => "srl-data-block" {},
-        Rule(rule) => "srl-rule-head" { "rule" => Term(rule) },
+        Rule(rule) => "srl-rule-head" { "rule" => Record(rule) },
         Template(index) => "srl-triple-template" { "index" => Unsigned(*index as u128) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for InvalidPosition {
-    purrdf_hash::error_visit! {
-        Subject(term) => "srl-invalid-subject" { "term" => Term(term) },
-        Predicate(term) => "srl-invalid-predicate" { "term" => Term(term) },
+impl thin_rust_error::StructuredError for InvalidPosition {
+    thin_rust_error::error_visit! {
+        Subject(term) => "srl-invalid-subject" { "term" => Record(term) },
+        Predicate(term) => "srl-invalid-predicate" { "term" => Record(term) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for InvalidTriple {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InvalidTriple {
+    thin_rust_error::error_visit! {
         @record self { origin, terms, why } => "srl-invalid-triple" {
             "origin" => Record(&self.origin),
-            "subject" => Term(&self.terms[0]), "predicate" => Term(&self.terms[1]),
-            "object" => Term(&self.terms[2]), "why" => Record(&self.why),
+            "subject" => Record(&self.terms[0]), "predicate" => Record(&self.terms[1]),
+            "object" => Record(&self.terms[2]), "why" => Record(&self.why),
         }
     }
 }

@@ -320,8 +320,8 @@ impl std::error::Error for SegmentWriteError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SegmentWriteError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SegmentWriteError {
+    thin_rust_error::error_visit! {
         Io(cause) => "gts-v2-segment-write" { "cause" => Cause(cause) },
         BlobSource(cause) => "gts-v2-blob-source" { "cause" => Cause(cause) },
         BlobChunkLimit(limit) => "gts-v2-blob-chunks" { "limit" => Unsigned(*limit as u128) },
@@ -371,7 +371,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
     }
 }
 
-purrdf_lex::variant_from!(SegmentWriteError { Io(io::Error), Allocation(TryReserveError) });
+thin_rust_error::variant_from!(SegmentWriteError { Io(io::Error), Allocation(TryReserveError) });
 
 /// The zstd level of canonical segments written without an explicit choice.
 pub(crate) const CANONICAL_LEVEL: i32 = 12;

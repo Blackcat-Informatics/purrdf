@@ -21,8 +21,8 @@ pub enum ReadError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for ReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadError {
+    thin_rust_error::error_visit! {
         Lexical(cause) => "cdt-read-lexical" { "cause" => Cause(cause) },
         Storage(cause) => "cdt-read-storage" { "cause" => Cause(cause) },
     }
@@ -30,9 +30,9 @@ impl purrdf_hash::error::StructuredError for ReadError {
 
 purrdf_lex::error_source!(ReadError { Lexical, Storage });
 
-purrdf_lex::variant_from!(ReadError { Lexical(CdtError) });
+thin_rust_error::variant_from!(ReadError { Lexical(CdtError) });
 
-purrdf_lex::variant_from!(ReadError { Storage(StorageError) });
+thin_rust_error::variant_from!(ReadError { Storage(StorageError) });
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

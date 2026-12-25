@@ -35,8 +35,8 @@ pub enum LanguageMember {
     RangeStemExclusion,
 }
 
-impl purrdf_hash::error::StructuredError for LanguageMember {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LanguageMember {
+    thin_rust_error::error_visit! {
         ObjectLiteralLanguage => "shexj-object-literal-language" {},
         LanguageTag => "shexj-language-tag" {},
         LanguageStem => "shexj-language-stem" {},

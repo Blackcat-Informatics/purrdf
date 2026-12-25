@@ -124,8 +124,8 @@ pub struct RebuildError {
     pub bound: u64,
 }
 
-impl purrdf_hash::error::StructuredError for RebuildError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RebuildError {
+    thin_rust_error::error_visit! {
         @record self{position,bound}=>"canonical-rebuild-position"{
             "position"=>Unsigned(u128::from(self.position)),"bound"=>Unsigned(u128::from(self.bound)),
         }

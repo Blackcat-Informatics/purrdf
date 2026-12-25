@@ -31,8 +31,8 @@ pub struct StackSource {
     pub page_count: u64,
 }
 
-impl purrdf_hash::error::StructuredError for StackSource {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StackSource {
+    thin_rust_error::error_visit! {
         @record self { generation, page_count } => "paged-stack-source" {
             "generation" => Unsigned(u128::from(self.generation.0)),
             "page_count" => Unsigned(u128::from(self.page_count)),
@@ -54,8 +54,8 @@ pub enum StackPageOrigin {
     Head,
 }
 
-impl purrdf_hash::error::StructuredError for StackPageOrigin {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StackPageOrigin {
+    thin_rust_error::error_visit! {
         Sealed { layer, page } => "paged-stack-sealed-page" {
             "layer" => Unsigned(u128::from(*layer)), "page" => Unsigned(u128::from(page.0)),
         },
@@ -85,9 +85,9 @@ pub struct PagedStackEvidence {
     pub head_bytes: u64,
 }
 
-impl purrdf_hash::error::StructuredError for PagedStackEvidence {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for PagedStackEvidence {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         let Self {
             sources,
             head,
@@ -112,14 +112,14 @@ impl purrdf_hash::error::StructuredError for PagedStackEvidence {
         visit_list(
             visitor,
             Some("head_graphs"),
-            head_graphs.iter().map(|graph| ErrorValue::Term(graph)),
+            head_graphs.iter().map(|graph| ErrorValue::Record(graph)),
         );
         visitor.begin_list(Some("graph_declarations"), graph_declarations.len());
         for graphs in graph_declarations.iter() {
             visit_list(
                 visitor,
                 None,
-                graphs.iter().map(|graph| ErrorValue::Term(graph)),
+                graphs.iter().map(|graph| ErrorValue::Record(graph)),
             );
         }
         visitor.end_list();
@@ -198,7 +198,7 @@ impl std::error::Error for PagedStackError {
     }
 }
 
-purrdf_lex::variant_from!(PagedStackError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(PagedStackError { Storage(purrdf_lex::allocation::StorageError) });
 
 /// Admission or construction failure for a selected sealed history prefix.
 #[derive(Debug)]
@@ -239,7 +239,7 @@ impl std::error::Error for PagedStackSnapshotError {
     }
 }
 
-purrdf_lex::variant_from!(PagedStackSnapshotError { Stack(PagedStackError) });
+thin_rust_error::variant_from!(PagedStackSnapshotError { Stack(PagedStackError) });
 
 #[derive(Debug)]
 struct Layer {
@@ -1091,9 +1091,9 @@ impl DatasetView for PagedStackQueryView<'_> {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
-        purrdf_hash::error::StructuredError::visit(error, visitor);
+        thin_rust_error::StructuredError::visit(error, visitor);
     }
     type TermGuard<'a>
         = TermRef<'a, GlobalTermId>
@@ -1333,7 +1333,7 @@ impl<E: std::error::Error + 'static> std::error::Error for CanonicalPagedError<E
     }
 }
 
-purrdf_lex::variant_from!(impl<E> CanonicalPagedError<E> { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(impl<E> CanonicalPagedError<E> { Storage(purrdf_lex::allocation::StorageError) });
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum CanonicalRecord {
@@ -1467,10 +1467,10 @@ fn checkpoint<D: FallibleDatasetView>(view: &D) -> Result<(), CanonicalPagedErro
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for CanonicalPagedError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Storage(cause) => "canonical-paged-storage" { "cause" => Cause(cause) },
         Read(cause) => "canonical-paged-read" { "cause" => Cause(cause) },
         Term(cause) => "canonical-paged-term" { "cause" => Cause(cause) },
@@ -1482,8 +1482,8 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
     }
 }
 
-impl purrdf_hash::error::StructuredError for PagedStackError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PagedStackError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "paged-stack-storage" { "cause" => Cause(cause) },
         HeadIri(cause)=>"paged-stack-head-iri" { "cause"=>Cause(cause) },
         Invalid(cause) => "paged-stack-invalid" { "cause" => Cause(cause) },
@@ -1496,8 +1496,8 @@ impl purrdf_hash::error::StructuredError for PagedStackError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PagedStackSnapshotError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PagedStackSnapshotError {
+    thin_rust_error::error_visit! {
         Position { requested, available } => "paged-stack-snapshot-position" {
             "requested" => Unsigned(*requested as u128),
             "available" => Unsigned(*available as u128),

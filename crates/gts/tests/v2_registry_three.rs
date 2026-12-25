@@ -1007,11 +1007,11 @@ fn the_nesting_bound_is_one_thousand_and_twenty_four() {
         let fields = purrdf_testkit::error_capture::Capture::read(&error).child("failure");
         assert_eq!(fields.code, "gts-v2-read-nesting-bound");
         assert!(
-            matches!(fields.field("boundary"),purrdf_hash::error::ErrorValue::ByteCount(value) if value==item.boundary as u128)
+            matches!(fields.field("boundary"),thin_rust_error::ErrorValue::ByteCount(value) if value==item.boundary as u128)
         );
         assert!(matches!(
             fields.field("length"),
-            purrdf_hash::error::ErrorValue::ByteCount(1)
+            thin_rust_error::ErrorValue::ByteCount(1)
         ));
         item
     };

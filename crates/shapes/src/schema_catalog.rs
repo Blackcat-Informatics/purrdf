@@ -164,14 +164,14 @@ impl std::fmt::Display for SchemaCatalogError {
     }
 }
 
-purrdf_hash::error_sources!(SchemaCatalogError, patterns Self::Json(error) => error,);
-purrdf_lex::variant_from!(SchemaCatalogError { Json(purrdf_lex::json::Error) });
+thin_rust_error::error_sources!(SchemaCatalogError, patterns Self::Json(error) => error,);
+thin_rust_error::variant_from!(SchemaCatalogError { Json(purrdf_lex::json::Error) });
 
-impl purrdf_hash::error::StructuredError for SchemaCatalogError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SchemaCatalogError {
+    thin_rust_error::error_visit! {
 
         RootType {actual} => "schema-catalog-root-type" {"actual"=>Record(actual)},
-        DefinitionsType {actual} => "schema-catalog-definitions-type" {"actual"=>Value(actual.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,|kind| purrdf_hash::error::ErrorValue::Record(kind)))},
+        DefinitionsType {actual} => "schema-catalog-definitions-type" {"actual"=>Value(actual.as_ref().map_or(thin_rust_error::ErrorValue::Absent,|kind| thin_rust_error::ErrorValue::Record(kind)))},
         SchemaType {actual, path} => "schema-catalog-schema-type" {"actual"=>Record(actual), "path" => Text(path)},
         ReferenceScope {path, keyword} => "schema-catalog-reference-scope" {"path" => Text(path), "keyword" => Code(keyword)},
         Container {actual, path, keyword, expected} => "schema-catalog-container" {"actual"=>Record(actual), "path" => Text(path), "keyword" => Code(keyword), "expected" => Code(expected)},
@@ -1099,10 +1099,10 @@ impl std::fmt::Display for SchemaEmissionError {
         }
     }
 }
-purrdf_lex::variant_from!(SchemaEmissionError { Storage(purrdf_lex::allocation::StorageError) });
-purrdf_hash::error_sources!(SchemaEmissionError,patterns Self::Storage(cause)=>cause,);
-impl purrdf_hash::error::StructuredError for SchemaEmissionError {
-    purrdf_hash::error_visit! {
+thin_rust_error::variant_from!(SchemaEmissionError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::error_sources!(SchemaEmissionError,patterns Self::Storage(cause)=>cause,);
+impl thin_rust_error::StructuredError for SchemaEmissionError {
+    thin_rust_error::error_visit! {
         Dialect { surface, expected, actual } => "schema-emitter-dialect" {
             "surface" => Code(surface),
             "expected" => Code(expected),
@@ -1116,8 +1116,8 @@ impl purrdf_hash::error::StructuredError for SchemaEmissionError {
         Artifacts { surface, path, expected, actual } => "schema-emitter-artifacts" {
             "surface" => Code(surface),
             "path" => Text(path),
-            "expected" => Value(expected.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Bytes)),
-            "actual" => Value(actual.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Bytes)),
+            "expected" => Value(expected.as_deref().map_or(thin_rust_error::ErrorValue::Absent,thin_rust_error::ErrorValue::Bytes)),
+            "actual" => Value(actual.as_deref().map_or(thin_rust_error::ErrorValue::Absent,thin_rust_error::ErrorValue::Bytes)),
         },
         PackageField {surface,field,difference}=>"schema-emitter-package-field"{
             "surface"=>Code(surface),"field"=>Code(field),"difference"=>Record(difference.as_ref()),
@@ -1169,8 +1169,8 @@ impl purrdf_hash::error::StructuredError for SchemaEmissionError {
             "path" => Text(path),
         },
         Routes { missing, stale } => "schema-emitter-routes" {
-            "missing" => List(missing.iter().map(|key| purrdf_hash::error::ErrorValue::Text(key))),
-            "stale" => List(stale.iter().map(|key| purrdf_hash::error::ErrorValue::Text(key))),
+            "missing" => List(missing.iter().map(|key| thin_rust_error::ErrorValue::Text(key))),
+            "stale" => List(stale.iter().map(|key| thin_rust_error::ErrorValue::Text(key))),
         },
         VersionBytes { version, actual, limit } => "schema-emitter-version-bytes" {
             "version" => Text(version),
@@ -1478,17 +1478,17 @@ macro_rules! catalog_emitter_error {
             }
         }
 
-        purrdf_lex::variant_from!($name { Catalog($crate::SchemaCatalogError),Emission($crate::SchemaEmissionError), Storage(purrdf_lex::allocation::StorageError) });
-        purrdf_hash::error_sources!($name, patterns
+        thin_rust_error::variant_from!($name { Catalog($crate::SchemaCatalogError),Emission($crate::SchemaEmissionError), Storage(purrdf_lex::allocation::StorageError) });
+        thin_rust_error::error_sources!($name, patterns
             Self::Catalog(cause) => cause,
             Self::Emission(cause) => cause,
             Self::Import{cause,..}=>cause.as_ref(),
             Self::Storage(cause)=>cause,
         );
 
-        impl purrdf_hash::error::StructuredError for $name {
-            fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-                use purrdf_hash::error::ErrorValue;
+        impl thin_rust_error::StructuredError for $name {
+            fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+                use thin_rust_error::ErrorValue;
                 match self {
                     Self::Detail(detail) => {
                         visitor.variant(concat!("message-", stringify!($name)));
@@ -2107,8 +2107,8 @@ mod tests {
 
     #[test]
     fn emitter_refusals_preserve_the_schema_location_and_runtime_value() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let graph =
             crate::GraphqlConfig::new("Example", "Package", "Module", "JsonCarrier").unwrap();
         let typescript = crate::TypeScriptConfig::new("example", "Package", "Module").unwrap();
@@ -2118,7 +2118,7 @@ mod tests {
         let graphql_error = catalog.emit_graphql(&graph).unwrap_err();
         let typescript_error = catalog.emit_typescript(&typescript).unwrap_err();
         let pydantic_error = catalog.emit_pydantic(&pydantic).unwrap_err();
-        let refusals: [&dyn purrdf_hash::error::StructuredError; 3] =
+        let refusals: [&dyn thin_rust_error::StructuredError; 3] =
             [&graphql_error, &typescript_error, &pydantic_error];
         for refusal in refusals {
             let cause = Capture::read(refusal).child("cause");
@@ -2169,7 +2169,7 @@ mod tests {
             match schema_json {
                 "{}" => assert!(matches!(
                     fields.field("actual"),
-                    purrdf_hash::error::ErrorValue::Absent
+                    thin_rust_error::ErrorValue::Absent
                 )),
                 r#"{"$defs":[]}"# => assert_eq!(fields.child("actual").code, "json-kind-array"),
                 _ => {}
@@ -2180,8 +2180,8 @@ mod tests {
 
     #[test]
     fn catalog_rejects_open_or_malformed_references_at_their_locations() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let closed = json!({"$defs":{"Holder":{"$ref":"#/$defs/Missing"},"Missing":{}}});
         CompiledSchemaCatalog::parse(&compiled(&closed)).expect("local target exists");
         for (reference, expected) in [
@@ -2276,10 +2276,10 @@ mod tests {
     /// Storage refusal inside a JSON read stays distinct from malformed syntax.
     #[test]
     fn catalog_preserves_reader_storage_and_offset() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_lex::allocation::{Ceiling, Memory};
         use purrdf_lex::json::{Limits, Reader};
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let mut reader = Reader::new(r#"{"$defs":{}}"#, Limits::default());
         let refused = reader
             .read_value_with_memory(&mut Memory::new(&mut Ceiling(0)))

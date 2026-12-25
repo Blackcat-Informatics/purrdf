@@ -72,7 +72,7 @@
 //!
 //! SHACL validation fans focus nodes out over the pool above its parallel
 //! threshold, and that is precisely the regime whose allocation behaviour matters.
-//! A [`purrdf_alloc_probe::CurrentThreadWindow`] cannot see a worker thread, so it
+//! A [`thin_rust_alloc_probe::CurrentThreadWindow`] cannot see a worker thread, so it
 //! would report the parallel path as almost free and every assertion below would
 //! be green while measuring nearly nothing. Every measurement here therefore uses
 //! a [`WholeProcessWindow`], which counts every thread.
@@ -132,12 +132,12 @@ use std::sync::Arc;
 
 use measured::{measure, measure_min};
 
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_rdf::{RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId};
 use purrdf_shapes::engine::{FocusId, PreparedShapes, PreparedValidator, parse_shapes};
 use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
 use purrdf_shapes::report::ValidationReport;
 use purrdf_shapes::term::{NamedNode, Term};
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -1525,7 +1525,7 @@ fn a_fresh_worker_reuses_original_model_admission() {
     let fixture = build_case(case, 1, 0);
     drop(validate_conforming(&fixture, ChangePath::Ids, 1, case.name));
     let sample = || {
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let report = validate_conforming(&fixture, ChangePath::Ids, 1, case.name);
         (report, window.close())
     };

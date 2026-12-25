@@ -5,7 +5,6 @@
 
 mod support;
 
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_core::{SegmentedError, TermValue};
 use purrdf_sparql_eval::agg_fn::{
     AggregateAccumulator, AggregateRegistry, AlgebraicClass, CustomAggregate, ScalarvalKind,
@@ -25,9 +24,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use support::segmented::{CEILING, fixture, open};
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 const IRI: &str = "http://example.org/aggregate/last-pair";
 

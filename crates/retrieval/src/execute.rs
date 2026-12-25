@@ -450,9 +450,9 @@ pub struct CandidateExecutionResult<'d> {
     pub producer_decisions: purrdf_sparql_eval::SharedWorkspace<Vec<crate::plan::ProducerDecision>>,
 }
 
-impl purrdf_hash::error::StructuredError for ReadStratum<'_> {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for ReadStratum<'_> {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let Self {
             stratum,
             plan_id,
@@ -463,7 +463,7 @@ impl purrdf_hash::error::StructuredError for ReadStratum<'_> {
             admission_failure_settlement,
         } = self;
         visitor.variant("retrieval-read-stratum");
-        visitor.value(Some("stratum"), ErrorValue::Iri(stratum.as_str()));
+        visitor.value(Some("stratum"), ErrorValue::Identifier(stratum.as_str()));
         visitor.value(Some("plan_id"), ErrorValue::Record(plan_id));
         visitor.value(
             Some("requested_depth"),
@@ -500,9 +500,9 @@ impl purrdf_hash::error::StructuredError for ReadStratum<'_> {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CandidateExecutionResult<'_> {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for CandidateExecutionResult<'_> {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         let Self {
             streams,
             statuses,
@@ -524,7 +524,7 @@ impl purrdf_hash::error::StructuredError for CandidateExecutionResult<'_> {
         visitor.begin_list(Some("statuses"), statuses.len());
         for (stratum, status) in statuses {
             visitor.begin_record(None, "retrieval-stratum-status");
-            visitor.value(Some("stratum"), ErrorValue::Iri(stratum.as_str()));
+            visitor.value(Some("stratum"), ErrorValue::Identifier(stratum.as_str()));
             visitor.value(Some("status"), ErrorValue::Record(status));
             visitor.end_record();
         }
@@ -532,7 +532,7 @@ impl purrdf_hash::error::StructuredError for CandidateExecutionResult<'_> {
         visitor.begin_list(Some("contracts"), contracts.len());
         for (stratum, contract) in contracts.iter() {
             visitor.begin_record(None, "retrieval-stratum-contract");
-            visitor.value(Some("stratum"), ErrorValue::Iri(stratum.as_str()));
+            visitor.value(Some("stratum"), ErrorValue::Identifier(stratum.as_str()));
             visitor.value(Some("contract"), ErrorValue::Record(contract));
             visitor.end_record();
         }
@@ -707,15 +707,15 @@ pub enum ExecutionError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ExecutionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExecutionError {
+    thin_rust_error::error_visit! {
         NativeFailure(cause) => "retrieval-execution-native-failure" { "cause" => Cause(cause) },
         MissingCandidateScope => "retrieval-execution-missing-candidate-scope" {},
         SourceRead { reason } => "retrieval-execution-source-read" { "reason" => Text(reason) },
         SourceDiagnostic(cause) => "retrieval-execution-source-diagnostic" { "cause" => Cause(cause) },
         RegistryMismatch { expected, got } => "retrieval-execution-registry-mismatch" { "expected" => Record(expected), "got" => Record(got) },
-        InconsistentWitness { stratum, reason } => "retrieval-execution-inconsistent-witness" { "stratum" => Iri(stratum.as_str()), "reason" => Cause(reason) },
-        RowBoundBreached { stratum, declared, pulled, mode } => "retrieval-execution-row-bound-breached" { "stratum" => Iri(stratum.as_str()), "declared" => Unsigned(u128::from(*declared)), "pulled" => Unsigned(u128::from(*pulled)), "mode" => Record(mode) },
+        InconsistentWitness { stratum, reason } => "retrieval-execution-inconsistent-witness" { "stratum" => Identifier(stratum.as_str()), "reason" => Cause(reason) },
+        RowBoundBreached { stratum, declared, pulled, mode } => "retrieval-execution-row-bound-breached" { "stratum" => Identifier(stratum.as_str()), "declared" => Unsigned(u128::from(*declared)), "pulled" => Unsigned(u128::from(*pulled)), "mode" => Record(mode) },
         UnitsNotAsAssembled { plan, reason } => "retrieval-execution-units-not-as-assembled" { "plan" => Record(plan), "reason" => Text(reason) },
         EnvironmentNotDerivable { cause } => "retrieval-execution-environment-not-derivable" { "cause" => Cause(cause) },
     }
@@ -885,9 +885,9 @@ enum RankedRowsStorage {
     Native(purrdf_sparql_eval::AdmittedVecIntoIter<(u64, Term, RowBlock)>),
 }
 
-impl purrdf_hash::error::StructuredError for RankedRowsStorage {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for RankedRowsStorage {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let rows = match self {
             Self::Caller(rows) => rows.as_slice(),
             Self::Native(rows) => rows.as_slice(),
@@ -897,7 +897,7 @@ impl purrdf_hash::error::StructuredError for RankedRowsStorage {
         for (rank, term, block) in rows {
             visitor.begin_record(None, "retrieval-ranked-row");
             visitor.value(Some("rank"), ErrorValue::Unsigned(u128::from(*rank)));
-            visitor.value(Some("term"), ErrorValue::Term(term));
+            visitor.value(Some("term"), ErrorValue::Record(term));
             visitor.value(Some("block"), ErrorValue::Record(block));
             visitor.end_record();
         }
@@ -905,8 +905,8 @@ impl purrdf_hash::error::StructuredError for RankedRowsStorage {
     }
 }
 
-impl purrdf_hash::error::StructuredError for StreamEnding {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StreamEnding {
+    thin_rust_error::error_visit! {
         Exhausted => "retrieval-stream-exhausted" {},
         DepthReached { rank } => "retrieval-stream-depth-reached" { "rank" => Unsigned(u128::from(*rank)) },
         RowBoundReached { rank } => "retrieval-stream-row-bound-reached" { "rank" => Unsigned(u128::from(*rank)) },
@@ -914,16 +914,16 @@ impl purrdf_hash::error::StructuredError for StreamEnding {
     }
 }
 
-impl purrdf_hash::error::StructuredError for OnDemandEnd {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OnDemandEnd {
+    thin_rust_error::error_visit! {
         Ended(ending) => "retrieval-demand-ended" { "ending" => Record(ending) },
         Failed(reason) => "retrieval-demand-failed" { "reason" => Record(reason) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for RowSource<'_> {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for RowSource<'_> {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         match self {
             Self::Materialised {
                 rows,
@@ -955,8 +955,8 @@ impl purrdf_hash::error::StructuredError for RowSource<'_> {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RankedStreamImpl<'_> {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RankedStreamImpl<'_> {
+    thin_rust_error::error_visit! {
         @record self { score_prefix_bounded, workspace, source, pulled, exhausted, exclusion, materialised,
             run_invalidated, native_failure } => "retrieval-ranked-stream" {
             "score_prefix_bounded" => Boolean(self.score_prefix_bounded),
@@ -967,7 +967,7 @@ impl purrdf_hash::error::StructuredError for RankedStreamImpl<'_> {
             "has_exclusion" => Boolean(self.exclusion.is_some()),
             "materialised_counter" => Unsigned(u128::from(self.materialised)),
             "run_invalidated" => Boolean(self.run_invalidated),
-            "native_failure" => Value(self.native_failure.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Cause(value)))
+            "native_failure" => Value(self.native_failure.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Cause(value)))
         }
     }
 }
@@ -3725,8 +3725,8 @@ mod tests {
 
     #[test]
     fn execution_preserves_preparation_diagnostic_without_engine() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let error = {
             let engine = super::NativeSparqlEngine::new();
             let workspace = purrdf_sparql_eval::WorkspaceCapability::resident();
@@ -3756,8 +3756,8 @@ mod tests {
 
     #[test]
     fn structured_stream_inspection_leaves_unconsumed_rows_and_receipt_intact() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let term = Term::new("<http://example.org/remaining>");
         let mut stream = super::RankedStreamImpl::new(
             vec![(u64::MAX, term.clone(), RowBlock::Undeclared)],
@@ -4351,13 +4351,13 @@ mod tests {
         assert_eq!(columns.code, "retrieval-missing-column");
         assert!(matches!(
             columns.field("missing"),
-            purrdf_hash::error::ErrorValue::Code(CANDIDATE_NAME)
+            thin_rust_error::ErrorValue::Code(CANDIDATE_NAME)
         ));
         assert!(columns.events.iter().any(|event| matches!(
             event,
             purrdf_testkit::error_capture::Event::Value(
                 None,
-                purrdf_hash::error::ErrorValue::Text("other")
+                thin_rust_error::ErrorValue::Text("other")
             )
         )));
         let candidate = TermValue::iri("http://example.org/member");

@@ -49,12 +49,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_retrieval::{
     CandidateDomains, DecayRule, DomainTag, DuplicatePolicy, ExclusionBasis, ExclusionVerdict,
     FusionProfile, Iri, ProducerReceipt, ProducerStatus, ProtocolError, RankFidelity, RankedRow,
     RankedStream, RowBlock, Score, StreamContract, Term, TopK, contribution, fuse,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[path = "support/streams.rs"]
 mod streams;

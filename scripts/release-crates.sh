@@ -42,7 +42,6 @@
 
 # shellcheck disable=SC2034  # consumed by the sourcing script.
 PURRDF_RELEASE_CRATES=(
-  purrdf-alloc-probe
   purrdf-hash
   purrdf-regex
   purrdf-testkit

@@ -77,8 +77,8 @@ pub struct ShardQueryEvidence {
     pub peak_bytes: u64,
 }
 
-impl purrdf_hash::error::StructuredError for ShardQueryEvidence {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShardQueryEvidence {
+    thin_rust_error::error_visit! {
         @record self { selection, traffic, pages, scans, live_bytes, peak_bytes } => "gts-shard-query-evidence" {
             "audience" => Code("public"),
             "history" => Bytes(&self.selection.history),
@@ -188,15 +188,15 @@ impl From<SnapshotError> for ShardQueryError {
         }
     }
 }
-purrdf_lex::variant_from!(ShardQueryError { Storage(StorageError), Receipt(purrdf_core::SegmentedError) });
+thin_rust_error::variant_from!(ShardQueryError { Storage(StorageError), Receipt(purrdf_core::SegmentedError) });
 
-impl purrdf_hash::error::StructuredError for ShardQueryError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShardQueryError {
+    thin_rust_error::error_visit! {
         Receipt(e) => "gts-shard-query-receipt" { "cause" => Cause(e) },
         Selection => "gts-shard-query-selection" {},
         UnsupportedDescriptor { finding, missing } => "gts-shard-query-unsupported-descriptor" {
             "finding" => Text(finding.code()),
-            "entries" => List(missing.as_deref().map_or(&[][..], Vec::as_slice).iter().map(|e| purrdf_hash::error::ErrorValue::Record(e)))
+            "entries" => List(missing.as_deref().map_or(&[][..], Vec::as_slice).iter().map(|e| thin_rust_error::ErrorValue::Record(e)))
         },
         Normalization => "gts-shard-query-normalization" {},
         Rdf(e) => "gts-shard-query-rdf" { "cause" => Cause(&**e) },
@@ -204,11 +204,11 @@ impl purrdf_hash::error::StructuredError for ShardQueryError {
         Compound(e) => "gts-shard-query-compound" { "cause" => Cause(&**e) },
         Incomplete(m) => "gts-shard-query-incomplete" {
             "missing_intervals" => Unsigned(m.len() as u128),
-            "entries" => List(m.iter().map(|e| purrdf_hash::error::ErrorValue::Record(e)))
+            "entries" => List(m.iter().map(|e| thin_rust_error::ErrorValue::Record(e)))
         },
         Missing(m) => "gts-shard-query-missing" {
             "missing_blocks" => Unsigned(m.len() as u128),
-            "entries" => List(m.iter().map(|e| purrdf_hash::error::ErrorValue::Record(e)))
+            "entries" => List(m.iter().map(|e| thin_rust_error::ErrorValue::Record(e)))
         },
         Capacity => "gts-shard-query-capacity" {},
         Allocation => "gts-shard-query-allocation" {},
@@ -637,9 +637,9 @@ where
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
-        purrdf_hash::error::StructuredError::visit(error, visitor);
+        thin_rust_error::StructuredError::visit(error, visitor);
     }
     type ProbePlan = ();
     type TermGuard<'a>

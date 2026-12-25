@@ -12,11 +12,11 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{
     BlankScope, CANON_CORPUS_POLICY, CanonicalizationControl, RdfDataset, RdfDatasetBuilder,
     ir::canon::{canonical_relabel, canonical_relabel_consuming},
 };
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

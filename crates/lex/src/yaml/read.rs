@@ -218,10 +218,10 @@ pub struct Error {
     column: usize,
 }
 
-crate::variant_from!(ErrorKind { Storage(StorageError) });
+thin_rust_error::variant_from!(ErrorKind { Storage(StorageError) });
 
-impl purrdf_hash::error::StructuredError for ErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ErrorKind {
+    thin_rust_error::error_visit! {
         Syntax(expected) => "yaml-syntax" { "expected" => Text(expected) },
         Tab => "yaml-tab" {},
         Tag => "yaml-tag" {},
@@ -254,8 +254,8 @@ impl purrdf_hash::error::StructuredError for ErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         @record self { kind, offset, line, column } => "yaml-document" {
             "kind" => Cause(&self.kind),
             "offset" => ByteCount(self.offset as u128),

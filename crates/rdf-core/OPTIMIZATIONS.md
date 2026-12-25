@@ -183,7 +183,7 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   for the borrowing run; allocation counts are
   4,746,333 against 4,746,266. Measured with `--bench consuming_relabel_alloc`
   on an AMD Ryzen AI Max+ 395, Linux 7.3.8, `bench` profile, one thread, the
-  counting allocator of `purrdf-alloc-probe` over the whole process. Use it when
+  counting allocator of `thin-rust-alloc-probe` over the whole process. Use it when
   the caller owns the input and no longer needs it; a borrowing caller keeps
   `canonical_relabel`.
 

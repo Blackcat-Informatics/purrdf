@@ -21,8 +21,7 @@
 #   included, with or without `--no-verify`) to write its lockfile.
 #
 # That exception is what lets a published crate dev-depend on a member that is
-# never published (`publish = false`), which `purrdf-alloc-probe` is and which
-# seven release crates do: the edge carries a path and no version, so the
+# never published (`publish = false`), which `purrdf-shacl-conformance` is: the edge carries a path and no version, so the
 # uploaded manifest never mentions it and nothing looks for it on a registry it
 # will never be on. `scripts/release-crates.sh` states the versionless rule its
 # dependents rely on — give that entry a version and every dependent's publish

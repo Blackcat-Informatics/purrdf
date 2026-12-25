@@ -29,8 +29,8 @@ impl core::fmt::Display for ScopeBindingError {
 
 impl core::error::Error for ScopeBindingError {}
 
-impl purrdf_hash::error::StructuredError for ScopeBindingError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopeBindingError {
+    thin_rust_error::error_visit! {
         @record self { binding } => "scope-binding-missing-equals" { "binding" => Text(&self.binding) }
     }
 }

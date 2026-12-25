@@ -272,8 +272,8 @@ pub(crate) fn lossy(value: &OsStr) -> String {
     value.to_string_lossy().into_owned()
 }
 
-impl purrdf_hash::error::StructuredError for ArgError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArgError {
+    thin_rust_error::error_visit! {
         @tuple self (message) => "argument-value" { "message" => Message(message) }
     }
 }

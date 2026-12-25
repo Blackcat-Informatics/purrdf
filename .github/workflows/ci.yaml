@@ -314,7 +314,7 @@ jobs:
       - name: Verify BM25F goldens against the independent integer reference
         run: python3 crates/text/tests/reference/bm25f.py --check
 
-      - name: Check the kernel ring-fence (no PyO3 in purrdf-core, zero-dep leaves)
+      - name: Check the kernel ring-fence (no PyO3 in purrdf-core, dependency-free root externals)
         run: make rdf-core-hygiene
 
   # Keep the workspace result tied to both independent jobs.
@@ -609,7 +609,7 @@ jobs:
         with:
           toolchain: "nightly" # keep in sync with rust-toolchain.toml
 
-      # Document exactly the 47 publishable crates and included tools with
+      # Document exactly the 46 publishable crates and included tools with
       # rustdoc warnings denied. Four local packages are excluded
       # because purrdf-capi's `[lib] name = "purrdf"` collides with the umbrella
       # crate's output filename in a single --workspace doc run.

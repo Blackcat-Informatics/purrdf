@@ -188,8 +188,8 @@ impl std::error::Error for RollSetError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RollSetError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RollSetError {
+    thin_rust_error::error_visit! {
         InvalidIdentity => "gts-roll-set-invalid-identity" {},
         Resource(cause) => "gts-roll-set-resource" { "cause" => Cause(cause) },
         InvalidBounds { first, last } => "gts-roll-set-invalid-bounds" {

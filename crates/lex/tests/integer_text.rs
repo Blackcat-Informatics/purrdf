@@ -3,8 +3,8 @@
 
 //! Public bounded conversion independent of a document schema or host grammar.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_lex::integer_text::{RadixError, parse_u128};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

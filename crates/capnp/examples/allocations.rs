@@ -6,12 +6,12 @@
 use std::hint::black_box;
 use std::io::Write as _;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_capnp::{
     Limits, Payload, Unpacked, import_datasets, import_term, write_dataset, write_term,
 };
 use purrdf_core::RdfLiteral;
 use purrdf_core::ir::{RdfDataset, RdfDatasetBuilder, TermId};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

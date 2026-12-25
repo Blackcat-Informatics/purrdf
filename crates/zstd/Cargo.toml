@@ -28,5 +28,5 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-hash.workspace = true
-purrdf-lex.workspace = true

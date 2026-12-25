@@ -141,7 +141,7 @@ pub(crate) enum UpdateAbort {
     Tripped(TrippedGovernor),
 }
 
-purrdf_lex::variant_from!(UpdateAbort {
+thin_rust_error::variant_from!(UpdateAbort {
     Failed(RdfDiagnostic),
 });
 
@@ -495,23 +495,23 @@ impl core::fmt::Display for LoadError {
     }
 }
 
-purrdf_hash::error_sources!(LoadError,patterns
+thin_rust_error::error_sources!(LoadError,patterns
     Self::Document(error)=>error,
     Self::DecodeDiagnostic(error)=>error,
     Self::Storage(error)=>error,
     Self::Redirect{cause,..}=>&**cause,
 );
 
-impl purrdf_hash::error::StructuredError for LoadError {
-    purrdf_hash::error_visit! {
-        HttpStatus {iri,status} => "sparql-load-http-status" {"iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code()))},
-        MissingLocation{iri,status}=>"sparql-load-missing-location"{"iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code()))},
-        MissingContentType{iri,status}=>"sparql-load-missing-content-type"{"iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code()))},
+impl thin_rust_error::StructuredError for LoadError {
+    thin_rust_error::error_visit! {
+        HttpStatus {iri,status} => "sparql-load-http-status" {"iri"=>Identifier(iri),"status"=>Unsigned(u128::from(status.code()))},
+        MissingLocation{iri,status}=>"sparql-load-missing-location"{"iri"=>Identifier(iri),"status"=>Unsigned(u128::from(status.code()))},
+        MissingContentType{iri,status}=>"sparql-load-missing-content-type"{"iri"=>Identifier(iri),"status"=>Unsigned(u128::from(status.code()))},
         RedirectLimit{iri,status,location,attempted,limit}=>"sparql-load-redirect-limit"{
-            "iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code())),"location"=>Text(location),"attempted"=>Unsigned(u128::from(*attempted)),"limit"=>Unsigned(u128::from(*limit)),
+            "iri"=>Identifier(iri),"status"=>Unsigned(u128::from(status.code())),"location"=>Text(location),"attempted"=>Unsigned(u128::from(*attempted)),"limit"=>Unsigned(u128::from(*limit)),
         },
         Redirect{base,status,location,cause}=>"sparql-load-redirect"{
-            "base"=>Iri(base),"status"=>Unsigned(u128::from(status.code())),"location"=>Text(location),"cause"=>Cause(&**cause),
+            "base"=>Identifier(base),"status"=>Unsigned(u128::from(status.code())),"location"=>Text(location),"cause"=>Cause(&**cause),
         },
         ExchangeIdExhausted=>"sparql-load-exchange-id-exhausted"{},
         Transport(message) => "sparql-load-transport" { "message" => Message(message) },
@@ -523,7 +523,7 @@ impl purrdf_hash::error::StructuredError for LoadError {
         Fault(message) => "sparql-load-fault" { "message" => Message(message) },
         Governed(governor) => "sparql-load-governed" { "governor" => Record(governor) },
         Storage(error) => "sparql-load-storage" { "cause" => Cause(error) },
-        OpaqueRedirect(iri) => "sparql-load-opaque-redirect" { "iri" => Iri(iri) },
+        OpaqueRedirect(iri) => "sparql-load-opaque-redirect" { "iri" => Identifier(iri) },
     }
 }
 
@@ -1387,10 +1387,10 @@ struct MissingLoadResolver {
     source: purrdf_lex::allocation::SharedText,
 }
 
-impl purrdf_hash::error::StructuredError for MissingLoadResolver {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MissingLoadResolver {
+    thin_rust_error::error_visit! {
         @record self { source } => "load-resolver-missing" {
-            "source" => Iri(self.source.as_str()),
+            "source" => Identifier(self.source.as_str()),
         }
     }
 }
@@ -1412,7 +1412,7 @@ fn publish_load_failure(
     silenced: Option<(&GovernorState, purrdf_core::SilencedKind)>,
     source: &str,
     diagnostic: RdfDiagnostic,
-    cause: impl purrdf_hash::error::NativeError + 'static,
+    cause: impl thin_rust_error::NativeError + 'static,
 ) -> Result<(), UpdateAbort> {
     let workspace = crate::WorkspaceCapability::resident();
     // A retention refusal must not attempt to admit a second cause.
@@ -2732,8 +2732,8 @@ mod tests {
 
     #[test]
     fn load_without_resolver_is_a_hard_error() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let mut m = mut_with(&[]);
         let cache = BoundedOrderCache::default();
@@ -2746,7 +2746,9 @@ mod tests {
         assert_eq!(diagnostic.code, "native-sparql-load-no-resolver");
         let cause = Capture::read(diagnostic.native_cause().expect("missing resolver cause"));
         assert_eq!(cause.code, "load-resolver-missing");
-        assert!(matches!(cause.field("source"), ErrorValue::Iri(iri) if iri == format!("{EX}doc")));
+        assert!(
+            matches!(cause.field("source"), ErrorValue::Identifier(iri) if iri == format!("{EX}doc"))
+        );
     }
 
     #[test]
@@ -2837,8 +2839,8 @@ mod tests {
 
     #[test]
     fn load_silent_succeeds_for_every_failure_and_records_it() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         for (failure, kind) in load_failures() {
             let resolver = FailingResolver(failure);
@@ -2872,7 +2874,7 @@ mod tests {
                         assert_eq!(denial.code, "service-denial");
                         assert!(matches!(
                             denial.field("endpoint"),
-                            ErrorValue::Iri(endpoint) if endpoint == format!("{EX}doc")
+                            ErrorValue::Identifier(endpoint) if endpoint == format!("{EX}doc")
                         ));
                     }
                 }
@@ -2887,7 +2889,7 @@ mod tests {
         let missing = Capture::read(silenced_load(&silenced, "unconfigured")).child("cause");
         assert_eq!(missing.code, "load-resolver-missing");
         assert!(
-            matches!(missing.field("source"), ErrorValue::Iri(iri) if iri == format!("{EX}doc"))
+            matches!(missing.field("source"), ErrorValue::Identifier(iri) if iri == format!("{EX}doc"))
         );
         let (outcome, _, _) = load_governed("LOAD ex:doc", None);
         assert!(

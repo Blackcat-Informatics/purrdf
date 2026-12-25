@@ -14,11 +14,11 @@ use std::borrow::Cow;
 use std::fmt;
 
 use purrdf_core::TermValue;
-use purrdf_hash::error::StructuredError;
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_model::layout::{AccessError, EntrySpec, FieldRef, Kind, Layout, StateImage, Value};
 use purrdf_model::{Scalar, Shape};
 use purrdf_xsd::{XsdDatatype, XsdValue, value::ParsedValue};
+use thin_rust_error::StructuredError;
 
 use super::literal::{parse_scalar, scalar_text, validate_string};
 use super::{Cardinality, Mapping, ValueError, ValueKind, text};
@@ -65,7 +65,7 @@ pub enum LayoutTermError {
 }
 
 impl StructuredError for LayoutTermError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Binding { field, reason } => "rdf-layout-binding" {
             "field" => Text(field), "reason" => Text(reason)
         },
@@ -103,7 +103,7 @@ impl std::error::Error for LayoutTermError {
     }
 }
 
-purrdf_lex::variant_from!(LayoutTermError { Access(AccessError), Storage(StorageError) });
+thin_rust_error::variant_from!(LayoutTermError { Access(AccessError), Storage(StorageError) });
 
 /// The RDF form of one bound field.
 #[derive(Clone, Copy, Debug)]

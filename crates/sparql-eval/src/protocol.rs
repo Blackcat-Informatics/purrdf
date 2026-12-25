@@ -99,8 +99,8 @@ impl OperationKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for OperationKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OperationKind {
+    thin_rust_error::error_visit! {
         Query => "sparql-operation-query" {},
         Update => "sparql-operation-update" {},
     }
@@ -414,7 +414,7 @@ impl fmt::Display for ProtocolError {
     }
 }
 
-purrdf_hash::error_sources!(ProtocolError, patterns
+thin_rust_error::error_sources!(ProtocolError, patterns
     Self::Storage(error) => error,
     Self::NonUtf8Body { cause } => cause,
     Self::MalformedForm { reason } => reason,
@@ -422,8 +422,8 @@ purrdf_hash::error_sources!(ProtocolError, patterns
     Self::MalformedOperation { cause, .. } => cause,
 );
 
-impl purrdf_hash::error::StructuredError for ProtocolError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProtocolError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "sparql-protocol-storage" { "cause" => Cause(cause) },
         UnsupportedMethod { method } => "sparql-protocol-unsupported-method" {
             "method" => Text(method),
@@ -445,7 +445,7 @@ impl purrdf_hash::error::StructuredError for ProtocolError {
         },
         MissingOperation => "sparql-protocol-missing-operation" {},
         AmbiguousOperation { body, queries, updates } => "sparql-protocol-ambiguous-operation" {
-            "body" => Value(body.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |kind| purrdf_hash::error::ErrorValue::Record(kind))),
+            "body" => Value(body.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |kind| thin_rust_error::ErrorValue::Record(kind))),
             "queries" => Unsigned(*queries as u128), "updates" => Unsigned(*updates as u128),
         },
         QueryViaGetIsNotUpdate => "sparql-protocol-update-via-get" {},

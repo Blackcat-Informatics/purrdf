@@ -28,8 +28,8 @@ pub enum SelectCompletion {
     ConsumerStopped,
 }
 
-impl purrdf_hash::error::StructuredError for CursorPrefix {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CursorPrefix {
+    thin_rust_error::error_visit! {
         @record self { rows, positional } => "sparql-cursor-prefix" {
             "rows" => Unsigned(self.rows as u128),
             "positional" => Boolean(self.positional),
@@ -37,8 +37,8 @@ impl purrdf_hash::error::StructuredError for CursorPrefix {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SelectCompletion {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SelectCompletion {
+    thin_rust_error::error_visit! {
         Complete => "sparql-select-complete" {},
         Truncated { tripped, answers } => "sparql-select-truncated" {
             "tripped" => Record(tripped), "answers" => Record(answers),

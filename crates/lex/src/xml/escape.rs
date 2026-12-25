@@ -42,8 +42,8 @@ impl std::fmt::Display for InvalidXmlChar {
 
 impl std::error::Error for InvalidXmlChar {}
 
-impl purrdf_hash::error::StructuredError for InvalidXmlChar {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InvalidXmlChar {
+    thin_rust_error::error_visit! {
         @record self { byte_offset, character } => "xml-invalid-character" {
             "byte_offset" => ByteCount(self.byte_offset as u128),
             "character" => Character(self.character)

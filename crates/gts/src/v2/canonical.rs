@@ -79,10 +79,10 @@ impl fmt::Display for ContentLabellingRefusal {
     }
 }
 
-purrdf_hash::error_sources!(ContentLabellingRefusal, Lowering);
+thin_rust_error::error_sources!(ContentLabellingRefusal, Lowering);
 
-impl purrdf_hash::error::StructuredError for ContentLabellingRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContentLabellingRefusal {
+    thin_rust_error::error_visit! {
         Lowering(cause) => "gts-v2-content-lowering-refusal" { "cause" => Cause(cause) },
         Engine(cause) => "gts-v2-content-engine-refusal" { "cause" => Cause(cause) },
     }
@@ -190,8 +190,8 @@ impl std::error::Error for ReadLabellingError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ReadLabellingError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadLabellingError {
+    thin_rust_error::error_visit! {
         Segment(cause) => "gts-v2-read-labelling-segment" { "cause" => Cause(cause) },
         Labeller(cause) => "gts-v2-read-labelling-engine" { "cause" => Cause(cause) },
         CanonicalLabels(cause) => "gts-v2-canonical-labels-check" { "cause" => Cause(cause) },

@@ -602,49 +602,6 @@ pub const LEDGER: &[ThreadLocal] = &[
         safety: Safety::NotCompiledIn,
         reason: "a testkit integration-test counter, never compiled into the package",
     },
-    // ── purrdf-alloc-probe: a dev-dependency-only crate ─────────────────────────────
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_ALLOCATIONS",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_REQUESTED_BYTES",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_LIVE_BYTES",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_PEAK_BYTES",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_TROUGH_BYTES",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_WINDOW_OPEN",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
     // ── purrdf-wasm: the job runtime's own registries ───────────────────────────────
     ThreadLocal {
         file: "crates/rdf-wasm/src/async_query.rs",

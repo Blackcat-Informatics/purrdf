@@ -66,8 +66,8 @@ pub enum CausalSupportKind {
     RoleLicence,
 }
 
-impl purrdf_hash::error::StructuredError for CausalSupportKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CausalSupportKind {
+    thin_rust_error::error_visit! {
         Recording => "owl-proof-causal-recording" {},
         CurrentSupport => "owl-proof-causal-current-support" {},
         Undecided => "owl-proof-causal-undecided" {},

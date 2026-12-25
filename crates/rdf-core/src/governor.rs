@@ -63,8 +63,8 @@ pub enum StopCause {
     Deadline,
 }
 
-impl purrdf_hash::error::StructuredError for StopCause {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StopCause {
+    thin_rust_error::error_visit! {
         Cancelled => "stop-cancelled" {},
         Deadline => "stop-deadline" {},
     }
@@ -138,8 +138,8 @@ pub enum ResourceDimension {
     LiveBytes,
 }
 
-impl purrdf_hash::error::StructuredError for ResourceDimension {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ResourceDimension {
+    thin_rust_error::error_visit! {
         Fuel => "governor-fuel" {},
         AnswerRows => "governor-answer-rows" {},
         IntermediateCells => "governor-intermediate-cells" {},
@@ -231,13 +231,13 @@ impl std::fmt::Display for ResourceDimension {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceVector([u64; ResourceDimension::COUNT]);
 
-impl purrdf_hash::error::StructuredError for ResourceVector {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for ResourceVector {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("governor-resource-vector");
         for &dimension in ResourceDimension::ALL {
             visitor.value(
                 Some(dimension.label()),
-                purrdf_hash::error::ErrorValue::Unsigned(u128::from(self.get(dimension))),
+                thin_rust_error::ErrorValue::Unsigned(u128::from(self.get(dimension))),
             );
         }
     }
@@ -367,8 +367,8 @@ pub enum TrippedGovernor {
     },
 }
 
-impl purrdf_hash::error::StructuredError for TrippedGovernor {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TrippedGovernor {
+    thin_rust_error::error_visit! {
         Budget { dimension, limit, consumed } => "governor-budget" {
             "dimension" => Record(dimension), "limit" => Unsigned(u128::from(*limit)),
             "consumed" => Unsigned(u128::from(*consumed)),
@@ -630,22 +630,22 @@ struct SilencedCause(crate::diagnostic::DiagnosticCause);
 impl std::panic::UnwindSafe for SilencedCause {}
 impl std::panic::RefUnwindSafe for SilencedCause {}
 
-impl purrdf_hash::error::StructuredError for SilencedInvocation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SilencedInvocation {
+    thin_rust_error::error_visit! {
         @record self { target, kind, message, cause } => "governor-silenced-invocation" {
             "target" => Record(&self.target), "kind" => Code(self.kind.label()),
             "message" => Message(&self.message),
             "cause" => Value(self.native_cause().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+                thin_rust_error::ErrorValue::Absent,
+                |cause| thin_rust_error::ErrorValue::Cause(cause))),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for SilencedTarget {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SilencedTarget {
+    thin_rust_error::error_visit! {
         Service { endpoint } => "silenced-service" { "endpoint" => Text(endpoint) },
-        Load { iri } => "silenced-load" { "iri" => Iri(iri) },
+        Load { iri } => "silenced-load" { "iri" => Identifier(iri) },
     }
 }
 
@@ -671,7 +671,7 @@ impl SilencedInvocation {
 
     /// Borrow the original failure, when the producer retained one.
     #[must_use]
-    pub fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+    pub fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         self.cause.as_ref().map(|SilencedCause(cause)| &***cause)
     }
 
@@ -738,10 +738,10 @@ pub struct SilencedEvidence {
     payload: Option<crate::small::Shared<SilencedPayload>>,
 }
 
-impl purrdf_hash::error::StructuredError for SilencedEvidence {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SilencedEvidence {
+    thin_rust_error::error_visit! {
         @record self { payload } => "governor-silenced-evidence" {
-            "invocations" => List(self.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "invocations" => List(self.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
         }
     }
 }
@@ -754,7 +754,7 @@ pub enum SilencedEvidenceAllocationError {
     /// Immutable shared control allocation refusal.
     Shared(crate::small::SharedAllocError),
 }
-purrdf_lex::variant_from!(SilencedEvidenceAllocationError {
+thin_rust_error::variant_from!(SilencedEvidenceAllocationError {
     Reserve(std::collections::TryReserveError),
     Shared(crate::small::SharedAllocError),
 });
@@ -1020,9 +1020,9 @@ pub struct GovernorEvidence {
     pub expression_errors: ExpressionErrorEvidence,
 }
 
-impl purrdf_hash::error::StructuredError for GovernorEvidence {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for GovernorEvidence {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let Self {
             consumed,
             limits,
@@ -1123,8 +1123,8 @@ impl GovernorEvidence {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SilencedEvidenceAllocationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SilencedEvidenceAllocationError {
+    thin_rust_error::error_visit! {
         Reserve(cause) => "silenced-evidence-reserve" { "cause" => Cause(cause) },
         Shared(cause) => "silenced-evidence-shared" { "cause" => Cause(cause) },
     }

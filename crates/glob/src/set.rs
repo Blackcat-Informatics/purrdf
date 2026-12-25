@@ -37,9 +37,9 @@ impl std::error::Error for SetCompileError {
         }
     }
 }
-purrdf_lex::variant_from!(SetCompileError { Storage(StorageError) });
-impl purrdf_hash::error::StructuredError for SetCompileError {
-    purrdf_hash::error_visit! {
+thin_rust_error::variant_from!(SetCompileError { Storage(StorageError) });
+impl thin_rust_error::StructuredError for SetCompileError {
+    thin_rust_error::error_visit! {
         Pattern { index, cause } => "glob-set-pattern-compile" {
             "index" => Unsigned(*index as u128), "cause" => Cause(cause)
         },
@@ -84,8 +84,8 @@ impl std::error::Error for SetMatchError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for SetMatchError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SetMatchError {
+    thin_rust_error::error_visit! {
         Workspace { required, provided } => "glob-set-workspace" {
             "required" => Unsigned(*required as u128), "provided" => Unsigned(*provided as u128)
         },

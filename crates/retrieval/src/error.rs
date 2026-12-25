@@ -467,8 +467,8 @@ pub enum PlanError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PlanError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PlanError {
+    thin_rust_error::error_visit! {
         VersionMismatch { found, expected } => "retrieval-plan-version-mismatch" { "found" => Unsigned(u128::from(*found)), "expected" => Unsigned(u128::from(*expected)) },
         NoApplicableProducers => "retrieval-plan-no-applicable-producers" {},
         InvalidRequestTerm { term, reason } => "retrieval-plan-invalid-request-term" { "term" => Record(term.as_ref()), "reason" => Text(reason) },
@@ -477,22 +477,22 @@ impl purrdf_hash::error::StructuredError for PlanError {
         Truncated { offset } => "retrieval-plan-truncated" { "offset" => ByteCount(*offset as u128) },
         InvalidTag { what, tag } => "retrieval-plan-invalid-tag" { "what" => Code(what), "tag" => Unsigned(u128::from(*tag)) },
         InvalidUtf8 { what, source } => "retrieval-plan-invalid-utf8" { "what" => Code(what), "source" => Cause(source) },
-        InvalidIri { text, source } => "retrieval-plan-invalid-iri" { "text" => Iri(text), "source" => Cause(source) },
+        InvalidIri { text, source } => "retrieval-plan-invalid-iri" { "text" => Identifier(text), "source" => Cause(source) },
         InvalidJson { pointer, reason } => "retrieval-plan-invalid-json" { "pointer" => Text(pointer), "reason" => Text(reason) },
         TrailingBytes { extra } => "retrieval-plan-trailing-bytes" { "extra" => ByteCount(*extra as u128) },
-        UndeclaredRowBound { stratum, producer } => "retrieval-plan-undeclared-row-bound" { "stratum" => Iri(stratum), "producer" => Iri(producer) },
+        UndeclaredRowBound { stratum, producer } => "retrieval-plan-undeclared-row-bound" { "stratum" => Identifier(stratum), "producer" => Identifier(producer) },
         DuplicateStatisticsSubject { subject } => "retrieval-plan-duplicate-statistics-subject" { "subject" => Text(subject) },
-        DuplicateStratumDerivation { stratum } => "retrieval-plan-duplicate-stratum-derivation" { "stratum" => Iri(stratum) },
-        DuplicateStratumDepth { stratum } => "retrieval-plan-duplicate-stratum-depth" { "stratum" => Iri(stratum) },
+        DuplicateStratumDerivation { stratum } => "retrieval-plan-duplicate-stratum-derivation" { "stratum" => Identifier(stratum) },
+        DuplicateStratumDepth { stratum } => "retrieval-plan-duplicate-stratum-depth" { "stratum" => Identifier(stratum) },
         NonAscendingCanonicalKeys { section, previous, key } => "retrieval-plan-non-ascending-keys" { "section" => Record(section), "previous" => Text(previous), "key" => Text(key) },
         NonAscendingSelectivityTerms { section, subject, previous, request_term } => "retrieval-plan-non-ascending-selectivity" { "section" => Record(section), "subject" => Text(subject), "previous" => Unsigned(u128::from(*previous)), "request_term" => Unsigned(u128::from(*request_term)) },
         DuplicateSelectivityTerm { section, subject, request_term } => "retrieval-plan-duplicate-selectivity-term" { "section" => Record(section), "subject" => Text(subject), "request_term" => Unsigned(u128::from(*request_term)) },
-        DepthNotDerivable { stratum, recorded, derived } => "retrieval-plan-depth-not-derivable" { "stratum" => Iri(stratum), "recorded" => Unsigned(u128::from(*recorded)), "derived" => Unsigned(u128::from(*derived)) },
-        DepthWithoutDerivation { stratum } => "retrieval-plan-depth-without-derivation" { "stratum" => Iri(stratum) },
-        OrderBoundPrefix { stratum } => "retrieval-plan-order-bound-prefix" { "stratum" => Iri(stratum) },
-        DerivationWithoutDepth { stratum } => "retrieval-plan-derivation-without-depth" { "stratum" => Iri(stratum) },
-        DerivationWithoutStatisticsEntry { stratum } => "retrieval-plan-derivation-without-statistics" { "stratum" => Iri(stratum) },
-        StatisticsEntryContradictsDerivation { stratum, dimension, snapshot, derivation } => "retrieval-plan-statistics-contradiction" { "stratum" => Iri(stratum), "dimension" => Record(dimension), "snapshot" => Text(snapshot), "derivation" => Text(derivation) },
+        DepthNotDerivable { stratum, recorded, derived } => "retrieval-plan-depth-not-derivable" { "stratum" => Identifier(stratum), "recorded" => Unsigned(u128::from(*recorded)), "derived" => Unsigned(u128::from(*derived)) },
+        DepthWithoutDerivation { stratum } => "retrieval-plan-depth-without-derivation" { "stratum" => Identifier(stratum) },
+        OrderBoundPrefix { stratum } => "retrieval-plan-order-bound-prefix" { "stratum" => Identifier(stratum) },
+        DerivationWithoutDepth { stratum } => "retrieval-plan-derivation-without-depth" { "stratum" => Identifier(stratum) },
+        DerivationWithoutStatisticsEntry { stratum } => "retrieval-plan-derivation-without-statistics" { "stratum" => Identifier(stratum) },
+        StatisticsEntryContradictsDerivation { stratum, dimension, snapshot, derivation } => "retrieval-plan-statistics-contradiction" { "stratum" => Identifier(stratum), "dimension" => Record(dimension), "snapshot" => Text(snapshot), "derivation" => Text(derivation) },
         SelectivityTermOutOfRange { subject, request_term, request_terms } => "retrieval-plan-selectivity-term-out-of-range" { "subject" => Text(subject), "request_term" => Unsigned(u128::from(*request_term)), "request_terms" => Unsigned(*request_terms as u128) },
         UnconsultedStatisticsSubject { subject } => "retrieval-plan-unconsulted-statistics-subject" { "subject" => Text(subject) },
     }
@@ -726,8 +726,8 @@ pub enum CanonicalSection {
     StatisticsEntries,
 }
 
-impl purrdf_hash::error::StructuredError for CanonicalSection {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CanonicalSection {
+    thin_rust_error::error_visit! {
         StratumDepths => "canonical-section-stratum-depths" {},
         StratumDerivations => "canonical-section-stratum-derivations" {},
         StatisticsEntries => "canonical-section-statistics-entries" {},
@@ -763,8 +763,8 @@ pub enum StatisticsDimension {
     SelectivityTerms,
 }
 
-impl purrdf_hash::error::StructuredError for StatisticsDimension {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StatisticsDimension {
+    thin_rust_error::error_visit! {
         Cardinality => "statistics-dimension-cardinality" {},
         SelectivityPpm => "statistics-dimension-selectivity-ppm" {},
         SelectivityTerms => "statistics-dimension-selectivity-terms" {},
@@ -1051,8 +1051,8 @@ pub enum FusionError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FusionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FusionError {
+    thin_rust_error::error_visit! {
         NativeFailure(cause) => "fusion-native-failure" { "cause" => Cause(cause) },
         Overflow => "fusion-overflow" {},
         InvalidPrecision { digits } => "fusion-invalid-precision" { "digits" => Unsigned(u128::from(*digits)) },
@@ -1064,11 +1064,11 @@ impl purrdf_hash::error::StructuredError for FusionError {
         InvalidRank { rank } => "fusion-invalid-rank" { "rank" => Unsigned(u128::from(*rank)) },
         InvalidWidth { max_width } => "fusion-invalid-width" { "max_width" => Unsigned(u128::from(*max_width)) },
         EmptyWeights => "fusion-empty-weights" {},
-        NonPositiveWeight { stratum, weight } => "fusion-non-positive-weight" { "stratum" => Iri(stratum), "weight" => Record(weight) },
+        NonPositiveWeight { stratum, weight } => "fusion-non-positive-weight" { "stratum" => Identifier(stratum), "weight" => Record(weight) },
         NonPositiveCrossingWeight { weight } => "fusion-non-positive-crossing-weight" { "weight" => Record(weight) },
-        UnknownStratum { stratum } => "fusion-unknown-stratum" { "stratum" => Iri(stratum) },
-        DuplicateStratum { stratum } => "fusion-duplicate-stratum" { "stratum" => Iri(stratum) },
-        PlanIdMismatch { expected, got } => "fusion-plan-id-mismatch" { "expected" => Record(expected), "got" => Value(got.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))) },
+        UnknownStratum { stratum } => "fusion-unknown-stratum" { "stratum" => Identifier(stratum) },
+        DuplicateStratum { stratum } => "fusion-duplicate-stratum" { "stratum" => Identifier(stratum) },
+        PlanIdMismatch { expected, got } => "fusion-plan-id-mismatch" { "expected" => Record(expected), "got" => Value(got.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))) },
         ReadBoundMismatch { planned, requested } => "fusion-read-bound-mismatch" { "planned" => Record(planned), "requested" => Record(requested) },
         MalformedProfile(reason) => "fusion-malformed-profile" { "reason" => Cause(reason.as_ref()) },
         MaxContributionsExceeded { item, count, max } => "fusion-max-contributions-exceeded" { "item" => Text(item), "count" => Unsigned(u128::from(*count)), "max" => Unsigned(u128::from(*max)) },
@@ -1149,11 +1149,11 @@ impl std::error::Error for FusionError {
     }
 }
 
-purrdf_lex::variant_from!(FusionError {
+thin_rust_error::variant_from!(FusionError {
     MalformedProfile(PlanError, ProfileRefusal) via ProfileRefusal::boxed
 });
 
-purrdf_lex::variant_from!(FusionError { Ordering(crate::OrderingError) });
+thin_rust_error::variant_from!(FusionError { Ordering(crate::OrderingError) });
 
 impl From<purrdf_sparql_eval::EvalError> for FusionError {
     fn from(error: purrdf_sparql_eval::EvalError) -> Self {

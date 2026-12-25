@@ -22,13 +22,14 @@ workspace = true
 
 [lib]
 # rlib-only. Its one runtime dependency is purrdf-hash (the CRC-32 of the gzip
-# trailer), itself zero-dependency. No threads, no filesystem, no clock and no
+# trailer), whose one dependency has none. No threads, no filesystem, no clock and no
 # entropy, so it is wasm32-clean on every target.
 crate-type = ["rlib"]
 path = "src/lib.rs"
 name = "purrdf_deflate"
 
 [dependencies]
+thin-rust-error.workspace = true
 purrdf-hash = { workspace = true }
 
 [dev-dependencies]
@@ -36,7 +37,7 @@ purrdf-hash = { workspace = true }
 # cross-target test runs on. Path-only and unpublished, so it is stripped from
 # the packaged manifest.
 purrdf-testkit = { workspace = true }
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 
 [[bench]]
 name = "gzip"

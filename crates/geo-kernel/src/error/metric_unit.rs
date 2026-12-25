@@ -11,8 +11,8 @@ pub enum MetricUnitReason {
     /// A checked positive effective divisor unexpectedly had no quotient.
     MissingQuotient,
 }
-impl purrdf_hash::error::StructuredError for MetricUnitReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MetricUnitReason {
+    thin_rust_error::error_visit! {
         NonPositiveFactor => "metric-unit-nonpositive-factor" {},
         MissingQuotient => "metric-unit-missing-quotient" {},
     }
@@ -34,13 +34,13 @@ pub struct MetricUnitError {
     /// Original conversion direction.
     pub direction: crate::metric::MetricUnitDirection,
 }
-impl purrdf_hash::error::StructuredError for MetricUnitError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MetricUnitError {
+    thin_rust_error::error_visit! {
         @record self { reason, value, factor, divisor, dimension, direction } => "metric-unit" {
             "reason" => Record(&self.reason), "value" => Record(&*self.value), "factor" => Record(&*self.factor),
             "divisor" => Value(match &self.divisor {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(&**value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(&**value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "dimension" => Record(&self.dimension), "direction" => Record(&self.direction)
         }

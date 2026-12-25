@@ -109,9 +109,9 @@ pub enum GeoJsonShapeError<T = String> {
     },
 }
 
-impl purrdf_hash::error::StructuredError for GeoJsonShapeError {
-    purrdf_hash::error_visit! {
-        TypeNotString { found } => "geojson-type-not-string" { "found" => Value(found.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |kind| purrdf_hash::error::ErrorValue::Record(kind))) },
+impl thin_rust_error::StructuredError for GeoJsonShapeError {
+    thin_rust_error::error_visit! {
+        TypeNotString { found } => "geojson-type-not-string" { "found" => Value(found.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |kind| thin_rust_error::ErrorValue::Record(kind))) },
         MissingType => "geojson-missing-type" {},
         RepeatedType { count } => "geojson-repeated-type" { "count" => Unsigned(*count as u128) },
         Feature { type_name } => "geojson-feature-wrapper" { "type" => Text(type_name) },
@@ -121,12 +121,12 @@ impl purrdf_hash::error::StructuredError for GeoJsonShapeError {
         },
         NullMember { member, type_name } => "geojson-null-member" { "member" => Code(member), "type" => Text(type_name) },
         MemberCount { member, type_name, count } => "geojson-member-count" { "member" => Code(member), "type" => Text(type_name), "count" => Unsigned(*count as u128) },
-        ExpectedObject { found } => "geojson-expected-object" { "found" => Value(found.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |kind| purrdf_hash::error::ErrorValue::Record(kind))) },
-        ExpectedArray { production, found } => "geojson-expected-array" { "production" => Code(production), "found" => Value(found.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |kind| purrdf_hash::error::ErrorValue::Record(kind))) },
+        ExpectedObject { found } => "geojson-expected-object" { "found" => Value(found.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |kind| thin_rust_error::ErrorValue::Record(kind))) },
+        ExpectedArray { production, found } => "geojson-expected-array" { "production" => Code(production), "found" => Value(found.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |kind| thin_rust_error::ErrorValue::Record(kind))) },
         CoordinateType { type_name } => "geojson-coordinate-type" { "type" => Text(type_name) },
         PositionLength { count } => "geojson-position-length" { "count" => Unsigned(*count as u128) },
         MixedDimensions { first, second } => "geojson-mixed-dimensions" { "first" => Record(first), "second" => Record(second) },
-        ExpectedNumber { index, found } => "geojson-expected-number" { "index" => Unsigned(*index as u128), "found" => Value(found.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |kind| purrdf_hash::error::ErrorValue::Record(kind))) },
+        ExpectedNumber { index, found } => "geojson-expected-number" { "index" => Unsigned(*index as u128), "found" => Value(found.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |kind| thin_rust_error::ErrorValue::Record(kind))) },
         InvalidNumber { index, lexical } => "geojson-invalid-number" { "index" => Unsigned(*index as u128), "lexical" => Text(lexical) },
         CollectionDimensions { first, second } => "geojson-collection-dimensions" { "first" => Record(first), "second" => Record(second) },
     }
@@ -285,9 +285,9 @@ impl std::error::Error for GeoJsonShapeError {}
 mod tests {
     use super::GeoJsonShapeError;
     use crate::GeoError;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_lex::allocation::{Resident, StorageError};
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn admitted_shape_copies_only_original_tokens_and_refunds_failed_construction() {

@@ -102,7 +102,7 @@ pub enum UnitFilterError {
     Construction,
 }
 
-purrdf_lex::variant_from!(UnitFilterError { Allocation(TryReserveError) });
+thin_rust_error::variant_from!(UnitFilterError { Allocation(TryReserveError) });
 
 impl core::fmt::Display for UnitFilterError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -122,8 +122,8 @@ impl std::error::Error for UnitFilterError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for UnitFilterError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnitFilterError {
+    thin_rust_error::error_visit! {
         Allocation(error) => "gts-v2-unit-filter-allocation" { "cause" => Cause(error) },
         Construction => "gts-v2-unit-filter-construction" {},
     }

@@ -113,8 +113,8 @@ pub struct MixedCoverLimits {
     /// Maximum simultaneously retained workspace bytes.
     pub max_workspace_bytes: u64,
 }
-impl purrdf_hash::error::StructuredError for MixedCoverLimits {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MixedCoverLimits {
+    thin_rust_error::error_visit! {
         @record self { max_emitted_cells, max_work_items, max_workspace_bytes } => "geo-cover-limits" {
             "max_emitted_cells" => Unsigned(u128::from(self.max_emitted_cells)),
             "max_work_items" => Unsigned(u128::from(self.max_work_items)),

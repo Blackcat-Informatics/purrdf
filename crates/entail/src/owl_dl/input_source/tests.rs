@@ -221,7 +221,7 @@ fn input_source_ordinal_storage_uses_less_admitted_memory_than_a_sparse_index() 
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
     let source = Source::Anchor(AxiomSource::Triple(1, 2, 3));
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for index in 0..1000 {
         dense.record(Input::Role(index), source).unwrap();
     }

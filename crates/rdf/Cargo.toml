@@ -45,6 +45,7 @@ name = "turtle_chains"
 harness = false
 
 [dependencies]
+thin-rust-error.workspace = true
 # The ring-fenced kernel: owns the IR, value
 # model, diagnostics, store traits, loss ledger, provenance, FnO/SSSOM codecs,
 # the content store, and the GTS reader path. Non-optional:
@@ -135,7 +136,7 @@ purrdf-stack = { workspace = true }
 # `jsonld_alloc` and `projections` bench probes. Path-only and unpublished, so it
 # is stripped from the packaged manifest; std-only and dependency-free, so it is
 # wasm32-clean and needs no target gate.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # Parse Rust scopes and token bodies for the closed GTS authorship census.
 syn = { workspace = true }
 proc-macro2 = { workspace = true }

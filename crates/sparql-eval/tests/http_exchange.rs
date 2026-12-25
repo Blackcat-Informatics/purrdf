@@ -649,8 +649,8 @@ fn service_silent_absorbs_exchange_refusals_and_records_them() {
 /// evidence; the neighbouring `LOAD` in the same request is applied.
 #[test]
 fn load_silent_absorbs_an_opaque_redirect_beside_an_applied_load() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     fn require_unwind_traits<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>(_: &T) {}
 
@@ -700,7 +700,7 @@ fn load_silent_absorbs_an_opaque_redirect_beside_an_applied_load() {
         assert_eq!(record.kind, SilencedKind::Transport);
         let cause = Capture::read(record).child("cause");
         assert_eq!(cause.code, "sparql-load-opaque-redirect");
-        assert!(matches!(cause.field("iri"), ErrorValue::Iri(iri) if iri == expected));
+        assert!(matches!(cause.field("iri"), ErrorValue::Identifier(iri) if iri == expected));
     }
     assert_eq!(dataset.quad_count(), 1);
 }
@@ -792,8 +792,8 @@ fn load_response_refusals_each_beside_an_accepted_neighbour() {
     assert!(load(&graphs, "https://open.example/ok").is_ok());
     assert!(load(&graphs, "https://open.example/see-other").is_ok());
     assert!(load(&graphs, "https://open.example/held").is_ok());
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let missing = load(&graphs, "https://open.example/missing").unwrap_err();
     assert_eq!(
         missing.to_string(),

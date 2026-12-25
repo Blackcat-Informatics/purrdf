@@ -6,10 +6,10 @@
 //! Generic query publication must include reads after the last algebra node.
 mod support;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::TermGuard as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 use purrdf_core::{
     DatasetView, FallibleDatasetView, GraphMatch, OwnedWorkspaceReservation, QuadIds, RdfDataset,
@@ -247,7 +247,7 @@ impl DatasetView for Source {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
         visitor.variant(match error {
             RefusedRead::FinalRead(_) => "provider-final-read",

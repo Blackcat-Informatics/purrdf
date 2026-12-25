@@ -1057,7 +1057,8 @@ mod tests {
     use super::*;
 
     #[global_allocator]
-    static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+    static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+        thin_rust_alloc_probe::CountingAllocator;
 
     /// Competing objects invoke content-key ordering before the iterative writer.
     #[test]
@@ -1074,7 +1075,7 @@ mod tests {
             builder.push_quad(subject, predicate, leaf, None).unwrap();
             builder.push_quad(subject, predicate, object, None).unwrap();
             let dataset = builder.freeze().unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let text = render(&dataset, &[]);
             let allocation = window.close();
             assert_eq!(text.matches("<<(").count(), 2048);

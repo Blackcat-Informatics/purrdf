@@ -6,8 +6,8 @@
 use std::ffi::OsString;
 
 use purrdf_args::{Arg, Kind, Meta, Outcome, Spec, parse_spec};
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 const META: Meta = Meta {
     name: "tool",

@@ -311,7 +311,6 @@ fn rdf_plans_publish_duplicate_memberships_in_both_codecs_and_nothing_on_refusal
 }
 
 mod native_rdf_contract {
-    use purrdf::error::ErrorValue;
     use purrdf::glob::rdf::{DESCRIPTION_VERSION, Execution, PreparedPlan, ROLES, Vocabulary};
     use purrdf::glob::{Admission, Resident, StorageError};
     use purrdf::{NativeRdfFormat, parse_dataset, serialize_dataset_to_format};
@@ -319,9 +318,11 @@ mod native_rdf_contract {
     use purrdf_testkit::error_capture::Capture;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use thin_rust_error::ErrorValue;
 
     #[global_allocator]
-    static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+    static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+        thin_rust_alloc_probe::CountingAllocator;
 
     const EX: &str = "https://example.org/id/";
     const TERMS: [&str; 13] = [
@@ -568,7 +569,7 @@ mod native_rdf_contract {
                 ));
                 assert!(matches!(
                     captured.child("predicate").field("iri"),
-                    ErrorValue::Iri(value) if value == field
+                    ErrorValue::Identifier(value) if value == field
                 ));
             }
             let unrelated = "https://example.org/label";
@@ -910,7 +911,7 @@ ex:datum ex:value {input} .
                     ErrorValue::Code("evaluation-identity-collision")
                 ));
                 assert!(
-                    matches!(fields.child("node").field("iri"), ErrorValue::Iri(iri) if iri == format!("{EX}{collision}"))
+                    matches!(fields.child("node").field("iri"), ErrorValue::Identifier(iri) if iri == format!("{EX}{collision}"))
                 );
             }
         }
@@ -1032,7 +1033,7 @@ ex:datum ex:value {input} .
             ErrorValue::Code("pattern_type")
         ));
         assert!(
-            matches!(fields.child("node").field("iri"), ErrorValue::Iri(iri) if iri == format!("{EX}yes"))
+            matches!(fields.child("node").field("iri"), ErrorValue::Identifier(iri) if iri == format!("{EX}yes"))
         );
         let cyclic = data(&text.replace("rdf:rest rdf:nil", "rdf:rest ex:c0"));
         let root = id(&cyclic, "plan");
@@ -1088,7 +1089,7 @@ ex:datum ex:value {input} .
         assert_eq!(error.plan_id(), root);
         assert_eq!(error.input_id(), Some(value));
         let buffer = Vec::with_capacity(64);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let fields = Capture::read_with_buffer(&error, buffer);
         let measured = window.close();
         assert_eq!((measured.allocations, measured.requested_bytes), (0, 0));

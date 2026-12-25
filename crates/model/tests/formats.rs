@@ -12,7 +12,7 @@ use purrdf_model::{
 };
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn read<'de, T: purrdf_model::Decode<'de>>(
     codec: &impl Codec,
@@ -92,8 +92,8 @@ fn indexed_record_matches_strict_json() {
 /// through a sequence, without allocating during borrowed inspection.
 #[test]
 fn numeric_refusals_keep_operands_paths_and_native_causes() {
-    use purrdf_model::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     #[derive(Debug, purrdf_model::Model)]
     struct Narrow {
         value: u8,
@@ -106,7 +106,7 @@ fn numeric_refusals_keep_operands_paths_and_native_causes() {
     )
     .unwrap_err();
     let buffer = Vec::with_capacity(16);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let capture = Capture::read_with_buffer(&error, buffer);
     assert_eq!(window.close().allocations, 0);
     assert_eq!(capture.code, Capture::read(error.kind()).code);
@@ -465,7 +465,7 @@ fn cbor_typed_float_preserves_bits_outside_ordinary_validator_contract() {
         purrdf_testkit::error_capture::Capture::read(&refused)
             .child("detail")
             .field("value"),
-        purrdf_model::error::ErrorValue::Float32Bits(0xff81_0012)
+        thin_rust_error::ErrorValue::Float32Bits(0xff81_0012)
     ));
     check_encoding(&codec, &Reading { value: nan }).unwrap();
 
@@ -1027,8 +1027,8 @@ impl<'de> ValueReader<'de> for Script {
 /// Distinguish an exact short count from an extra member and a missing terminator.
 #[test]
 fn decoded_member_count_preserves_the_observed_boundary() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let read = |declared, end| {
         let mut events = std::collections::VecDeque::from([
             Event::Begin {

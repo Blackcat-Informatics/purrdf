@@ -45,7 +45,10 @@ fn library_owners(metadata: &Value) -> Result<Owners<'_>, String> {
     Ok(owners)
 }
 
-fn owner<'a>(owners: &Owners<'a>, job: &Job) -> Result<&'a str, String> {
+fn owner<'a>(owners: &Owners<'a>, job: &'a Job) -> Result<&'a str, String> {
+    if let Some(package) = &job.home_package {
+        return Ok(package);
+    }
     let (target, _) = job
         .home
         .split_once("::")
@@ -65,7 +68,8 @@ fn owner<'a>(owners: &Owners<'a>, job: &Job) -> Result<&'a str, String> {
     }
 }
 
-/// Render only after every ledger home resolves to one workspace package.
+/// Render only after every ledger home resolves to one workspace package or
+/// names its foundation package.
 pub(crate) fn render(jobs: &[Job], metadata: &Value) -> Result<String, String> {
     let owners = library_owners(metadata)?;
     let mut by_package = BTreeMap::<&str, Vec<&Job>>::new();

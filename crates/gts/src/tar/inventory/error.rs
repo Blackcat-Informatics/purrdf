@@ -4,9 +4,9 @@
 //! Allocation-free archive refusal context.
 
 use super::Span;
-use purrdf_hash::error::IoFailure;
 use purrdf_lex::allocation::StorageError;
 use std::{fmt, num::ParseIntError, str::Utf8Error};
+use thin_rust_error::IoFailure;
 
 /// The explicitly admitted archive resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,8 +298,8 @@ purrdf_lex::error_source!(Error => {
     Self::PaxUtf8 { cause, .. } => cause,
     Self::PaxInteger { cause, .. } => cause,
 });
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Limit { kind, attempted, maximum, offset } => "gts-tar-inventory-limit" { "kind" => Code(kind.name()), "attempted" => Unsigned(*attempted), "maximum" => Unsigned(*maximum), "offset" => ByteCount(u128::from(*offset)) },
         Storage { offset, cause } => "gts-tar-inventory-storage" { "offset" => ByteCount(u128::from(*offset)), "cause" => Cause(cause) },
         Truncated { required, available } => "gts-tar-inventory-truncated" { "required" => Cause(required), "available" => ByteCount(u128::from(*available)) },

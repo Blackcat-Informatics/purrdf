@@ -138,8 +138,8 @@ pub enum ShexError {
     UnknownShape(String),
 }
 
-impl purrdf_hash::error::StructuredError for ShexError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShexError {
+    thin_rust_error::error_visit! {
         StackMargin { construct } => "shex-stack-margin" { "construct" => Code(construct) },
         UnknownStackFloor { construct, cause } => "shex-stack-floor" { "construct" => Code(construct), "cause" => Cause(cause) },
         Lex { reason, at } => "shex-lex" { "reason" => Cause(reason), "at" => Unsigned(*at as u128) },
@@ -157,7 +157,7 @@ impl purrdf_hash::error::StructuredError for ShexError {
         },
         JsonMember(reason) => "shex-json" { "reason" => Cause(&**reason) },
         Shexj(reason) => "shex-json" { "reason" => Text(reason) },
-        Import { iri, cause } => "shex-import" { "iri" => Iri(iri), "cause" => Cause(&**cause) },
+        Import { iri, cause } => "shex-import" { "iri" => Identifier(iri), "cause" => Cause(&**cause) },
         ImportConflict(label) => "shex-import-conflict" { "label" => Text(label) },
         UnknownShape(selector) => "shex-unknown-shape" { "selector" => Text(selector) },
     }
@@ -370,8 +370,8 @@ pub enum ValidationError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ValidationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ValidationError {
+    thin_rust_error::error_visit! {
         ShapeMap(cause) => "shex-xpath-shape-map" { "cause" => Cause(cause) },
         Regex(cause) => "shex-xpath-regex" { "cause" => Cause(cause) },
         MatcherStorage(cause) => "shex-matcher-storage" { "cause" => Cause(cause) },
@@ -379,7 +379,7 @@ impl purrdf_hash::error::StructuredError for ValidationError {
     }
 }
 
-purrdf_lex::variant_from!(ValidationError {
+thin_rust_error::variant_from!(ValidationError {
     ShapeMap(ShexError), Regex(purrdf_core::xsd_regex::xpath::Error),
     MatcherStorage(purrdf_lex::allocation::StorageError)
 });

@@ -68,10 +68,10 @@ impl std::fmt::Display for TransferFailure {
         }
     }
 }
-purrdf_hash::error_sources!(TransferFailure, patterns Self::Utf8(cause)=>cause, Self::Hex(cause)=>cause, Self::Storage(cause)=>cause,);
+thin_rust_error::error_sources!(TransferFailure, patterns Self::Utf8(cause)=>cause, Self::Hex(cause)=>cause, Self::Storage(cause)=>cause,);
 
-impl purrdf_hash::error::StructuredError for TransferFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TransferFailure {
+    thin_rust_error::error_visit! {
         Null=>"mime-transfer-nul"{},
         HighByte(byte)=>"mime-transfer-high-byte"{"byte"=>Unsigned(u128::from(*byte))},
         BareLf=>"mime-transfer-bare-lf"{},
@@ -152,12 +152,12 @@ pub enum MimeError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for MimeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MimeError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "mime-storage" { "cause" => Cause(cause) },
         Iri(cause) => "mime-iri" { "cause" => Cause(cause) },
         EmptyProfile => "mime-profile-empty" {},
-        Namespace(base) => "mime-profile-namespace" {"base"=>Iri(base)},
+        Namespace(base) => "mime-profile-namespace" {"base"=>Identifier(base)},
         UnknownTerm(local) => "mime-profile-term" {"local"=>Text(local)},
         Limit { resource, limit,actual } => "mime-limit" {"actual"=>Unsigned(u128::from(*actual)), "resource" => Code(resource), "limit" => Unsigned(u128::from(*limit)) },
         ProfileMismatch {expected,actual} => "mime-profile-mismatch" {"expected"=>Record(expected),"actual"=>Record(actual)},
@@ -213,7 +213,7 @@ impl std::error::Error for MimeError {
     }
 }
 
-purrdf_lex::variant_from!(MimeError {
+thin_rust_error::variant_from!(MimeError {
     Storage(purrdf_lex::allocation::StorageError), Iri(IriError), Emit(EmitError), Cover(ReconstructError), Rdf(RdfDiagnostic)
 });
 

@@ -31,8 +31,8 @@ pub struct Params {
     ef_search: usize,
 }
 
-impl purrdf_hash::error::StructuredError for Params {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Params {
+    thin_rust_error::error_visit! {
         @record self { m, m0, ef_construction, ef_search } => "hnsw-parameters" {
             "m" => Unsigned(self.m as u128), "m0" => Unsigned(self.m0 as u128),
             "ef_construction" => Unsigned(self.ef_construction as u128), "ef_search" => Unsigned(self.ef_search as u128),
@@ -343,11 +343,11 @@ mod tests {
         let fields = purrdf_testkit::error_capture::Capture::read(&error);
         assert!(matches!(
             fields.field("value"),
-            purrdf_hash::error::ErrorValue::Unsigned(8)
+            thin_rust_error::ErrorValue::Unsigned(8)
         ));
         assert!(matches!(
             fields.field("minimum"),
-            purrdf_hash::error::ErrorValue::Unsigned(16)
+            thin_rust_error::ErrorValue::Unsigned(16)
         ));
         assert!(matches!(
             error,

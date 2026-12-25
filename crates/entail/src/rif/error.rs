@@ -17,8 +17,8 @@ pub enum RifVariableError {
     Undeclared(String),
 }
 
-impl purrdf_hash::error::StructuredError for RifVariableError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RifVariableError {
+    thin_rust_error::error_visit! {
         GroundFact(name) => "rif-ground-fact-variable" { "name" => Text(name) },
         UnboundHead(name) => "rif-unbound-head-variable" { "name" => Text(name) },
         Unquantified(name) => "rif-unquantified-variable" { "name" => Text(name) },

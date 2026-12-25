@@ -13,8 +13,8 @@
 
 use std::hint::black_box;
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_core::{EmbeddingView, verify_embedding};
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[allow(
     dead_code,

@@ -220,8 +220,8 @@ pub enum ProfileReason {
     StreamWithoutLayout,
 }
 
-impl purrdf_hash::error::StructuredError for ProfileReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProfileReason {
+    thin_rust_error::error_visit! {
         SignatureRequired => "gts-profile-signature-required" {},
         SignatureInvalid { count } => "gts-profile-signature-invalid" { "count" => Unsigned(*count as u128) },
         SignatureUnverified { count } => "gts-profile-signature-unverified" { "count" => Unsigned(*count as u128) },
@@ -229,10 +229,10 @@ impl purrdf_hash::error::StructuredError for ProfileReason {
         SignerTrustNotEvaluated => "gts-profile-signer-trust-not-evaluated" {},
         HeadCommitmentRequired => "gts-profile-head-commitment-required" {},
         RecipientKidPublic { pattern, kid } => "gts-profile-recipient-kid-public" { "pattern" => Text(pattern), "kid" => Text(kid) },
-        RecipientKidMissing { actual, recipient } => "gts-profile-recipient-kid-missing" { "actual" => Value(actual.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))), "recipient" => Record(recipient) },
-        VocabularyUndeclared { vocabulary } => "gts-profile-vocabulary-undeclared" { "vocabulary" => Iri(vocabulary) },
-        VocabularyUnused { vocabulary } => "gts-profile-vocabulary-unused" { "vocabulary" => Iri(vocabulary) },
-        StreamWithoutLayout => "gts-profile-stream-without-layout" { "vocabulary" => Iri(STREAM_NS), "layout" => Code("streamable") },
+        RecipientKidMissing { actual, recipient } => "gts-profile-recipient-kid-missing" { "actual" => Value(actual.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))), "recipient" => Record(recipient) },
+        VocabularyUndeclared { vocabulary } => "gts-profile-vocabulary-undeclared" { "vocabulary" => Identifier(vocabulary) },
+        VocabularyUnused { vocabulary } => "gts-profile-vocabulary-unused" { "vocabulary" => Identifier(vocabulary) },
+        StreamWithoutLayout => "gts-profile-stream-without-layout" { "vocabulary" => Identifier(STREAM_NS), "layout" => Code("streamable") },
     }
 }
 
@@ -276,13 +276,13 @@ impl PartialEq for ProfileFinding {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProfileFinding {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProfileFinding {
+    thin_rust_error::error_visit! {
         @record self { code, severity, detail, reason, profile, segment_index } => "gts-profile-finding" {
             "code" => Code(&self.code), "severity" => Code(self.severity.as_str()), "detail" => Text(&self.detail),
             "reason" => Record(&self.reason),
-            "profile" => Value(self.profile.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
-            "segment_index" => Value(self.segment_index.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value))))
+            "profile" => Value(self.profile.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
+            "segment_index" => Value(self.segment_index.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value))))
         }
     }
 }

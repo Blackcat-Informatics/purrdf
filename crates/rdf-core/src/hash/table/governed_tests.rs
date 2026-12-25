@@ -72,7 +72,7 @@ fn probes_without_fingerprint_matches_stop_and_tombstones_remain_reusable() {
         .unwrap_err();
     assert_eq!(failed.value, 91);
     assert_eq!(failed.cause, ControlledError::Control(41usize));
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     let fields = purrdf_testkit::error_capture::Capture::read(&failed);
     assert!(matches!(
         fields.child("value").field("value"),
@@ -88,7 +88,7 @@ fn probes_without_fingerprint_matches_stop_and_tombstones_remain_reusable() {
 
 #[test]
 fn occupied_inspection_preserves_both_values_and_the_held_entry() {
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     let mut map = super::HashMap::new();
     map.try_insert(7u32, 10u32).unwrap();
     let refusal = map.try_insert(7, 11).unwrap_err();

@@ -142,15 +142,15 @@ pub enum OwnedTermFoldError<E> {
     Storage(purrdf_lex::allocation::StorageError),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for OwnedTermFoldError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Visitor(cause) => "owned-term-fold-visitor" { "cause" => Cause(cause) },
         Storage(cause) => "owned-term-fold-storage" { "cause" => Cause(cause) },
     }
 }
-purrdf_lex::variant_from!(impl<E> OwnedTermFoldError<E> { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(impl<E> OwnedTermFoldError<E> { Storage(purrdf_lex::allocation::StorageError) });
 impl<E: fmt::Display> fmt::Display for OwnedTermFoldError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

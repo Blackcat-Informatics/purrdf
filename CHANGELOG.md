@@ -8,6 +8,43 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ## [Unreleased]
 
+## [6.0.0]
+
+### Removed
+
+- The crate `purrdf-alloc-probe` and the error inspection of `purrdf-hash`
+  leave the suite. The published crates
+  [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe) and
+  [`thin-rust-error`](https://crates.io/crates/thin-rust-error) hold the same
+  code, and PurRDF re-exports neither. Migration: depend on the new crate and
+  change the path.
+
+  | Removed | Use |
+  |---|---|
+  | crate `purrdf-alloc-probe` | crate `thin-rust-alloc-probe` |
+  | `purrdf_alloc_probe::report_peak`, which printed | `thin_rust_alloc_probe::peak_report`, which returns the `String` |
+  | every other item of `purrdf_alloc_probe` | the same name in `thin_rust_alloc_probe` |
+  | module `purrdf_hash::error` | crate `thin_rust_error`, same item names |
+  | modules `purrdf_lex::error`, `purrdf_model::error`, `purrdf::error` and `purrdf::model::error` | crate `thin_rust_error`, same item names |
+  | `purrdf_hash::error_visit!` and `purrdf_hash::error_sources!` | `thin_rust_error::error_visit!` and `thin_rust_error::error_sources!` |
+  | `purrdf_lex::variant_from!` | `thin_rust_error::variant_from!` |
+
+### Changed
+
+- `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri` is
+  `ErrorValue::Identifier`. Every PurRDF error reports the same codes and
+  field names. In the native-cause JSON of `purrdf-validate` and the
+  native-cause fields of the Python package, the kind tag `"term"` is
+  `"record"` and the kind tag `"iri"` is `"identifier"`. Migration: match the
+  new variants and tags.
+- `ErrorVisitor` has the method `is_stopped`, which returns `false` unless a
+  visitor defines it. `error_visit!` and `visit_list` stop before the next
+  field or entry once it returns `true`.
+- `purrdf_lex::message_error!` expands to paths in `thin_rust_error`.
+  Migration: a crate that calls the macro depends on `thin-rust-error`.
+- `purrdf-hash` depends on `thin-rust-error`, which has no dependency, and on
+  nothing else. `purrdf-events` depends on `thin-rust-error` in its place.
+
 ### Added
 
 - The loss registry lists the `itp` archive codec and the exports of a logical

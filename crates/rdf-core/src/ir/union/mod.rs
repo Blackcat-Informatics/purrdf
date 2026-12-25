@@ -15,11 +15,11 @@ use crate::{
     RdfStoreCapabilities, ScopeBinding, TermGuard, TermRef, TermValue, ViewLimits,
     ViewOperationStatus, ViewStats, ViewTermId, ViewWork, WorkspaceReservation,
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{Admission, Memory, OrderedTable, StorageError};
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Mutex, atomic::AtomicUsize};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// The original failing source, or a native union construction/read refusal.
 #[derive(Clone, Debug)]
@@ -98,7 +98,7 @@ impl<L: std::error::Error + 'static, R: std::error::Error + 'static> std::error:
         }
     }
 }
-purrdf_lex::variant_from!(impl <L, R> UnionError<L, R> { Storage(StorageError) });
+thin_rust_error::variant_from!(impl <L, R> UnionError<L, R> { Storage(StorageError) });
 
 impl<L, R> UnionError<L, R> {
     fn visit_with<'error>(

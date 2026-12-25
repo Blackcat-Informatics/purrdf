@@ -111,8 +111,8 @@ pub enum SparqlResultsFormat {
     Tsv,
 }
 
-impl purrdf_hash::error::StructuredError for SparqlResultsFormat {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SparqlResultsFormat {
+    thin_rust_error::error_visit! {
         Json => "sparql-results-format-json" {},
         Xml => "sparql-results-format-xml" {},
         Csv => "sparql-results-format-csv" {},
@@ -152,10 +152,10 @@ impl std::fmt::Display for ResultsFormatError {
     }
 }
 
-purrdf_hash::error_sources!(ResultsFormatError,patterns Self::Storage(cause)=>cause,);
+thin_rust_error::error_sources!(ResultsFormatError,patterns Self::Storage(cause)=>cause,);
 
-impl purrdf_hash::error::StructuredError for ResultsFormatError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ResultsFormatError {
+    thin_rust_error::error_visit! {
         Unknown(token) => "sparql-results-unknown-format" { "token" => Text(token) },
         NoReader {token,format} => "sparql-results-no-reader" { "token" => Text(token), "format" => Record(format) },
         Storage(cause) => "sparql-results-format-storage" { "cause" => Cause(cause) },

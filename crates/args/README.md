@@ -11,7 +11,7 @@ walk over the arguments, the `--help` and `--version` text, the legal values lis
 usage error and the typed command a `Node` builds from the parsed values.
 
 Parsing takes arguments as `&[OsString]` from the caller. It reads no environment variable,
-no file and no terminal, and has no dependencies, so it builds for
+no file and no terminal, and has one dependency, the dependency-free [`thin-rust-error`](https://crates.io/crates/thin-rust-error), so it builds for
 `wasm32-unknown-unknown`. A refusal is an `Outcome::Usage` carrying the complete diagnostic;
 the caller decides where to write it and which status to exit with.
 

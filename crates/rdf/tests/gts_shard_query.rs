@@ -712,7 +712,7 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
                 assert_eq!(missing[0].interval.lower, ShardBound::Key([1, 7, 12, 5]));
                 let publication = missing[0].publication.unwrap();
                 let record = &details.records("entries")[0];
-                use purrdf_hash::error::ErrorValue;
+                use thin_rust_error::ErrorValue;
                 assert!(
                     matches!(record.field("publication"), ErrorValue::Bytes(pin) if pin == publication)
                 );

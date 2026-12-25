@@ -578,8 +578,8 @@ impl std::error::Error for Failure {
         }
     }
 }
-purrdf_lex::variant_from!(Failure { Codec(word_id::Error), Hex(hex::HexError), Io(io::Error), Allocation(std::collections::TryReserveError) });
-purrdf_lex::variant_from!(Failure { Alias(purrdf_core::content_alias::Error), Prefix(purrdf_core::content_prefix::Error), Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(Failure { Codec(word_id::Error), Hex(hex::HexError), Io(io::Error), Allocation(std::collections::TryReserveError) });
+thin_rust_error::variant_from!(Failure { Alias(purrdf_core::content_alias::Error), Prefix(purrdf_core::content_prefix::Error), Storage(purrdf_lex::allocation::StorageError) });
 
 fn digest(input: &[u8], format: Format) -> Result<Digest32, Failure> {
     match format {
@@ -981,8 +981,8 @@ fn read_record(
     Ok(true)
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Alias(cause) => "word-id-alias" { "cause" => Cause(cause) },
         Prefix(cause) => "word-id-prefix" { "cause" => Cause(cause) },
         Storage(cause) => "word-id-storage" { "cause" => Cause(cause) },

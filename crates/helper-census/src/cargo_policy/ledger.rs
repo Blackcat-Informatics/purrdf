@@ -736,6 +736,13 @@ pub(super) fn failures(
     let packages = packages(&document)?;
     let mut homes = resolver(facts)?;
     let mut found = ledger_failures(&packages, facts, &mut |path| homes.resolves(path))?;
+    let foundation = match super::layers::load(evidence)? {
+        Ok(layers) => layers.foundation,
+        Err(failure) => {
+            found.push(failure);
+            return Ok((found, packages.len()));
+        }
+    };
     let helpers = evidence.toml("helpers-ledger.toml")?;
     let jobs: &[Value] = match helpers.get("job") {
         Some(Value::Array(jobs)) => jobs,
@@ -743,6 +750,14 @@ pub(super) fn failures(
     };
     for job in jobs {
         let Value::Table(job) = job else { continue };
+        if let Some(Value::Str(package)) = job.get("home_package") {
+            if !foundation.contains(package) || !facts.versions.contains_key(package) {
+                found.push(format!(
+                    "FAIL: the helpers-ledger home_package `{package}` is not a resolved `foundation` package of layers.toml"
+                ));
+            }
+            continue;
+        }
         let entries = match job.get("entry_points") {
             Some(Value::Array(entries)) => entries.as_slice(),
             _ => &[],

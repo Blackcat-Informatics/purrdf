@@ -4,7 +4,7 @@
 //! Original nested-file admission and decode findings.
 
 use crate::{codec::CodecError, model::Diagnostic};
-use purrdf_hash::error::ErrorValue;
+use thin_rust_error::ErrorValue;
 
 #[derive(Debug)]
 pub(super) enum NestedError {
@@ -19,7 +19,7 @@ pub(super) enum NestedError {
     },
     DecodeStream {
         digest: String,
-        cause: purrdf_hash::error::IoFailure,
+        cause: thin_rust_error::IoFailure,
     },
     DecodedSize {
         digest: String,
@@ -64,8 +64,8 @@ purrdf_lex::error_source!(NestedError => {
     Self::DecodeStream { cause, .. } => cause,
 });
 
-impl purrdf_hash::error::StructuredError for NestedError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NestedError {
+    thin_rust_error::error_visit! {
         Depth { digest, depth, limit } => "gts-nested-depth" { "digest" => Text(digest), "depth" => Unsigned(*depth as u128), "limit" => Unsigned(*limit as u128) },
         Decode { digest, cause } => "gts-nested-decode" { "digest" => Text(digest), "cause" => Cause(cause) },
         DecodeStream { digest, cause } => "gts-nested-decode-stream" { "digest" => Text(digest), "cause" => Cause(cause) },

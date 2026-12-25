@@ -10,7 +10,6 @@ use purrdf_core::{
     RdfTextDirection, RecordKind, TermId, TermRef, TermValue,
     term_fixture::{ProbeFault, RowBudget},
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_iri::vocab::rdf;
 use purrdf_model::Describe;
 use purrdf_rdf::{
@@ -24,6 +23,7 @@ use purrdf_rdf::{
 };
 use purrdf_testkit::error_capture::Capture;
 use purrdf_xsd::XsdDatatype;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 const BASE: &str = "https://example.org/";
 const A: &str = "https://example.org/a";

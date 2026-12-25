@@ -254,9 +254,9 @@ enum WalkError {
     Shape(ShapesError),
     Product(ShapesProductError),
 }
-purrdf_lex::variant_from!(WalkError { Product(ShapesProductError) });
-purrdf_lex::variant_from!(WalkError { Shape(PreparationRefusal) via ShapesError::from });
-purrdf_lex::variant_from!(WalkError { Shape(StorageError) via ShapesError::Storage });
+thin_rust_error::variant_from!(WalkError { Product(ShapesProductError) });
+thin_rust_error::variant_from!(WalkError { Shape(PreparationRefusal) via ShapesError::from });
+thin_rust_error::variant_from!(WalkError { Shape(StorageError) via ShapesError::Storage });
 impl WalkError {
     fn into_shape(self) -> ShapesError {
         match self {

@@ -5,8 +5,8 @@
 
 use super::FileEntryKind;
 use core::fmt;
-use purrdf_hash::error::{ErrorValue, IoFailure};
 use std::path::PathBuf;
+use thin_rust_error::{ErrorValue, IoFailure};
 
 /// A filesystem input or extraction policy refused the original request.
 #[derive(Debug)]
@@ -325,8 +325,8 @@ purrdf_lex::error_source!(FsRefusal => {
     Self::HardLinkIo { cause, .. } => cause,
 });
 
-impl purrdf_hash::error::StructuredError for FsRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FsRefusal {
+    thin_rust_error::error_visit! {
         NonUtf8Path { path } => "gts-files-non-utf8-path" { "path" => Bytes(path.as_os_str().as_encoded_bytes()) },
         Symlink { path } => "gts-files-source-symlink" { "path" => Bytes(path.as_os_str().as_encoded_bytes()) },
         InvalidSourceName { path } => "gts-files-invalid-source-name" { "path" => Bytes(path.as_os_str().as_encoded_bytes()) },

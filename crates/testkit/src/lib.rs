@@ -57,7 +57,7 @@
 //!   hexadecimal code point field, a code point sequence, and `UnicodeData.txt`
 //!   with its ranges expanded.
 //!
-//! Its one first-party dependency is `purrdf-hash`, the zero-dependency root,
+//! Its one first-party dependency is `purrdf-hash`, the root of the crate graph,
 //! whose own tests and benches do not use this crate; `layers.toml` allows no
 //! other. Every crate in the workspace may take this one as a dev-dependency,
 //! so any further first-party edge from here would close a cycle through that

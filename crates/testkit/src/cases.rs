@@ -61,7 +61,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use purrdf_hash::error::{ErrorValue, IoFailure, StructuredError};
+use thin_rust_error::{ErrorValue, IoFailure, StructuredError};
 
 use crate::vectors::{self, Recorder, VectorError, VectorFile};
 
@@ -333,7 +333,7 @@ impl std::error::Error for RecordError {
 }
 
 impl StructuredError for RecordError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Field(error) => "case-record-field" { "cause" => Cause(error) },
         FieldCount { kind, expected, found } => "case-record-field-count" {
             "kind" => Code(kind),
@@ -1082,7 +1082,7 @@ impl fmt::Display for Finding {
 }
 
 impl StructuredError for Finding {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         DoubleCount { slice, id } => "case-double-count" {
             "slice" => Text(slice),
             "id" => Text(id),

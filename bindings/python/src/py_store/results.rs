@@ -204,9 +204,9 @@ struct ResultsRefusal<'a> {
     ask: &'a crate::sparql::Error,
 }
 
-impl purrdf_lex::error::StructuredError for ResultsRefusal<'_> {
-    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_lex::error::ErrorVisitor<'a>) {
-        use purrdf_lex::error::ErrorValue;
+impl thin_rust_error::StructuredError for ResultsRefusal<'_> {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("sparql-results-no-matching-form");
         visitor.value(Some("select"), ErrorValue::Cause(self.select));
         visitor.value(Some("ask"), ErrorValue::Cause(self.ask));

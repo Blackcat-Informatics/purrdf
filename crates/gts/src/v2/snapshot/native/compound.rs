@@ -14,7 +14,7 @@ use crate::v2::snapshot::{
     SnapshotError, SnapshotLocation, SnapshotRangeInput, SnapshotRead, SnapshotReader,
 };
 use core::num::NonZeroU64;
-use purrdf_hash::error::{ErrorValue, StructuredError};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 /// A public projection under the P3 law and BLAKE3 state names.
 /// Different physical layouts can serve the same projection.
@@ -134,7 +134,7 @@ pub struct Partition {
 }
 
 impl StructuredError for Partition {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { interval, publication, manifest } => "gts-partition" {
             "interval" => Record(&self.interval),
             "publication" => Bytes(&self.publication),
@@ -144,7 +144,7 @@ impl StructuredError for Partition {
 }
 
 impl StructuredError for super::NativeTermKey<'_> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Iri(text) => "gts-key-iri" { "iri" => Text(text) },
         Literal(text, form, qualifier) => "gts-key-literal" {
             "lexical" => Text(text), "form" => Unsigned(*form as u128), "qualifier" => Text(qualifier)
@@ -158,7 +158,7 @@ impl StructuredError for super::NativeTermKey<'_> {
 }
 
 impl StructuredError for Slot<'_> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Term(rank) => "gts-slot-rank" { "rank" => Unsigned(u128::from(rank.get())) },
         Key(key) => "gts-slot-key" { "key" => Record(key) },
         Variable(name) => "gts-slot-variable" { "name" => Text(name) },
@@ -167,7 +167,7 @@ impl StructuredError for Slot<'_> {
 }
 
 impl StructuredError for Request<'_> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { step, slots, members, reused, shared_incomplete } => "gts-consultation-request" {
             "step" => Unsigned(self.step as u128),
             "slots" => List(self.slots.iter().map(|s| ErrorValue::Record(s))),
@@ -449,7 +449,7 @@ pub enum Refusal {
     Evaluation(SnapshotError),
 }
 
-purrdf_lex::variant_from!(Refusal { Evaluation(SnapshotError) });
+thin_rust_error::variant_from!(Refusal { Evaluation(SnapshotError) });
 
 impl core::fmt::Display for Refusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -472,7 +472,7 @@ purrdf_lex::error_source!(Refusal => {
 });
 
 impl StructuredError for Refusal {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Binding => "gts-snapshot-query-binding" {},
         Unsupported(index) => "gts-snapshot-query-order" { "scan" => Unsigned(*index as u128) },
         Failed(index, cause) => "gts-snapshot-query-scan" {
@@ -513,7 +513,7 @@ impl std::error::Error for ShardFailure {
 }
 
 impl StructuredError for ShardFailure {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {cause, reads} => "gts-snapshot-query-physical" {
             "cause" => Cause(&self.cause),
             "reads" => List(self.reads.iter().map(|read| ErrorValue::Record(read)))
@@ -1022,7 +1022,7 @@ pub struct ShardScanEvidence {
 }
 
 impl StructuredError for ShardScanEvidence {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { started, rows, reused, ordered } => "gts-shard-query-scans" {
             "started" => Unsigned(u128::from(self.started)),
             "rows" => Unsigned(u128::from(self.rows)),
@@ -1195,7 +1195,7 @@ pub fn evaluate_shards<'a, 'p, R: SnapshotRangeInput, T: SnapshotRangeInput>(
 }
 
 impl StructuredError for Witness<'_> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { values, proof } => "gts-solution" {
             "variables" => List(self.values.iter().map(|(name, _)| ErrorValue::Text(name))),
             "ranks" => List(self.values.iter().map(|(_, rank)| ErrorValue::Unsigned(u128::from(rank.get())))),
@@ -1205,7 +1205,7 @@ impl StructuredError for Witness<'_> {
 }
 
 impl StructuredError for Scan {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Domain(proof) => "gts-domain-exclusion" {
             "complete" => Boolean(true),
             "kind" => Unsigned(u128::from(proof.entry.kind)),
@@ -1237,7 +1237,7 @@ impl StructuredError for Scan {
 }
 
 impl StructuredError for Solutions<'_> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { rows, undecided, complete, deciding, scans, candidate_pairs, requests, reads, manifest } => "gts-solution-bag" {
             "complete" => Boolean(self.complete),
             "rows" => List(self.rows.iter().map(|r| ErrorValue::Record(r))),

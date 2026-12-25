@@ -254,11 +254,11 @@ pub struct SearchWork {
     events: [u64; 6],
 }
 
-impl purrdf_hash::error::StructuredError for SearchWork {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SearchWork {
+    thin_rust_error::error_visit! {
         @record self { total, events } => "canonical-search-work" {
             "total" => Unsigned(u128::from(self.total)),
-            "events" => List(self.events.iter().map(|count| purrdf_hash::error::ErrorValue::Unsigned(u128::from(*count)))),
+            "events" => List(self.events.iter().map(|count| thin_rust_error::ErrorValue::Unsigned(u128::from(*count)))),
         }
     }
 }
@@ -288,8 +288,8 @@ pub enum SearchRefusal {
     CounterCapacity,
 }
 
-impl purrdf_hash::error::StructuredError for SearchRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SearchRefusal {
+    thin_rust_error::error_visit! {
         Limit => "canonical-search-limit" {},
         Stopped => "canonical-search-stopped" {},
         CounterCapacity => "canonical-search-counter-capacity" {},

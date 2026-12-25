@@ -131,8 +131,8 @@ impl core::fmt::Display for Sign1Error {
 }
 purrdf_lex::error_source!(Sign1Error { Composite });
 
-impl purrdf_hash::error::StructuredError for Sign1Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Sign1Error {
+    thin_rust_error::error_visit! {
         Malformed => "gts-sign1-malformed" {},
         UnsupportedAlgorithm => "gts-sign1-unsupported-algorithm" {},
         NonCanonicalProtectedHeader => "gts-sign1-noncanonical-protected-header" {},

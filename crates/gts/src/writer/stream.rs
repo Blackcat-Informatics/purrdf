@@ -6,9 +6,9 @@
 use core::fmt;
 use std::io::Read;
 
-use purrdf_hash::error::IoFailure;
 use purrdf_lex::cbor::head::{BYTES, MAP, head_len, push_head, write_text};
 use purrdf_lex::cbor::{Value, write_canonical_map};
+use thin_rust_error::IoFailure;
 
 use super::{
     FrameEncoder, FrameError, FrameOptions, ID_LEN, Infallible, WriterError, WriterOptions,
@@ -108,8 +108,8 @@ impl fmt::Display for PayloadError {
 
 purrdf_lex::error_source!(PayloadError { Read });
 
-impl purrdf_hash::error::StructuredError for PayloadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PayloadError {
+    thin_rust_error::error_visit! {
         Read(cause) => "gts-stream-payload-read" { "cause" => Cause(cause) },
         Length { declared, observed } => "gts-stream-payload-length" {
             "declared" => ByteCount(u128::from(*declared)),
@@ -174,10 +174,8 @@ impl<E: std::error::Error + 'static> std::error::Error for StreamError<E> {
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for StreamError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for StreamError<E> {
+    thin_rust_error::error_visit! {
         Frame(cause) => "gts-stream-frame" { "cause" => Cause(cause) },
         Payload(cause) => "gts-stream-payload" { "cause" => Cause(cause) },
         Sink { acknowledged_bytes, attempted_bytes, cause } => "gts-stream-sink" {

@@ -16,8 +16,8 @@ use purrdf_gts::v2::snapshot::{
     SnapshotTraffic,
 };
 use purrdf_gts::v2::{ReadGraph, ReadLimits, read_with_limits};
-use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::Shared;
+use thin_rust_error::NativeError;
 
 use super::{
     ShardDatasetView, ShardPageMode, ShardQueryError, ShardQueryLimits, ShardScans,

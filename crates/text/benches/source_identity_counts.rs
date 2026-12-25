@@ -29,9 +29,9 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, TermFactory, TermValue};
 use purrdf_text::{Analyzer, GraphSelector, SurfaceIndex, TextIndex, TextIndexConfig};
+use thin_rust_alloc_probe::CountingAllocator;
 
 use purrdf_testkit::bench::counter::{CountRows, CountWork, run_count_rows};
 
@@ -168,5 +168,9 @@ const SPEC: CountRows<'static> = CountRows {
 };
 
 fn main() {
-    run_count_rows(&SPEC, &prepare, &purrdf_alloc_probe::whole_process_report);
+    run_count_rows(
+        &SPEC,
+        &prepare,
+        &thin_rust_alloc_probe::whole_process_report,
+    );
 }

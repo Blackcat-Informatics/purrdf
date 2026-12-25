@@ -1054,7 +1054,7 @@ mod tests {
         // Three dense integer columns and one null bitmap must not retain an
         // eleven-cell row allocation for every admitted quad.
         let rows = 16_384;
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let bytes = write_rows(
             Table::Quads,
             (0..rows).map(|id| {

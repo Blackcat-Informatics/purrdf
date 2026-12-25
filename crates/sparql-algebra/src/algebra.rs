@@ -2440,14 +2440,14 @@ impl std::error::Error for AggregateExpressionError {
     }
 }
 
-purrdf_lex::variant_from!(AggregateExpressionError {
+thin_rust_error::variant_from!(AggregateExpressionError {
     Arity(AggregateArityError),
     Scalarval(AggregateScalarvalError),
     OrderBy(AggregateOrderByError),
 });
 
-impl purrdf_hash::error::StructuredError for AggregateExpressionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AggregateExpressionError {
+    thin_rust_error::error_visit! {
         Arity(error) => "sparql-aggregate-arity" { "cause" => Cause(error) },
         Scalarval(error) => "sparql-aggregate-scalarval" { "cause" => Cause(error) },
         OrderBy(error) => "sparql-aggregate-order-by" { "cause" => Cause(error) },
@@ -2506,8 +2506,8 @@ impl core::fmt::Display for AggregateArityError {
 
 impl std::error::Error for AggregateArityError {}
 
-impl purrdf_hash::error::StructuredError for AggregateArityError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AggregateArityError {
+    thin_rust_error::error_visit! {
         @record self { function, supplied } => "sparql-aggregate-arity-fields" {
             "function" => Record(&self.function), "supplied" => Unsigned(self.supplied as u128),
         }
@@ -2547,8 +2547,8 @@ impl core::fmt::Display for AggregateOrderByError {
 
 impl std::error::Error for AggregateOrderByError {}
 
-impl purrdf_hash::error::StructuredError for AggregateOrderByError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AggregateOrderByError {
+    thin_rust_error::error_visit! {
         @record self { function } => "sparql-aggregate-order-by-fields" {
             "function" => Record(&self.function),
         }
@@ -2592,8 +2592,8 @@ impl core::fmt::Display for AggregateScalarvalError {
 
 impl std::error::Error for AggregateScalarvalError {}
 
-impl purrdf_hash::error::StructuredError for AggregateScalarvalError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AggregateScalarvalError {
+    thin_rust_error::error_visit! {
         @record self { function, key } => "sparql-aggregate-scalarval-fields" {
             "function" => Record(&self.function), "key" => Text(&self.key),
         }
@@ -2705,8 +2705,8 @@ pub enum AggregateFunction {
     Custom(NamedNode),
 }
 
-impl purrdf_hash::error::StructuredError for AggregateFunction {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AggregateFunction {
+    thin_rust_error::error_visit! {
         Count => "sparql-aggregate-count" {},
         Sum => "sparql-aggregate-sum" {},
         Avg => "sparql-aggregate-avg" {},
@@ -2715,7 +2715,7 @@ impl purrdf_hash::error::StructuredError for AggregateFunction {
         Sample => "sparql-aggregate-sample" {},
         GroupConcat => "sparql-aggregate-group-concat" {},
         Fold => "sparql-aggregate-fold" {},
-        Custom(iri) => "sparql-aggregate-custom" { "iri" => Iri(iri.as_str()) },
+        Custom(iri) => "sparql-aggregate-custom" { "iri" => Identifier(iri.as_str()) },
     }
 }
 

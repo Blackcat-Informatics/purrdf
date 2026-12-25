@@ -84,12 +84,12 @@ impl std::error::Error for ContentError {
     }
 }
 
-purrdf_lex::variant_from!(ContentError { Malformed(WireError) });
+thin_rust_error::variant_from!(ContentError { Malformed(WireError) });
 
-purrdf_lex::variant_from!(ContentError { Resource(TryReserveError) });
+thin_rust_error::variant_from!(ContentError { Resource(TryReserveError) });
 
-impl purrdf_hash::error::StructuredError for ContentError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContentError {
+    thin_rust_error::error_visit! {
         Malformed(cause) => "gts-v2-terms-malformed" { "cause" => Cause(cause) },
         UnknownEnumeration { code, offset } => "gts-v2-terms-unknown-enumeration" {
             "code" => Unsigned(u128::from(*code)),

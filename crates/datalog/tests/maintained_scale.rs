@@ -15,7 +15,8 @@ use purrdf_hash::hex::Digest32;
 use purrdf_lex::allocation::Resident;
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 fn one_fact_updates_visit_only_the_affected_star_paths() {
     let atom = |s: &str, p: &str, o: &str| {
@@ -79,7 +80,7 @@ fn one_fact_updates_visit_only_the_affected_star_paths() {
         let mut work = Vec::new();
         for (position, (row, weight)) in [(insert, 1), (remove, -1)].into_iter().enumerate() {
             let before = model.budget().join_steps();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let batch = ChangeBatch::new(position as u64, [(row, weight)], Resident).unwrap();
             model.apply(batch).unwrap();
             assert!(matches!(
@@ -176,7 +177,7 @@ fn repeated_retractions_release_row_metadata_without_reusing_coordinates() {
         cycle(&mut model);
     }
     for block in 0..4 {
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for _ in 0..1024 {
             cycle(&mut model);
         }
@@ -246,7 +247,7 @@ fn hot_partition_compaction_retains_large_original_buffers_across_work_refusal()
                 .unwrap();
             if offset == 63 {
                 final_row = Some(row);
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let mut limit = if paused { 0 } else { u128::MAX };
                 let mut cuts = 0;
                 loop {

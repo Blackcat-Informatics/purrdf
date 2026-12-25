@@ -4591,8 +4591,8 @@ enum ProfileError {
     Timeout(u64),
 }
 
-impl purrdf_hash::error::StructuredError for ProfileError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProfileError {
+    thin_rust_error::error_visit! {
         Json(cause)=>"service-profile-json"{"cause"=>Cause(cause)},
         Record(cause)=>"service-profile-record"{"cause"=>Cause(cause)},
         Capability(name)=>"service-profile-unknown-capability"{"name"=>Text(name)},
@@ -4624,7 +4624,7 @@ impl fmt::Display for ProfileError {
         }
     }
 }
-purrdf_hash::error_sources!(ProfileError,patterns Self::Json(cause)=>cause,Self::Record(cause)=>cause,);
+thin_rust_error::error_sources!(ProfileError,patterns Self::Json(cause)=>cause,Self::Record(cause)=>cause,);
 
 /// Retain the header name and location only. Its value may be a credential.
 fn check_header(context: &'static str, name: &str, value: &str) -> Result<(), ProfileError> {
@@ -5078,8 +5078,8 @@ impl QueryEngine {
 #[cfg(all(test, target_arch = "wasm32"))]
 pub use tests::{__purrdf_test_exchange_terminal, __purrdf_test_open_exchange};
 
-impl purrdf_hash::error::StructuredError for OptionsError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OptionsError {
+    thin_rust_error::error_visit! {
         Type(message)=>"options"{"message"=>Message(message),"type_error"=>Boolean(true)},
         Refused(message)=>"options"{"message"=>Message(message),"type_error"=>Boolean(false)},
         Negative(cause)=>"options-negative-ceiling"{"cause"=>Cause(cause)},
@@ -9525,8 +9525,8 @@ _:e shnex:filterShape [ sh:pattern "^(a)\\1$" ] ; shnex:nodes [ shnex:var "focus
 #[cfg(test)]
 mod structured_inspection {
     use super::HostNetworkProfile;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     /// A refused network profile keeps its caller-facing message tagged as a message
     /// and its error class as a Boolean, not as prose; a valid profile succeeds.

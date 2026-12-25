@@ -11,7 +11,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 fn grammar_and_path_boundaries() {
     for (pattern, input, mode, expected) in [
@@ -134,7 +135,7 @@ fn explicit_iri_surfaces_and_zero_execution_allocations() {
             .unwrap()
             .matched
     );
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let mut matched = 0;
     for _ in 0..1000 {
         matched += usize::from(
@@ -169,7 +170,7 @@ impl Admission for Budget {
 
 fn compiled_storage_is_admitted_retained_and_refunded() {
     let state = Rc::new(Cell::new((0, 0)));
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let compiled = CompiledGlob::compile_with_storage(
         "[a-z]?/**/猫*",
         Mode::Path,
@@ -210,7 +211,7 @@ fn compiled_storage_is_admitted_retained_and_refunded() {
         drop(result);
         assert_eq!(state.get().0, 0);
     }
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let invalid = CompiledGlob::compile("[z-a]", Mode::Text);
     let measured = window.close();
     assert!(matches!(invalid, Err(CompileError::Syntax { .. })));
@@ -449,8 +450,8 @@ fn ordered_sets_agree_with_individual_patterns_and_iri_surfaces() {
 
 fn set_refusals_preserve_pattern_index_original_cause_and_exact_limits() {
     use purrdf_glob::{CompiledGlobSet, SetCompileError, SetMatchError};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let invalid = CompiledGlobSet::compile(&["*", "é[z-a]", "[]"], Mode::Text).unwrap_err();
     let native = CompileError::Syntax {
         offset: 3,
@@ -487,7 +488,7 @@ fn set_refusals_preserve_pattern_index_original_cause_and_exact_limits() {
     assert_eq!(report.indices, [0, 1]);
     assert_eq!(report.work, 3);
     let events = Vec::with_capacity(16);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let error = set.match_literal("a", 2, &mut workspace).unwrap_err();
     let inspected = Capture::read_with_buffer(&error, events);
     let measured = window.close();
@@ -576,7 +577,7 @@ fn set_admission_refunds_and_measured_growth_keep_matching_allocation_free() {
     use purrdf_glob::{CompiledGlobSet, SetCompileError};
     let state = Rc::new(Cell::new((0, 0)));
     let patterns = ["**/a[bc]*", "**/a[bc]*", "[z-a]"];
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     assert!(CompiledGlobSet::compile(&patterns, Mode::Path).is_err());
     assert_eq!(
         window.close().allocations,
@@ -584,7 +585,7 @@ fn set_admission_refunds_and_measured_growth_keep_matching_allocation_free() {
         "all validation precedes allocation"
     );
     let patterns = &patterns[..2];
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let set = CompiledGlobSet::compile_with_storage(
         patterns,
         Mode::Path,
@@ -600,7 +601,7 @@ fn set_admission_refunds_and_measured_growth_keep_matching_allocation_free() {
     assert_eq!(usize::try_from(measured.retained_bytes).unwrap(), bytes);
     assert_eq!(usize::try_from(measured.requested_bytes).unwrap(), bytes);
     let mut workspace = [0; 2];
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for _ in 0..1000 {
         assert_eq!(
             set.match_literal("z/abcd", u64::MAX, &mut workspace)
@@ -646,10 +647,10 @@ fn set_admission_refunds_and_measured_growth_keep_matching_allocation_free() {
     for count in [1, 8, 64] {
         let patterns = vec![patterns[0]; count];
         let mut workspace = vec![0; count];
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let set = CompiledGlobSet::compile(&patterns, Mode::Path).unwrap();
         let allocation = window.close();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let report = set
             .match_literal("z/abcd", u64::MAX, &mut workspace)
             .unwrap();
@@ -684,7 +685,7 @@ fn set_admission_refunds_and_measured_growth_keep_matching_allocation_free() {
             })
             .sum();
         let mut workspace = [0; 3];
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let report = set.match_literal(&input, u64::MAX, &mut workspace).unwrap();
         let matching = window.close();
         assert_eq!(report.indices, [0, 2]);

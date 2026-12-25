@@ -96,10 +96,10 @@ pub enum DictionaryValue<I: TermIdentity> {
     Surface(String),
 }
 
-purrdf_lex::variant_from!(impl [I] DictionaryValue<I> where [I: TermIdentity] {
+thin_rust_error::variant_from!(impl [I] DictionaryValue<I> where [I: TermIdentity] {
     Surface(String)
 });
-purrdf_lex::variant_from!(impl [I] DictionaryValue<I> where [I: TermIdentity] {
+thin_rust_error::variant_from!(impl [I] DictionaryValue<I> where [I: TermIdentity] {
     Surface(&str) as ToString::to_string
 });
 
@@ -188,16 +188,14 @@ pub enum DictionaryError<E> {
     Source(E),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for DictionaryError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for DictionaryError<E> {
+    thin_rust_error::error_visit! {
         Storage(cause) => "datalog-dictionary-storage" { "cause" => Cause(cause) },
         Source(cause) => "datalog-dictionary-source" { "cause" => Cause(cause) },
     }
 }
 
-purrdf_lex::variant_from!(impl<E> DictionaryError<E> { Storage(StorageError) });
+thin_rust_error::variant_from!(impl<E> DictionaryError<E> { Storage(StorageError) });
 
 impl<E: fmt::Display> fmt::Display for DictionaryError<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

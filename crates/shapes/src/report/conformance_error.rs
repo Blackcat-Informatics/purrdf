@@ -28,14 +28,14 @@ pub enum ConformanceError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ConformanceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ConformanceError {
+    thin_rust_error::error_visit! {
         EmptySet => "shacl-conformance-empty-set" {},
         InvalidIri { input, cause } => "shacl-conformance-invalid-iri" {
             "input" => Text(input), "cause" => Cause(cause),
         },
         RelativeIri { input } => "shacl-conformance-relative-iri" { "input" => Text(input) },
-        NotIri { value } => "shacl-conformance-not-iri" { "value" => Term(value) },
+        NotIri { value } => "shacl-conformance-not-iri" { "value" => Record(value) },
     }
 }
 
@@ -62,6 +62,6 @@ impl std::fmt::Display for ConformanceError {
     }
 }
 
-purrdf_hash::error_sources!(ConformanceError, patterns
+thin_rust_error::error_sources!(ConformanceError, patterns
     Self::InvalidIri { cause, .. } => cause,
 );

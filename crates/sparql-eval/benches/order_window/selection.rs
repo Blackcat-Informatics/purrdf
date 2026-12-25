@@ -2,10 +2,10 @@
 //! Compare candidate storage and comparison work on the same stable ranks.
 //! Counting runs separately so the timed loop contains no instrumentation.
 
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_testkit::bench::{Bench, Throughput};
 use purrdf_testkit::rng::permute;
 use std::{cell::Cell, cmp::Ordering, collections::BinaryHeap, time::Duration};
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 thread_local! {
     static COMPARISONS: Cell<usize> = const { Cell::new(0) };

@@ -3,10 +3,10 @@
 
 //! The shared whole-import fixture, allocation window and RDF 1.2 oracle.
 
-use purrdf_alloc_probe::{CurrentThreadWindow, Measurement};
 use purrdf_gts::writer::Writer;
 use purrdf_lex::cbor::Value;
 use purrdf_rdf::{GtsBundle, SerializeGraph, import_gts_events, serialize_dataset};
+use thin_rust_alloc_probe::{CurrentThreadWindow, Measurement};
 
 pub(super) fn source(repeats: usize, snapshot: bool) -> Vec<u8> {
     let mut writer = Writer::new("rdf12");

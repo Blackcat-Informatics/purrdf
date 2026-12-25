@@ -49,8 +49,8 @@ impl core::fmt::Display for BatchError {
     }
 }
 impl core::error::Error for BatchError {}
-impl crate::error::StructuredError for BatchError {
-    crate::error_visit! {
+impl thin_rust_error::StructuredError for BatchError {
+    thin_rust_error::error_visit! {
         OutputCount { messages, slots } => "blake3-batch-output-count" {
             "messages" => Unsigned(*messages as u128), "slots" => Unsigned(*slots as u128)
         },

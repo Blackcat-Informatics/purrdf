@@ -41,8 +41,8 @@
 //! caller that wants the interned one asks for it by name.
 
 use purrdf_core::{DatasetView, RdfDataset, TermLookupError, TermValue};
-use purrdf_hash::error::{ErrorVisitor, StructuredError};
 use purrdf_sparql_algebra::Variable;
+use thin_rust_error::{ErrorVisitor, StructuredError};
 
 use crate::eval::EvalCtx;
 use crate::governed::{BudgetExhausted, RelationIdentity};
@@ -141,7 +141,7 @@ impl<E> StructuredError for PointReadError<E> {
 }
 
 impl<E> StructuredError for PointReadFailure<E> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Lookup(cause) => "sparql-point-read-lookup" { "cause" => Cause(cause) },
         Workspace(cause) => "sparql-point-read-workspace" { "cause" => Cause(cause) },
     }

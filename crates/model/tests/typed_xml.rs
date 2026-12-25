@@ -6,7 +6,6 @@
 use std::borrow::Cow;
 use std::error::Error as _;
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_lex::xml::XML_NAMESPACE;
 use purrdf_model::xml::{
     Attribute, Child, Content, Element, Item, Limits, MappingError, Name, Xml,
@@ -16,6 +15,7 @@ use purrdf_model::{
     ReadHint, Scalar, Shape, ValueReader, ValueWriter, VariantShape, decode, encode,
 };
 use purrdf_testkit::error_capture::{Capture, Event as Captured};
+use thin_rust_error::ErrorValue;
 
 const NS: &str = "https://example.org/document";
 const ITEM: Element = Element::Scalar(Name {

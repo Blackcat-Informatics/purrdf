@@ -21,7 +21,7 @@ all-features = true
 workspace = true
 
 [dependencies]
-purrdf-hash.workspace = true
+thin-rust-error.workspace = true
 
 [lib]
 # rlib-only leaf: the one place the workspace runs work on more than one thread.

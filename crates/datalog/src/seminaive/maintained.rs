@@ -478,10 +478,8 @@ impl<E: std::error::Error + 'static> std::error::Error for MaintenanceError<E> {
         }
     }
 }
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for MaintenanceError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for MaintenanceError<E> {
+    thin_rust_error::error_visit! {
         Change(cause) => "datalog-maintenance-input" { "cause" => Cause(cause) },
         InitialIncomplete => "datalog-maintenance-initial-incomplete" {},
         Busy => "datalog-maintenance-busy" {},

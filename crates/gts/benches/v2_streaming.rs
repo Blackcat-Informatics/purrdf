@@ -7,7 +7,6 @@ use std::borrow::Cow;
 use std::io::{self, Read};
 use std::num::NonZeroUsize;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::{
     FileEnd, FrameCompression, Item, Line, LinkState, LiveLine, LiveTerm, PackMember, RdfFold,
     ReadCapacity, ReadFailure, SegmentWriter, Term, TermTableBound, ValueName,
@@ -15,6 +14,7 @@ use purrdf_gts::v2::{
 };
 use purrdf_testkit::bench::sink::CountingSink;
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[path = "../tests/support/forward_recovery.rs"]
 mod forward_recovery_inputs;

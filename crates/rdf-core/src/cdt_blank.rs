@@ -257,20 +257,20 @@ impl std::error::Error for CdtBlankError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CdtBlankError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CdtBlankError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "cdt-blank-storage" { "cause" => Cause(cause) },
         Malformed { datatype, source } => "cdt-blank-malformed" {
-            "datatype" => Iri(datatype), "source" => Cause(source),
+            "datatype" => Identifier(datatype), "source" => Cause(source),
         },
         ScannerDisagreement { scanned, parsed } => "cdt-blank-scanner-disagreement" {
-            "scanned" => List(scanned.iter().map(|label| purrdf_hash::error::ErrorValue::Text(label))),
-            "parsed" => List(parsed.iter().map(|label| purrdf_hash::error::ErrorValue::Text(label))),
+            "scanned" => List(scanned.iter().map(|label| thin_rust_error::ErrorValue::Text(label))),
+            "parsed" => List(parsed.iter().map(|label| thin_rust_error::ErrorValue::Text(label))),
         },
     }
 }
 
-purrdf_lex::variant_from!(CdtBlankError { Storage(StorageError) });
+thin_rust_error::variant_from!(CdtBlankError { Storage(StorageError) });
 
 impl CdtBlankError {
     /// Retained diagnostic payload, excluding parser and scanner scratch.

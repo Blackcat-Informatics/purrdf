@@ -439,8 +439,8 @@ impl Refusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for InputReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InputReason {
+    thin_rust_error::error_visit! {
         Slot => "labelling-input-slot" {},
         Count => "labelling-input-count" {},
         Repeated => "labelling-input-repeated" {},
@@ -448,8 +448,8 @@ impl purrdf_hash::error::StructuredError for InputReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for GraphTerm {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GraphTerm {
+    thin_rust_error::error_visit! {
         Iri => "labelling-term-iri" {},
         Literal => "labelling-term-literal" {},
         Blank => "labelling-term-blank" {},
@@ -457,8 +457,8 @@ impl purrdf_hash::error::StructuredError for GraphTerm {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Quantity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Quantity {
+    thin_rust_error::error_visit! {
         Nodes => "labelling-quantity-nodes" {},
         Lines => "labelling-quantity-lines" {},
         Incidences => "labelling-quantity-incidences" {},
@@ -469,8 +469,8 @@ impl purrdf_hash::error::StructuredError for Quantity {
     }
 }
 
-impl purrdf_hash::error::StructuredError for FailureRecord {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FailureRecord {
+    thin_rust_error::error_visit! {
         @record self { path_position, tied_cell, component_nodes, component_lines }
             => "labelling-failure-record" {
             "path_position" => Unsigned(u128::from(self.path_position)),
@@ -481,19 +481,19 @@ impl purrdf_hash::error::StructuredError for FailureRecord {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Refusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Refusal {
+    thin_rust_error::error_visit! {
         Input { reason } => "labelling-refusal-input" { "reason" => Record(reason) },
         Graph { term, source } => "labelling-refusal-graph" {
             "term" => Record(term),
             "source" => Value(source.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Bytes,
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Bytes,
             )),
         },
         Width { quantity } => "labelling-refusal-width" { "quantity" => Record(quantity) },
         Limit { broken_by, source, nodes, units } => "labelling-refusal-limit" {
-            "broken_by" => List(broken_by.iter().map(|record| purrdf_hash::error::ErrorValue::Record(record))),
+            "broken_by" => List(broken_by.iter().map(|record| thin_rust_error::ErrorValue::Record(record))),
             "source" => Bytes(source),
             "nodes" => Unsigned(u128::from(*nodes)),
             "units" => Unsigned(u128::from(*units)),

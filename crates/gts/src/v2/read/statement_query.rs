@@ -134,8 +134,8 @@ impl StatementTest {
     }
 }
 
-impl purrdf_hash::error::StructuredError for StatementRestriction {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StatementRestriction {
+    thin_rust_error::error_visit! {
         @record self { index, signer, test, locations } => "gts-statement-restriction" {
             "segment" => Unsigned(u128::from(self.index.segment)),
             "position" => Unsigned(u128::from(self.index.position)),

@@ -54,8 +54,8 @@ impl core::fmt::Display for FolRdfError {
     }
 }
 impl std::error::Error for FolRdfError {}
-impl purrdf_hash::error::StructuredError for FolRdfError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FolRdfError {
+    thin_rust_error::error_visit! {
         @record self { identity } => "fol-rdf-original-missing" { "identity" => Text(self.identity()) }
     }
 }

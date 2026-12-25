@@ -439,8 +439,8 @@ pub(crate) fn visit_quads_range<D: DatasetView>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_core::RdfDatasetBuilder;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     #[test]
     fn component_and_annotation_walks_materialize_only_selected_orders() {

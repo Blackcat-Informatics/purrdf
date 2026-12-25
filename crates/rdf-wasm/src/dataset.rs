@@ -152,7 +152,7 @@ fn viz_name<T: FromJson>(name: &str) -> Result<T, JsValue> {
     T::from_json(&name.into()).map_err(visual_error)
 }
 
-fn visual_error(cause: impl purrdf_lex::error::NativeError + 'static) -> JsValue {
+fn visual_error(cause: impl thin_rust_error::NativeError + 'static) -> JsValue {
     crate::operation::native_diagnostic_to_js_with_message(
         purrdf_validate::native_error::diagnostic("rdf-visualization", cause, None),
     )
@@ -572,8 +572,8 @@ enum AuthenticatedKeyTableError {
     Diagnostic(RdfDiagnostic),
 }
 
-impl purrdf_hash::error::StructuredError for AuthenticatedKeyTableError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AuthenticatedKeyTableError {
+    thin_rust_error::error_visit! {
         Columns { identifiers, algorithms, public_keys } => "gts-key-table-columns" {
             "identifiers"=>Unsigned(*identifiers as u128),"algorithms"=>Unsigned(*algorithms as u128),"public_keys"=>Unsigned(*public_keys as u128),
         },
@@ -607,7 +607,7 @@ impl std::fmt::Display for AuthenticatedKeyTableError {
     }
 }
 
-purrdf_hash::error_sources!(AuthenticatedKeyTableError,patterns Self::Diagnostic(cause)=>cause);
+thin_rust_error::error_sources!(AuthenticatedKeyTableError,patterns Self::Diagnostic(cause)=>cause);
 
 impl From<RdfDiagnostic> for AuthenticatedKeyTableError {
     fn from(diagnostic: RdfDiagnostic) -> Self {
@@ -1626,11 +1626,11 @@ mod tests {
         assert_eq!(captured.code, "gts-key-table-truncated");
         assert!(matches!(
             captured.field("required"),
-            purrdf_hash::error::ErrorValue::ByteCount(33)
+            thin_rust_error::ErrorValue::ByteCount(33)
         ));
         assert!(matches!(
             captured.field("available"),
-            purrdf_hash::error::ErrorValue::ByteCount(32)
+            thin_rust_error::ErrorValue::ByteCount(32)
         ));
 
         let admitted = authenticated_keys_from_columns(

@@ -3,10 +3,10 @@
 
 //! Original producer payloads through slice and shared native error boundaries.
 
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::json::Value;
 use purrdf_slice::{ArtifactRecord, ArtifactRole, NamedNode, SliceError};
 use purrdf_testkit::error_capture::{Capture, Event};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 #[derive(Debug)]
 struct NativeIo {
@@ -22,7 +22,7 @@ impl core::fmt::Display for NativeIo {
 impl std::error::Error for NativeIo {}
 
 impl StructuredError for NativeIo {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { offset } => "slice-native-io-control" {
             "offset" => ByteCount(u128::from(self.offset)),
         }
@@ -30,7 +30,7 @@ impl StructuredError for NativeIo {
 }
 
 fn native_io_ownership_conversion_never_renders_the_original_cause() {
-    let error = SliceError::from(purrdf_hash::error::io_error(
+    let error = SliceError::from(thin_rust_error::io_error(
         std::io::ErrorKind::Other,
         NativeIo { offset: u64::MAX },
     ));
@@ -104,7 +104,7 @@ fn iri_and_rdf_producers_keep_original_causes_and_context() {
     assert_eq!(captured.code, "slice-iri");
     assert!(matches!(
         captured.field("iri"),
-        ErrorValue::Iri("https://example.org/original bad iri")
+        ErrorValue::Identifier("https://example.org/original bad iri")
     ));
     assert_eq!(captured.child("cause").code, "sparql-parse-iri");
     NamedNode::new("https://example.org/valid").unwrap();

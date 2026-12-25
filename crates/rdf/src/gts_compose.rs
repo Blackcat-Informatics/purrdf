@@ -22,7 +22,7 @@
 mod error;
 use error::term_evidence;
 pub use error::{GtsEmitError, GtsIngestError, IngestCheckpoint, OffendingTerm};
-use purrdf_hash::error::StructuredError;
+use thin_rust_error::StructuredError;
 
 use std::collections::BTreeMap;
 use std::hash::BuildHasher;

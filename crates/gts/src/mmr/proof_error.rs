@@ -5,11 +5,12 @@
 
 use super::Hex32Error;
 use core::fmt;
-use purrdf_hash::{error::ErrorValue, hex::Lower};
+use purrdf_hash::hex::Lower;
 use purrdf_lex::{
     cbor::Value,
     json::{self, Value as Json},
 };
+use thin_rust_error::ErrorValue;
 
 /// Why a detached MMR proof cannot be parsed, verified or derived.
 #[derive(Debug, PartialEq)]
@@ -346,10 +347,10 @@ purrdf_lex::error_source!(ProofError => {
     Self::Hex(cause) => cause,
     Self::Header { cause, .. } => cause,
 });
-purrdf_lex::variant_from! { ProofError { Hex(Hex32Error) } }
+thin_rust_error::variant_from! { ProofError { Hex(Hex32Error) } }
 
-impl purrdf_hash::error::StructuredError for ProofError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProofError {
+    thin_rust_error::error_visit! {
         ReadLimit(cause) => "gts-mmr-read-limit" { "cause" => Cause(cause) },
         DigestLength { field, actual } => "gts-proof-digest-length" { "field" => Code(field), "actual" => ByteCount(*actual as u128), "expected" => ByteCount(32) },
         PeakHeight { height } => "gts-proof-peak-height" { "height" => Unsigned(*height as u128) },

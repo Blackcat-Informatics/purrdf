@@ -413,29 +413,29 @@ pub enum ShapesImportError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ShapesImportError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShapesImportError {
+    thin_rust_error::error_visit! {
         Unresolved { iris } => "unresolved-import" {
-            "iris" => List(iris.iter().map(|value| purrdf_hash::error::ErrorValue::Iri(value))),
+            "iris" => List(iris.iter().map(|value| thin_rust_error::ErrorValue::Identifier(value))),
         },
         Unreached { iris, unanchored } => "unreached-import" {
-            "iris" => List(iris.iter().map(|value| purrdf_hash::error::ErrorValue::Iri(value))),
-            "unanchored" => List(unanchored.iter().map(|value| purrdf_hash::error::ErrorValue::Iri(value))),
+            "iris" => List(iris.iter().map(|value| thin_rust_error::ErrorValue::Identifier(value))),
+            "unanchored" => List(unanchored.iter().map(|value| thin_rust_error::ErrorValue::Identifier(value))),
         },
         UnresolvedLink { iris } => "unresolved-shapes-graph-link" {
-            "iris" => List(iris.iter().map(|value| purrdf_hash::error::ErrorValue::Iri(value))),
+            "iris" => List(iris.iter().map(|value| thin_rust_error::ErrorValue::Identifier(value))),
         },
         UnheldLink { iris } => "unheld-shapes-graph-link" {
-            "iris" => List(iris.iter().map(|value| purrdf_hash::error::ErrorValue::Iri(value))),
+            "iris" => List(iris.iter().map(|value| thin_rust_error::ErrorValue::Identifier(value))),
         },
         InvalidLink { values } => "invalid-shapes-graph-link" {
-            "values" => List(values.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+            "values" => List(values.iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
         },
         IncompatibleVersions { conflicts } => "incompatible-import-versions" {
-            "conflicts" => List(conflicts.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "conflicts" => List(conflicts.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
         },
         InvalidEntry { iri, reason } => "invalid-import" {
-            "iri" => Iri(iri), "reason" => Cause(reason.as_ref()),
+            "iri" => Identifier(iri), "reason" => Cause(reason.as_ref()),
         },
     }
 }

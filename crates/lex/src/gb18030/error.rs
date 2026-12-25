@@ -67,8 +67,8 @@ impl std::error::Error for Error {
         self.utf8.as_ref().map(|cause| cause as _)
     }
 }
-impl purrdf_hash::error::StructuredError for ErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ErrorKind {
+    thin_rust_error::error_visit! {
         Malformed => "gb18030-malformed" {},
         Incomplete => "gb18030-incomplete" {},
         Unassigned => "gb18030-unassigned" {},
@@ -78,8 +78,8 @@ impl purrdf_hash::error::StructuredError for ErrorKind {
         Closed => "gb18030-closed" {},
     }
 }
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         @record self { profile, direction, source, bytes, length, kind, utf8 }
         => "gb18030-transcode" {
             "profile" => Code(self.profile.name()),
@@ -88,7 +88,7 @@ impl purrdf_hash::error::StructuredError for Error {
             "end" => ByteCount(u128::from(self.source.end)),
             "bytes" => Bytes(&self.bytes[..usize::from(self.length)]),
             "kind" => Record(&self.kind),
-            "utf8" => Value(self.utf8.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+            "utf8" => Value(self.utf8.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause))),
         }
     }
 }
@@ -124,10 +124,10 @@ impl<C: std::error::Error + 'static, O: std::error::Error + 'static> std::error:
     }
 }
 
-impl<C: purrdf_hash::error::StructuredError, O: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for StreamError<C, O>
+impl<C: thin_rust_error::StructuredError, O: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for StreamError<C, O>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Native(cause) => "gb18030-native" { "cause" => Record(cause) },
         Control(cause) => "gb18030-control" { "cause" => Record(cause) },
         Output(cause) => "gb18030-output" { "cause" => Record(cause) },

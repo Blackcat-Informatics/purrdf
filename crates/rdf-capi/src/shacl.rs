@@ -1633,12 +1633,12 @@ impl std::fmt::Display for UnknownCheckLevel {
 
 impl std::error::Error for UnknownCheckLevel {}
 
-impl purrdf_hash::error::StructuredError for UnknownCheckLevel {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+impl thin_rust_error::StructuredError for UnknownCheckLevel {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
         visitor.variant("srl-unknown-c-check-level");
         visitor.value(
             Some("level"),
-            purrdf_hash::error::ErrorValue::Signed(i128::from(self.0)),
+            thin_rust_error::ErrorValue::Signed(i128::from(self.0)),
         );
     }
 }

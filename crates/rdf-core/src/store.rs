@@ -24,8 +24,8 @@ pub struct RdfStoreCapabilities {
     pub lookaside: bool,
 }
 
-impl purrdf_hash::error::StructuredError for RdfStoreCapabilities {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RdfStoreCapabilities {
+    thin_rust_error::error_visit! {
         @record self { named_graphs, quoted_triples, reifiers, annotations,
             source_locations, loss_records, lookaside } => "rdf-store-capabilities" {
             "named_graphs" => Boolean(self.named_graphs),

@@ -8,8 +8,8 @@ use crate::owl_dl::{
     proof::CheckReport,
     roles::{LicenceError, source::Input as RoleInput},
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use std::fmt;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// Evidence retained when a selected refutation lacks checked causal support.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +68,7 @@ impl StructuredError for CausalSupportDetail {
 }
 
 impl StructuredError for Failure {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Recording => "owl-proof-no-recording" {},
         CurrentSupport => "owl-proof-no-current-support" {},
         Undecided => "owl-proof-undecided-run" {},
@@ -83,7 +83,7 @@ impl StructuredError for Failure {
 }
 
 impl StructuredError for RefutationReplay {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { checked_merges, branches, clashes, merges, data_clashes, unrecorded, checks } => "owl-proof-refutation-replay" {
             "checked_merges" => Unsigned(self.checked_merges as u128),
             "branches" => Unsigned(self.branches as u128),
@@ -97,7 +97,7 @@ impl StructuredError for RefutationReplay {
 }
 
 impl StructuredError for CheckReport {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { attested, trusted, unattested, rests_on } => "owl-proof-check-report" {
             "attested" => Unsigned(self.attested as u128),
             "trusted" => Unsigned(self.trusted as u128),
@@ -124,7 +124,7 @@ impl std::error::Error for slice::Error {
 }
 
 impl StructuredError for slice::Error {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Storage(cause) => "owl-proof-slice-storage" { "cause" => Cause(cause) },
         Stopped => "owl-proof-slice-stopped" {},
         MissingFact => "owl-proof-slice-missing-fact" {},
@@ -160,7 +160,7 @@ impl std::error::Error for LicenceError {
 }
 
 impl StructuredError for LicenceError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Storage(cause) => "owl-role-licence-storage" { "cause" => Cause(cause) },
         Stopped => "owl-role-licence-stopped" {},
         MissingTransition => "owl-role-licence-missing-transition" {},
@@ -172,7 +172,7 @@ impl StructuredError for LicenceError {
 }
 
 impl StructuredError for Input {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Type(index) => "owl-input-type" { "index" => Unsigned(*index as u128) },
         Role(index) => "owl-input-role" { "index" => Unsigned(*index as u128) },
         Equality(index) => "owl-input-equality" { "index" => Unsigned(*index as u128) },
@@ -187,7 +187,7 @@ impl StructuredError for Input {
 }
 
 impl StructuredError for RoleInput {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Chain(index) => "owl-role-input-chain" { "index" => Unsigned(*index as u128) },
         Inclusion(sub,sup) => "owl-role-input-inclusion" { "sub" => Record(sub), "sup" => Record(sup) },
         Reflexive(role) => "owl-role-input-reflexive" { "role" => Record(role) },
@@ -195,7 +195,7 @@ impl StructuredError for RoleInput {
 }
 
 impl StructuredError for Role {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Named(id) => "owl-role-named" { "id" => Unsigned(u128::from(*id)) },
         Inv(id) => "owl-role-inverse" { "id" => Unsigned(u128::from(*id)) },
     }

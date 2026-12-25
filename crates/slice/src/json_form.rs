@@ -113,8 +113,8 @@ pub(crate) fn newtype_variant(value: &Value, variant: &str) -> Result<String, Sl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn rejected_byte_array_retains_exact_values_after_record_death() {

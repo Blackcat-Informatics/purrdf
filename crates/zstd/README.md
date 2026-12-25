@@ -12,7 +12,7 @@ predicates and native CPU detection select supported kernels. There are no
 Cargo features or optional semantic configurations.
 
 Native decoder and dictionary authoring errors retain their original fields and causes. Borrowed
-`purrdf_hash::error::StructuredError` inspection exposes them without rendering
+`thin_rust_error::StructuredError` inspection exposes them without rendering
 or cloning diagnostic buffers.
 
 The existing dictionary APIs return `dictionary::Error`, retaining original

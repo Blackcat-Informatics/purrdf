@@ -25,8 +25,8 @@ impl fmt::Display for IntegerRangeError {
 
 impl std::error::Error for IntegerRangeError {}
 
-impl purrdf_hash::error::StructuredError for IntegerRangeError {
-    purrdf_hash::error_visit! { @record self {} => "cbor-integer-out-of-range" {} }
+impl thin_rust_error::StructuredError for IntegerRangeError {
+    thin_rust_error::error_visit! { @record self {} => "cbor-integer-out-of-range" {} }
 }
 
 impl Integer {
@@ -178,9 +178,9 @@ pub enum Value {
     Map(Vec<(Self, Self)>),
 }
 
-impl purrdf_hash::error::StructuredError for Value {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for Value {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         match self {
             Self::Integer(value) => {
                 visitor.variant("cbor-integer");
@@ -633,7 +633,7 @@ impl fmt::Debug for Value {
     }
 }
 
-crate::variant_from!(Value {
+thin_rust_error::variant_from!(Value {
     Integer(Integer),
     Bool(bool),
     Float(f64),

@@ -1014,7 +1014,7 @@ impl<D: DatasetView> DatasetView for Revision<'_, D> {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
         D::visit_read_error(error, visitor);
     }

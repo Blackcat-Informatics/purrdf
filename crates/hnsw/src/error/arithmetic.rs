@@ -126,8 +126,8 @@ pub enum ArithmeticRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ArithmeticRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArithmeticRefusal {
+    thin_rust_error::error_visit! {
         MatrixElements { rows, dimensions } => "hnsw-arithmetic-matrix-elements" {
             "operation" => Code("multiply"), "rows" => Unsigned(*rows as u128),
             "dimensions" => Unsigned(*dimensions as u128), "maximum" => Unsigned(usize::MAX as u128),

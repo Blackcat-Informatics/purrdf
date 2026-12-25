@@ -68,14 +68,14 @@ pub enum RustModelError {
     Validation(Box<ShapesError>),
 }
 
-impl purrdf_hash::error::StructuredError for RustModelError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RustModelError {
+    thin_rust_error::error_visit! {
         Schema(cause) => "shacl-rust-model-schema" { "cause" => Cause(cause.as_ref()) },
         Representation { shape, path, reason } => "shacl-rust-model-representation" {
-            "shape" => Term(shape.as_ref()), "path" => Record(path.as_ref()), "reason" => Text(reason)
+            "shape" => Record(shape.as_ref()), "path" => Record(path.as_ref()), "reason" => Text(reason)
         },
         OntologyRepresentation { class, predicate, reason } => "shacl-rust-model-ontology-representation" {
-            "class" => Iri(class), "predicate" => Iri(predicate), "reason" => Text(reason)
+            "class" => Identifier(class), "predicate" => Identifier(predicate), "reason" => Text(reason)
         },
         Binding { name, reason } => "shacl-rust-model-binding" {
             "name" => Text(name), "reason" => Text(reason)
@@ -132,7 +132,7 @@ impl std::error::Error for RustModelError {
     }
 }
 
-purrdf_lex::variant_from!(RustModelError { Storage(StorageError) });
+thin_rust_error::variant_from!(RustModelError { Storage(StorageError) });
 
 impl RustModelError {
     fn boxed<T>(error: T, wrap: impl FnOnce(Box<T>) -> Self) -> Self {

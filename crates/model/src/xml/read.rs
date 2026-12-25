@@ -4,9 +4,9 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, NativeError, StructuredError};
 use purrdf_lex::terminals::is_ws;
 use purrdf_lex::xml::{self, Document, Node, Options};
+use thin_rust_error::{ErrorValue, ErrorVisitor, NativeError, StructuredError};
 
 use super::{Account, Child, Content, Element, Item, MappingError, Name, Segment, Xml, locate};
 use crate::{

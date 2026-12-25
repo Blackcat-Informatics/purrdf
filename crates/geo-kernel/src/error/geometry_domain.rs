@@ -13,8 +13,8 @@ pub enum SourceContactReason {
     /// A contact of original sources through the same operation mapping.
     Original,
 }
-impl purrdf_hash::error::StructuredError for SourceContactReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceContactReason {
+    thin_rust_error::error_visit! {
         Written => "source-contact-written" {},
         Reflected => "source-contact-reflected" {},
         Original => "source-contact-original" {},
@@ -29,8 +29,8 @@ pub enum SourceContactCoordinates {
     /// Original planar positions, including their Z/M ordinates.
     Planar(Box<[crate::Coord; 3]>),
 }
-impl purrdf_hash::error::StructuredError for SourceContactCoordinates {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceContactCoordinates {
+    thin_rust_error::error_visit! {
         Geographic(values) => "source-contact-geographic" {
             "start" => Record(&values[0]), "end" => Record(&values[1]), "point" => Record(&values[2])
         },
@@ -48,8 +48,8 @@ pub enum GeodesicEdgeConsumer {
     /// Native selected-arc chart preparation.
     SelectedArc,
 }
-impl purrdf_hash::error::StructuredError for GeodesicEdgeConsumer {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeodesicEdgeConsumer {
+    thin_rust_error::error_visit! {
         AreaIntegral => "geodesic-edge-area-integral" {},
         SelectedArc => "geodesic-edge-selected-arc" {},
     }
@@ -66,8 +66,8 @@ pub enum PreparedEdgeRequirement {
     /// A transformed source has no admitted original image owner.
     ImageOwner,
 }
-impl purrdf_hash::error::StructuredError for PreparedEdgeRequirement {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparedEdgeRequirement {
+    thin_rust_error::error_visit! {
         Geodesic { consumer } => "prepared-edge-requirement-geodesic" { "consumer" => Record(consumer) },
         ImageOwner => "prepared-edge-requirement-image-owner" {},
     }
@@ -81,8 +81,8 @@ pub enum WrittenTangentReason {
     /// Both actual source-coordinate differences are zero.
     Zero,
 }
-impl purrdf_hash::error::StructuredError for WrittenTangentReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WrittenTangentReason {
+    thin_rust_error::error_visit! {
         PhysicalPole => "written-tangent-physical-pole" {},
         Zero => "written-tangent-zero" {},
     }
@@ -98,8 +98,8 @@ pub enum DistanceSupportStage {
     /// No complete candidate supplied an upper distance bound.
     NoCandidate,
 }
-impl purrdf_hash::error::StructuredError for DistanceSupportStage {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DistanceSupportStage {
+    thin_rust_error::error_visit! {
         OriginalEmpty => "distance-support-original-empty" {},
         NoBoundary => "distance-support-no-boundary" {},
         NoCandidate => "distance-support-no-candidate" {},
@@ -114,8 +114,8 @@ pub enum EdgeQuotientOperation {
     /// A buffer edge's intersection with the longitude cut.
     CrossedMeridian,
 }
-impl purrdf_hash::error::StructuredError for EdgeQuotientOperation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EdgeQuotientOperation {
+    thin_rust_error::error_visit! {
         SlabOrdinate => "edge-quotient-slab-ordinate" {},
         CrossedMeridian => "edge-quotient-crossed-meridian" {},
     }
@@ -137,8 +137,8 @@ pub enum MembershipInput {
         complementary: bool,
     },
 }
-impl purrdf_hash::error::StructuredError for MembershipInput {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MembershipInput {
+    thin_rust_error::error_visit! {
         PolygonRings => "membership-polygon-rings" {},
         ConstantRegion { whole } => "membership-constant-region" { "whole" => Boolean(*whole) },
         RegionPolygons { complementary } => "membership-region-polygons" { "complementary" => Boolean(*complementary) },
@@ -367,18 +367,18 @@ pub enum GeometryDomainError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for GeometryDomainError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeometryDomainError {
+    thin_rust_error::error_visit! {
         PolynomialScalarQuotient { numerator, denominator } => "geometry-polynomial-scalar-quotient" {
             "numerator" => Record(&**numerator), "denominator" => Record(&**denominator)
         },
         PolynomialDivision { dividend, divisor } => "geometry-polynomial-division" {
-            "dividend" => List(dividend.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "divisor" => List(divisor.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value)))
+            "dividend" => List(dividend.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "divisor" => List(divisor.iter().map(|value| thin_rust_error::ErrorValue::Record(value)))
         },
         EmptyOrientedIntegral { line_count, iterations, max_depth, enclosures } => "geometry-empty-oriented-integral" {
             "line_count" => Unsigned(*line_count as u128), "iterations" => Unsigned(u128::from(*iterations)), "max_depth" => Unsigned(u128::from(*max_depth)),
-            "query" => List(enclosures[..3].iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "query" => List(enclosures[..3].iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "parameter" => Record(&enclosures[3]), "total" => Record(&enclosures[4]), "panel_count" => Unsigned(0)
         },
         NonDecimalParameter { value, rounding } => "geometry-non-decimal-parameter" { "value" => Record(&**value), "rounding" => Record(rounding) },
@@ -388,46 +388,46 @@ impl purrdf_hash::error::StructuredError for GeometryDomainError {
         },
         EdgeSelfContact { first_panel, second_panel, panel_count, domain, contact } => "geometry-edge-self-contact" {
             "first_panel" => Unsigned(*first_panel as u128), "second_panel" => Unsigned(*second_panel as u128), "panel_count" => Unsigned(*panel_count as u128),
-            "domain" => List(domain.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))), "contact" => Record(&**contact)
+            "domain" => List(domain.iter().map(|value| thin_rust_error::ErrorValue::Record(value))), "contact" => Record(&**contact)
         },
         SourceContactParameter { reason, right, coordinates } => "geometry-source-contact-parameter" {
             "reason" => Record(reason), "right" => Boolean(*right), "coordinates" => Record(coordinates)
         },
         EdgeRequirement { requirement, kind, binding, source } => "geometry-edge-requirement" {
             "requirement" => Record(requirement), "kind" => Record(kind), "binding" => Record(binding),
-            "source" => List(source.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value)))
+            "source" => List(source.iter().map(|value| thin_rust_error::ErrorValue::Record(value)))
         },
         MissingWrittenChart { index, polygon_count, ring_count, binding, oriented, closed_support, interior } => "geometry-missing-written-chart" {
             "index" => Unsigned(*index as u128), "polygon_count" => Unsigned(*polygon_count as u128), "ring_count" => Unsigned(*ring_count as u128),
             "binding" => Record(binding), "oriented" => Value(match oriented {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value), None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value), None => thin_rust_error::ErrorValue::Absent,
             }), "closed_support" => Boolean(*closed_support), "interior" => Record(interior)
         },
         WrittenTangent { reason, points, difference } => "geometry-written-tangent" {
-            "reason" => Record(reason), "points" => List(points.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "dx" => Value(match difference { Some(value) => purrdf_hash::error::ErrorValue::Record(&*value[0]), None => purrdf_hash::error::ErrorValue::Absent }),
-            "dy" => Value(match difference { Some(value) => purrdf_hash::error::ErrorValue::Record(&*value[1]), None => purrdf_hash::error::ErrorValue::Absent })
+            "reason" => Record(reason), "points" => List(points.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "dx" => Value(match difference { Some(value) => thin_rust_error::ErrorValue::Record(&*value[0]), None => thin_rust_error::ErrorValue::Absent }),
+            "dy" => Value(match difference { Some(value) => thin_rust_error::ErrorValue::Record(&*value[1]), None => thin_rust_error::ErrorValue::Absent })
         },
         EmptyOrientedRing { edges } => "geometry-empty-oriented-ring" { "edges" => Unsigned(*edges as u128) },
         ConstantRingEdge { index, edge_count, kind, endpoints } => "geometry-constant-ring-edge" {
             "index" => Unsigned(*index as u128), "edge_count" => Unsigned(*edge_count as u128), "kind" => Record(kind),
-            "endpoints" => List(endpoints.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value)))
+            "endpoints" => List(endpoints.iter().map(|value| thin_rust_error::ErrorValue::Record(value)))
         },
         PointMaterialization { source, points, symbolic_points, curves, region } => "geometry-point-materialization" {
             "source" => Record(source), "points" => Unsigned(*points as u128),
             "symbolic_points" => Unsigned(*symbolic_points as u128), "curves" => Unsigned(*curves as u128), "region" => Record(region)
         },
         DistanceSupport { stage, regions, primitives } => "geometry-distance-support" {
-            "stage" => Record(stage), "regions" => List(regions.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "primitives" => List(primitives.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(*value as u128)))
+            "stage" => Record(stage), "regions" => List(regions.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "primitives" => List(primitives.iter().map(|value| thin_rust_error::ErrorValue::Unsigned(*value as u128)))
         },
         PlanarDistanceSupport { kinds, empty } => "geometry-planar-distance-support" {
-            "kinds" => List(kinds.iter().map(|value| purrdf_hash::error::ErrorValue::Code(value.wkt_keyword()))),
-            "empty" => List(empty.iter().map(|value| purrdf_hash::error::ErrorValue::Boolean(*value)))
+            "kinds" => List(kinds.iter().map(|value| thin_rust_error::ErrorValue::Code(value.wkt_keyword()))),
+            "empty" => List(empty.iter().map(|value| thin_rust_error::ErrorValue::Boolean(*value)))
         },
         Membership { input, expected, actual } => "geometry-membership-input" {
             "input" => Record(input), "expected" => Unsigned(*expected as u128),
-            "actual" => List(actual.iter().map(|value| purrdf_hash::error::ErrorValue::Boolean(*value)))
+            "actual" => List(actual.iter().map(|value| thin_rust_error::ErrorValue::Boolean(*value)))
         },
         EdgeQuotient { operation, endpoints, x, offset, width } => "geometry-edge-quotient" {
             "operation" => Record(operation),
@@ -435,7 +435,7 @@ impl purrdf_hash::error::StructuredError for GeometryDomainError {
             "offset" => Record(&**offset), "width" => Record(&**width)
         },
         ReversedBox { bounds } => "geometry-reversed-box" {
-            "bounds" => List(bounds.iter().map(|value| purrdf_hash::error::ErrorValue::Record(&**value)))
+            "bounds" => List(bounds.iter().map(|value| thin_rust_error::ErrorValue::Record(&**value)))
         },
         EmptyEnclosure { intervals, south, north, axis } => "geometry-empty-enclosure" {
             "longitude" => Record(&intervals[0]), "latitude" => Record(&intervals[1]),
@@ -443,12 +443,12 @@ impl purrdf_hash::error::StructuredError for GeometryDomainError {
         },
         EmptyOrientedPolygon { oriented, closed_support } => "geometry-empty-oriented-polygon" {
             "oriented" => Value(match oriented {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "closed_support" => Boolean(*closed_support), "ring_count" => Unsigned(0)
         },
-        CrsMismatch { first, second } => "geometry-crs-mismatch" { "first" => Iri(first), "second" => Iri(second) },
+        CrsMismatch { first, second } => "geometry-crs-mismatch" { "first" => Identifier(first), "second" => Identifier(second) },
         MissingBound { function, ordinate, has_positions } => "geometry-missing-bound" {
             "function" => Code(function), "ordinate" => Record(ordinate), "has_positions" => Boolean(*has_positions)
         },
@@ -1010,8 +1010,8 @@ mod tests {
     use super::*;
     use crate::context::WorkProgress;
     use crate::{GeoError, Rat};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::{Capture, Event};
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn closed_box_refusal_preserves_original_bound_order_and_coordinate_priority() {
