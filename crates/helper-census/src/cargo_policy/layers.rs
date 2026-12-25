@@ -840,7 +840,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         ),
         (
             "layers: a foundation package the root takes fails with a dependency of any kind",
-            [r#"null"#, r#""build""#].iter().all(|kind| {
+            [r"null", r#""build""#].iter().all(|kind| {
                 foundation_fixture(
                     r#""registry""#,
                     &format!(r#"{{"pkg":"x","dep_kinds":[{{"kind":{kind},"target":null}}]}}"#),

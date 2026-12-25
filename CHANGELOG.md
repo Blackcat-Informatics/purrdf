@@ -31,26 +31,6 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   | `purrdf_hash::error_visit!` and `purrdf_hash::error_sources!` | `thin_rust_error::error_visit!` and `thin_rust_error::error_sources!` |
   | `purrdf_lex::variant_from!` | `thin_rust_error::variant_from!` |
 
-### Changed
-
-- The help text and the usage errors of the `purrdf` command have new wording.
-  Command names, options, exit statuses and the stream each text goes to are
-  the same. Migration: a script that compares the text of a usage error reads
-  the exit status instead.
-- `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri` is
-  `ErrorValue::Identifier`. Every PurRDF error reports the same codes and
-  field names. In the native-cause JSON of `purrdf-validate` and the
-  native-cause fields of the Python package, the kind tag `"term"` is
-  `"record"` and the kind tag `"iri"` is `"identifier"`. Migration: match the
-  new variants and tags.
-- `ErrorVisitor` has the method `is_stopped`, which returns `false` unless a
-  visitor defines it. `error_visit!` and `visit_list` stop before the next
-  field or entry once it returns `true`.
-- `purrdf_lex::message_error!` expands to paths in `thin_rust_error`.
-  Migration: a crate that calls the macro depends on `thin-rust-error`.
-- `purrdf-hash` depends on `thin-rust-error`, which has no dependency, and on
-  nothing else. `purrdf-events` depends on `thin-rust-error` in its place.
-
 ### Added
 
 - The loss registry lists the `itp` archive codec and the exports of a logical
@@ -70,6 +50,23 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- The help text and the usage errors of the `purrdf` command have new wording.
+  Command names, options, exit statuses and the stream each text goes to are
+  the same. Migration: a script that compares the text of a usage error reads
+  the exit status instead.
+- `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri` is
+  `ErrorValue::Identifier`. Every PurRDF error reports the same codes and
+  field names. In the native-cause JSON of `purrdf-validate` and the
+  native-cause fields of the Python package, the kind tag `"term"` is
+  `"record"` and the kind tag `"iri"` is `"identifier"`. Migration: match the
+  new variants and tags.
+- `ErrorVisitor` has the method `is_stopped`, which returns `false` unless a
+  visitor defines it. `error_visit!` and `visit_list` stop before the next
+  field or entry once it returns `true`.
+- `purrdf_lex::message_error!` expands to paths in `thin_rust_error`.
+  Migration: a crate that calls the macro depends on `thin-rust-error`.
+- `purrdf-hash` depends on `thin-rust-error`, which has no dependency, and on
+  nothing else. `purrdf-events` depends on `thin-rust-error` in its place.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,
