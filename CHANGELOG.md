@@ -46,12 +46,18 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   the data graph, as it does without the regime. Two kinds of query are affected:
   - A query that selects by an order it leaves open, for example with `LIMIT` and no
     `ORDER BY`. State an `ORDER BY` where the selection matters.
-  - A query that folds with `SUM` or `AVG` over `xsd:float` or `xsd:double` values, whose
-    last digits depend on the order of the additions, or with `MIN`, `MAX`, `SAMPLE` or
-    `GROUP_CONCAT`, which can return another of several equal values or another
-    concatenation. A filter on such a value can then report other results. An `ORDER BY`
-    does not fix a fold; compare by value and not by spelling where that matters.
-  `COUNT` and queries without these forms report as before.
+  - A query with an aggregate whose result depends on the order of the solutions it
+    reads. `SUM` and `AVG` over `xsd:float` or `xsd:double` values depend on the order of
+    the additions; where large values cancel, the whole result can change and not only
+    its last digits. `MIN` and `MAX` can return another spelling of the same value.
+    `SAMPLE` can return another value, and `GROUP_CONCAT` another concatenation. `FOLD`,
+    unless an `ORDER BY` of its own leaves no ties, and an aggregate the host registers
+    that depends on order, differ likewise. A filter on such a result can then report
+    other results. An `ORDER BY` of the query does not fix an aggregate. An `ORDER BY`
+    inside `FOLD` fixes that one only if it leaves no ties, for example with
+    `STR(?v)` and `STR(DATATYPE(?v))` as further keys.
+  `COUNT`, a `MIN` or `MAX` over values that all differ, and a query without these forms
+  report as before.
 - The entailed graph that validation reads has no ceiling of its own on terms, rows or
   bytes. The rule limits bound the new terms: 16,384 term-generating rounds, and a
   generated-term budget of `max(65,536, 4 × N)` for `N` distinct terms of the base graph.
