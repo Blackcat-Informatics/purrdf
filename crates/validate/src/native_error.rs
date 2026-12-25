@@ -664,6 +664,7 @@ mod tests {
                 ("message", ErrorValue::Message("authored")),
                 ("absent", ErrorValue::Absent),
                 ("cause", ErrorValue::Cause(&self.cause)),
+                ("record", ErrorValue::Record(&self.cause)),
             ] {
                 visitor.value(Some(name), value);
             }
@@ -731,6 +732,9 @@ mod tests {
             Some(i128::MIN.to_string().as_str())
         );
         assert_eq!(value["fields"]["bytes"]["value"].as_str(), Some("00ff"));
+        for (field, kind) in [("iri", "identifier"), ("record", "record")] {
+            assert_eq!(value["fields"][field]["kind"].as_str(), Some(kind));
+        }
         assert_eq!(
             value["fields"]["count"]["value"].as_str(),
             Some(u128::MAX.to_string().as_str())

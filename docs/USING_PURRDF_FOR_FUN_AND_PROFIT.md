@@ -338,7 +338,7 @@ The umbrella exposes the same types through `purrdf::regex`.
 
 **What it is.** A pure Rust Zstandard codec with frame decoding, encoding and FastCOVER dictionary training.
 
-**Why use it.** It is one fixed product with no Cargo features: standard-library I/O, content checksums, dictionary training and scalar, SSE2, BMI2, AVX2, NEON, SVE and wasm SIMD kernels, selected by target predicates and native CPU detection. It needs no C toolchain, so it builds on the same targets as the rest of the workspace. Decoder and dictionary errors keep their original fields and causes and can be inspected through `purrdf_hash::error::StructuredError` without being rendered to text.
+**Why use it.** It is one fixed product with no Cargo features: standard-library I/O, content checksums, dictionary training and scalar, SSE2, BMI2, AVX2, NEON, SVE and wasm SIMD kernels, selected by target predicates and native CPU detection. It needs no C toolchain, so it builds on the same targets as the rest of the workspace. Decoder and dictionary errors keep their original fields and causes and can be inspected through `thin_rust_error::StructuredError` without being rendered to text.
 
 **Its job inside PurRDF.** GTS and Columnar use this one codec: `purrdf-gts` and `purrdf-columnar` depend on it, and `purrdf-cli` uses it in tests.
 

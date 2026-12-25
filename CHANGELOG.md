@@ -8,11 +8,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ## [Unreleased]
 
-## [6.0.0]
-
 ### Removed
 
-- The crate `purrdf-alloc-probe`, the unpublished crate `purrdf-args` and the
+- Breaking: the crate `purrdf-alloc-probe`, the unpublished crate `purrdf-args` and the
   error inspection of `purrdf-hash` leave the suite. The published crates
   [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe),
   [`thin-rust-args`](https://crates.io/crates/thin-rust-args) and
@@ -50,20 +48,24 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
-- The help text and the usage errors of the `purrdf` command have new wording.
-  Command names, options, exit statuses and the stream each text goes to are
+- Breaking: the help text and the usage errors of the `purrdf` command have new
+  wording. Command names, options, exit statuses and the stream each text goes to are
   the same. Migration: a script that compares the text of a usage error reads
   the exit status instead.
-- `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri` is
-  `ErrorValue::Identifier`. Every PurRDF error reports the same codes and
-  field names. In the native-cause JSON of `purrdf-validate` and the
-  native-cause fields of the Python package, the kind tag `"term"` is
-  `"record"` and the kind tag `"iri"` is `"identifier"`. Migration: match the
-  new variants and tags.
+- Breaking: two kind tags of a native cause have new names in every
+  language: `"term"` is `"record"` and `"iri"` is `"identifier"`. This holds for
+  `purrdf_error_native_cause_json` in C, `nativeCause` and `nativeCauseJson` in
+  JavaScript, `native_cause` and `native_cause_json` in Python, and
+  `purrdf_validate::native_error::to_json` in Rust. Error codes, field names and
+  values are the same. Migration: compare `kind` with the new tags. `"record"`
+  is also the tag of a record inside a list or a field, as before, so a reader
+  that must know which value it has reads the `code` of the record.
+- Breaking: `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri`
+  is `ErrorValue::Identifier`. Migration: match the new variants.
 - `ErrorVisitor` has the method `is_stopped`, which returns `false` unless a
   visitor defines it. `error_visit!` and `visit_list` stop before the next
   field or entry once it returns `true`.
-- `purrdf_lex::message_error!` expands to paths in `thin_rust_error`.
+- Breaking: `purrdf_lex::message_error!` expands to paths in `thin_rust_error`.
   Migration: a crate that calls the macro depends on `thin-rust-error`.
 - `purrdf-hash` depends on `thin-rust-error`, which has no dependency, and on
   nothing else. `purrdf-events` depends on `thin-rust-error` in its place.
