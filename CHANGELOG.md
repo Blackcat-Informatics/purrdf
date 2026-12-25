@@ -99,8 +99,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   forecast, the fuel and the read requests can differ from a counted plan.
 - A plan from header statistics and a counted plan give equal solutions as a
   multiset. The sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`,
-  `SAMPLE` and `GROUP_CONCAT` may differ between them, and from earlier
-  releases.
+  `SAMPLE`, `GROUP_CONCAT` and the last digits of a `SUM` or `AVG` over
+  floating-point values may differ between them, and from earlier releases.
 - Where the two plans differ, a small difference in read requests may remain in
   either direction, and repeated rows can cost more. With 8 cache slots, 1,000
   rows held by 5 layers joined to 3,000 rows take 2,776,729 read requests in

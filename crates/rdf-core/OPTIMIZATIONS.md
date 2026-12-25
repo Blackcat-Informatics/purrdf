@@ -128,7 +128,8 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   pair without a tracked frequency. They also count an object under an unbound
   predicate, which the statistics do not narrow by. The two orders give equal
   solutions as a multiset; the sequence of rows, `LIMIT` and `OFFSET` without
-  `ORDER BY`, `SAMPLE` and `GROUP_CONCAT` may differ. `join_domain_size` is the
+  `ORDER BY`, `SAMPLE`, `GROUP_CONCAT` and the last digits of a `SUM` or `AVG`
+  over floating-point values may differ. `join_domain_size` is the
   dictionary size of a single source. A `TripleRead` estimate is the length of
   its index range.
 - **Exact dot products.** Updating sixteen lanes in place lets the compiler

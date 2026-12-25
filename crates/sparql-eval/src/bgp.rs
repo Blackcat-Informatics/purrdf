@@ -3963,8 +3963,9 @@ fn named_node_pattern_to_string(nn: &NamedNodePattern) -> String {
 /// Which of a view's statement estimates a plan is built from.
 ///
 /// Both give the same solutions as a multiset, over possibly different join orders:
-/// the sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`, `SAMPLE` and
-/// `GROUP_CONCAT` may differ between them.
+/// the sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`, `SAMPLE`,
+/// `GROUP_CONCAT` and the last digits of a `SUM` or `AVG` over floating-point
+/// values may differ between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Estimates {
     /// [`DatasetView::cardinality_estimate`], which an admission decision may
@@ -4989,8 +4990,10 @@ fn record_bgp_statistics<D: DatasetView>(
             predicate_domains(dataset, pattern, &scope)
         };
         let mut record = |graph_index, graph| -> Result<(), EvalError> {
+            // A ranking figure bounds the rows in neither direction, so the
+            // recorded count is narrowed by counted rows and keeps its label.
             let rows = provider_cardinality(
-                estimates,
+                Estimates::Exact,
                 dataset,
                 pattern,
                 purrdf_core::ProbePattern {

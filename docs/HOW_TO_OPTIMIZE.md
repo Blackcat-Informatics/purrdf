@@ -38,8 +38,8 @@ To choose:
 
 ## What is automatic
 
-These need no caller action, and the bytes produced do not change. The
-per-package pages name the exact entry points.
+These need no caller action, and the bytes produced do not change, except
+where an entry says so. The per-package pages name the exact entry points.
 
 - **Runtime instruction-set dispatch.** `purrdf-hash` selects BLAKE3, SHA-1,
   SHA-2 and CRC-32 kernels by CPU detection; `purrdf-deflate` and `purrdf-zstd`
@@ -67,10 +67,13 @@ per-package pages name the exact entry points.
   estimated cost, and streams joins.
 - **Planning without counting.** With no caller ceiling, joins over a layered
   segmented stack are ordered from header statistics less resident removals.
-  Rows that layers repeat are counted once for each and can cost read requests;
-  a ceiling gives the counted plan. The two plans give equal solutions as a
-  multiset, but the sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`,
-  `SAMPLE` and `GROUP_CONCAT` may differ
+  A bound subject, a predicate and object pair without a tracked frequency and
+  an object under an unbound predicate are still counted. Rows that layers
+  repeat are counted once for each and can cost read requests; a ceiling gives
+  the counted plan. This entry is the exception to the unchanged bytes: the two
+  plans give equal solutions as a multiset, but the sequence of rows, `LIMIT`
+  and `OFFSET` without `ORDER BY`, `SAMPLE`, `GROUP_CONCAT` and the last digits
+  of a `SUM` or `AVG` over floating-point values may differ
   ([details](../crates/sparql-eval/OPTIMIZATIONS.md)).
 - **Deterministic parallel phases.** `purrdf-sparql-eval` and `purrdf-shapes`
   fork row and validation phases over the `purrdf-par` pool with an ordered fold, so results

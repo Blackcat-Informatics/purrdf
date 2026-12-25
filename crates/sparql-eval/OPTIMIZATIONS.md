@@ -76,7 +76,8 @@ contract; this file covers cost.
   gets the counted plan. Where the two plans differ, a small difference in read
   requests may remain in either direction. Their solutions are equal as a
   multiset; the sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`,
-  `SAMPLE` and `GROUP_CONCAT` may differ.
+  `SAMPLE`, `GROUP_CONCAT` and the last digits of a `SUM` or `AVG` over
+  floating-point values may differ.
 - **`EXISTS` decorrelation.** With `EvalOptions::exists_memo` (default `true`) the inner
   pattern of `FILTER (NOT) EXISTS` is evaluated and indexed once per site, then probed per
   outer row (`benches/exists_decorrelation.rs`).
