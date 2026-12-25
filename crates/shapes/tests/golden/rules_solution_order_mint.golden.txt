@@ -1,0 +1,176 @@
+inferred:
+<http://example.org/ns#n0> <http://example.org/ns#has> _:g-x1_c8 .
+<http://example.org/ns#n10> <http://example.org/ns#has> _:g-x1_c5 .
+<http://example.org/ns#n11> <http://example.org/ns#has> _:g-x1_c16 .
+<http://example.org/ns#n12> <http://example.org/ns#has> _:g-x1_c22 .
+<http://example.org/ns#n13> <http://example.org/ns#has> _:g-x1_c7 .
+<http://example.org/ns#n14> <http://example.org/ns#has> _:g-x1_c28 .
+<http://example.org/ns#n15> <http://example.org/ns#has> _:g-x1_c24 .
+<http://example.org/ns#n16> <http://example.org/ns#has> _:g-x1_c6 .
+<http://example.org/ns#n17> <http://example.org/ns#has> _:g-x1_c9 .
+<http://example.org/ns#n18> <http://example.org/ns#has> _:g-x1_c21 .
+<http://example.org/ns#n19> <http://example.org/ns#has> _:g-x1_c4 .
+<http://example.org/ns#n1> <http://example.org/ns#has> _:g-x1_c17 .
+<http://example.org/ns#n20> <http://example.org/ns#has> _:g-x1_c15 .
+<http://example.org/ns#n21> <http://example.org/ns#has> _:g-x1_c18 .
+<http://example.org/ns#n22> <http://example.org/ns#has> _:g-x1_c11 .
+<http://example.org/ns#n23> <http://example.org/ns#has> _:g-x1_c19 .
+<http://example.org/ns#n24> <http://example.org/ns#has> _:g-x1_c12 .
+<http://example.org/ns#n25> <http://example.org/ns#has> _:g-x1_c27 .
+<http://example.org/ns#n26> <http://example.org/ns#has> _:g-x1_c29 .
+<http://example.org/ns#n27> <http://example.org/ns#has> _:g-x1_c10 .
+<http://example.org/ns#n28> <http://example.org/ns#has> _:g-x1_c25 .
+<http://example.org/ns#n2> <http://example.org/ns#has> _:g-x1_c14 .
+<http://example.org/ns#n3> <http://example.org/ns#has> _:g-x1_c1 .
+<http://example.org/ns#n4> <http://example.org/ns#has> _:g-x1_c3 .
+<http://example.org/ns#n5> <http://example.org/ns#has> _:g-x1_c2 .
+<http://example.org/ns#n6> <http://example.org/ns#has> _:g-x1_c20 .
+<http://example.org/ns#n7> <http://example.org/ns#has> _:g-x1_c26 .
+<http://example.org/ns#n8> <http://example.org/ns#has> _:g-x1_c23 .
+<http://example.org/ns#n9> <http://example.org/ns#has> _:g-x1_c13 .
+_:g-x1_c1 <http://example.org/ns#v> <http://example.org/ns#n5> .
+_:g-x1_c10 <http://example.org/ns#v> <http://example.org/ns#n22> .
+_:g-x1_c11 <http://example.org/ns#v> <http://example.org/ns#n10> .
+_:g-x1_c12 <http://example.org/ns#v> <http://example.org/ns#n9> .
+_:g-x1_c13 <http://example.org/ns#v> <http://example.org/ns#n2> .
+_:g-x1_c14 <http://example.org/ns#v> <http://example.org/ns#n20> .
+_:g-x1_c15 <http://example.org/ns#v> <http://example.org/ns#n11> .
+_:g-x1_c16 <http://example.org/ns#v> <http://example.org/ns#n1> .
+_:g-x1_c17 <http://example.org/ns#v> <http://example.org/ns#n6> .
+_:g-x1_c18 <http://example.org/ns#v> <http://example.org/ns#n25> .
+_:g-x1_c19 <http://example.org/ns#v> <http://example.org/ns#n24> .
+_:g-x1_c2 <http://example.org/ns#v> <http://example.org/ns#n4> .
+_:g-x1_c20 <http://example.org/ns#v> <http://example.org/ns#n18> .
+_:g-x1_c21 <http://example.org/ns#v> <http://example.org/ns#n12> .
+_:g-x1_c22 <http://example.org/ns#v> <http://example.org/ns#n15> .
+_:g-x1_c23 <http://example.org/ns#v> <http://example.org/ns#n17> .
+_:g-x1_c24 <http://example.org/ns#v> <http://example.org/ns#n28> .
+_:g-x1_c25 <http://example.org/ns#v> <http://example.org/ns#n7> .
+_:g-x1_c26 <http://example.org/ns#v> <http://example.org/ns#n3> .
+_:g-x1_c27 <http://example.org/ns#v> <http://example.org/ns#n23> .
+_:g-x1_c28 <http://example.org/ns#v> <http://example.org/ns#n14> .
+_:g-x1_c29 <http://example.org/ns#v> <http://example.org/ns#n8> .
+_:g-x1_c3 <http://example.org/ns#v> <http://example.org/ns#n19> .
+_:g-x1_c4 <http://example.org/ns#v> <http://example.org/ns#n26> .
+_:g-x1_c5 <http://example.org/ns#v> <http://example.org/ns#n16> .
+_:g-x1_c6 <http://example.org/ns#v> <http://example.org/ns#n13> .
+_:g-x1_c7 <http://example.org/ns#v> <http://example.org/ns#n0> .
+_:g-x1_c8 <http://example.org/ns#v> <http://example.org/ns#n21> .
+_:g-x1_c9 <http://example.org/ns#v> <http://example.org/ns#n27> .
+proof:
+derived <http://example.org/ns#n0> <http://example.org/ns#has> _:g-x1_c8 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n10> <http://example.org/ns#has> _:g-x1_c5 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n11> <http://example.org/ns#has> _:g-x1_c16 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n12> <http://example.org/ns#has> _:g-x1_c22 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n13> <http://example.org/ns#has> _:g-x1_c7 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n14> <http://example.org/ns#has> _:g-x1_c28 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n15> <http://example.org/ns#has> _:g-x1_c24 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n16> <http://example.org/ns#has> _:g-x1_c6 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n17> <http://example.org/ns#has> _:g-x1_c9 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n18> <http://example.org/ns#has> _:g-x1_c21 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n19> <http://example.org/ns#has> _:g-x1_c4 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n1> <http://example.org/ns#has> _:g-x1_c17 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n20> <http://example.org/ns#has> _:g-x1_c15 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n21> <http://example.org/ns#has> _:g-x1_c18 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n22> <http://example.org/ns#has> _:g-x1_c11 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n23> <http://example.org/ns#has> _:g-x1_c19 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n24> <http://example.org/ns#has> _:g-x1_c12 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n25> <http://example.org/ns#has> _:g-x1_c27 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n26> <http://example.org/ns#has> _:g-x1_c29 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n27> <http://example.org/ns#has> _:g-x1_c10 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n28> <http://example.org/ns#has> _:g-x1_c25 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n2> <http://example.org/ns#has> _:g-x1_c14 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n3> <http://example.org/ns#has> _:g-x1_c1 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n4> <http://example.org/ns#has> _:g-x1_c3 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n5> <http://example.org/ns#has> _:g-x1_c2 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n6> <http://example.org/ns#has> _:g-x1_c20 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n7> <http://example.org/ns#has> _:g-x1_c26 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n8> <http://example.org/ns#has> _:g-x1_c23 .
+  rule <http://example.org/ns#Mint>
+derived <http://example.org/ns#n9> <http://example.org/ns#has> _:g-x1_c13 .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c1 <http://example.org/ns#v> <http://example.org/ns#n5> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c10 <http://example.org/ns#v> <http://example.org/ns#n22> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c11 <http://example.org/ns#v> <http://example.org/ns#n10> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c12 <http://example.org/ns#v> <http://example.org/ns#n9> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c13 <http://example.org/ns#v> <http://example.org/ns#n2> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c14 <http://example.org/ns#v> <http://example.org/ns#n20> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c15 <http://example.org/ns#v> <http://example.org/ns#n11> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c16 <http://example.org/ns#v> <http://example.org/ns#n1> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c17 <http://example.org/ns#v> <http://example.org/ns#n6> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c18 <http://example.org/ns#v> <http://example.org/ns#n25> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c19 <http://example.org/ns#v> <http://example.org/ns#n24> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c2 <http://example.org/ns#v> <http://example.org/ns#n4> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c20 <http://example.org/ns#v> <http://example.org/ns#n18> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c21 <http://example.org/ns#v> <http://example.org/ns#n12> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c22 <http://example.org/ns#v> <http://example.org/ns#n15> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c23 <http://example.org/ns#v> <http://example.org/ns#n17> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c24 <http://example.org/ns#v> <http://example.org/ns#n28> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c25 <http://example.org/ns#v> <http://example.org/ns#n7> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c26 <http://example.org/ns#v> <http://example.org/ns#n3> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c27 <http://example.org/ns#v> <http://example.org/ns#n23> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c28 <http://example.org/ns#v> <http://example.org/ns#n14> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c29 <http://example.org/ns#v> <http://example.org/ns#n8> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c3 <http://example.org/ns#v> <http://example.org/ns#n19> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c4 <http://example.org/ns#v> <http://example.org/ns#n26> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c5 <http://example.org/ns#v> <http://example.org/ns#n16> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c6 <http://example.org/ns#v> <http://example.org/ns#n13> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c7 <http://example.org/ns#v> <http://example.org/ns#n0> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c8 <http://example.org/ns#v> <http://example.org/ns#n21> .
+  rule <http://example.org/ns#Mint>
+derived _:g-x1_c9 <http://example.org/ns#v> <http://example.org/ns#n27> .
+  rule <http://example.org/ns#Mint>

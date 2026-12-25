@@ -33,6 +33,12 @@ semi-naive fixpoint, chase and maintenance. See the [README](README.md) for the 
   to `evaluate(&exe, edb)`. A caller-owned `PlanCache::new(capacity)` with `get_or_compile`
   keys compiled programs by BLAKE3 content address, LRU-evicted; a refusal is cached too.
   Capacity must be non-zero (it panics otherwise).
+- **Withheld facts.** `RelationStore::with_withheld` leaves facts no rule body reads with their
+  owner, a `WithheldFacts` implementation. The evaluation derives none of them again, and
+  counts their rows, terms and term bytes against the limits. The caller must number the
+  loaded terms as a full load would when the enumeration order is observable. Each candidate
+  with no row in the store asks the owner once, so `contains_row` has to be cheap
+  (`crates/shapes/benches/rules_base_load.rs`: `derive_new`, `derive_known`).
 - **Limits.** `EvalOptions::with_max_stored_facts`, `with_max_join_steps`,
   `with_max_term_arena_bytes`; `without_stored_fact_limit`, `without_join_step_limit`,
   `without_term_arena_limit` remove them. Defaults impose no logical ceiling. A limit only

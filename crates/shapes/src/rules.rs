@@ -1392,14 +1392,15 @@ pub(crate) fn infer_with(
 }
 
 /// The projected data drives rule execution. When a raw dataset is supplied,
-/// its original default graph alone is the named base.
-pub(crate) fn infer_from(
+/// its original default graph alone is the named base. The carrier `D` holds the
+/// base graph plus the inferred triples.
+pub(crate) fn infer_from<D: Entailed>(
     data: &ShaclData,
     admitted: GrammarAdmittedShapes<'_>,
     options: &RuleOptions,
     reexecution: srl::eval::Reexecution,
     original: Option<&RdfDataset>,
-) -> Result<Inference, crate::error::ShapesError> {
+) -> Result<Inference<D>, crate::error::ShapesError> {
     let shapes = admitted.shapes();
     // Declared SHACL-AF functions, and any caller-injected custom aggregates, are in
     // scope for node expressions and CONSTRUCT bodies for the whole run; the guards
@@ -1709,12 +1710,66 @@ fn affected_focus_nodes(reads: &[ReadPattern], gained: &[[Term; 3]]) -> Option<F
     Some(affected)
 }
 
+/// Whether the focus nodes `rule` is executed for under `shape` are selected by the
+/// triples of the graph alone: every target is `sh:targetClass`, an implicit class,
+/// `sh:targetSubjectsOf`, `sh:targetObjectsOf` or a constant `sh:targetNode`, the rule
+/// has no condition, and no node expression deactivates the shape.
+///
+/// Such a selection only grows as the graph does, and it is the same for two graphs
+/// that hold the same triples whatever numbers their terms have. A SPARQL target, a
+/// node-expression target, `sh:targetWhere`, a condition and a node-expression
+/// `sh:deactivated` are decided over the graph as it stands, and may select by an
+/// order the triples do not fix.
+fn selects_by_core_targets(rule: &Rule, shape: &Shape) -> Result<bool, crate::error::ShapesError> {
+    let definition = shape.resolved_in(shape.owner.as_deref())?;
+    Ok(rule.conditions.is_empty()
+        && definition.deactivated_when.is_empty()
+        && shape.targets.iter().all(|target| {
+            matches!(
+                target,
+                Target::Class(_)
+                    | Target::ImplicitClass(Term::NamedNode(_))
+                    | Target::SubjectsOf(_)
+                    | Target::ObjectsOf(_)
+                    | Target::Node(_)
+            )
+        }))
+}
+
+/// Whether every execution of `rule` for `shapes` answers by the evaluation graph as a
+/// set of triples: its body does not
+/// [answer by row order](srl::reads::answers_by_row_order) and each linked shape
+/// [selects its focus nodes by core targets](selects_by_core_targets). The inference of
+/// such a rule is the same over two graphs that hold the same triples, whatever numbers
+/// their terms have.
+///
+/// A rule that mints blank nodes, selects by an order the triples do not fix, folds a
+/// `SUM`, `AVG`, `MIN` or `MAX`, or checks a shape in a node expression answers by the
+/// order of its solutions, which follows the term numbering of the graph it reads.
+///
+/// # Errors
+///
+/// When a linked shape does not resolve.
+pub(crate) fn answers_by_set(
+    rule: &Rule,
+    shapes: &[&Shape],
+) -> Result<bool, crate::error::ShapesError> {
+    if srl::reads::answers_by_row_order(rule) {
+        return Ok(false);
+    }
+    for shape in shapes {
+        if !selects_by_core_targets(rule, shape)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The focus nodes `shape` gains from the `gained` triples, found from those triples
-/// alone — or `None` when they cannot be: the shape has a target other than
-/// `sh:targetClass`, an implicit class, `sh:targetSubjectsOf`, `sh:targetObjectsOf` and
-/// `sh:targetNode`, the rule has a condition, or a gained triple is an `rdfs:subClassOf`
-/// (which can make every instance of a class an instance of another) or an `sh:shape`
-/// (an explicit shape target).
+/// alone — or `None` when they cannot be: the shape does not
+/// [select its focus nodes by core targets](selects_by_core_targets), or a gained
+/// triple is an `rdfs:subClassOf` (which can make every instance of a class an instance
+/// of another) or an `sh:shape` (an explicit shape target).
 ///
 /// Those targets only grow as the graph does, so the shape's focus nodes are its
 /// earlier ones plus the nodes a gained triple makes targets: the subject of a gained
@@ -1726,22 +1781,19 @@ fn discover(
     shape: &Shape,
     gained: &[[Term; 3]],
 ) -> Result<Option<Vec<Term>>, crate::error::ShapesError> {
-    // Which focus nodes a node-expression `sh:deactivated` leaves is decided over the
-    // graph as it stands, not from the triples gained.
-    let definition = shape.resolved_in(shape.owner.as_deref())?;
-    if !rule.conditions.is_empty() || !definition.deactivated_when.is_empty() {
+    if !selects_by_core_targets(rule, shape)? {
         return Ok(None);
     }
-    let mut classes: Vec<&str> = Vec::new();
-    for target in &shape.targets {
-        match target {
+    let classes: Vec<&str> = shape
+        .targets
+        .iter()
+        .filter_map(|target| match target {
             Target::Class(class) | Target::ImplicitClass(Term::NamedNode(class)) => {
-                classes.push(class.as_str());
+                Some(class.as_str())
             }
-            Target::SubjectsOf(_) | Target::ObjectsOf(_) | Target::Node(_) => {}
-            _ => return Ok(None),
-        }
-    }
+            _ => None,
+        })
+        .collect();
     let is = |term: &Term, iri: &str| matches!(term, Term::NamedNode(node) if node.as_str() == iri);
     let view = data.core_view();
     let mut found = Vec::new();
@@ -2563,26 +2615,6 @@ pub(crate) fn push_projection(
     Ok(())
 }
 
-/// The base default-graph triples as owned terms — the RDF 1.2 statement layer
-/// included, as `r rdf:reifies <<( s p o )>>` and annotation rows — in the dataset's
-/// order.
-pub(crate) fn base_triples(base: &RdfDataset) -> Vec<[Term; 3]> {
-    let statement_layer = base
-        .reifier_quads()
-        .chain(base.annotation_quads())
-        .filter(|quad| quad.g.is_none());
-    quads_for_pattern_ids(base, None, None, None, GraphFilter::DefaultGraph)
-        .chain(statement_layer)
-        .map(|quad| {
-            [
-                term_id_to_native(base, quad.s),
-                term_id_to_native(base, quad.p),
-                term_id_to_native(base, quad.o),
-            ]
-        })
-        .collect()
-}
-
 /// Every subject of a `r rdf:reifies <<( s p o )>>` fact: the reifiers of the graph,
 /// whose other triples are their annotations.
 pub(crate) fn reifier_subjects<'t>(facts: impl Iterator<Item = &'t [Term; 3]>) -> FastSet<Term> {
@@ -2702,6 +2734,104 @@ impl RuleFactSink for purrdf_core::TripleDatasetBuilder {
             RuleRow::Annotation => self.push_annotation(s, p, o)?,
         }
         Ok(())
+    }
+}
+
+/// The view ceilings of an overlay on an admitted base graph: the source count only.
+///
+/// A view over a base and a delta is charged the base's terms, rows and bytes again, and
+/// the delta's dictionary repeats every base term an added row mentions. The base graph
+/// was admitted where it was frozen, so no ceiling here refuses a graph the materialized
+/// result holds. The rule limits bound the new terms a run adds. Triples over terms the
+/// graph already holds count only against a stored-fact or join-step limit the caller
+/// states.
+pub(crate) fn overlay_limits() -> ::purrdf_rdf::ViewLimits {
+    ::purrdf_rdf::ViewLimits {
+        max_terms: usize::MAX,
+        max_rows: usize::MAX,
+        max_payload_bytes: usize::MAX,
+        max_auxiliary_bytes: usize::MAX,
+        ..::purrdf_rdf::ViewLimits::default()
+    }
+}
+
+/// The base graph shared and unchanged, with the published triples as a delta over it.
+impl RuleFactSink for ::purrdf_rdf::MutableDataset {
+    type Dataset = ::purrdf_rdf::DeltaDatasetView;
+    fn finish_rules(self) -> Result<Arc<Self::Dataset>, crate::error::ShapesError> {
+        self.snapshot_view_with_limits(overlay_limits())
+            .map(Arc::new)
+            .map_err(crate::error::ShapesError::from)
+    }
+    fn publish_rule_row(
+        &mut self,
+        role: RuleRow,
+        subject: &Term,
+        predicate: &str,
+        object: &Term,
+    ) -> Result<(), crate::error::ShapesError> {
+        let kind = match role {
+            RuleRow::Triple => ::purrdf_rdf::ir::RecordKind::Ordinary,
+            RuleRow::Reifier => ::purrdf_rdf::ir::RecordKind::Reifier,
+            RuleRow::Annotation => ::purrdf_rdf::ir::RecordKind::Annotation,
+        };
+        self.insert_record(&::purrdf_rdf::ir::RecordValues {
+            kind,
+            quad: ::purrdf_rdf::QuadValues::triple(
+                subject.to_term_value(),
+                ::purrdf_rdf::TermValue::iri(predicate),
+                object.to_term_value(),
+            ),
+        })?;
+        Ok(())
+    }
+}
+
+/// A carrier of the base graph plus every inferred triple.
+pub(crate) trait Entailed: Sized {
+    /// `base` with `inferred` and `sources` added, each in the layer [`push_fact`] puts
+    /// it in.
+    ///
+    /// # Errors
+    ///
+    /// A triple the carrier refuses, or storage it cannot obtain.
+    fn entail(
+        base: &Arc<RdfDataset>,
+        inferred: &[[Term; 3]],
+        sources: &[[Term; 3]],
+        reifiers: &FastSet<Term>,
+    ) -> Result<Arc<Self>, crate::error::ShapesError>;
+}
+
+/// One frozen dataset: a copy of the base graph with the inferred triples.
+impl Entailed for RdfDataset {
+    fn entail(
+        base: &Arc<RdfDataset>,
+        inferred: &[[Term; 3]],
+        sources: &[[Term; 3]],
+        reifiers: &FastSet<Term>,
+    ) -> Result<Arc<Self>, crate::error::ShapesError> {
+        let mut builder = RdfDatasetBuilder::new();
+        push_projection(&mut builder, base.as_ref())?;
+        publish_inference(builder, inferred, sources, reifiers)
+    }
+}
+
+/// The base graph itself with the inferred triples over it: nothing of the base is
+/// copied.
+impl Entailed for ::purrdf_rdf::DeltaDatasetView {
+    fn entail(
+        base: &Arc<RdfDataset>,
+        inferred: &[[Term; 3]],
+        sources: &[[Term; 3]],
+        reifiers: &FastSet<Term>,
+    ) -> Result<Arc<Self>, crate::error::ShapesError> {
+        publish_inference(
+            ::purrdf_rdf::MutableDataset::new(Arc::clone(base)),
+            inferred,
+            sources,
+            reifiers,
+        )
     }
 }
 
