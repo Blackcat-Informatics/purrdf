@@ -40,6 +40,8 @@
 //! * BOTH side-tables index straight to a bound subject's run, because the subject IS the
 //!   reifier key and hence each table's primary sort key
 //!   ([`DatasetView::reifier_quads_of`] / [`DatasetView::annotations_of_with_graph`]).
+//!   A value range lent by a FILTER does not displace that lookup; it narrows only
+//!   the walk of an unbound subject.
 //! * An UNBOUND subject with an exact triple object uses
 //!   [`DatasetView::reifier_quads_for_target`]. Other unbound probes narrow by GRAPH
 //!   ([`DatasetView::reifier_quads_in_graph`] / [`DatasetView::annotation_quads_in_graph`])
@@ -110,7 +112,6 @@ enum AnnotationRoute<I> {
 enum Residual {
     Keyed,
     Unkeyed,
-    Range,
     None,
 }
 
@@ -129,13 +130,15 @@ impl<I: ViewTermId> StatementProbe<I> {
         }
     }
 
+    /// A bound subject comes first: its run is one lookup, while the range walk
+    /// has no subject key and visits the predicate's rows across every reifier.
+    /// The range only ever removes impossible candidates, so leaving it out
+    /// changes no answer; the caller's FILTER still judges each row.
     fn annotation_route(self, ranged: bool) -> AnnotationRoute<I> {
-        if ranged {
-            AnnotationRoute::Range
-        } else if let Some(subject) = self.s {
-            AnnotationRoute::Subject(subject)
-        } else {
-            AnnotationRoute::Pattern
+        match self.s {
+            Some(subject) => AnnotationRoute::Subject(subject),
+            None if ranged => AnnotationRoute::Range,
+            None => AnnotationRoute::Pattern,
         }
     }
 
@@ -145,7 +148,6 @@ impl<I: ViewTermId> StatementProbe<I> {
             Residual::Unkeyed => {
                 self.p.is_none_or(|id| quad.p == id) && self.o.is_none_or(|id| quad.o == id)
             }
-            Residual::Range => self.s.is_none_or(|id| quad.s == id),
             Residual::None => true,
         }
     }
@@ -251,7 +253,7 @@ impl<'a, D: purrdf_core::CursorDatasetView> StatementCursor<'a, D> {
                                     .expect("selected range is retained")
                                     .clone(),
                             ),
-                            Residual::Range,
+                            Residual::None,
                         )?,
                         AnnotationRoute::Subject(subject) => self.retain(
                             self.dataset.cursor_annotations_of_with_graph(subject).map(
@@ -405,7 +407,7 @@ pub(crate) fn visit_quads_range<D: DatasetView>(
         AnnotationRoute::Range => {
             let range = range.as_ref().expect("selected range is retained");
             for quad in dataset.annotation_quads_for_range(p, o, graph, range) {
-                if probe.accepts(Residual::Range, &quad) && emit(quad).is_break() {
+                if emit(quad).is_break() {
                     return;
                 }
             }
@@ -604,6 +606,66 @@ mod tests {
                 if iteration == 0 { 257 * 4 } else { 0 }
             );
             assert_eq!(measured.allocations, u64::from(iteration == 0));
+        }
+    }
+
+    #[test]
+    fn bound_subject_reads_its_own_annotations_under_a_value_range() {
+        let mut builder = RdfDatasetBuilder::new();
+        let score = builder.intern_iri("http://example.org/score").unwrap();
+        let other = builder.intern_iri("http://example.org/other").unwrap();
+        let graph = builder.intern_iri("http://example.org/g").unwrap();
+        let mut claims = Vec::new();
+        for index in 0..257 {
+            let claim = builder
+                .intern_iri(&format!("http://example.org/claim/{index}"))
+                .unwrap();
+            let value = builder
+                .intern_iri(&format!("http://example.org/value/{}", index % 7))
+                .unwrap();
+            for scope in [None, Some(graph)] {
+                builder
+                    .push_annotation_in_graph(claim, score, value, scope)
+                    .unwrap();
+                builder
+                    .push_annotation_in_graph(claim, other, value, scope)
+                    .unwrap();
+            }
+            claims.push((claim, value));
+        }
+        let dataset = builder.freeze().unwrap();
+        let (claim, value) = claims[101];
+        for (scope, expected) in [
+            (GraphMatch::Default, 1),
+            (GraphMatch::Named(graph), 1),
+            (GraphMatch::Any, 2),
+        ] {
+            let probe = StatementProbe {
+                s: Some(claim),
+                p: Some(score),
+                o: None,
+                components: [None; 3],
+                graph: scope,
+                scan_reifier_rows: false,
+            };
+            let mut count = 0;
+            let window = CurrentThreadWindow::open();
+            visit_quads_range(
+                &dataset,
+                probe,
+                Some(purrdf_core::AnnotationValueRange::default()),
+                |quad| {
+                    assert_eq!((quad.s, quad.p, quad.o), (claim, score, value));
+                    assert!(scope.matches(quad.g));
+                    count += 1;
+                    ControlFlow::Continue(())
+                },
+            );
+            let measured = window.close();
+            assert_eq!(count, expected);
+            // A predicate-wide walk would materialize the predicate order of the
+            // whole annotation table here; the subject's own run needs no index.
+            assert_eq!(measured.allocations, 0);
         }
     }
 }

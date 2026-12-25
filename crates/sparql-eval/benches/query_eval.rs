@@ -93,6 +93,12 @@
 //! same-representation rows; the cross-representation and `BigInt`-fallback rows
 //! are there because the whole-query case cannot reach them.
 //!
+//! A fourth — `annotation_filter` — joins the claims of one source to their
+//! annotation value under a `FILTER`, over two claim counts with the same number
+//! of matching rows. `ordered` writes the comparison the evaluator lends to the
+//! scan as a value range; `computed` hides it behind `+ 0`, which it does not
+//! lend. Both bind the claim first, so neither should grow with the claim count.
+//!
 //! Report-only, `cargo bench -p purrdf-sparql-eval --bench query_eval` (the
 //! `make bench` lane) — excluded from `make check`. Timings are not asserted;
 //! this target documents relative cost, it does not gate it.
@@ -765,10 +771,60 @@ fn parse_operand(lexical: &str, datatype: purrdf_xsd::XsdDatatype) -> purrdf_xsd
     purrdf_xsd::parse(lexical, datatype).expect("a benchmark operand must parse")
 }
 
+/// Claims one source declares in the `annotation_filter` dataset.
+const CLAIMS_PER_SOURCE: usize = 100;
+
+/// `claims` reifiers, each annotated with its source and a confidence of 0..100.
+fn claims_dataset(claims: usize) -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let source = b.intern_iri(&format!("{EX}source")).unwrap();
+    let confidence = b.intern_iri(&format!("{EX}confidence")).unwrap();
+    let states = b.intern_iri(&format!("{EX}states")).unwrap();
+    for i in 0..claims {
+        let claim = b.intern_iri(&format!("{EX}claim{i}")).unwrap();
+        let from = b
+            .intern_iri(&format!("{EX}source{}", i / CLAIMS_PER_SOURCE))
+            .unwrap();
+        let value = b
+            .intern_literal(RdfLiteral::typed(
+                (i % CLAIMS_PER_SOURCE).to_string(),
+                XSD_INTEGER,
+            ))
+            .unwrap();
+        let target = b.intern_triple(claim, states, value).unwrap();
+        b.push_reifier(claim, target).unwrap();
+        b.push_annotation(claim, source, from).unwrap();
+        b.push_annotation(claim, confidence, value).unwrap();
+    }
+    b.freeze().expect("freeze the claims dataset")
+}
+
+/// A value range over an annotation whose claim an earlier pattern has bound.
+fn bench_annotation_filter(c: &mut Bench) {
+    let mut group = c.benchmark_group("annotation_filter");
+    group.sample_size(10);
+    for claims in [2_000, 20_000] {
+        let ds = claims_dataset(claims);
+        let engine = NativeSparqlEngine::new();
+        for (label, value) in [("ordered", "?v"), ("computed", "?v + 0")] {
+            let query = format!(
+                "PREFIX ex: <{EX}> SELECT ?c ?v WHERE {{ \
+                 ?c ex:source ex:source7 ; ex:confidence ?v FILTER({value} < 10) }}"
+            );
+            assert_eq!(run(&engine, &ds, &query), 10);
+            group.bench_function(format!("{label}_{claims}"), |bencher| {
+                bencher.iter(|| std::hint::black_box(run(&engine, &ds, &query)));
+            });
+        }
+    }
+    group.finish();
+}
+
 bench_group!(
     benches,
     bench_query_eval,
     bench_value_dispatch,
-    bench_sort_order
+    bench_sort_order,
+    bench_annotation_filter
 );
 bench_main!(benches);
