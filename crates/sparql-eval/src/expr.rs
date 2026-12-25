@@ -1018,15 +1018,18 @@ fn begin_filter_sequence<'e, D: DatasetView + Sync>(
         None
     };
     let rows = if let Some(selection) = selection.filter(|_| ctx.governor_state().is_none()) {
-        let (rows, witnesses) = crate::parallel::par_chunk_try_map_slice(
+        let arena = ctx.lend_arena();
+        let outcome = crate::parallel::par_chunk_try_map_slice(
             false,
             &seq.rows,
-            || Ok((ctx.fork_for_loop_worker(None)?, linked.fresh())),
+            || Ok((ctx.fork_for_worker(arena.as_ref())?, linked.fresh())),
             |(child, linked), output, slice| {
                 linked.select_same_term(selection, slice, &schema, child, output)
             },
             |(child, _)| core::mem::take(&mut child.witness),
-        )?;
+        );
+        ctx.reclaim_arena(arena)?;
+        let (rows, witnesses) = outcome?;
         ctx.absorb_worker_witnesses(witnesses)?;
         RowsBuilder::from_storage(
             crate::AdmittedVec::from_parts(rows, None, &ctx.growth),
@@ -1037,13 +1040,13 @@ fn begin_filter_sequence<'e, D: DatasetView + Sync>(
         let admissible = &seq.rows[..checkpoint.forked_len(seq.rows.len())];
         // Preserve worker witnesses alongside the original admitted predicate
         // rows and their ordered checkpoints.
-        let snapshot = ctx.loop_snapshot(admissible.len());
-        let (rows, harvests) = crate::parallel::par_loop_try_map_init_fallible(
+        let arena = ctx.lend_arena();
+        let outcome = crate::parallel::par_loop_try_map_init_fallible(
             ctx.needs_bounded_loop_blocks(),
             ctx.sequential_operation_required(),
             admissible,
             || {
-                let mut child = ctx.fork_for_loop_worker(snapshot.as_ref())?;
+                let mut child = ctx.fork_for_worker(arena.as_ref())?;
                 let mut checkpoint = checkpoint.clone();
                 checkpoint.defer(&mut child);
                 Ok((child, checkpoint, linked.fresh(), 0_u8))
@@ -1079,7 +1082,9 @@ fn begin_filter_sequence<'e, D: DatasetView + Sync>(
                     worker.1.finish(&mut worker.0, &checkpoint),
                 )
             },
-        )?;
+        );
+        ctx.reclaim_arena(arena)?;
+        let (rows, harvests) = outcome?;
         // Split inline, as `harvests` is: a loop that ran on one chunk harvests one pair.
         let (witnesses, chunks): (purrdf_core::SmallVec<[_; 1]>, purrdf_core::SmallVec<[_; 1]>) =
             harvests.into_iter().unzip();
@@ -1167,13 +1172,13 @@ fn complete_parallel_extend<D: DatasetView + Sync>(
         let base = ctx.scratch.computed_count();
         // Preserve the original worker witness harvest with each ordered row
         // checkpoint and the values its BIND expression minted.
-        let snapshot = ctx.loop_snapshot(admissible.len());
-        let (minted, harvests) = crate::parallel::par_loop_try_map_init_fallible(
+        let arena = ctx.lend_arena();
+        let outcome = crate::parallel::par_loop_try_map_init_fallible(
             ctx.needs_bounded_loop_blocks(),
             ctx.sequential_operation_required(),
             admissible,
             || {
-                let mut child = ctx.fork_for_loop_worker(snapshot.as_ref())?;
+                let mut child = ctx.fork_for_worker(arena.as_ref())?;
                 let mut checkpoint = checkpoint.clone();
                 checkpoint.defer(&mut child);
                 Ok((child, checkpoint, linked.fresh()))
@@ -1209,7 +1214,9 @@ fn complete_parallel_extend<D: DatasetView + Sync>(
                     worker.1.finish(&mut worker.0, &checkpoint),
                 )
             },
-        )?;
+        );
+        ctx.reclaim_arena(arena)?;
+        let (minted, harvests) = outcome?;
         // Split inline, as `harvests` is: a loop that ran on one chunk harvests one pair.
         let (witnesses, chunks): (purrdf_core::SmallVec<[_; 1]>, purrdf_core::SmallVec<[_; 1]>) =
             harvests.into_iter().unzip();

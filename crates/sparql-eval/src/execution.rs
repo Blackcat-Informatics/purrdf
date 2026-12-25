@@ -179,11 +179,9 @@ pub struct PreparedExecution {
 /// `HashMap::default()`, which builds no table until its first insert, and none of
 /// those seven takes an insert on a query that does not use the feature it
 /// memoizes. Pre-reserving all seven adds exactly seven allocations per evaluation
-/// context to `crates/sparql-eval/tests/prepared_execution.rs`'s pin and ten to
-/// `crates/shapes/tests/sparql_path_alloc.rs`'s per-focus-node figures — seven for
-/// the tables themselves and three more where a forked `FILTER` worker clones the
-/// three `EXISTS` caches, which is free while they are empty and is one allocation
-/// each once they are not.
+/// context to `crates/sparql-eval/tests/prepared_execution.rs`'s pin and to
+/// `crates/shapes/tests/sparql_path_alloc.rs`'s per-focus-node figures. A forked
+/// `FILTER` worker starts the `EXISTS` caches empty, so it adds none.
 ///
 /// So retaining them would buy nothing and cost a clear. They are deliberately
 /// absent, and the reason is a measurement rather than an opinion. A later change
