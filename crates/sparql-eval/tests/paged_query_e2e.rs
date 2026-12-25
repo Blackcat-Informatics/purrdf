@@ -588,6 +588,44 @@ fn annotation_ranges_skip_outlier_pages_without_changing_exact_filter_results() 
     compare_annotation_range_reads(24, 64);
 }
 
+/// A bound claim has one short annotation run. The value range must not replace
+/// that lookup with a walk over every claim's value of the predicate.
+#[test]
+fn annotation_range_on_a_bound_claim_reads_only_that_claims_page() {
+    use purrdf_core::{FallibleDatasetView as _, SparqlRequest, ViewOperationStatus};
+    let (page_count, claims_per_page) = (24, 64);
+    let paged = annotation_range_pages(page_count, claims_per_page);
+    let ordinal = 7 * claims_per_page + 3;
+    let engine = NativeSparqlEngine::new();
+    let run = |filter: &str| {
+        let query = format!(
+            "SELECT ?value WHERE {{ <urn:range:{ordinal:010}> <urn:range:value> ?value FILTER({filter}) }}"
+        );
+        let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
+        let result = engine
+            .query_fallible_view(
+                &view,
+                SparqlRequest {
+                    query: &query,
+                    base_iri: None,
+                    substitutions: &[],
+                },
+                &QueryOptions::EMPTY,
+            )
+            .unwrap();
+        let ViewOperationStatus::Ready { evidence } = view.operation_status() else {
+            panic!("complete source")
+        };
+        (solutions(result.result).1, evidence.consumed_pages)
+    };
+    // Every page's interval overlaps `>= 0`, so no page can be skipped by value.
+    let expected = vec![vec![Some(xsd_int(&ordinal.to_string()))]];
+    assert_eq!(run("?value + 0 >= 0"), (expected.clone(), 1));
+    assert_eq!(run("?value >= 0"), (expected, 1));
+    // The lookup returns the claim's value; the FILTER still rejects it.
+    assert_eq!(run("?value < 0").0, Vec::<Vec<Option<TermValue>>>::new());
+}
+
 #[test]
 #[ignore = "explicit ten-million-claim G8 scale acceptance"]
 fn ten_million_reified_claims_range_g8() {

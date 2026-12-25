@@ -114,6 +114,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   the statistics.
 - `TripleRead` estimates a pattern from its index range instead of counting
   rows.
+- A `FILTER` comparison on an annotation value no longer replaces the lookup
+  of a bound reifier with a walk over every annotation of the predicate. The
+  walk ran once for each joined row, so its cost followed the dataset and not
+  the matching rows. Answers are unchanged.
 
 ## [5.1.3] - 2026-12-23
 
