@@ -997,21 +997,6 @@ impl<K: Eq + std::hash::Hash, V> AdmittedMap<K, V> {
         self.entries.is_empty()
     }
 
-    /// Copy table metadata through the same admitted insert home. The callback
-    /// carries each original payload owner or admits its actual independent copy.
-    pub(crate) fn clone_entries_admitted(
-        &self,
-        workspace: &WorkspaceCapability,
-        mut copy: impl FnMut(&K, &V) -> Result<(K, V), EvalError>,
-    ) -> Result<Self, EvalError> {
-        let mut output = Self::default();
-        for (key, value) in self.iter() {
-            let (key, value) = copy(key, value)?;
-            output.insert_admitted(key, value, workspace)?;
-        }
-        Ok(output)
-    }
-
     /// Borrow membership without cloning a key or allocating a table.
     #[must_use]
     pub fn contains_key<Q: ?Sized + Eq + std::hash::Hash>(&self, key: &Q) -> bool

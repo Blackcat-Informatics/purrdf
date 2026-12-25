@@ -56,9 +56,9 @@ cargo test -p purrdf-shapes --test sparql_path_alloc -- --test-threads=1 --nocap
 
 | surface | allocations per focus node |
 |---|---:|
-| `sh:sparql` constraint | 41 |
-| custom `sh:ask` component | 95 |
-| custom `sh:select` component | 53 |
+| `sh:sparql` constraint | 40 |
+| custom `sh:ask` component | 87 |
+| custom `sh:select` component | 50 |
 | `sh:expression` function call | 89 |
 
 That table is the UNGOVERNED lane. The same file now also pins the GOVERNED one —
@@ -70,9 +70,9 @@ delta-backed view whose pattern probe is type-erased:
 
 | surface | allocations per focus node, governed |
 |---|---:|
-| `sh:sparql` constraint, governed | 44 |
-| custom `sh:ask` component, governed | 97 |
-| custom `sh:select` component, governed | 56 |
+| `sh:sparql` constraint, governed | 43 |
+| custom `sh:ask` component, governed | 89 |
+| custom `sh:select` component, governed | 53 |
 | `sh:expression` function call, governed | 93 |
 
 Native ownership retains an unchanged immutable schema through a union or
@@ -113,15 +113,20 @@ costs to 46/101/58/101.
 
 Disjoint joins now drain their Cartesian product without building a hash index.
 Exact native allocation traces identify the two omitted allocations: the index
-table and its row-index bucket. The four surfaces omit one index per query,
-giving current ungoverned costs of 41/95/53/89 and governed costs of 44/97/56/93.
+table and its row-index bucket. The four surfaces omit one index per query.
 The repeated-name fallback inserts four single-variable seeds per run: three
 joins are disjoint and one shares the repeated current-shape column. Across two
-ASK runs this omits six indexes and twelve allocations, giving a current cost
-of 208. In-place path compaction saves four allocations per focus node for
+ASK runs this omits six indexes and twelve allocations. In-place path compaction saves four allocations per focus node for
 the expression. Its governed cost is `37 + 93 N + 3 log2(N / 1280)`.
 The other governed cases use distinct class targets and cost
 `19 + slope N + 2 log2(N / 1280)`, with the slopes in the table above.
+
+A worker of the `FILTER` row loop extends the evaluation's term arena instead of
+copying it. The copy cost 1 allocation for each `sh:sparql` query, 4 for each
+`sh:ask` query and 3 for each `sh:select` query, in both lanes. The expression
+forks no row loop. Current ungoverned costs are 40/87/50/89 and governed costs
+are 43/89/53/93. The repeated-name fallback omits one allocation per ASK run,
+and its current cost is 206.
 
 Historically, short BIND loops moved to the sequential evaluator path rather than constructing
 a worker context and converting its output. On the expression fixture this
@@ -611,10 +616,9 @@ cache and the XSD parse cache — are deliberately NOT retained, and that is a
 measurement rather than a preference. Each is a `HashMap::default()`, which builds
 no table until its first insert, and none of them takes an insert on a query that
 does not use the feature it memoizes: pre-reserving all seven ADDS exactly seven
-allocations per evaluation context to the prepared-execution pin and ten to the
-per-focus-node figures above — seven for the tables and three more where a forked
-`FILTER` worker clones the three `EXISTS` caches, which is free while they are
-empty and is one allocation each once they are not. There is no capacity there to
+allocations per evaluation context to the prepared-execution pin and to the
+per-focus-node figures above. A forked `FILTER` worker starts its `EXISTS` caches
+empty and adds none. There is no capacity there to
 keep. A later change that gives one of them a per-run cost belongs in the
 workspace, and the exhaustive clear is what makes adding it without clearing it a
 compile error.

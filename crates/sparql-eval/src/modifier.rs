@@ -3352,8 +3352,8 @@ fn complete_parallel_groups<D: DatasetView + Sync, M: GroupDomain>(
         // Preserve worker witnesses with their ordered group ledgers so the
         // original source receipts reach the parent context.
         let loop_ledger = crate::row_checkpoint::ItemLedger::for_items(ctx);
-        let snapshot = ctx.loop_snapshot(groups.len());
-        let (minted, harvests): (OrderedRows<_>, _) = par_loop_try_map_owned(
+        let arena = ctx.lend_arena();
+        let outcome = par_loop_try_map_owned(
             ctx.needs_bounded_loop_blocks(),
             ctx.sequential_operation_required(),
             &groups,
@@ -3362,7 +3362,7 @@ fn complete_parallel_groups<D: DatasetView + Sync, M: GroupDomain>(
                     .iter()
                     .map(|agg| agg.iter().map(crate::vm::Linked::fresh).collect())
                     .collect();
-                let mut child = ctx.fork_for_loop_worker(snapshot.as_ref())?;
+                let mut child = ctx.fork_for_worker(arena.as_ref())?;
                 let mut ledger = loop_ledger.clone();
                 ledger.defer(&mut child);
                 Ok((child, fresh, ledger))
@@ -3403,7 +3403,9 @@ fn complete_parallel_groups<D: DatasetView + Sync, M: GroupDomain>(
                     ledger.finish(child, &loop_ledger),
                 )
             },
-        )?;
+        );
+        ctx.reclaim_arena(arena)?;
+        let (minted, harvests): (OrderedRows<_>, _) = outcome?;
         let (witnesses, chunks): (purrdf_core::SmallVec<[_; 1]>, purrdf_core::SmallVec<[_; 1]>) =
             harvests.into_iter().unzip();
         // The commit re-interns each kept group's row in group order, charging the growth
@@ -8490,7 +8492,7 @@ mod tests {
         }
         // An already admitted native owner survives a child even without a
         // registry: original row/search carriers can reach the grouped path.
-        let worker = context.fork_for_worker().unwrap();
+        let worker = context.fork_copy_for_test().unwrap();
         let next = aggregate_evidence(&search, &aggregates, &worker).unwrap();
         drop(worker);
         drop(context);

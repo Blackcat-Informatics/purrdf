@@ -20,6 +20,17 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `purrdf_core::loss::conversion` names the thirteen codes with their notes.
   No existing row, code or public item changes.
 
+### Fixed
+
+- A `FILTER`, `BIND`, `OPTIONAL`, `GROUP BY` or `UNION` inside `GRAPH ?g`
+  costs the same for each graph however many graphs the dataset holds. A
+  worker of a forked row loop copied the evaluation's computed terms, blank
+  labels and `EXISTS` answers when it started, so each graph paid for the
+  graphs before it. A worker now extends the evaluation's terms in place and
+  starts its `EXISTS` caches empty. Answers, their order and the reported
+  fuel are unchanged. The SHACL SPARQL surfaces allocate 40, 87 and 50 times
+  for each focus node where they allocated 41, 95 and 53.
+
 ## [5.1.3] - 2026-12-23
 
 ### Added

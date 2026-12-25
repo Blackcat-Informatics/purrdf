@@ -1196,6 +1196,7 @@ pub(crate) fn eval_positive_union_parallel<D: DatasetView + Sync>(
 ) -> Result<Evaluated<D::Id>, EvalError> {
     let mut lift = Lift::at_admitted(node, &ctx.growth)?;
     let base = ctx.scratch.computed_count();
+    let arena = ctx.lend_arena();
     // A shared (immutable) borrow of `ctx`: every closure below only needs
     // `fork_for_worker`'s `&self` access, so they run concurrently over the same
     // `&EvalCtx` — `EvalCtx: Sync` (see its definition) makes this sound.
@@ -1208,7 +1209,7 @@ pub(crate) fn eval_positive_union_parallel<D: DatasetView + Sync>(
     // portable-materialize round trip. The child (and its scratch) does not survive past
     // this closure.
     let eval_branch = |pattern: &GraphPattern| -> Result<UnionBranch<crate::parallel::MintedRow<D::Id>>, EvalError> {
-        let mut child=ctx_ref.fork_for_worker()?;
+        let mut child=ctx_ref.fork_for_worker(arena.as_ref())?;
         let evaluated = crate::eval::eval_positive_serial(pattern, input.as_ref().map(crate::eval::PositiveInput::borrowed), plan, &mut child)?;
         let truncated = evaluated.is_truncated();
         // The arm's rows are materialized against the child's scratch either way; a
@@ -1242,6 +1243,7 @@ pub(crate) fn eval_positive_union_parallel<D: DatasetView + Sync>(
     };
 
     let results: Vec<_> = purrdf_par::map(arms, eval_branch);
+    ctx.reclaim_arena(arena)?;
     // Scoped workers have returned; their materialized rows no longer borrow
     // the producer, which need not stay live during output assembly.
     drop(input);
@@ -2031,12 +2033,13 @@ fn parallel_seeded_optional<D: DatasetView + Sync>(
     right: &GraphPattern,
     plan: &crate::bgp::PositivePlan,
     schema: &crate::solution::SharedSchema,
-    ctx: &EvalCtx<'_, D>,
+    ctx: &mut EvalCtx<'_, D>,
 ) -> Result<crate::solution::RowBag<D::Id>, EvalError> {
-    let (rows, _) = crate::parallel::par_chunk_try_map_init_fallible(
+    let arena = ctx.lend_arena();
+    let outcome = crate::parallel::par_chunk_try_map_init_fallible(
         ctx.sequential_operation_required(),
         &left.rows,
-        || Ok((ctx.fork_for_worker()?, None)),
+        || Ok((ctx.fork_for_worker(arena.as_ref())?, None)),
         |(child, bgp), rows, row| {
             let mut seeds = RowsBuilder::new(&child.growth);
             seeds.push_row(row.clone_admitted(&child.growth)?)?;
@@ -2071,7 +2074,9 @@ fn parallel_seeded_optional<D: DatasetView + Sync>(
             Ok(())
         },
         |_| (),
-    )?;
+    );
+    ctx.reclaim_arena(arena)?;
+    let (rows, _) = outcome?;
     RowsBuilder::from_storage(
         crate::AdmittedVec::from_parts(rows, None, &ctx.growth),
         &ctx.growth,
@@ -2604,13 +2609,13 @@ fn complete_parallel_optional<D: DatasetView + Sync>(
             }
             Ok(())
         };
-        let snapshot = ctx.loop_snapshot(l.rows.len());
-        let (rows, harvests) = crate::parallel::par_loop_try_map_init_fallible(
+        let arena = ctx.lend_arena();
+        let outcome = crate::parallel::par_loop_try_map_init_fallible(
             ctx.needs_bounded_loop_blocks(),
             ctx.sequential_operation_required(),
             &l.rows,
             || {
-                let mut child = ctx.fork_for_loop_worker(snapshot.as_ref())?;
+                let mut child = ctx.fork_for_worker(arena.as_ref())?;
                 let mut ledger = loop_ledger.clone();
                 ledger.defer(&mut child);
                 Ok((child, linked.fresh(), ledger))
@@ -2630,7 +2635,9 @@ fn complete_parallel_optional<D: DatasetView + Sync>(
                     ledger.finish(child, &loop_ledger),
                 )
             },
-        )?;
+        );
+        ctx.reclaim_arena(arena)?;
+        let (rows, harvests) = outcome?;
         let (witnesses, chunks): (purrdf_core::SmallVec<[_; 1]>, purrdf_core::SmallVec<[_; 1]>) =
             harvests.into_iter().unzip();
         let (mut rows, resume) = loop_ledger.commit_rows(ctx, rows, chunks)?;
