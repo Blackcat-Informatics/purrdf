@@ -19,7 +19,8 @@
 //! four W3C SPARQL Results formats — JSON (SRJ), XML, CSV, and TSV — plus an
 //! additive, provenance-carrying `purrdf` extension.
 //!
-//! It depends on `purrdf-core`, `purrdf-lex` and `purrdf-iri` and stays
+//! It depends on `purrdf-core`, `purrdf-lex`, `purrdf-iri` and
+//! `thin-rust-error` and stays
 //! wasm-clean. Term and N-Triples syntax use the kernel's emit primitives
 //! (see `term`, `graph`) and the shared lexical term writer; this crate adds
 //! no term-syntax of its own.

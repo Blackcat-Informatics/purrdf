@@ -96,7 +96,8 @@ cargo clippy -p purrdf-model --all-targets -- -D warnings
 
 ## Dependencies
 
-The standalone runtime uses `purrdf-hash` for structured errors,
+The standalone runtime uses `thin-rust-error` for structured errors,
+`purrdf-hash` for shared kernels,
 `purrdf-lex` for fallible storage and lexical processing, and `purrdf-xsd`
 for exact values. The host proc macro `purrdf-model-derive` depends on
 `purrdf-hash`. Inspect the standalone consumer with

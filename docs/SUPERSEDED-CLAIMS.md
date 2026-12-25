@@ -929,8 +929,8 @@ its frozen-vector suites on testkit's runner, so testkit could not depend on it.
 **What changed.** Testkit's seeded draws are the SplitMix64 and LCG streams
 `purrdf_hash::mix` holds, so testkit depends on the root.
 
-**The rule now.** `purrdf-testkit`'s one first-party dependency is `purrdf-hash`, the
-zero-dependency root. `purrdf-hash` has no dev-dependency on testkit: its frozen-vector
+**The rule now.** `purrdf-testkit` depends on the root `purrdf-hash`, on `purrdf-regex`
+and on `thin-rust-error`. `purrdf-hash` has no dev-dependency on testkit: its frozen-vector
 suites, differentials and benches live in the unpublished `purrdf-hash-conformance`,
 natively and on wasm32. `layers.toml` holds the edge, and no member's tests close a
 cycle through testkit.
@@ -1006,8 +1006,8 @@ root; its lexical checks were written in the crate.
 `purrdf_lex::scan::in_runs`, the one byte-run membership test, so `purrdf-xsd`
 depends on `purrdf-lex`.
 
-**The rule now.** `purrdf-xsd`'s runtime dependencies are `purrdf-lex` and
-`purrdf-hash`, both first-party and with no third-party dependency; `layers.toml`
+**The rule now.** `purrdf-xsd`'s runtime dependencies are `purrdf-lex`,
+`purrdf-hash` and `thin-rust-error`, all first-party and with no third-party dependency; `layers.toml`
 holds the edge.
 
 ### `purrdf_cdt::TextDirection` is the one RDF 1.2 base-direction type

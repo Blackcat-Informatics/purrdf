@@ -19,7 +19,7 @@ exclude = ["codegen/**"]
 workspace = true
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 capnp.workspace = true
 purrdf-core.workspace = true
 purrdf-events.workspace = true

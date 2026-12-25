@@ -29,7 +29,7 @@ path = "src/lib.rs"
 name = "purrdf_sparql_results"
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-hash.workspace = true
 # The workspace's one JSON reader (the SRJ readers' grammar, tree and pull
 # reader), its string escape law (the SRJ writer's spelling), and its one XML

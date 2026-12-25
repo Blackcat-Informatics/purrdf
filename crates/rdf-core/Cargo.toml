@@ -29,12 +29,12 @@ path = "src/lib.rs"
 name = "purrdf_core"
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 # The lexical layer: the one `TextOut` append target, the `IRIREF` and literal
 # escapers, the RDF 1.2 term syntax and the XML reader. A leaf over
 # `purrdf-hash` only, with no edge back to the core, and wasm-clean.
 purrdf-lex = { workspace = true }
-# Zero-dependency RFC 3987 validation for canonical RDF-term targets. The IRI
+# First-party RFC 3987 validation for canonical RDF-term targets. The IRI
 # leaf has no edge back to the core, remains wasm-clean, and prevents malformed
 # or relative identifiers from entering persistent PURREMB target identity.
 purrdf-iri = { workspace = true }
@@ -47,20 +47,20 @@ purrdf-cdt = { workspace = true }
 # The correctly rounded binary64 operation layer (`purrdf_xsd::ieee`): the distance
 # kernels, the PURREMB norm and the float-environment probe compute through it, so the
 # workspace has one implementation of binary floating-point arithmetic, the x87's
-# precision guard and subnormal scaling included. A zero-dependency leaf already in this
+# precision guard and subnormal scaling included. A first-party leaf already in this
 # crate's graph through `purrdf-cdt`, and wasm-clean.
 purrdf-xsd = { workspace = true }
 # Strict BCP 47 validation for canonical RDF language-tag target identities.
 # The permissive RDF 1.2 ingestion protocol: this crate provides
 # the `DatasetSink` adapter that folds an `RdfEventSink` event stream into a frozen
 # `RdfDataset`, plus the frozen-IR-replay `FrozenDatasetSource`. The protocol crate
-# is dependency-free and uses the same `MIT OR Apache-2.0 OR MulanPSL-2.0` license as this crate.
+# depends only on `thin-rust-error` and uses the same `MIT OR Apache-2.0 OR MulanPSL-2.0` license as this crate.
 purrdf-events = { workspace = true }
 # Fixed-key, non-cryptographic hashing for in-memory IR lookup tables
 # (`purrdf_hash::fixed::FixedHasher`, re-exported as `FastHasher`). The tables
 # never persist hash values and equality still resolves collisions; this replaces
-# SipHash on hot value-index paths without introducing runtime randomness. A
-# zero-dependency leaf, so the kernel's graph gains no third-party package.
+# SipHash on hot value-index paths without introducing runtime randomness. Its one
+# dependency is first-party and has none, so the kernel's graph gains no third-party package.
 purrdf-hash = { workspace = true }
 # The workspace's one first-mismatch index (`purrdf_deflate::common_prefix_len`),
 # the word-parallel compare behind the pack dictionary's front coding. It is
@@ -76,9 +76,8 @@ purrdf-regex.workspace = true
 purrdf-stack = { workspace = true }
 
 [dev-dependencies]
-# The workspace's shared counting allocator, for `tests/ir_zero_alloc.rs`. Path-
-# only and unpublished, so it is stripped from the packaged manifest; std-only
-# and dependency-free, so it needs no target gate.
+# The workspace's shared counting allocator, for `tests/ir_zero_alloc.rs`.
+# It has no dependency, so it needs no target gate.
 thin-rust-alloc-probe = { workspace = true }
 # Writes the built pack bytes to a real temporary file for `pack_mmap.rs` to
 # read back, scratch directories for the other integration tests, and the property

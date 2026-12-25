@@ -18,8 +18,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 `purrdf-iri` is the IRI/URI foundation of the PurRDF toolkit: a pure-Rust,
 wasm-clean crate with no third-party dependency — its runtime dependencies are
-the lexical layer [`purrdf-lex`](https://crates.io/crates/purrdf-lex) and the
-root [`purrdf-hash`](https://crates.io/crates/purrdf-hash) —
+the lexical layer [`purrdf-lex`](https://crates.io/crates/purrdf-lex) and
+[`thin-rust-error`](https://crates.io/crates/thin-rust-error) —
 implementing RFC 3987/3986
 parsing, validation, reference resolution, syntax normalization, and
 CURIE/prefix handling.

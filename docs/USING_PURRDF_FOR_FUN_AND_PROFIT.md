@@ -99,7 +99,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 **Why use it.** Its one runtime dependency is the dependency-free [`thin-rust-error`](https://crates.io/crates/thin-rust-error), its hashing paths allocate nothing, and it builds for `wasm32-unknown-unknown`. Output does not depend on the hardware path chosen at run time or on how the input is chunked, and `purrdf-hash-conformance` replays frozen vectors on every target. Its table hasher has a fixed key, so iteration order is the same on every run, which is what byte-deterministic output needs.
 
-**Its job inside PurRDF.** It is the root of the dependency graph: nearly every crate in the workspace declares it, among them `purrdf-lex`, `purrdf-iri`, `purrdf-xsd`, `purrdf-core`, `purrdf-gts`, `purrdf-ed25519`, `purrdf-zstd`, and `purrdf-sparql-eval`. SPARQL `MD5()`, `SHA256()` and `SHA3-*()`, content identities, OpenPGP v4 fingerprints and Datalog derivation identities all compute through it.
+**Its job inside PurRDF.** It is the root of the dependency graph: nearly every crate in the workspace declares it, among them `purrdf-lex`, `purrdf-xsd`, `purrdf-core`, `purrdf-gts`, `purrdf-ed25519`, `purrdf-zstd`, and `purrdf-sparql-eval`. SPARQL `MD5()`, `SHA256()` and `SHA3-*()`, content identities, OpenPGP v4 fingerprints and Datalog derivation identities all compute through it.
 
 **Outside PurRDF.**
 
@@ -230,7 +230,7 @@ The umbrella exposes the same types through `purrdf::regex`.
 
 **What it is.** The workspace's one worker pool: fixed chunk plans (`map`, `map_chunks`, `for_each`, `for_each_until` and their stateful forms), `join`, an in-place ordered sort and `broadcast`, with an inline path on `wasm32-unknown-unknown`.
 
-**Why use it.** Plan operations, `join` and the sort return what a single thread computes in a loop, whichever thread finishes first, and at every thread count when the callbacks do not observe the pool, so parallel output is reproducible byte for byte. Chunk boundaries are a pure function of the input length and chunk length, results land in per-chunk slots read back in order, and `join` and the sort allocate nothing once the pool has started. Workers are long-lived, so per-thread caches and a start handler's floating-point environment survive between plans. Its only dependency is `purrdf-hash`.
+**Why use it.** Plan operations, `join` and the sort return what a single thread computes in a loop, whichever thread finishes first, and at every thread count when the callbacks do not observe the pool, so parallel output is reproducible byte for byte. Chunk boundaries are a pure function of the input length and chunk length, results land in per-chunk slots read back in order, and `join` and the sort allocate nothing once the pool has started. Workers are long-lived, so per-thread caches and a start handler's floating-point environment survive between plans. Its only dependency is `thin-rust-error`.
 
 **Its job inside PurRDF.** The N-Triples and N-Quads parser, the GTS reader and BLAKE3 split, the SPARQL evaluator, SHACL validation, semi-naive Datalog, the HNSW build and search, and slice discovery all fan out through it.
 
@@ -286,7 +286,7 @@ The umbrella exposes the same types through `purrdf::regex`.
 
 **Why use it.** It scans iteratively under two published bounds, `MAX_ELEMENTS` and `MAX_LEXICAL_BYTES`, so a hostile lexical form yields a typed error with a byte offset instead of a stack overflow. `canonical_lexical` is byte-deterministic, `total_value_cmp` is a provably transitive order, and `list_equal` and `map_equal` keep the specification's partial, error-propagating semantics. It is `#![no_std]` plus `alloc`.
 
-**Its job inside PurRDF.** It has no dependency on `purrdf-core` in either direction, which lets the kernel use it. Declared by `purrdf-core`, `purrdf-sparql-algebra`, `purrdf-sparql-eval` and `purrdf-sparql-conformance`; `purrdf-rdf` and `purrdf-conformance-kit` use it in tests. It builds on `purrdf-events`, `purrdf-iri`, `purrdf-xsd`, `purrdf-lex` and `purrdf-hash`.
+**Its job inside PurRDF.** It has no dependency on `purrdf-core` in either direction, which lets the kernel use it. Declared by `purrdf-core`, `purrdf-sparql-algebra`, `purrdf-sparql-eval` and `purrdf-sparql-conformance`; `purrdf-rdf` and `purrdf-conformance-kit` use it in tests. It builds on `purrdf-events`, `purrdf-iri`, `purrdf-xsd`, `purrdf-lex` and `thin-rust-error`.
 
 **Outside PurRDF.**
 
@@ -942,7 +942,7 @@ new Org text.
 
 **Why use it.** It is a thin shell over the same engines the libraries expose, so a shell script gets byte-for-byte the behavior of the Rust, Python, WebAssembly and C surfaces. It reads and writes nine native syntaxes plus the pack container, infers formats from extensions, uses `-` for stdin and stdout, and offers a global `--loss-ledger` flag that records what a conversion, projection or lift could not carry.
 
-**Its job inside PurRDF.** It is the end-user binary of the workspace. No other workspace crate depends on it; it depends on `purrdf-rdf`, `purrdf-sparql-eval`, `purrdf-sparql-results`, `purrdf-entail`, `purrdf-validate` and the umbrella `purrdf` crate, it reads its own command line with the `thin-rust-args` table-driven parser, so no argument-parsing package is linked, and it is native-only because it memory-maps pack files.
+**Its job inside PurRDF.** It is the end-user binary of the workspace. No other workspace crate depends on it; it depends on `purrdf-rdf`, `purrdf-sparql-eval`, `purrdf-sparql-results`, `purrdf-entail`, `purrdf-validate` and the umbrella `purrdf` crate, it reads its own command line with `thin-rust-args`, a first-party table-driven parser whose one dependency is `thin-rust-error`, and it is native-only because it memory-maps pack files.
 
 **Outside PurRDF.** The tool operates on files and provides a local HTTP listener.
 
@@ -1111,7 +1111,7 @@ new Org text.
 
 **Why use it.** One crate replaces several test dependencies with deterministic ones. It offers byte-exact golden files through `assert_golden!` (regenerated only when `PURRDF_REGENERATE_GOLDEN=1`), unique temporary paths under `target/` through `temp_dir!` and `temp_file!`, self-hashing frozen differential vectors in `purrdf_testkit::vectors`, a libtest-compatible `harness = false` runner, property-based testing in `purrdf_testkit::prop` whose seeds derive from the test name and never from OS entropy, and a micro-benchmark harness in `purrdf_testkit::bench` with median, MAD and bootstrap intervals. The library builds for `wasm32-unknown-unknown`.
 
-**Its job inside PurRDF.** Nearly every workspace crate uses it in tests; `helper-census`, `purrdf-hash-conformance` and `purrdf-sparql-conformance` depend on it as a normal dependency. Its one first-party dependency is `purrdf-hash`.
+**Its job inside PurRDF.** Nearly every workspace crate uses it in tests; `helper-census`, `purrdf-hash-conformance` and `purrdf-sparql-conformance` depend on it as a normal dependency. Its first-party dependencies are `purrdf-hash`, `purrdf-regex` and `thin-rust-error`.
 
 **Outside PurRDF.** It needs only a Rust project.
 

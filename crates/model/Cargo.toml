@@ -26,7 +26,7 @@ path = "src/lib.rs"
 name = "purrdf_model"
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-hash = { workspace = true }
 purrdf-lex = { workspace = true }
 purrdf-model-derive = { workspace = true }

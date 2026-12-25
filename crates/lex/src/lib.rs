@@ -4,8 +4,8 @@
 //! `purrdf-lex` — the **lexical foundations** shared by every grammar in the
 //! PurRDF workspace.
 //!
-//! A pure-Rust, wasm-clean crate whose one runtime dependency is the
-//! [`purrdf_hash`] root (its hex-digit reader). Every reader and
+//! A pure-Rust, wasm-clean crate whose runtime dependencies are the
+//! [`purrdf_hash`] root (its hex-digit reader) and [`thin_rust_error`]. Every reader and
 //! writer above it — the IRI parser, the Turtle/TriG/N-Triples/N-Quads codecs,
 //! the SPARQL lexer, the SPARQL results writers, JSON-LD, JSON Schema and the
 //! GTS container — decides token boundaries and escapes with the code here, so

@@ -28,7 +28,7 @@ path = "src/lib.rs"
 name = "purrdf_markdown"
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 # The content digest of every span and identity preimage, and the
 # chunking-contract domain the profile's identity is derived under.
 purrdf-core.workspace = true

@@ -31,7 +31,7 @@ path = "src/lib.rs"
 name = "purrdf_shex"
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-core = { workspace = true }
 purrdf-iri = { workspace = true }
 # The RDF 1.2 term syntax and literal/IRI escapers the ShExC writer and the

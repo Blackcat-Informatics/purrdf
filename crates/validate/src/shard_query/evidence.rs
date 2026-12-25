@@ -672,6 +672,18 @@ mod tests {
                 assert!(!left.members.is_empty() && !right.members.is_empty());
             }
         }
+        // Every host renders an answer's rows with these kind tags.
+        let select = "SELECT ?v WHERE { ?x <https://example.org/q> ?v }";
+        let answer = archive.query(select, "core", WORKSPACE).unwrap();
+        let answer = crate::native_error::to_json(&answer).unwrap();
+        let solutions = &answer["fields"]["result"]["value"]["fields"]["result"]["value"];
+        let cell = &solutions["fields"]["rows"]["value"][0]["value"][0];
+        assert_eq!(cell["kind"].as_str(), Some("record"));
+        assert_eq!(cell["value"]["code"].as_str(), Some("rdf-term-iri"));
+        assert_eq!(
+            cell["value"]["fields"]["iri"]["kind"].as_str(),
+            Some("identifier")
+        );
     }
 
     #[test]

@@ -222,7 +222,8 @@ fn foundation_failures(
                 let dep = graph.names[*dep];
                 if rooted.contains(package) {
                     found.push(format!(
-                        "FAIL: foundation package `{package}`, which the root depends on, must have no dependency, but depends on `{dep}`"
+                        "FAIL: foundation package `{package}`, which the root depends on, must have no dependency, but depends on `{dep}`; \
+                         resolve a release of `{package}` without it, or drop the root's edge to `{package}`"
                     ));
                 } else if !foundation.contains(dep) {
                     found.push(format!(
@@ -552,6 +553,17 @@ pub(super) fn check(evidence: &mut Evidence) -> Result<Outcome, Error> {
     )))
 }
 
+/// Every breach of the ring-fence and of the foundation rule in a resolved graph.
+fn fence_findings(layers: &Layers, graph: &Graph<'_>) -> Vec<String> {
+    let mut found = ring_fence_failures(layers, &normal_dependencies(graph));
+    found.extend(foundation_failures(
+        &layers.foundation,
+        &layers.external[&layers.root],
+        graph,
+    ));
+    found
+}
+
 /// Hold the kernel ring-fence over the resolved root graph.
 pub(super) fn check_ring_fence(evidence: &mut Evidence) -> Result<Outcome, Error> {
     let layers = match load(evidence)? {
@@ -563,12 +575,7 @@ pub(super) fn check_ring_fence(evidence: &mut Evidence) -> Result<Outcome, Error
         &metadata,
         "`cargo metadata --locked --manifest-path Cargo.toml`",
     )?;
-    let mut found = ring_fence_failures(&layers, &normal_dependencies(&graph));
-    found.extend(foundation_failures(
-        &layers.foundation,
-        &layers.external[&layers.root],
-        &graph,
-    ));
+    let found = fence_findings(&layers, &graph);
     if !found.is_empty() {
         return Ok(Outcome::failed(found));
     }
@@ -618,13 +625,12 @@ fn fixture_edges(
         .collect()
 }
 
-/// The foundation findings for a registry package `f` with the dependencies
-/// `deps`, when `listed` are the foundation packages and the root takes `rooted`.
-fn foundation_fixture(
+/// `check` over the graph Cargo resolves for a root `r` that depends on the
+/// package `f` from `source`, which has the dependencies `deps`.
+fn foundation_graph(
     source: &str,
     deps: &str,
-    listed: &[&str],
-    rooted: &[&str],
+    check: impl FnOnce(&Graph<'_>) -> Vec<String>,
 ) -> Option<Vec<String>> {
     let package = |id: &str, source: &str| {
         format!(
@@ -640,7 +646,20 @@ fn foundation_fixture(
     let metadata =
         super::evidence::Metadata::parse(purrdf_lex::json::read(&text).ok()?, "fixture").ok()?;
     let graph = Graph::new(&metadata, "fixture").ok()?;
-    Some(foundation_failures(&names(listed), &names(rooted), &graph))
+    Some(check(&graph))
+}
+
+/// The foundation findings for a registry package `f` with the dependencies
+/// `deps`, when `listed` are the foundation packages and the root takes `rooted`.
+fn foundation_fixture(
+    source: &str,
+    deps: &str,
+    listed: &[&str],
+    rooted: &[&str],
+) -> Option<Vec<String>> {
+    foundation_graph(source, deps, |graph| {
+        foundation_failures(&names(listed), &names(rooted), graph)
+    })
 }
 
 /// A metadata document whose member `a` carries a normal, a dev-only and a
@@ -849,6 +868,28 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
                 )
                 .is_some_and(|found| has(&found, "must have no dependency"))
             }),
+        ),
+        (
+            "layers: the ring-fence reads the resolved dependencies of the root's own dependency",
+            {
+                let fenced = table(
+                    "root = \"r\"\nfoundation = [\"f\", \"x\"]\n[[crate]]\nname = \"r\"\ndeps = []\nexternal = [\"f\"]\n",
+                );
+                let findings = |deps: &str| {
+                    fenced.as_ref().ok().and_then(|fenced| {
+                        foundation_graph(r#""registry""#, deps, |graph| {
+                            fence_findings(fenced, graph)
+                        })
+                    })
+                };
+                findings("") == Some(Vec::new())
+                    && findings(r#"{"pkg":"x","dep_kinds":[{"kind":null,"target":null}]}"#)
+                        .is_some_and(|found| {
+                            found.len() == 1
+                                && has(&found, "`f`, which the root depends on")
+                                && has(&found, "but depends on `x`")
+                        })
+            },
         ),
         (
             "layers: another foundation package may depend on a foundation package and on nothing else",

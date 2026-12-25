@@ -32,7 +32,7 @@ path = "src/lib.rs"
 name = "purrdf_text"
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 # The frozen RDF 1.2 IR: literals are read from it and terms are fingerprinted
 # from its `TermValue`.
 purrdf-core.workspace = true

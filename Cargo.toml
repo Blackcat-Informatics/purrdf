@@ -136,12 +136,15 @@ purrdf-xsd = { path = "crates/xsd", version = "5.1.3" }
 purrdf-zstd = { path = "crates/zstd", version = "5.1.3" }
 
 # --- external crates ---
-# The thin-rust foundation crates: neither has a dependency of its own.
+# The thin-rust foundation crates. `thin-rust-error` has no dependency, and
+# `thin-rust-args` depends on `thin-rust-error` alone.
 # `thin-rust-error` is the borrowed error inspection every structured error
-# implements, with `error_visit!`, `error_sources!` and `variant_from!`; its
-# default `std` feature supplies the standard-library implementations.
+# implements, with `error_visit!`, `error_sources!` and `variant_from!`. Its
+# default feature `std` adds the implementations for `String`, `std::io::Error`
+# and the other standard-library types, and `io_error`. A crate that is `no_std`
+# itself takes it without that feature unless it uses that part.
 thin-rust-args = "0.1.0"
-thin-rust-error = "0.1.0"
+thin-rust-error = { version = "0.1.0", default-features = false }
 # The counting allocator and measurement windows of tests, benches and examples.
 thin-rust-alloc-probe = "0.1.0"
 # The structural source censuses (the rdf and shapes census tests and the

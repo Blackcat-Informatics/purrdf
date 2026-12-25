@@ -21,8 +21,8 @@ all-features = true
 workspace = true
 
 [lib]
-# rlib-only, one runtime dependency: the lexical layer directly above the
-# `purrdf-hash` root in layers.toml, held to that by `make rdf-core-hygiene`.
+# rlib-only: the lexical layer directly above the `purrdf-hash` root in
+# layers.toml, with `thin-rust-error` its one other dependency, held to that by `make rdf-core-hygiene`.
 # Portable Rust over caller-supplied bytes — no `unsafe`, no threads, no
 # filesystem, no clock, no entropy — so it is wasm32-clean on every target.
 crate-type = ["rlib"]
@@ -30,7 +30,7 @@ path = "src/lib.rs"
 name = "purrdf_lex"
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 # The one hex-digit reader (`hex::nibble`, `hex::parse_u32`) every escape and
 # percent-encoding decoder here reads its digits with.
 purrdf-hash = { workspace = true }

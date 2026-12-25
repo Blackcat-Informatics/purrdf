@@ -55,7 +55,7 @@ name = "bench"
 harness = false
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-hash.workspace = true
 # Generate matching strings from the same resolved Unicode classes as the engine.
 purrdf-regex.workspace = true

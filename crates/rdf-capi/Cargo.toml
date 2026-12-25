@@ -26,7 +26,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # The structured error protocol native causes are reported through.
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 # `gts` provides the GTS read/write core (gts_write +
 # import_gts_events) — the spec's "libpurrdf statically reuses purrdf-gts so a
 # language shim links one .so" clause. SPARQL is served by the native engine

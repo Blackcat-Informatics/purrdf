@@ -87,9 +87,10 @@ ordered mappings against the same input.
 ## Dependency closure
 
 The XML adapter is part of `purrdf-model`. It uses `purrdf-lex` for XML and
-fallible storage and `purrdf-hash` for structured error inspection. Lex also
-uses `purrdf-hash`. The adapter adds no Cargo dependency edges or build
+fallible storage and `thin-rust-error` for structured error inspection. Lex
+uses `purrdf-hash` and `thin-rust-error`. The adapter adds no Cargo dependency edges or build
 dependencies. The model crate's `purrdf-model-derive` dependency runs on the
-compiler host and adds no runtime library. The standalone closure has no
-external normal or build packages, and does not depend on `purrdf-core`
+compiler host and adds no runtime library. The one registry
+package of the standalone closure is `thin-rust-error`, first-party code with no
+dependency of its own. The closure has no third-party package, and does not depend on `purrdf-core`
 or `purrdf-rdf`.

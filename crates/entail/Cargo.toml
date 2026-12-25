@@ -25,7 +25,7 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 # The frozen RDF 1.2 IR (RdfDataset / builder / TermValue). The reasoner indexes
 # purrdf terms directly and emits a derived dataset — no external reasoner, no
 # string round-trip. purrdf-core is wasm32-unknown-unknown-clean, keeping this
@@ -72,8 +72,7 @@ purrdf-stack = { workspace = true }
 purrdf-testkit = { workspace = true }
 
 # The workspace's counting allocator, registered by the graph tests to assert that a
-# neighbourhood read allocates nothing once its scratch has grown to the graph. Test-only and
-# path-only, like testkit.
+# neighbourhood read allocates nothing once its scratch has grown to the graph. Test-only.
 thin-rust-alloc-probe = { workspace = true }
 
 [[test]]

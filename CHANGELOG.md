@@ -52,14 +52,32 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   wording. Command names, options, exit statuses and the stream each text goes to are
   the same. Migration: a script that compares the text of a usage error reads
   the exit status instead.
-- Breaking: two kind tags of a native cause have new names in every
-  language: `"term"` is `"record"` and `"iri"` is `"identifier"`. This holds for
-  `purrdf_error_native_cause_json` in C, `nativeCause` and `nativeCauseJson` in
-  JavaScript, `native_cause` and `native_cause_json` in Python, and
-  `purrdf_validate::native_error::to_json` in Rust. Error codes, field names and
-  values are the same. Migration: compare `kind` with the new tags. `"record"`
-  is also the tag of a record inside a list or a field, as before, so a reader
-  that must know which value it has reads the `code` of the record.
+- Breaking: two `kind` tags of the native records that errors and query answers
+  carry have new names. `"term"` is `"record"` and `"iri"` is `"identifier"`.
+  Codes, field names and values are the same. The affected surfaces are:
+
+  - The native cause of an error: `purrdf_error_native_cause_json` in C,
+    `nativeCause` and `nativeCauseJson` in JavaScript, `native_cause` and
+    `native_cause_json` in Python, and `purrdf_validate::native_error::to_json`
+    in Rust.
+  - The rows of a successful `SELECT` answer: `queryGtsAttachments`,
+    `GtsShardSet.queryJson` and `GtsShardSet.queryGovernedJson` in JavaScript,
+    and `query_gts_attachments`, `GtsShardSet.query` and
+    `GtsShardSet.query_governed` in Python. Each bound cell, and each part of a
+    triple term, has the tag `"record"`. The `iri` of an IRI and the `datatype` of
+    a literal have the tag `"identifier"`. The evidence of a governed answer
+    can also hold the native cause of a silenced `SERVICE` call.
+  - The `cause` of a geographic refusal with the code `invalid-record`, in the
+    response JSON of `purrdf_geo_session_call` and `purrdf_geo_point_index_call`
+    in C and of the geographic session and point index in JavaScript and Python.
+
+  The answers of `queryEvidenceJson`, `query_evidence`,
+  `purrdf_gts_shard_query_v1` and the shard query of the command line have
+  neither value, so they are the same as before. Migration: compare `kind`
+  with the new tags. `"record"` was already the tag of every other nested
+  record, so read the `code` inside the record to tell them apart: an RDF term
+  has `rdf-term-iri`, `rdf-term-blank`, `rdf-term-literal` or
+  `rdf-term-triple`.
 - Breaking: `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri`
   is `ErrorValue::Identifier`. Migration: match the new variants.
 - `ErrorVisitor` has the method `is_stopped`, which returns `false` unless a

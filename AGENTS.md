@@ -252,7 +252,9 @@ replaced and refuses them on every edge.
   branch defaults to `origin/main`; `PURRDF_RATCHET_BASE` names another.
 * **Kernel ring-fence.** `purrdf-core` never depends on PyO3. `purrdf-hash`,
   the root, has no dependency outside first-party crates that themselves have
-  no dependency: it depends on `thin-rust-error` and on nothing else. Each
+  no dependency: it depends on `thin-rust-error` and on nothing else. Zero
+  dependencies exists so that no outside code comes in under the root crate, and
+  `thin-rust-error` is first-party code with no dependency of its own. Each
   ring-fenced crate depends only on what its `layers.toml` row lists (`make rdf-core-hygiene`,
   `helper-census --cargo-policy layers ring-fence`).
 * **One home per job.** Call the home `helpers-ledger.toml` names; never write

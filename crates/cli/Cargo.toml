@@ -27,7 +27,7 @@ name = "python_empty_graphs"
 harness = false
 
 [dependencies]
-thin-rust-error.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 # The native RDF text/statement codec surface: `classify`, `parse_dataset`,
 # `serialize_dataset_to_format`, and `NativeRdfFormat`. This is the format
 # authority the CLI's `--from`/`--to` routing resolves against.
@@ -90,8 +90,7 @@ libc = { workspace = true }
 purrdf-shacl-conformance = { workspace = true }
 # The workspace's shared counting allocator, for the `pack_input_alloc` bench
 # probe (which pairs its ledger with an OS resident-set reading the instrument
-# does not provide). Path-only and unpublished, and this crate is never
-# published in any case.
+# does not provide). This crate is never published.
 thin-rust-alloc-probe = { workspace = true }
 # Isolated temporary files and directories, under the target directory, for the
 # integration tests that drive the built binary and for the unit tests.
