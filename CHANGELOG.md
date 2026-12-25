@@ -10,11 +10,16 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
-- Planning over a `SegmentedStackQuery` reads no rows to estimate a pattern.
-  `cardinality_estimate` takes its bound from the open layer headers and the
-  resident head, so it spends no request from the read grant. The bound is
-  looser than a row count. Where a source tracks no frequency for a predicate
-  and object pair, the stack's statistics bound the pair by its predicate.
+- Estimating an unbound-subject pattern over a `SegmentedStackQuery` no longer
+  counts every matching row. Where the stack's statistic is exact, which is a
+  single source, the estimate is that statistic and no row block is read; it
+  includes the reifier and annotation rows of the pattern. Where the statistic
+  is an upper bound, because sources can overlap or remove rows, the estimate
+  is the exact row count up to 4,096 rows and the statistic above that. That
+  scan also passes over the removed, shadowed and annotation rows it filters
+  out, so a stack with many of them still visits them. A bound subject, a
+  predicate and object pair without a tracked frequency, and an object under an
+  unbound predicate are counted row by row.
 - `TripleRead` estimates a pattern from its index range instead of counting
   rows.
 

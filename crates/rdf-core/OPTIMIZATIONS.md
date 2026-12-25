@@ -114,15 +114,19 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Segmented visibility.** A physical row cannot match a removal if one of
   its terms is missing from the removal dictionary. The lookup skips the
   remaining columns on that carrier.
-- **Segmented stack estimates.** `SegmentedStackQuery::cardinality_estimate`
-  reads no block and spends no request. It sums the row counts in the sealed
-  layer headers and adds the resident head, so every pattern over sealed layers
-  gets the same bound. A head without sealed layers uses its index bounds.
-  Planners rank patterns by the stack's statistics, which do read and cache
-  statistics blocks. Where a source holds no frequency for a predicate and
-  object pair, the statistic is the predicate's population. A bound-subject
-  statistic reads that subject's rows. A `TripleRead` estimate is the length of
-  its index range.
+- **Segmented stack estimates.** For an unbound subject,
+  `SegmentedStackQuery::cardinality_estimate` starts from the stack's pattern
+  statistic. An exact statistic (a single source) is the estimate: it reads
+  dictionary and statistics blocks and no row block, and it includes the
+  reifier and annotation rows of the pattern. An upper-bound statistic (sources
+  that can overlap or remove rows) is checked by a scan of at most 4,096 result
+  rows and one more: a shorter scan is the exact count, and a longer one leaves
+  the statistic. The scan passes over every removed, shadowed or annotation row
+  it filters out, so the limit does not bound the work on a stack with many of
+  them. Everything else is counted row by row and is exact: a bound subject, a
+  predicate and object pair without a tracked frequency, and an object under an
+  unbound predicate, which the statistics do not narrow by. A `TripleRead`
+  estimate is the length of its index range.
 - **Exact dot products.** Updating sixteen lanes in place lets the compiler
   vectorize the widening products of two `f32` inputs. Each product and sum
   still rounds separately, with the same reduction tree and sequential tail.

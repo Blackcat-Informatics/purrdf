@@ -13,7 +13,8 @@ use super::{
 use crate::ir::mutable::{StatementKind, classify_statement};
 use crate::{
     FallibleDatasetView, GraphMatch, ProbePattern, QuadIds, RdfStoreCapabilities,
-    StatementIndexSupport, StatisticsStream, TermGuard, TermRef, ViewOperationStatus,
+    StatementIndexSupport, StatisticsAccuracy, StatisticsStream, TermGuard, TermRef,
+    ViewOperationStatus,
 };
 
 #[derive(Debug)]
@@ -846,45 +847,6 @@ impl SegmentedStackQuery<'_> {
 }
 
 impl SegmentedStackQuery<'_> {
-    /// The resident head's share of [`DatasetView::cardinality_estimate`].
-    fn head_candidate_bound(&self, pattern: ProbePattern<GlobalTermId>) -> u64 {
-        let origin = SegmentedStackSource::Head;
-        let Some(head) = self.resident(origin) else {
-            return 0;
-        };
-        let unbound = ProbePattern {
-            s: None,
-            p: None,
-            o: None,
-            g: GraphMatch::Any,
-        };
-        // The statement estimate covers the annotations that can classify as
-        // ordinary rows. Its reifiers only loosen the bound.
-        let statements = |pattern| {
-            head.statement_cardinality_estimate(pattern, [None; 3])
-                .unwrap_or(u64::MAX)
-        };
-        // With a sealed layer, a term's representative can be sealed, and then
-        // its translation reads a dictionary and depends on the query's history.
-        if !self.sessions.is_empty() {
-            return u64::try_from(head.quad_count())
-                .unwrap_or(u64::MAX)
-                .saturating_add(statements(unbound));
-        }
-        match self.translate_resident_pattern(head, origin, pattern) {
-            Ok(Some(local)) => {
-                DatasetView::cardinality_estimate(head, local.s, local.p, local.o, local.g)
-                    .saturating_add(statements(local))
-            }
-            Ok(None) => 0,
-            // As for a sealed session, the original refusal stays on the view.
-            Err(error) => {
-                let _: Result<(), _> = self.operation.fail(error);
-                0
-            }
-        }
-    }
-
     fn declaration_source(&self, layer: usize) -> SegmentedStackSource {
         if layer == self.sessions.len() {
             SegmentedStackSource::HeadDeclarations
@@ -936,6 +898,13 @@ impl crate::ContentIdentified for SegmentedStackQuery<'_> {
         Ok(self.snapshot.content_identity()?)
     }
 }
+
+/// The result rows [`DatasetView::cardinality_estimate`] counts to check an
+/// upper-bound statistic. Where the scan filters no row out, it bounds what one
+/// estimate visits: this many rows and the one that shows there are more,
+/// however many the pattern matches. A pattern within it is ranked and admitted
+/// by its true row count.
+const ESTIMATE_SCAN_LIMIT: u16 = 4_096;
 
 impl DatasetView for SegmentedStackQuery<'_> {
     type Id = GlobalTermId;
@@ -1163,17 +1132,21 @@ impl DatasetView for SegmentedStackQuery<'_> {
 
     fn probe_plan(&self, _: bool, _: bool, _: bool, _: GraphMatch<Self::Id>) {}
 
-    /// Upper bound on the rows of `quads_for_pattern`, without a provider read
-    /// or any request from the grant.
+    /// Upper bound on the rows of `quads_for_pattern`.
     ///
-    /// Each sealed layer contributes the certified row counts of the two tables
-    /// that yield ordinary rows, whatever the pattern: removals, overlap and
-    /// reclassification only remove rows from that sum. A sealed dictionary,
-    /// block summary or statistics section is not resident, so none narrows it.
-    /// A resident head contributes its row counts, or its index bounds when the
-    /// stack holds no sealed layer and every term translates in memory. The
-    /// result is zero only where no row can match, and depends only on the
-    /// snapshot and the pattern.
+    /// A bound subject, a pair no source keeps a frequency for, and an object
+    /// under an unbound predicate (which the statistics do not narrow by) are
+    /// counted row by row and are exact.
+    ///
+    /// Every other pattern starts from the stack's statistic. An `Exact`
+    /// statistic is returned as it is, without reading a row block; it includes
+    /// the reifier and annotation rows of the pattern, which the scan does not
+    /// yield. An `UpperBound` statistic (sources that can overlap or remove
+    /// rows) is checked against the scan: a scan of at most
+    /// `ESTIMATE_SCAN_LIMIT` (4,096) rows gives the exact count, and a longer
+    /// one gives the statistic. The limit counts the rows the scan yields. It
+    /// also passes over every removed, shadowed or annotation row it filters
+    /// out on the way, so a stack with many such rows still visits them.
     fn cardinality_estimate(
         &self,
         s: Option<Self::Id>,
@@ -1181,12 +1154,23 @@ impl DatasetView for SegmentedStackQuery<'_> {
         o: Option<Self::Id>,
         g: GraphMatch<Self::Id>,
     ) -> u64 {
-        let sealed = self.sessions.iter().fold(0_u64, |count, layer| {
-            count
-                .saturating_add(layer.stream_row_count(Stream::Ordinary as usize))
-                .saturating_add(layer.stream_row_count(Stream::Annotation as usize))
-        });
-        sealed.saturating_add(self.head_candidate_bound(ProbePattern { s, p, o, g }))
+        let statistic = (s.is_none() && (p.is_some() || o.is_none()))
+            .then(|| crate::SnapshotStatistics::pattern(self, ProbePattern { s, p, o, g }))
+            .flatten();
+        let limit = u64::from(ESTIMATE_SCAN_LIMIT);
+        let visit = match statistic {
+            Some(count) if count.accuracy == StatisticsAccuracy::Exact => return count.value,
+            Some(_) => usize::from(ESTIMATE_SCAN_LIMIT) + 1,
+            None => usize::MAX,
+        };
+        let counted = self
+            .quads_for_pattern(s, p, o, g)
+            .take(visit)
+            .fold(0_u64, |count, _| count.saturating_add(1));
+        match statistic {
+            Some(statistic) if counted > limit => statistic.value,
+            _ => counted,
+        }
     }
 
     fn quads_for_pattern_with_plan(

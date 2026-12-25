@@ -873,17 +873,6 @@ impl<D: DatasetView> DatasetView for ResidueView<'_, D> {
     ) -> Self::ProbePlan {
     }
 
-    /// The inner view's bound: a residue's rows are a subset of its rows.
-    fn cardinality_estimate(
-        &self,
-        s: Option<Self::Id>,
-        p: Option<Self::Id>,
-        o: Option<Self::Id>,
-        g: GraphMatch<Self::Id>,
-    ) -> u64 {
-        self.0.cardinality_estimate(s, p, o, g)
-    }
-
     fn quads_for_pattern_with_plan(
         &self,
         _plan: &Self::ProbePlan,
@@ -3846,11 +3835,6 @@ mod residue_graph_seam_tests {
                 .collect();
             assert_eq!(annotated, expected, "annotation seam disagrees for {g:?}");
             kept += narrowed.len() + annotated.len();
-            let rows = residue.quads_for_pattern(None, Some(p), None, g).count();
-            assert!(
-                residue.cardinality_estimate(None, Some(p), None, g) >= rows as u64,
-                "the residue estimate is an upper bound for {g:?}"
-            );
         }
         assert_eq!(
             kept, 8,

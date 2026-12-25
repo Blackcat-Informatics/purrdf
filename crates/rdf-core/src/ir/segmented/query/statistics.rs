@@ -7,32 +7,8 @@ use std::hash::{Hash, Hasher};
 
 use super::{SegmentedStackQuery, SegmentedStackSource};
 use crate::statistics::layered::{LayeredStatistics, Request, combine};
-use crate::{
-    DatasetView, GlobalTermId, PredicateStatistics, ProbePattern, SnapshotStatistics,
-    StatisticsAccuracy, TermId, ViewTermId,
-};
+use crate::{DatasetView, GlobalTermId, PredicateStatistics, ProbePattern, TermId};
 use purrdf_lex::allocation::StorageError;
-
-/// One source's statistic. A source keeps object frequencies for a bounded
-/// number of distinct objects per predicate; where a pattern's pair is not
-/// among them, its predicate population still bounds the pattern. A planner then
-/// ranks that pattern by its predicate, not by the whole snapshot.
-fn read<I: ViewTermId>(
-    request: Request,
-    provider: &dyn SnapshotStatistics<I>,
-    pattern: ProbePattern<I>,
-    layered: bool,
-) -> Option<PredicateStatistics> {
-    request.read(provider, pattern, layered).or_else(|| {
-        if !matches!(request, Request::Pattern) || pattern.o.is_none() {
-            return None;
-        }
-        let looser = ProbePattern { o: None, ..pattern };
-        let mut count = request.read(provider, looser, layered)?;
-        count.rows.accuracy = StatisticsAccuracy::UpperBound;
-        Some(count)
-    })
-}
 
 impl LayeredStatistics for SegmentedStackQuery<'_> {
     fn statistics_source(&self) -> &'static str {
@@ -78,7 +54,7 @@ impl LayeredStatistics for SegmentedStackQuery<'_> {
                         .or_else(|error| self.operation.fail(error))
                         .ok()?;
                     match pattern {
-                        Some(pattern) => read(request, source.statistics()?, pattern, layered),
+                        Some(pattern) => request.read(source.statistics()?, pattern, layered),
                         None => combine(std::iter::empty(), false),
                     }
                 } else {
@@ -100,7 +76,7 @@ impl LayeredStatistics for SegmentedStackQuery<'_> {
                         .or_else(|error| self.operation.fail(error))
                         .ok()?;
                     match pattern {
-                        Some(pattern) => read(request, head.statistics(), pattern, layered),
+                        Some(pattern) => request.read(head.statistics(), pattern, layered),
                         None => combine(std::iter::empty(), false),
                     }
                 }

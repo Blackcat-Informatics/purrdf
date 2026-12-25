@@ -3038,3 +3038,192 @@ fn authenticated_annotation_ranges_reduce_cold_reads_and_keep_exact_filter() {
         baseline_reads.io_bytes()
     );
 }
+
+/// One sealed layer of plain statements: `ex:s<i> ex:name ex:o<i>` for 4,000
+/// subjects, each with its own object, and `ex:s<i> ex:dept ex:d<i%8>` for one
+/// subject in four. The layer keeps no frequency for most `ex:name` objects.
+fn distinct_object_stack() -> purrdf_core::SegmentedStack {
+    use purrdf_core::{
+        QuadIds, SegmentedBuildLimits, SegmentedBuilder, SegmentedLayer, SegmentedLayerMetadata,
+        SegmentedStack,
+    };
+
+    let iri = |name: String| TermValue::iri(format!("http://example.org/{name}"));
+    let mut builder = SegmentedBuilder::new(
+        SegmentedBuildLimits::new(16_384, 1_000_000, 16_384, 4096, 64).unwrap(),
+    )
+    .unwrap();
+    for i in 0..4_000 {
+        let values = [
+            iri(format!("s{i}")),
+            iri("name".into()),
+            iri(format!("o{i}")),
+            iri("dept".into()),
+            iri(format!("d{}", i % 8)),
+        ];
+        let mut ids = Vec::new();
+        builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
+        let [s, name, o, dept, d] = ids[..] else {
+            unreachable!()
+        };
+        let mut quad = |s, p, o| builder.push_quad(QuadIds { s, p, o, g: None }).unwrap();
+        quad(s, name, o);
+        if i % 4 == 0 {
+            quad(s, dept, d);
+        }
+    }
+    let image = builder.seal().unwrap();
+    let layer = SegmentedLayer::new(
+        Arc::new(image.provider()),
+        image.receipt().clone(),
+        SegmentedLayerMetadata::default(),
+    )
+    .unwrap();
+    let mut stack = SegmentedStack::default();
+    stack
+        .publish(vec![Arc::new(layer)], distinct_object_limits())
+        .unwrap();
+    stack
+}
+
+fn distinct_object_limits() -> SegmentedReadLimits {
+    SegmentedReadLimits::new(256_000_000, 4_096, 1_000_000, 1 << 32, 8)
+}
+
+/// Answer count and fuel of `query` over `stack` under a ceiling on
+/// intermediate cells, or `None` where the ceiling refuses it.
+fn answers_under(
+    stack: &purrdf_core::SegmentedStack,
+    query: &str,
+    cells: u64,
+) -> Option<(usize, u64)> {
+    let snapshot = stack.snapshot().unwrap();
+    let view = snapshot.query(distinct_object_limits()).unwrap();
+    let outcome = NativeSparqlEngine::new()
+        .query_governed_fallible_view(
+            &view,
+            SparqlRequest {
+                query,
+                base_iri: None,
+                substitutions: &[],
+            },
+            &QueryOptions::EMPTY,
+            &QueryGovernors::METERED.with_max_intermediate_cells(cells),
+        )
+        .unwrap();
+    let GovernedFallibleOutcome::Complete(answer) = outcome else {
+        return None;
+    };
+    let fuel = answer
+        .evidence
+        .governors
+        .consumed_in(ResourceDimension::Fuel);
+    Some((support::solutions(answer.result).1.len(), fuel))
+}
+
+/// [`answers_under`] over [`distinct_object_stack`], where the query must be
+/// admitted.
+fn distinct_object_answers(query: &str, cells: u64) -> (usize, u64) {
+    answers_under(&distinct_object_stack(), query, cells)
+        .expect("a one-answer query must be admitted under its ceiling")
+}
+
+/// An estimate far above a pattern's rows refuses a query that fits its ceiling.
+#[test]
+fn a_selective_pattern_is_admitted_under_a_small_intermediate_ceiling() {
+    let (answers, _) = distinct_object_answers(
+        "SELECT ?s WHERE { ?s <http://example.org/name> <http://example.org/o5> }",
+        1_000,
+    );
+    assert_eq!(answers, 1);
+}
+
+/// The join starts from the one-row pattern, not from the 1,000 `ex:dept` rows.
+#[test]
+fn a_join_starts_from_the_selective_pattern_of_an_untracked_pair() {
+    let (answers, fuel) = distinct_object_answers(
+        "SELECT ?s ?d WHERE { ?s <http://example.org/dept> ?d . \
+         ?s <http://example.org/name> <http://example.org/o8> }",
+        1_000_000,
+    );
+    assert_eq!(answers, 1);
+    assert!(fuel < 100, "fuel {fuel} follows the unselective pattern");
+}
+
+/// A statistic that ignores the object must not stand for the object's rows.
+#[test]
+fn a_selective_object_is_admitted_under_a_small_intermediate_ceiling() {
+    let (answers, _) = distinct_object_answers(
+        "SELECT ?s ?p WHERE { ?s ?p <http://example.org/o5> }",
+        1_000,
+    );
+    assert_eq!(answers, 1);
+}
+
+/// One sealed layer of 5,000 `ex:p` rows and, when `kept` is given, a later
+/// layer that removes all but that many of them.
+fn removed_predicate_stack(kept: Option<usize>) -> purrdf_core::SegmentedStack {
+    use purrdf_core::{
+        QuadIds, RdfDatasetBuilder, SegmentedBuildLimits, SegmentedBuilder, SegmentedLayer,
+        SegmentedLayerMetadata, SegmentedStack,
+    };
+
+    const ROWS: usize = 5_000;
+    let iri = |name: String| TermValue::iri(format!("http://example.org/{name}"));
+    let row = |i: usize| [iri(format!("s{i}")), iri("p".into()), iri(format!("o{i}"))];
+    let layer = |rows: usize, metadata| {
+        let mut builder = SegmentedBuilder::new(
+            SegmentedBuildLimits::new(16_384, 1_000_000, 16_384, 4096, 64).unwrap(),
+        )
+        .unwrap();
+        for i in 0..rows {
+            let mut ids = Vec::new();
+            builder.intern_batch(&row(i), |_, id| ids.push(id)).unwrap();
+            let [s, p, o] = ids[..] else { unreachable!() };
+            builder.push_quad(QuadIds { s, p, o, g: None }).unwrap();
+        }
+        builder
+            .intern_batch(&[iri("unused".into())], |_, _| {})
+            .unwrap();
+        let image = builder.seal().unwrap();
+        Arc::new(
+            SegmentedLayer::new(
+                Arc::new(image.provider()),
+                image.receipt().clone(),
+                metadata,
+            )
+            .unwrap(),
+        )
+    };
+    let mut layers = vec![layer(ROWS, SegmentedLayerMetadata::default())];
+    if let Some(kept) = kept {
+        let mut removals = RdfDatasetBuilder::new();
+        for i in kept..ROWS {
+            let [s, p, o] = row(i).map(|value| removals.intern_value(&value).unwrap());
+            removals.push_quad(s, p, o, None).unwrap();
+        }
+        let removals = removals.freeze().unwrap();
+        layers.push(layer(
+            0,
+            SegmentedLayerMetadata::new(Some(removals), None).unwrap(),
+        ));
+    }
+    let mut stack = SegmentedStack::default();
+    stack.publish(layers, distinct_object_limits()).unwrap();
+    stack
+}
+
+/// Rows a later layer removes must not count against the ceiling, and rows that
+/// remain must.
+#[test]
+fn a_removed_predicate_is_admitted_by_its_remaining_rows() {
+    let query = "SELECT ?s ?o WHERE { ?s <http://example.org/p> ?o }";
+    assert_eq!(
+        answers_under(&removed_predicate_stack(None), query, 1_000),
+        None,
+        "5,000 rows exceed 1,000 intermediate cells"
+    );
+    let (answers, _) = answers_under(&removed_predicate_stack(Some(10)), query, 1_000)
+        .expect("ten remaining rows fit 1,000 intermediate cells");
+    assert_eq!(answers, 10);
+}
