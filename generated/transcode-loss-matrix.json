@@ -609,6 +609,209 @@
     "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
   },
   {
+    "code": "canonical-rdf12-projection",
+    "from": "itp",
+    "to": "canonical-rdf12",
+    "intentional": true,
+    "note": "Projection to the canonical RDF-1.2 logic form: non-logic RDF structure is dropped."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "canonical-rdf12",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "datalog-projection",
+    "from": "itp",
+    "to": "datalog",
+    "intentional": true,
+    "note": "Projection to Datalog: non-rule axioms and existentials outside the Datalog fragment are dropped."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "datalog",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "empty-named-graph-dropped",
+    "from": "itp",
+    "to": "gts",
+    "intentional": true,
+    "note": "A named graph the source declares without any row has no spelling in the target syntax, which names a graph only on a row or has no named-graph construct; each such graph is DROPPED and recorded by name at run time."
+  },
+  {
+    "code": "gufo-projection",
+    "from": "itp",
+    "to": "gufo",
+    "intentional": true,
+    "note": "Projection to gUFO foundational classes: structure without a gUFO correspondence is dropped."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "gufo",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "empty-named-graph-dropped",
+    "from": "itp",
+    "to": "hextuples",
+    "intentional": true,
+    "note": "A named graph the source declares without any row has no spelling in the target syntax, which names a graph only on a row or has no named-graph construct; each such graph is DROPPED and recorded by name at run time."
+  },
+  {
+    "code": "rdf12-star-unrepresentable",
+    "from": "itp",
+    "to": "hextuples",
+    "intentional": true,
+    "note": "HexTuples has no triple-term (RDF-1.2 quoted triple) column; reifying triples and their annotations are dropped."
+  },
+  {
+    "code": "rdf12-star-jsonld-rejected",
+    "from": "itp",
+    "to": "jsonld",
+    "intentional": true,
+    "note": "The JSON-LD 1.1 serializer rejects RDF-1.2 quoted triples; reifying triples and their annotations are dropped (use jsonld-star or yaml-ld-star to retain them)."
+  },
+  {
+    "code": "n3-projection",
+    "from": "itp",
+    "to": "n3",
+    "intentional": true,
+    "note": "Projection to Notation3 rules: validation-only and non-rule constructs are dropped."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "n3",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "nemo",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "nemo-projection",
+    "from": "itp",
+    "to": "nemo",
+    "intentional": true,
+    "note": "Projection to Nemo existential rules: constructs outside the supported rule fragment are dropped."
+  },
+  {
+    "code": "empty-named-graph-dropped",
+    "from": "itp",
+    "to": "nquads",
+    "intentional": true,
+    "note": "A named graph the source declares without any row has no spelling in the target syntax, which names a graph only on a row or has no named-graph construct; each such graph is DROPPED and recorded by name at run time."
+  },
+  {
+    "code": "empty-named-graph-dropped",
+    "from": "itp",
+    "to": "ntriples",
+    "intentional": true,
+    "note": "A named graph the source declares without any row has no spelling in the target syntax, which names a graph only on a row or has no named-graph construct; each such graph is DROPPED and recorded by name at run time."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "ntriples",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "owl-dl",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "owl-dl-projection",
+    "from": "itp",
+    "to": "owl-dl",
+    "intentional": true,
+    "note": "Projection to OWL 2 DL: rules and constructs outside the decidable DL fragment are dropped; the result is a sound view."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "owl-el",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "owl-el-projection",
+    "from": "itp",
+    "to": "owl-el",
+    "intentional": true,
+    "note": "Projection to the OWL 2 EL profile: constructs outside EL are dropped; the result is a sound, PTIME-decidable view."
+  },
+  {
+    "code": "empty-named-graph-dropped",
+    "from": "itp",
+    "to": "owl-rdf12",
+    "intentional": true,
+    "note": "A named graph the source declares without any row has no spelling in the target syntax, which names a graph only on a row or has no named-graph construct; each such graph is DROPPED and recorded by name at run time."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "owl-rdf12",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "empty-named-graph-dropped",
+    "from": "itp",
+    "to": "rdfxml",
+    "intentional": true,
+    "note": "A named graph the source declares without any row has no spelling in the target syntax, which names a graph only on a row or has no named-graph construct; each such graph is DROPPED and recorded by name at run time."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "rdfxml",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
+    "code": "rdf12-star-unrepresentable",
+    "from": "itp",
+    "to": "rdfxml",
+    "intentional": true,
+    "note": "RDF/XML has no triple-term (RDF-1.2 quoted triple) syntax; reifying triples and their annotations are dropped."
+  },
+  {
+    "code": "rdf12-star-unrepresentable",
+    "from": "itp",
+    "to": "trix",
+    "intentional": true,
+    "note": "TriX has no triple-term (RDF-1.2 quoted triple) element; reifying triples and their annotations are dropped."
+  },
+  {
+    "code": "empty-named-graph-dropped",
+    "from": "itp",
+    "to": "turtle",
+    "intentional": true,
+    "note": "A named graph the source declares without any row has no spelling in the target syntax, which names a graph only on a row or has no named-graph construct; each such graph is DROPPED and recorded by name at run time."
+  },
+  {
+    "code": "named-graph-dropped",
+    "from": "itp",
+    "to": "turtle",
+    "intentional": true,
+    "note": "The target syntax has no named-graph construct; a quad asserted in a named graph is DROPPED entirely — statement and graph name alike — and only the default graph survives. The quads are NOT folded into the default graph."
+  },
+  {
     "code": "additional-properties-validation-narrowed",
     "from": "json-schema",
     "to": "graphql-september-2025",
@@ -4016,6 +4219,223 @@
     "to": "shacl",
     "intentional": true,
     "note": "The schema carrier admits values whose RDF term kind or exact datatype cannot be recovered uniquely. The importer retains the representable scalar/node carrier and records the unresolved term-kind distinction."
+  },
+  {
+    "code": "list-cell-joined",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "A list becomes comma-separated display text."
+  },
+  {
+    "code": "missing-field-empty",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "An absent value becomes an empty string."
+  },
+  {
+    "code": "null-cell-empty",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "A null cell becomes an empty string."
+  },
+  {
+    "code": "rdf-datatype-omitted",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "A literal loses its datatype."
+  },
+  {
+    "code": "rdf-direction-omitted",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "A literal loses its base direction."
+  },
+  {
+    "code": "rdf-empty-graph-omitted",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "No assertion represents this named graph."
+  },
+  {
+    "code": "rdf-language-omitted",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "A literal loses its language tag."
+  },
+  {
+    "code": "rdf-term-spelling",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "Readable cells cannot distinguish all RDF term kinds."
+  },
+  {
+    "code": "rdf-triple-display",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "A triple term becomes display text."
+  },
+  {
+    "code": "record-identity-omitted",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "The record omits its subject and graph identity."
+  },
+  {
+    "code": "record-schema-omitted",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "Field types and nullability are absent from the record projection."
+  },
+  {
+    "code": "source-cover-omitted",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "Source bytes and asset membership are absent from the projection."
+  },
+  {
+    "code": "unmapped-assertion",
+    "from": "unit",
+    "to": "csv",
+    "intentional": true,
+    "note": "No selected field carries this assertion."
+  },
+  {
+    "code": "list-cell-joined",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "A list becomes comma-separated display text."
+  },
+  {
+    "code": "missing-field-empty",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "An absent value becomes an empty string."
+  },
+  {
+    "code": "null-cell-empty",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "A null cell becomes an empty string."
+  },
+  {
+    "code": "rdf-datatype-omitted",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "A literal loses its datatype."
+  },
+  {
+    "code": "rdf-direction-omitted",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "A literal loses its base direction."
+  },
+  {
+    "code": "rdf-empty-graph-omitted",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "No assertion represents this named graph."
+  },
+  {
+    "code": "rdf-language-omitted",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "A literal loses its language tag."
+  },
+  {
+    "code": "rdf-term-spelling",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "Readable cells cannot distinguish all RDF term kinds."
+  },
+  {
+    "code": "rdf-triple-display",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "A triple term becomes display text."
+  },
+  {
+    "code": "record-identity-omitted",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "The record omits its subject and graph identity."
+  },
+  {
+    "code": "record-schema-omitted",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "Field types and nullability are absent from the record projection."
+  },
+  {
+    "code": "source-cover-omitted",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "Source bytes and asset membership are absent from the projection."
+  },
+  {
+    "code": "unmapped-assertion",
+    "from": "unit",
+    "to": "json",
+    "intentional": true,
+    "note": "No selected field carries this assertion."
+  },
+  {
+    "code": "source-cover-omitted",
+    "from": "unit",
+    "to": "nquads12",
+    "intentional": true,
+    "note": "Source bytes and asset membership are absent from the projection."
+  },
+  {
+    "code": "source-cover-omitted",
+    "from": "unit",
+    "to": "ntriples12",
+    "intentional": true,
+    "note": "Source bytes and asset membership are absent from the projection."
+  },
+  {
+    "code": "source-cover-omitted",
+    "from": "unit",
+    "to": "rdf-1.2-dataset",
+    "intentional": true,
+    "note": "Source bytes and asset membership are absent from the projection."
+  },
+  {
+    "code": "source-cover-omitted",
+    "from": "unit",
+    "to": "trig12",
+    "intentional": true,
+    "note": "Source bytes and asset membership are absent from the projection."
+  },
+  {
+    "code": "source-cover-omitted",
+    "from": "unit",
+    "to": "turtle12",
+    "intentional": true,
+    "note": "Source bytes and asset membership are absent from the projection."
   },
   {
     "code": "canonical-rdf12-projection",

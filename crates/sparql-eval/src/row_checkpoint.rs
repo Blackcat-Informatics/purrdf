@@ -55,8 +55,8 @@
 //! charges again on the evaluation's own context, in source order, counting the worker's
 //! own mints into the evaluation's arena up to each growth charge — kept there as ghosts,
 //! which a later intern of an equal value stores without counting again
-//! (`ScratchInterner::count_worker_mint`), so that the arena's copies the loop forks
-//! carry only real terms. The evaluation's arena then accounts, at every charge, for
+//! (`ScratchInterner::count_worker_mint`), so that the arena a later loop
+//! lends its workers holds only real terms. The evaluation's arena then accounts, at every charge, for
 //! what the loop run in order would hold, so the commit trips at the charge that loop
 //! trips at, with the same consumption; and as in that loop,
 //! a trip inside a row's evaluation is recorded on the expression barrier, which withholds
@@ -516,7 +516,7 @@ impl WorkerLedger {
         });
         self.deferral = Some(deferral);
         self.base = worker.scratch.computed_count();
-        // The worker's arena is a copy of the evaluation's: only what its items mint from
+        // The worker's arena extends the evaluation's: only what its items mint from
         // here on is theirs.
         let _ = worker.scratch.claim_uncharged_growth();
     }
@@ -1752,13 +1752,13 @@ mod tests {
                     .install(|| {
                         let mut ctx = EvalCtx::new(&ds).with_governors(Arc::clone(&state));
                         let checkpoint = RowCheckpoint::for_rows(&ctx, point, true, ROWS);
-                        let snapshot = ctx.loop_snapshot(ROWS);
+                        let arena = ctx.lend_arena();
                         let (rows, chunks) = crate::parallel::par_loop_try_map_init(
                             ctx.needs_bounded_loop_blocks(),
                             false,
                             &items,
                             || {
-                                let mut child = ctx.fork_for_loop_worker(snapshot.as_ref()).expect("resident worker owner admission");
+                                let mut child = ctx.fork_for_worker(arena.as_ref()).expect("resident worker owner admission");
                                 let mut local = checkpoint.clone();
                                 local.defer(&mut child);
                                 (child, local)
@@ -1804,6 +1804,7 @@ mod tests {
                             |(child, local)| local.finish(child, &checkpoint),
                         )
                         .expect("forked heavy rows");
+                        ctx.reclaim_arena(arena).expect("every worker is gone");
                         // The join is the phase boundary; caller worker identity is not.
                         let forked = fork_visits.load(Ordering::Relaxed);
                         let (mut rows, prefix) = checkpoint
@@ -1925,7 +1926,7 @@ mod tests {
                             &items,
                             || {
                                 let mut child = ctx
-                                    .fork_for_worker()
+                                    .fork_copy_for_test()
                                     .expect("resident worker owner admission");
                                 let mut local = checkpoint.clone();
                                 local.defer(&mut child);

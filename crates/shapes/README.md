@@ -505,8 +505,8 @@ allocations(N) == CHANGE_PATH_CONSTANT + per_focus_node * N
 
 `CHANGE_PATH_CONSTANT` is the entry cost of the change path plus the focus-node plan.
 `per_focus_node` is measured and asserted EXACTLY, at `N` and at `2N`, in
-`tests/sparql_path_alloc.rs`: **41** for a `sh:sparql` SELECT constraint, **95**
-for a custom `sh:ask` component over a two-valued path, **53** for a custom
+`tests/sparql_path_alloc.rs`: **40** for a `sh:sparql` SELECT constraint, **87**
+for a custom `sh:ask` component over a two-valued path, **50** for a custom
 `sh:select` component, and **89** for a `sh:expression` function call over two
 argument tuples.
 

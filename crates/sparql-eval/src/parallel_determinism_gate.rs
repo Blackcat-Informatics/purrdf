@@ -625,7 +625,7 @@ SELECT ?p ?f WHERE {
 ///
 /// Minting is what makes this case load-bearing for the gate. A minted value is not in
 /// the dataset, so its cell is a [`crate::scratch::SolutionTerm::Computed`] id into the
-/// *evaluating context's* scratch table — and a forked worker has its own clone of that
+/// *evaluating context's* scratch table — and a forked worker mints into its own extension of that
 /// table. If a worker's minted row escaped without being re-interned against the parent
 /// ([`crate::parallel::portable_row`] / `reintern_minted_row`), the id would resolve to
 /// a different value on the parallel path than on the sequential one. Nothing in the

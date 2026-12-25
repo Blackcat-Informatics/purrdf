@@ -55,9 +55,9 @@
 //!
 //! | surface | historical allocations before | current allocations | historical requested bytes before | historical requested bytes after |
 //! |---|---|---|---|---|
-//! | `sh:sparql` constraint | 2,695 | 41 | 1,277,672 | 3,119 |
-//! | custom `sh:ask` component (2 value nodes) | 350 | 95 | 16,156 | 6,555 |
-//! | custom `sh:select` component | 2,738 | 53 | 1,278,972 | 3,694 |
+//! | `sh:sparql` constraint | 2,695 | 40 | 1,277,672 | 3,119 |
+//! | custom `sh:ask` component (2 value nodes) | 350 | 87 | 16,156 | 6,555 |
+//! | custom `sh:select` component | 2,738 | 50 | 1,278,972 | 3,694 |
 //! | SHACL-AF `sh:expression` call (2 tuples) | 236 | 89 | 13,393 | 6,744 |
 //!
 //! The current allocations column is pinned below and moves whenever the
@@ -100,8 +100,12 @@
 //! Restored seeded positive execution brought governed costs to 46/101/58/101.
 //! Disjoint joins now drain their Cartesian product without building a hash
 //! index. Exact native allocation traces identify the omitted index table and
-//! row-index bucket: two allocations per query on these four surfaces. Current
-//! ungoverned costs are 41/95/53/89 and governed costs are 44/97/56/93.
+//! row-index bucket: two allocations per query on these four surfaces.
+//! A worker of the `FILTER` row loop extends the evaluation's term arena
+//! instead of copying it. The copy cost 1 allocation per `sh:sparql` query, 4 per
+//! `sh:ask` query and 3 per `sh:select` query, in both lanes; the expression
+//! forks no row loop. Current
+//! ungoverned costs are 40/87/50/89 and governed costs are 43/89/53/93.
 //! The expression compacts its path values in place. The opaque cases use
 //! distinct class targets and grow two collections per doubling.
 //!
@@ -181,9 +185,9 @@
 //! evaluation context, and they are deliberately NOT retained: each is a
 //! `HashMap::default()`, which builds no table until its first insert, and none
 //! of them takes an insert on a query that does not use the feature it memoizes.
-//! Pre-reserving all seven ADDS ten allocations per focus node to the figures
-//! below — seven for the tables themselves and three more where a forked `FILTER`
-//! worker clones the three `EXISTS` caches, which is free while they are empty.
+//! Pre-reserving all seven ADDS one allocation per table to every evaluation in
+//! the figures below. A forked `FILTER` worker starts its `EXISTS` caches empty
+//! and adds none.
 //! There is no capacity there to keep. See
 //! `purrdf_sparql_eval`'s `execution::ExecutionWorkspace`.
 //!
@@ -527,8 +531,8 @@ const CASES: &[SparqlCase] = &[
             "          FILTER(!isLiteral(?n))\n",
             "        }\"\"\" ] .\n",
         ),
-        per_focus_node: 41,
-        governed_per_focus_node: 44,
+        per_focus_node: 40,
+        governed_per_focus_node: 43,
         governed_entry: 19,
         governed_per_doubling: 2,
         footprint_is_boundable: false,
@@ -548,12 +552,12 @@ const CASES: &[SparqlCase] = &[
             "ex:AskShape a sh:NodeShape ; sh:targetClass ex:Focus ;\n",
             "    sh:property [ sh:path ex:name ; ex:askParam true ] .\n",
         ),
-        per_focus_node: 95,
+        per_focus_node: 87,
         // The validator's `&&` is one node holding its two operands in one vector,
         // where the binary node boxed each: the governed lane's per-run copy of the
         // substituted query allocates once less for it, on each of the two value
         // nodes.
-        governed_per_focus_node: 97,
+        governed_per_focus_node: 89,
         governed_entry: 19,
         governed_per_doubling: 2,
         footprint_is_boundable: false,
@@ -577,8 +581,8 @@ const CASES: &[SparqlCase] = &[
             "ex:SelectShape a sh:NodeShape ; sh:targetClass ex:Focus ;\n",
             "    ex:selectParam true .\n",
         ),
-        per_focus_node: 53,
-        governed_per_focus_node: 56,
+        per_focus_node: 50,
+        governed_per_focus_node: 53,
         governed_entry: 19,
         governed_per_doubling: 2,
         footprint_is_boundable: false,
@@ -1409,8 +1413,10 @@ const ASK_FALLBACK_SHAPES: &str = concat!(
 /// The repeated-name rewrite inserts four single-variable seeds per run. Three
 /// joins are disjoint; the repeated current-shape join still shares a column.
 /// Omitting the table and bucket for each disjoint join removes twelve
-/// allocations across the two runs, giving the current exact cost of 208.
-const ASK_FALLBACK_PER_FOCUS_NODE: u64 = 208;
+/// allocations across the two runs. The filter's worker extends the
+/// evaluation's term arena instead of copying it, which omits one more per run,
+/// giving the current exact cost of 206.
+const ASK_FALLBACK_PER_FOCUS_NODE: u64 = 206;
 
 /// One dataset and one validator for [`ASK_FALLBACK_SHAPES`], built the same
 /// way [`Fixture::build`] builds each of [`CASES`]'s entries.
