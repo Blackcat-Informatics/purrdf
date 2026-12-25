@@ -36,8 +36,8 @@
 - Output is byte-deterministic, and the same engine hashing and interning apply as in
   the library.
 
-- **The command line is read by one table-driven parser** (`purrdf-args`) with no procedural macro and no
-  dependency beyond the standard library. Reading the largest accepted invocation (a
+- **The command line is read by one table-driven parser** (`thin-rust-args`) with no procedural macro and one
+  dependency, the dependency-free `thin-rust-error`. Reading the largest accepted invocation (a
   `query` naming about forty options) costs microseconds, and a clean build of the command
   compiles no macro crate for argument parsing.
 

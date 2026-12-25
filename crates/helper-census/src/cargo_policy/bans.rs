@@ -777,61 +777,46 @@ pub(super) const BANNED: &[(&str, &str)] = &[
         "either",
         "purrdf_par (the pool, chunk plans, join and the ordered sort)",
     ),
-    (
-        "anstream",
-        "purrdf-args in-house command-line parser (crates/args)",
-    ),
-    (
-        "anstyle",
-        "purrdf-args in-house command-line parser (crates/args)",
-    ),
+    ("anstream", "thin-rust-args first-party command-line parser"),
+    ("anstyle", "thin-rust-args first-party command-line parser"),
     (
         "anstyle-parse",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
     (
         "anstyle-query",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
     (
         "anstyle-wincon",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
-    (
-        "clap",
-        "purrdf-args in-house command-line parser (crates/args)",
-    ),
+    ("clap", "thin-rust-args first-party command-line parser"),
     (
         "clap_builder",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
     (
         "clap_derive",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
-    (
-        "clap_lex",
-        "purrdf-args in-house command-line parser (crates/args)",
-    ),
+    ("clap_lex", "thin-rust-args first-party command-line parser"),
     (
         "colorchoice",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
     (
         "is_terminal_polyfill",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
     (
         "once_cell_polyfill",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
-    (
-        "strsim",
-        "purrdf-args in-house command-line parser (crates/args)",
-    ),
+    ("strsim", "thin-rust-args first-party command-line parser"),
     (
         "utf8parse",
-        "purrdf-args in-house command-line parser (crates/args)",
+        "thin-rust-args first-party command-line parser",
     ),
     (
         "regex",

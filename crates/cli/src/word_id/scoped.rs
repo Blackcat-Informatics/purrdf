@@ -4,7 +4,6 @@
 //! Restore the existing snapshot law and retain one native plan per operation.
 
 use super::{Command, Failure, Format, Lines, Refusals, digest, io, word_id, write_digest};
-use purrdf_args::{Arg, ArgError, Kind, Node, Parsed, ValueChoice};
 use purrdf_core::{
     content_alias::{self, AliasScope, MappingRevision, Presentation, ScopeId},
     content_prefix::{BuildError, Length, PrefixPlan, ScopedReference},
@@ -12,6 +11,7 @@ use purrdf_core::{
 use purrdf_hash::{hex::Digest32, word_id::Reference};
 use purrdf_lex::allocation::{Memory, OwnedAdmission, Resident};
 use std::io::{Read as _, Write as _};
+use thin_rust_args::{Arg, ArgError, Kind, Node, Parsed, ValueChoice};
 
 #[derive(Debug)]
 pub(crate) struct Snapshot {

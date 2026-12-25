@@ -182,7 +182,7 @@ impl thin_rust_error::StructuredError for IriError {
             }
             Self::BadAuthority(cause) => visitor.value(Some("cause"), ErrorValue::Cause(cause)),
             Self::NonAbsoluteBase(base) => {
-                visitor.value(Some("base"), ErrorValue::Identifier(base))
+                visitor.value(Some("base"), ErrorValue::Identifier(base));
             }
             Self::NoBase { reference } => {
                 visitor.value(Some("reference"), ErrorValue::Identifier(reference));

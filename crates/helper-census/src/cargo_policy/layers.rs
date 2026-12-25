@@ -18,8 +18,9 @@
 //! external packages included: a row with `external` depends only on its listed
 //! `deps` and `external` packages, each of which it still uses. The root
 //! depends on no workspace member, and its `external` names only `foundation`
-//! packages: first-party crates of another repository, each resolved from the
-//! registry with no dependency of its own of any kind.
+//! packages that have no dependency of any kind. A foundation package is a
+//! first-party crate of another repository, resolved from the registry, and
+//! depends on nothing but foundation packages.
 //!
 //! `home-for A B …` names the common dependencies of the callers closest to
 //! them over the declared graph, pending edges included; when they share
@@ -43,7 +44,7 @@ pub(super) struct Layers {
     /// crate -> dependency -> pending
     deps: BTreeMap<String, BTreeMap<String, bool>>,
     pending_crates: BTreeSet<String>,
-    /// First-party registry packages that have no dependency.
+    /// First-party registry packages that depend only on one another.
     pub(super) foundation: BTreeSet<String>,
     /// ring-fenced crate -> the external packages it may depend on
     external: BTreeMap<String, BTreeSet<String>>,
@@ -195,8 +196,13 @@ fn package_names(value: &Value) -> Result<BTreeSet<String>, &'static str> {
 }
 
 /// Every breach of the foundation rule: a listed package is resolved, comes
-/// from outside the repository and has no dependency of any kind.
-fn foundation_failures(foundation: &BTreeSet<String>, graph: &Graph<'_>) -> Vec<String> {
+/// from outside the repository and depends only on listed packages, and one in
+/// `rooted`, which the root depends on, has no dependency of any kind.
+fn foundation_failures(
+    foundation: &BTreeSet<String>,
+    rooted: &BTreeSet<String>,
+    graph: &Graph<'_>,
+) -> Vec<String> {
     let mut found = Vec::new();
     for package in foundation {
         let mut resolved = false;
@@ -213,10 +219,16 @@ fn foundation_failures(foundation: &BTreeSet<String>, graph: &Graph<'_>) -> Vec<
                 ));
             }
             for (dep, _) in &graph.edges[position] {
-                found.push(format!(
-                    "FAIL: foundation package `{package}` must have no dependency, but depends on `{}`",
-                    graph.names[*dep]
-                ));
+                let dep = graph.names[*dep];
+                if rooted.contains(package) {
+                    found.push(format!(
+                        "FAIL: foundation package `{package}`, which the root depends on, must have no dependency, but depends on `{dep}`"
+                    ));
+                } else if !foundation.contains(dep) {
+                    found.push(format!(
+                        "FAIL: foundation package `{package}` may depend only on foundation packages, but depends on `{dep}`"
+                    ));
+                }
             }
         }
         if !resolved {
@@ -552,13 +564,17 @@ pub(super) fn check_ring_fence(evidence: &mut Evidence) -> Result<Outcome, Error
         "`cargo metadata --locked --manifest-path Cargo.toml`",
     )?;
     let mut found = ring_fence_failures(&layers, &normal_dependencies(&graph));
-    found.extend(foundation_failures(&layers.foundation, &graph));
+    found.extend(foundation_failures(
+        &layers.foundation,
+        &layers.external[&layers.root],
+        &graph,
+    ));
     if !found.is_empty() {
         return Ok(Outcome::failed(found));
     }
     Ok(Outcome::passed(format!(
-        "ring-fence: `{}` depends only on foundation packages, and {} have no dependency; every \
-         runtime dependency of {} is listed in its layers.toml row",
+        "ring-fence: `{}` depends only on foundation packages with no dependency, and {} depend \
+         only on one another; every runtime dependency of {} is listed in its layers.toml row",
         layers.root,
         layers
             .foundation
@@ -603,8 +619,13 @@ fn fixture_edges(
 }
 
 /// The foundation findings for a registry package `f` with the dependencies
-/// `deps`, and for a listed package the graph lacks.
-fn foundation_fixture(source: &str, deps: &str, listed: &str) -> Option<Vec<String>> {
+/// `deps`, when `listed` are the foundation packages and the root takes `rooted`.
+fn foundation_fixture(
+    source: &str,
+    deps: &str,
+    listed: &[&str],
+    rooted: &[&str],
+) -> Option<Vec<String>> {
     let package = |id: &str, source: &str| {
         format!(
             r#"{{"id":"{id}","name":"{id}","version":"0.1.0","source":{source},"publish":null,"targets":[{{"name":"{id}","kind":["lib"],"test":true,"src_path":"/{id}/src/lib.rs"}}]}}"#
@@ -619,7 +640,7 @@ fn foundation_fixture(source: &str, deps: &str, listed: &str) -> Option<Vec<Stri
     let metadata =
         super::evidence::Metadata::parse(purrdf_lex::json::read(&text).ok()?, "fixture").ok()?;
     let graph = Graph::new(&metadata, "fixture").ok()?;
-    Some(foundation_failures(&names(&[listed]), &graph))
+    Some(foundation_failures(&names(listed), &names(rooted), &graph))
 }
 
 /// A metadata document whose member `a` carries a normal, a dev-only and a
@@ -815,23 +836,34 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         ),
         (
             "layers: a foundation package from the registry with no dependency passes",
-            foundation_fixture(r#""registry""#, "", "f") == Some(Vec::new()),
+            foundation_fixture(r#""registry""#, "", &["f"], &["f"]) == Some(Vec::new()),
         ),
         (
-            "layers: a foundation package with a dependency of any kind fails",
+            "layers: a foundation package the root takes fails with a dependency of any kind",
             [r#"null"#, r#""build""#].iter().all(|kind| {
                 foundation_fixture(
                     r#""registry""#,
                     &format!(r#"{{"pkg":"x","dep_kinds":[{{"kind":{kind},"target":null}}]}}"#),
-                    "f",
+                    &["f", "x"],
+                    &["f"],
                 )
                 .is_some_and(|found| has(&found, "must have no dependency"))
             }),
         ),
         (
+            "layers: another foundation package may depend on a foundation package and on nothing else",
+            {
+                let deps = r#"{"pkg":"x","dep_kinds":[{"kind":null,"target":null}]}"#;
+                foundation_fixture(r#""registry""#, deps, &["f", "x"], &[]) == Some(Vec::new())
+                    && foundation_fixture(r#""registry""#, deps, &["f"], &[])
+                        .is_some_and(|found| has(&found, "only on foundation packages"))
+            },
+        ),
+        (
             "layers: a foundation package that is a path crate or is absent fails",
-            foundation_fixture("null", "", "f").is_some_and(|found| has(&found, "path crate"))
-                && foundation_fixture(r#""registry""#, "", "g")
+            foundation_fixture("null", "", &["f"], &["f"])
+                .is_some_and(|found| has(&found, "path crate"))
+                && foundation_fixture(r#""registry""#, "", &["g"], &[])
                     .is_some_and(|found| has(&found, "STALE")),
         ),
         (

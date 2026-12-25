@@ -6,7 +6,6 @@ resolver = "2"
 members = [
     "bindings/python",
     "crates/aes",
-    "crates/args",
     "crates/bench",
     "crates/capnp",
     "crates/cdt",
@@ -93,7 +92,6 @@ purrdf-rs = { package = "purrdf", path = "crates/purrdf", version = "6.0.0" }
 # Published development instruments keep explicit versions so registry packages
 # retain their dev-dependencies and publication can verify the complete graph.
 purrdf-aes = { path = "crates/aes", version = "6.0.0" }
-purrdf-args = { path = "crates/args" }
 purrdf-cdt = { path = "crates/cdt", version = "6.0.0" }
 purrdf-columnar = { path = "crates/columnar", version = "6.0.0" }
 purrdf-conformance-kit = { path = "crates/conformance-kit", version = "6.0.0" }
@@ -142,6 +140,7 @@ purrdf-zstd = { path = "crates/zstd", version = "6.0.0" }
 # `thin-rust-error` is the borrowed error inspection every structured error
 # implements, with `error_visit!`, `error_sources!` and `variant_from!`; its
 # default `std` feature supplies the standard-library implementations.
+thin-rust-args = "0.1.0"
 thin-rust-error = "0.1.0"
 # The counting allocator and measurement windows of tests, benches and examples.
 thin-rust-alloc-probe = "0.1.0"

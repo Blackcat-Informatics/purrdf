@@ -12,11 +12,12 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Removed
 
-- The crate `purrdf-alloc-probe` and the error inspection of `purrdf-hash`
-  leave the suite. The published crates
-  [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe) and
-  [`thin-rust-error`](https://crates.io/crates/thin-rust-error) hold the same
-  code, and PurRDF re-exports neither. Migration: depend on the new crate and
+- The crate `purrdf-alloc-probe`, the unpublished crate `purrdf-args` and the
+  error inspection of `purrdf-hash` leave the suite. The published crates
+  [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe),
+  [`thin-rust-args`](https://crates.io/crates/thin-rust-args) and
+  [`thin-rust-error`](https://crates.io/crates/thin-rust-error) take their
+  place, and PurRDF re-exports none of them. Migration: depend on the new crate and
   change the path.
 
   | Removed | Use |
@@ -24,6 +25,7 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   | crate `purrdf-alloc-probe` | crate `thin-rust-alloc-probe` |
   | `purrdf_alloc_probe::report_peak`, which printed | `thin_rust_alloc_probe::peak_report`, which returns the `String` |
   | every other item of `purrdf_alloc_probe` | the same name in `thin_rust_alloc_probe` |
+  | crate `purrdf-args`, which was never published | crate `thin-rust-args`, same item names |
   | module `purrdf_hash::error` | crate `thin_rust_error`, same item names |
   | modules `purrdf_lex::error`, `purrdf_model::error`, `purrdf::error` and `purrdf::model::error` | crate `thin_rust_error`, same item names |
   | `purrdf_hash::error_visit!` and `purrdf_hash::error_sources!` | `thin_rust_error::error_visit!` and `thin_rust_error::error_sources!` |
@@ -31,6 +33,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- The help text and the usage errors of the `purrdf` command have new wording.
+  Command names, options, exit statuses and the stream each text goes to are
+  the same. Migration: a script that compares the text of a usage error reads
+  the exit status instead.
 - `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri` is
   `ErrorValue::Identifier`. Every PurRDF error reports the same codes and
   field names. In the native-cause JSON of `purrdf-validate` and the

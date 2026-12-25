@@ -11,11 +11,13 @@
 #     breach and needs no planned entry, but a present one is listed like any
 #     other so the table records the graph exactly. The root has no dependency
 #     outside first-party crates that themselves have no dependency: it depends
-#     on no workspace member, and its `external` names only `foundation` packages.
+#     on no workspace member, and its `external` names only `foundation` packages
+#     with no dependency.
 #
 # foundation = the first-party crates of another repository that the workspace
-#     takes from the registry. Each is resolved from the registry and has no
-#     dependency of any kind; `--cargo-policy ring-fence` checks both.
+#     takes from the registry. Each is resolved from the registry and depends on
+#     nothing but foundation packages, and one the root depends on has no
+#     dependency of any kind; `--cargo-policy ring-fence` checks all three.
 #
 # [[crate]] — one row per workspace member, and per planned member.
 #   name    = the package name.
@@ -43,7 +45,7 @@
 # included): the lowest place one implementation shared by all of them can live.
 
 root = "purrdf-hash"
-foundation = ["thin-rust-alloc-probe", "thin-rust-error"]
+foundation = ["thin-rust-alloc-probe", "thin-rust-args", "thin-rust-error"]
 
 [[crate]]
 name = "purrdf-shacl-conformance"
@@ -470,13 +472,8 @@ deps = [
 ]
 
 [[crate]]
-name = "purrdf-args"
-deps = []
-
-[[crate]]
 name = "purrdf-cli"
 deps = [
-    "purrdf-args",
     "purrdf",
     "purrdf-core",
     "purrdf-entail",

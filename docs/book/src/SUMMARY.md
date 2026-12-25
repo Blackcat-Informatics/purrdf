@@ -67,7 +67,6 @@ SPDX-License-Identifier: CC-BY-4.0
 - [Using PurRDF](guides/usage.md)
 - [Optimizing PurRDF](guides/optimization.md)
   - [purrdf-aes](guides/crates/aes.md)
-  - [purrdf-args](guides/crates/args.md)
   - [purrdf-bench](guides/crates/bench.md)
   - [purrdf-cdt](guides/crates/cdt.md)
   - [purrdf-capnp](guides/crates/capnp.md)

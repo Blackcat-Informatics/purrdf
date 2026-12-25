@@ -211,7 +211,6 @@ holds the detail):
 | `purrdf-stack` | Remaining stack and running a computation on a stack of a stated size |
 | `purrdf-par` | Structured parallelism: the worker pool, fixed chunk plans, join and the ordered sort, with an inline path on wasm |
 | `purrdf-wasm` (`crates/rdf-wasm`), `purrdf-capi` (`crates/rdf-capi`), `bindings/python` | WebAssembly, C and Python bindings |
-| `purrdf-args` | The declarative argument parser the `purrdf` command is declared with |
 | `purrdf-cli` | The `purrdf` command |
 | `purrdf-testkit`, `purrdf-conformance-kit` | Published development libraries: goldens, properties, benches; conformance grading |
 | `purrdf-sparql-conformance`, `purrdf-shacl-conformance`, `purrdf-hash-conformance` | Conformance harnesses |
@@ -380,8 +379,8 @@ package/crate/binary identifiers are lowercase `purrdf`. See
 
 Tag-driven trusted publishing: `rust-v*` → crates.io (in dependency order),
 `py-v*` → PyPI (`purrdf`). See [`docs/RELEASE.md`](./docs/RELEASE.md). Version
-is single-sourced in `[workspace.package]`. Eleven members never reach
-crates.io: `purrdf-args`, `purrdf-capi`, `purrdf-sparql-conformance`,
+is single-sourced in `[workspace.package]`. Ten members never reach
+crates.io: `purrdf-capi`, `purrdf-sparql-conformance`,
 `purrdf-shacl-conformance`, `purrdf-hash-conformance`, `purrdf-cli`,
 `purrdf-envelope-probe`, `purrdf-bench`, `wasm-link`, `helper-census`, and
 `purrdf-python` (PyPI via maturin instead). The published development libraries

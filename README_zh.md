@@ -476,7 +476,7 @@ RDF/JS 形态的 API 还暴露 SPARQL、SHACL、推理、投影与静态的 RDF 
 | [`purrdf-cdt`](./crates/cdt/) | SPARQL 复合数据类型及其函数库。 |
 | [`purrdf-events`](./crates/rdf-events/) | 摄入协议与共享的 RDF 1.2 文本方向类型。 |
 | [`purrdf-lex`](./crates/lex/) | 共享的终结符、Unicode，以及 JSON/YAML/CBOR/XML 编解码器。 |
-| [`purrdf-hash`](./crates/hash/) | 零依赖的哈希与共享的同一性内核。 |
+| [`purrdf-hash`](./crates/hash/) | 哈希与共享的同一性内核。 |
 | [`purrdf-deflate`](./crates/deflate/) | 原生、确定性的 DEFLATE/gzip。 |
 | [`purrdf-zstd`](./crates/zstd/) | 原生 Zstandard 帧与确定性的 FastCOVER 字典训练。 |
 | [`purrdf-yaml`](./crates/yaml/) | 无损的 YAML 文档模型与 RDF 覆盖。 |

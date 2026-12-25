@@ -209,14 +209,14 @@ pub(crate) struct Home {
     pub(crate) package: String,
 }
 
-/// Whether a home or entry point of `job` exists: a defined workspace item, or
-/// an item of its foundation package that a first-party `use` names.
+/// Whether a home or entry point of `job` exists: an item of its foundation
+/// package that a first-party `use` names, or a defined workspace item.
 pub(crate) fn reaches(job: &Job, workspace: &Workspace, path: &str) -> bool {
     match &job.home_package {
-        Some(package) => {
-            crate::ledger::in_package(path, package) && workspace.imports_external(path)
+        Some(package) if crate::ledger::in_package(path, package) => {
+            workspace.imports_external(path)
         }
-        None => workspace.resolve(path).is_some(),
+        _ => workspace.resolve(path).is_some(),
     }
 }
 

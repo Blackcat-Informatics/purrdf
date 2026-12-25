@@ -53,15 +53,18 @@ The Cargo advisory workflow uses the
 [cargo-deny advisory check](https://embarkstudios.github.io/cargo-deny/checks/advisories/index.html)
 with the [RustSec advisory database](https://github.com/RustSec/advisory-db).
 
-Two foundation crates come from the
+Three foundation crates come from the
 [thin-rust](https://github.com/blackcat-informatics/thin-rust) project as
-crates.io releases, and the workspace holds no copy of either.
+crates.io releases, and the workspace holds no copy of any of them.
 [`thin-rust-error` 0.1.0](https://crates.io/crates/thin-rust-error/0.1.0)
 holds the structured error inspection and has the registry checksum
 `7799c10efcbe003c7270d5bafcec00140090c136519ce1c25c8d79551200ff11`.
 [`thin-rust-alloc-probe` 0.1.0](https://crates.io/crates/thin-rust-alloc-probe/0.1.0)
 holds the counting allocator of the tests and benches and has the registry
 checksum `86d2d6a707e02169284e4df712ce6057b0084454613b61f8707dd89af2954dfe`.
+[`thin-rust-args` 0.1.0](https://crates.io/crates/thin-rust-args/0.1.0)
+holds the argument parser of the `purrdf` command and has the registry
+checksum `00390f02c2876253581d2320646bc397f1315f441194ed2385131c80b905dcc1`.
 
 This repository is a copy-and-rename extraction assembled on the
 `purrdf-extraction` branch.

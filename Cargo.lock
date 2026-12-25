@@ -150,14 +150,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "purrdf-args"
-version = "6.0.0"
-dependencies = [
- "purrdf-testkit",
- "thin-rust-error",
-]
-
-[[package]]
 name = "purrdf-bench"
 version = "6.0.0"
 dependencies = [
@@ -227,7 +219,6 @@ version = "6.0.0"
 dependencies = [
  "libc",
  "purrdf",
- "purrdf-args",
  "purrdf-core",
  "purrdf-deflate",
  "purrdf-entail",
@@ -244,6 +235,7 @@ dependencies = [
  "purrdf-validate",
  "purrdf-zstd",
  "thin-rust-alloc-probe",
+ "thin-rust-args",
  "thin-rust-error",
 ]
 
@@ -1040,6 +1032,15 @@ name = "thin-rust-alloc-probe"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86d2d6a707e02169284e4df712ce6057b0084454613b61f8707dd89af2954dfe"
+
+[[package]]
+name = "thin-rust-args"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00390f02c2876253581d2320646bc397f1315f441194ed2385131c80b905dcc1"
+dependencies = [
+ "thin-rust-error",
+]
 
 [[package]]
 name = "thin-rust-error"

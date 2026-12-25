@@ -15,10 +15,10 @@
 #                       copy, and copies inside the home crate are the isomorphic
 #                       group rule's business.
 #   home_package      = optional: the `foundation` package of layers.toml that
-#                       holds the home when no workspace crate does. The home and
-#                       each entry point are then items of that package which a
-#                       first-party `use` names, and every forbidden match in the
-#                       workspace is a copy.
+#                       holds the home when no workspace crate does. The home is
+#                       then an item of that package which a first-party `use`
+#                       names, an entry point is such an item or a workspace item,
+#                       and every forbidden match in the workspace is a copy.
 #   entry_points      = further public paths to the same implementation (aliases,
 #                       re-exports, thin shims); each must resolve.
 #   spec              = the specification or contract the home implements.
@@ -1936,7 +1936,8 @@ names = ["^(rule|infer)_options$", "^run_rules_(dispatch|for_host)$"]
 [[job]]
 id = "command-line-arguments"
 summary = "Reading the `purrdf` command line: the table-driven parser, its help and version text and its typed usage errors"
-home = "purrdf_args::parse"
+home = "thin_rust_args::parse"
+home_package = "thin-rust-args"
 entry_points = ["purrdf_cli::check_command_line"]
 spec = "the purrdf-cli argument contract in crates/cli/README.md: long options only, `--name VALUE` or `--name=VALUE`, optional values spelled only with `=`, the `--` terminator, one usage-error shape and exit status 2"
 vectors = [

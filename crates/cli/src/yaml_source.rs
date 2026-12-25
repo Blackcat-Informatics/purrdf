@@ -8,10 +8,10 @@ use crate::{
     error::{CliError, CliOutcome},
     sink, source,
 };
-use purrdf_args::{Arg, ArgError, Kind, Parsed, Spec, Subcommands, Variant, parse_number};
 use purrdf_core::RdfDiagnostic;
 use purrdf_validate::yaml_source as boundary;
 use std::path::{Path, PathBuf};
+use thin_rust_args::{Arg, ArgError, Kind, Parsed, Spec, Subcommands, Variant, parse_number};
 
 #[derive(Debug)]
 pub(crate) enum Command {

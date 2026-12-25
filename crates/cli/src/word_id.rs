@@ -3,10 +3,10 @@
 
 //! Explicit full-ID conversion and bounded buffered record framing.
 
-use purrdf_args::{Arg, ArgError, Kind, Node, Parsed, Spec, Subcommands, ValueChoice, Variant};
 use std::fmt;
 use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
+use thin_rust_args::{Arg, ArgError, Kind, Node, Parsed, Spec, Subcommands, ValueChoice, Variant};
 
 use crate::{error::CliError, sink::OutTarget};
 use purrdf_hash::{

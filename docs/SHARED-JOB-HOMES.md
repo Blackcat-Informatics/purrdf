@@ -13,11 +13,6 @@ Regenerate this reference with `make write-shared-job-homes`.
 - `aes-256-gcm` — `purrdf_aes::Aes256Gcm`
 - `aes-256-gcm-siv` — `purrdf_aes::Aes256GcmSiv`
 
-## `purrdf-args`
-
-- `command-line-arguments` — `purrdf_args::parse`
-  Additional entry points are `purrdf_cli::check_command_line`.
-
 ## `purrdf-cli`
 
 - `cli-import-pairs` — `purrdf_cli::argv_documents::parse_import_pairs`
@@ -265,6 +260,11 @@ Regenerate this reference with `make write-shared-job-homes`.
 
 - `counting-allocator` — `thin_rust_alloc_probe::CountingAllocator`
   Additional entry points are `thin_rust_alloc_probe::CurrentThreadWindow`, `thin_rust_alloc_probe::WholeProcessWindow`, `thin_rust_alloc_probe::Measurement`.
+
+## `thin-rust-args`
+
+- `command-line-arguments` — `thin_rust_args::parse`
+  Additional entry points are `purrdf_cli::check_command_line`.
 
 ## `thin-rust-error`
 

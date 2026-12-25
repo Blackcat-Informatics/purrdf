@@ -39,7 +39,7 @@ Commands:
   rules                 Run a rule set over a data graph and write the INFERENCE GRAPH: the SHACL 1.2 rules of a shapes graph (`--shapes`), or a SPARQL 1.2 RL rule set (`--srl`)
   node-expr             Evaluate ONE node expression of a shapes graph against a focus node of a data graph — SHACL 1.2 Node Expressions' `evalExpr(expr, focusGraph, focusNode, scope)`
   shapes                Shapes-graph authoring tools
-  help                  Print this message or the help of the given subcommand(s)
+  help                  Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -65,331 +65,331 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 
 argv: --bogus
 status: 2
 --- stdout
 --- stderr
-error: unexpected argument '--bogus' found
+error: unknown argument '--bogus'
 
 Usage: purrdf [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: bogus
 status: 2
 --- stdout
 --- stderr
-error: unrecognized subcommand 'bogus'
+error: no subcommand is named 'bogus'
 
 Usage: purrdf [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: -x
 status: 2
 --- stdout
 --- stderr
-error: unexpected argument '-x' found
+error: unknown argument '-x'
 
 Usage: purrdf [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --nonexistent-flag
 status: 2
 --- stdout
 --- stderr
-error: unexpected argument '--nonexistent-flag' found
+error: unknown argument '--nonexistent-flag'
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert -x
 status: 2
 --- stdout
 --- stderr
-error: unexpected argument '-x' found
+error: unknown argument '-x'
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert a b c
 status: 2
 --- stdout
 --- stderr
-error: unexpected argument 'c' found
+error: unknown argument 'c'
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --from
 status: 2
 --- stdout
 --- stderr
-error: a value is required for '--from <FROM>' but none was supplied
-  [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+error: no value was given for --from <FROM>
+  allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --from notaformat
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'notaformat' for '--from <FROM>'
-  [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+error: the value 'notaformat' for --from <FROM> is not one of the accepted values
+  allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --from turtle --from trig
 status: 2
 --- stdout
 --- stderr
-error: the argument '--from <FROM>' cannot be used multiple times
+error: the option --from <FROM> may be given only once
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --to nope
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'nope' for '--to <TO>'
-  [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+error: the value 'nope' for --to <TO> is not one of the accepted values
+  allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --gts-safe-read=1
 status: 2
 --- stdout
 --- stderr
-error: unexpected value '1' for '--gts-safe-read' found; no more were expected
+error: the option --gts-safe-read takes no value, but '1' was given
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --entailment rdfs --report=out.json --report=again.json
 status: 2
 --- stdout
 --- stderr
-error: the argument '--report[=<PATH>]' cannot be used multiple times
+error: the option --report[=<PATH>] may be given only once
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --transport zip
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'zip' for '--transport <ENCODING>'
-  [possible values: auto, none, gzip, zstd]
+error: the value 'zip' for --transport <ENCODING> is not one of the accepted values
+  allowed: auto, none, gzip, zstd
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --canonical-search 5
 status: 2
 --- stdout
 --- stderr
-error: the argument '--canonical-search <CANONICAL_SEARCH>' requires '--canonicalization-receipts <DEST>'
+error: the option --canonical-search <CANONICAL_SEARCH> needs --canonicalization-receipts <DEST> to be given too
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --canonicalization-receipts -
 status: 2
 --- stdout
 --- stderr
-error: the argument '--canonicalization-receipts <DEST>' requires '--canonical-search <CANONICAL_SEARCH>'
+error: the option --canonicalization-receipts <DEST> needs --canonical-search <CANONICAL_SEARCH> to be given too
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --canonical-search 5 --canonicalization-receipts - --canonical-search 6
 status: 2
 --- stdout
 --- stderr
-error: the argument '--canonical-search <CANONICAL_SEARCH>' cannot be used multiple times
+error: the option --canonical-search <CANONICAL_SEARCH> may be given only once
 
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: --loss-ledger x convert
 status: 2
 --- stdout
 --- stderr
-error: unrecognized subcommand 'x'
+error: no subcommand is named 'x'
 
 Usage: purrdf [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query
 status: 2
 --- stdout
 --- stderr
-error: the following required arguments were not provided:
+error: missing required arguments:
   --data <DATA>
   <QUERY>
 
 Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data
 status: 2
 --- stdout
 --- stderr
-error: a value is required for '--data <DATA>' but none was supplied
+error: no value was given for --data <DATA>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl
 status: 2
 --- stdout
 --- stderr
-error: the following required arguments were not provided:
+error: missing required arguments:
   <QUERY>
 
 Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl --data y.ttl q
 status: 2
 --- stdout
 --- stderr
-error: the argument '--data <DATA>' cannot be used multiple times
+error: the option --data <DATA> may be given only once
 
 Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl q --fuel notanumber
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'notanumber' for '--fuel <UNITS>': invalid digit found in string
+error: the value 'notanumber' for --fuel <UNITS> was refused: invalid digit found in string
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl q --fuel -1
 status: 2
 --- stdout
 --- stderr
-error: a value is required for '--fuel <UNITS>' but none was supplied
+error: no value was given for --fuel <UNITS>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl q --results-format nope
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'nope' for '--results-format <RESULTS_FORMAT>'
-  [possible values: json, xml, csv, tsv, turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+error: the value 'nope' for --results-format <RESULTS_FORMAT> is not one of the accepted values
+  allowed: json, xml, csv, tsv, turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl q --max-answers
 status: 2
 --- stdout
 --- stderr
-error: a value is required for '--max-answers <ROWS>' but none was supplied
+error: no value was given for --max-answers <ROWS>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl q extra
 status: 2
 --- stdout
 --- stderr
-error: unexpected argument 'extra' found
+error: unknown argument 'extra'
 
 Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl q -- extra
 status: 2
 --- stdout
 --- stderr
-error: unexpected argument 'extra' found
+error: unknown argument 'extra'
 
 Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl q --xpath-regex nope
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'nope' for '--xpath-regex <PROFILE>'
-  [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+error: the value 'nope' for --xpath-regex <PROFILE> is not one of the accepted values
+  allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: query --data x.ttl q --explain=
 status: 2
 --- stdout
 --- stderr
-error: unexpected value '' for '--explain' found; no more were expected
+error: the option --explain takes no value, but '' was given
 
 Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: entails --regime rdfs
 status: 2
 --- stdout
 --- stderr
-error: the following required arguments were not provided:
+error: missing required arguments:
   --premise <FILE>
   --conclusion <FILE>
 
 Usage: purrdf entails [OPTIONS] --regime <REGIME> --premise <FILE> [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: entails --premise p.ttl
 status: 2
 --- stdout
 --- stderr
-error: the following required arguments were not provided:
+error: missing required arguments:
   --regime <REGIME>
   --conclusion <FILE>
 
 Usage: purrdf entails [OPTIONS] --regime <REGIME> --premise <FILE> [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: entails --regime nope --premise p.ttl
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'nope' for '--regime <REGIME>'
-  [possible values: simple, rdf, rdfs, owl-rl, owl-direct, rif, d]
+error: the value 'nope' for --regime <REGIME> is not one of the accepted values
+  allowed: simple, rdf, rdfs, owl-rl, owl-direct, rif, d
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: entails --regime rdfs --premise p.ttl --conclusion c.ttl --pattern q.ttl
 status: 2
 --- stdout
 --- stderr
-error: the argument '--conclusion <FILE>' cannot be used with '--pattern <FILE>'
+error: the options --conclusion <FILE> and --pattern <FILE> cannot be used together
 
 Usage: purrdf entails [OPTIONS] --regime <REGIME> --premise <FILE> [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: pack
 status: 2
@@ -401,7 +401,7 @@ Usage: purrdf pack [OPTIONS] <COMMAND>
 
 Commands:
   verify  Verify a pack container's full integrity — every section digest AND the canonical-identity digest, recomputed with the function that recorded it (format 1: the `purrdf-rdfc12` profile; format 2: the canonical line sequence), neither of which is an RDFC-1.0 digest. Prints the verified 64-hex digest and exits 0; a corrupt or non-pack input exits non-zero with a message
-  help    Print this message or the help of the given subcommand(s)
+  help    Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -427,19 +427,19 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 
 argv: pack bogus
 status: 2
 --- stdout
 --- stderr
-error: unrecognized subcommand 'bogus'
+error: no subcommand is named 'bogus'
 
 Usage: purrdf pack [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: shacl
 status: 2
@@ -454,7 +454,7 @@ Commands:
   verify   Corroborate a prepared product's shapes dataset against the identity it claims
   explain  Print what a prepared product says it was compiled from, WITHOUT admitting it
   diff     Compare two prepared products' declared identities, WITHOUT admitting either
-  help     Print this message or the help of the given subcommand(s)
+  help     Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -480,19 +480,19 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 
 argv: shacl bogus
 status: 2
 --- stdout
 --- stderr
-error: unrecognized subcommand 'bogus'
+error: no subcommand is named 'bogus'
 
 Usage: purrdf shacl [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: word-id
 status: 2
@@ -512,7 +512,7 @@ Commands:
   decode          Validate a full word ID and emit canonical hex or exact digest bytes
   inspect         Show the full identity, payload/check separation and canonical spelling
   batch           Convert LF-framed records, reusing buffers. Invalid records produce no output record, report their original input record/byte on stderr, and make the final exit code one. Successful records keep input order
-  help            Print this message or the help of the given subcommand(s)
+  help            Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -538,34 +538,34 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 
 argv: word-id encode --from
 status: 2
 --- stdout
 --- stderr
-error: a value is required for '--from <FROM>' but none was supplied
-  [possible values: hex, raw]
+error: no value was given for --from <FROM>
+  allowed: hex, raw
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: word-id encode --to nope
 status: 2
 --- stdout
 --- stderr
-error: unexpected argument '--to' found
+error: unknown argument '--to'
 
 Usage: purrdf word-id encode [OPTIONS] --from <FROM>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: word-id shorten --from hex
 status: 2
 --- stdout
 --- stderr
-error: the following required arguments were not provided:
+error: missing required arguments:
   --manifest <MANIFEST>
   --scope <SCOPE>
   --revision <REVISION>
@@ -573,76 +573,76 @@ error: the following required arguments were not provided:
 
 Usage: purrdf word-id shorten [OPTIONS] --manifest <MANIFEST> --scope <SCOPE> --revision <REVISION> --from <FROM> --length <LENGTH>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: word-id help nope
 status: 2
 --- stdout
 --- stderr
-error: unrecognized subcommand 'nope'
+error: no subcommand is named 'nope'
 
 Usage: purrdf word-id [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: help nope
 status: 2
 --- stdout
 --- stderr
-error: unrecognized subcommand 'nope'
+error: no subcommand is named 'nope'
 
 Usage: purrdf [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: node-expr --shapes s.ttl --focus x
 status: 2
 --- stdout
 --- stderr
-error: the following required arguments were not provided:
+error: missing required arguments:
   <--expr <IRI|_:LABEL>|--expr-at <IRI|_:LABEL>|--expr-turtle <TURTLE>|--expr-turtle-file <FILE>>
 
 Usage: purrdf node-expr [OPTIONS] --shapes <FILE> --focus <TERM> <--expr <IRI|_:LABEL>|--expr-at <IRI|_:LABEL>|--expr-turtle <TURTLE>|--expr-turtle-file <FILE>> [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: node-expr --shapes s.ttl --focus x --expr a --expr-at b
 status: 2
 --- stdout
 --- stderr
-error: the argument '--expr <IRI|_:LABEL>' cannot be used with '--expr-at <IRI|_:LABEL>'
+error: the options --expr <IRI|_:LABEL> and --expr-at <IRI|_:LABEL> cannot be used together
 
 Usage: purrdf node-expr [OPTIONS] --shapes <FILE> --focus <TERM> <--expr <IRI|_:LABEL>|--expr-at <IRI|_:LABEL>|--expr-turtle <TURTLE>|--expr-turtle-file <FILE>> [IN] [OUT]
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: glob-set --mode text --surface literal --max-work 5
 status: 2
 --- stdout
 --- stderr
-error: the following required arguments were not provided:
+error: missing required arguments:
   <VALUE>
 
 Usage: purrdf glob-set [OPTIONS] --mode <MODE> --surface <SURFACE> --max-work <MAX_WORK> <VALUE>
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: glob-set --mode nope --surface literal --max-work 5 v
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'nope' for '--mode <MODE>'
-  [possible values: text, path]
+error: the value 'nope' for --mode <MODE> is not one of the accepted values
+  allowed: text, path
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: glob-set --mode text --surface literal --max-work x v
 status: 2
 --- stdout
 --- stderr
-error: invalid value 'x' for '--max-work <MAX_WORK>': invalid digit found in string
+error: the value 'x' for --max-work <MAX_WORK> was refused: invalid digit found in string
 
-For more information, try '--help'.
+The option --help shows the full description.
 
 argv: convert --help --nonexistent
 status: 0
@@ -655,12 +655,12 @@ Arguments:
   [IN]
           First input path `IN`, or `-` for stdin (which requires `--from`). Every `--input` is appended AFTER this one
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Output path `OUT`, or `-` for stdout (which requires `--to`)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -672,7 +672,7 @@ Options:
       --from <FROM>
           Input format override; inferred from each input's extension when omitted. Applies to EVERY source in the list, including each `--input`
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -691,18 +691,18 @@ Options:
       --transport <ENCODING>
           How a gzip/zstd transport wrapper around each input is handled: `auto` sniffs the leading bytes then the filename suffix, `none` reads the bytes verbatim, and `gzip`/`zstd` decode under exactly that encoding. A truncated or corrupt stream is always a hard failure, never a short read
 
-          Possible values:
+          Accepted values:
           - auto: Sniff the leading bytes (gzip `1f 8b`, zstd `28 b5 2f fd`), then the filename suffix, and decode whatever is found
           - none: Read the bytes verbatim; do not decode even a stream that sniffs as wrapped
           - gzip: Decode as gzip. A stream that is not gzip hard-fails
           - zstd: Decode as zstd. A stream that is not zstd hard-fails
           
-          [default: auto]
+          [used when not given: auto]
 
       --to <TO>
           Output format override; inferred from the output extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -721,7 +721,7 @@ Options:
       --entailment <REGIME>
           Materialize an entailment regime's closure in memory before serializing (applied before `--canonical`)
 
-          Possible values:
+          Accepted values:
           - simple:     Simple entailment (a faithful copy of the source)
           - rdf:        RDF entailment
           - rdfs:       RDFS entailment
@@ -785,18 +785,18 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: validate --shapes s.ttl --shapes-from
 status: 2
 --- stdout
 --- stderr
-error: a value is required for '--shapes-from <SHAPES_FROM>' but none was supplied
-  [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+error: no value was given for --shapes-from <SHAPES_FROM>
+  allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
 
-For more information, try '--help'.
+The option --help shows the full description.
 

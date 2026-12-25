@@ -201,9 +201,8 @@ def internal_pin_violations(meta: dict, version: str) -> list[str]:
     requirements are out of scope for the same reason a dev-dependency is: no
     manifest carrying them is ever uploaded, and a partial bump cannot wire a
     published crate to a stale registry version through them. This is what lets
-    ``purrdf-cli`` — unpublishable, and a binary — take a NORMAL
-    dependency on the equally unpublishable ``purrdf-args``, whose workspace
-    entry is deliberately versionless. The other direction stays gated: a *publishable* crate that took a
+    an unpublishable member take a NORMAL dependency on an equally unpublishable
+    one, whose workspace entry is deliberately versionless. The other direction stays gated: a *publishable* crate that took a
     normal dependency on a versionless path crate still fails here, which is the
     break `cargo publish` would otherwise find only at upload time.
     """
