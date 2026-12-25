@@ -50,7 +50,8 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 - **Semi-naive rules.** `srl::infer` evaluates a recursive rule by per-rule deltas, and skips
   a decomposition anchored at an atom that gained no row (`benches/srl_closure.rs`).
 - **Partial rule store.** The rule store receives only the base rows whose predicate a rule
-  body reads, or the first base row where no base row has such a predicate. The frozen base
+  body reads. Where a body reads the store and no base row has such a predicate, it receives
+  the first base row; where no body reads the store, it receives none. The frozen base
   graph answers for the other rows, and the limits and the usage count them as stored. The
   whole graph is loaded when a body has a variable predicate or reads the base graph by name,
   when a computed term can reach a row a body reads or a later pattern, and when fewer than

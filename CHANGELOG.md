@@ -26,7 +26,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   unchanged. `srl::infer` and `rules::infer` still return a dataset that is a frozen copy
   of the whole base graph with the inferred triples.
 - The rule store no longer receives every base triple. It holds those a rule body can
-  read, or one base triple where the base graph has none of them. It still holds the
+  read. Where a body reads the store and the base graph has no such triple, it holds one
+  base triple; where no body reads the store, it holds none. It still holds the
   whole graph when a body has a variable predicate or reads the base graph by name, when
   a computed term can reach a row a body reads or a later pattern, when fewer than one
   triple in eight would stay out, and in `srl::infer_triples`.

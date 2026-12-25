@@ -225,8 +225,7 @@ fn shuffled(rules: &str) -> String {
 /// A rule that answers by the order of its solutions infers what it infers over a copy
 /// of the graph, whose terms are numbered in row order: the labels of the blank nodes
 /// one execution mints count its solutions, and `LIMIT` keeps the first of them. The
-/// expected text is the inference of the rules engine that copied the graph for every
-/// view.
+/// expected text is frozen: it is the inference over a copy numbered in row order.
 #[test]
 fn rules_that_answer_by_solution_order_infer_as_over_a_copy_of_the_graph() {
     let mint = r#"ex:Mint a sh:SPARQLRule ; sh:runOnce true ; sh:construct
