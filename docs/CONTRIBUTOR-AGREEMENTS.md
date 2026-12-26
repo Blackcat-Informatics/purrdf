@@ -20,8 +20,13 @@ of the account `paudley`. The Gist has one revision,
 
 Acceptance is recorded by [CLA assistant](https://github.com/cla-assistant/cla-assistant),
 in the instance at `cla-assistant.io`. The Gist is linked to the whole
-`Blackcat-Informatics` organization, so one acceptance covers every repository
-of the organization.
+`Blackcat-Informatics` organization and not to one repository.
+
+What an acceptance covers is set by the agreement and not by that link. Its
+Section 1 defines the Project as each repository under
+`https://github.com/Blackcat-Informatics/` whose contribution guide refers to
+the agreement at the time a contribution is submitted to that repository.
+PurRDF's [`CONTRIBUTING.md`](../CONTRIBUTING.md) refers to it.
 
 The service's documentation states the following.
 
