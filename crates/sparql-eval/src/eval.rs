@@ -8068,7 +8068,9 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                             if row.len() == variables.len()
                                                 && row.iter().all(Option::is_some))
                             );
-                        let reverse = if inserted_seed {
+                        let reverse = if inserted_seed
+                            || crate::path::binds_left_path(left, right, runner.ctx)
+                        {
                             Ok(true)
                         } else {
                             crate::service_endpoints::binds_left_endpoints(left, right, runner.ctx)
