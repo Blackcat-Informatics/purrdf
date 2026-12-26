@@ -115,6 +115,17 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
+- A query with several `EXISTS` or `NOT EXISTS` answers each of them for its own
+  pattern on every run of a prepared execution. Since 3.0.0, where a pattern
+  names a pre-bound variable, the second and later runs with a value of one term
+  kind could give one `EXISTS` the answer of an earlier one. A SHACL-SPARQL
+  constraint with three or more `EXISTS` therefore reported a violation that
+  does not exist, or missed one, from the second focus node on. The same fault
+  could show on every route that runs one prepared execution more than once:
+  `NativeSparqlEngine::prepare_execution` with `execute` and its witnessed and
+  governed forms, and the prepared query of the Python package. Run again any
+  validation or prepared query that holds more than one `EXISTS` or
+  `NOT EXISTS`.
 - A `FILTER`, `BIND`, `OPTIONAL`, `GROUP BY` or `UNION` inside `GRAPH ?g`
   costs the same for each graph however many graphs the dataset holds. A
   worker of a forked row loop copied the evaluation's computed terms, blank
