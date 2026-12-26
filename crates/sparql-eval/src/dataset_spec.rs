@@ -320,22 +320,13 @@ impl<I: ViewTermId> ActiveDataset<I> {
 }
 
 impl<I: ViewTermId> GraphScope<I> {
-    /// Whether some quad matches `(s, p, o)` in this scope. Reads at most one match per
-    /// graph.
-    pub(crate) fn any_quad<D: DatasetView<Id = I>>(
-        &self,
-        dataset: &D,
-        s: Option<I>,
-        p: Option<I>,
-        o: Option<I>,
-    ) -> bool {
-        let matches = |graph| dataset.quads_for_pattern(s, p, o, graph).next().is_some();
-        match self {
-            Self::One(graph) => matches(*graph),
-            Self::Merge(graphs) => graphs
-                .iter()
-                .any(|&graph| matches(GraphMatch::Named(graph))),
-        }
+    /// The filter of each graph in this scope.
+    pub(crate) fn graphs(&self) -> impl ExactSizeIterator<Item = GraphMatch<I>> + '_ {
+        let (count, one, merged): (_, _, &[I]) = match self {
+            Self::One(graph) => (1, Some(*graph), &[]),
+            Self::Merge(graphs) => (graphs.len(), None, graphs),
+        };
+        (0..count).map(move |index| one.unwrap_or_else(|| GraphMatch::Named(merged[index])))
     }
 
     /// Visit every quad matching `(s, p, o)` in this scope. For a merged scope the

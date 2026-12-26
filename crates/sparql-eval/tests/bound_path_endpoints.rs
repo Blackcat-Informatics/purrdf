@@ -17,8 +17,13 @@ use purrdf_core::{
     InMemoryPageProvider, PagedDataset, RdfDataset, RdfDatasetBuilder, RdfLiteral,
     ResourceDimension, SparqlEngine, SparqlRequest, TermId, TermValue,
 };
+use purrdf_sparql_algebra::{
+    Chain, Child, GraphPattern, GroundTerm, NamedNode, PropertyPathExpression, TermPattern,
+    Variable,
+};
 use purrdf_sparql_eval::{
-    EvalOptions, NativeSparqlEngine, PartialAnswers, QueryGovernors, QueryOptions,
+    EvalCtx, EvalError, EvalOptions, GovernorState, NativeSparqlEngine, PartialAnswers,
+    QueryGovernors, QueryOptions, eval,
 };
 use purrdf_testkit::rng::SplitMix64;
 use support::{EX, part_trees, render_cell, solutions};
@@ -120,6 +125,24 @@ fn the_work_of_a_bound_endpoint_does_not_grow_with_the_dataset() {
     }
 }
 
+/// Every node of a chain leads to `end`, so the predecessors of `end` close over each
+/// other, while only two nodes have a first edge for a forward walk to follow.
+fn converging_chain() -> Arc<RdfDataset> {
+    support::local_dataset(
+        (0..400)
+            .flat_map(|index| {
+                [
+                    (format!("n{index}"), "next", format!("n{}", index + 1)),
+                    (format!("n{index}"), "ends", "end".to_owned()),
+                ]
+            })
+            .chain([
+                ("u".to_owned(), "first", "v".to_owned()),
+                ("n0".to_owned(), "first", "n1".to_owned()),
+            ]),
+    )
+}
+
 #[test]
 fn a_broad_driver_costs_no_more_than_the_whole_relation() {
     let trees = part_trees(2_000);
@@ -130,6 +153,7 @@ fn a_broad_driver_costs_no_more_than_the_whole_relation() {
             .map(|index| (format!("n{index}"), "next", format!("n{}", index + 1)))
             .chain([("start".to_owned(), "first", "n0".to_owned())]),
     );
+    let converging = converging_chain();
     for (dataset, body, path) in [
         (&trees, "?s ex:tag ?t .", "ex:partOf+"),
         (&trees, "?s ex:tag ?t .", "ex:partOf*"),
@@ -144,6 +168,21 @@ fn a_broad_driver_costs_no_more_than_the_whole_relation() {
         (&chain, "?s ex:next ?t .", "ex:next+"),
         (&chain, "?x ex:next ?t .", "ex:next+"),
         (&chain, "?x ex:next ?t .", "ex:first/ex:next*"),
+        (
+            &converging,
+            "VALUES ?x { ex:end ex:v }",
+            "ex:first/ex:next*/ex:ends",
+        ),
+        (
+            &converging,
+            "VALUES ?x { ex:v ex:end }",
+            "(ex:first/(ex:next+)+/ex:ends)+",
+        ),
+        (
+            &converging,
+            "VALUES ?x { ex:end }",
+            "ex:first/ex:next*/ex:ends",
+        ),
     ] {
         let bound = format!("{PREFIX}SELECT * WHERE {{ {body} ?s {path} ?x }}");
         let whole = format!(
@@ -152,11 +191,12 @@ fn a_broad_driver_costs_no_more_than_the_whole_relation() {
         assert_eq!(rows(dataset, &bound), rows(dataset, &whole), "{bound}");
         let (bound_fuel, _) = fuel(dataset, &bound);
         let (whole_fuel, _) = fuel(dataset, &whole);
-        // An abandoned backward walk may add its allowance, an eighth of the quads, and
-        // the one traversal that crossed it.
+        // An abandoned backward walk may add its allowance: an eighth of the quads, or
+        // for a single end five times the quads.
         let quads = u64::try_from(dataset.quad_count()).unwrap();
+        let single = body == "VALUES ?x { ex:end }";
         assert!(
-            bound_fuel <= whole_fuel + quads / 4,
+            bound_fuel <= whole_fuel + if single { 5 * quads } else { quads / 8 },
             "{bound}: {bound_fuel} fuel, {whole_fuel} for the whole relation"
         );
     }
@@ -198,7 +238,167 @@ fn a_zero_length_step_starts_only_at_nodes_of_the_active_graph() {
     }
 }
 
+#[test]
+fn looking_for_a_start_in_a_merged_graph_is_charged_for_every_graph() {
+    let mut builder = RdfDatasetBuilder::new();
+    let [p, elsewhere, other] =
+        ["p", "elsewhere", "other"].map(|name| builder.intern_iri(&format!("{EX}{name}")).unwrap());
+    for graph in 0..50 {
+        let id = builder.intern_iri(&format!("{EX}g{graph}")).unwrap();
+        for index in 0..4 {
+            let [s, o] = [index, index + 1].map(|node| {
+                let name = format!("{EX}n{graph}_{node}");
+                builder.intern_iri(&name).unwrap()
+            });
+            builder.push_quad(s, p, o, Some(id)).unwrap();
+        }
+    }
+    builder
+        .push_quad(elsewhere, p, elsewhere, Some(other))
+        .unwrap();
+    let dataset = builder.freeze().unwrap();
+    let from: Vec<String> = (0..50).map(|graph| format!("FROM ex:g{graph}")).collect();
+    let from = from.join(" ");
+    let query = |body: &str| format!("{PREFIX}SELECT * {from} WHERE {{ {body} }}");
+
+    // A node of no selected graph is looked for as subject and as object in each.
+    for body in [
+        "VALUES ?s { ex:elsewhere } ?s ex:p* ?x",
+        "VALUES ?x { ex:elsewhere } ?s ex:p* ?x",
+    ] {
+        let (used, count) = fuel(&dataset, &query(body));
+        assert_eq!(count, 0, "{body}");
+        assert!(used >= 100, "{body}: {used} fuel for 100 lookups");
+    }
+    // Looking for many nodes in many graphs costs no more than reading the graphs.
+    let whole = "?s ex:p ?o . { SELECT ?s ?x WHERE { ?s ex:p* ?x } }";
+    let bound = "?s ex:p ?o . ?s ex:p* ?x";
+    assert_eq!(rows(&dataset, &query(bound)), rows(&dataset, &query(whole)),);
+    let (bound_fuel, _) = fuel(&dataset, &query(bound));
+    let (whole_fuel, _) = fuel(&dataset, &query(whole));
+    assert!(bound_fuel <= whole_fuel, "{bound_fuel} over {whole_fuel}");
+}
+
+#[test]
+fn a_single_end_is_walked_backward_over_the_whole_dataset() {
+    // Every quad is an edge of the one closure.
+    let chain = support::local_dataset(
+        (0..400).map(|index| (format!("n{index}"), "next", format!("n{}", index + 1))),
+    );
+    let quads = u64::try_from(chain.quad_count()).unwrap();
+    let path = "?s ex:next+ ?x";
+    let bound = format!("{PREFIX}SELECT * WHERE {{ VALUES ?x {{ ex:n400 }} {path} }}");
+    let whole = format!(
+        "{PREFIX}SELECT * WHERE {{ VALUES ?x {{ ex:n400 }} {{ SELECT ?s ?x WHERE {{ {path} }} }} }}"
+    );
+    assert_eq!(rows(&chain, &bound), rows(&chain, &whole));
+    let (bound_fuel, count) = fuel(&chain, &bound);
+    let (whole_fuel, _) = fuel(&chain, &whole);
+    assert_eq!(count, 400);
+    // The scan for start nodes alone reads every quad.
+    assert!(
+        bound_fuel + quads <= whole_fuel,
+        "{bound_fuel} fuel, {whole_fuel} for the whole relation"
+    );
+}
+
+/// A query text splits a sequence into joins, so a sequence that is one path of the
+/// algebra is built here.
+#[test]
+fn a_sequence_walked_backward_is_given_up_inside_a_traversal() {
+    let dataset = converging_chain();
+    let quads = u64::try_from(dataset.quad_count()).unwrap();
+    let step = |name: &str| {
+        PropertyPathExpression::NamedNode(NamedNode::new_unchecked(format!("{EX}{name}")))
+    };
+    let any_next = PropertyPathExpression::ZeroOrMore(Child::new(step("next")));
+    let from_end = PropertyPathExpression::Reverse(Child::new(step("ends")));
+    for (steps, expected) in [
+        // Closures of 400 nodes over each other.
+        (vec![step("first"), any_next, step("ends")], 1),
+        // No repetition: 400 derivations of each of 400 nodes.
+        (
+            vec![
+                step("first"),
+                step("next"),
+                step("ends"),
+                from_end,
+                step("ends"),
+            ],
+            400,
+        ),
+    ] {
+        let path = GraphPattern::Path {
+            subject: TermPattern::Variable(Variable::new("s")),
+            path: PropertyPathExpression::Sequence(Chain::try_from(steps).unwrap()),
+            object: TermPattern::Variable(Variable::new("x")),
+        };
+        let whole = GraphPattern::Project {
+            inner: Child::new(path.clone()),
+            variables: vec![Variable::new("s"), Variable::new("x")],
+        };
+        for ends in [&["end", "v"][..], &["end"]] {
+            let run = |right: &GraphPattern| {
+                let end = |name: &&str| {
+                    let node = NamedNode::new_unchecked(format!("{EX}{name}"));
+                    vec![Some(GroundTerm::NamedNode(node))]
+                };
+                let pattern = GraphPattern::Join {
+                    left: Child::new(GraphPattern::Values {
+                        variables: vec![Variable::new("x")],
+                        bindings: ends.iter().map(end).collect(),
+                    }),
+                    right: Child::new(right.clone()),
+                };
+                let state = Arc::new(GovernorState::new(&QueryGovernors::METERED));
+                let mut ctx = EvalCtx::new(&*dataset).with_governors(Arc::clone(&state));
+                let count = eval(&pattern, &mut ctx).unwrap().rows.len();
+                (count, state.evidence().consumed_in(ResourceDimension::Fuel))
+            };
+            let (count, used) = run(&path);
+            let (reference, whole_fuel) = run(&whole);
+            assert_eq!((count, reference), (expected, expected), "{ends:?}");
+            let allowance = if ends.len() == 1 {
+                5 * quads
+            } else {
+                quads / 8
+            };
+            assert!(
+                used <= whole_fuel + allowance,
+                "{ends:?}: {used} fuel, {whole_fuel} for the whole relation"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_table_row_is_refused_by_the_table() {
+    let dataset = part_trees(10);
+    let variable = |name: &str| Variable::new(name);
+    let path = GraphPattern::Path {
+        subject: TermPattern::Variable(variable("s")),
+        path: PropertyPathExpression::OneOrMore(Child::new(PropertyPathExpression::NamedNode(
+            NamedNode::new_unchecked(format!("{EX}partOf")),
+        ))),
+        object: TermPattern::Variable(variable("x")),
+    };
+    let pattern = GraphPattern::Join {
+        left: Child::new(path),
+        right: Child::new(GraphPattern::Values {
+            variables: vec![variable("t"), variable("s")],
+            bindings: vec![vec![None]],
+        }),
+    };
+    let error = eval(&pattern, &mut EvalCtx::new(&*dataset)).unwrap_err();
+    assert!(
+        matches!(error, EvalError::WorkspaceBoundOverflow),
+        "{error:?}"
+    );
+}
+
 /// A small cyclic graph, some of it in two named graphs, with a tag on every node.
+/// Every other one also holds a third graph large enough for a backward walk to finish
+/// before its allowance is spent.
 fn random_dataset(state: &mut SplitMix64) -> Arc<RdfDataset> {
     let mut builder = RdfDatasetBuilder::new();
     let node_count = 3 + state.below_usize(4);
@@ -226,6 +426,15 @@ fn random_dataset(state: &mut SplitMix64) -> Arc<RdfDataset> {
         let o = nodes[state.below_usize(node_count)];
         let g = graphs[state.below_usize(graphs.len())];
         builder.push_quad(s, p, o, g).unwrap();
+    }
+    if state.below(2) == 0 {
+        let ballast = builder.intern_iri(&format!("{EX}ballast")).unwrap();
+        for index in 0..200 {
+            let node = builder.intern_iri(&format!("{EX}b{index}")).unwrap();
+            builder
+                .push_quad(node, ballast, ballast, Some(ballast))
+                .unwrap();
+        }
     }
     builder.freeze().expect("the random dataset freezes")
 }
@@ -484,8 +693,12 @@ fn a_spent_budget_still_returns_a_part_of_the_answer() {
                 Err(exhausted) => exhausted,
             };
             if let PartialAnswers::Certain(certain) = exhausted.partial {
+                // Each row takes one occurrence: a part holds no row more often.
+                let mut left = complete.clone();
                 for row in rendered(&solutions(certain.into_result()).1) {
-                    assert!(complete.contains(&row), "{body}: {budget}: {row:?}");
+                    let found = left.iter().position(|other| *other == row);
+                    let found = found.unwrap_or_else(|| panic!("{body}: {budget}: {row:?}"));
+                    left.swap_remove(found);
                 }
             }
         }
