@@ -242,8 +242,8 @@ pub(crate) struct PlanShape {
     /// Empty when no expression is volatile.
     recycled: Vec<Mutex<Option<Arc<ExprProgram>>>>,
     /// Per [`SiteId`], whether the body's value positions are rewritten between
-    /// evaluations of a kept tree, so its preparation is built per evaluation and never
-    /// kept. Empty when no body is.
+    /// evaluations of a kept tree, so its preparation is built once per evaluation and
+    /// kept by that evaluation, never here. Empty when no body is.
     volatile_sites: Vec<bool>,
     /// Pure UNION regions, derived once from the numbered kinds and parent edges.
     positive_regions: AdmittedVec<bool>,
@@ -340,7 +340,16 @@ impl PlanShape {
             .map(|index| SiteId(index as u32))
     }
 
-    /// The preparation of `site`, built by `build` the first time it is asked for.
+    /// The site whose body is `body`, when this shape keeps its preparation. `None` for a
+    /// body whose value positions are rewritten between evaluations: the evaluation that
+    /// prepares it keeps the preparation itself, for as long as it runs.
+    pub(crate) fn keeping_site_of(&self, body: NodeId) -> Option<SiteId> {
+        self.site_of(body)
+            .filter(|site| self.volatile_sites.get(site.0 as usize).copied() != Some(true))
+    }
+
+    /// The preparation of `site`, a site of [`Self::keeping_site_of`], built by `build`
+    /// the first time it is asked for.
     pub(crate) fn prepared_exists(
         &self,
         site: SiteId,
@@ -348,15 +357,10 @@ impl PlanShape {
         build: impl FnOnce() -> Result<PreparedExists, crate::EvalError>,
     ) -> Result<SharedWorkspace<PreparedExists>, crate::EvalError> {
         let slot = &self.sites[site.0 as usize].prepared;
-        let transient = self.volatile_sites.get(site.0 as usize).copied() == Some(true)
-            || workspace.is_bounded();
-        if !transient && let Some(existing) = slot.get() {
+        if let Some(existing) = slot.get() {
             return Ok(existing.clone());
         }
         let built = SharedWorkspace::new_admitted(build()?, workspace)?;
-        if transient {
-            return Ok(built);
-        }
         Ok(slot.get_or_init(|| built).clone())
     }
 

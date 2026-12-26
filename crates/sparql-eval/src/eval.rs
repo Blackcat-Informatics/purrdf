@@ -747,8 +747,12 @@ pub struct EvalCtx<'d, D: DatasetView + Sync = RdfDataset> {
     /// Per-query cache of [`PreparedExists`] (ENF normal form, the first-witness-wrapped
     /// form, and the fourth structural analysis table) for the `EXISTS`/`NOT EXISTS`
     /// bodies that are NOT nodes of the evaluation's tree ([`Self::plan`]) — a body inside
-    /// a prepared, normalized `EXISTS` tree — keyed by the body's immutable address. A
+    /// a prepared, normalized `EXISTS` tree — and for the bodies of the tree whose values
+    /// are rewritten between evaluations, keyed by the body's immutable address. Any other
     /// body of the tree keeps its preparation on its [`crate::plan::ExistsSite`] instead.
+    /// An entry is never removed, so a node inside a preparation has an address no other
+    /// node takes while this context lives; [`Self::exists_inner_cache`] and
+    /// [`Self::exists_definition_memo`] are keyed by such addresses.
     /// Populated lazily, once per distinct site — see [`Self::prepared_exists`], the sole
     /// accessor, for the substituted-temporary ABA guard this cache observes: like
     /// [`Self::exists_inner_cache`], it is neither read nor written inside a substituted
@@ -3584,12 +3588,18 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         // cache with its query account. Evidence preparation also stays query
         // local: a cached ordinary ENF body has only an emptiness proof. The
         // per-run memo preserves one preparation per body and dies on failure.
+        //
+        // A body the plan does not keep, because its values change between runs, is kept
+        // by the per-run memo too. Every preparation reached outside a substituted
+        // window therefore lives as long as this context, which the address keys of
+        // the answer caches require: they name nodes inside the preparation, and a freed
+        // one's address could be handed to the next body's.
         if !self.may_have_evidence()
             && !self.growth.is_bounded()
             && let Some(plan) = self.plan.as_ref()
             && let Some(site) = plan
                 .node_of(pattern)
-                .and_then(|body| plan.shape().site_of(body))
+                .and_then(|body| plan.shape().keeping_site_of(body))
         {
             return plan.shape().prepared_exists(site, &self.growth, || {
                 PreparedExists::build_admitted(pattern, &self.growth)
