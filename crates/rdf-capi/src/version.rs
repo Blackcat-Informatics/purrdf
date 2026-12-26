@@ -348,7 +348,12 @@ pub const PURRDF_ABI_MAJOR: u32 = 0;
 /// changes, and no profile applies unless a caller selects one.
 ///
 /// ABI 0.24.0 exposes `purrdf_gts_shard_query_v1` for public P10 evidence queries.
-pub const PURRDF_ABI_MINOR: u32 = 24;
+///
+/// # `0.25.0`: no YAML source carrier pair
+///
+/// `purrdf_yaml_source_export` and `purrdf_yaml_source_reconstruct` are not
+/// exported. Source-preserving YAML documents are outside this library.
+pub const PURRDF_ABI_MINOR: u32 = 25;
 /// ABI patch version. Reset to `0` by the MINOR bump documented above.
 pub const PURRDF_ABI_PATCH: u32 = 0;
 

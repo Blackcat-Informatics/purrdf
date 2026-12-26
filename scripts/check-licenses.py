@@ -613,7 +613,7 @@ def published_readme_offenders(root: Path, expected: str) -> list[str]:
         name = manifest.parent.name
         # WHAT CARGO PUBLISHES, not what the manifest spells out. The first version
         # required an explicit `readme = "README.md"`, and cargo AUTO-DISCOVERS `README.md`
-        # when the key is absent -- so `crates/hnsw` and `crates/json` published READMEs
+        # when the key is absent -- so crates without the key published READMEs
         # with no licence offer at all and the gate could not see either. The gate checked
         # a proxy for the property (an explicit key) instead of the property (does a README
         # reach crates.io), which is the same mistake as reading a self-test's result for a

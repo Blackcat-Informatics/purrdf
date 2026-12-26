@@ -73,19 +73,8 @@ purrdf-hnsw = { workspace = true }
 # handed half a seam.
 purrdf-retrieval = { workspace = true }
 purrdf-validate = { workspace = true }
-# Part of the published surface, so the umbrella re-exports it: a consumer who
-# slices a Markdown document must be able to name `Profile`, `Vocabulary`,
-# `SourceDocument` and `Document` — and to hand the slicer's claims straight to
-# the parser at this crate's root — while depending on `purrdf` alone.
-purrdf-markdown = { workspace = true }
-purrdf-mime.workspace = true
-purrdf-model.workspace = true
-purrdf-org.workspace = true
-
-# Ordered JSON is an always-available data carrier over the shared IR.
-purrdf-json.workspace = true
-purrdf-toml.workspace = true
-purrdf-yaml.workspace = true
+# Fixed state layouts are part of the published surface.
+purrdf-layout.workspace = true
 purrdf-glob.workspace = true
 purrdf-regex.workspace = true
 
@@ -125,10 +114,6 @@ crate-type = ["cdylib"]
 [[example]]
 name = "museum_attributions"
 test = true
-
-[[bench]]
-name = "document_counts"
-harness = false
 
 [[bench]]
 name = "multimodal_on_demand_read"

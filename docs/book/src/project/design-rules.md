@@ -24,9 +24,9 @@ consumer gets the same byte-identical semantics.
 
 ## Explicit application vocabularies
 
-PurRDF is not an ontology. Structural Markdown and ordered JSON offer named
-standard profiles and vocabularies under their shipped specifications; callers
-select a profile deliberately or supply a vocabulary. There is no implicit
+PurRDF is not an ontology. Codecs with a shipped specification offer named
+profiles and vocabularies under that specification; callers select a profile
+deliberately or supply a vocabulary. There is no implicit
 namespace fallback. Other application vocabularies — slice manifests,
 statement-metadata downcast, box roles, SPARQL extension-function namespaces,
 JSON-Schema namespaces — are **caller-supplied configuration with no

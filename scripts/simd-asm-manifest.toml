@@ -35,9 +35,9 @@
 
 [build]
 packages = [
-  "purrdf-core", "purrdf-iri", "purrdf-xsd", "purrdf-json", "purrdf-rdf", "purrdf-sparql-algebra",
+  "purrdf-core", "purrdf-iri", "purrdf-xsd", "purrdf-layout", "purrdf-rdf", "purrdf-sparql-algebra",
   "purrdf-sparql-eval", "purrdf-sparql-results", "purrdf-datalog", "purrdf-entail", "purrdf-shapes",
-  "purrdf-shex", "purrdf-markdown", "purrdf-hnsw", "purrdf-text", "purrdf-retrieval",
+  "purrdf-shex", "purrdf-hnsw", "purrdf-text", "purrdf-retrieval",
   "purrdf-columnar", "purrdf-geo", "purrdf-geo-kernel", "purrdf-gts", "purrdf-slice", "purrdf-deflate",
   "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-ed25519", "purrdf-zstd", "purrdf-aes", "purrdf-par",
 ]
@@ -1134,15 +1134,15 @@ summary = "`SerGraph::sort_canonical`, the serializer's canonical statement sort
   forbid_relaxed = true
 
 [[site]]
-id = "model.layout"
+id = "layout.compile-put"
 summary = "`Layout::compile` and `image::put`, layout compilation and checked single-element placement"
 
   # Specification validation and run building, field at a time.
   [[site.measure]]
   label = "compile"
   configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
-  crate = "purrdf_model"
-  symbol = "<purrdf_model::layout::compile::Layout>::compile"
+  crate = "purrdf_layout"
+  symbol = "<purrdf_layout::compile::Layout>::compile"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true
@@ -1151,8 +1151,8 @@ summary = "`Layout::compile` and `image::put`, layout compilation and checked si
   [[site.measure]]
   label = "put"
   configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
-  crate = "purrdf_model"
-  symbol = "purrdf_model::layout::image::put"
+  crate = "purrdf_layout"
+  symbol = "purrdf_layout::image::put"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true
@@ -3882,79 +3882,6 @@ summary = "`json::json_escape_body`, the JSON results string escape: the escape 
   configs = ["wasm32", "wasm32-simd128"]
   crate = "purrdf_lex"
   symbol = "purrdf_lex::json_escape::try_escape_body::<!, purrdf_lex::json_escape::escape_body<purrdf_sparql_results::json::json_escape_body<purrdf_core::sink::TextSink>::{closure#0}>::{closure#0}>"
-  min_vector_ops = 0
-  max_fma = 0
-  forbid_relaxed = true
-
-[[site]]
-id = "markdown.lines"
-summary = "`syntax::block::read` splits original LF/CR lines through the shared `purrdf_lex::scan::find_byte2`; `analyze` remains the slicing caller"
-
-  # The production scanner is the same out-of-line Lex kernel measured above.
-  [[site.measure]]
-  label = "scan sse2"
-  configs = ["x86_64"]
-  crate = "purrdf_lex"
-  symbol = "purrdf_lex::scan::find_byte2"
-  min_vector_ops = 15
-  require_mnemonics = ["pcmpeqb", "pmovmskb"]
-  max_fma = 0
-  forbid_relaxed = true
-
-  [[site.measure]]
-  label = "scan avx2"
-  configs = ["x86_64-v3"]
-  crate = "purrdf_lex"
-  symbol = "purrdf_lex::scan::find_byte2"
-  min_vector_ops = 9
-  require_mnemonics = ["vpcmpeqb", "vpmovmskb"]
-  max_fma = 0
-  forbid_relaxed = true
-
-  [[site.measure]]
-  label = "scan avx512"
-  configs = ["x86_64-v4"]
-  crate = "purrdf_lex"
-  symbol = "purrdf_lex::scan::find_byte2"
-  min_vector_ops = 6
-  require_mnemonics = ["vpcmpeqb", "vptest"]
-  max_fma = 0
-  forbid_relaxed = true
-
-  [[site.measure]]
-  label = "scan neon"
-  configs = ["aarch64", "aarch64-neoverse-v1"]
-  crate = "purrdf_lex"
-  symbol = "purrdf_lex::scan::find_byte2"
-  min_vector_ops = 14
-  require_mnemonics = ["cmeq .16b", "addp"]
-  max_fma = 0
-  forbid_relaxed = true
-
-  [[site.measure]]
-  label = "scan scalar"
-  configs = ["wasm32"]
-  crate = "purrdf_lex"
-  symbol = "purrdf_lex::scan::find_byte2"
-  min_vector_ops = 0
-  max_fma = 0
-  forbid_relaxed = true
-
-  [[site.measure]]
-  label = "scan simd128"
-  configs = ["wasm32-simd128"]
-  crate = "purrdf_lex"
-  symbol = "purrdf_lex::scan::find_byte2"
-  min_vector_ops = 8
-  require_mnemonics = ["i8x16.eq", "v128.any_true"]
-  max_fma = 0
-  forbid_relaxed = true
-
-  [[site.measure]]
-  label = "call site (in analyze)"
-  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
-  crate = "purrdf_markdown"
-  symbol = "purrdf_markdown::analyze"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true

@@ -81,7 +81,6 @@ PurRDF 在查询、验证以及能够表示这些区分的载体中始终保留�
 | 查询与修改图 | SPARQL 1.1/1.2 查询与 Update、预备执行、属性路径、宿主扩展、资源 governor（执行调控器）与解释回执（explain receipt）。 |
 | 验证与推导知识 | SHACL 1.2、ShEx 2.1、JSON Schema、增量 Datalog、经认证的存在式 chase、目标导向的基础归结、OWL-Direct 与 RIF-Core。 |
 | 跨多种信号检索 | 精确定点 BM25、GeoSPARQL 谓词、精确嵌入 k 近邻、确定性 HNSW，以及附带逐生产者（per-producer）证据的倒数排名融合（reciprocal-rank fusion）。 |
-| 让文档可被查询 | 有序 JSON、结构化 Markdown、无损 TOML 1.1 与保留原始字节的 MIME 覆盖，带显式 profile 与经验证的重建。 |
 | 交换图数据 | 带二进制载荷的 GTS 容器；规范的五表 Parquet；带损失记录的图、表格与 Research Object（RO）投影。 |
 | 在预算之内读取不可变快照 | 经认证（certified）的分段存储、经鉴别（authenticated）的区间读取、钉住（pinned）的词项、稀疏缓存，以及经由普通数据集/求值器扩展点进行的共享工作区准入。 |
 
@@ -182,18 +181,6 @@ ORDER BY ?rank
 
 ## 文档、载体与存储
 
-**文档可以成为其自身的图。**
-[`purrdf-markdown`](./crates/markdown/SPEC.md) 把一种经规范定义的 Markdown 方言投影为
-标题、段落及其他结构单元，各单元落在逐字对应的字节区间之上。
-[`purrdf-json`](./crates/json/SPEC.md) 记录有序的 JSON 出现及其字节覆盖（byte cover）。
-二者都要求显式 profile，把同一性绑定到 profile 的法则与源字节，并逐字节重建源文档。
-Markdown 方言由该编解码器自行规定；它并非 CommonMark 解析器。
-
-[`purrdf-toml`](./crates/toml/) 保留 TOML 1.1 的书写出现，并通过重新解析来验证重建的
-字节。[`purrdf-mime`](./crates/mime/) 在不可变的已分析文档中保存 RFC 5322/MIME 的源
-字节、有序的头部、嵌套的部分与带类型的缺陷。附件解码与严格的 RDF 重建使用该原始文档。
-编辑其源需要重新分析。[`purrdf-yaml`](./crates/yaml/) 涵盖原始的 YAML 呈现，包括其无环
-源 profile 中的有序出现、标签与别名；这一源载体与 YAML-LD 的语义处理相互独立。
 [`purrdf-glob`](./crates/glob/) 在显式的字面量或 IRI 词法面之上编译 Unicode 模式，并
 以确定性的方式拒绝过量工作。
 
@@ -463,23 +450,19 @@ RDF/JS 形态的 API 还暴露 SPARQL、SHACL、推理、投影与静态的 RDF 
 | [`purrdf-retrieval`](./crates/retrieval/) | 带类型的规划、执行以及附带证据的排名融合。 |
 | [`purrdf-columnar`](./crates/columnar/) | 规范的五表 Parquet 编解码器。 |
 | [`purrdf-gts`](./crates/gts/) | 容器、折叠、验证与密码学。 |
-| [`purrdf-markdown`](./crates/markdown/) | 结构化 Markdown 编解码器。 |
-| [`purrdf-json`](./crates/json/) | 有序 JSON 字节覆盖编解码器。 |
-| [`purrdf-toml`](./crates/toml/) | 无损的 TOML 1.1 模型与经验证的 RDF 字节覆盖编解码器。 |
-| [`purrdf-mime`](./crates/mime/) | 保留原始字节的无损 MIME 编解码器，带有序出现位置与共享覆盖验证。 |
 | [`purrdf-glob`](./crates/glob/) | 编译式 Unicode glob 匹配，带显式匹配面与计量执行。 |
 | [`purrdf-jsonschema`](./crates/jsonschema/) | 原生 JSON Schema，支持 draft 2020-12、2019-09 与 07。 |
 | [`purrdf-slice`](./crates/slice/) | 切片目录、工件所有权与依赖。 |
 | [`purrdf-validate`](./crates/validate/) | 共享的验证、governor 与诊断宿主边界。 |
 | [`purrdf-iri`](./crates/iri/) | IRI/URI、语言标签、基准 IRI 解析与标准词汇表。 |
 | [`purrdf-xsd`](./crates/xsd/) | XSD 值空间、精确数值与时间算术。 |
+| [`purrdf-layout`](./crates/layout/) | 定宽状态布局、经检查的字段访问与布局同一性。 |
 | [`purrdf-cdt`](./crates/cdt/) | SPARQL 复合数据类型及其函数库。 |
 | [`purrdf-events`](./crates/rdf-events/) | 摄入协议与共享的 RDF 1.2 文本方向类型。 |
 | [`purrdf-lex`](./crates/lex/) | 共享的终结符、Unicode，以及 JSON/YAML/CBOR/XML 编解码器。 |
 | [`purrdf-hash`](./crates/hash/) | 哈希与共享的同一性内核。 |
 | [`purrdf-deflate`](./crates/deflate/) | 原生、确定性的 DEFLATE/gzip。 |
 | [`purrdf-zstd`](./crates/zstd/) | 原生 Zstandard 帧与确定性的 FastCOVER 字典训练。 |
-| [`purrdf-yaml`](./crates/yaml/) | 无损的 YAML 文档模型与 RDF 覆盖。 |
 | [`purrdf-ed25519`](./crates/ed25519/) | Ed25519 签名与严格验证。 |
 | [`purrdf-aes`](./crates/aes/) | AES-256-GCM 与 AES-256-GCM-SIV 认证加密。 |
 | [`purrdf-stack`](./crates/stack/) | 原生/WASM 栈准入。 |

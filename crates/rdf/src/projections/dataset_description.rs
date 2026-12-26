@@ -173,7 +173,7 @@ impl FromJson for ConstructViewConfig {
     /// explicit `null`, never absent, so a caller states that the query is
     /// self-contained rather than implying it by omission.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf_model::json::index(
+        let index = purrdf_lex::json::record::index(
             value,
             "struct RawConstructViewConfig",
             &[

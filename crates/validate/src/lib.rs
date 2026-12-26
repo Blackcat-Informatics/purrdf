@@ -99,7 +99,6 @@ pub mod shapes_tools;
 pub mod shard_query;
 pub mod site;
 pub mod xpath_regex;
-pub mod yaml_source;
 
 pub use build::{
     SarifOptions, SarifReport, SarifSources, build_diagnostics_sarif, build_report_sarif,

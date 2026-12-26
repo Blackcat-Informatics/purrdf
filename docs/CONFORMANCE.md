@@ -492,7 +492,7 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | JSON Schema draft-07 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 1841 | 0 | 0 | 0 | GREEN |
 | GTS transport (frozen vectors) | gmeow-gts frozen corpus, vectors/ | 38 | 1 | 1 | 0 | GREEN |
 | rdflib LSP drop-in gate | rdflib 7.6 own tests | 79 | 7 | 7 | 0 | GREEN |
-| Python binding suite | first-party (incl. compat differential vs rdflib) | 1597 | 4 | 4 | 0 | GREEN |
+| Python binding suite | first-party (incl. compat differential vs rdflib) | 1596 | 4 | 4 | 0 | GREEN |
 <!-- END GENERATED: conformance-matrix -->
 
 The RDFLib row states the required scoreboard under native XSD string-subtype
@@ -666,7 +666,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `matrix/sparql-embedding-knn-first-party` | SPARQL embedding kNN (first-party) | test function | case | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | `owl2/dl-consistency` | Entailment (OWL 2 DL consistency) | W3C OWL 2 census entry | case | 489 | 482 | 262 | 262 | 0 | 0 | 0 | 0 | 220 | 7 | 0 | 3 |
 | `owl2/rl-entailment` | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 census entry | case | 489 | 50 | 50 | 50 | 0 | 0 | 0 | 0 | 0 | 439 | 0 | 6 |
-| `python/binding-suite` | Python binding suite | pytest test node | case | 1602 | 1602 | 1601 | 1597 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 97 |
+| `python/binding-suite` | Python binding suite | pytest test node | case | 1601 | 1601 | 1600 | 1596 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 96 |
 | `python/rdflib-gate` | rdflib LSP drop-in gate | pytest test node | case | 86 | 86 | 86 | 79 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 21 |
 | `rdfc10/inventory` | RDFC-1.0 canonicalization | inventory check | group | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 65 | 65 | 65 | 65 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 5 |
@@ -713,81 +713,81 @@ Origins by slice: the suite, its manifest root, the pinned upstream revision and
 
 | Slice | Origin | Root | Revision | Profile | Case types | Group unit | Surface | Engine |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `codec/nquads` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `negative-syntax, positive-syntax` | manifest | rust | 5.1.3 |
-| `codec/ntriples` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `negative-syntax, positive-syntax` | manifest | rust | 5.1.3 |
-| `codec/rdfxml` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax` | manifest | rust | 5.1.3 |
-| `codec/trig` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax, positive-syntax` | manifest | rust | 5.1.3 |
-| `codec/turtle` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax, positive-syntax` | manifest | rust | 5.1.3 |
-| `geo/determinism` | `purrdf-geo first-party; OGC 22-047r1` | `crates/geo-kernel/src` | `first-party` | `geosparql-1.1` | `wkt` | corpus | rust | 5.1.3 |
-| `geo/ogc-datatype` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 default CRS84` | `geometry API` | Annex A test | rust | 5.1.3 |
-| `geo/ogc-rewrite` | `JTS TestRelate` | `crates/geo/examples/geo_digest` | `6e95fe82feb9` | `GeoSPARQL 1.1 Cartesian default geometries` | `ASK` | Annex A test | rust | 5.1.3 |
-| `geo/ogc-rewrite` | `Local geometry pair, GEOS relate` | `crates/geo/examples/geo_digest` | `GEOS 3.15.1` | `GeoSPARQL 1.1 Cartesian default geometries` | `ASK` | Annex A test | rust | 5.1.3 |
-| `geo/ogc-scalar` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 5.1.3 |
-| `geo/ogc-scalar` | `Natural Earth, PROJ 9.9.0 geod` | `crates/geo/examples/geo_digest` | `f1890d9f152c` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 5.1.3 |
-| `geo/ogc-scalar` | `OGC coordinate examples and PROJ` | `crates/geo/examples/geo_digest` | `PROJ 9.9.0` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 5.1.3 |
-| `geo/ogc-topology` | `JTS TestRelate` | `crates/geo/examples/geo_digest` | `6e95fe82feb9` | `GeoSPARQL 1.1 Cartesian WKT` | `SELECT` | Annex A test | rust | 5.1.3 |
-| `geo/ogc-topology` | `Local geometry pair, GEOS relate` | `crates/geo/examples/geo_digest` | `GEOS 3.15.1` | `GeoSPARQL 1.1 Cartesian WKT` | `SELECT` | Annex A test | rust | 5.1.3 |
-| `geo/ogc-vocabulary` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 asserted RDF` | `ASK` | Annex A test | rust | 5.1.3 |
-| `gts/frozen-vectors` | `gmeow-gts frozen corpus` | `vectors` | `frozen` | `gts-fold` | `fold:default, fold:pre-segment` | vector | rust | 5.1.3 |
-| `iri/rfc-vectors` | `RFC 3986 / RFC 3987 curated vectors` | `crates/iri/tests` | `curated` | `RFC-3987` | `invalid_iris_are_rejected, rfc3986_5_4_1_normal_examples, rfc3986_5_4_2_abnormal_examples, valid_iri_only, valid_uris_and_iris` | table | rust | 5.1.3 |
-| `jsonschema/draft2019-09` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2019-09` | `format-test, output-test, validation-test` | suite file | rust | 5.1.3 |
-| `jsonschema/draft2019-09/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft2019-09` | `inventory-tripwire` | test function | rust | 5.1.3 |
-| `jsonschema/draft2020-12` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2020-12` | `format-test, output-test, validation-test` | suite file | rust | 5.1.3 |
-| `jsonschema/draft2020-12/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft2020-12` | `inventory-tripwire` | test function | rust | 5.1.3 |
-| `jsonschema/draft7` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft7` | `format-test, validation-test` | suite file | rust | 5.1.3 |
-| `jsonschema/draft7/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft7` | `inventory-tripwire` | test function | rust | 5.1.3 |
-| `matrix/hnsw-approximate-knn-first-party` | `purrdf-hnsw (first-party)` | `crates` | `first-party` | `hnsw` | `test function` | test binary | rust | 5.1.3 |
-| `matrix/iri-rfc-3987-rfc-3986-resolution` | `W3C IRI + RFC vectors` | `crates/iri/tests` | `first-party` | `RFC-3987` | `test function` | test binary | rust | 5.1.3 |
-| `matrix/rdf-1-2-canonicalization-profile` | `purrdf-rdfc12 v3 (first-party)` | `vectors/rdf12-canon` | `first-party` | `rdfc12-v3` | `test function` | test binary | rust | 5.1.3 |
-| `matrix/shex-syntax-shexc-shexj-round-trip` | `shexTest v2.1.0` | `crates/shex/tests` | `first-party` | `shex-2.1` | `test function` | test binary | rust | 5.1.3 |
-| `matrix/sparql-embedding-knn-first-party` | `purrdf-embedding-knn (first-party)` | `crates/purrdf/tests` | `first-party` | `purremb` | `test function` | test binary | rust | 5.1.3 |
-| `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:ConsistencyTest, otest:InconsistencyTest` | DL corpus disposition | rust | 5.1.3 |
-| `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:ConsistencyTest, otest:InconsistencyTest, otest:ProfileIdentificationTest, untyped` | DL corpus disposition | rust | 5.1.3 |
-| `owl2/rl-entailment` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-profiles-20121211 (OWL 2 RL)` | `otest:ConsistencyTest, otest:InconsistencyTest, otest:NegativeEntailmentTest, otest:PositiveEntailmentTest, otest:ProfileIdentificationTest, untyped` | RL corpus disposition | rust | 5.1.3 |
-| `python/binding-suite` | `first-party (incl. compat differential vs rdflib)` | `bindings/python/tests` | `first-party` | `purrdf-python` | `pytest-node` | test file | python | 5.1.3 |
-| `python/rdflib-gate` | `rdflib 7.6 own tests` | `bindings/python/tests/rdflib_suite/vendor` | `rdflib-7.6` | `rdflib-7.6` | `pytest-node` | test file | python | 5.1.3 |
-| `rdfc10/inventory` | `PurRDF RDFC inventory` | `crates/rdf/tests` | `first-party` | `REC-rdf-canon-20240521` | `inventory-tripwire` | test function | rust | 5.1.3 |
-| `rdfc10/w3c` | `W3C rdf-canon` | `crates/rdf/tests/fixtures/rdfc` | `5ffaaa13c0e1` | `REC-rdf-canon-20240521` | `eval-sha256, eval-sha384, negative-poison` | test function | rust | 5.1.3 |
-| `rdfc12/profile-corpus` | `purrdf-rdfc12 v3 (first-party)` | `vectors/rdf12-canon` | `first-party` | `rdfc12-v3` | `golden, refusal` | expectation | rust | 5.1.3 |
-| `shacl/community` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `shacl-20170720` | `rules, validation` | case | rust | 5.1.3 |
-| `shacl/community` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `shacl12-20260918` | `rules, validation` | case | rust | 5.1.3 |
-| `shacl/first-party-corpus` | `first-party` | `crates/shapes/corpus` | `first-party` | `legacy` | `frozen validation report` | case directory | rust | 5.1.3 |
-| `shacl/product-equivalence` | `RDFLib/pySHACL DASH tests` | `vectors/shacl` | `5b46638cadde` | `legacy` | `shapes graph` | corpus | rust | 5.1.3 |
-| `shacl/product-equivalence` | `W3C data-shapes` | `vectors/shacl` | `b59a977a336f` | `legacy` | `shapes graph` | corpus | rust | 5.1.3 |
-| `shacl/product-equivalence` | `W3C shacl12-test-suite, SHACL root` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `shapes graph` | corpus | rust | 5.1.3 |
-| `shacl/product-equivalence` | `first-party` | `crates/shapes/corpus` | `first-party` | `legacy` | `shapes graph` | corpus | rust | 5.1.3 |
-| `shacl/product-equivalence` | `first-party SHACL-AF seam` | `vectors/shacl` | `first-party` | `legacy` | `shapes graph` | corpus | rust | 5.1.3 |
-| `shacl/rules` | `RDFLib/pySHACL DASH rules tests` | `vectors/shacl/af/rules` | `5b46638cadde` | `legacy` | `rules inference` | rules case | rust | 5.1.3 |
-| `shacl/rules` | `first-party` | `vectors/shacl/af/rules` | `first-party` | `legacy` | `rules inference, rules refusal` | rules case | rust | 5.1.3 |
-| `shacl10/af` | `RDFLib/pySHACL DASH tests` | `vectors/shacl` | `5b46638cadde` | `legacy` | `sht:Validate` | manifest section | rust | 5.1.3 |
-| `shacl10/af` | `first-party SHACL-AF seam` | `vectors/shacl` | `first-party` | `legacy` | `sht:Validate` | manifest section | rust | 5.1.3 |
-| `shacl10/proposed` | `W3C data-shapes (sht:proposed, not included)` | `vectors/shacl` | `b59a977a336f` | `legacy` | `sht:Validate` | manifest section | rust | 5.1.3 |
-| `shacl10/w3c` | `W3C data-shapes` | `vectors/shacl` | `b59a977a336f` | `shacl-rec-2017-07-20` | `sht:Validate` | manifest section | rust | 5.1.3 |
-| `shacl12/proposed` | `W3C shacl12-test-suite, SHACL root (sht:proposed)` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:Validate` | manifest section | rust | 5.1.3 |
-| `shacl12/shacl-root` | `W3C shacl12-test-suite, SHACL root` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:EvalNodeExpr, sht:Infer, sht:Validate` | manifest section | rust | 5.1.3 |
-| `shacl12/sparql-rl` | `W3C shacl12-test-suite, SPARQL 1.2 RL root` | `vectors/shacl12/tests` | `4cd469867a1c` | `sparql-1.2-rl` | `srlt:RulesEvalTest, srlt:RulesNegativeStratificationTest, srlt:RulesNegativeSyntaxTest, srlt:RulesNegativeWellFormednessTest, srlt:RulesPositiveStratificationTest, srlt:RulesPositiveSyntaxTest, srlt:RulesPositiveWellFormednessTest` | manifest section | rust | 5.1.3 |
-| `shacl12/unlisted` | `W3C shacl12-test-suite (file no manifest includes)` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:Infer` | manifest section | rust | 5.1.3 |
-| `shex/syntax-corpus` | `shexTest` | `vectors/shexTest` | `v2.1.0` | `shex-2.1` | `negative-structure, negative-syntax, shexc-round-trip, shexc-schema, shexc-shexj-equality, shexj-ground-truth, shexj-round-trip` | directory | rust | 5.1.3 |
-| `shex/validation` | `shexTest` | `vectors/shexTest` | `v2.1.0` | `shex-2.1` | `sht:ValidationFailure, sht:ValidationTest` | manifest | rust | 5.1.3 |
-| `sparql/cdt` | `awslabs/SPARQL-CDTs` | `vectors/sparql-cdt` | `e0a746561ad6` | `SEP-0009 at e0a7465` | `mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/community-query` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `sparql11-query-over-rdf12` | `query-evaluation` | case | rust | 5.1.3 |
-| `sparql/construct` | `first-party` | `crates/sparql-conformance/corpus/construct` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/construct, mf:QueryEvaluationTest/construct` | manifest | rust | 5.1.3 |
-| `sparql/describe` | `first-party` | `crates/sparql-conformance/corpus/describe` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/describe, mf:QueryEvaluationTest/describe` | manifest | rust | 5.1.3 |
-| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-extend` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-list-functions` | `first-party` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-property-functions` | `first-party` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-smoke` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-update` | `first-party` | `WD-sparql12-update-20261125` | `mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.3 |
-| `sparql/governors` | `first-party` | `vectors/sparql-governors` | `first-party` | `WD-sparql12-query-20261119` | `aggregate, dataset, http, relation, user-function` | band | rust | 5.1.3 |
-| `sparql/w3c-sparql10` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `REC-rdf-sparql-query-20080115` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/describe, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/w3c-sparql10-superseded` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/w3c-sparql10-unlisted` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `REC-rdf-sparql-query-20080115` | `vendored file` | file role | rust | 5.1.3 |
-| `sparql/w3c-sparql10-unlisted` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `vendored file` | file role | rust | 5.1.3 |
-| `sparql/w3c-sparql11` | `W3C rdf-tests sparql11` | `crates/sparql-conformance/suite/w3c-sparql11` | `426c7df4b5d5` | `REC-sparql11-query-20130321` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/w3c-sparql11` | `W3C rdf-tests sparql11` | `crates/sparql-conformance/suite/w3c-sparql11` | `426c7df4b5d5` | `REC-sparql11-update-20130321` | `mf:NegativeUpdateSyntaxTest/update, mf:PositiveUpdateSyntaxTest/update, mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.3 |
-| `sparql/w3c-sparql12` | `W3C rdf-tests sparql12` | `crates/sparql-conformance/suite/w3c-sparql12` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.3 |
-| `sparql/w3c-sparql12` | `W3C rdf-tests sparql12` | `crates/sparql-conformance/suite/w3c-sparql12` | `426c7df4b5d5` | `WD-sparql12-update-20261125` | `mf:NegativeUpdateSyntaxTest/update, mf:PositiveUpdateSyntaxTest/update, mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.3 |
-| `xsd-regex/first-party` | `first-party, XSD Part 2 G and F&O 3.1 5.6` | `crates/rdf-core/corpus/xsd-regex` | `first-party` | `xsd-regexp` | `error, match, nomatch` | corpus file | rust | 5.1.3 |
+| `codec/nquads` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `negative-syntax, positive-syntax` | manifest | rust | 6.0.0 |
+| `codec/ntriples` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `negative-syntax, positive-syntax` | manifest | rust | 6.0.0 |
+| `codec/rdfxml` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax` | manifest | rust | 6.0.0 |
+| `codec/trig` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax, positive-syntax` | manifest | rust | 6.0.0 |
+| `codec/turtle` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax, positive-syntax` | manifest | rust | 6.0.0 |
+| `geo/determinism` | `purrdf-geo first-party; OGC 22-047r1` | `crates/geo-kernel/src` | `first-party` | `geosparql-1.1` | `wkt` | corpus | rust | 6.0.0 |
+| `geo/ogc-datatype` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 default CRS84` | `geometry API` | Annex A test | rust | 6.0.0 |
+| `geo/ogc-rewrite` | `JTS TestRelate` | `crates/geo/examples/geo_digest` | `6e95fe82feb9` | `GeoSPARQL 1.1 Cartesian default geometries` | `ASK` | Annex A test | rust | 6.0.0 |
+| `geo/ogc-rewrite` | `Local geometry pair, GEOS relate` | `crates/geo/examples/geo_digest` | `GEOS 3.15.1` | `GeoSPARQL 1.1 Cartesian default geometries` | `ASK` | Annex A test | rust | 6.0.0 |
+| `geo/ogc-scalar` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 6.0.0 |
+| `geo/ogc-scalar` | `Natural Earth, PROJ 9.9.0 geod` | `crates/geo/examples/geo_digest` | `f1890d9f152c` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 6.0.0 |
+| `geo/ogc-scalar` | `OGC coordinate examples and PROJ` | `crates/geo/examples/geo_digest` | `PROJ 9.9.0` | `GeoSPARQL 1.1 WGS84 and inverse Web Mercator` | `SELECT` | Annex A test | rust | 6.0.0 |
+| `geo/ogc-topology` | `JTS TestRelate` | `crates/geo/examples/geo_digest` | `6e95fe82feb9` | `GeoSPARQL 1.1 Cartesian WKT` | `SELECT` | Annex A test | rust | 6.0.0 |
+| `geo/ogc-topology` | `Local geometry pair, GEOS relate` | `crates/geo/examples/geo_digest` | `GEOS 3.15.1` | `GeoSPARQL 1.1 Cartesian WKT` | `SELECT` | Annex A test | rust | 6.0.0 |
+| `geo/ogc-vocabulary` | `Local probe from OGC GeoSPARQL 1.1 Annex A` | `crates/geo/examples/geo_digest` | `OGC 22-047r1` | `GeoSPARQL 1.1 asserted RDF` | `ASK` | Annex A test | rust | 6.0.0 |
+| `gts/frozen-vectors` | `gmeow-gts frozen corpus` | `vectors` | `frozen` | `gts-fold` | `fold:default, fold:pre-segment` | vector | rust | 6.0.0 |
+| `iri/rfc-vectors` | `RFC 3986 / RFC 3987 curated vectors` | `crates/iri/tests` | `curated` | `RFC-3987` | `invalid_iris_are_rejected, rfc3986_5_4_1_normal_examples, rfc3986_5_4_2_abnormal_examples, valid_iri_only, valid_uris_and_iris` | table | rust | 6.0.0 |
+| `jsonschema/draft2019-09` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2019-09` | `format-test, output-test, validation-test` | suite file | rust | 6.0.0 |
+| `jsonschema/draft2019-09/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft2019-09` | `inventory-tripwire` | test function | rust | 6.0.0 |
+| `jsonschema/draft2020-12` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2020-12` | `format-test, output-test, validation-test` | suite file | rust | 6.0.0 |
+| `jsonschema/draft2020-12/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft2020-12` | `inventory-tripwire` | test function | rust | 6.0.0 |
+| `jsonschema/draft7` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft7` | `format-test, validation-test` | suite file | rust | 6.0.0 |
+| `jsonschema/draft7/inventory` | `PurRDF JSON Schema inventory` | `crates/jsonschema/tests` | `first-party` | `draft7` | `inventory-tripwire` | test function | rust | 6.0.0 |
+| `matrix/hnsw-approximate-knn-first-party` | `purrdf-hnsw (first-party)` | `crates` | `first-party` | `hnsw` | `test function` | test binary | rust | 6.0.0 |
+| `matrix/iri-rfc-3987-rfc-3986-resolution` | `W3C IRI + RFC vectors` | `crates/iri/tests` | `first-party` | `RFC-3987` | `test function` | test binary | rust | 6.0.0 |
+| `matrix/rdf-1-2-canonicalization-profile` | `purrdf-rdfc12 v3 (first-party)` | `vectors/rdf12-canon` | `first-party` | `rdfc12-v3` | `test function` | test binary | rust | 6.0.0 |
+| `matrix/shex-syntax-shexc-shexj-round-trip` | `shexTest v2.1.0` | `crates/shex/tests` | `first-party` | `shex-2.1` | `test function` | test binary | rust | 6.0.0 |
+| `matrix/sparql-embedding-knn-first-party` | `purrdf-embedding-knn (first-party)` | `crates/purrdf/tests` | `first-party` | `purremb` | `test function` | test binary | rust | 6.0.0 |
+| `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:ConsistencyTest, otest:InconsistencyTest` | DL corpus disposition | rust | 6.0.0 |
+| `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:ConsistencyTest, otest:InconsistencyTest, otest:ProfileIdentificationTest, untyped` | DL corpus disposition | rust | 6.0.0 |
+| `owl2/rl-entailment` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-profiles-20121211 (OWL 2 RL)` | `otest:ConsistencyTest, otest:InconsistencyTest, otest:NegativeEntailmentTest, otest:PositiveEntailmentTest, otest:ProfileIdentificationTest, untyped` | RL corpus disposition | rust | 6.0.0 |
+| `python/binding-suite` | `first-party (incl. compat differential vs rdflib)` | `bindings/python/tests` | `first-party` | `purrdf-python` | `pytest-node` | test file | python | 6.0.0 |
+| `python/rdflib-gate` | `rdflib 7.6 own tests` | `bindings/python/tests/rdflib_suite/vendor` | `rdflib-7.6` | `rdflib-7.6` | `pytest-node` | test file | python | 6.0.0 |
+| `rdfc10/inventory` | `PurRDF RDFC inventory` | `crates/rdf/tests` | `first-party` | `REC-rdf-canon-20240521` | `inventory-tripwire` | test function | rust | 6.0.0 |
+| `rdfc10/w3c` | `W3C rdf-canon` | `crates/rdf/tests/fixtures/rdfc` | `5ffaaa13c0e1` | `REC-rdf-canon-20240521` | `eval-sha256, eval-sha384, negative-poison` | test function | rust | 6.0.0 |
+| `rdfc12/profile-corpus` | `purrdf-rdfc12 v3 (first-party)` | `vectors/rdf12-canon` | `first-party` | `rdfc12-v3` | `golden, refusal` | expectation | rust | 6.0.0 |
+| `shacl/community` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `shacl-20170720` | `rules, validation` | case | rust | 6.0.0 |
+| `shacl/community` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `shacl12-20260918` | `rules, validation` | case | rust | 6.0.0 |
+| `shacl/first-party-corpus` | `first-party` | `crates/shapes/corpus` | `first-party` | `legacy` | `frozen validation report` | case directory | rust | 6.0.0 |
+| `shacl/product-equivalence` | `RDFLib/pySHACL DASH tests` | `vectors/shacl` | `5b46638cadde` | `legacy` | `shapes graph` | corpus | rust | 6.0.0 |
+| `shacl/product-equivalence` | `W3C data-shapes` | `vectors/shacl` | `b59a977a336f` | `legacy` | `shapes graph` | corpus | rust | 6.0.0 |
+| `shacl/product-equivalence` | `W3C shacl12-test-suite, SHACL root` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `shapes graph` | corpus | rust | 6.0.0 |
+| `shacl/product-equivalence` | `first-party` | `crates/shapes/corpus` | `first-party` | `legacy` | `shapes graph` | corpus | rust | 6.0.0 |
+| `shacl/product-equivalence` | `first-party SHACL-AF seam` | `vectors/shacl` | `first-party` | `legacy` | `shapes graph` | corpus | rust | 6.0.0 |
+| `shacl/rules` | `RDFLib/pySHACL DASH rules tests` | `vectors/shacl/af/rules` | `5b46638cadde` | `legacy` | `rules inference` | rules case | rust | 6.0.0 |
+| `shacl/rules` | `first-party` | `vectors/shacl/af/rules` | `first-party` | `legacy` | `rules inference, rules refusal` | rules case | rust | 6.0.0 |
+| `shacl10/af` | `RDFLib/pySHACL DASH tests` | `vectors/shacl` | `5b46638cadde` | `legacy` | `sht:Validate` | manifest section | rust | 6.0.0 |
+| `shacl10/af` | `first-party SHACL-AF seam` | `vectors/shacl` | `first-party` | `legacy` | `sht:Validate` | manifest section | rust | 6.0.0 |
+| `shacl10/proposed` | `W3C data-shapes (sht:proposed, not included)` | `vectors/shacl` | `b59a977a336f` | `legacy` | `sht:Validate` | manifest section | rust | 6.0.0 |
+| `shacl10/w3c` | `W3C data-shapes` | `vectors/shacl` | `b59a977a336f` | `shacl-rec-2017-07-20` | `sht:Validate` | manifest section | rust | 6.0.0 |
+| `shacl12/proposed` | `W3C shacl12-test-suite, SHACL root (sht:proposed)` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:Validate` | manifest section | rust | 6.0.0 |
+| `shacl12/shacl-root` | `W3C shacl12-test-suite, SHACL root` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:EvalNodeExpr, sht:Infer, sht:Validate` | manifest section | rust | 6.0.0 |
+| `shacl12/sparql-rl` | `W3C shacl12-test-suite, SPARQL 1.2 RL root` | `vectors/shacl12/tests` | `4cd469867a1c` | `sparql-1.2-rl` | `srlt:RulesEvalTest, srlt:RulesNegativeStratificationTest, srlt:RulesNegativeSyntaxTest, srlt:RulesNegativeWellFormednessTest, srlt:RulesPositiveStratificationTest, srlt:RulesPositiveSyntaxTest, srlt:RulesPositiveWellFormednessTest` | manifest section | rust | 6.0.0 |
+| `shacl12/unlisted` | `W3C shacl12-test-suite (file no manifest includes)` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:Infer` | manifest section | rust | 6.0.0 |
+| `shex/syntax-corpus` | `shexTest` | `vectors/shexTest` | `v2.1.0` | `shex-2.1` | `negative-structure, negative-syntax, shexc-round-trip, shexc-schema, shexc-shexj-equality, shexj-ground-truth, shexj-round-trip` | directory | rust | 6.0.0 |
+| `shex/validation` | `shexTest` | `vectors/shexTest` | `v2.1.0` | `shex-2.1` | `sht:ValidationFailure, sht:ValidationTest` | manifest | rust | 6.0.0 |
+| `sparql/cdt` | `awslabs/SPARQL-CDTs` | `vectors/sparql-cdt` | `e0a746561ad6` | `SEP-0009 at e0a7465` | `mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/community-query` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `sparql11-query-over-rdf12` | `query-evaluation` | case | rust | 6.0.0 |
+| `sparql/construct` | `first-party` | `crates/sparql-conformance/corpus/construct` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/construct, mf:QueryEvaluationTest/construct` | manifest | rust | 6.0.0 |
+| `sparql/describe` | `first-party` | `crates/sparql-conformance/corpus/describe` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/describe, mf:QueryEvaluationTest/describe` | manifest | rust | 6.0.0 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-extend` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-list-functions` | `first-party` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-property-functions` | `first-party` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-smoke` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-update` | `first-party` | `WD-sparql12-update-20261125` | `mf:UpdateEvaluationTest/update` | manifest | rust | 6.0.0 |
+| `sparql/governors` | `first-party` | `vectors/sparql-governors` | `first-party` | `WD-sparql12-query-20261119` | `aggregate, dataset, http, relation, user-function` | band | rust | 6.0.0 |
+| `sparql/w3c-sparql10` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `REC-rdf-sparql-query-20080115` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/describe, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/w3c-sparql10-superseded` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/w3c-sparql10-unlisted` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `REC-rdf-sparql-query-20080115` | `vendored file` | file role | rust | 6.0.0 |
+| `sparql/w3c-sparql10-unlisted` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `vendored file` | file role | rust | 6.0.0 |
+| `sparql/w3c-sparql11` | `W3C rdf-tests sparql11` | `crates/sparql-conformance/suite/w3c-sparql11` | `426c7df4b5d5` | `REC-sparql11-query-20130321` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/w3c-sparql11` | `W3C rdf-tests sparql11` | `crates/sparql-conformance/suite/w3c-sparql11` | `426c7df4b5d5` | `REC-sparql11-update-20130321` | `mf:NegativeUpdateSyntaxTest/update, mf:PositiveUpdateSyntaxTest/update, mf:UpdateEvaluationTest/update` | manifest | rust | 6.0.0 |
+| `sparql/w3c-sparql12` | `W3C rdf-tests sparql12` | `crates/sparql-conformance/suite/w3c-sparql12` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 6.0.0 |
+| `sparql/w3c-sparql12` | `W3C rdf-tests sparql12` | `crates/sparql-conformance/suite/w3c-sparql12` | `426c7df4b5d5` | `WD-sparql12-update-20261125` | `mf:NegativeUpdateSyntaxTest/update, mf:PositiveUpdateSyntaxTest/update, mf:UpdateEvaluationTest/update` | manifest | rust | 6.0.0 |
+| `xsd-regex/first-party` | `first-party, XSD Part 2 G and F&O 3.1 5.6` | `crates/rdf-core/corpus/xsd-regex` | `first-party` | `xsd-regexp` | `error, match, nomatch` | corpus file | rust | 6.0.0 |
 
 Cases not passed or failed, by reason.
 
@@ -1205,15 +1205,6 @@ refusal separately and never counts them as passes or rewrites the fixture.
 Four positives require HTML script loading and are inventoried separately.
 Three informative Extended YAML entries are explicitly excluded. These
 results do not establish complete YAML-LD Basic conformance.
-
-Source-cover RDF export and strict reconstruction are implemented through the
-`purrdf::yaml` facade and shared host boundary. Native
-`crates/yaml/tests/roundtrip.rs` exercises lexical retention, cover integrity,
-identity and reprojection. The existing `convert_cli` case
-`yaml_source_exports_and_reconstructs_exact_bytes_with_explicit_bounds` drives
-export/root-output/reconstruct through the executable, including explicit bounds
-and exact original bytes. This lexical source workflow is independent of Basic
-semantic construction; see [the codec documentation](book/src/concepts/codecs.md#exact-yaml-source-reconstruction).
 
 Configured semantic input controls are delivered through the shared boundary,
 foreign bindings and CLI reader roles documented in

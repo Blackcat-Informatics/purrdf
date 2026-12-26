@@ -33,10 +33,6 @@ pub(super) const SCANNERS: &[(&str, &str)] = &[
         "walks composite-literal and IRIREF text with a local index to find escapes, IRIREF ends and blank labels, with no cursor struct at all",
     ),
     (
-        "crates/json/src/parse.rs",
-        "IS the ordered JSON reader, its position in `self.at`, so the cursor pattern misses it; its whitespace and string scans decide RFC 8259 token boundaries",
-    ),
-    (
         "crates/rdf/src/native_codecs/trix.rs",
         "trims TriX element text by XML `S`, which decides the IRI or literal a `<uri>`/`<plainLiteral>` names; it walks a DOM, so it holds no cursor",
     ),

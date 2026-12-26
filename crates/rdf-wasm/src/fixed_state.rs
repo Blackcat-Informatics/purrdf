@@ -25,12 +25,13 @@
 //! `bits`, `signed`, `exponent`, `unit`, `dictionary`, `length`, `table` or
 //! `of`. Table values are UTF-8 text.
 
-use purrdf::model::layout::{
-    AccessError, DictionarySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout, LayoutSpec,
-    PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage, TableSpec, Value,
+use purrdf_layout::{
+    AccessError, DictionarySpec, FieldRef, FieldSpec, InstanceId, Kind, KindSpec, Layout,
+    LayoutSpec, PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage,
+    TableSpec, Value,
 };
-use purrdf::model::{InputLimits, Model, json::Json};
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
+use purrdf_lex::json;
 use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 use wasm_bindgen::prelude::*;
 
@@ -41,60 +42,71 @@ const SPEC_CODE: &str = "purrdf-wasm-fixed-state-declaration";
 const HOST_CODE: &str = "purrdf-wasm-fixed-state-host-value";
 const NATIVE_CAUSE_CODE: &str = "purrdf-wasm-fixed-state-native-cause";
 
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
 struct WireLayout {
     size: u64,
     fields: Vec<WireField>,
-    #[model(default)]
     dictionaries: Vec<DictionarySpec>,
-    #[model(default)]
     tables: Vec<WireTable>,
-    #[model(default)]
     records: Vec<RecordSpec>,
-    #[model(default)]
     reserved: Vec<RegionSpec>,
 }
 
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
+purrdf_lex::json_record!(impl FromJson for WireLayout as "struct WireLayout" {
+    "size" => size: required,
+    "fields" => fields: required,
+    "dictionaries" => dictionaries: defaulted,
+    "tables" => tables: defaulted,
+    "records" => records: defaulted,
+    "reserved" => reserved: defaulted,
+});
+
 struct WireField {
     id: u32,
     name: String,
-    #[model(rename = "type")]
     kind: String,
-    #[model(default)]
     bits: Option<u8>,
-    #[model(default)]
     signed: Option<bool>,
-    #[model(default)]
     exponent: Option<i8>,
-    #[model(default)]
     unit: Option<String>,
-    #[model(default)]
     dictionary: Option<u32>,
-    #[model(default)]
     table: Option<u32>,
-    #[model(default)]
     length: Option<u32>,
-    #[model(default)]
     of: Option<u32>,
-    #[model(default)]
     count: Option<u64>,
     bit_offset: u64,
-    #[model(default)]
     stride_bits: u64,
-    #[model(default)]
     big_endian: bool,
 }
 
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
+purrdf_lex::json_record!(impl FromJson for WireField as "struct WireField" {
+    "id" => id: required,
+    "name" => name: required,
+    "type" => kind: required,
+    "bits" => bits: optional,
+    "signed" => signed: optional,
+    "exponent" => exponent: optional,
+    "unit" => unit: optional,
+    "dictionary" => dictionary: optional,
+    "table" => table: optional,
+    "length" => length: optional,
+    "of" => of: optional,
+    "count" => count: optional,
+    "bit_offset" => bit_offset: required,
+    "stride_bits" => stride_bits: defaulted,
+    "big_endian" => big_endian: defaulted,
+});
+
 struct WireTable {
     id: u32,
     name: String,
     values: Vec<String>,
 }
+
+purrdf_lex::json_record!(impl FromJson for WireTable as "struct WireTable" {
+    "id" => id: required,
+    "name" => name: required,
+    "values" => values: required,
+});
 
 /// A refused declaration or host value, with its stable code. A refusal
 /// raised by the native engine also carries that error's structured fields as
@@ -107,6 +119,7 @@ pub(crate) struct Refusal {
 }
 
 enum Boundary<'a> {
+    DeclarationSize(usize),
     Declaration {
         field: &'a WireField,
         missing: Option<&'static str>,
@@ -155,6 +168,10 @@ extern "C" {
 impl std::fmt::Display for Boundary<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::DeclarationSize(bytes) => write!(
+                f,
+                "the declaration is {bytes} bytes, above the {DECLARATION_LIMIT}-byte limit"
+            ),
             Self::Declaration {
                 field,
                 missing: Some(parameter),
@@ -190,6 +207,15 @@ impl std::fmt::Display for Boundary<'_> {
 impl StructuredError for Boundary<'_> {
     fn visit<'a>(&'a self, visitor: &mut dyn ErrorVisitor<'a>) {
         match self {
+            Self::DeclarationSize(bytes) => {
+                visitor.variant(SPEC_CODE);
+                visitor.value(Some("reason"), ErrorValue::Code("input-limit"));
+                visitor.value(Some("bytes"), ErrorValue::Unsigned(*bytes as u128));
+                visitor.value(
+                    Some("limit"),
+                    ErrorValue::Unsigned(DECLARATION_LIMIT as u128),
+                );
+            }
             Self::Declaration { field, missing } => {
                 visitor.variant(SPEC_CODE);
                 visitor.value(Some("field"), ErrorValue::Unsigned(field.id.into()));
@@ -340,16 +366,27 @@ fn kind(field: &mut WireField) -> Result<KindSpec, Refusal> {
     })
 }
 
+/// Read the declaration document: at most [`DECLARATION_LIMIT`] bytes of
+/// JSON with unique member names, under the default nesting limit.
+fn read_declaration(declaration: &str) -> Result<WireLayout, Refusal> {
+    use json::record::FromJson as _;
+    if declaration.len() > DECLARATION_LIMIT {
+        return Err(Refusal::native(&Boundary::DeclarationSize(
+            declaration.len(),
+        )));
+    }
+    let limits = json::Limits {
+        unique_members: true,
+        ..json::Limits::DEFAULT
+    };
+    let document = json::read_slice(declaration.as_bytes(), limits)
+        .map_err(|error| Refusal::native(&error))?;
+    WireLayout::from_json(&document).map_err(|error| Refusal::native(&error))
+}
+
 /// Compile a JSON declaration into a canonical image.
 pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
-    let wire: WireLayout = purrdf::model::decode(
-        &Json::default(),
-        declaration.as_bytes(),
-        InputLimits {
-            max_bytes: DECLARATION_LIMIT,
-        },
-    )
-    .map_err(|error| Refusal::native(&error))?;
+    let wire = read_declaration(declaration)?;
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
     let mut fields = Vec::new();
@@ -478,11 +515,7 @@ pub struct FixedState {
 }
 
 impl FixedState {
-    fn access(
-        &self,
-        field: &JsValue,
-        index: &JsValue,
-    ) -> Result<(purrdf::model::layout::FieldRef, u64), Refusal> {
+    fn access(&self, field: &JsValue, index: &JsValue) -> Result<(FieldRef, u64), Refusal> {
         let field = self
             .image
             .layout()
@@ -495,7 +528,7 @@ impl FixedState {
     /// getter of the wrong kind never answers `undefined`.
     fn require_kind(
         &self,
-        field: purrdf::model::layout::FieldRef,
+        field: FieldRef,
         name: &str,
         admitted: impl FnOnce(Kind) -> bool,
     ) -> Result<(), Refusal> {
@@ -630,9 +663,6 @@ mod tests {
     use super::*;
     use purrdf_lex::allocation::Ceiling;
 
-    /// The JSON declaration compiles to the same layout as the native
-    /// declaration, and a malformed one is refused with the declaration code
-    /// beside a valid neighbour.
     /// An export is admitted in full or refused whole: a copy that fits a
     /// ceiling is returned, and one that exceeds the ceiling is refused.
     #[test]
@@ -644,12 +674,38 @@ mod tests {
         assert!(matches!(refused, Err(StorageError::AdmissionFailed)));
     }
 
+    /// A valid JSON declaration compiles, and each refusal carries the
+    /// public `code` JavaScript callers match: `json-document` for text that
+    /// is not one JSON document, `json-record-decode` for a document the
+    /// declaration records cannot read, and the declaration code for a
+    /// declaration over the size limit or one that misses a parameter its
+    /// field type needs.
     #[test]
     fn a_json_declaration_compiles_or_is_refused_with_its_code() {
         let valid = r#"{"size": 8, "fields": [
             {"id": 1, "name": "total", "type": "unsigned", "bits": 64, "bit_offset": 0}]}"#;
         let image = compile(valid).expect("a valid declaration");
         assert_eq!(image.layout().size(), 8);
+        let truncated = &valid[..valid.len() - 1];
+        assert_eq!(
+            compile(truncated).expect_err("not one document").code,
+            "json-document"
+        );
+        let wrong_type = valid.replacen('8', "\"8\"", 1);
+        assert_eq!(
+            compile(&wrong_type)
+                .expect_err("size is not an integer")
+                .code,
+            "json-record-decode"
+        );
+        let at_limit = format!("{valid}{}", " ".repeat(DECLARATION_LIMIT - valid.len()));
+        assert_eq!(at_limit.len(), DECLARATION_LIMIT);
+        compile(&at_limit).expect("a declaration at the limit");
+        let over_limit = format!("{at_limit} ");
+        assert_eq!(
+            compile(&over_limit).expect_err("over the limit").code,
+            SPEC_CODE
+        );
         let missing = r#"{"size": 8, "fields": [
             {"id": 1, "name": "total", "type": "unsigned", "bit_offset": 0}]}"#;
         assert_eq!(compile(missing).expect_err("no width").code, SPEC_CODE);

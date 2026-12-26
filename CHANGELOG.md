@@ -6,7 +6,7 @@ uses major bumps for breaking changes, minor bumps for additive changes, and
 patch bumps for bug fixes. Each release section documents any migration its
 changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
-## [Unreleased]
+## [6.0.0] - not released
 
 ### Removed
 
@@ -29,12 +29,87 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   | `purrdf_hash::error_visit!` and `purrdf_hash::error_sources!` | `thin_rust_error::error_visit!` and `thin_rust_error::error_sources!` |
   | `purrdf_lex::variant_from!` | `thin_rust_error::variant_from!` |
 
+- Breaking: the document crates leave PurRDF for isotrip, each with its
+  umbrella module. `purrdf-json` and `purrdf::json` move to `isotrip-json`,
+  `purrdf-toml` and `purrdf::toml` to `isotrip-toml`, `purrdf-yaml` and
+  `purrdf::yaml` to `isotrip-yaml`, `purrdf-org` and `purrdf::org` to
+  `isotrip-org`, `purrdf-markdown` and `purrdf::markdown` to
+  `isotrip-markdown`, and `purrdf-mime` and `purrdf::mime` to `isotrip-mime`.
+  Each isotrip crate is at version 0.1.0. PurRDF keeps no shim, re-export or
+  copy and does not depend on isotrip.
+- Breaking: the typed model leaves PurRDF. `purrdf-model` and the typed-model
+  items of `purrdf::model` move to `isotrip-value` (`isotrip_value`), and
+  `purrdf-model-derive` with `#[derive(Model)]` moves to `isotrip-derive`. The
+  path `purrdf::model` remains and now holds the RDF value types alone:
+  `purrdf::model::{RdfTerm, RdfLiteral, RdfTriple, RdfQuad}` and the other
+  items of `purrdf_core::model` resolve as before. Its JSON record helpers stay
+  in PurRDF: `purrdf_model::json_record!` is `purrdf_lex::json_record!`, and
+  `purrdf_model::json::{index, tagged, Index, record_string, write_record}`
+  are `purrdf_lex::json::record::{index, tagged, Index, record_string,
+  write_record}`. Its fixed-width state layouts stay too:
+  `purrdf_model::layout` is `purrdf_layout`, and `purrdf::model::layout` is
+  `purrdf::layout`.
+- Breaking: the typed resources `purrdf_rdf::resource` and `purrdf::resource`
+  move to `isotrip_rdf::resource`, and
+  `purrdf_shapes::rust_model::emit_resource_shapes` with
+  `ResourceShapeBinding` leaves with them.
+- Breaking: YAML source export and reconstruction move to `isotrip-yaml`. This
+  removes `purrdf_validate::yaml_source`, the `purrdf yaml-source` command, the
+  Python `yaml_source_export`, `yaml_source_reconstruct` and `YamlSourceExport`
+  class, the JavaScript `yamlSourceExport`, `yamlSourceReconstruct`,
+  `YamlSourceExport` class and `YamlSourceFailure` interface, and the C
+  `purrdf_yaml_source_export` and `purrdf_yaml_source_reconstruct`. The C ABI
+  moves to 0.25.0. The JavaScript `YamlSourceCause` class stays: it is the
+  native cause of the JSON-LD and YAML-LD document operations.
+- Breaking: the `purrdf-conformance-kit` records `inventory::{Input,
+  ServiceInput, ExpectedSpec, Suite}`, `outcome::{Observation, Record}` and
+  `reviews::{Artifact, Case, Index}` no longer derive the typed model's
+  `Model`, and `outcome::OutcomeKind` no longer implements `Encode`, `Decode`
+  and `Describe`. They read and write JSON through `purrdf_lex::json::record`'s
+  `FromJson` and `ToJson`.
+- Breaking: the `code` of a refused JavaScript `FixedState` declaration
+  changes:
+  - empty, truncated or with an invalid token: `json-document` (was
+    `model.malformed`);
+  - trailing text or a second document after the declaration: `json-document`
+    (was `model.malformed`);
+  - a duplicate member: `json-document` (was `model.malformed`);
+  - nested past the JSON nesting limit: `json-document` (was `model.mismatch`);
+  - a missing or unknown member, a member of the wrong type, or an array in
+    place of the declaration object: `json-record-decode` (was
+    `model.mismatch`);
+  - a negative or out-of-range integer: `json-record-decode` (was
+    `model.malformed`);
+  - over the 1 MiB declaration limit: `purrdf-wasm-fixed-state-declaration`
+    (was `model.input-limit`).
+
+  An integer written `-0` was refused with `model.malformed` and is now read
+  as zero.
+- Breaking: `purrdf_shapes::rust_model::RustModelError::GraphSelector` carries
+  its reason as `reason: &'static str` in place of a boxed resource fault.
+
 ### Added
 
 - `DatasetView` has three methods with default bodies, which change no existing
   implementation: `ranking_estimate` and `ranking_cost`, which order joins for
   an execution with no caller ceiling, and `join_domain_size`, the term count a
   join's size is divided by.
+- `purrdf-layout` holds the fixed-width state layouts that `purrdf_model::layout`
+  held, with the same layout identities, hash domains and frozen images, and the
+  umbrella crate exposes it as `purrdf::layout`.
+- `purrdf-lex` holds the JSON record helpers: `json_record!` and
+  `json::record::{index, tagged, Index, record_string, write_record}`. The macro
+  decodes through the declared-order index; on a ten-field record it makes
+  16,384 allocations where a per-field member scan makes 24,576, and requests
+  122,880 bytes where the scan requests 1,695,744, over 8192 rows.
+- Breaking: `purrdf_shapes::rust_model::compile_rust_models` takes the crate
+  paths of the generated source's derive macro, typed model, resource mapping
+  and XSD types in `ModelPaths`, with no default; an empty or malformed path is
+  refused as `RustModelError::Binding`.
+- Breaking: `purrdf_lex::json_record!` decodes every record through the
+  declared-order index, and its field names are constant expressions. An
+  unsigned field reads the JSON number `-0` as zero.
+
 - The loss registry lists the `itp` archive codec and the exports of a logical
   unit. `itp` is a syntax codec that carries named graphs, triple terms and
   declared empty graphs, and it adds 29 rows to

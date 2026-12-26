@@ -23,11 +23,9 @@
 //! | [`text`] | [`purrdf_text`] (deterministic full-text search over RDF 1.2 literals) |
 //! | [`retrieval`] | [`purrdf_retrieval`] (the composition layer over the ranked producers) |
 //! | [`validate`](mod@validate) | [`purrdf_validate`] (SARIF 2.1.0 reporting boundary) |
-//! | [`json`] | [`purrdf_json`] (byte-identical ordered JSON codec) |
 //! | [`glob`] | [`purrdf_glob`] (compiled, metered Unicode glob matching) |
 //! | [`regex`] | [`purrdf_regex`] (UTF-8 patterns and ordered captures) |
-//! | [`markdown`] | [`purrdf_markdown`] (structural Markdown slicer under the shipped specification) |
-//! | [`org`] | [`purrdf_org`] (lossless Org notebooks and typed edits) |
+//! | [`layout`] | [`purrdf_layout`] (fixed state layouts over a byte image) |
 //! | [`slice`](mod@slice) | [`purrdf_slice`] |
 //! | [`viz`] | [`purrdf_rdf::viz`] |
 //! | [`xsd`] | [`purrdf_xsd`] |
@@ -42,9 +40,9 @@
 //! class-expression manifest of [`compile_schema_with_class_expressions`]) is
 //! also available at the root.
 //!
-//! Typed Rust resource models generated from SHACL, and SHACL emitted from a
-//! Rust resource mapping, live in [`shapes::rust_model`]
-//! (`compile_rust_models`, `emit_resource_shapes`, `validate_resource_graph`).
+//! Typed Rust resource models generated from SHACL, and SHACL validation of
+//! one exact graph, live in [`shapes::rust_model`] (`compile_rust_models`,
+//! `validate_resource_graph`).
 //!
 //! # Example
 //!
@@ -361,96 +359,10 @@ pub mod validate {
     pub use purrdf_validate::*;
 }
 
-/// The structural Markdown slicer ([`purrdf_markdown`]): a document becomes an
-/// RDF 1.2 graph of its own headings, verses, and paragraphs, over verbatim
-/// byte spans of the source, under the specification that ships with the crate.
-pub mod markdown {
-    pub use purrdf_markdown::*;
-}
-
-/// Original-byte MIME carrier with explicit profiles, ordered RDF occurrences
-/// and reconstruction through the shared kernel cover law.
-///
-/// An analyzed document exposes immutable occurrences through borrowed views.
-///
-/// ```no_run
-/// use purrdf::mime::{Limits, Profile, SourceDocument, Vocabulary, analyze, project};
-/// let profile = Profile::new("example", Vocabulary::standard()?, Limits::unbounded())?;
-/// let source = SourceDocument {
-///     id: "https://example.org/message",
-///     bytes: b"Subject: original\r\n\r\nbody\r\n",
-/// };
-/// let document = analyze(source, &profile)?;
-/// let subject = document.headers()[0].unfolded(document.source().bytes);
-/// assert_eq!(subject, b" original");
-/// let graph = project(&document, &profile)?;
-/// let restored = purrdf::mime::decode_document(&graph, document.id(), &profile)?;
-/// assert_eq!(restored, source.bytes);
-/// # Ok::<(), purrdf::mime::MimeError>(())
-/// ```
-pub mod mime {
-    pub use purrdf_mime::*;
-}
-
-/// Typed value mappings and codecs, alongside the owned RDF term model.
-///
-/// An umbrella-only consumer can derive a type and use an independent codec
-/// without adding a direct dependency on `purrdf-model`. The derive's crate
-/// path names the runtime as it is imported here.
-///
-/// ```
-/// use purrdf::model::{InputLimits, Model, RdfTerm, decode, json::Json};
-///
-/// #[derive(Debug, PartialEq, Model)]
-/// #[model(crate = ::purrdf::model)]
-/// struct Server<'a> {
-///     host: &'a str,
-/// }
-///
-/// let input = br#"{"host":"example.org"}"#;
-/// let server: Server<'_> = decode(&Json::default(), input, InputLimits {
-///     max_bytes: input.len(),
-/// })?;
-/// assert_eq!(server, Server { host: "example.org" });
-/// let _: Option<RdfTerm> = None; // The original RDF model path remains public.
-/// # Ok::<(), purrdf::model::ModelError>(())
-/// ```
-pub mod model {
-    pub use purrdf_model::*;
-    pub use purrdf_rdf::model::*;
-}
-
-/// Lossless Org document analysis, RDF projection, authoring and edits.
-pub mod org {
-    pub use purrdf_org::*;
-}
-
-/// Ordered JSON as a verified RDF 1.2 byte cover with queryable occurrences.
-pub mod json {
-    pub use purrdf_json::*;
-}
-
-/// Lossless TOML 1.1 authoring model and verified RDF 1.2 byte-cover codec.
-pub mod toml {
-    pub use purrdf_toml::*;
-}
-
-/// Source-preserving YAML stream model and strict RDF byte-cover reconstruction.
-///
-/// ```
-/// use purrdf::yaml::{Profile, SourceDocument, analyze, decode_stream, project};
-/// let profile = Profile::standard()?;
-/// let source = SourceDocument {
-///     id: "https://example.org/source.yaml",
-///     bytes: b"---\nkey: 'value'\n",
-/// };
-/// let document = analyze(source, &profile)?;
-/// let graph = project(&document, &profile)?;
-/// assert_eq!(decode_stream(&graph, document.id(), &profile)?.as_bytes(), source.bytes);
-/// # Ok::<(), purrdf::yaml::YamlError>(())
-/// ```
-pub mod yaml {
-    pub use purrdf_yaml::*;
+/// Fixed state layouts ([`purrdf_layout`]): a validated declaration compiled
+/// into one field-access table over a byte image.
+pub mod layout {
+    pub use purrdf_layout::*;
 }
 
 /// Compiled, explicitly metered Unicode glob matching over literal and IRI surfaces.
@@ -485,34 +397,9 @@ mod tests {
             .expect("shex facade parses");
     }
 
-    /// The `markdown` module is reachable from the facade and answers, so the
-    /// module map's completeness claim ("anything a consumer legitimately
-    /// imports is reachable from `purrdf` alone") covers the slicer.
-    ///
-    /// A document is sliced through the facade alone, and the model it returns
-    /// is asked a containment question — which unit holds a given byte — rather
-    /// than merely named, because a re-export that compiles while exposing
-    /// nothing usable is the failure this catches.
-    #[test]
-    fn facade_exposes_markdown_slicer() {
-        let vocabulary =
-            markdown::Vocabulary::standard().expect("the designated namespace validates");
-        let profile = markdown::Profile::new("facade-fixture", 1, vocabulary);
-        let doc = markdown::SourceDocument {
-            id: "https://example.org/guide",
-            bytes: b"# Title\n\n1. A verse the facade can reach.\n",
-        };
-        let claims = markdown::slice_markdown(&doc, &profile).expect("the facade slices");
-        assert!(!claims.is_empty(), "a sliced document states claims");
-        let model = markdown::analyze(&doc, &profile).expect("the facade analyzes");
-        let unit = model
-            .unit_at(u64::from(b"# Title\n\n".len() as u32))
-            .expect("the verse holds its first byte");
-        assert_eq!(unit.verse(), Some(1));
-    }
-
     /// The `text` module is reachable from the facade and answers, so the
-    /// module map's completeness claim covers full-text search too.
+    /// module map's completeness claim ("anything a consumer legitimately
+    /// imports is reachable from `purrdf` alone") covers full-text search.
     ///
     /// A re-export that compiles but exposes nothing usable is the failure this
     /// catches, so the test builds a real index over a real dataset and ranks a

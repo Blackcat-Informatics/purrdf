@@ -134,7 +134,7 @@ struct VisualVocabularyMapping {
 impl FromJson for VisualVocabularyMapping {
     /// An open record: members other than `prefix` and `namespace` are not read.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf::model::json::index(
+        let index = json::record::index(
             value,
             "a vocabulary mapping object",
             &["prefix", "namespace"],
@@ -164,7 +164,7 @@ struct VisualRoleRule {
     role: String,
 }
 
-purrdf::model::json_record!(impl FromJson for VisualRoleRule as "a role rule object" {
+purrdf_lex::json_record!(impl FromJson for VisualRoleRule as "a role rule object" {
     "predicateIri" => predicate_iri: required,
     "role" => role: required,
 });
@@ -180,7 +180,7 @@ struct VisualLayoutOptions {
     max_node_width: Option<i32>,
 }
 
-purrdf::model::json_record!(impl FromJson for VisualLayoutOptions as "a layout options object" {
+purrdf_lex::json_record!(impl FromJson for VisualLayoutOptions as "a layout options object" {
     "margin" => margin: optional,
     "rankSpacing" => rank_spacing: optional,
     "nodeSpacing" => node_spacing: optional,
@@ -197,13 +197,13 @@ struct VisualSvgOptions {
     title: Option<String>,
 }
 
-purrdf::model::json_record!(impl FromJson for VisualSvgOptions as "an SVG options object" {
+purrdf_lex::json_record!(impl FromJson for VisualSvgOptions as "an SVG options object" {
     "embedMetadata" => embed_metadata: optional,
     "includeStyles" => include_styles: optional,
     "title" => title: optional,
 });
 
-purrdf::model::json_record!(impl FromJson for VisualOptions as "an object" {
+purrdf_lex::json_record!(impl FromJson for VisualOptions as "an object" {
     "mode" => mode: optional,
     "focus" => focus: optional,
     "roleRules" => role_rules: defaulted,
@@ -1406,7 +1406,7 @@ impl Dataset {
         let (spec, options) = VisualOptions::parse(options_json)?.into_engine_options()?;
         let frozen = self.inner.freeze().map_err(|error| diag_to_err(&error))?;
         let document = render_dataset_svg(&frozen, &spec, &options).map_err(visual_error)?;
-        purrdf::model::json::record_string(&document).map_err(visual_error)
+        json::record::record_string(&document).map_err(visual_error)
     }
 
     /// `match(subject?, predicate?, object?, graph?)` → a new dataset of the matching

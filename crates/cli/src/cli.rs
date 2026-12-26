@@ -809,9 +809,6 @@ pub(crate) enum Command {
     DocumentCompact(DocumentCompactArgs),
     DocumentFlatten(DocumentFlattenArgs),
     DocumentFrame(DocumentFrameArgs),
-    YamlSource {
-        command: crate::yaml_source::Command,
-    },
     WordId {
         command: crate::word_id::Command,
     },
@@ -874,9 +871,6 @@ impl Subcommands for Command {
             Variant { name: "document-compact", summary: "Compact JSON-LD/YAML-LD document structure under an explicit output context.", details: "Compact JSON-LD/YAML-LD document structure under an explicit output context.", spec: <DocumentCompactArgs as Node>::spec() },
             Variant { name: "document-flatten", summary: "Flatten JSON-LD/YAML-LD, optionally compacting under an output context.", details: "Flatten JSON-LD/YAML-LD, optionally compacting under an output context.", spec: <DocumentFlattenArgs as Node>::spec() },
             Variant { name: "document-frame", summary: "Frame original source and frame documents without constructing an RDF dataset.", details: "Frame original source and frame documents without constructing an RDF dataset.", spec: <DocumentFrameArgs as Node>::spec() },
-            Variant { name: "yaml-source", summary: "Export and reconstruct exact YAML presentation through RDF metadata.", details: "Export and reconstruct exact YAML presentation through RDF metadata.", spec: Spec { args: Vec::from([
-
-]), groups: Vec::new(), subcommands: Some(<crate::yaml_source::Command as Subcommands>::variants()) } },
             Variant { name: "word-id", summary: "Convert complete checked BLAKE3 word identities with explicit formats.", details: "Convert complete checked BLAKE3 word identities with explicit formats.", spec: Spec { args: Vec::from([
 
 ]), groups: Vec::new(), subcommands: Some(<crate::word_id::Command as Subcommands>::variants()) } },
@@ -975,9 +969,6 @@ Arg::new("output", Kind::Positional, "OUT", "Answer path `OUT`, or `-` for stdou
                 p,
             )?)),
             "document-frame" => Ok(Self::DocumentFrame(<DocumentFrameArgs as Node>::build(p)?)),
-            "yaml-source" => Ok(Self::YamlSource {
-                command: <crate::yaml_source::Command as Subcommands>::build(p.subcommand()?)?,
-            }),
             "word-id" => Ok(Self::WordId {
                 command: <crate::word_id::Command as Subcommands>::build(p.subcommand()?)?,
             }),
@@ -4113,7 +4104,6 @@ impl Cli {
                         .map(PathBuf::from),
                 );
             }
-            Command::YamlSource { command } => paths.extend(command.paths()),
             Command::Glob(GlobArgs { pattern, .. }) => {
                 paths.push(PathBuf::from(pattern));
             }

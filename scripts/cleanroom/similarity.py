@@ -114,21 +114,21 @@ INDEPENDENT_PAIRS = (
     ("cdt", "columnar"),
     ("cdt", "gts"),
     ("geo", "text"),
-    ("json", "markdown"),
-    ("json", "geo"),
+    ("glob", "jsonschema"),
+    ("jsonschema", "geo"),
     ("hnsw", "shex"),
     ("hnsw", "columnar"),
     ("hnsw", "sparql-results"),
     ("slice", "text"),
-    ("markdown", "rdf-events"),
-    ("markdown", "datalog"),
+    ("zstd", "rdf-events"),
+    ("deflate", "datalog"),
     ("shex", "columnar"),
     ("iri", "columnar"),
 )
 PLANTED_MODULES = (
     "crates/hnsw/src/search.rs",
     "crates/text/src/score.rs",
-    "crates/json/src/parse.rs",
+    "crates/lex/src/json/read.rs",
 )
 GENERIC_PAIR_COUNT = 3
 # The independent maximum longest run is STABLE at k when the next k in the sweep

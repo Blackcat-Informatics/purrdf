@@ -81,7 +81,7 @@ fn decimal<T: FromStr<Err = core::num::ParseIntError>>(value: &Value) -> Result<
 pub fn positive_limits_from_json(text: &str) -> Result<PositiveWorldLimits, ReasoningError> {
     let read = || {
         let value = json::read_slice(text.as_bytes(), json::Limits::DEFAULT)?;
-        let index = purrdf_model::json::index(
+        let index = json::record::index(
             &value,
             "positive reasoning limits",
             &[

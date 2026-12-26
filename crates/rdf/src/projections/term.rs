@@ -517,7 +517,7 @@ impl FromJson for ProjectionTerm {
     /// declare are ignored here; [`ProjectionTerm::from_canonical_json`]
     /// refuses them by re-encoding.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum ProjectionTerm",
             "kind",

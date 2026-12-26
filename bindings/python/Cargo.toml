@@ -40,6 +40,7 @@ purrdf = { workspace = true }
 purrdf-core = { workspace = true }
 purrdf-columnar = { workspace = true }
 purrdf-gts = { workspace = true }
+purrdf-layout = { workspace = true }
 purrdf-lex = { workspace = true }
 purrdf-shapes = { workspace = true }
 purrdf-shex = { workspace = true }

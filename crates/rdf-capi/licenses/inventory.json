@@ -283,21 +283,6 @@
       "source_checksum": "7799c10efcbe003c7270d5bafcec00140090c136519ce1c25c8d79551200ff11"
     },
     {
-      "id": "toml-test",
-      "license": "MIT",
-      "notices": [
-        "third-party/toml-test/0-MIT.txt"
-      ],
-      "paths": [
-        "crates/toml/tests/suite/**"
-      ],
-      "provenance": [
-        "crates/toml/PROVENANCE.md"
-      ],
-      "scope": "source-only frozen TOML 1.1 grammar and typed-value conformance data; no parser implementation",
-      "source": "https://github.com/toml-lang/toml-test/tree/ff49d109861c1ad25af53f687f2aef19ab650600"
-    },
-    {
       "id": "unicode",
       "license": "Unicode-3.0",
       "notices": [
@@ -407,7 +392,7 @@
     "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
     "LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
-    "NOTICE.txt": "af0c15a3da18c85106634729b5357cd50e92ef79a4eb72ac58fa6f67e8bee208",
+    "NOTICE.txt": "f73d1d5ec0c52e41580ddfde89bdb198768f0700e12fecfed7617a96541680da",
     "dependencies/cfg-if-1.0.5/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
     "dependencies/cfg-if-1.0.5/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
     "dependencies/getrandom-0.4.3/LICENSE-APACHE": "aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf",
@@ -451,7 +436,6 @@
     "third-party/snowball-english-corpus/0-Snowball-data-BSD-3-Clause.txt": "359c9dc0eadeec2a4376cefd12cab1cb7cdedc3b064fac3075c04e916de05a19",
     "third-party/structured-zstd-native/0-LICENSE": "5150a07aead61dc34bc33bca091dd91a7fbe1c6c0458da14a4d72030abe30b00",
     "third-party/structured-zstd-native/1-NOTICE": "ba21bda21a598fe47ef2348a601ef7480566bae8fd5f02e67989a162b77dbdcd",
-    "third-party/toml-test/0-MIT.txt": "01ef58ee6449fa01a284c10808e27800d66bfea271bc29281125ff8e5642b86f",
     "third-party/unicode-16/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94",
     "third-party/unicode/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94",
     "third-party/visual-hashing-native/0-LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",

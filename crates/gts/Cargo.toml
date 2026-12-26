@@ -25,7 +25,7 @@ thin-rust-error = { workspace = true, default-features = true }
 # The shared L1 canonical labeller for the generation 2 file fold.
 purrdf-core = { workspace = true }
 # P12 physical fields use the shared compiled spans and masked image writes.
-purrdf-model = { workspace = true }
+purrdf-layout = { workspace = true }
 # The wasm-clean RDF 1.2 ingestion protocol: the
 # neutral `RdfEventSink` seam the GTS event bridge (`event_stream`) folds into.
 # This edge is acyclic — `purrdf-events` depends on no workspace crate — so it never risks

@@ -5,7 +5,7 @@
 //! fence. Neither a timed lease nor an advisory lock proves exclusion.
 
 use super::{Digest, Error, Head, Meter, Request, Resource, protection::Plain, slot::Slot};
-use purrdf_model::layout::Span;
+use purrdf_layout::Span;
 use std::io;
 
 /// Every bit an authorized field update can touch.

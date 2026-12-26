@@ -818,8 +818,11 @@ cargo run -p purrdf-shapes --example ontology_schema_surface --locked
 ## Rust resource models
 
 `rust_model::compile_rust_models` consumes the native ontology relation and the
-original parsed SHACL, not a JSON Schema projection. Its generated structs
-implement the existing RDF resource model contract. Direct writable
+original parsed SHACL, not a JSON Schema projection. The generated source
+imports its derive macro, typed model, resource mapping and XSD types through
+the crate paths the caller names in `ModelPaths`; the library has no default
+for any of them, and an empty or malformed path is refused as
+`RustModelError::Binding`. Direct writable
 predicates become fields, with stable generated names for classes and fields.
 Choose a native RDF term, compatible canonical XSD scalar, or typed resource
 reference for fields whose declared domain requires a representation decision.
@@ -834,13 +837,6 @@ class to be asserted on the subject in that graph. SHACL keeps its own target
 and class semantics, including subclass reasoning. A graph violation returns
 the complete SHACL report, and success in either check does not imply success
 in the other.
-
-`rust_model::emit_resource_shapes` emits structural SHACL from a native Rust
-resource mapping, caller-supplied node and property shape IRIs, and explicit
-native graph constraints supported by the binding. Declare cross-field
-constraints in those bindings. They are not inferred from Rust types. The
-[continuous consumer](../../docs/examples/shacl-rust-model/README.md) compiles
-the generated declarations and exercises both authoring routes.
 
 ## Schema → SHACL imports
 

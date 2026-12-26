@@ -57,17 +57,6 @@ Run only this named case with `node --test --test-name-pattern` against the buil
 package. Native Rust owns document semantics, request grammar and limit behavior;
 this selection verifies the actual host interface and native error properties.
 
-The exact packaged case `YAML source pair preserves owned bytes and rejects before bridge copy`
-in `yaml-source.test.mjs` exercises captured JavaScript typed-array intrinsics,
-admission before the host-to-native copy, the result/Dataset ownership transfer,
-independent Uint8Array output and native-cause fields on caught host errors.
-Shadowed length properties must never run; zero source admission and oversized
-profile admission refuse before copying, and the same instance remains usable.
-The native cause stays inspectable after the Dataset is freed. Source inspection
-establishes copy ordering; this case checks the actual host imports and transport.
-Run only this named case with `node --test --test-name-pattern` against the shipped
-package. Native Rust owns YAML grammar, reconstruction and resource semantics.
-
 The exact package case `configured YAML input crosses wasm-bindgen with native error records`
 in `jsonld-configured.test.mjs` checks the appended text-options argument, the
 preserved `rememberEmptyGraphs` slot, and native code/location records on real
@@ -336,7 +325,6 @@ exactly once; missing, ignored, duplicate or skipped selections fail.
 | `purrdf-sparql-eval` / `numeric_wasm_determinism` | scalar | `the_hand_answers_are_reproduced_on_this_target`, `the_numeric_transcript_digest_is_reproduced_on_this_target` | Pinned native numeric answers and transcript digest |
 | `purrdf-text` / `wasm_determinism` | scalar | `the_sentence_boundaries_are_reproduced_on_this_target` | Pinned native UTF-8 segment bytes and offsets |
 | `purrdf-shapes` / `rule_coordinates` | scalar | `shacl_queries_keep_time_and_distinct_reproducible_seeds_across_focus_nodes`, `parsed_rl_keeps_coordinates_on_both_carriers_and_restores_after_refusal` | No operating-system clock or entropy and no installed host source: every query a rule or constraint evaluates per focus node must receive the request's supplied inputs, since one that fell back to a default read is refused on this target and reads the operating system unnoticed natively |
-| `purrdf-mime` / `lossless` | scalar | `production_rdf_round_trip_is_deterministic_for_original_and_broken_messages` | Pinned native MIME/transcoding byte transcript |
 | `purrdf` / `knn_wasm_reassociated` | SIMD | `the_reassociated_path_is_the_one_this_build_was_made_for`, `the_reassociated_distance_is_within_the_error_bound_of_the_exact_one` | Actual WASM dispatch and SIMD kernel |
 | `purrdf-hnsw` / `wasm_reassociated` | SIMD | `an_image_recorded_on_another_wasm_path_is_refused_by_name`, `the_image_records_the_path_and_shape_this_build_was_made_for` | Actual WASM arithmetic backend identity |
 | `purrdf-hash-conformance` / `hex` | SIMD | `every_path_matches_portable` | Actual WASM SIMD hex kernel |

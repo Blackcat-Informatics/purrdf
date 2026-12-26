@@ -24,7 +24,7 @@ pub struct ArrayPin {
     /// SHA-256 of the raw little-endian bytes, lowercase base16.
     pub sha256: String,
 }
-purrdf_model::json_record!(ArrayPin as "array pin" {
+purrdf_lex::json_record!(ArrayPin as "array pin" {
     "name" => name: required, "dtype" => dtype: required, "rows" => rows: required,
     "columns" => columns: required, "sha256" => sha256: required,
 });
@@ -54,7 +54,7 @@ pub struct Pins {
     /// The four raw arrays.
     pub arrays: Vec<ArrayPin>,
 }
-purrdf_model::json_record!(Pins as "corpus pins" {
+purrdf_lex::json_record!(Pins as "corpus pins" {
     "corpus" => corpus: required, "url" => url: required,
     "producer_revision" => producer_revision: required, "metric" => metric: required,
     "file_bytes" => file_bytes: required, "file_sha256" => file_sha256: required,

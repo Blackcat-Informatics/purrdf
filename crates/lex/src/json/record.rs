@@ -267,8 +267,12 @@ impl PartialEq for DecodeError {
 }
 impl Eq for DecodeError {}
 
+mod emit;
 mod error;
+mod index;
+pub use emit::{record_string, write_record};
 pub use error::DecodeReason;
+pub use index::{Index, index, tagged};
 
 impl DecodeError {
     /// Retain a native validation refusal and its unchanged human presentation.
@@ -1240,7 +1244,8 @@ macro_rules! json_string_enum {
 /// `"json-name" => field: reader` — the name any `&'static str` expression,
 /// such as `stringify!(field)` in a macro — where `reader` is a [`Record`] method
 /// (`required`, `optional`, `defaulted`), optionally turbofished with the
-/// member's type when the constructor alone cannot infer it.
+/// member's type when the constructor alone cannot infer it. Each name is a
+/// constant expression, since the declared names form one static list.
 ///
 /// * `impl ToJson for T => |value, fields| { … }` passes a slice of name and
 ///   borrowed member pairs to `fields` exactly once. A tagged union can select
@@ -1248,7 +1253,8 @@ macro_rules! json_string_enum {
 /// * `impl ToJson for T { "name" => field, … }` writes the members in order,
 ///   each through its own [`ToJson`](crate::json::record::ToJson).
 /// * `impl FromJson for T as "struct T" { "name" => field: required, … }`
-///   reads the members in order, refuses any other member, and builds
+///   indexes the object once by the declared names ([`index`]), reads the
+///   members in order, refuses any other member, and builds
 ///   `Self { field, … }`; a trailing `=> T::new` builds `T::new(field, …)?`
 ///   instead, so the value is validated by the constructor callers use.
 /// * `T as "struct T" { … }` writes both impls from the one list.
@@ -1310,14 +1316,7 @@ macro_rules! json_record {
             }
         }
     };
-    (@open $value:ident $record:ident $expecting:literal [$($name:expr),*]) => {
-        let mut $record = $crate::json::record::Record::new($value, $expecting)?;
-    };
-    (@open $value:ident $record:ident $expecting:literal [$($name:expr),*] $index:path) => {
-        let slots = $index($value, $expecting, &[$($name),*])?;
-        let mut $record = slots.reader()?;
-    };
-    ($(@index $index:path,)? impl FromJson for $type:ty as $expecting:literal {
+    (impl FromJson for $type:ty as $expecting:literal {
         $($name:expr => $field:ident : $reader:ident $(::<$member:ty>)?),* $(,)?
     } $(=> $constructor:path)?) => {
         impl $crate::json::record::FromJson for $type {
@@ -1328,7 +1327,8 @@ macro_rules! json_record {
             fn from_json(
                 value: &$crate::json::Value,
             ) -> Result<Self, $crate::json::record::DecodeError> {
-                $crate::json_record!(@open value record $expecting [$($name),*] $($index)?);
+                let slots = $crate::json::record::index(value, $expecting, &[$($name),*])?;
+                let mut record = slots.reader()?;
                 $(let $field $(: $member)? = record.$reader($name)?;)*
                 record.deny_unknown()?;
                 $crate::json_record!(@build $($constructor)? { $($field),* })
@@ -1341,11 +1341,11 @@ macro_rules! json_record {
     (@build $constructor:path { $($field:ident),* }) => {
         Ok($constructor($($field),*)?)
     };
-    ($(@index $index:path,)? $type:ty as $expecting:literal {
+    ($type:ty as $expecting:literal {
         $($name:expr => $field:ident : $reader:ident $(::<$member:ty>)?),* $(,)?
     } $(=> $constructor:path)?) => {
         $crate::json_record!(impl ToJson for $type { $($name => $field),* });
-        $crate::json_record!($(@index $index,)? impl FromJson for $type as $expecting {
+        $crate::json_record!(impl FromJson for $type as $expecting {
             $($name => $field : $reader $(::<$member>)?),*
         } $(=> $constructor)?);
     };

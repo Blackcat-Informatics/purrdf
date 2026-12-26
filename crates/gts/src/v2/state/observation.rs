@@ -305,7 +305,7 @@ type Objects<'a> = FastMap<Digest, &'a [u8]>;
 pub struct Image<'a> {
     fields: &'a super::layout::Table,
     subject: Subject,
-    data: purrdf_model::layout::StateImage<&'a [u8]>,
+    data: purrdf_layout::StateImage<&'a [u8]>,
 }
 purrdf_hash::debug_non_exhaustive!(['a] Image<'a> {});
 
@@ -321,7 +321,7 @@ impl Image<'_> {
         index: u64,
         grant: impl FnOnce(Subject, super::Access) -> Result<(), Error>,
         meter: &mut Meter,
-    ) -> Result<Option<purrdf_model::layout::Value<'_>>, Error> {
+    ) -> Result<Option<purrdf_layout::Value<'_>>, Error> {
         self.fields
             .read_checked(&self.data, field, index, |a| grant(self.subject, a), meter)
     }

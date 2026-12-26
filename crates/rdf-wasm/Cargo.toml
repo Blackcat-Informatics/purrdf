@@ -68,6 +68,9 @@ purrdf-validate = { workspace = true }
 purrdf-shapes = { workspace = true }
 # The borrowed error inspection protocol the host-boundary failures implement.
 purrdf-hash = { workspace = true }
+# Fixed state layouts: the compiled field table and image behind `FixedState`
+# and the authenticated state pages a GTS state reader exposes.
+purrdf-layout = { workspace = true }
 # The workspace's one JSON reader and writer: option documents a JS caller
 # passes as text, and the JSON strings this surface returns.
 purrdf-lex = { workspace = true }

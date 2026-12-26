@@ -16,7 +16,7 @@ pub(super) struct CarrierManifest {
     pub(super) lpg_schema_version: u32,
 }
 
-purrdf_model::json_record!(CarrierManifest as "struct CarrierManifest" {
+purrdf_lex::json_record!(CarrierManifest as "struct CarrierManifest" {
     "profile" => profile: required,
     "profile_version" => profile_version: required,
     "lpg_schema_version" => lpg_schema_version: required,

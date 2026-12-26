@@ -31,8 +31,6 @@ test = false
 
 [dependencies]
 thin-rust-error = { workspace = true, default-features = true }
-purrdf-model.workspace = true
-purrdf-toml.workspace = true
 # Fingerprints are BLAKE3 digests of normalised token streams, so a body's id is
 # the same on every host and every build.
 purrdf-hash = { workspace = true }

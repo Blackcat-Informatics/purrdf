@@ -18,7 +18,7 @@ use purrdf::gts::v2::state::{
         Verified,
     },
 };
-use purrdf::model::layout::Value;
+use purrdf_layout::Value;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

@@ -567,7 +567,7 @@ impl CsvwTermsConfig {
     }
 }
 
-purrdf_model::json_record!(CsvwTermsIdentityColumn as "struct CsvwTermsIdentityColumn" {
+purrdf_lex::json_record!(CsvwTermsIdentityColumn as "struct CsvwTermsIdentityColumn" {
     "name" => name: required,
     "titles" => titles: required,
     "datatype" => datatype: required,
@@ -578,7 +578,7 @@ const VALUE_MODE_KINDS: &[&str] = &["iri", "literal"];
 
 impl FromJson for CsvwTermsValueMode {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum CsvwTermsValueMode",
             "kind",
@@ -614,7 +614,7 @@ impl FromJson for CsvwTermsCardinality {
     /// `{"kind": "one"}` or `{"kind": "many", "separator": …}`; any other member
     /// is refused.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum CsvwTermsCardinality",
             "kind",
@@ -639,7 +639,7 @@ purrdf_lex::json_record!(impl ToJson for CsvwTermsCardinality => |item, fields| 
     }
 });
 
-purrdf_model::json_record!(CsvwTermsColumn as "struct CsvwTermsColumn" {
+purrdf_lex::json_record!(CsvwTermsColumn as "struct CsvwTermsColumn" {
     "name" => name: required,
     "titles" => titles: required,
     "predicate" => predicate: required,
@@ -648,7 +648,7 @@ purrdf_model::json_record!(CsvwTermsColumn as "struct CsvwTermsColumn" {
     "required" => required: required,
 });
 
-purrdf_model::json_record!(CsvwTermsTable as "struct CsvwTermsTable" {
+purrdf_lex::json_record!(CsvwTermsTable as "struct CsvwTermsTable" {
     "name" => name: required,
     "table_url" => table_url: required,
     "artifact_path" => artifact_path: required,
@@ -657,13 +657,13 @@ purrdf_model::json_record!(CsvwTermsTable as "struct CsvwTermsTable" {
     "columns" => columns: required,
 });
 
-purrdf_model::json_record!(CsvwTermsLimits as "struct CsvwTermsLimits" {
+purrdf_lex::json_record!(CsvwTermsLimits as "struct CsvwTermsLimits" {
     "max_rows" => rows: required,
     "max_values" => values: required,
     "max_values_per_cell" => values_per_cell: required,
 });
 
-purrdf_model::json_record!(impl FromJson for CsvwTermsConfig as "struct CsvwTermsConfig" {
+purrdf_lex::json_record!(impl FromJson for CsvwTermsConfig as "struct CsvwTermsConfig" {
     "csvw" => csvw: required,
     "metadata_path" => metadata_path: required::<String>,
     "graph_selection" => graph_selection: required,

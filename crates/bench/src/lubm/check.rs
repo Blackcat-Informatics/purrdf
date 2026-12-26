@@ -34,7 +34,7 @@ pub struct Acceptance {
     /// Q14's explicitly typed undergraduate students.
     pub q14: Vec<String>,
 }
-purrdf_model::json_record!(Acceptance as "native university graph acceptance" {
+purrdf_lex::json_record!(Acceptance as "native university graph acceptance" {
     "profile" => profile: required, "receipt_blake3" => receipt_blake3: required,
     "converted_blake3" => converted_blake3: required, "files" => files: required,
     "statements" => statements: required, "q1" => q1: required, "q14" => q14: required,
@@ -289,7 +289,7 @@ fn inventory(directory: &Path, expected: &BTreeSet<String>) -> Result<(), String
 /// Refuses an existing output and failed writes, flushes or synchronization.
 pub fn write_acceptance(path: &Path, acceptance: &Acceptance) -> std::io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let json = purrdf_model::json::record_string(acceptance)
+    let json = purrdf_lex::json::record::record_string(acceptance)
         .map_err(|error| thin_rust_error::io_error(std::io::ErrorKind::Other, error))?;
     file.write_all(json.as_bytes())
         .and_then(|()| file.write_all(b"\n"))

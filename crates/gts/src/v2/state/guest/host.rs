@@ -9,7 +9,7 @@ use super::super::{
 };
 use super::{Cost, Fuel, Grant, Staged};
 use crate::v2::working::{BYTE_STRING_LIMIT, MEMBER_LIMIT};
-use purrdf_model::layout::{StateImage, Value};
+use purrdf_layout::{StateImage, Value};
 
 /// One instance borrows the tentative image and the admitted release. The
 /// caller discards both the instance and its results on the first error.

@@ -139,12 +139,6 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
-        file: "crates/mime/src/ownership_tests.rs",
-        name: "ANALYSIS_WORK",
-        safety: Safety::NotCompiledIn,
-        reason: TEST_ONLY,
-    },
-    ThreadLocal {
         file: "crates/rdf-core/src/ir/segmented/query/changes/directory.rs",
         name: "BUILDS",
         safety: Safety::NotCompiledIn,

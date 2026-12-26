@@ -276,7 +276,7 @@ impl Release<'_> {
 // A bad value invalidates this judgment. Exhaustion and operational
 // errors stop the whole verification, including earlier positive rows.
 fn classify(error: Error) -> Result<Status, Error> {
-    use purrdf_model::layout::AccessError;
+    use purrdf_layout::AccessError;
     match error {
         Error::Invalid
         | Error::Mismatch

@@ -4526,7 +4526,7 @@ impl FromJson for ProfileJson {
     /// `headers` is carried as written, member order and repeats included, for the
     /// header check to read.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf::model::json::index(
+        let index = json::record::index(
             value,
             "an object",
             &[
@@ -4557,7 +4557,7 @@ struct CredentialJson {
     value: String,
 }
 
-purrdf::model::json_record!(impl FromJson for CredentialJson as "a credential object" {
+purrdf_lex::json_record!(impl FromJson for CredentialJson as "a credential object" {
     "header" => header: required,
     "value" => value: required,
 });

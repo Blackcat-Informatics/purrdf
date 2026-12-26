@@ -56,7 +56,7 @@ host process, or can modify the library after it is linked.
 
 | Boundary | Untrusted side | Enforced by | Governing contract |
 |---|---|---|---|
-| Document ingestion | Bytes of Turtle, TriG, N-Triples, N-Quads, RDF/XML, JSON-LD, YAML, JSON, TOML, Markdown and JSON Schema | Codec scanners with typed refusals; per-codec limit records for JSON-LD expansion, context, flattening, compaction and framing; nesting and string ceilings in the shared JSON reader | [Conformance corpora](CONFORMANCE.md) and each codec crate's README |
+| Document ingestion | Bytes of Turtle, TriG, N-Triples, N-Quads, RDF/XML, JSON-LD, YAML, JSON, Markdown and JSON Schema | Codec scanners with typed refusals; per-codec limit records for JSON-LD expansion, context, flattening, compaction and framing; nesting and string ceilings in the shared JSON reader | [Conformance corpora](CONFORMANCE.md) and each codec crate's README |
 | Query and update | SPARQL text and the data it ranges over | Caller-supplied governors: ceilings that decide an outcome and never an answer | [SPARQL governor profile](SPARQL-GOVERNOR-PROFILE.md) |
 | Remote effects | The response of a federated exchange | An injected transport; the evaluator charges and polls before dispatch and inspects the outcome on return | [SPARQL governor profile](SPARQL-GOVERNOR-PROFILE.md), section 8 |
 | GTS container | A GTS file or stream | Bounded read entry points with a finite read-limit record; strict envelope parsing; hash-chain verification | [`purrdf-gts` README](../crates/gts/README.md) |

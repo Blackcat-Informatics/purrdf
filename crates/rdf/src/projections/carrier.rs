@@ -309,7 +309,7 @@ impl ProjectionConfig {
     ///
     /// Returns a storage error if the configuration bytes cannot be retained.
     pub fn to_json(&self) -> Result<Vec<u8>, ProjectionError> {
-        Ok(purrdf_model::json::record_string(self)?.into_bytes())
+        Ok(purrdf_lex::json::record::record_string(self)?.into_bytes())
     }
 
     /// Profile carried by this configuration.
@@ -641,7 +641,7 @@ impl ToJson for LiftProfile {
 fn config_from_json(value: &Value) -> Result<ProjectionConfig, DecodeError> {
     let spellings: [&str; ProjectionProfile::ALL.len()] =
         std::array::from_fn(|i| ProjectionProfile::ALL[i].as_str());
-    let index = purrdf_model::json::index(
+    let index = purrdf_lex::json::record::index(
         value,
         "adjacently tagged enum ProjectionConfig",
         &["profile", "config"],

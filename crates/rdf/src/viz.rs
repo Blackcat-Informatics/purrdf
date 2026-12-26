@@ -730,7 +730,7 @@ pub fn project_dataset_json(dataset: &RdfDataset, spec: &VizSpec) -> Result<Stri
 }
 
 fn compact_json(value: &impl ToJson) -> Result<String, VizError> {
-    purrdf_model::json::record_string(value).map_err(VizError::Storage)
+    purrdf_lex::json::record::record_string(value).map_err(VizError::Storage)
 }
 
 #[derive(Debug, Clone)]

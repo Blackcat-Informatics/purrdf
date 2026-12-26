@@ -82,7 +82,7 @@ purrdf_lex::json_record!(impl ToJson for VizValueRef => |value, fields| {
 
 impl FromJson for VizValueRef {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut record) = purrdf_model::json::tagged(
+        let (tag, mut record) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum VizValueRef",
             "kind",
@@ -114,7 +114,7 @@ purrdf_lex::json_record!(impl ToJson for VizTermValue => |value, fields| {
 
 impl FromJson for VizTermValue {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut record) = purrdf_model::json::tagged(
+        let (tag, mut record) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum VizTermValue",
             "kind",
@@ -168,7 +168,7 @@ impl FromJson for VizRole {
             "annotatedStatement",
         ];
         let Some(name) = value.as_str() else {
-            let index = purrdf_model::json::index(value, "enum VizRole", &["custom"])?;
+            let index = purrdf_lex::json::record::index(value, "enum VizRole", &["custom"])?;
             let mut record = index.reader()?;
             let custom = record.required("custom")?;
             record.deny_unknown()?;
@@ -200,7 +200,8 @@ impl FromJson for VizGraphPolicy {
     /// `"all"`, or `{"include": [graph, …]}`.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
         let Some(name) = value.as_str() else {
-            let index = purrdf_model::json::index(value, "enum VizGraphPolicy", &["include"])?;
+            let index =
+                purrdf_lex::json::record::index(value, "enum VizGraphPolicy", &["include"])?;
             let mut record = index.reader()?;
             let include = record.required("include")?;
             record.deny_unknown()?;
@@ -226,7 +227,7 @@ purrdf_lex::json_record!(impl ToJson for VizRelation => |value, fields| {
 
 impl FromJson for VizRelation {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut record) = purrdf_model::json::tagged(
+        let (tag, mut record) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum VizRelation",
             "kind",
@@ -265,7 +266,7 @@ purrdf_lex::json_record!(impl ToJson for VizReferenceSite => |value, fields| {
 
 impl FromJson for VizReferenceSite {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut record) = purrdf_model::json::tagged(
+        let (tag, mut record) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum VizReferenceSite",
             "kind",
@@ -316,7 +317,7 @@ purrdf_lex::json_record!(impl ToJson for VizSemanticRef => |value, fields| {
 
 impl FromJson for VizSemanticRef {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut record) = purrdf_model::json::tagged(
+        let (tag, mut record) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum VizSemanticRef",
             "kind",
@@ -345,7 +346,7 @@ purrdf_lex::json_record!(impl ToJson for VizEndpoint => |value, fields| {
 
 impl FromJson for VizEndpoint {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut record) = purrdf_model::json::tagged(
+        let (tag, mut record) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum VizEndpoint",
             "kind",
@@ -377,7 +378,7 @@ purrdf_lex::json_record!(impl ToJson for VizSceneLabel => |label, fields| {
 
 impl FromJson for VizSceneLabel {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf_model::json::index(
+        let index = purrdf_lex::json::record::index(
             value,
             "struct VizSceneLabel",
             &["text", "full_text", "language", "direction"],
@@ -495,7 +496,7 @@ purrdf_lex::json_string_enum!(VizBadgeKind {
 
 purrdf_lex::json_string_enum!(VizSceneGroupKind { Legend => "legend" });
 
-purrdf_model::json_record!(VizDiagnostic as "struct VizDiagnostic" {
+purrdf_lex::json_record!(VizDiagnostic as "struct VizDiagnostic" {
     "id" => id: required,
     "code" => code: required,
     "message" => message: required,
@@ -503,17 +504,17 @@ purrdf_model::json_record!(VizDiagnostic as "struct VizDiagnostic" {
     "dialect" => dialect: required,
 });
 
-purrdf_model::json_record!(VizRoleRule as "struct VizRoleRule" {
+purrdf_lex::json_record!(VizRoleRule as "struct VizRoleRule" {
     "predicate_iri" => predicate_iri: required,
     "role" => role: required,
 });
 
-purrdf_model::json_record!(VizVocabularyMapping as "struct VizVocabularyMapping" {
+purrdf_lex::json_record!(VizVocabularyMapping as "struct VizVocabularyMapping" {
     "prefix" => prefix: required,
     "namespace" => namespace: required,
 });
 
-purrdf_model::json_record!(VizSpec as "struct VizSpec" {
+purrdf_lex::json_record!(VizSpec as "struct VizSpec" {
     "mode" => mode: required,
     "focus" => focus: optional,
     "role_rules" => role_rules: required,
@@ -525,14 +526,14 @@ purrdf_model::json_record!(VizSpec as "struct VizSpec" {
     "table_fields" => table_fields: required,
 });
 
-purrdf_model::json_record!(VizTerm as "struct VizTerm" {
+purrdf_lex::json_record!(VizTerm as "struct VizTerm" {
     "id" => id: required,
     "value" => value: required,
     "label" => label: required,
     "roles" => roles: required,
 });
 
-purrdf_model::json_record!(VizStatement as "struct VizStatement" {
+purrdf_lex::json_record!(VizStatement as "struct VizStatement" {
     "id" => id: required,
     "subject" => subject: required,
     "predicate" => predicate: required,
@@ -544,25 +545,25 @@ purrdf_model::json_record!(VizStatement as "struct VizStatement" {
     "roles" => roles: required,
 });
 
-purrdf_model::json_record!(VizAssertion as "struct VizAssertion" {
+purrdf_lex::json_record!(VizAssertion as "struct VizAssertion" {
     "id" => id: required,
     "statement" => statement: required,
     "graph" => graph: required,
 });
 
-purrdf_model::json_record!(VizReference as "struct VizReference" {
+purrdf_lex::json_record!(VizReference as "struct VizReference" {
     "id" => id: required,
     "statement" => statement: required,
     "site" => site: required,
 });
 
-purrdf_model::json_record!(VizGraph as "struct VizGraph" {
+purrdf_lex::json_record!(VizGraph as "struct VizGraph" {
     "id" => id: required,
     "term" => term: optional,
     "label" => label: required,
 });
 
-purrdf_model::json_record!(VizTableRow as "struct VizTableRow" {
+purrdf_lex::json_record!(VizTableRow as "struct VizTableRow" {
     "statement" => statement: required,
     "asserted_in" => asserted_in: required,
     "reifier_count" => reifier_count: required,
@@ -571,12 +572,12 @@ purrdf_model::json_record!(VizTableRow as "struct VizTableRow" {
     "depth" => depth: required,
 });
 
-purrdf_model::json_record!(VizTable as "struct VizTable" {
+purrdf_lex::json_record!(VizTable as "struct VizTable" {
     "fields" => fields: required,
     "rows" => rows: required,
 });
 
-purrdf_model::json_record!(VizProjection as "struct VizProjection" {
+purrdf_lex::json_record!(VizProjection as "struct VizProjection" {
     "terms" => terms: required,
     "statements" => statements: required,
     "assertions" => assertions: required,
@@ -587,7 +588,7 @@ purrdf_model::json_record!(VizProjection as "struct VizProjection" {
     "diagnostics" => diagnostics: required,
 });
 
-purrdf_model::json_record!(VizExport as "struct VizExport" {
+purrdf_lex::json_record!(VizExport as "struct VizExport" {
     "schema_version" => schema_version: required,
     "spec" => spec: required,
     "spec_hash" => spec_hash: required,
@@ -600,14 +601,14 @@ purrdf_model::json_record!(VizExport as "struct VizExport" {
     "diagnostics" => diagnostics: required,
 });
 
-purrdf_model::json_record!(VizElementIndexEntry as "struct VizElementIndexEntry" {
+purrdf_lex::json_record!(VizElementIndexEntry as "struct VizElementIndexEntry" {
     "element_id" => element_id: required,
     "scene_id" => scene_id: required,
     "bindings" => bindings: required,
     "kind" => kind: required,
 });
 
-purrdf_model::json_record!(VizScene as "struct VizScene" {
+purrdf_lex::json_record!(VizScene as "struct VizScene" {
     "schema_version" => schema_version: required,
     "mode" => mode: required,
     "nodes" => nodes: required,
@@ -617,7 +618,7 @@ purrdf_model::json_record!(VizScene as "struct VizScene" {
     "table" => table: optional,
 });
 
-purrdf_model::json_record!(VizSceneNode as "struct VizSceneNode" {
+purrdf_lex::json_record!(VizSceneNode as "struct VizSceneNode" {
     "id" => id: required,
     "bindings" => bindings: required,
     "kind" => kind: required,
@@ -627,7 +628,7 @@ purrdf_model::json_record!(VizSceneNode as "struct VizSceneNode" {
     "accessibility" => accessibility: required,
 });
 
-purrdf_model::json_record!(VizSceneEdge as "struct VizSceneEdge" {
+purrdf_lex::json_record!(VizSceneEdge as "struct VizSceneEdge" {
     "id" => id: required,
     "bindings" => bindings: required,
     "kind" => kind: required,
@@ -639,12 +640,12 @@ purrdf_model::json_record!(VizSceneEdge as "struct VizSceneEdge" {
     "accessibility" => accessibility: required,
 });
 
-purrdf_model::json_record!(VizPort as "struct VizPort" {
+purrdf_lex::json_record!(VizPort as "struct VizPort" {
     "id" => id: required,
     "kind" => kind: required,
 });
 
-purrdf_model::json_record!(VizEdgeAnchor as "struct VizEdgeAnchor" {
+purrdf_lex::json_record!(VizEdgeAnchor as "struct VizEdgeAnchor" {
     "id" => id: required,
     "bindings" => bindings: required,
     "label" => label: required,
@@ -652,48 +653,48 @@ purrdf_model::json_record!(VizEdgeAnchor as "struct VizEdgeAnchor" {
     "accessibility" => accessibility: required,
 });
 
-purrdf_model::json_record!(VizBadge as "struct VizBadge" {
+purrdf_lex::json_record!(VizBadge as "struct VizBadge" {
     "kind" => kind: required,
     "label" => label: required,
     "binding" => binding: optional,
 });
 
-purrdf_model::json_record!(VizAccessibility as "struct VizAccessibility" {
+purrdf_lex::json_record!(VizAccessibility as "struct VizAccessibility" {
     "title" => title: required,
     "description" => description: required,
 });
 
-purrdf_model::json_record!(VizSceneGroup as "struct VizSceneGroup" {
+purrdf_lex::json_record!(VizSceneGroup as "struct VizSceneGroup" {
     "id" => id: required,
     "kind" => kind: required,
     "label" => label: required,
     "members" => members: required,
 });
 
-purrdf_model::json_record!(VizLegendEntry as "struct VizLegendEntry" {
+purrdf_lex::json_record!(VizLegendEntry as "struct VizLegendEntry" {
     "id" => id: required,
     "symbol" => symbol: required,
     "label" => label: required,
 });
 
-purrdf_model::json_record!(VizSceneTable as "struct VizSceneTable" {
+purrdf_lex::json_record!(VizSceneTable as "struct VizSceneTable" {
     "fields" => fields: required,
     "rows" => rows: required,
 });
 
-purrdf_model::json_record!(VizSceneTableRow as "struct VizSceneTableRow" {
+purrdf_lex::json_record!(VizSceneTableRow as "struct VizSceneTableRow" {
     "id" => id: required,
     "binding" => binding: required,
     "cells" => cells: required,
 });
 
-purrdf_model::json_record!(VizSceneTableCell as "struct VizSceneTableCell" {
+purrdf_lex::json_record!(VizSceneTableCell as "struct VizSceneTableCell" {
     "field" => field: required,
     "text" => text: required,
     "bindings" => bindings: required,
 });
 
-purrdf_model::json_record!(VizLayoutOptions as "struct VizLayoutOptions" {
+purrdf_lex::json_record!(VizLayoutOptions as "struct VizLayoutOptions" {
     "margin" => margin: required,
     "rank_spacing" => rank_spacing: required,
     "node_spacing" => node_spacing: required,
@@ -703,34 +704,34 @@ purrdf_model::json_record!(VizLayoutOptions as "struct VizLayoutOptions" {
     "max_node_width" => max_node_width: required,
 });
 
-purrdf_model::json_record!(VizPoint as "struct VizPoint" {
+purrdf_lex::json_record!(VizPoint as "struct VizPoint" {
     "x" => x: required,
     "y" => y: required,
 });
 
-purrdf_model::json_record!(VizRect as "struct VizRect" {
+purrdf_lex::json_record!(VizRect as "struct VizRect" {
     "x" => x: required,
     "y" => y: required,
     "width" => width: required,
     "height" => height: required,
 });
 
-purrdf_model::json_record!(VizLayoutLabel as "struct VizLayoutLabel" {
+purrdf_lex::json_record!(VizLayoutLabel as "struct VizLayoutLabel" {
     "rect" => rect: required,
     "lines" => lines: required,
 });
 
-purrdf_model::json_record!(VizLayoutBadge as "struct VizLayoutBadge" {
+purrdf_lex::json_record!(VizLayoutBadge as "struct VizLayoutBadge" {
     "index" => index: required,
     "rect" => rect: required,
 });
 
-purrdf_model::json_record!(VizLayoutPort as "struct VizLayoutPort" {
+purrdf_lex::json_record!(VizLayoutPort as "struct VizLayoutPort" {
     "id" => id: required,
     "point" => point: required,
 });
 
-purrdf_model::json_record!(VizLayoutNode as "struct VizLayoutNode" {
+purrdf_lex::json_record!(VizLayoutNode as "struct VizLayoutNode" {
     "id" => id: required,
     "rect" => rect: required,
     "label" => label: required,
@@ -740,14 +741,14 @@ purrdf_model::json_record!(VizLayoutNode as "struct VizLayoutNode" {
     "rank" => rank: required,
 });
 
-purrdf_model::json_record!(VizLayoutAnchor as "struct VizLayoutAnchor" {
+purrdf_lex::json_record!(VizLayoutAnchor as "struct VizLayoutAnchor" {
     "id" => id: required,
     "rect" => rect: required,
     "label" => label: required,
     "badges" => badges: required,
 });
 
-purrdf_model::json_record!(VizLayoutEdge as "struct VizLayoutEdge" {
+purrdf_lex::json_record!(VizLayoutEdge as "struct VizLayoutEdge" {
     "id" => id: required,
     "points" => points: required,
     "label" => label: required,
@@ -755,24 +756,24 @@ purrdf_model::json_record!(VizLayoutEdge as "struct VizLayoutEdge" {
     "anchor" => anchor: optional,
 });
 
-purrdf_model::json_record!(VizLayoutTableCell as "struct VizLayoutTableCell" {
+purrdf_lex::json_record!(VizLayoutTableCell as "struct VizLayoutTableCell" {
     "row" => row: required,
     "column" => column: required,
     "rect" => rect: required,
     "label" => label: required,
 });
 
-purrdf_model::json_record!(VizLayoutTable as "struct VizLayoutTable" {
+purrdf_lex::json_record!(VizLayoutTable as "struct VizLayoutTable" {
     "rect" => rect: required,
     "cells" => cells: required,
 });
 
-purrdf_model::json_record!(VizLayoutLegendEntry as "struct VizLayoutLegendEntry" {
+purrdf_lex::json_record!(VizLayoutLegendEntry as "struct VizLayoutLegendEntry" {
     "id" => id: required,
     "rect" => rect: required,
 });
 
-purrdf_model::json_record!(VizLayout as "struct VizLayout" {
+purrdf_lex::json_record!(VizLayout as "struct VizLayout" {
     "schema_version" => schema_version: required,
     "mode" => mode: required,
     "width" => width: required,
@@ -783,18 +784,18 @@ purrdf_model::json_record!(VizLayout as "struct VizLayout" {
     "legend" => legend: required,
 });
 
-purrdf_model::json_record!(VizSvgOptions as "struct VizSvgOptions" {
+purrdf_lex::json_record!(VizSvgOptions as "struct VizSvgOptions" {
     "embed_metadata" => embed_metadata: required,
     "include_styles" => include_styles: required,
     "title" => title: required,
 });
 
-purrdf_model::json_record!(VizRenderOptions as "struct VizRenderOptions" {
+purrdf_lex::json_record!(VizRenderOptions as "struct VizRenderOptions" {
     "layout" => layout: required,
     "svg" => svg: required,
 });
 
-purrdf_model::json_record!(VizSvgDocument as "struct VizSvgDocument" {
+purrdf_lex::json_record!(VizSvgDocument as "struct VizSvgDocument" {
     "svg" => svg: required,
     "export" => export: required,
 });

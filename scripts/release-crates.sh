@@ -49,8 +49,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-par
   purrdf-lex
   purrdf-xsd
-  purrdf-model-derive
-  purrdf-model
+  purrdf-layout
   purrdf-events
   purrdf-iri
   purrdf-cdt
@@ -74,12 +73,6 @@ PURRDF_RELEASE_CRATES=(
   purrdf-retrieval
   purrdf-rdf
   purrdf-conformance-kit
-  purrdf-markdown
-  purrdf-mime
-  purrdf-org
-  purrdf-json
-  purrdf-toml
-  purrdf-yaml
   purrdf-slice
   purrdf-shapes
   purrdf-geo
@@ -111,4 +104,6 @@ PURRDF_RELEASE_CRATES=(
 # refuses any entry that has a record, by name.
 
 # shellcheck disable=SC2034  # consumed by the sourcing script.
-PURRDF_UNBOOTSTRAPPED_CRATES=()
+PURRDF_UNBOOTSTRAPPED_CRATES=(
+  purrdf-layout
+)

@@ -31,8 +31,6 @@
 - **`pack` to `pack` is a verified byte passthrough** with no decode and re-encode.
 - A pack on stdin is read into a buffer and verified the same way, so it costs one
   owned buffer.
-- `yaml-source` export uses the existing streamed serializer, with a separate 64 KiB
-  staging window.
 - Output is byte-deterministic, and the same engine hashing and interning apply as in
   the library.
 
@@ -99,8 +97,6 @@
 - Set `--max-answers`, `--max-intermediate-cells` and `--max-scratch-bytes` on queries
   over large data.
 - Avoid `--entailment` on large inputs: the closure is materialized in memory.
-- There is no promise of a total output-byte or combined process-memory ceiling for
-  `yaml-source`; its profile `bounds` select phase ceilings.
 
 ## Trade-offs
 

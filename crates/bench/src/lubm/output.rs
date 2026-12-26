@@ -16,7 +16,7 @@ pub struct FileReceipt {
     /// BLAKE3-256 in lowercase base16.
     pub blake3: String,
 }
-purrdf_model::json_record!(FileReceipt as "native department receipt" { "name" => name: required, "bytes" => bytes: required, "blake3" => blake3: required });
+purrdf_lex::json_record!(FileReceipt as "native department receipt" { "name" => name: required, "bytes" => bytes: required, "blake3" => blake3: required });
 
 /// Complete generation byte identity. Graph acceptance is independently checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub struct Receipt {
     /// Sorted actual payload identities.
     pub files: Vec<FileReceipt>,
 }
-purrdf_model::json_record!(Receipt as "native university receipt" {
+purrdf_lex::json_record!(Receipt as "native university receipt" {
     "profile" => profile: required, "seed" => seed: required, "index" => index: required,
     "universities" => universities: required, "ontology" => ontology: required,
     "document_base" => document_base: required, "files" => files: required,
@@ -109,7 +109,7 @@ pub fn generate_directory(spec: &Spec, output: &Path) -> io::Result<Receipt> {
         .write(true)
         .create_new(true)
         .open(&pending)?;
-    let json = purrdf_model::json::record_string(&receipt)
+    let json = purrdf_lex::json::record::record_string(&receipt)
         .map_err(|cause| thin_rust_error::io_error(io::ErrorKind::Other, cause))?;
     file.write_all(json.as_bytes())?;
     file.write_all(b"\n")?;

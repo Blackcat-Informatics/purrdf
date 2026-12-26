@@ -249,14 +249,14 @@ pub enum Error {
     /// Insufficient storage for an admitted operation.
     Allocation(TryReserveError),
     /// The model rejected the physical field table.
-    Layout(purrdf_model::layout::LayoutError),
+    Layout(purrdf_layout::LayoutError),
     /// The model refused the state image or typed access.
-    Access(purrdf_model::layout::AccessError),
+    Access(purrdf_layout::AccessError),
 }
 
 thin_rust_error::variant_from!(Error {
     Wire(WireError),Storage(io::Error),Allocation(TryReserveError),
-    Layout(purrdf_model::layout::LayoutError),Access(purrdf_model::layout::AccessError)
+    Layout(purrdf_layout::LayoutError),Access(purrdf_layout::AccessError)
 });
 
 fn unopened(file: &crate::v2::UnopenedFile<'_>) -> Error {

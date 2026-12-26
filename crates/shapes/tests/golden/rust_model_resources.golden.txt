@@ -1,48 +1,48 @@
 /// RDF resource mapped to "https://example.org/Book".
-#[derive(::purrdf::model::Model)]
-#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]
+#[derive(::example_value::Model)]
+#[model(crate = ::example_value, resource = ::example_rdf::resource)]
 pub struct ModelBook {
     /// Native predicate "https://example.org/author".
-    pub field_author: ::purrdf::resource::ResourceRef<ModelPerson>,
+    pub field_author: ::example_rdf::resource::ResourceRef<ModelPerson>,
     /// Native predicate "https://example.org/limit".
-    pub field_limit: Option<::purrdf::resource::ModelLiteral<u128>>,
+    pub field_limit: Option<::example_rdf::resource::ModelLiteral<u128>>,
     /// Native predicate "https://example.org/note-label".
-    pub field_note_label: Option<::purrdf::resource::NativeTerm>,
+    pub field_note_label: Option<::example_rdf::resource::NativeTerm>,
     /// Native predicate "https://example.org/note_label".
-    pub field_note_label_2: Vec<::purrdf::resource::NativeTerm>,
+    pub field_note_label_2: Vec<::example_rdf::resource::NativeTerm>,
     /// Native predicate "https://example.org/rank".
-    pub field_rank: ::purrdf::resource::ModelLiteral<i128>,
+    pub field_rank: ::example_rdf::resource::ModelLiteral<i128>,
 }
 impl ModelBook {
     /// Native resource mapping.
     /// # Errors
     /// Propagates mapping validation.
-    pub fn mapping() -> Result<::purrdf::resource::Mapping<'static>, ::purrdf::resource::Fault> {
-        const FIELDS: &[::purrdf::resource::Field<'static>] = &[
-            ::purrdf::resource::Field { name: "field_author", predicate: "https://example.org/author", cardinality: ::purrdf::resource::Cardinality::Scalar, value: ::purrdf::resource::ValueKind::Reference { class: "https://example.org/Person" } },
-            ::purrdf::resource::Field::literal::<u128>("field_limit", "https://example.org/limit", ::purrdf::resource::Cardinality::Optional, ::purrdf::xsd::XsdDatatype::NonNegativeInteger),
-            ::purrdf::resource::Field { name: "field_note_label", predicate: "https://example.org/note-label", cardinality: ::purrdf::resource::Cardinality::Optional, value: ::purrdf::resource::ValueKind::Native },
-            ::purrdf::resource::Field { name: "field_note_label_2", predicate: "https://example.org/note_label", cardinality: ::purrdf::resource::Cardinality::Set, value: ::purrdf::resource::ValueKind::Native },
-            ::purrdf::resource::Field::literal::<i128>("field_rank", "https://example.org/rank", ::purrdf::resource::Cardinality::Scalar, ::purrdf::xsd::XsdDatatype::Integer),
+    pub fn mapping() -> Result<::example_rdf::resource::Mapping<'static>, ::example_rdf::resource::Fault> {
+        const FIELDS: &[::example_rdf::resource::Field<'static>] = &[
+            ::example_rdf::resource::Field { name: "field_author", predicate: "https://example.org/author", cardinality: ::example_rdf::resource::Cardinality::Scalar, value: ::example_rdf::resource::ValueKind::Reference { class: "https://example.org/Person" } },
+            ::example_rdf::resource::Field::literal::<u128>("field_limit", "https://example.org/limit", ::example_rdf::resource::Cardinality::Optional, ::example_xsd::XsdDatatype::NonNegativeInteger),
+            ::example_rdf::resource::Field { name: "field_note_label", predicate: "https://example.org/note-label", cardinality: ::example_rdf::resource::Cardinality::Optional, value: ::example_rdf::resource::ValueKind::Native },
+            ::example_rdf::resource::Field { name: "field_note_label_2", predicate: "https://example.org/note_label", cardinality: ::example_rdf::resource::Cardinality::Set, value: ::example_rdf::resource::ValueKind::Native },
+            ::example_rdf::resource::Field::literal::<i128>("field_rank", "https://example.org/rank", ::example_rdf::resource::Cardinality::Scalar, ::example_xsd::XsdDatatype::Integer),
         ];
-        ::purrdf::resource::Mapping::new("https://example.org/Book", FIELDS)
+        ::example_rdf::resource::Mapping::new("https://example.org/Book", FIELDS)
     }
 }
 /// RDF resource mapped to "https://example.org/Person".
-#[derive(::purrdf::model::Model)]
-#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]
+#[derive(::example_value::Model)]
+#[model(crate = ::example_value, resource = ::example_rdf::resource)]
 pub struct ModelPerson {
     /// Native predicate "https://example.org/name".
-    pub field_name: Option<::purrdf::resource::ModelLiteral<String>>,
+    pub field_name: Option<::example_rdf::resource::ModelLiteral<String>>,
 }
 impl ModelPerson {
     /// Native resource mapping.
     /// # Errors
     /// Propagates mapping validation.
-    pub fn mapping() -> Result<::purrdf::resource::Mapping<'static>, ::purrdf::resource::Fault> {
-        const FIELDS: &[::purrdf::resource::Field<'static>] = &[
-            ::purrdf::resource::Field::literal::<String>("field_name", "https://example.org/name", ::purrdf::resource::Cardinality::Optional, ::purrdf::xsd::XsdDatatype::String),
+    pub fn mapping() -> Result<::example_rdf::resource::Mapping<'static>, ::example_rdf::resource::Fault> {
+        const FIELDS: &[::example_rdf::resource::Field<'static>] = &[
+            ::example_rdf::resource::Field::literal::<String>("field_name", "https://example.org/name", ::example_rdf::resource::Cardinality::Optional, ::example_xsd::XsdDatatype::String),
         ];
-        ::purrdf::resource::Mapping::new("https://example.org/Person", FIELDS)
+        ::example_rdf::resource::Mapping::new("https://example.org/Person", FIELDS)
     }
 }

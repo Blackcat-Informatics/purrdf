@@ -33,6 +33,15 @@ Project commitments:
 * **Subsume, extend, enhance.** If something we depend on is substandard or
   holds us back, take over its job, extend it, then improve it well past the
   original.
+* **Code with another home moves there.** Code whose home is another project
+  moves to that project, and PurRDF keeps no copy, shim or re-export of it.
+  PurRDF keeps a thin entry only where a user of an RDF 1.2 library expects
+  the function, such as SHACL and ShEx validation or RDF and RDFS entailment.
+  General-purpose parts get no entry: digests and ciphers, the argument
+  parser, the allocation probe, error inspection, the typed model, the
+  document crates and Datalog. An entry sits in a crate above the crates the
+  other project builds on and is published after that project, so no
+  dependency cycle forms.
 * **Low optionality, hard failures.** The build has no optional components,
   conditional imports or optional packages, and nothing swallows an error. Fail
   early with an actionable message. This is a rule about the build and its
@@ -201,10 +210,11 @@ holds the detail):
 | `purrdf-slice` | Slice catalog, artifacts, ownership analysis |
 | `purrdf-geo`, `purrdf-geo-kernel` | Geographic functions over an exact geometry and geodesy kernel |
 | `purrdf-text`, `purrdf-retrieval` | Full-text search with exact BM25; ranked retrieval plans and fusion |
-| `purrdf-json`, `purrdf-toml`, `purrdf-markdown`, `purrdf-org`, `purrdf-mime`, `purrdf-jsonschema`, `purrdf-glob` | Lossless document covers and validators, each under its shipped specification |
+| `purrdf-jsonschema`, `purrdf-glob` | JSON Schema validation; glob patterns |
+| `purrdf-layout` | Fixed-width state layouts: declarations, compiled images and their schema and physical identities |
 | `purrdf-validate` | The string boundary every language binding and host routes through |
 | `purrdf-hash` | The root of the crate graph: digests, the fixed-key table hasher, shared small kernels |
-| `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, escapers, Unicode normalization |
+| `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, JSON record codecs, escapers, Unicode normalization |
 | `purrdf-regex` | Unicode regular expressions, Boolean search, ordered captures and replacement |
 | `purrdf-iri`, `purrdf-xsd`, `purrdf-events`, `purrdf-cdt` | IRIs and W3C vocabulary terms; XSD values and exact arithmetic; the event protocol; composite datatypes |
 | `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519`, `purrdf-aes` | Native DEFLATE and gzip; Zstandard; Ed25519; AES-256-GCM and AES-256-GCM-SIV |

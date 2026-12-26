@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-aes"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-ed25519",
  "purrdf-hash",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-cdt"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-events",
  "purrdf-iri",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-core"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-cdt",
  "purrdf-deflate",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-deflate"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "thin-rust-error",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-ed25519"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "thin-rust-error",
@@ -123,14 +123,14 @@ dependencies = [
 
 [[package]]
 name = "purrdf-events"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-gts"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-aes",
  "purrdf-core",
@@ -139,8 +139,8 @@ dependencies = [
  "purrdf-events",
  "purrdf-hash",
  "purrdf-iri",
+ "purrdf-layout",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-par",
  "purrdf-xsd",
  "purrdf-zstd",
@@ -157,55 +157,47 @@ dependencies = [
 
 [[package]]
 name = "purrdf-hash"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-iri"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-lex",
  "thin-rust-error",
 ]
 
 [[package]]
-name = "purrdf-lex"
-version = "5.1.3"
-dependencies = [
- "purrdf-hash",
- "thin-rust-error",
-]
-
-[[package]]
-name = "purrdf-model"
-version = "5.1.3"
+name = "purrdf-layout"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
- "purrdf-model-derive",
  "purrdf-xsd",
  "thin-rust-error",
 ]
 
 [[package]]
-name = "purrdf-model-derive"
-version = "5.1.3"
+name = "purrdf-lex"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-par"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-regex"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "thin-rust-error",
@@ -213,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-stack"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "libc",
  "thin-rust-error",
@@ -222,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-xsd"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
@@ -231,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-zstd"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "thin-rust-error",

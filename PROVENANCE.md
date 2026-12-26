@@ -41,13 +41,9 @@ identify the dated RDF and SPARQL grammars, peer release archives, adapters,
 fixture inputs and observed outputs. Strict canonical N-Quads follows the
 [RDFC-1.0 Recommendation](https://www.w3.org/TR/2024/REC-rdf-canon-20240521/#canonical-quads).
 
-The [Org syntax reference](https://orgmode.org/worg/org-syntax.html)
-defines the heading and planning forms used by the
-[Org carrier](crates/org/SPEC.md). The drawer-name character set, the tag
-class and the heading, planning, list and directive classification table of
-that carrier were read from GNU Emacs 32.0.50 with Org 9.8.13: the drawer
-set from the word syntax of `org-drawer-regexp`, the tag class from
-`org-tag-re`, and the table from Org's element parser.
+The [TOML 1.1.0 specification](https://toml.io/en/v1.1.0) defines the
+grammar, escapes, date and time forms and table rules that the
+[census TOML reader](crates/helper-census/src/toml.rs) checks.
 
 The Cargo advisory workflow uses the
 [cargo-deny advisory check](https://embarkstudios.github.io/cargo-deny/checks/advisories/index.html)

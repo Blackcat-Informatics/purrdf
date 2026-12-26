@@ -353,7 +353,7 @@ impl RequestTerm {
         body: &Value,
         names: &'static [&'static str; N],
     ) -> Decoded<Self> {
-        let index = purrdf_model::json::index(body, "an object", names)?;
+        let index = json::record::index(body, "an object", names)?;
         let fields = &mut index.reader()?;
         Ok(match name {
             "Lexical" => Self::Lexical {
@@ -453,8 +453,7 @@ impl RetrievalRequest {
     /// [`PlanError::InvalidJson`] for a shape error, and a term's own refusal
     /// otherwise.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let index =
-            purrdf_model::json::index(value, "an object", &["terms", "bound", "constraints"])?;
+        let index = json::record::index(value, "an object", &["terms", "bound", "constraints"])?;
         let mut fields = index.reader()?;
         Ok(Self {
             terms: fields
@@ -487,7 +486,7 @@ impl ProducerBinding {
     /// [`PlanError::InvalidJson`] for a shape error, [`PlanError::InvalidIri`]
     /// for a stratum that is not an IRI.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let index = purrdf_model::json::index(
+        let index = json::record::index(
             value,
             "an object",
             &["producer", "stratum", "request_terms"],
@@ -562,7 +561,7 @@ impl ProducerDecision {
             } else {
                 &["producer", "reason"]
             };
-            let index = purrdf_model::json::index(content(name, body)?, "an object", names)?;
+            let index = json::record::index(content(name, body)?, "an object", names)?;
             let mut fields = index.reader()?;
             let producer = fields.required("producer")?;
             Ok(if name == "Selected" {
@@ -630,7 +629,7 @@ impl UnservedTerm {
     ///
     /// [`PlanError::InvalidJson`] for a shape error.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let index = purrdf_model::json::index(value, "an object", &["request_term", "reason"])?;
+        let index = json::record::index(value, "an object", &["request_term", "reason"])?;
         let mut fields = index.reader()?;
         Ok(Self {
             request_term: fields.required("request_term")?,
@@ -658,7 +657,7 @@ impl DepthInputs {
     ///
     /// [`PlanError::InvalidJson`] for a shape error.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let index = purrdf_model::json::index(
+        let index = json::record::index(
             value,
             "an object",
             &[
@@ -698,7 +697,7 @@ impl StatisticsEntry {
     ///
     /// [`PlanError::InvalidJson`] for a shape error.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let index = purrdf_model::json::index(
+        let index = json::record::index(
             value,
             "an object",
             &[
@@ -757,8 +756,7 @@ impl StatisticsSnapshot {
     /// [`PlanError::DuplicateStatisticsSubject`] when two entries name one
     /// subject.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let index =
-            purrdf_model::json::index(value, "an object", &["source", "revision", "entries"])?;
+        let index = json::record::index(value, "an object", &["source", "revision", "entries"])?;
         let mut fields = index.reader()?;
         Ok(Self {
             source: fields.required("source")?,
@@ -867,7 +865,7 @@ impl Plan {
     /// [`PlanError::DuplicateStatisticsSubject`] for a statistics subject named
     /// twice.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let index = purrdf_model::json::index(
+        let index = json::record::index(
             value,
             "an object",
             &[

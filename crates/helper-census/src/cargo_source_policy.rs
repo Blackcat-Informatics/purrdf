@@ -9,16 +9,15 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::toml::{self, Value as Toml};
 use purrdf_lex::json::{self, Value};
-use purrdf_toml::{Kind, Node, Profile, Scalar, SourceDocument};
 use thin_rust_error::StructuredError;
 
 #[derive(Debug)]
 pub(crate) enum Error {
     Usage,
     Read(PathBuf, io::Error),
-    Profile(purrdf_toml::TomlError),
-    Toml(PathBuf, purrdf_toml::TomlError),
+    Toml(PathBuf, toml::Error),
     Json(PathBuf, json::Error),
     Invalid(PathBuf, &'static str),
     FuzzGraph(PathBuf, crate::cargo_fuzz_policy::Error),
@@ -37,7 +36,6 @@ impl fmt::Display for Error {
                 "expected --cargo-source-policy ROOT CONSUMER [CARGO_HOME ROOT_JSON CONSUMER_JSON]"
             ),
             Self::Read(path, cause) => write!(output, "{}: {cause}", path.display()),
-            Self::Profile(cause) => write!(output, "Cargo TOML parser profile: {cause}"),
             Self::Toml(path, cause) => write!(output, "Cargo config {}: {cause}", path.display()),
             Self::Json(path, cause) => write!(output, "Cargo metadata {}: {cause}", path.display()),
             Self::Invalid(path, reason) => write!(output, "{}: {reason}", path.display()),
@@ -60,7 +58,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Read(_, cause) => Some(cause),
-            Self::Profile(cause) | Self::Toml(_, cause) => Some(cause),
+            Self::Toml(_, cause) => Some(cause),
             Self::Json(_, cause) => Some(cause),
             Self::FuzzGraph(_, cause) => Some(cause),
             _ => None,
@@ -75,7 +73,6 @@ impl StructuredError for Error {
             "path" => Bytes(path.as_os_str().as_encoded_bytes()),
             "cause" => Cause(cause),
         },
-        Profile(cause) => "cargo-source-config-profile" { "cause" => Cause(cause) },
         Toml(path, cause) => "cargo-source-config" {
             "path" => Bytes(path.as_os_str().as_encoded_bytes()),
             "cause" => Cause(cause),
@@ -148,7 +145,6 @@ fn contain(root: &Path, path: &Path, resolved: PathBuf, kind: &'static str) -> R
 }
 
 fn check_configs(root: &Path, consumer: &Path) -> Result<()> {
-    let profile = Profile::standard().map_err(Error::Profile)?;
     for directory in consumer
         .ancestors()
         .take_while(|path| path.starts_with(root))
@@ -159,7 +155,7 @@ fn check_configs(root: &Path, consumer: &Path) -> Result<()> {
                 .try_exists()
                 .map_err(|cause| Error::Read(path.clone(), cause))?
             {
-                check_config_tree(root, path, &profile)?;
+                check_config_tree(root, path)?;
             }
         }
     }
@@ -171,7 +167,7 @@ enum Visit {
     Leave(PathBuf),
 }
 
-fn check_config_tree(root: &Path, path: PathBuf, profile: &Profile) -> Result<()> {
+fn check_config_tree(root: &Path, path: PathBuf) -> Result<()> {
     let mut active = BTreeSet::new();
     let mut pending = vec![Visit::Read {
         path,
@@ -192,7 +188,7 @@ fn check_config_tree(root: &Path, path: PathBuf, profile: &Profile) -> Result<()
             return Err(Error::Invalid(path, "Cargo config include cycle"));
         }
         pending.push(Visit::Leave(resolved.clone()));
-        read_includes(&path, &resolved, profile, &mut pending)?;
+        read_includes(&path, &resolved, &mut pending)?;
     }
     Ok(())
 }
@@ -220,49 +216,34 @@ fn config_path(root: &Path, path: &Path, optional: bool) -> Result<Option<PathBu
     }
 }
 
-fn read_includes(
-    path: &Path,
-    resolved: &Path,
-    profile: &Profile,
-    pending: &mut Vec<Visit>,
-) -> Result<()> {
+fn read_includes(path: &Path, resolved: &Path, pending: &mut Vec<Visit>) -> Result<()> {
     if !resolved.is_file() {
         return Err(Error::Invalid(
             path.to_owned(),
             "Cargo config include must be a regular file",
         ));
     }
-    let bytes = fs::read(resolved).map_err(|cause| Error::Read(path.to_owned(), cause))?;
-    let document = purrdf_toml::analyze(
-        SourceDocument {
-            id: "urn:example:cargo-config",
-            bytes: &bytes,
-        },
-        profile,
-    )
-    .map_err(|cause| Error::Toml(path.to_owned(), cause))?;
-    let nodes = document.nodes();
-    let Some(include) = child(nodes, &nodes[0], "include") else {
+    let text = fs::read_to_string(resolved).map_err(|cause| Error::Read(path.to_owned(), cause))?;
+    let document =
+        toml::parse_manifest(&text).map_err(|cause| Error::Toml(path.to_owned(), cause))?;
+    let Some(include) = document.get("include") else {
         return Ok(());
     };
     let invalid = || Error::Invalid(path.to_owned(), "invalid Cargo config include");
-    if !matches!(include.kind, Kind::Array | Kind::ArrayOfTables) {
+    let Toml::Array(entries) = include else {
         return Err(invalid());
-    }
+    };
     let parent = path.parent().ok_or_else(invalid)?;
-    for &index in include.children.iter().rev() {
-        let entry = &nodes[index];
-        let (name, optional) = match &entry.kind {
-            Kind::Scalar(Scalar::String(name)) => (name, false),
-            Kind::Table(_) => {
-                let Some(Kind::Scalar(Scalar::String(name))) =
-                    child(nodes, entry, "path").map(|node| &node.kind)
-                else {
+    for entry in entries.iter().rev() {
+        let (name, optional) = match entry {
+            Toml::Str(name) => (name, false),
+            Toml::Table(fields) => {
+                let Some(Toml::Str(name)) = fields.get("path") else {
                     return Err(invalid());
                 };
-                let optional = match child(nodes, entry, "optional").map(|node| &node.kind) {
+                let optional = match fields.get("optional") {
                     None => false,
-                    Some(Kind::Scalar(Scalar::Boolean(value))) => *value,
+                    Some(Toml::Bool(value)) => *value,
                     _ => return Err(invalid()),
                 };
                 (name, optional)
@@ -275,14 +256,6 @@ fn read_includes(
         });
     }
     Ok(())
-}
-
-fn child<'a>(nodes: &'a [Node], parent: &Node, key: &str) -> Option<&'a Node> {
-    parent
-        .children
-        .iter()
-        .map(|&index| &nodes[index])
-        .find(|node| node.key.as_ref().is_some_and(|name| name.decoded == key))
 }
 
 fn check_graph(root: &Path, expected: &Path, cargo_home: &Path, metadata: &Path) -> Result<()> {
