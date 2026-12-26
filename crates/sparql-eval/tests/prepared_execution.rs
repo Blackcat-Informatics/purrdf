@@ -328,7 +328,7 @@ fn every_exists_of_a_reused_execution_answers_for_its_own_body() {
                 &QueryOptions::EMPTY,
             )
             .expect("prepare");
-        let answers: Vec<bool> = (0..4)
+        let rows: Vec<usize> = (0..4)
             .map(|subject| {
                 execution.bind(0, iri(subject)).expect("bind");
                 engine
@@ -336,12 +336,12 @@ fn every_exists_of_a_reused_execution_answers_for_its_own_body() {
                         let InternedOutcome::Solutions(solutions) = outcome else {
                             panic!("expected solutions");
                         };
-                        solutions.len() == 1
+                        solutions.len()
                     })
                     .expect("execute")
             })
             .collect();
-        assert_eq!(answers, [expected; 4], "{body}");
+        assert_eq!(rows, [usize::from(expected); 4], "{body}");
     }
 }
 
