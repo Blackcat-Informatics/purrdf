@@ -24,6 +24,17 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `purrdf_core::loss::conversion` names the thirteen codes with their notes.
   No existing row, code or public item changes.
 
+### Changed
+
+- Canonical labelling of a dataset view allocates less. It reserves each
+  output line at its final length, reuses one token buffer and one leaf buffer
+  while it lowers lines, stores a carried graph term once and moves
+  certificates into the result. Labelling a view of 51,153 quads takes 325,419
+  allocations when a few components hold most lines and 1,569,423 when 17,051
+  small components hold them. Lines, digests, labels, placements, certificates,
+  errors, admitted bytes and credit debits are unchanged, and no public
+  signature changes.
+
 ### Fixed
 
 - A `FILTER`, `BIND`, `OPTIONAL`, `GROUP BY` or `UNION` inside `GRAPH ?g`
