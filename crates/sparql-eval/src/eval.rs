@@ -3590,10 +3590,12 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         // per-run memo preserves one preparation per body and dies on failure.
         //
         // A body the plan does not keep, because its values change between runs, is kept
-        // by the per-run memo too. Every preparation reached outside a substituted
-        // window therefore lives as long as this context, which the address keys of
-        // the answer caches require: they name nodes inside the preparation, and a freed
-        // one's address could be handed to the next body's.
+        // by the per-run memo too. Within one evaluation, every preparation reached
+        // outside a substituted window therefore lives as long as the answer caches,
+        // which their address keys require: they name nodes inside the preparation, and a
+        // freed one's address could be handed to the next body's. The engine builds one
+        // context for each evaluation; a caller that evaluates twice with one context
+        // and two plans does not have this guarantee for the first plan's bodies.
         if !self.may_have_evidence()
             && !self.growth.is_bounded()
             && let Some(plan) = self.plan.as_ref()
