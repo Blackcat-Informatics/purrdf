@@ -174,7 +174,10 @@ dual-licensing reservation to extend to your contribution, you agree to license 
 Blackcat Informatics® Inc. under terms that permit relicensing, including under
 proprietary terms. A Contributor License Agreement (CLA) may be required before
 substantial contributions are merged. See [`LICENSING.md`](./LICENSING.md) for the
-full licensing scheme.
+full licensing scheme, and
+[`docs/CONTRIBUTOR-AGREEMENTS.md`](./docs/CONTRIBUTOR-AGREEMENTS.md) for the
+agreement text, the record of its acceptance and the commit from which a review
+of provenance starts.
 
 ## Conduct
 

@@ -98,7 +98,9 @@ simply not narrated here:
   and both explicit native XPath laws, including cold native calls and reused
   validator products with current finite limits.
 - `crates/sparql-eval/benches/query_eval.rs` — end-to-end SPARQL SELECT
-  evaluation over synthetic datasets.
+  evaluation over synthetic datasets. Its `annotation_filter` group joins the
+  claims of one source to an annotation value under a `FILTER`, at two claim
+  counts with the same number of matching rows.
 - `crates/sparql-eval/benches/governed_eval.rs` — governor costs and fixed-length
   paths versus explicit triple expansion over typed-endpoint chains, including
   planning and execution with cold join-order caches.
