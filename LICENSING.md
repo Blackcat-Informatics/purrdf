@@ -291,7 +291,9 @@ extend to contributed material, contributors agree to license their
 contributions to Blackcat Informatics® Inc. under terms that permit
 relicensing, including under proprietary terms. A Contributor License
 Agreement may be required before substantial contributions are merged. See
-[`CONTRIBUTING.md`](./CONTRIBUTING.md) for details.
+[`CONTRIBUTING.md`](./CONTRIBUTING.md) for details, and
+[`docs/CONTRIBUTOR-AGREEMENTS.md`](./docs/CONTRIBUTOR-AGREEMENTS.md) for the
+agreement text and the record of its acceptance.
 
 ## Copyright notice
 
