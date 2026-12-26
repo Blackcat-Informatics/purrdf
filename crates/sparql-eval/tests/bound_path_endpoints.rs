@@ -191,12 +191,9 @@ fn a_broad_driver_costs_no_more_than_the_whole_relation() {
         assert_eq!(rows(dataset, &bound), rows(dataset, &whole), "{bound}");
         let (bound_fuel, _) = fuel(dataset, &bound);
         let (whole_fuel, _) = fuel(dataset, &whole);
-        // An abandoned backward walk may add its allowance: an eighth of the quads, or
-        // for a single end five times the quads.
-        let quads = u64::try_from(dataset.quad_count()).unwrap();
-        let single = body == "VALUES ?x { ex:end }";
+        // A backward walk that is given up charges the query nothing.
         assert!(
-            bound_fuel <= whole_fuel + if single { 5 * quads } else { quads / 8 },
+            bound_fuel <= whole_fuel,
             "{bound}: {bound_fuel} fuel, {whole_fuel} for the whole relation"
         );
     }
@@ -307,7 +304,6 @@ fn a_single_end_is_walked_backward_over_the_whole_dataset() {
 #[test]
 fn a_sequence_walked_backward_is_given_up_inside_a_traversal() {
     let dataset = converging_chain();
-    let quads = u64::try_from(dataset.quad_count()).unwrap();
     let step = |name: &str| {
         PropertyPathExpression::NamedNode(NamedNode::new_unchecked(format!("{EX}{name}")))
     };
@@ -358,13 +354,8 @@ fn a_sequence_walked_backward_is_given_up_inside_a_traversal() {
             let (count, used) = run(&path);
             let (reference, whole_fuel) = run(&whole);
             assert_eq!((count, reference), (expected, expected), "{ends:?}");
-            let allowance = if ends.len() == 1 {
-                5 * quads
-            } else {
-                quads / 8
-            };
             assert!(
-                used <= whole_fuel + allowance,
+                used <= whole_fuel,
                 "{ends:?}: {used} fuel, {whole_fuel} for the whole relation"
             );
         }
@@ -664,6 +655,245 @@ fn every_execution_route_reads_the_bound_nodes() {
             .consumed_in(ResourceDimension::Fuel);
         assert!(used < 200, "cursor: {body}: {used} fuel");
     }
+}
+
+/// Whether `query` completes within `budget` fuel.
+fn completes_within(dataset: &Arc<RdfDataset>, query: &str, budget: u64) -> bool {
+    NativeSparqlEngine::new()
+        .query_governed(
+            dataset,
+            request(query),
+            &QueryOptions::EMPTY,
+            &QueryGovernors::METERED.with_fuel(budget),
+        )
+        .expect("a governed query answers")
+        .into_complete()
+        .is_ok()
+}
+
+/// The bound form gives the rows of the whole relation in its order, takes no more fuel,
+/// and completes within the fuel the whole relation takes.
+fn assert_within_the_whole_relation(dataset: &Arc<RdfDataset>, bound: &str, whole: &str) {
+    assert_eq!(rows(dataset, bound), rows(dataset, whole), "{bound}");
+    let (bound_fuel, _) = fuel(dataset, bound);
+    let (whole_fuel, _) = fuel(dataset, whole);
+    assert!(
+        bound_fuel <= whole_fuel,
+        "{bound}: {bound_fuel} fuel, {whole_fuel} for the whole relation"
+    );
+    assert!(
+        completes_within(dataset, bound, whole_fuel),
+        "{bound}: refused within {whole_fuel} fuel"
+    );
+}
+
+/// A table that binds both ends of a path without repetition is joined in the order of
+/// the path's own derivations, in every execution route.
+#[test]
+fn a_path_without_repetition_keeps_its_derivation_order_under_a_table_of_both_ends() {
+    // `a q e` comes first through the `ex:q` arm, then `a p d` through the negated one.
+    for objects in [["d", "e"], ["e", "d"]] {
+        let mut builder = RdfDatasetBuilder::new();
+        let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+        let [a, b, c, p, q] = ["a", "b", "c", "p", "q"].map(&mut node);
+        let [first, second] = objects.map(&mut node);
+        let (d, e) = if objects[0] == "d" {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let unrelated = node("unrelated");
+        let mut quads = vec![(a, q, e), (a, p, d), (b, p, d), (c, p, d)];
+        for index in 0..200 {
+            quads.push((node(&format!("u{index}")), unrelated, unrelated));
+        }
+        for (s, p, o) in quads {
+            builder.push_quad(s, p, o, None).unwrap();
+        }
+        let dataset = builder.freeze().unwrap();
+        let table = "VALUES (?s ?x) { (ex:a ex:d) (ex:a ex:e) (ex:b ex:d) (ex:c ex:d) }";
+        let path = "?s (ex:q|!ex:q) ?x";
+        let whole = format!("{{ SELECT ?s ?x WHERE {{ {path} }} }}");
+        let expected: Vec<Vec<String>> = [("a", "e"), ("a", "d"), ("b", "d"), ("c", "d")]
+            .iter()
+            .map(|(s, x)| vec![format!("<{EX}{s}>"), format!("<{EX}{x}>")])
+            .collect();
+        let paged =
+            PagedDataset::from_provider(Arc::new(InMemoryPageProvider::new(vec![Arc::clone(
+                &dataset,
+            )])))
+            .expect("one page seals");
+        let engine = NativeSparqlEngine::new();
+        let sequential = NativeSparqlEngine::new().with_eval_options(EvalOptions {
+            force_sequential: true,
+            ..EvalOptions::default()
+        });
+        for limit in ["", " LIMIT 1"] {
+            let query = |operand: &str| {
+                format!("{PREFIX}SELECT ?s ?x WHERE {{ {operand} {table} }}{limit}")
+            };
+            let (bound, reference) = (query(path), query(&whole));
+            let pinned = &expected[..if limit.is_empty() { 4 } else { 1 }];
+            assert_eq!(
+                rows(&dataset, &reference),
+                pinned,
+                "{objects:?}: {reference}"
+            );
+            assert_eq!(rows(&dataset, &bound), pinned, "{objects:?}: {bound}");
+            let forced = sequential.query(&dataset, request(&bound)).unwrap();
+            assert_eq!(
+                rendered(&solutions(forced).1),
+                pinned,
+                "sequential: {bound}"
+            );
+
+            let on_pages = |query: &str| {
+                let prepared = engine.prepare_query(query, None).unwrap();
+                let outcome = engine
+                    .query_prepared_governed_view(
+                        &paged,
+                        &prepared,
+                        &[],
+                        &QueryOptions::EMPTY,
+                        &QueryGovernors::METERED,
+                    )
+                    .unwrap();
+                rendered(&solutions(outcome.into_complete().unwrap()).1)
+            };
+            assert_eq!(on_pages(&bound), on_pages(&reference), "paged: {bound}");
+
+            let cursor_rows = |query: &str| {
+                let prepared = engine.prepare_query(query, None).unwrap();
+                let mut cursor = engine
+                    .open_select_cursor_governed_view(
+                        dataset.as_ref(),
+                        &prepared,
+                        &[],
+                        &QueryOptions::EMPTY,
+                        &QueryGovernors::METERED,
+                    )
+                    .unwrap();
+                let mut delivered = Vec::new();
+                while let Some(row) = cursor.next_row().unwrap() {
+                    delivered.push(format!("{:?}", row.cells()));
+                }
+                delivered
+            };
+            let cursor = cursor_rows(&bound);
+            assert_eq!(cursor.len(), pinned.len(), "cursor: {bound}");
+            assert_eq!(cursor, cursor_rows(&reference), "cursor: {bound}");
+        }
+    }
+}
+
+/// A path under `GRAPH ?g` is evaluated once in each named graph. Looking up many bound
+/// starts in a small graph must cost no more than reading that graph.
+#[test]
+fn bound_starts_cost_no_more_than_reading_each_named_graph() {
+    let mut builder = RdfDatasetBuilder::new();
+    let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+    let [tag, name, p] = ["tag", "name", "p"].map(&mut node);
+    let mut quads = Vec::new();
+    for index in 0..1_000 {
+        let subject = node(&format!("s{index}"));
+        quads.push((subject, tag, node("t"), None));
+        quads.push((subject, name, node(&format!("name{index}")), None));
+    }
+    // More bound subjects than quads in every named graph, none of them in one.
+    for graph in 0..100 {
+        let [s, o, g] = [
+            format!("x{graph}"),
+            format!("y{graph}"),
+            format!("g{graph}"),
+        ]
+        .map(|local| node(&local));
+        quads.push((s, p, o, Some(g)));
+    }
+    for (s, p, o, g) in quads {
+        builder.push_quad(s, p, o, g).unwrap();
+    }
+    let dataset = builder.freeze().unwrap();
+    for (graph, path) in [
+        ("?g", "ex:p+"),
+        ("?g", "ex:p*"),
+        ("?g", "!ex:q"),
+        ("?g", "(ex:p|!ex:q)"),
+        ("ex:g0", "ex:p+"),
+        ("ex:g0", "ex:p*"),
+    ] {
+        let query = |operand: &str| {
+            format!("{PREFIX}SELECT * WHERE {{ ?s ex:tag ?t . GRAPH {graph} {{ {operand} }} }}")
+        };
+        let bound = query(&format!("?s {path} ?x"));
+        let whole = query(&format!("{{ SELECT ?s ?x WHERE {{ ?s {path} ?x }} }}"));
+        assert_within_the_whole_relation(&dataset, &bound, &whole);
+    }
+}
+
+/// A walk back from a bound end that is given up costs the query nothing: the query still
+/// completes within the fuel the whole relation takes.
+#[test]
+fn a_walk_given_up_costs_the_query_nothing() {
+    let converging = converging_chain();
+    for (driver, path) in [
+        ("VALUES ?x { ex:end }", "(ex:first/(ex:next+)+/ex:ends)+"),
+        ("VALUES ?x { ex:end }", "ex:first/ex:next*/ex:ends"),
+        (
+            "VALUES ?x { ex:v ex:end }",
+            "(ex:first/(ex:next+)+/ex:ends)+",
+        ),
+        ("VALUES ?x { ex:end ex:v }", "ex:first/ex:next*/ex:ends"),
+    ] {
+        let query = |operand: &str| format!("{PREFIX}SELECT * WHERE {{ {driver} {operand} }}");
+        let bound = query(&format!("?s {path} ?x"));
+        let whole = query(&format!("{{ SELECT ?s ?x WHERE {{ ?s {path} ?x }} }}"));
+        assert_within_the_whole_relation(&converging, &bound, &whole);
+    }
+}
+
+/// A filter that draws from the query's entropy sees the rows of the whole relation in a
+/// substituted copy too: restricting the path would change which draw a row gets.
+#[test]
+fn a_stateful_filter_inside_lateral_sees_the_rows_of_the_whole_relation() {
+    let mut builder = RdfDatasetBuilder::new();
+    let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+    // `n1` before `n5`: the walk over every node meets `(n1, n2)` first.
+    let [n1, n2, n5, n6, n0, z, next, p, q] =
+        ["n1", "n2", "n5", "n6", "n0", "z", "next", "p", "q"].map(&mut node);
+    for (s, p, o) in [
+        (n0, next, n5),
+        (n1, p, n2),
+        (n5, p, n6),
+        (n2, q, z),
+        (n6, q, z),
+    ] {
+        builder.push_quad(s, p, o, None).unwrap();
+    }
+    let dataset = builder.freeze().unwrap();
+    let filter = "FILTER EXISTS { ?x ex:q ?y FILTER(RAND() < 0.5) }";
+    let query = |operand: &str| {
+        format!(
+            "{PREFIX}SELECT * WHERE {{ VALUES ?a {{ ex:n0 }} \
+             LATERAL {{ ?a ex:next ?s . {{ {operand} {filter} }} }} }}"
+        )
+    };
+    let bound = query("?s ex:p+ ?x");
+    let whole = query("{ SELECT ?s ?x WHERE { ?s ex:p+ ?x } }");
+    let mut differs = 0;
+    for seed in 0..32 {
+        let options = QueryOptions::new().with_entropy_seed(seed);
+        let run = |query: &str| {
+            let result = NativeSparqlEngine::new()
+                .query_with_options_view(dataset.as_ref(), request(query), &options)
+                .unwrap_or_else(|error| panic!("{query}\n{error}"));
+            rendered(&solutions(result).1)
+        };
+        let expected = run(&whole);
+        if run(&bound) != expected {
+            differs += 1;
+        }
+    }
+    assert_eq!(differs, 0, "{differs} of 32 seeds gave other rows: {bound}");
 }
 
 #[test]

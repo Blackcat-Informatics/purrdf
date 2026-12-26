@@ -581,6 +581,9 @@ struct PathProgram<I: ViewTermId = TermId> {
     /// Per op, whether `*`, `+`, `?` or `{n,m}` occurs at or under it — the SPARQL 1.1
     /// §18.3 dividing line between bag and set evaluation.
     repetition: crate::AdmittedVec<bool>,
+    /// Per op, whether it can relate a node to itself by a step of length zero: as
+    /// `reflexive`, and also `+` or `{min,…}` over such an op, as in `(p?)+`.
+    zero_length: crate::AdmittedVec<bool>,
 }
 
 impl<I: ViewTermId> PathProgram<I> {
@@ -624,6 +627,7 @@ impl<I: ViewTermId> PathProgram<I> {
         let mut ops = crate::AdmittedVec::new(workspace);
         let mut reflexive = crate::AdmittedVec::new(workspace);
         let mut repetition = crate::AdmittedVec::new(workspace);
+        let mut zero_length = crate::AdmittedVec::new(workspace);
         // The indices of the nodes whose exit step has run, the latest on top: a
         // parent's exit pops its children's, last child first.
         let mut built = crate::AdmittedVec::new(workspace);
@@ -662,6 +666,7 @@ impl<I: ViewTermId> PathProgram<I> {
                     })?;
                     reflexive.push(false)?;
                     repetition.push(false)?;
+                    zero_length.push(false)?;
                     pending.push(Build::Exit(index, node))?;
                     // Children are pushed last first, so they are entered in source order.
                     match node {
@@ -733,6 +738,15 @@ impl<I: ViewTermId> PathProgram<I> {
                             ops.as_mut_slice()[index] = PathOp::Alternative(children);
                         }
                     }
+                    let takes_zero_length = match &ops[index] {
+                        PathOp::ZeroOrOne(_) | PathOp::ZeroOrMore(_) => true,
+                        PathOp::Reverse(inner) | PathOp::OneOrMore(inner) => zero_length[*inner],
+                        PathOp::Range { inner, min, .. } => *min == 0 || zero_length[*inner],
+                        PathOp::Sequence(children) => children.iter().all(|&c| zero_length[c]),
+                        PathOp::Alternative(children) => children.iter().any(|&c| zero_length[c]),
+                        PathOp::Predicate(_) | PathOp::Negated(_) | PathOp::Wildcard(_) => false,
+                    };
+                    zero_length.as_mut_slice()[index] = takes_zero_length;
                     built.push(index)?;
                 }
             }
@@ -741,7 +755,15 @@ impl<I: ViewTermId> PathProgram<I> {
             ops,
             reflexive,
             repetition,
+            zero_length,
         })
+    }
+
+    /// Whether the whole path can relate a node to itself by a step of length zero. Such
+    /// a step relates only the nodes of the active graph; every other pair of the relation
+    /// takes an edge.
+    fn takes_zero_length(&self) -> bool {
+        self.zero_length[ROOT_OP]
     }
 
     /// Whether the whole path admits the zero-length identity, i.e. `reach(root, n, …)`
@@ -815,6 +837,11 @@ struct PathCtx<'a, D: DatasetView + Sync> {
     work: Cell<u64>,
     /// The work at which a speculative traversal is given up; `u64::MAX` for any other.
     allowance: Cell<u64>,
+    /// The candidate edges a speculative traversal has examined: its own account, charged
+    /// to the query only when its result is kept ([`account`]).
+    deferred: Cell<u64>,
+    /// How many quads of the active scope have been counted so far.
+    scope_quads: Cell<account::ScopeCount>,
     /// The live governor accounting of the execution this traversal belongs to, shared
     /// by [`Arc`] with the evaluation context rather than copied — a traversal that
     /// spent its own copy of the budget would let a query with `N` property paths spend
@@ -868,6 +895,9 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         self.note_work(1);
         if self.overspent() || self.storage.failed.load(Ordering::Acquire) {
             return false;
+        }
+        if self.speculating() {
+            return self.defer_candidate();
         }
         let Some(state) = self.governors.as_ref() else {
             return true;
@@ -938,6 +968,8 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
             reach_cache: RefCell::new(PathMap::new(&storage)),
             work: Cell::new(0),
             allowance: Cell::new(u64::MAX),
+            deferred: Cell::new(0),
+            scope_quads: Cell::default(),
             storage,
             governors,
             ledger: None,
@@ -947,6 +979,7 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
     }
 }
 
+mod account;
 mod bound;
 mod cursor;
 pub(crate) use bound::{BoundPath, binds_left_path, enter_bound_paths};

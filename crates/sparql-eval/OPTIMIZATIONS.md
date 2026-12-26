@@ -36,12 +36,19 @@ contract; this file covers cost.
 - **Bound path endpoints.** A property path between two variables starts at the nodes the
   left operand of its join, `OPTIONAL` or `MINUS` binds, and not at every node of the graph.
   This covers a triple pattern, `VALUES`, `BIND` or a subquery before the path, `LATERAL`, and
-  an inline table directly after it. Where only the object is bound, the path runs backward
-  from it. That walk can cost more than the forward one, so it has an allowance: an eighth of
-  the dataset's quads, or five times the quads for a single object, enough for one closure over
-  all of them. It does not begin with more objects than that, and gives way to the
-  forward walk in the middle of a traversal once its machine steps, edges and frontier entries
-  pass it. The rows and their order do not change
+  an inline table directly after it. Where the object is bound, and the subject is unbound or
+  bound to more nodes than the object, the path first runs backward from the objects. That
+  walk can cost more than the forward one, so it is speculative: it charges an account of its
+  own, and gives way to the forward walk in the middle of a traversal, at no charge to the
+  query, once its edges outnumber the quads of the active graph or its machine steps, edges
+  and frontier entries pass an allowance. The allowance is an eighth of the dataset's quads, or
+  five times the quads for a single object, which is enough for one closure of a single
+  predicate over all of them; a closure over a longer path takes more steps for each edge.
+  The walk does not begin with more objects than the allowance. When it completes, its edges
+  are charged to the query in one charge. A path without repetition whose own row order
+  reaches the result, as when an inline table after it binds both ends, is walked forward
+  from several objects, because the backward walk would reorder the derivations of one
+  subject. The rows and their order do not change
   (`benches/path_range.rs`, group `path_endpoints`). The whole relation is still evaluated
   when a left solution leaves the endpoint unbound, when the path stands below a projection, a
   `LIMIT`, a grouping or in an `EXISTS`, and when the execution collects evidence.
@@ -301,12 +308,16 @@ failure travels inline so reporting it needs no further allocation.
   `LOAD` redirect errors retain their header, status and resolution
   cause. Inspection borrows these fields without formatting a message.
 
-- A backward path walk that is given up has charged its fuel: at most an eighth of the
-  dataset's quads above what the forward walk charges, or five times the quads for a single
-  object. In a small named graph of a large dataset that can exceed the forward walk itself.
-- A path that can take a zero-length step looks each bound start up in every graph of the
-  scope, and each lookup is charged. It reads the graphs instead where the lookups could
-  outnumber the dataset's quads.
+- A backward path walk that is given up charges no fuel, but its time is spent: up to its
+  allowance, in each evaluation of the path. `GRAPH ?g` and `LATERAL` evaluate a path once for
+  each graph or row, and each evaluation has its own allowance. A completed walk charges its
+  edges, which are no more than the quads of the active graph.
+- Each bound start is charged in every graph of the scope: two lookups, as subject and as
+  object, for a path that can take a zero-length step, and one probe for any other. Where
+  those charges would outnumber the quads of the active graph, the evaluator reads the graph
+  instead and charges each quad, as the walk over the whole relation does. Deciding which
+  reads up to twice as many quads as the charges it is compared with, without charging
+  them.
 - Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
 - A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution
   alive until dropped or settled; lazy execution charges only the work it performs, so cost

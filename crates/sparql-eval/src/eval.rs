@@ -2271,18 +2271,27 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         if cfg!(target_arch = "wasm32") {
             return false;
         }
-        let safe = match &self.deferred_exists {
+        if !self.expression_is_parallel_safe(expr) {
+            return false;
+        }
+        !self.governors_are_engaged() || !crate::parallel::expression_re_enters_evaluation(expr)
+    }
+
+    /// Whether `expr` draws from no state shared between rows, so that its value for one
+    /// row does not depend on which other rows it is evaluated for. A nested `EXISTS` the
+    /// substitution left as a placeholder is judged by the body it stands for.
+    pub(crate) fn expression_is_parallel_safe(
+        &self,
+        expr: &purrdf_sparql_algebra::Expression,
+    ) -> bool {
+        match &self.deferred_exists {
             None => crate::parallel::is_parallel_safe(expr, self.safety_registries()),
             Some(deferred) => {
                 crate::parallel::is_parallel_safe_with(expr, self.safety_registries(), &|body| {
                     placeholder_unsafe(deferred, body)
                 })
             }
-        };
-        if !safe {
-            return false;
         }
-        !self.governors_are_engaged() || !crate::parallel::expression_re_enters_evaluation(expr)
     }
 
     /// Whether `pattern` may be evaluated from a forked worker: the pattern-level twin of
@@ -9347,8 +9356,13 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 crate::service_endpoints::FrameRole::Optional
                             }
                         };
+                        // A join that runs its right operand first keeps the left's order.
                         let endpoint_depth = crate::service_endpoints::enter_right_operand(
-                            &rows, other, role, runner.ctx,
+                            &rows,
+                            other,
+                            role,
+                            first != 0,
+                            runner.ctx,
                         )?;
                         runner.state.push_parent(
                             position.clone(),
@@ -9629,6 +9643,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         &rows,
                         right,
                         crate::service_endpoints::FrameRole::Optional,
+                        false,
                         runner.ctx,
                     )?;
                     runner.state.push_parent(
