@@ -52,8 +52,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   relation of the whole graph and then discarded all but a few rows, so its time grew with
   the dataset. The same holds for a start or end bound by `VALUES`, `BIND`, a subquery or
   `LATERAL`, and for a path in an `OPTIONAL` or `MINUS`. Rows and their order are unchanged. A
-  query charges less fuel where an endpoint is selective. Where many ends are bound, it can
-  charge up to about an eighth of the dataset's quads more.
+  query charges less fuel where an endpoint is selective. Where only ends are bound and the
+  walk back from them turns out long, it is given up and has charged fuel in vain: at most an
+  eighth of the dataset's quads, or for a single end at most five times the quads.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,

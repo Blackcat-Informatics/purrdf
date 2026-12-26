@@ -809,9 +809,12 @@ struct PathCtx<'a, D: DatasetView + Sync> {
     growth: crate::WorkspaceCapability,
     storage: PathStorageOwner,
     reach_cache: ReachCache<D::Id>,
-    /// Machine steps and candidate edges so far: the size of the traversal, whether or
-    /// not a governor is engaged and whether or not a step was answered from the memo.
+    /// Machine steps, candidate edges and frontier entries so far: the size of the
+    /// traversal, whether or not a governor is engaged and whether or not a step was
+    /// answered from the memo.
     work: Cell<u64>,
+    /// The work at which a speculative traversal is given up; `u64::MAX` for any other.
+    allowance: Cell<u64>,
     /// The live governor accounting of the execution this traversal belongs to, shared
     /// by [`Arc`] with the evaluation context rather than copied — a traversal that
     /// spent its own copy of the budget would let a query with `N` property paths spend
@@ -862,8 +865,8 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
     /// already proven reachable, which is a sound lower bound.
     #[inline]
     fn charge_candidate(&self) -> bool {
-        self.note_work();
-        if self.storage.failed.load(Ordering::Acquire) {
+        self.note_work(1);
+        if self.overspent() || self.storage.failed.load(Ordering::Acquire) {
             return false;
         }
         let Some(state) = self.governors.as_ref() else {
@@ -885,17 +888,30 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
     }
 
     #[inline]
-    fn note_work(&self) {
-        self.work.set(self.work.get().saturating_add(1));
+    fn note_work(&self, units: usize) {
+        self.work.set(self.work.get().saturating_add(units as u64));
     }
 
-    /// Whether a governor has already stopped this execution, so that anything computed
-    /// from here on is a partial view of the graph rather than a finished one.
+    /// Whether a speculative traversal has passed its allowance. Its result is discarded.
+    #[inline]
+    fn overspent(&self) -> bool {
+        self.work.get() > self.allowance.get()
+    }
+
+    /// Whether anything computed from here on is a partial view of the graph rather than
+    /// a finished one: a governor has stopped this execution, or the traversal is given
+    /// up.
+    #[inline]
+    fn stopped(&self) -> bool {
+        self.overspent() || self.halted()
+    }
+
+    /// Whether a governor or a failure has already stopped this execution.
     ///
     /// One null test on an ungoverned traversal — which is every traversal that did not
     /// ask for a budget — and one write-once cell read on a governed one.
     #[inline]
-    fn stopped(&self) -> bool {
+    fn halted(&self) -> bool {
         self.storage.failed.load(Ordering::Acquire)
             || self
                 .governors
@@ -921,6 +937,7 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
             growth,
             reach_cache: RefCell::new(PathMap::new(&storage)),
             work: Cell::new(0),
+            allowance: Cell::new(u64::MAX),
             storage,
             governors,
             ledger: None,
@@ -1046,12 +1063,27 @@ fn node_universe<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>) -> Result<PathSet<
     Ok(out)
 }
 
-/// Whether `node` is in [`node_universe`], by index probes instead of the scan.
+/// Whether `node` is in [`node_universe`], by index lookups instead of the scan: at most
+/// [`UNIVERSE_LOOKUPS`] in each graph of the scope, each one charged. A lookup the budget
+/// refuses finds nothing, which leaves a start out: a sound lower bound.
 fn in_node_universe<D: DatasetView + Sync>(node: D::Id, ctx: &PathCtx<'_, D>) -> bool {
-    ctx.charge_candidate()
-        && (ctx.scope.any_quad(ctx.dataset, Some(node), None, None)
-            || ctx.scope.any_quad(ctx.dataset, None, None, Some(node)))
+    for graph in ctx.scope.graphs() {
+        let ends: [_; UNIVERSE_LOOKUPS] = [(Some(node), None), (None, Some(node))];
+        for (s, o) in ends {
+            if !ctx.charge_candidate() {
+                return false;
+            }
+            let mut quads = ctx.dataset.quads_for_pattern(s, None, o, graph);
+            if quads.next().is_some() {
+                return true;
+            }
+        }
+    }
+    false
 }
+
+/// A node is looked up as a subject and as an object.
+const UNIVERSE_LOOKUPS: usize = 2;
 
 // ---------------------------------------------------------------------------
 // The reach machine (set semantics)
@@ -1076,7 +1108,10 @@ fn reach<D: DatasetView + Sync>(
     let mut returned: Option<Value<D::Id>> = None;
     loop {
         ctx.storage.check()?;
-        ctx.note_work();
+        ctx.note_work(1);
+        if ctx.overspent() {
+            return Ok(SetRef::new(PathSet::new(&ctx.storage)));
+        }
         let top = frames
             .last_mut()
             .expect("the root frame's return ends the loop before the list empties");
@@ -1535,6 +1570,7 @@ impl<I: ViewTermId> ClosureFrame<I> {
     ) -> Step<I> {
         if let Some(value) = returned {
             let reached = value.into_reach();
+            ctx.note_work(reached.len());
             let premise = if self.walking {
                 self.result.evidence_of(
                     self.expanded
@@ -2229,7 +2265,10 @@ fn bag_reach<D: DatasetView + Sync>(
     let mut returned = None;
     loop {
         ctx.storage.check()?;
-        ctx.note_work();
+        ctx.note_work(1);
+        if ctx.overspent() {
+            return Ok(PathBag::new(&ctx.growth));
+        }
         let top = frames
             .as_mut_slice()
             .last_mut()
