@@ -2347,6 +2347,11 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         true
     }
 
+    /// The statement estimates this execution plans from.
+    pub(crate) fn estimates(&self) -> crate::bgp::Estimates {
+        crate::bgp::Estimates::for_state(self.governors.as_deref())
+    }
+
     /// Whether this execution carries a governor that actually enforces something.
     ///
     /// `false` for every ungoverned query and for one governed by
@@ -7786,6 +7791,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     && runner.ctx.positive_region(current_pattern).unwrap_or(false)
                 {
                     let plan = match crate::bgp::PositivePlan::build_admitted(
+                        runner.ctx.estimates(),
                         runner.ctx.dataset,
                         &runner.ctx.active_dataset,
                         runner.ctx.active_graph,

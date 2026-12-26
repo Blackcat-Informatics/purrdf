@@ -442,6 +442,29 @@ impl DatasetView for TripleRead<'_> {
         )
     }
 
+    /// The length of the selected index range: the rows `quads_for_pattern`
+    /// filters, found by binary search without visiting one. A refused graph or
+    /// permutation latches on this read and reports zero, as the scan does.
+    fn cardinality_estimate(
+        &self,
+        s: Option<TermId>,
+        p: Option<TermId>,
+        o: Option<TermId>,
+        g: GraphMatch,
+    ) -> u64 {
+        let order = TripleOrder::selected([s.is_some(), p.is_some(), o.is_some()]);
+        self.graph(g)
+            .and_then(|()| {
+                self.dataset
+                    .triples
+                    .probe_ordered(order, [s, p, o])
+                    .map_err(|error| self.latch(error.into()))
+            })
+            .ok()
+            .and_then(|rows| rows.size_hint().1)
+            .map_or(0, |rows| rows as u64)
+    }
+
     fn quads_for_pattern_with_plan(
         &self,
         plan: &Self::ProbePlan,

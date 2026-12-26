@@ -3998,16 +3998,27 @@ impl NativeSparqlEngine {
         } else {
             PlanSurveyMode::Explain
         };
+        let estimates = crate::bgp::Estimates::for_state(Some(state));
+        let context = PlanSurveyContext::new(options, !substitutions.is_empty(), false);
         let mut survey = self.survey_plan_admitted(
             dataset,
             &prepared.query,
-            PlanSurveyContext::new(options, !substitutions.is_empty(), false),
+            context,
+            estimates,
             mode,
             workspace,
         )?;
         // Direct governed execution admits the un-substituted shape first. Keep
         // that same verdict, then number the actual rewritten measuring tree.
-        let refused = record_plan_refusal(state, survey.peak_cells()).is_some();
+        let judged = self.judged_cells(
+            dataset,
+            &prepared.query,
+            context,
+            state,
+            survey.peak_cells(),
+            workspace,
+        )?;
+        let refused = record_plan_refusal(state, judged).is_some();
         let substituted = (!refused && !substitutions.is_empty())
             .then(|| runtime_substitution(&prepared.query, substitutions, &capability))
             .transpose()?;
@@ -4021,6 +4032,7 @@ impl NativeSparqlEngine {
                 dataset,
                 query,
                 PlanSurveyContext::new(options, false, false),
+                estimates,
                 mode,
                 workspace,
             )?;
@@ -4074,6 +4086,7 @@ impl NativeSparqlEngine {
         dataset: &D,
         query: &Query,
         context: PlanSurveyContext<'_, '_>,
+        estimates: crate::bgp::Estimates,
         mode: PlanSurveyMode,
         workspace: &crate::workspace::QueryWorkspace<D::ReadError>,
     ) -> Result<crate::bgp::PlanSurvey, crate::EvalError> {
@@ -4088,6 +4101,7 @@ impl NativeSparqlEngine {
         let tree = crate::plan::Tree::build_admitted(query_pattern(query), &capability)?;
         let mut survey = crate::bgp::PlanSurvey::for_shape_admitted(tree.shape(), &capability)?;
         survey.record_statistics = !matches!(mode, PlanSurveyMode::Admission);
+        survey.input = estimates;
         survey.factorized_count = context.factorized_count;
         survey.factorized_distinct =
             context.distinct_planning::<D>(query) == DistinctPlanning::Factorized;
@@ -4104,6 +4118,37 @@ impl NativeSparqlEngine {
             workspace,
         )?;
         Ok(survey)
+    }
+
+    /// The forecast the intermediate-cell ceiling judges, given the `forecast`
+    /// surveyed with the estimates `state` plans from. Header statistics are
+    /// no bound on the rows of a join, so a ranked forecast over the ceiling
+    /// proves no breach: the plan is surveyed again from counted rows.
+    fn judged_cells<D: DatasetView + Sync>(
+        &self,
+        dataset: &D,
+        query: &Query,
+        context: PlanSurveyContext<'_, '_>,
+        state: &GovernorState,
+        forecast: u64,
+        workspace: &crate::workspace::QueryWorkspace<D::ReadError>,
+    ) -> Result<u64, crate::EvalError> {
+        let dimension = purrdf_core::ResourceDimension::IntermediateCells;
+        if crate::bgp::Estimates::for_state(Some(state)) == crate::bgp::Estimates::Exact
+            || !state.is_engaged_in(dimension)
+            || forecast <= state.limits().get(dimension)
+        {
+            return Ok(forecast);
+        }
+        let survey = self.survey_plan_admitted(
+            dataset,
+            query,
+            context,
+            crate::bgp::Estimates::Exact,
+            PlanSurveyMode::Admission,
+            workspace,
+        )?;
+        Ok(survey.peak_cells())
     }
 
     /// Decide whether `query` may be evaluated at all under `state`'s ceilings, refusing it
@@ -4165,14 +4210,21 @@ impl NativeSparqlEngine {
         if !state.is_engaged_in(dimension) {
             return None;
         }
-        let estimate = match self.survey_plan_admitted(
-            dataset,
-            query,
-            context,
-            PlanSurveyMode::Admission,
-            workspace,
-        ) {
-            Ok(survey) => survey.peak_cells(),
+        let estimate = self
+            .survey_plan_admitted(
+                dataset,
+                query,
+                context,
+                crate::bgp::Estimates::for_state(Some(state)),
+                PlanSurveyMode::Admission,
+                workspace,
+            )
+            .and_then(|survey| {
+                let forecast = survey.peak_cells();
+                self.judged_cells(dataset, query, context, state, forecast, workspace)
+            });
+        let estimate = match estimate {
+            Ok(estimate) => estimate,
             Err(error) => return Some(Err(EvaluationFailure::Evaluation(error))),
         };
         let tripped = record_plan_refusal(state, estimate)?;
@@ -8328,6 +8380,7 @@ mod tests {
                 dataset.as_ref(),
                 &prepared.query,
                 PlanSurveyContext::new(&QueryOptions::EMPTY, false, false),
+                crate::bgp::Estimates::Exact,
                 PlanSurveyMode::Admission,
                 &workspace,
             )
@@ -8337,6 +8390,7 @@ mod tests {
                 dataset.as_ref(),
                 &prepared.query,
                 PlanSurveyContext::new(&QueryOptions::EMPTY, false, false),
+                crate::bgp::Estimates::Exact,
                 PlanSurveyMode::Explain,
                 &workspace,
             )

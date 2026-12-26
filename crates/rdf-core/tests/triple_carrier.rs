@@ -77,6 +77,7 @@ fn compact_layout_and_all_bound_shapes() {
     assert_eq!(cold.triple_orders, [0, 0]);
     assert_eq!(cold.reifiers, 0);
     assert_eq!(cold.annotations, 0);
+    let read = dataset.read().unwrap();
     for mask in 0..8 {
         for &s in &ids {
             for &p in &ids {
@@ -102,6 +103,25 @@ fn compact_layout_and_all_bound_shapes() {
                     expected.sort_unstable();
                     actual.sort_unstable();
                     assert_eq!(actual, expected, "mask {mask}, {s:?}/{p:?}/{o:?}");
+                    // Every bound position is in the selected index prefix, so the
+                    // planner's estimate is the scan itself under every graph.
+                    let [s, p, o] = pattern;
+                    for graph in [GraphMatch::Any, GraphMatch::Default] {
+                        assert_eq!(
+                            read.cardinality_estimate(s, p, o, graph),
+                            expected.len() as u64,
+                            "mask {mask}, {graph:?}"
+                        );
+                        assert_eq!(
+                            read.quads_for_pattern(s, p, o, graph).count(),
+                            expected.len()
+                        );
+                    }
+                    // A named graph is refused, and the refusal stays on its read.
+                    let named = dataset.read().unwrap();
+                    let graph = GraphMatch::Named(ids[0]);
+                    assert_eq!(named.cardinality_estimate(s, p, o, graph), 0);
+                    assert_eq!(named.quads_for_pattern(s, p, o, graph).count(), 0);
                 }
             }
         }

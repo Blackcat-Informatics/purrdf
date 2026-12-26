@@ -4,8 +4,8 @@
 //! Exact native forecast keys and their operation-owned physical inputs.
 
 use super::{
-    AdmittedVec, BgpOrder, CompiledPattern, DatasetView, EvalError, GraphMatch, GraphScope, Pos,
-    SharedWorkspace, TermId, ViewTermId, components_of, constant_of,
+    AdmittedVec, BgpOrder, CompiledPattern, DatasetView, Estimates, EvalError, GraphMatch,
+    GraphScope, Pos, SharedWorkspace, TermId, ViewTermId, components_of, constant_of,
 };
 use crate::plan_cache::{CachedBgp, OrderCacheRef, OrderKey};
 use std::any::{Any, TypeId};
@@ -97,6 +97,7 @@ pub(super) struct PhysicalInput<I: ViewTermId> {
 pub(super) type PhysicalInputs<I> = AdmittedVec<AdmittedVec<PhysicalInput<I>>>;
 
 pub(super) fn physical_input<D: DatasetView>(
+    estimates: Estimates,
     dataset: &D,
     pattern: &CompiledPattern<D::Id>,
     graph: GraphMatch<D::Id>,
@@ -115,8 +116,8 @@ pub(super) fn physical_input<D: DatasetView>(
     );
     PhysicalInput {
         graph,
-        cost: dataset.cost(probe, &plan),
-        cardinality: dataset.cardinality_estimate(probe.s, probe.p, probe.o, graph),
+        cost: estimates.cost(dataset, probe, &plan),
+        cardinality: estimates.rows(dataset, probe.s, probe.p, probe.o, graph),
         statements: dataset
             .statement_cardinality_estimate(probe, components_of(&pattern.o, constant_of)),
     }
@@ -168,7 +169,12 @@ impl<I: ViewTermId> Preparation<'_, I> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the estimate mode is explicit so that no caller plans without choosing it"
+)]
 pub(super) fn prepare<'a, D: DatasetView>(
+    estimates: Estimates,
     dataset: &D,
     compiled: &[CompiledPattern<D::Id>],
     scope: &GraphScope<D::Id>,
@@ -210,7 +216,8 @@ pub(super) fn prepare<'a, D: DatasetView>(
     key.number(statistics.fingerprint())?;
     // View-specific star estimates can differ for the same statistics owner.
     key.number(dataset.stats_fingerprint())?;
-    key.number(dataset.term_count())?;
+    key.number(dataset.join_domain_size())?;
+    key.number(u64::from(estimates == Estimates::Ranking))?;
     let support = dataset.statement_indexes();
     key.field(&[
         u8::from(support.reifier_targets),
@@ -243,7 +250,7 @@ pub(super) fn prepare<'a, D: DatasetView>(
         }
         let mut probes = AdmittedVec::new(workspace);
         let mut capture = |graph| -> Result<(), EvalError> {
-            let input = physical_input(dataset, pattern, graph);
+            let input = physical_input(estimates, dataset, pattern, graph);
             key.number(input.cost.work())?;
             key.number(input.cost.rows())?;
             // Keep every AccessCost discriminator, including absent measurements.

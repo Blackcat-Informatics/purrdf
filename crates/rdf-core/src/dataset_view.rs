@@ -1457,6 +1457,53 @@ pub trait DatasetView {
         )
     }
 
+    /// An estimate of the rows matching a pattern that is used only to order
+    /// joins and to forecast an execution nothing is refused by.
+    ///
+    /// Unlike [`Self::cardinality_estimate`], it never decides whether a query
+    /// runs, so a view may answer from statistics in exchange for reading no
+    /// row. Such a figure may count rows a scan would drop (removed, shadowed
+    /// or repeated rows) or miss rows it would yield: it is a bound in neither
+    /// direction. A planner that compares a forecast with a ceiling uses
+    /// [`Self::cardinality_estimate`] instead.
+    ///
+    /// The default is [`Self::cardinality_estimate`]. A view that overrides
+    /// this also overrides [`Self::ranking_cost`], so that both order joins
+    /// from the same figures.
+    fn ranking_estimate(
+        &self,
+        s: Option<Self::Id>,
+        p: Option<Self::Id>,
+        o: Option<Self::Id>,
+        g: GraphMatch<Self::Id>,
+    ) -> u64 {
+        self.cardinality_estimate(s, p, o, g)
+    }
+
+    /// The access cost of a probe, for the same use as
+    /// [`Self::ranking_estimate`]: join ordering and forecasts that no ceiling
+    /// is compared with.
+    ///
+    /// The default is [`Self::cost`]. A view whose `ranking_estimate` reads no
+    /// row overrides this so that costing reads none either.
+    fn ranking_cost(&self, pattern: ProbePattern<Self::Id>, plan: &Self::ProbePlan) -> AccessCost {
+        self.cost(pattern, plan)
+    }
+
+    /// The number of terms a join variable can range over, which a planner
+    /// divides a join's size by.
+    ///
+    /// The default is [`Self::term_count`], the number of terms the view
+    /// addresses. A view that assigns identifiers as terms are read reports at
+    /// least its source's dictionary size where it knows it, so that a forecast
+    /// does not depend on what planning happened to read. The value is not an
+    /// identifier bound: only `term_count` is.
+    ///
+    /// A wrapper around another view forwards this method.
+    fn join_domain_size(&self) -> u64 {
+        self.term_count()
+    }
+
     /// Estimate the rows of a predicate in a single graph after restricting
     /// its subject variable to those with all the companion predicates.
     /// The object, when given, is a constant. Return `None` for unknown scopes.
@@ -2926,6 +2973,27 @@ impl<T: DatasetView> DatasetView for Arc<T> {
         companions: impl Iterator<Item = Self::Id> + Clone,
     ) -> Option<u64> {
         (**self).star_estimate(graph, predicate, object, companions)
+    }
+
+    #[inline]
+    fn ranking_estimate(
+        &self,
+        s: Option<Self::Id>,
+        p: Option<Self::Id>,
+        o: Option<Self::Id>,
+        g: GraphMatch<Self::Id>,
+    ) -> u64 {
+        (**self).ranking_estimate(s, p, o, g)
+    }
+
+    #[inline]
+    fn ranking_cost(&self, pattern: ProbePattern<Self::Id>, plan: &Self::ProbePlan) -> AccessCost {
+        (**self).ranking_cost(pattern, plan)
+    }
+
+    #[inline]
+    fn join_domain_size(&self) -> u64 {
+        (**self).join_domain_size()
     }
 
     #[inline]

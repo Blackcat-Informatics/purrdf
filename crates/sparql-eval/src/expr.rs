@@ -4269,6 +4269,7 @@ fn exists_positive_seeded<D: DatasetView + Sync>(
     };
     let seed = crate::bgp::SeedEstimate::from_rows_admitted(&input, &ctx.growth)?;
     let Some(plan) = crate::bgp::PositivePlan::build_seeded_admitted(
+        ctx.estimates(),
         ctx.dataset,
         &ctx.active_dataset,
         ctx.active_graph,

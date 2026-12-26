@@ -88,6 +88,7 @@ pub(crate) fn prepare_seeded_join<D: DatasetView + Sync>(
         let seed = crate::bgp::SeedEstimate::from_rows_admitted(&driver, &ctx.growth)?;
         Some(
             crate::bgp::PositivePlan::build_seeded_admitted(
+                ctx.estimates(),
                 ctx.dataset,
                 &ctx.active_dataset,
                 ctx.active_graph,
@@ -2229,6 +2230,7 @@ pub(crate) fn begin_seeded_optional<'e, D: DatasetView + Sync>(
     let mut seed = crate::bgp::SeedEstimate::from_rows_admitted(rows, &ctx.growth)?;
     seed.rows = 1;
     let Some(plan) = crate::bgp::PositivePlan::build_seeded_admitted(
+        ctx.estimates(),
         ctx.dataset,
         &ctx.active_dataset,
         ctx.active_graph,

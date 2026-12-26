@@ -887,6 +887,9 @@ impl<D: DatasetView> DatasetView for ResidueView<'_, D> {
     fn term_count(&self) -> u64 {
         self.0.term_count()
     }
+    fn join_domain_size(&self) -> u64 {
+        self.0.join_domain_size()
+    }
 
     fn reifier_quads(&self) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         self.0.reifier_quads().filter(|q| self.keeps(q.g))
