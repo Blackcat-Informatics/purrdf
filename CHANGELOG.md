@@ -114,6 +114,14 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   the statistics.
 - `TripleRead` estimates a pattern from its index range instead of counting
   rows.
+- A `FILTER` comparison on an annotation value no longer replaces the lookup
+  of a bound reifier with a walk over every annotation of the predicate. The
+  walk ran once for each joined row, so its cost followed the dataset and not
+  the matching rows. Answers are unchanged. On a paged, stack or segmented
+  view the page of a bound reifier is now read even where the value range
+  would have skipped it, so its pages, bytes and fuel are charged. A query
+  that ran within a tight page, byte or fuel limit because that page was
+  skipped can now be refused with the typed limit error.
 
 ## [5.1.3] - 2026-12-23
 

@@ -226,7 +226,9 @@ Paged summaries and authenticated segmented block summaries reject disjoint
 annotation ranges before payload admission. Unknown or incomparable values remain
 candidates. The evaluator pushes conjunctive bounds from an immediate BGP FILTER,
 including its context's fixed `NOW()` value, and retains the exact FILTER as the
-final semantic decision. Graph selection, reifier ownership and ordinary asserted
+final semantic decision. It lends the bounds only while the reifier is unbound.
+A bound reifier is read through its own lookup, which admits its page whatever
+the page's value interval. Graph selection, reifier ownership and ordinary asserted
 triples keep their existing semantics.
 
 `ContentIdentified::content_identity` names immutable carrier content and graph
