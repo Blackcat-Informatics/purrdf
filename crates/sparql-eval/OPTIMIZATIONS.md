@@ -28,7 +28,7 @@ contract; this file covers cost.
   reifier is unbound; a bound reifier reads its own annotations. On a
   paged view that lookup admits the reifier's page even when its value
   interval is disjoint from the filter, so the page counts against the
-  page and byte limits. For one graph the join planner can rank
+  page and byte limits and its rows are charged as fuel. For one graph the join planner can rank
   patterns sharing a subject variable by the estimated number of rows
   whose subjects have every requested predicate. A zero estimate has no
   exclusion force and cannot reduce a workspace bound.
