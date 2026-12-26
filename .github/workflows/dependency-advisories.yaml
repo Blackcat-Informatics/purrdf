@@ -20,9 +20,9 @@ permissions:
   contents: read
 
 env:
-  RUSTSEC_REVISION: 5d94d31d658764648610f41b095c1408ac29fa34
+  RUSTSEC_REVISION: bc59f0e1a3b483937cc168f612e1fee83e0216ec
   RUSTSEC_CHECKOUT: .advisory-input/advisory-dbs/advisory-db-3157b0e258782691
-  GHSA_REVISION: a54e59247149a557e72c3d1651eae3288321851c
+  GHSA_REVISION: a4c87c3e34bc25f63fa1401aaafc7826e2e08c5d
   GHSA_CHECKOUT: .advisory-input/github-advisory-database
 
 jobs:
