@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Path endpoints the enclosing join has already bound.
+//!
+//! A path between two variables relates every node of the active graph. When the path
+//! stands in the right operand of a join, an `OPTIONAL` or a `MINUS`, the left solutions
+//! are complete before it is evaluated. If all of them bind an endpoint variable, a path
+//! row with any other value there is compatible with none of them: it could join nothing
+//! and remove nothing. The path then needs only the rows at the nodes the left binds.
+//!
+//! This holds only while every row the path produces carries the variable unchanged to
+//! the enclosing operator, so [`enter_bound_paths`] descends through the operators that
+//! do and stops at every other. A path is recorded by the address of its expression in
+//! the operand being evaluated. A path the walk does not reach, or a copy of one, has no
+//! record and is evaluated over the whole graph.
+
+use purrdf_core::{DatasetView, ViewTermId};
+use purrdf_sparql_algebra::{GraphPattern, PropertyPathExpression, TermPattern, Variable};
+
+use crate::error::EvalError;
+use crate::eval::EvalCtx;
+use crate::scratch::SolutionTerm;
+use crate::solution::SolutionSeq;
+use crate::workspace::{AdmittedVec, SharedWorkspace};
+
+/// The distinct dataset nodes an endpoint can take, ascending.
+pub(crate) type BoundNodes<I> = SharedWorkspace<AdmittedVec<I>>;
+
+/// Which endpoint of a path a [`BoundPath`] restricts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PathEnd {
+    Subject,
+    Object,
+}
+
+/// The nodes one endpoint of one path can take in the operand being evaluated.
+#[derive(Debug, Clone)]
+pub(crate) struct BoundPath<I> {
+    /// The address of the path expression. The operand outlives its frames.
+    path: usize,
+    end: PathEnd,
+    nodes: BoundNodes<I>,
+}
+
+/// The smallest recorded node set for one endpoint of `path`. Nested joins can each
+/// record one, and every one of them holds.
+pub(super) fn bound_nodes<'c, I: 'c>(
+    frames: impl Iterator<Item = &'c BoundPath<I>>,
+    path: &PropertyPathExpression,
+    end: PathEnd,
+) -> Option<BoundNodes<I>> {
+    let path = std::ptr::from_ref(path) as usize;
+    frames
+        .filter(|frame| frame.path == path && frame.end == end)
+        .min_by_key(|frame| frame.nodes.len())
+        .map(|frame| frame.nodes.clone())
+}
+
+/// The nodes a column takes in `left`, or `None` when some solution leaves it unbound and
+/// is therefore compatible with every value.
+///
+/// A computed term is left out: a value the dataset holds is always its dataset id, so a
+/// computed one equals no node.
+fn column_nodes<I: ViewTermId>(
+    left: &SolutionSeq<I>,
+    column: usize,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<Option<BoundNodes<I>>, EvalError> {
+    if left.rows.iter().any(|row| row[column].is_none()) {
+        return Ok(None);
+    }
+    let mut nodes = AdmittedVec::new(workspace);
+    for row in &left.rows {
+        if let Some(SolutionTerm::Existing(node)) = row[column]
+            && nodes.last() != Some(&node)
+        {
+            nodes.push(node)?;
+        }
+    }
+    nodes.as_mut_slice().sort_unstable();
+    nodes.dedup();
+    SharedWorkspace::new_admitted(nodes, workspace).map(Some)
+}
+
+/// Record, for every path in a direct position of `operand`, the nodes `left` binds its
+/// variable endpoints to. The caller owns the frame depth and drops the records with it.
+///
+/// Evidence reports what a query consulted, so an execution that collects it keeps the
+/// whole relation.
+pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
+    left: &SolutionSeq<D::Id>,
+    operand: &GraphPattern,
+    ctx: &mut EvalCtx<'_, D>,
+) -> Result<(), EvalError> {
+    if ctx.evidence_input.is_some() || left.schema.is_empty() {
+        return Ok(());
+    }
+    let growth = ctx.growth.clone();
+    let mut storage = crate::workspace::LexicalFrame::new(&growth);
+    let mut pending = purrdf_lex::walk::WorkList::<&GraphPattern, 16>::new();
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut storage);
+    let mut next = Some(operand);
+    // The columns read so far: every path that names one shares its nodes.
+    let mut columns: AdmittedVec<(usize, Option<BoundNodes<D::Id>>)> = AdmittedVec::new(&growth);
+    while let Some(node) = next.take().or_else(|| pending.pop()) {
+        // Dropping rows must not change what a stateful expression draws for the rest.
+        let pure =
+            |expression| crate::parallel::is_parallel_safe(expression, ctx.safety_registries());
+        let children: &[&GraphPattern] = match node {
+            GraphPattern::Path {
+                subject: TermPattern::Variable(subject),
+                path,
+                object: TermPattern::Variable(object),
+            } => {
+                for (variable, end) in [(subject, PathEnd::Subject), (object, PathEnd::Object)] {
+                    let Some(column) = left.schema.index_of(variable) else {
+                        continue;
+                    };
+                    let known = columns.iter().find(|(read, _)| *read == column);
+                    let nodes = if let Some((_, nodes)) = known {
+                        nodes.clone()
+                    } else {
+                        let nodes = column_nodes(left, column, &growth)?;
+                        columns.push((column, nodes.clone()))?;
+                        nodes
+                    };
+                    if let Some(nodes) = nodes {
+                        ctx.endpoint_frames.push_path(
+                            BoundPath {
+                                path: std::ptr::from_ref(path) as usize,
+                                end,
+                                nodes,
+                            },
+                            &growth,
+                        )?;
+                    }
+                }
+                &[]
+            }
+            GraphPattern::Join { left, right } => &[&**right, &**left],
+            GraphPattern::Graph { inner, .. } => &[&**inner],
+            GraphPattern::Minus { left, .. } => &[&**left],
+            GraphPattern::LeftJoin {
+                left, expression, ..
+            } if expression.as_ref().is_none_or(pure) => &[&**left],
+            GraphPattern::Filter { expr, inner } if pure(expr) => &[&**inner],
+            GraphPattern::Extend {
+                inner, expression, ..
+            } if pure(expression) => &[&**inner],
+            GraphPattern::Union { arms } => {
+                for arm in arms {
+                    pending
+                        .try_push_admitted(arm, &mut memory)
+                        .map_err(|error| {
+                            memory
+                                .admission_mut()
+                                .storage_error(error, "bound path census")
+                        })?;
+                }
+                &[]
+            }
+            // Any other operator re-scopes, re-selects or absorbs the rows below it, or
+            // holds no path.
+            _ => &[],
+        };
+        for child in children {
+            pending
+                .try_push_admitted(child, &mut memory)
+                .map_err(|error| {
+                    memory
+                        .admission_mut()
+                        .storage_error(error, "bound path census")
+                })?;
+        }
+    }
+    pending.release_admitted(&mut memory).map_err(|error| {
+        memory
+            .admission_mut()
+            .storage_error(error, "bound path census")
+    })
+}
+
+/// Whether `path ⋈ right` should evaluate its right operand first: `right` is an inline
+/// table that binds an endpoint of a path between two variables. Correlated substitution
+/// writes this shape for every outer row.
+///
+/// The join still runs as written, in the row order of the path. An inline table of
+/// several objects would reorder the derivations of a repetition-free path, so the object
+/// qualifies only for a single row.
+pub(crate) fn binds_left_path<D: DatasetView + Sync>(
+    left: &GraphPattern,
+    right: &GraphPattern,
+    ctx: &EvalCtx<'_, D>,
+) -> bool {
+    let (
+        GraphPattern::Path {
+            subject: TermPattern::Variable(subject),
+            object: TermPattern::Variable(object),
+            ..
+        },
+        GraphPattern::Values {
+            variables,
+            bindings,
+        },
+    ) = (left, right)
+    else {
+        return false;
+    };
+    let binds = |endpoint: &Variable| {
+        variables
+            .iter()
+            .position(|variable| variable == endpoint)
+            .is_some_and(|column| bindings.iter().all(|row| row[column].is_some()))
+    };
+    ctx.evidence_input.is_none() && (binds(subject) || bindings.len() == 1 && binds(object))
+}

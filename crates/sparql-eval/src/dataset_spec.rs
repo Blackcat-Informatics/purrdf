@@ -319,6 +319,24 @@ impl<I: ViewTermId> ActiveDataset<I> {
 }
 
 impl<I: ViewTermId> GraphScope<I> {
+    /// Whether some quad matches `(s, p, o)` in this scope. Reads at most one match per
+    /// graph.
+    pub(crate) fn any_quad<D: DatasetView<Id = I>>(
+        &self,
+        dataset: &D,
+        s: Option<I>,
+        p: Option<I>,
+        o: Option<I>,
+    ) -> bool {
+        let matches = |graph| dataset.quads_for_pattern(s, p, o, graph).next().is_some();
+        match self {
+            Self::One(graph) => matches(*graph),
+            Self::Merge(graphs) => graphs
+                .iter()
+                .any(|&graph| matches(GraphMatch::Named(graph))),
+        }
+    }
+
     /// Visit every quad matching `(s, p, o)` in this scope. For a merged scope the
     /// per-graph indexed reads are unioned in order; **no triple de-dup is applied
     /// here** (the BGP caller de-dupes by `(s,p,o)`; endpoint-collecting callers do

@@ -64,7 +64,8 @@ where an entry says so. The per-package pages name the exact entry points.
   borrowed results where no escape forces a copy.
 - **Cached plans and join orders.** `purrdf-sparql-eval` memoizes parsed plans
   and basic-graph-pattern join orders in bounded caches, orders patterns by
-  estimated cost, and streams joins.
+  estimated cost, and streams joins. A property path starts at the nodes the
+  enclosing join has already bound.
 - **Planning without counting.** With no caller ceiling, joins over a layered
   segmented stack are ordered from header statistics less resident removals.
   A bound subject, a predicate and object pair without a tracked frequency and
