@@ -260,6 +260,11 @@ amortize that cost.
   streaming gains nothing there.
 - Use `GtsBlobLimits` and selected imports instead of importing every payload.
   These limits do not bound the RDF dataset or the codec working memory.
+- When you frame a snapshot yourself, take its bytes with
+  `SnapshotBuilder::into_snapshot_canonical_bytes` instead of encoding
+  `snapshot_payload()`. No payload tree is built, and the builder's row tables
+  are released before the bytes are written. The term dictionary stays until
+  the method returns, beside the output buffer.
 
 ## Trade-offs
 
