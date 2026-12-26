@@ -2115,6 +2115,15 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         self.plan.as_ref()?.node_of(pattern)
     }
 
+    /// Whether `pattern` may hold a property path. The installed tree knows its own
+    /// nodes; any other pattern may.
+    pub(crate) fn may_hold_path(&self, pattern: &GraphPattern) -> bool {
+        self.plan.as_ref().is_none_or(|plan| {
+            plan.node_of(pattern)
+                .is_none_or(|node| plan.shape().holds_path(node))
+        })
+    }
+
     /// Read positive eligibility from the source tree or this evaluation's
     /// temporary tree. No address survives the temporary subtree's scope.
     pub(crate) fn note_cursor_buffer(&self, reason: CursorBufferReason) {
@@ -8056,7 +8065,9 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                             if row.len() == variables.len()
                                                 && row.iter().all(Option::is_some))
                             );
-                        let reverse = if inserted_seed {
+                        let reverse = if inserted_seed
+                            || crate::path::binds_left_path(left, right, runner.ctx)
+                        {
                             Ok(true)
                         } else {
                             crate::service_endpoints::binds_left_endpoints(left, right, runner.ctx)

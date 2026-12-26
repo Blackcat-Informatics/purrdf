@@ -319,6 +319,15 @@ impl<I: ViewTermId> ActiveDataset<I> {
 }
 
 impl<I: ViewTermId> GraphScope<I> {
+    /// The filter of each graph in this scope.
+    pub(crate) fn graphs(&self) -> impl ExactSizeIterator<Item = GraphMatch<I>> + '_ {
+        let (count, one, merged): (_, _, &[I]) = match self {
+            Self::One(graph) => (1, Some(*graph), &[]),
+            Self::Merge(graphs) => (graphs.len(), None, graphs),
+        };
+        (0..count).map(move |index| one.unwrap_or_else(|| GraphMatch::Named(merged[index])))
+    }
+
     /// Visit every quad matching `(s, p, o)` in this scope. For a merged scope the
     /// per-graph indexed reads are unioned in order; **no triple de-dup is applied
     /// here** (the BGP caller de-dupes by `(s,p,o)`; endpoint-collecting callers do

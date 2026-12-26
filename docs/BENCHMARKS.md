@@ -122,6 +122,9 @@ simply not narrated here:
   anti-join cost with and without the `exists_memo` decorrelation path, and
   nested correlated `FILTER EXISTS` at increasing depths (the per-row cost is
   pinned by operation counts in `nested_exists_gate`, not by these timings).
+- `crates/sparql-eval/benches/path_range.rs` — a large exact path range, and
+  `partOf+` over part trees with a constant start, a start or an end that another
+  pattern binds, and every start or end bound.
 - `crates/sparql-eval/benches/lateral_service.rs` — variable-endpoint
   `SERVICE ?g` evaluated as a LATERAL join vs. a fixed-IRI `SERVICE <ep>`.
 - `crates/sparql-eval/benches/graph_constant_membership.rs` — constant and
@@ -688,6 +691,7 @@ every registered target whether or not it has a row here.
 | `crates/sparql-eval/benches/governed_eval.rs` | Governor cost comparisons and fixed-length paths versus explicit triple expansion over 16, 64, and 256 typed-endpoint chains. The linear-path cases prepare outside timing and use a fresh engine per sample, measuring planning plus execution with cold join-order caches; projected answers and their order must agree before sampling. |
 | `crates/sparql-eval/benches/cost_based_bgp_planner.rs` | Planner regression watch: cost-based BGP ordering vs. the retired structural heuristic. |
 | `crates/sparql-eval/benches/exists_decorrelation.rs` | `FILTER NOT EXISTS` inner-pattern re-evaluation and index-rebuild cost with/without memoization; nested correlated `FILTER EXISTS` cost by nesting depth. |
+| `crates/sparql-eval/benches/path_range.rs` | Property paths: a large exact range over coprime cycles, and `partOf+` over 2,000 and 20,000 parts with a constant start, one start or end bound by another pattern, and every start or end bound. |
 | `crates/sparql-eval/benches/lateral_service.rs` | `SERVICE ?g` LATERAL substitute-and-forward cost as the number of distinct endpoint bindings grows. |
 | `crates/sparql-eval/benches/graph_constant_membership.rs` | Addressing named graphs by constant over 10,000 graphs: a graph that exists (`GRAPH <g> { ?s ?p ?o }`, one row), a phantom IRI that names no graph (no row), and one membership probe per row of `?s ?p ?o LATERAL { GRAPH ?o { ... } }`, on the frozen dataset, a delta snapshot, a composite view and a pack. |
 | `crates/shapes/benches/graph_membership.rs` | The `LATERAL { GRAPH ?o { ... } }` membership-probe shape over 10,000 named graphs read through the SHACL data view, on a native source and a mutation snapshot. |
