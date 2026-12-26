@@ -1395,17 +1395,21 @@ impl SnapshotBuilder {
     }
 
     /// Consume the builder and return the canonical CBOR encoding of its snapshot
-    /// payload: byte-for-byte `canonical(&self.snapshot_payload())`, with no
-    /// `Value` tree built.
+    /// payload: byte-for-byte
+    /// `purrdf_gts::wire::canonical(&self.snapshot_payload())`, with no `Value`
+    /// tree built.
     ///
-    /// The builder's storage is released as the encoding proceeds: the
+    /// The builder's row storage is released before the bytes are written: the
     /// ingestion-only tables first, then each table of source rows once its
-    /// canonical replacement exists. A caller that frames the snapshot itself
-    /// therefore never holds a payload tree beside the builder's tables.
+    /// canonical replacement exists. The term dictionary stays until the method
+    /// returns, so the peak holds the dictionary, the canonical rows and the
+    /// output buffer. A caller that frames the snapshot itself therefore never
+    /// holds a payload tree beside the builder's tables.
     ///
     /// The bytes describe the last fully accepted state, as
     /// [`Self::snapshot_payload`] does, and with the same limit: a poisoned
-    /// builder is not to be published.
+    /// builder is not to be published. The method returns bytes for a poisoned
+    /// builder and drops its error with it, so read [`Self::poison`] first.
     ///
     /// # Framing
     ///

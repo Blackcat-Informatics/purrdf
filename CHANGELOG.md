@@ -30,10 +30,11 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   fact needs its row inserted.
 - `purrdf_rdf::gts_compose::SnapshotBuilder::into_snapshot_canonical_bytes` is
   public. It consumes the builder and returns the canonical CBOR bytes of the
-  snapshot payload, equal to `canonical(&builder.snapshot_payload())`, and
-  releases the builder's tables as it encodes. A caller that writes its own
-  frame around the snapshot no longer holds a payload tree beside those
-  tables. No existing item changes.
+  snapshot payload, equal to
+  `purrdf_gts::wire::canonical(&builder.snapshot_payload())`. It releases the
+  builder's row tables before it writes the bytes and keeps the term dictionary
+  until it returns. A caller that writes its own frame around the snapshot no
+  longer holds a payload tree beside those tables. No existing item changes.
 
 ### Changed
 
