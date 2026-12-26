@@ -147,18 +147,39 @@ impl<I: ViewTermId> Expansion<I> {
                     *graph,
                 )))
             }
-            GraphScope::Merge(graphs) => {
-                let graph = graphs.get(self.graph).copied();
-                self.graph += usize::from(graph.is_some());
-                if graph.is_none() {
+            // Each merged graph yields its ordinary quads, then its statement layer, so the
+            // reifiers and annotations of a FROM graph reach the merged default graph.
+            GraphScope::Merge(graphs) => loop {
+                let Some(graph) = graphs.get(self.graph).copied() else {
                     self.phase = 2;
+                    return None;
+                };
+                if self.phase == 0 {
+                    self.phase = 1;
+                    return Some(ExpansionSource::Ordinary {
+                        plan: None,
+                        bounds: self.bounds,
+                        graph: GraphMatch::Named(graph),
+                    });
                 }
-                graph.map(|graph| ExpansionSource::Ordinary {
-                    plan: None,
-                    bounds: self.bounds,
-                    graph: GraphMatch::Named(graph),
-                })
-            }
+                self.phase = 0;
+                self.graph += 1;
+                // Same rule as a single graph: a workspace that admits nothing over an
+                // empty statement layer opens no virtual source for this graph.
+                if !ctx.growth.is_bounded() && ctx.dataset.statement_layer_is_empty() {
+                    continue;
+                }
+                #[cfg(test)]
+                VIRTUAL_SOURCES.with(|opened| opened.set(opened.get() + 1));
+                return Some(ExpansionSource::Virtual(virtual_probe(
+                    ctx.dataset,
+                    input.pattern,
+                    self.bounds,
+                    components_of(&input.pattern.o, |part| query_id(part, input.row)),
+                    input.reifies,
+                    GraphMatch::Named(graph),
+                )));
+            },
         }
     }
 

@@ -10303,6 +10303,54 @@ mod tests {
         );
     }
 
+    /// A named graph `<g>` holding one triple `a p 1`, a reifier `r` over that triple,
+    /// and an annotation `r since 2020`. Every statement is asserted in `<g>`; the
+    /// default graph is empty.
+    fn named_graph_with_statement_layer() -> Arc<RdfDataset> {
+        let mut b = RdfDatasetBuilder::new();
+        let a = b.intern_iri("http://ex/a").unwrap();
+        let p = b.intern_iri("http://ex/p").unwrap();
+        let r = b.intern_iri("http://ex/r").unwrap();
+        let since = b.intern_iri("http://ex/since").unwrap();
+        let g = b.intern_iri("http://ex/g").unwrap();
+        let xsd_integer = "http://www.w3.org/2001/XMLSchema#integer";
+        let one = b
+            .intern_literal(RdfLiteral::typed("1", xsd_integer))
+            .unwrap();
+        let year = b
+            .intern_literal(RdfLiteral::typed("2020", xsd_integer))
+            .unwrap();
+        let claim = b.intern_triple(a, p, one).unwrap();
+        b.push_quad(a, p, one, Some(g)).unwrap();
+        b.push_reifier_in_graph(r, claim, Some(g)).unwrap();
+        b.push_annotation_in_graph(r, since, year, Some(g)).unwrap();
+        b.freeze().expect("freeze")
+    }
+
+    /// `FROM <g>` merges the complete graph into the default graph: its reifiers and
+    /// their annotations are matched, not only its ordinary triples. The ordinary
+    /// triple is the neighbouring valid case that already succeeds and must still do so.
+    #[test]
+    fn from_merges_reifiers_and_annotations_of_named_graphs() {
+        let ds = named_graph_with_statement_layer();
+        let ordinary = col0(run_on(
+            &ds,
+            "SELECT ?o FROM <http://ex/g> WHERE { <http://ex/a> <http://ex/p> ?o }",
+        ));
+        assert_eq!(ordinary.len(), 1, "ordinary triple of g: {ordinary:?}");
+        let reifiers = col0(run_on(
+            &ds,
+            "SELECT ?r FROM <http://ex/g> \
+             WHERE { ?r <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> ?t }",
+        ));
+        assert_eq!(reifiers.len(), 1, "rdf:reifies row of g: {reifiers:?}");
+        let annotations = col0(run_on(
+            &ds,
+            "SELECT ?o FROM <http://ex/g> WHERE { <http://ex/r> <http://ex/since> ?o }",
+        ));
+        assert_eq!(annotations.len(), 1, "annotation of g: {annotations:?}");
+    }
+
     #[test]
     fn ask_returns_boolean() {
         let yes = run("ASK { <http://ex/a> <http://ex/knows> <http://ex/b> }");
