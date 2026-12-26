@@ -166,7 +166,8 @@ Design pillars:
 - **Multiset (bag) semantics** — solutions are a bag, preserved until
   `DISTINCT`/`REDUCED`.
 - **Property paths in-engine** — the full path algebra (`* + ? / | ^ !()`)
-  evaluated over the same indexed surface, wasm-safe.
+  evaluated over the same indexed surface, wasm-safe, and from the nodes an enclosing
+  join already binds an endpoint to.
 - **Query features** — aggregates, `EXISTS`/`NOT EXISTS` answered by a
   memoized existence probe where a prepare-time proof licenses it and by the
   per-row definition otherwise, cost-based BGP planning (with an

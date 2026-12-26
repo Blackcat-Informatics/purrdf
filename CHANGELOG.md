@@ -47,6 +47,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `?` and reads the success as complete now calls `into_complete()`, which returns the
   `CompleteSparqlResult` or the incomplete outcome. `evidence()` reads the receipts of
   either outcome.
+- A property path between two variables is evaluated only at the nodes that the enclosing
+  join binds its start or its end to. Before, `?s ex:tag "A" . ?s ex:partOf+ ?x` computed the
+  relation of the whole graph and then discarded all but a few rows, so its time grew with
+  the dataset. The same holds for a start or end bound by `VALUES`, `BIND`, a subquery or
+  `LATERAL`, and for a path in an `OPTIONAL` or `MINUS`. Rows and their order are unchanged. A
+  query charges less fuel where an endpoint is selective. Where many ends are bound, it can
+  charge up to about an eighth of the dataset's quads more.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,

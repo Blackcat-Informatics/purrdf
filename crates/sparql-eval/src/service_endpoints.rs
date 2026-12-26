@@ -254,11 +254,20 @@ pub(crate) struct EndpointFrame<I> {
     role: FrameRole,
 }
 
+/// What an enclosing operator's completed operand tells the operand being evaluated.
+#[derive(Debug, Clone)]
+pub(crate) enum OperandFrame<I> {
+    /// The endpoints of a `SERVICE ?v`.
+    Endpoint(EndpointFrame<I>),
+    /// The nodes an endpoint of a property path can take.
+    Path(crate::path::BoundPath<I>),
+}
+
 /// The mutable endpoint-frame array retains its ORIGINAL capacity grant outside
 /// the vector. Payload frames and the actual array die before that grant.
 #[derive(Debug)]
 pub(crate) struct EndpointFrames<I> {
-    frames: Vec<EndpointFrame<I>>,
+    frames: Vec<OperandFrame<I>>,
     allocation: Option<crate::WorkspaceAllocation>,
 }
 
@@ -272,8 +281,8 @@ impl<I> Default for EndpointFrames<I> {
 }
 
 impl<I> std::ops::Deref for EndpointFrames<I> {
-    type Target = [EndpointFrame<I>];
-    fn deref(&self) -> &[EndpointFrame<I>] {
+    type Target = [OperandFrame<I>];
+    fn deref(&self) -> &[OperandFrame<I>] {
         &self.frames
     }
 }
@@ -282,6 +291,30 @@ impl<I: purrdf_core::ViewTermId> EndpointFrames<I> {
     fn push(
         &mut self,
         frame: EndpointFrame<I>,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<(), EvalError> {
+        self.push_frame(OperandFrame::Endpoint(frame), workspace)
+    }
+
+    pub(crate) fn push_path(
+        &mut self,
+        path: crate::path::BoundPath<I>,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<(), EvalError> {
+        self.push_frame(OperandFrame::Path(path), workspace)
+    }
+
+    /// The path records, outermost first.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &crate::path::BoundPath<I>> {
+        self.frames.iter().filter_map(|frame| match frame {
+            OperandFrame::Path(path) => Some(path),
+            OperandFrame::Endpoint(_) => None,
+        })
+    }
+
+    fn push_frame(
+        &mut self,
+        frame: OperandFrame<I>,
         workspace: &crate::WorkspaceCapability,
     ) -> Result<(), EvalError> {
         let required = self
@@ -1242,18 +1275,18 @@ fn served_in<D: DatasetView + Sync>(
 
 /// The innermost frame for `variable`, if any frame names it.
 fn frame_for<'c, I>(
-    frames: &'c [EndpointFrame<I>],
+    frames: &'c [OperandFrame<I>],
     variable: &Variable,
 ) -> Option<&'c EndpointFrame<I>> {
-    frames
-        .iter()
-        .rev()
-        .find(|frame| &frame.variable == variable)
+    frames.iter().rev().find_map(|frame| match frame {
+        OperandFrame::Endpoint(frame) if &frame.variable == variable => Some(frame),
+        OperandFrame::Endpoint(_) | OperandFrame::Path(_) => None,
+    })
 }
 
 /// The innermost frame's binding for `variable`, if any frame names it.
 fn binding_for<'c, I>(
-    frames: &'c [EndpointFrame<I>],
+    frames: &'c [OperandFrame<I>],
     variable: &Variable,
 ) -> Option<&'c EndpointBinding<I>> {
     frame_for(frames, variable).map(|frame| &frame.binding)
@@ -1261,8 +1294,8 @@ fn binding_for<'c, I>(
 
 /// Evaluate `right`, the right operand of a group join, an `OPTIONAL` or a `MINUS` whose
 /// left operand produced `left`, with every variable-endpoint `SERVICE` in a direct
-/// position of `right` answered over the endpoints `left` binds. `role` names the
-/// operator.
+/// position of `right` answered over the endpoints `left` binds, and every property path
+/// in a direct position evaluated at the nodes `left` binds. `role` names the operator.
 ///
 /// # Errors
 ///
@@ -1276,6 +1309,23 @@ impl<D: DatasetView + Sync> crate::eval::ResidentAbort<D> for EndpointDepth {
 }
 
 pub(crate) fn enter_right_operand<D: DatasetView + Sync>(
+    left: &SolutionSeq<D::Id>,
+    right: &GraphPattern,
+    role: FrameRole,
+    ctx: &mut EvalCtx<'_, D>,
+) -> Result<usize, EvalError> {
+    let depth = enter_endpoints(left, right, role, ctx)?;
+    let mut guard = crate::eval::ResidentPending {
+        child: Some(EndpointDepth(depth)),
+        ctx,
+    };
+    crate::path::enter_bound_paths(left, right, guard.ctx)?;
+    // The caller publishes this depth immediately, as below.
+    let _ = guard.child.take();
+    Ok(depth)
+}
+
+fn enter_endpoints<D: DatasetView + Sync>(
     left: &SolutionSeq<D::Id>,
     right: &GraphPattern,
     role: FrameRole,
@@ -1710,8 +1760,12 @@ pub(crate) fn enter_projected<D: DatasetView + Sync>(
     let ctx = &mut *guard.ctx;
     let entered: Result<(), EvalError> = (|| {
         let mut hidden = AdmittedVec::new(&ctx.growth);
+        // A path record names one path of the operand and no variable, so no `SELECT`
+        // has to hide it.
         for frame in &ctx.endpoint_frames[..depth] {
-            if !variables.contains(&frame.variable) {
+            if let OperandFrame::Endpoint(frame) = frame
+                && !variables.contains(&frame.variable)
+            {
                 hidden.push(frame.variable.clone())?;
             }
         }
