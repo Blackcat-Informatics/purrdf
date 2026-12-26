@@ -31,6 +31,22 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- A statement of a change that version 5.1.3 made and its changelog omits. The governed
+  queries over a `FallibleDatasetView` return `GovernedFallibleSparqlResult`, whose
+  success is a `GovernedFallibleOutcome`. In 5.1.2 they returned `FallibleSparqlResult`,
+  whose success was a `CompleteSparqlResult`. The six entry points of
+  `NativeSparqlEngine` are `query_governed_fallible_view`,
+  `query_governed_fallible_with_source_view`, `query_prepared_governed_fallible_view`,
+  `query_prepared_governed_fallible_in_operation`,
+  `query_prepared_governed_fallible_with_source_view` and
+  `query_prepared_governed_fallible_with_source_in_operation`. A resource governor that
+  stops the query is no longer an error: the call returns
+  `Ok(GovernedFallibleOutcome::Incomplete { tripped, partial, evidence })`. In 5.1.2 it
+  returned `Err(FallibleSparqlError::BudgetExhausted { .. })` with the same three
+  values. A stop signal still returns that error. A caller that propagates the error with
+  `?` and reads the success as complete now calls `into_complete()`, which returns the
+  `CompleteSparqlResult` or the incomplete outcome. `evidence()` reads the receipts of
+  either outcome.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,
