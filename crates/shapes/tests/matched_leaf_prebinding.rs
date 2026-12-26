@@ -84,6 +84,47 @@ fn missing_property_optional_and_controls_report_only_the_two_missing_nodes() {
     }
 }
 
+/// A constraint holding three or more `EXISTS` gives equal focus nodes equal results:
+/// each `EXISTS` answers for its own body at every focus node of one term kind.
+#[test]
+fn three_or_more_exists_answer_alike_for_every_focus_of_one_kind() {
+    let has = |predicate: &str| format!("EXISTS {{ $this <{EX}{predicate}> ?o }}");
+    for focus in [
+        [
+            "<http://example.org/a>",
+            "<http://example.org/b>",
+            "<http://example.org/c>",
+        ],
+        ["_:a", "_:b", "_:c"],
+    ] {
+        // Every focus node has a `p` and none has a `q`.
+        let dataset = relation::ntriples(
+            &focus
+                .map(|node| format!("{node} <{EX}p> \"1\" .\n"))
+                .concat(),
+        );
+        let every: BTreeSet<TermId> = dataset.quads().map(|quad| quad.s).collect();
+        assert_eq!(every.len(), focus.len());
+        for (body, expected) in [
+            (
+                format!("FILTER({} && {} && {})", has("p"), has("p"), has("q")),
+                &BTreeSet::new(),
+            ),
+            (
+                format!("FILTER(!{} && !{} && {})", has("q"), has("q"), has("p")),
+                &every,
+            ),
+        ] {
+            check(
+                &dataset,
+                &format!("sh:targetSubjectsOf <{EX}p>"),
+                &body,
+                expected,
+            );
+        }
+    }
+}
+
 fn all_kinds() -> (Arc<RdfDataset>, Vec<TermId>) {
     let pairs = [
         (format!("<{EX}iri-bad>"), format!("<{EX}iri-good>")),

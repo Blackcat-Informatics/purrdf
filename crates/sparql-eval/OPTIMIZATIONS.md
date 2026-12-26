@@ -85,6 +85,10 @@ contract; this file covers cost.
 - **`EXISTS` decorrelation.** With `EvalOptions::exists_memo` (default `true`) the inner
   pattern of `FILTER (NOT) EXISTS` is evaluated and indexed once per site, then probed per
   outer row (`benches/exists_decorrelation.rs`).
+- **`EXISTS` preparation in a reused execution.** Runs of a prepared execution that share
+  one query tree keep the preparation of each `EXISTS` body of that tree. A body whose
+  values are rewritten between runs is the exception: its preparation is built once in each run and held until that run ends,
+  so its memory is held for the whole run and is not released after each use.
 - **Ordered parallel fold.** Row loops fork over the `purrdf-par` pool with a chunk plan from
   `chunk_len_for_threads`; results keep a deterministic order. `EvalOptions::force_sequential`
   exists only as a measurement seam.
