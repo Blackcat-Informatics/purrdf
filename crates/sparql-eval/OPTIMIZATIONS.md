@@ -278,6 +278,9 @@ let result = engine.query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)?;
 
 ## Trade-offs
 
+- A backward path walk that is abandoned has charged its fuel: at most an eighth of the
+  dataset's quads and one traversal, above what the forward walk charges. In a small named
+  graph of a large dataset that share can exceed the forward walk itself.
 - Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
 - A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution
   alive until dropped or settled; lazy execution charges only the work it performs, so cost

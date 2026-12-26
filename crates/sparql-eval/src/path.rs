@@ -51,9 +51,7 @@
 //! solution order is the dataset's `TermId` order over the frozen dataset — the
 //! same canonical discipline the rest of the evaluator follows.
 
-#[cfg(test)]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
@@ -811,6 +809,9 @@ struct PathCtx<'a, D: DatasetView + Sync> {
     growth: crate::WorkspaceCapability,
     storage: PathStorageOwner,
     reach_cache: ReachCache<D::Id>,
+    /// Machine steps and candidate edges so far: the size of the traversal, whether or
+    /// not a governor is engaged and whether or not a step was answered from the memo.
+    work: Cell<u64>,
     /// The live governor accounting of the execution this traversal belongs to, shared
     /// by [`Arc`] with the evaluation context rather than copied — a traversal that
     /// spent its own copy of the budget would let a query with `N` property paths spend
@@ -861,6 +862,7 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
     /// already proven reachable, which is a sound lower bound.
     #[inline]
     fn charge_candidate(&self) -> bool {
+        self.note_work();
         if self.storage.failed.load(Ordering::Acquire) {
             return false;
         }
@@ -880,6 +882,11 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         } else {
             state.charge_point_if_engaged(point).is_ok()
         }
+    }
+
+    #[inline]
+    fn note_work(&self) {
+        self.work.set(self.work.get().saturating_add(1));
     }
 
     /// Whether a governor has already stopped this execution, so that anything computed
@@ -913,6 +920,7 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
             program,
             growth,
             reach_cache: RefCell::new(PathMap::new(&storage)),
+            work: Cell::new(0),
             storage,
             governors,
             ledger: None,
@@ -922,7 +930,9 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
     }
 }
 
+mod bound;
 mod cursor;
+pub(crate) use bound::{BoundPath, binds_left_path, enter_bound_paths};
 pub(crate) use cursor::{PathRows, eval_path};
 
 /// A resolved path endpoint: a ground dataset id, a ground term absent from the
@@ -1036,6 +1046,13 @@ fn node_universe<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>) -> Result<PathSet<
     Ok(out)
 }
 
+/// Whether `node` is in [`node_universe`], by index probes instead of the scan.
+fn in_node_universe<D: DatasetView + Sync>(node: D::Id, ctx: &PathCtx<'_, D>) -> bool {
+    ctx.charge_candidate()
+        && (ctx.scope.any_quad(ctx.dataset, Some(node), None, None)
+            || ctx.scope.any_quad(ctx.dataset, None, None, Some(node)))
+}
+
 // ---------------------------------------------------------------------------
 // The reach machine (set semantics)
 // ---------------------------------------------------------------------------
@@ -1059,6 +1076,7 @@ fn reach<D: DatasetView + Sync>(
     let mut returned: Option<Value<D::Id>> = None;
     loop {
         ctx.storage.check()?;
+        ctx.note_work();
         let top = frames
             .last_mut()
             .expect("the root frame's return ends the loop before the list empties");
@@ -2211,6 +2229,7 @@ fn bag_reach<D: DatasetView + Sync>(
     let mut returned = None;
     loop {
         ctx.storage.check()?;
+        ctx.note_work();
         let top = frames
             .as_mut_slice()
             .last_mut()

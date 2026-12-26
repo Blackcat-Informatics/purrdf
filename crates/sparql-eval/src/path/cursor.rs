@@ -3,10 +3,12 @@
 
 //! Shared path pair production; each reach unit finishes before its evidence escapes.
 
+use super::bound::{BoundNodes, PathEnd, bound_nodes};
 use super::{
-    DatasetView, Endpoint, EvalCtx, EvalError, PathBag, PathCtx, PathMap, PathProgram, PathSet,
-    PathStorage, PropertyPathExpression, ROOT_OP, RefCell, SolutionSeq, SolutionTerm, TermPattern,
-    ViewTermId, bag_reach, node_universe, path_schema, reach, resolve_end, visible_var,
+    Cell, DatasetView, Endpoint, EvalCtx, EvalError, PathBag, PathCtx, PathMap, PathProgram,
+    PathSet, PathStorage, PropertyPathExpression, ROOT_OP, RefCell, SolutionSeq, SolutionTerm,
+    TermPattern, ViewTermId, bag_reach, in_node_universe, node_universe, path_schema, reach,
+    resolve_end, visible_var,
 };
 
 enum Pair<I: ViewTermId> {
@@ -14,14 +16,31 @@ enum Pair<I: ViewTermId> {
     AbsentIdentity(Option<crate::WorkspaceTerm>),
 }
 
+/// Subject and object of each row of a relation.
+type IdPairs<I> = crate::AdmittedVec<(I, I)>;
+
 enum Mode<I: ViewTermId> {
     Empty,
     Identity(Option<crate::WorkspaceTerm>),
     Bound(I, I),
     Forward(I),
     Backward(I),
-    Universe { same: bool },
+    Universe {
+        same: bool,
+    },
+    /// The complete relation at the bound objects, and the next pair to yield.
+    Pairs(IdPairs<I>, usize),
 }
+
+/// The nodes an enclosing join binds the endpoints of a [`Mode::Universe`] path to.
+struct Bounds<I: ViewTermId> {
+    subjects: Option<BoundNodes<I>>,
+    objects: Option<BoundNodes<I>>,
+}
+
+/// A backward walk may spend this fraction of the dataset's quads. The forward walk it
+/// replaces reads every quad of the graph to find its start nodes.
+const BACKWARD_WORK_DIVISOR: u64 = 8;
 
 trait PairSource<I: ViewTermId>: Send {
     fn next(&mut self) -> Result<Option<Pair<I>>, EvalError>;
@@ -57,6 +76,7 @@ struct Pairs<'d, D: DatasetView + Sync> {
     mode: Mode<D::Id>,
     bag: bool,
     started: bool,
+    bounds: Bounds<D::Id>,
     universe: Option<PathSet<D::Id>>,
     universe_index: usize,
     start: Option<D::Id>,
@@ -90,6 +110,77 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
         }
         self.expire_completed_root(node, forward);
         Ok(nodes)
+    }
+
+    /// The relation at the bound objects, walked backward from each and put in the order
+    /// the forward walk yields it, or `None` to walk forward.
+    ///
+    /// From fewer objects than subjects the backward walk is usually the shorter one,
+    /// but no statistic says so: the predecessors of a few objects can outnumber
+    /// everything a forward walk visits. So it is abandoned between two objects once its
+    /// work passes a fraction of the forward walk's own scan. That bounds the loss by
+    /// this fraction and one traversal. Every object takes a step at least, so more
+    /// objects than the allowance are not begun at all.
+    fn backward(&self) -> Result<Option<IdPairs<D::Id>>, EvalError> {
+        let Some(objects) = &self.bounds.objects else {
+            return Ok(None);
+        };
+        if self
+            .bounds
+            .subjects
+            .as_ref()
+            .is_some_and(|subjects| subjects.len() <= objects.len())
+        {
+            return Ok(None);
+        }
+        let quads = self
+            .ctx
+            .dataset
+            .len_hint()
+            .unwrap_or_else(|| self.ctx.dataset.term_count());
+        let allowance = quads / BACKWARD_WORK_DIVISOR;
+        if objects.len() > 1 && objects.len() as u64 > allowance {
+            return Ok(None);
+        }
+        let zero_length = self.ctx.program.has_repetition();
+        let mut pairs = crate::AdmittedVec::new(&self.ctx.growth);
+        for &object in objects.iter() {
+            if self.ctx.stopped() {
+                break;
+            }
+            if self.ctx.work.get() > allowance {
+                return Ok(None);
+            }
+            if zero_length && !in_node_universe(object, &self.ctx) {
+                continue;
+            }
+            for &subject in self.reach(object, false)?.iter() {
+                pairs.push((subject, object))?;
+            }
+            self.ctx.storage.check()?;
+        }
+        pairs.as_mut_slice().sort_unstable();
+        Ok(Some(pairs))
+    }
+
+    /// The start nodes of a forward walk, ascending: the bound subjects, or every node.
+    fn starts(&self) -> Result<PathSet<D::Id>, EvalError> {
+        let Some(subjects) = &self.bounds.subjects else {
+            return node_universe(&self.ctx);
+        };
+        // Only a zero-length step relates a node without an edge to anything, and it
+        // relates the nodes of the active graph alone. A path takes one only below a
+        // repetition operator, but not only when it is reflexive: `(p?)+` is not.
+        let zero_length = self.ctx.program.has_repetition();
+        let starts = PathSet::from_iter(
+            subjects
+                .iter()
+                .copied()
+                .filter(|&node| !zero_length || in_node_universe(node, &self.ctx)),
+            &self.ctx.storage,
+        );
+        self.ctx.storage.check()?;
+        Ok(starts)
     }
 
     fn next_inner(&mut self) -> Result<Option<Pair<D::Id>>, EvalError> {
@@ -163,8 +254,13 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
                     (*object, false)
                 }
                 Mode::Universe { same } => {
+                    let same = *same;
                     if self.universe.is_none() {
-                        self.universe = Some(node_universe(&self.ctx)?);
+                        if let Some(pairs) = self.backward()? {
+                            self.mode = Mode::Pairs(pairs, 0);
+                            continue;
+                        }
+                        self.universe = Some(self.starts()?);
                     }
                     let Some(&node) = self
                         .universe
@@ -174,11 +270,18 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
                         return Ok(None);
                     };
                     self.universe_index += 1;
-                    if *same && self.ctx.program.is_reflexive() && self.ctx.evidence_input.is_none()
+                    if same && self.ctx.program.is_reflexive() && self.ctx.evidence_input.is_none()
                     {
                         return Ok(Some(Pair::Existing(node, node, None)));
                     }
                     (node, true)
+                }
+                Mode::Pairs(pairs, next) => {
+                    let Some(&(subject, object)) = pairs.get(*next) else {
+                        return Ok(None);
+                    };
+                    *next += 1;
+                    return Ok(Some(Pair::Existing(subject, object, None)));
                 }
             };
             self.start = Some(node);
@@ -235,6 +338,7 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
             workspace: ctx.workspace.clone(),
             growth: ctx.growth.clone(),
             reach_cache: RefCell::new(PathMap::new(&storage)),
+            work: Cell::new(0),
             storage,
             governors: ctx.governor_state().cloned(),
             ledger: ctx
@@ -267,6 +371,10 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
                 same: subject == object,
             },
         };
+        let bounds = Bounds {
+            subjects: bound_nodes(ctx.endpoint_frames.paths(), path, PathEnd::Subject),
+            objects: bound_nodes(ctx.endpoint_frames.paths(), path, PathEnd::Object),
+        };
         ctx.note_cursor_buffer(crate::eval::CursorBufferReason::PathReachability);
         let source = crate::WorkspaceBox::new_admitted(
             Pairs {
@@ -274,6 +382,7 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
                 mode,
                 bag,
                 started: false,
+                bounds,
                 universe: None,
                 universe_index: 0,
                 start: None,

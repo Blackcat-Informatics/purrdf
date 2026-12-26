@@ -3,17 +3,24 @@
 
 #![allow(missing_docs)]
 
-//! Large exact-range property-path regression benchmark.
+//! Property-path regression benchmarks.
 //!
-//! The start node fans into cycles of pairwise-coprime lengths. Their combined frontier
+//! `path_range/large_exact_coprime_cycles` powers a large exact range. The start node fans into cycles of pairwise-coprime lengths. Their combined frontier
 //! period is the product of those lengths, while the binary-power evaluator is bounded by
 //! graph nodes and the 32 bits of the range exponent.
+//!
+//! `path_endpoints` reads part trees through `partOf+` with a constant start, with a start
+//! or an end that another pattern binds to one node, and with every start or end bound.
+//! The first three follow the answer and must not grow with the dataset.
 
 use std::sync::Arc;
 
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, SparqlEngine, SparqlRequest, SparqlResult};
 use purrdf_sparql_eval::NativeSparqlEngine;
-use purrdf_testkit::bench::{Bench, bench_group, bench_main};
+use purrdf_testkit::bench::{Bench, BenchmarkId, bench_group, bench_main};
+
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 const EX: &str = "https://example.org/";
 const CYCLE_LENGTHS: &[usize] = &[5, 7, 11, 13, 17];
@@ -45,17 +52,17 @@ fn coprime_cycle_dataset() -> Arc<RdfDataset> {
     builder.freeze().expect("freeze coprime-cycle dataset")
 }
 
-fn run(engine: &NativeSparqlEngine, dataset: &Arc<RdfDataset>) -> usize {
+fn run(engine: &NativeSparqlEngine, dataset: &Arc<RdfDataset>, query: &str) -> usize {
     let result = engine
         .query(
             dataset,
             SparqlRequest {
-                query: QUERY,
+                query,
                 base_iri: None,
                 substitutions: &[],
             },
         )
-        .expect("large exact range evaluates");
+        .expect("the path query evaluates");
     match result {
         SparqlResult::Solutions { rows, .. } => rows.len(),
         SparqlResult::Boolean(_) | SparqlResult::Graph(_) => 0,
@@ -65,12 +72,44 @@ fn run(engine: &NativeSparqlEngine, dataset: &Arc<RdfDataset>) -> usize {
 fn bench_path_range(c: &mut Bench) {
     let dataset = coprime_cycle_dataset();
     let engine = NativeSparqlEngine::new();
-    assert_eq!(run(&engine, &dataset), CYCLE_LENGTHS.len());
+    assert_eq!(run(&engine, &dataset, QUERY), CYCLE_LENGTHS.len());
 
     c.bench_function("path_range/large_exact_coprime_cycles", |bencher| {
-        bencher.iter(|| std::hint::black_box(run(&engine, &dataset)));
+        bencher.iter(|| std::hint::black_box(run(&engine, &dataset, QUERY)));
     });
 }
 
-bench_group!(benches, bench_path_range);
+fn bench_path_endpoints(c: &mut Bench) {
+    let engine = NativeSparqlEngine::new();
+    let mut group = c.benchmark_group("path_endpoints");
+    for count in [2_000, 20_000] {
+        let dataset = support::part_trees(count);
+        // Every tree has 999 parts below its root, at depths one, two and three.
+        let whole = count / 1000 * (10 + 2 * 100 + 3 * 889);
+        for (name, body, rows) in [
+            ("constant_start", "ex:part1999 ex:partOf+ ?x", 3),
+            (
+                "bound_start",
+                "?s ex:tag \"TAG-1999\" . ?s ex:partOf+ ?x",
+                3,
+            ),
+            ("bound_end", "?x ex:tag \"TAG-1019\" . ?s ex:partOf+ ?x", 10),
+            (
+                "every_start_bound",
+                "?s ex:tag ?t . ?s ex:partOf+ ?x",
+                whole,
+            ),
+            ("every_end_bound", "?x ex:tag ?t . ?s ex:partOf+ ?x", whole),
+        ] {
+            let query = format!("PREFIX ex: <{}>\nSELECT * WHERE {{ {body} }}", support::EX);
+            assert_eq!(run(&engine, &dataset, &query), rows, "{name}");
+            group.bench_with_input(BenchmarkId::new(name, count), &query, |bencher, query| {
+                bencher.iter(|| std::hint::black_box(run(&engine, &dataset, query)));
+            });
+        }
+    }
+    group.finish();
+}
+
+bench_group!(benches, bench_path_range, bench_path_endpoints);
 bench_main!(benches);
