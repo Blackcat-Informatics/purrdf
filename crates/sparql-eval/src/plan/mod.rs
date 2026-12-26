@@ -212,14 +212,7 @@ pub(crate) struct PlanShape {
     rows: AdmittedVec<NodeRow>,
     /// Each attached expression's owner and compiled program, indexed by [`ExprId`].
     exprs: AdmittedVec<ExprSlot>,
-    /// Each property-path node, indexed by [`PathId`].
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the pre-order test asserts it; no evaluator path reads it"
-        )
-    )]
+    /// Each property-path node, indexed by [`PathId`]; ascending.
     paths: AdmittedVec<NodeId>,
     /// Every `EXISTS` body, indexed by [`SiteId`]; ascending by body id.
     sites: AdmittedVec<ExistsSite>,
@@ -330,6 +323,14 @@ impl PlanShape {
     /// The first id past `node`'s subtree.
     pub(crate) fn subtree_end(&self, node: NodeId) -> NodeId {
         self.rows[node.index()].subtree_end
+    }
+
+    /// Whether `node`'s subtree, `EXISTS` bodies included, holds a property path.
+    pub(crate) fn holds_path(&self, node: NodeId) -> bool {
+        let first = self.paths.partition_point(|path| *path < node);
+        self.paths
+            .get(first)
+            .is_some_and(|path| *path < self.subtree_end(node))
     }
 
     /// The site whose body is `body`, when `body` is an `EXISTS` body of this tree.
@@ -965,6 +966,14 @@ mod tests {
                 shape.subtree_end(id).index(),
                 next,
                 "{context}: subtree end"
+            );
+
+            assert_eq!(
+                shape.holds_path(id),
+                spine[index..next]
+                    .iter()
+                    .any(|(below, _)| matches!(below, GraphPattern::Path { .. })),
+                "{context}: a path under {index}"
             );
 
             // Attached expressions and the EXISTS sites reached through them.

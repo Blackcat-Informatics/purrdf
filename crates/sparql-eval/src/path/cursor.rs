@@ -7,8 +7,8 @@ use super::bound::{BoundNodes, PathEnd, bound_nodes};
 use super::{
     Cell, DatasetView, Endpoint, EvalCtx, EvalError, PathBag, PathCtx, PathMap, PathProgram,
     PathSet, PathStorage, PropertyPathExpression, ROOT_OP, RefCell, SolutionSeq, SolutionTerm,
-    TermPattern, ViewTermId, bag_reach, in_node_universe, node_universe, path_schema, reach,
-    resolve_end, visible_var,
+    TermPattern, UNIVERSE_LOOKUPS, ViewTermId, bag_reach, in_node_universe, node_universe,
+    path_schema, reach, resolve_end, visible_var,
 };
 
 enum Pair<I: ViewTermId> {
@@ -38,9 +38,15 @@ struct Bounds<I: ViewTermId> {
     objects: Option<BoundNodes<I>>,
 }
 
-/// A backward walk may spend this fraction of the dataset's quads. The forward walk it
-/// replaces reads every quad of the graph to find its start nodes.
+/// A backward walk from several objects may spend this fraction of the dataset's quads.
+/// The forward walk it replaces reads every quad of the graph to find its start nodes.
 const BACKWARD_WORK_DIVISOR: u64 = 8;
+
+/// A backward walk from one object may spend this much for each quad of the dataset. A
+/// closure takes two machine steps, an edge and a frontier entry for each quad it reads,
+/// and a few steps to begin and end, so one that reads the whole dataset still completes.
+/// Walked forward, the same relation can take the square of that.
+const SINGLE_OBJECT_WORK: u64 = 5;
 
 trait PairSource<I: ViewTermId>: Send {
     fn next(&mut self) -> Result<Option<Pair<I>>, EvalError>;
@@ -117,10 +123,11 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
     ///
     /// From fewer objects than subjects the backward walk is usually the shorter one,
     /// but no statistic says so: the predecessors of a few objects can outnumber
-    /// everything a forward walk visits. So it is abandoned between two objects once its
-    /// work passes a fraction of the forward walk's own scan. That bounds the loss by
-    /// this fraction and one traversal. Every object takes a step at least, so more
-    /// objects than the allowance are not begun at all.
+    /// everything a forward walk visits, and closing over them can take the square of
+    /// their number. So the walk has an allowance, and is given up in the middle of a
+    /// traversal when that is spent: a fraction of the forward walk's own scan, or for a
+    /// single object enough for one linear closure. Every object takes a step at least, so
+    /// more objects than the allowance are not begun at all.
     fn backward(&self) -> Result<Option<IdPairs<D::Id>>, EvalError> {
         let Some(objects) = &self.bounds.objects else {
             return Ok(None);
@@ -133,23 +140,41 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
         {
             return Ok(None);
         }
-        let quads = self
-            .ctx
-            .dataset
-            .len_hint()
-            .unwrap_or_else(|| self.ctx.dataset.term_count());
-        let allowance = quads / BACKWARD_WORK_DIVISOR;
-        if objects.len() > 1 && objects.len() as u64 > allowance {
+        let allowance = if objects.len() > 1 {
+            self.quads() / BACKWARD_WORK_DIVISOR
+        } else {
+            self.quads().saturating_mul(SINGLE_OBJECT_WORK)
+        };
+        if objects.len() as u64 > allowance {
             return Ok(None);
         }
+        self.ctx.allowance.set(allowance);
+        let mut pairs = self.predecessors(objects)?;
+        // A governor's stop keeps the pairs found: they are a part of the answer.
+        let given_up = self.ctx.overspent() && !self.ctx.halted();
+        self.ctx.allowance.set(u64::MAX);
+        if given_up {
+            // The forward walk reads none of the reverse sets.
+            *self.ctx.reach_cache.borrow_mut() = PathMap::new(&self.ctx.storage);
+            return Ok(None);
+        }
+        pairs.as_mut_slice().sort_unstable();
+        Ok(Some(pairs))
+    }
+
+    /// The number of quads the dataset holds, or an estimate.
+    fn quads(&self) -> u64 {
+        let dataset = self.ctx.dataset;
+        dataset.len_hint().unwrap_or_else(|| dataset.term_count())
+    }
+
+    /// The pairs of the relation at `objects`, as far as the walk came.
+    fn predecessors(&self, objects: &[D::Id]) -> Result<IdPairs<D::Id>, EvalError> {
         let zero_length = self.ctx.program.has_repetition();
         let mut pairs = crate::AdmittedVec::new(&self.ctx.growth);
-        for &object in objects.iter() {
+        for &object in objects {
             if self.ctx.stopped() {
                 break;
-            }
-            if self.ctx.work.get() > allowance {
-                return Ok(None);
             }
             if zero_length && !in_node_universe(object, &self.ctx) {
                 continue;
@@ -159,8 +184,7 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
             }
             self.ctx.storage.check()?;
         }
-        pairs.as_mut_slice().sort_unstable();
-        Ok(Some(pairs))
+        Ok(pairs)
     }
 
     /// The start nodes of a forward walk, ascending: the bound subjects, or every node.
@@ -172,6 +196,20 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
         // relates the nodes of the active graph alone. A path takes one only below a
         // repetition operator, but not only when it is reflexive: `(p?)+` is not.
         let zero_length = self.ctx.program.has_repetition();
+        let lookups = subjects
+            .len()
+            .saturating_mul(self.ctx.scope.graphs().len())
+            .saturating_mul(UNIVERSE_LOOKUPS);
+        if zero_length && lookups as u64 > self.quads() {
+            let universe = node_universe(&self.ctx)?;
+            let known = subjects.iter().copied();
+            let starts = PathSet::from_iter(
+                known.filter(|node| universe.contains(node)),
+                &self.ctx.storage,
+            );
+            self.ctx.storage.check()?;
+            return Ok(starts);
+        }
         let starts = PathSet::from_iter(
             subjects
                 .iter()
@@ -339,6 +377,7 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
             growth: ctx.growth.clone(),
             reach_cache: RefCell::new(PathMap::new(&storage)),
             work: Cell::new(0),
+            allowance: Cell::new(u64::MAX),
             storage,
             governors: ctx.governor_state().cloned(),
             ledger: ctx

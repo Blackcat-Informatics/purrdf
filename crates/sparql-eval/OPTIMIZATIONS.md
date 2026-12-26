@@ -37,9 +37,11 @@ contract; this file covers cost.
   left operand of its join, `OPTIONAL` or `MINUS` binds, and not at every node of the graph.
   This covers a triple pattern, `VALUES`, `BIND` or a subquery before the path, `LATERAL`, and
   an inline table directly after it. Where only the object is bound, the path runs backward
-  from it. With many bound objects that walk can cost more than the forward one, so it gives
-  way to the forward walk once its work passes an eighth of the dataset's quads, and does not
-  begin with more objects than that. The rows and their order do not change
+  from it. That walk can cost more than the forward one, so it has an allowance: an eighth of
+  the dataset's quads, or five times the quads for a single object, enough for one closure over
+  all of them. It does not begin with more objects than that, and gives way to the
+  forward walk in the middle of a traversal once its machine steps, edges and frontier entries
+  pass it. The rows and their order do not change
   (`benches/path_range.rs`, group `path_endpoints`). The whole relation is still evaluated
   when a left solution leaves the endpoint unbound, when the path stands below a projection, a
   `LIMIT`, a grouping or in an `EXISTS`, and when the execution collects evidence.
@@ -303,9 +305,12 @@ failure travels inline so reporting it needs no further allocation.
   `LOAD` redirect errors retain their header, status and resolution
   cause. Inspection borrows these fields without formatting a message.
 
-- A backward path walk that is abandoned has charged its fuel: at most an eighth of the
-  dataset's quads and one traversal, above what the forward walk charges. In a small named
-  graph of a large dataset that share can exceed the forward walk itself.
+- A backward path walk that is given up has charged its fuel: at most an eighth of the
+  dataset's quads above what the forward walk charges, or five times the quads for a single
+  object. In a small named graph of a large dataset that can exceed the forward walk itself.
+- A path that can take a zero-length step looks each bound start up in every graph of the
+  scope, and each lookup is charged. It reads the graphs instead where the lookups could
+  outnumber the dataset's quads.
 - Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
 - A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution
   alive until dropped or settled; lazy execution charges only the work it performs, so cost

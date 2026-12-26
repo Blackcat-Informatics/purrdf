@@ -93,7 +93,7 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
     operand: &GraphPattern,
     ctx: &mut EvalCtx<'_, D>,
 ) -> Result<(), EvalError> {
-    if ctx.evidence_input.is_some() || left.schema.is_empty() {
+    if ctx.evidence_input.is_some() || left.schema.is_empty() || !ctx.may_hold_path(operand) {
         return Ok(());
     }
     let growth = ctx.growth.clone();
@@ -211,7 +211,12 @@ pub(crate) fn binds_left_path<D: DatasetView + Sync>(
         variables
             .iter()
             .position(|variable| variable == endpoint)
-            .is_some_and(|column| bindings.iter().all(|row| row[column].is_some()))
+            .is_some_and(|column| {
+                // A row of another width is the table's to refuse.
+                bindings
+                    .iter()
+                    .all(|row| row.get(column).is_some_and(Option::is_some))
+            })
     };
     ctx.evidence_input.is_none() && (binds(subject) || bindings.len() == 1 && binds(object))
 }
