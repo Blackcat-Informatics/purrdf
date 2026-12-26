@@ -57,6 +57,27 @@ contract; this file covers cost.
 - **Cost-based BGP ordering.** Basic graph patterns are ordered by estimated cost, not source
   order (`benches/cost_based_bgp_planner.rs`).
   Flat positions visit their slots directly. Quoted triples use an admitted traversal stack.
+- **Planning mode over a view.** An execution with no caller ceiling orders
+  joins by the view's `ranking_estimate`, which a `SegmentedStackQuery` answers
+  from header statistics less its resident removals without reading a row. A
+  ceiling on any resource but UDF depth selects `cardinality_estimate`, the
+  counted rows, because a different join order then changes what is refused or
+  where execution stops. A forecast from header statistics refuses nothing: one
+  that passes the intermediate-cell ceiling is surveyed again from counted rows.
+  On a layered stack the header figures save read requests: a three-pattern
+  join takes 850 and 2,168 requests at 1,000 and 8,000 statements where
+  counting takes 1,239 and 10,926. They count shadowed, reifier and annotation
+  rows, and a row that several layers repeat once for each, which can mislead
+  the order. With 8 cache slots, 1,000 rows held by 5 layers joined to 3,000
+  rows take 2,776,729 requests in 4,096-byte blocks against 920,444 counted,
+  and in 512-byte blocks exhaust a grant of 4,000,000 that counting fits with
+  2,453,872; with 64 slots the same stacks take 17,192 against 17,015, and
+  70,204 against 124,248. A caller with a tight read grant sets a ceiling and
+  gets the counted plan. Where the two plans differ, a small difference in read
+  requests may remain in either direction. Their solutions are equal as a
+  multiset; the sequence of rows, `LIMIT` and `OFFSET` without `ORDER BY`,
+  `SAMPLE`, `GROUP_CONCAT` and the last digits of a `SUM` or `AVG` over
+  floating-point values may differ.
 - **`EXISTS` decorrelation.** With `EvalOptions::exists_memo` (default `true`) the inner
   pattern of `FILTER (NOT) EXISTS` is evaluated and indexed once per site, then probed per
   outer row (`benches/exists_decorrelation.rs`).

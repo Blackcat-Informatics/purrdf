@@ -159,12 +159,14 @@ impl PositivePlan {
     /// a UNION use their existing evaluation law.
     #[cfg(test)]
     pub(crate) fn build<D: DatasetView>(
+        estimates: super::Estimates,
         dataset: &D,
         active_dataset: &ActiveDataset<D::Id>,
         active_graph: GraphMatch<D::Id>,
         root: &GraphPattern,
     ) -> Result<Option<Self>, EvalError> {
         Self::build_admitted(
+            estimates,
             dataset,
             active_dataset,
             active_graph,
@@ -175,6 +177,7 @@ impl PositivePlan {
     }
 
     pub(crate) fn build_admitted<D: DatasetView>(
+        estimates: super::Estimates,
         dataset: &D,
         active_dataset: &ActiveDataset<D::Id>,
         active_graph: GraphMatch<D::Id>,
@@ -183,6 +186,7 @@ impl PositivePlan {
         workspace: &QueryWorkspace<D::ReadError>,
     ) -> Result<Option<Self>, EvalError> {
         Self::build_with_seed(
+            estimates,
             dataset,
             active_dataset,
             active_graph,
@@ -197,6 +201,7 @@ impl PositivePlan {
     /// This does not substitute expressions or cross a scope/modifier boundary.
     #[cfg(test)]
     pub(crate) fn build_seeded<D: DatasetView>(
+        estimates: super::Estimates,
         dataset: &D,
         active_dataset: &ActiveDataset<D::Id>,
         active_graph: GraphMatch<D::Id>,
@@ -204,6 +209,7 @@ impl PositivePlan {
         seed: &SeedEstimate,
     ) -> Result<Option<Self>, EvalError> {
         Self::build_seeded_admitted(
+            estimates,
             dataset,
             active_dataset,
             active_graph,
@@ -214,7 +220,12 @@ impl PositivePlan {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the estimate mode is explicit so that no caller plans without choosing it"
+    )]
     pub(crate) fn build_seeded_admitted<D: DatasetView>(
+        estimates: super::Estimates,
         dataset: &D,
         active_dataset: &ActiveDataset<D::Id>,
         active_graph: GraphMatch<D::Id>,
@@ -227,6 +238,7 @@ impl PositivePlan {
             return Ok(None);
         }
         Self::build_with_seed(
+            estimates,
             dataset,
             active_dataset,
             active_graph,
@@ -237,7 +249,12 @@ impl PositivePlan {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the estimate mode is explicit so that no caller plans without choosing it"
+    )]
     fn build_with_seed<D: DatasetView>(
+        estimates: super::Estimates,
         dataset: &D,
         active_dataset: &ActiveDataset<D::Id>,
         active_graph: GraphMatch<D::Id>,
@@ -286,6 +303,7 @@ impl PositivePlan {
                         order,
                         ..
                     } = forecast_bgp(
+                        estimates,
                         dataset,
                         active_dataset,
                         active_graph,
@@ -338,7 +356,7 @@ impl PositivePlan {
                         left.estimate.rows as f64,
                         right.estimate.rows as f64,
                         shared,
-                        dataset.term_count().max(1) as f64,
+                        dataset.join_domain_size().max(1) as f64,
                     ) as u64;
                     left.schema = left.schema.union_admitted(&right.schema, &workspace)?;
                     // Connected children can probe from the driver's guaranteed
@@ -360,7 +378,7 @@ impl PositivePlan {
                                 driver.rows as f64,
                                 driven.peak_rows as f64,
                                 shared,
-                                dataset.term_count().max(1) as f64,
+                                dataset.join_domain_size().max(1) as f64,
                             ) as u64;
                             rows.max(driver.peak_rows).max(seeded_peak)
                         };
@@ -879,9 +897,15 @@ mod tests {
             "PREFIX ex: <http://example.org/> SELECT * WHERE { ?x ex:p ?v . { ?a ex:q ?b } UNION { ?a ex:r ?b } }",
         ).expect("independent query") else { unreachable!() };
         let active = ActiveDataset::store_default();
-        let plan = PositivePlan::build(&*dataset, &active, GraphMatch::Default, &inner)
-            .expect("independent forecast")
-            .expect("positive region");
+        let plan = PositivePlan::build(
+            crate::bgp::Estimates::Exact,
+            &*dataset,
+            &active,
+            GraphMatch::Default,
+            &inner,
+        )
+        .expect("independent forecast")
+        .expect("positive region");
         assert!(plan.children_disjoint(&inner));
         let GraphPattern::Join { left, right } = &*inner else {
             unreachable!()
@@ -925,6 +949,7 @@ mod tests {
             unreachable!()
         };
         let plan = PositivePlan::build(
+            crate::bgp::Estimates::Exact,
             &*dataset,
             &ActiveDataset::store_default(),
             GraphMatch::Default,
@@ -964,9 +989,15 @@ mod tests {
             unreachable!()
         };
         let active = ActiveDataset::store_default();
-        let plan = PositivePlan::build(&*dataset, &active, GraphMatch::Default, &inner)
-            .expect("unit-order forecast")
-            .expect("positive region");
+        let plan = PositivePlan::build(
+            crate::bgp::Estimates::Exact,
+            &*dataset,
+            &active,
+            GraphMatch::Default,
+            &inner,
+        )
+        .expect("unit-order forecast")
+        .expect("positive region");
         assert_eq!(
             plan.unit_order(left)
                 .expect("retained multi-pattern order")
@@ -1077,9 +1108,15 @@ mod tests {
             "PREFIX ex: <http://example.org/> SELECT * WHERE { ?a ex:p ?b . { ?a ex:q ?c } UNION { ?b ex:r ?d } }",
         ).expect("the source parses") else { panic!("projected SELECT"); };
         let active = ActiveDataset::store_default();
-        let plan = PositivePlan::build(&*dataset, &active, GraphMatch::Default, &inner)
-            .expect("the forecast succeeds")
-            .expect("a pure UNION region");
+        let plan = PositivePlan::build(
+            crate::bgp::Estimates::Exact,
+            &*dataset,
+            &active,
+            GraphMatch::Default,
+            &inner,
+        )
+        .expect("the forecast succeeds")
+        .expect("a pure UNION region");
         assert!(plan.driver_left(&inner), "the one-row BGP is the driver");
         let GraphPattern::Join { right, .. } = &*inner else {
             panic!("joined UNION");

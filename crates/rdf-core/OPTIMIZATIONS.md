@@ -114,6 +114,24 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Segmented visibility.** A physical row cannot match a removal if one of
   its terms is missing from the removal dictionary. The lookup skips the
   remaining columns on that carrier.
+- **Segmented stack estimates.** `SegmentedStackQuery` answers two estimates.
+  `cardinality_estimate` is what an admission decision compares with a ceiling:
+  a layered stack counts its rows, and a single source takes an `Exact`
+  statistic for an unbound subject, which reads no row block and includes the
+  reifier and annotation rows of the pattern. `ranking_estimate` is what a
+  planner with no ceiling uses. For an unbound subject it is the sum of the
+  header statistics less the matching removal rows held in memory, floored at
+  zero, and reads no row block. It counts shadowed, reifier and annotation rows,
+  and counts a row that several layers repeat once for each, so it can choose
+  another join order and spend more read requests. It is a bound in neither
+  direction. Both estimates count a bound subject and a predicate and object
+  pair without a tracked frequency. They also count an object under an unbound
+  predicate, which the statistics do not narrow by. The two orders give equal
+  solutions as a multiset; the sequence of rows, `LIMIT` and `OFFSET` without
+  `ORDER BY`, `SAMPLE`, `GROUP_CONCAT` and the last digits of a `SUM` or `AVG`
+  over floating-point values may differ. `join_domain_size` is the
+  dictionary size of a single source. A `TripleRead` estimate is the length of
+  its index range.
 - **Exact dot products.** Updating sixteen lanes in place lets the compiler
   vectorize the widening products of two `f32` inputs. Each product and sum
   still rounds separately, with the same reduction tree and sequential tail.

@@ -484,23 +484,30 @@ impl NativeSparqlEngine {
             }
             let dimension = ResourceDimension::IntermediateCells;
             if state.is_engaged_in(dimension) {
-                let estimate = self
+                let context =
+                    super::PlanSurveyContext::new(options, !substitutions.is_empty(), false);
+                let forecast = self
                     .survey_plan_admitted(
                         dataset,
                         &prepared.query,
-                        super::PlanSurveyContext::new(options, !substitutions.is_empty(), false),
+                        context,
+                        crate::bgp::Estimates::for_state(Some(state)),
                         super::PlanSurveyMode::Admission,
                         workspace,
                     )
                     .map_err(GraphBuildError::Evaluation)?
                     .peak_cells();
-                let limit = state.limits().get(dimension);
-                if estimate > limit {
-                    let tripped = state.record_trip(crate::TrippedGovernor::Refused {
-                        dimension,
-                        limit,
-                        estimate,
-                    });
+                let judged = self
+                    .judged_cells(
+                        dataset,
+                        &prepared.query,
+                        context,
+                        state,
+                        forecast,
+                        workspace,
+                    )
+                    .map_err(GraphBuildError::Evaluation)?;
+                if let Some(tripped) = super::record_plan_refusal(state, judged) {
                     return Err(GraphBuildError::BudgetExhausted {
                         tripped,
                         evidence: state.evidence(),

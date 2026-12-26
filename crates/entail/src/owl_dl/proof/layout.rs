@@ -1058,6 +1058,9 @@ impl<D: DatasetView> DatasetView for Revision<'_, D> {
     fn term_count(&self) -> u64 {
         self.source.term_count()
     }
+    fn join_domain_size(&self) -> u64 {
+        self.source.join_domain_size()
+    }
     fn probe_plan(&self, _s: bool, _p: bool, _o: bool, _g: purrdf_core::GraphMatch<Self::Id>) {}
     fn quads_for_pattern_with_plan(
         &self,

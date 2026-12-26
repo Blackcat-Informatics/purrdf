@@ -185,6 +185,7 @@ pub(super) fn start_with<'a, D: DatasetView + Sync, T>(
     let planned = if ctx.dataset.subject_join_headroom(patterns.len()).is_some() {
         if order.is_none() {
             *order = Some(plan_or_cached_order(
+                ctx.estimates(),
                 patterns,
                 ctx.dataset,
                 &GraphScope::One(graph),
