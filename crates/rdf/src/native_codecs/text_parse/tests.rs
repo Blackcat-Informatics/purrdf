@@ -724,7 +724,7 @@ fn langtag_validation_column_points_at_langtag() {
     let attachments = purrdf_testkit::error_capture::Capture::read(&copy).child("attachments");
     assert!(matches!(
         attachments.field("language_tag"),
-        purrdf_hash::error::ErrorValue::Text("toolongprimary")
+        thin_rust_error::ErrorValue::Text("toolongprimary")
     ));
     assert_eq!(attachments.child("native_cause").code, copy.code);
 }
@@ -1017,7 +1017,7 @@ fn doc_langtags_are_held_to_the_bounded_terminal_in_both_directions() {
         };
         let attachments = purrdf_testkit::error_capture::Capture::read(&error).child("attachments");
         assert!(
-            matches!(attachments.field("language_tag"),purrdf_hash::error::ErrorValue::Text(tag) if tag==refused)
+            matches!(attachments.field("language_tag"),thin_rust_error::ErrorValue::Text(tag) if tag==refused)
         );
         assert_eq!(attachments.child("native_cause").code, error.code);
         assert!(

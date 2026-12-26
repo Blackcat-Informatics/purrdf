@@ -128,8 +128,8 @@ impl TermKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for TermKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TermKind {
+    thin_rust_error::error_visit! {
         Iri => "gts-term-iri" {},
         Literal => "gts-term-literal" {},
         Bnode => "gts-term-blank-node" {},
@@ -496,7 +496,7 @@ pub struct Diagnostic {
 #[derive(Clone)]
 pub enum DiagnosticCause {
     /// The original immutable error and its original shared owner.
-    Native(purrdf_lex::allocation::SharedOwned<Box<dyn purrdf_hash::error::NativeError>>),
+    Native(purrdf_lex::allocation::SharedOwned<Box<dyn thin_rust_error::NativeError>>),
     /// An allocation failed before the native error could be retained.
     Storage(purrdf_lex::allocation::StorageError),
 }
@@ -507,10 +507,7 @@ impl Diagnostic {
     /// and shared-owner homes. A physical refusal becomes the hard diagnostic;
     /// it never authorizes dropping a cause and reporting the original as retained.
     #[must_use]
-    pub fn with_native_cause(
-        mut self,
-        cause: impl purrdf_hash::error::NativeError + 'static,
-    ) -> Self {
+    pub fn with_native_cause(mut self, cause: impl thin_rust_error::NativeError + 'static) -> Self {
         match retain_native_cause(cause) {
             Ok(cause) => self.cause = Some(DiagnosticCause::Native(cause)),
             Err(error) => {
@@ -529,7 +526,7 @@ impl Diagnostic {
     pub fn into_native_cause(
         self,
     ) -> Result<
-        purrdf_lex::allocation::SharedOwned<Box<dyn purrdf_hash::error::NativeError>>,
+        purrdf_lex::allocation::SharedOwned<Box<dyn thin_rust_error::NativeError>>,
         purrdf_lex::allocation::StorageError,
     > {
         retain_native_cause(self)
@@ -537,7 +534,7 @@ impl Diagnostic {
 
     /// Borrow the original native cause without copying or rendering it.
     #[must_use]
-    pub fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+    pub fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         match self.cause.as_ref()? {
             DiagnosticCause::Native(cause) => Some(&***cause),
             DiagnosticCause::Storage(error) => Some(error),
@@ -568,14 +565,14 @@ impl core::fmt::Display for Diagnostic {
     }
 }
 
-purrdf_hash::error_sources!(Diagnostic, native native_cause);
+thin_rust_error::error_sources!(Diagnostic, native native_cause);
 
-impl purrdf_hash::error::StructuredError for Diagnostic {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Diagnostic {
+    thin_rust_error::error_visit! {
         @record self { code, detail, frame_index, cause } => "gts-diagnostic" {
             "code" => Code(&self.code), "detail" => Text(&self.detail),
-            "frame_index" => Value(self.frame_index.map_or(purrdf_hash::error::ErrorValue::Absent, |index| purrdf_hash::error::ErrorValue::Unsigned(u128::from(index)))),
-            "cause" => Value(self.native_cause().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+            "frame_index" => Value(self.frame_index.map_or(thin_rust_error::ErrorValue::Absent, |index| thin_rust_error::ErrorValue::Unsigned(u128::from(index)))),
+            "cause" => Value(self.native_cause().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause))),
         }
     }
 }
@@ -725,7 +722,7 @@ impl BlobEntry {
     /// after reading at most one byte beyond `limit`.
     pub fn decoded_len_bounded(&self, limit: usize) -> std::io::Result<usize> {
         match self {
-            Self::Bytes(bytes) if bytes.len() > limit => Err(purrdf_hash::error::io_error(
+            Self::Bytes(bytes) if bytes.len() > limit => Err(thin_rust_error::io_error(
                 std::io::ErrorKind::InvalidData,
                 CodecError::Limit { limit },
             )),

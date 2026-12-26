@@ -21,7 +21,7 @@ Create `.stage/model-comparison/benches` in the canonical checkout and copy
 [`fixture.rs`](fixture.rs), [`timing.rs`](timing.rs) and
 [`allocation.rs`](allocation.rs) there. Save the following manifest as
 `.stage/model-comparison/Cargo.toml`, outside the PurRDF workspace graph.
-Adjust the three relative paths if measuring a linked worktree rather than
+Adjust the two relative paths if measuring a linked worktree rather than
 the canonical checkout. Do not add Serde to a PurRDF package, including its
 development or build dependencies.
 
@@ -39,7 +39,7 @@ autobenches = false
 [dependencies]
 purrdf-model = { path = "../../crates/model" }
 purrdf-testkit = { path = "../../crates/testkit" }
-purrdf-alloc-probe = { path = "../../crates/alloc-probe" }
+thin-rust-alloc-probe = "0.1.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 

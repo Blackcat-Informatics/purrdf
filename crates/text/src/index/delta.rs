@@ -52,9 +52,9 @@ impl<P: CorpusProfile> TextIndex<P> {
         removed: &R,
     ) -> Result<Self, TextDeltaError>
     where
-        D::ReadError: purrdf_hash::error::StructuredError,
-        A::ReadError: purrdf_hash::error::StructuredError,
-        R::ReadError: purrdf_hash::error::StructuredError,
+        D::ReadError: thin_rust_error::StructuredError,
+        A::ReadError: thin_rust_error::StructuredError,
+        R::ReadError: thin_rust_error::StructuredError,
     {
         let (additions, added_coverage) = collect_rows(added, &self.config)?;
         let (removals, removed_coverage) = collect_rows(removed, &self.config)?;
@@ -179,7 +179,7 @@ impl<P: CorpusProfile> TextIndex<P> {
         removed: &[[u8; 32]],
     ) -> Result<ObservedSource, TextDeltaError>
     where
-        D::ReadError: purrdf_hash::error::StructuredError,
+        D::ReadError: thin_rust_error::StructuredError,
     {
         if P::GRAPH_FREE && next.supports_named_graphs() {
             return Err(crate::configuration::ConfigurationRefusal::GraphFreeSource
@@ -566,7 +566,7 @@ fn matches_source<D: DatasetView, P: CorpusProfile>(
     population: u128,
 ) -> Result<bool, TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     if directory.len() as u128 != population {
         return Ok(false);
@@ -598,7 +598,7 @@ where
 
 fn finish_read<D: DatasetView>(source: &D) -> Result<(), TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     source.checked_read(|_| ()).map_err(TextError::source_read)
 }

@@ -739,7 +739,7 @@ to answer indexed graph and member queries.
   opaque and unknown kinds) decoded straight into that scratch during the
   whole-read admission pass as well as the fold, then read back one row or entry
   at a time, so no allocation is sized to the decoded frame. Measured with
-  `purrdf_alloc_probe` on x86_64 Linux in the optimized test profile, a 1 GiB
+  `thin_rust_alloc_probe` on x86_64 Linux in the optimized test profile, a 1 GiB
   frame of zeros imports with a peak working set of 1.6 MB (the decoder window),
   against 1.08 GB resident. The cost is one extra decode of each such frame into
   caller scratch, and one scratch open and finish per transformed frame per pass,

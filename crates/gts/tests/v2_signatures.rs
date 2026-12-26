@@ -12,9 +12,10 @@ use purrdf_gts::v2::{
     SignatureUnverified, SignatureWriteError, append_cosigned_commit_with_mode, read,
     read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
-use purrdf_hash::{error::ErrorValue, hex};
+use purrdf_hash::hex;
 use purrdf_lex::{cbor, json};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 fn honest_key() -> composite::SigningKey {
     let seed: [u8; 64] = core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());

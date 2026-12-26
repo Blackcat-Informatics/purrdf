@@ -134,21 +134,21 @@ pub struct RelationWitness {
     entries: Option<crate::workspace::SharedWorkspace<WitnessEntries>>,
 }
 
-impl purrdf_hash::error::StructuredError for RelationAttestations {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RelationAttestations {
+    thin_rust_error::error_visit! {
         @record self { invocations, generations, incompleteness } => "sparql-relation-attestations" {
             "invocations" => Unsigned(u128::from(self.invocations)),
-            "generations" => List(self.generations.iter().map(|g| purrdf_hash::error::ErrorValue::Record(g))),
-            "incompleteness" => List(self.incompleteness.iter().map(|reason| purrdf_hash::error::ErrorValue::Text(reason.as_str())))
+            "generations" => List(self.generations.iter().map(|g| thin_rust_error::ErrorValue::Record(g))),
+            "incompleteness" => List(self.incompleteness.iter().map(|reason| thin_rust_error::ErrorValue::Text(reason.as_str())))
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for RelationWitness {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RelationWitness {
+    thin_rust_error::error_visit! {
         @record self { entries } => "sparql-relation-witness" {
-            "iris" => List(self.iter().map(|(iri, _)| purrdf_hash::error::ErrorValue::Text(iri))),
-            "attestations" => List(self.iter().map(|(_, value)| purrdf_hash::error::ErrorValue::Record(value)))
+            "iris" => List(self.iter().map(|(iri, _)| thin_rust_error::ErrorValue::Text(iri))),
+            "attestations" => List(self.iter().map(|(_, value)| thin_rust_error::ErrorValue::Record(value)))
         }
     }
 }

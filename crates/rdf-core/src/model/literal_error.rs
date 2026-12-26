@@ -84,10 +84,10 @@ impl core::fmt::Display for LiteralComponentError {
     }
 }
 
-purrdf_hash::error_sources!(LiteralComponentError, LanguageTag);
+thin_rust_error::error_sources!(LiteralComponentError, LanguageTag);
 
-impl purrdf_hash::error::StructuredError for LiteralComponentError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LiteralComponentError {
+    thin_rust_error::error_visit! {
         LanguageTag(cause) => "rdf-literal-component-language" { "cause" => Cause(cause) },
         DatatypeMismatch => "rdf-literal-component-datatype-mismatch" {},
         DirectionWithoutLanguage => "rdf-literal-component-direction-without-language" {},

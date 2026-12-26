@@ -1087,7 +1087,7 @@ fn temporal_order_keeps_an_unsettled_comparison_out_of_boolean_values() {
     let fields = purrdf_testkit::error_capture::Capture::read(retained.cause());
     assert!(matches!(
         fields.field("xpath_code"),
-        purrdf_hash::error::ErrorValue::Code("err:FORG0001")
+        thin_rust_error::ErrorValue::Code("err:FORG0001")
     ));
 }
 

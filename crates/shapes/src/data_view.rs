@@ -1117,8 +1117,8 @@ impl std::error::Error for DataIdentityError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for DataIdentityError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DataIdentityError {
+    thin_rust_error::error_visit! {
         SelectedGraphNotAName => "shacl-data-identity-selected-graph-not-a-name" {},
         Source(error) => "shacl-data-identity-source" { "cause" => Record(error) },
     }

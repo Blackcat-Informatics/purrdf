@@ -16,8 +16,8 @@ use purrdf_gts::v2::{
 use purrdf_gts::verify::{
     SignatureKeyring, VerificationKey, verify_file_with_keyring_and_limits_v1,
 };
-use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::{Admission, Memory, Resident, retain_native_cause};
+use thin_rust_error::NativeError;
 
 use crate::{RdfDataset, RdfDiagnostic, RdfEnvelope};
 
@@ -982,10 +982,10 @@ mod tests {
         Line, RdfFold, ReadCapacity, ReadLabellingLimits, SegmentWriter, Term, read,
     };
     use purrdf_gts::writer::Writer;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_lex::allocation::Ceiling;
     use purrdf_lex::cbor::Value;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     use super::*;
 

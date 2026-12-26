@@ -19,8 +19,8 @@ pub(super) enum ArtifactStage {
     Row(usize),
 }
 
-impl purrdf_hash::error::StructuredError for ArtifactStage {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArtifactStage {
+    thin_rust_error::error_visit! {
         Open => "knn-artifact-open" {},
         Verify => "knn-artifact-verify" {},
         Metric => "knn-artifact-metric" {},
@@ -50,8 +50,8 @@ impl ArtifactStage {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ArtifactReadFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArtifactReadFailure {
+    thin_rust_error::error_visit! {
         @record self { stage, cause } => "knn-artifact-read-failure" {
             "stage" => Record(&self.stage),
             "cause" => Cause(&self.cause),

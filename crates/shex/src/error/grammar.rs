@@ -4,7 +4,7 @@
 //! Native ShExC token-stream grammar admission operands.
 use crate::lexer::Spanned;
 use core::fmt;
-use purrdf_hash::error::{ErrorValue, StructuredError};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 /// The grammar requirement at the original parser cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub enum GrammarExpectation {
     Literal,
 }
 impl StructuredError for GrammarExpectation {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         StartEquals => "shexc-expect-start-equals" {},
         RightParen => "shexc-expect-right-paren" {},
         LeftBracket => "shexc-expect-left-bracket" {},
@@ -215,7 +215,7 @@ pub enum GrammarReason {
 }
 
 impl StructuredError for GrammarReason {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Expected { expected, encountered } => "shexc-grammar-expected" {
             "expected" => Record(expected), "encountered" => Value(encountered.as_ref().map_or(ErrorValue::Absent, |value| ErrorValue::Record(value)))
         },

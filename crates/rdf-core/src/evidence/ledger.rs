@@ -76,8 +76,8 @@ pub enum LedgerError {
     InvalidFrameAlternative,
 }
 
-impl purrdf_hash::error::StructuredError for LedgerError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LedgerError {
+    thin_rust_error::error_visit! {
         InvalidReifier => "ledger-invalid-reifier" {},
         InvalidPredicate => "ledger-invalid-predicate" {},
         Reason(cause) => "ledger-reason" { "cause" => Cause(cause) },

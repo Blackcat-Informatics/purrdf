@@ -16,8 +16,8 @@ use purrdf_gts::v2::{
     SignatureInputs, Term, TermId as WireId, names_second_generation,
     read_with_limits_and_signature_inputs,
 };
-use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::{CapacitySpace, Memory, Resident, StorageError, retain_native_cause};
+use thin_rust_error::NativeError;
 
 use crate::gts_language_fold::{FoldSite, record_language_fold_loss};
 use crate::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfTextDirection, TermId};
@@ -62,10 +62,10 @@ impl fmt::Display for GtsV2DatasetError {
 }
 
 purrdf_lex::error_source!(GtsV2DatasetError { Read, Native });
-purrdf_lex::variant_from!(GtsV2DatasetError { Read(ReadError), Native(RdfDiagnostic) });
+thin_rust_error::variant_from!(GtsV2DatasetError { Read(ReadError), Native(RdfDiagnostic) });
 
-impl purrdf_hash::error::StructuredError for GtsV2DatasetError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GtsV2DatasetError {
+    thin_rust_error::error_visit! {
         Read(cause) => "gts-v2-dataset-transport" { "cause" => Cause(cause) },
         FirstGeneration => "gts-v2-dataset-first-generation" {},
         Native(cause) => "gts-v2-dataset-native" { "cause" => Cause(cause) },
@@ -95,8 +95,8 @@ purrdf_lex::error_source!(GtsDatasetReadError {
     GenerationTwo
 });
 
-impl purrdf_hash::error::StructuredError for GtsDatasetReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GtsDatasetReadError {
+    thin_rust_error::error_visit! {
         Legacy(cause) => "gts-dataset-legacy" { "cause" => Cause(cause) },
         GenerationTwo(cause) => "gts-dataset-generation-two" { "cause" => Cause(cause) },
     }

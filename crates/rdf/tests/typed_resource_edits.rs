@@ -14,7 +14,6 @@ use purrdf_core::{
     DatasetView, GraphMatchValue, GraphSelector, MutableDataset, NativeBuildError, QuadValues,
     RdfDataset, RdfDatasetBuilder, RecordKind, RecordValues, TermBox, TermValue, ViewLimits,
 };
-use purrdf_hash::error::ErrorValue;
 use purrdf_iri::vocab::rdf;
 use purrdf_model::Describe;
 use purrdf_rdf::{
@@ -27,6 +26,7 @@ use purrdf_rdf::{
 };
 use purrdf_testkit::error_capture::Capture;
 use purrdf_xsd::XsdDatatype;
+use thin_rust_error::ErrorValue;
 
 const BASE: &str = "https://example.org/";
 const CLASS: &str = "https://example.org/Book";

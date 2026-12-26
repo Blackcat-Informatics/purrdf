@@ -274,7 +274,7 @@ impl DecodeError {
     /// Retain a native validation refusal and its unchanged human presentation.
     /// Physical cause-retention failure uses the typed storage channel.
     #[must_use]
-    pub fn native(cause: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub fn native(cause: impl thin_rust_error::NativeError + 'static) -> Self {
         Self::native_with_allocation(cause, None)
     }
 
@@ -283,7 +283,7 @@ impl DecodeError {
     /// the shared cause retains its own Resident grant across record copies.
     #[must_use]
     pub fn native_with_allocation(
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
         allocation: Option<&dyn RecordAllocation>,
     ) -> Self {
         match crate::allocation::retain_native_cause(cause) {
@@ -294,7 +294,7 @@ impl DecodeError {
 
     /// Borrow the retained original cause without rendering or allocation.
     #[must_use]
-    pub fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+    pub fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         match &self.details {
             error::Details::Native(cause) => Some(&***cause),
             error::Details::Plain(_) => None,

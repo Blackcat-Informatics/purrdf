@@ -18,9 +18,9 @@
 //! Fresh output uses deterministic key order. It preserves semantic table and
 //! array values rather than their source presentation.
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{Ceiling, Memory, StorageError};
 use purrdf_model::{Codec, ModelError, ModelPath, Sink};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 use crate::{Bounds, parse};
 

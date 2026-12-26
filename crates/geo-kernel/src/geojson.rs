@@ -300,8 +300,8 @@ enum ReadFailure {
     Operational(GeoError),
 }
 
-impl purrdf_hash::error::StructuredError for ReadFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadFailure {
+    thin_rust_error::error_visit! {
         Json(cause) => "geojson-read-json" { "cause" => Cause(cause) },
         Storage(cause) => "geojson-read-storage" { "cause" => Cause(cause) },
         Operational(cause) => "geojson-read-operational" { "cause" => Cause(cause) },
@@ -1647,7 +1647,7 @@ mod tests {
             ..crate::ExecutionLimits::GEOMETRY
         })
         .unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = parse_in_policy(
             r#"{"type":"Point","coordinates":[1,2]}"#,
             &crs,
@@ -1660,7 +1660,7 @@ mod tests {
             r#"{"type":"Point","coordinates":[1e100000,0]}"#,
             r#"{"coordinates":[1e-100000,0],"type":"Point"}"#,
         ] {
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = parse(text, &crs);
             let allocation = window.close();
             assert!(matches!(result, Err(GeoError::WorkExhausted { .. })));
@@ -1970,8 +1970,8 @@ mod tests {
     #[test]
     fn materialization_attaches_context_to_the_original_geometry_reason() {
         use crate::{GeometryShapeError, GeometryShapeReason};
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let input = r#"{"type":"Polygon","coordinates":[[[0,0],[1,0],[0,0]]]}"#.to_owned();
         let error = read(&input).unwrap_err();
@@ -2468,8 +2468,8 @@ mod tests {
 
     #[test]
     fn original_json_syntax_cause_outranks_an_earlier_coordinate_shape_refusal() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let input = r#"{"type":"Point","coordinates":[true,2],"extra":]}"#.to_owned();
         let position = input.rfind(']').unwrap();
@@ -2838,10 +2838,10 @@ mod tests {
         let fields = purrdf_testkit::error_capture::Capture::read(last.original()).child("cause");
         assert_eq!(fields.code, "geojson-write-reference");
         assert!(
-            matches!(fields.field("actual"), purrdf_hash::error::ErrorValue::Iri(value) if value == actual)
+            matches!(fields.field("actual"), thin_rust_error::ErrorValue::Identifier(value) if value == actual)
         );
         assert!(
-            matches!(fields.field("required"), purrdf_hash::error::ErrorValue::Iri(value) if value == required)
+            matches!(fields.field("required"), thin_rust_error::ErrorValue::Identifier(value) if value == required)
         );
     }
 

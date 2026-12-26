@@ -54,8 +54,8 @@ pub enum LedgerBuildError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for LedgerBuildError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LedgerBuildError {
+    thin_rust_error::error_visit! {
         Declaration(cause) => "ledger-build-declaration" { "cause" => Cause(cause) },
         Reasons(cause) => "ledger-build-reasons" { "cause" => Cause(cause) },
         DuplicateRow => "ledger-build-duplicate-row" {},
@@ -64,7 +64,7 @@ impl purrdf_hash::error::StructuredError for LedgerBuildError {
     }
 }
 
-purrdf_lex::variant_from!(LedgerBuildError {
+thin_rust_error::variant_from!(LedgerBuildError {
     Declaration(LedgerError),
     Storage(StorageError),
     Reasons(ReasonTableError),

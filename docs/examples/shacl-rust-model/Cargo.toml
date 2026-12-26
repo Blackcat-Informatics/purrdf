@@ -14,4 +14,5 @@ publish = false
 purrdf = { path = "../../../crates/purrdf" }
 
 [build-dependencies]
+thin-rust-error = "0.1.0"
 purrdf = { path = "../../../crates/purrdf" }

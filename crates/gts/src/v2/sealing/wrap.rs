@@ -30,8 +30,8 @@ impl std::fmt::Display for WrapError {
     }
 }
 impl std::error::Error for WrapError {}
-impl purrdf_hash::error::StructuredError for WrapError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for WrapError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("gts-recipient-wrap");
     }
 }

@@ -52,9 +52,9 @@ impl fmt::Display for Failure {
         }
     }
 }
-purrdf_hash::error_sources!(Failure, Transport);
-impl crate::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+thin_rust_error::error_sources!(Failure, Transport);
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Transport(cause) => "model-stream-read" { "cause" => Cause(cause) },
         Length { bytes, limit } => "model-frame-length" { "bytes" => ByteCount(*bytes), "limit" => ByteCount(*limit as u128) },
         Truncated { expected, received } => "model-frame-truncated" { "expected" => ByteCount(*expected), "received" => ByteCount(*received as u128) },
@@ -269,7 +269,7 @@ pub(crate) fn append(bytes: &mut Vec<u8>, part: &[u8], limit: usize) -> io::Resu
         let target = cap.saturating_mul(2).max(size).min(limit);
         Memory::resume(&mut Resident, cap)
             .reserve(bytes, target)
-            .map_err(|cause| purrdf_hash::error::io_error(io::ErrorKind::Other, cause))?;
+            .map_err(|cause| thin_rust_error::io_error(io::ErrorKind::Other, cause))?;
     }
     bytes.extend_from_slice(part);
     Ok(())
@@ -285,7 +285,7 @@ impl Sink for Payload<'_> {
     fn write_some(&mut self, part: &[u8]) -> io::Result<usize> {
         let attempted = (self.bytes.len() - self.prefix) as u128 + part.len() as u128;
         if attempted > self.limit as u128 {
-            return Err(purrdf_hash::error::io_error(
+            return Err(thin_rust_error::io_error(
                 io::ErrorKind::FileTooLarge,
                 Failure::Length {
                     bytes: attempted,

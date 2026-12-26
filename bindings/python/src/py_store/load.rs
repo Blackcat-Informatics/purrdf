@@ -16,7 +16,7 @@ pub(super) enum LoadError {
     Declaration(RdfDiagnostic),
 }
 
-purrdf_lex::variant_from!(LoadError {
+thin_rust_error::variant_from!(LoadError {
     Insert(purrdf::iri::IriReadError),
     Declaration(RdfDiagnostic),
 });

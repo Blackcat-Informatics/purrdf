@@ -6,8 +6,8 @@
 use std::fmt;
 
 use purrdf_gts::compact::CompactRefusedError;
-use purrdf_hash::error::StructuredError;
 use purrdf_lex::cbor::{DecodeError, Value};
+use thin_rust_error::StructuredError;
 
 use super::RefoldCanon;
 use crate::{CanonError, RdfDiagnostic};
@@ -100,10 +100,10 @@ impl fmt::Display for CertificateCborError {
     }
 }
 
-purrdf_hash::error_sources!(CertificateCborError, Decode);
+thin_rust_error::error_sources!(CertificateCborError, Decode);
 
 impl StructuredError for CertificateCborError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Decode(cause) => "rdf-certificate-cbor-decode" { "cause" => Cause(cause) },
         RootType { actual } => "rdf-certificate-cbor-root-type" {
             "expected" => Code("map"), "actual" => Record(actual),
@@ -184,13 +184,13 @@ impl fmt::Display for CertifyError {
     }
 }
 
-purrdf_hash::error_sources!(CertifyError, Refused, Dataset, CanonRefused, Cbor);
-purrdf_lex::variant_from!(CertifyError {
+thin_rust_error::error_sources!(CertifyError, Refused, Dataset, CanonRefused, Cbor);
+thin_rust_error::variant_from!(CertifyError {
     Refused(CompactRefusedError), Dataset(RdfDiagnostic), Cbor(CertificateCborError)
 });
 
 impl StructuredError for CertifyError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Refused(cause) => "rdf-certificate-compaction-refused" { "cause" => Cause(cause) },
         Dataset(cause) => "rdf-certificate-dataset" { "cause" => Cause(cause) },
         CanonRefused(cause) => "rdf-certificate-canonicalization" { "cause" => Cause(cause) },

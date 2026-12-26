@@ -82,8 +82,8 @@ impl std::fmt::Display for BindingRefusal {
 
 impl std::error::Error for BindingRefusal {}
 
-impl purrdf_hash::error::StructuredError for BindingRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BindingRefusal {
+    thin_rust_error::error_visit! {
         MissingMutationBinding => "shacl-binding-missing-mutation" {},
         UnprojectedStatements => "shacl-binding-unprojected-statements" {},
         WrongSnapshot => "shacl-binding-wrong-snapshot" {},
@@ -94,8 +94,8 @@ impl purrdf_hash::error::StructuredError for BindingRefusal {
         },
         UnmappedChangedRow { row, terms } => "shacl-binding-unmapped-changed-row" {
             "subject" => Record(&row.s), "predicate" => Record(&row.p), "object" => Record(&row.o),
-            "graph" => Value(row.g.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |id| purrdf_hash::error::ErrorValue::Record(id))),
+            "graph" => Value(row.g.as_ref().map_or(thin_rust_error::ErrorValue::Absent,
+                |id| thin_rust_error::ErrorValue::Record(id))),
             "terms" => Unsigned(u128::from(*terms)),
         },
         UnknownBroadcast { shape, shapes } => "shacl-binding-unknown-broadcast" {

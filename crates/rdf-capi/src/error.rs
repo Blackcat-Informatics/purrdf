@@ -95,7 +95,7 @@ impl PurrdfError {
         error
     }
 
-    fn attach_fields(&mut self, cause: &dyn purrdf_lex::error::StructuredError) {
+    fn attach_fields(&mut self, cause: &dyn thin_rust_error::StructuredError) {
         let details = self.details.get_or_insert_with(Box::default);
         match purrdf_validate::native_error::to_json(cause) {
             Ok(record) => details.native_cause_json = Some(sanitized(&record.to_string())),
@@ -173,14 +173,14 @@ impl PurrdfError {
         }
     }
 
-    pub(crate) fn native_shacl(error: impl purrdf_lex::error::NativeError + 'static) -> Self {
+    pub(crate) fn native_shacl(error: impl thin_rust_error::NativeError + 'static) -> Self {
         Self::native(PurrdfStatus::ParseError, "shapes-refused", error)
     }
 
     pub(crate) fn native(
         status: PurrdfStatus,
         code: &str,
-        error: impl purrdf_lex::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         let diagnostic = purrdf_validate::native_error::diagnostic(code, error, None);
         Self::from_owned_diagnostic_plain(status, diagnostic)
@@ -506,26 +506,26 @@ pub unsafe extern "C" fn purrdf_error_free(err: *mut PurrdfError) {
     unsafe { free_handle::<PurrdfError>(err) }
 }
 
-fn text_value(text: &std::ffi::CStr) -> purrdf_hash::error::ErrorValue<'_> {
+fn text_value(text: &std::ffi::CStr) -> thin_rust_error::ErrorValue<'_> {
     text.to_str().map_or_else(
-        |_| purrdf_hash::error::ErrorValue::Bytes(text.to_bytes()),
-        purrdf_hash::error::ErrorValue::Text,
+        |_| thin_rust_error::ErrorValue::Bytes(text.to_bytes()),
+        thin_rust_error::ErrorValue::Text,
     )
 }
 
-impl purrdf_hash::error::StructuredError for PurrdfStatus {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for PurrdfStatus {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("capi-status");
         visitor.value(
             Some("code"),
-            purrdf_hash::error::ErrorValue::Signed(i128::from(*self as i32)),
+            thin_rust_error::ErrorValue::Signed(i128::from(*self as i32)),
         );
     }
 }
 
-impl purrdf_hash::error::StructuredError for PurrdfError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for PurrdfError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let optional =
             |text: &'error Option<CString>| text.as_deref().map_or(ErrorValue::Absent, text_value);
         visitor.variant("capi-error");

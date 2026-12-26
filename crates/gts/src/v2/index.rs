@@ -275,8 +275,8 @@ pub enum IndexStorageProblem {
     Malformed(WireError),
 }
 
-impl purrdf_hash::error::StructuredError for IndexStorageItem {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexStorageItem {
+    thin_rust_error::error_visit! {
         Offsets => "gts-v2-index-storage-offsets" {},
         Locator => "gts-v2-index-storage-locator" {},
         SnapshotLocator => "gts-v2-index-storage-snapshot-locator" {},
@@ -284,8 +284,8 @@ impl purrdf_hash::error::StructuredError for IndexStorageItem {
     }
 }
 
-impl purrdf_hash::error::StructuredError for IndexStorageProblem {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexStorageProblem {
+    thin_rust_error::error_visit! {
         ClaimMismatch => "gts-v2-index-storage-claim-mismatch" {},
         Misplaced => "gts-v2-index-storage-misplaced" {},
         Malformed(cause) => "gts-v2-index-storage-malformed" { "cause" => Cause(cause) },
@@ -317,8 +317,8 @@ pub struct IndexStorageFinding {
     pub problem: IndexStorageProblem,
 }
 
-impl purrdf_hash::error::StructuredError for IndexStorageFinding {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexStorageFinding {
+    thin_rust_error::error_visit! {
         @record self {segment,position,offset,length,item,problem} => "gts-v2-index-storage-finding" {
             "segment" => Unsigned(u128::from(self.segment)), "position" => Unsigned(u128::from(self.position)),
             "offset" => ByteCount(self.offset as u128), "length" => ByteCount(self.length as u128),

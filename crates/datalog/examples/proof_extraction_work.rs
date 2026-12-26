@@ -14,7 +14,6 @@
 
 #[cfg(target_os = "linux")]
 mod native {
-    use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
     use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause};
     use purrdf_datalog::guard::NoGuards;
     use purrdf_datalog::id::ProofId;
@@ -29,6 +28,7 @@ mod native {
     use std::error::Error;
     use std::ffi::OsString;
     use std::path::Path;
+    use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
     #[global_allocator]
     static ALLOCATOR: CountingAllocator = CountingAllocator;

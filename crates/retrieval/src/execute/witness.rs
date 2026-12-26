@@ -54,9 +54,9 @@ impl WitnessError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for WitnessError {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for WitnessError {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         match &self.0 {
             Problem::Relations(witness) => {
                 visitor.variant("retrieval-witness-relations");
@@ -72,7 +72,7 @@ impl purrdf_hash::error::StructuredError for WitnessError {
                 visitor.value(Some("count"), ErrorValue::Unsigned(*count as u128));
                 visitor.value(Some("witness"), ErrorValue::Record(witness));
                 if let Some((name, _)) = witness.iter().next() {
-                    visitor.value(Some("relation"), ErrorValue::Iri(name));
+                    visitor.value(Some("relation"), ErrorValue::Identifier(name));
                 }
             }
             Problem::Governor(tripped) => {

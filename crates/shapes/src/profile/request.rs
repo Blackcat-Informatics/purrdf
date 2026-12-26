@@ -41,9 +41,9 @@ impl std::error::Error for ProfileRequestError {
         })
     }
 }
-impl purrdf_hash::error::StructuredError for ProfileRequestError {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for ProfileRequestError {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         match self.0.as_ref() {
             Failure::Unsupported(cause) => {
                 visitor.variant("shacl-profile-request-unsupported");

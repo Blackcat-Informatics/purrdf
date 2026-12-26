@@ -51,8 +51,8 @@ pub enum LimbScratchError {
     AllocationFailed,
 }
 
-impl purrdf_hash::error::StructuredError for LimbScratchError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LimbScratchError {
+    thin_rust_error::error_visit! {
         Destinations { required, admitted } => "limb-scratch-destinations" {
             "required" => Unsigned(*required as u128), "admitted" => Unsigned(*admitted as u128),
         },
@@ -658,7 +658,7 @@ mod tests {
         assert!(scratch.is_unused());
     }
     use crate::bigint::BigInt;
-    use purrdf_alloc_probe::CurrentThreadWindow;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     #[test]
     fn bounded_original_arithmetic_matches_unbounded_without_allocating() {
@@ -759,12 +759,12 @@ mod tests {
 pub(crate) mod native_owner_tests {
     use super::LimbScratch;
     use crate::bigint::BigInt;
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_lex::allocation::{Admission, StorageError};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     pub(crate) struct Storage {
         pub(crate) live: Arc<AtomicUsize>,

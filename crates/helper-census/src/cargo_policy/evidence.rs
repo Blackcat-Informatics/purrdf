@@ -19,8 +19,8 @@ use std::process::Command;
 use std::rc::Rc;
 use std::{fmt, io};
 
-use purrdf_hash::error::StructuredError;
 use purrdf_lex::json::{self, Value};
+use thin_rust_error::StructuredError;
 
 use crate::cargo_fuzz_policy;
 use crate::toml;
@@ -220,7 +220,7 @@ impl std::error::Error for Error {
 }
 
 impl StructuredError for Error {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Spawn { request, cause } => "cargo-policy-spawn" {
             "request" => Text(request),
             "cause" => Cause(cause),

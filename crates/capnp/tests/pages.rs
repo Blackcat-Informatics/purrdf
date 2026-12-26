@@ -21,12 +21,12 @@ use purrdf_core::{
     PageProvider, PagedDataset, PagedQueryError, PagedQueryLimits, RdfStoreCapabilities,
     ResourceDimension, TrippedGovernor, vocab::rdf,
 };
-use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_eval::eval::SelectCompletion;
 use purrdf_sparql_eval::{
     ExtensionEnv, FallibleSparqlError, NativeSparqlEngine, QueryGovernors, QueryOptions,
 };
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 type Message = Builder<capnp::message::HeapAllocator>;
 

@@ -483,8 +483,8 @@ pub enum DistanceMetric {
     },
 }
 
-impl purrdf_hash::error::StructuredError for DistanceMetric {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DistanceMetric {
+    thin_rust_error::error_visit! {
         Cosine => "embedding-metric-cosine" {},
         NegativeDot => "embedding-metric-negative-dot" {},
         SquaredEuclidean => "embedding-metric-squared-euclidean" {},

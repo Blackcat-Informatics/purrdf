@@ -147,9 +147,9 @@ impl std::error::Error for NumberFailure {
     }
 }
 
-impl crate::error::StructuredError for NumberFailure {
-    fn visit<'a>(&'a self, visitor: &mut dyn crate::error::ErrorVisitor<'a>) {
-        use crate::error::ErrorValue;
+impl thin_rust_error::StructuredError for NumberFailure {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
+        use thin_rust_error::ErrorValue;
         match self {
             Self::Lexeme {
                 text,

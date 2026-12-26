@@ -3,8 +3,8 @@
 
 //! Visual reifier roles are independent of the carrier's graph-scoped table fold.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use std::sync::Arc;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -680,15 +680,15 @@ fn presentation_refusals_have_valid_binding_containment_order_and_navigation_nei
     assert_eq!((measured.allocations, measured.requested_bytes), (0, 0));
     assert!(matches!(
         outer.field("external_message"),
-        purrdf_hash::error::ErrorValue::Absent
+        thin_rust_error::ErrorValue::Absent
     ));
     assert!(matches!(
         outer.field("native_cause"),
-        purrdf_hash::error::ErrorValue::Cause(_)
+        thin_rust_error::ErrorValue::Cause(_)
     ));
     assert!(matches!(
         fields.field("native_cause"),
-        purrdf_hash::error::ErrorValue::Cause(_)
+        thin_rust_error::ErrorValue::Cause(_)
     ));
     assert_eq!(native_iri.code, Capture::read(&expected).code);
     assert!(matches!(

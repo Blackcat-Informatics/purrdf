@@ -86,9 +86,9 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_shapes::engine::{PreparedShapes, parse_shapes};
 use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[path = "support/product.rs"]
 mod fixture;

@@ -85,8 +85,8 @@ fn config() -> GeoIndexConfig {
 
 #[test]
 fn serialization_object_refusal_retains_original_terms_in_both_production_paths() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let property = TermValue::iri(ogc::geo::AS_WKT);
     let object = TermValue::Triple {
@@ -116,7 +116,7 @@ fn serialization_object_refusal_retains_original_terms_in_both_production_paths(
         let fields = Capture::read(last.original()).child("cause");
         assert_eq!(fields.code, "geo-index-serialization-object");
         assert!(
-            matches!(fields.child("property").field("iri"), ErrorValue::Iri(value) if value == ogc::geo::AS_WKT)
+            matches!(fields.child("property").field("iri"), ErrorValue::Identifier(value) if value == ogc::geo::AS_WKT)
         );
         assert_eq!(fields.child("object").code, "rdf-term-triple");
         let GeoError::IndexSerialization(cause) = last.original() else {
@@ -173,8 +173,8 @@ fn serialization_capture_refunds_the_first_term_when_the_second_is_cancelled() {
 fn binding_refusals_retain_both_original_configurations_and_source_fingerprints() {
     use crate::IndexBindingError;
     use crate::index::verify_binding;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let source = dataset(false, ogc::geo::WKT_LITERAL);
     let config = config();
@@ -227,8 +227,8 @@ fn binding_refusals_retain_both_original_configurations_and_source_fingerprints(
 
 #[test]
 fn index_configuration_retains_original_terms_and_refusal_priority() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let input = vec![
         TermValue::iri(ogc::geo::AS_WKT),
@@ -279,7 +279,7 @@ fn index_configuration_retains_original_terms_and_refusal_priority() {
     assert_eq!(fields.code, "geo-index-repeated-property");
     assert!(matches!(
         fields.child("property").field("iri"),
-        ErrorValue::Iri("https://example.org/a")
+        ErrorValue::Identifier("https://example.org/a")
     ));
     assert!(
         GeoIndexConfig::new(vec![TermValue::iri(ogc::geo::AS_WKT)], GraphSelector::Any).is_ok()
@@ -288,8 +288,8 @@ fn index_configuration_retains_original_terms_and_refusal_priority() {
 
 #[test]
 fn projection_retains_the_original_native_source_failure_after_view_destruction() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let dataset = purrdf_core::TripleDatasetBuilder::default()
         .freeze()
@@ -329,9 +329,9 @@ fn projection_retains_the_original_native_source_failure_after_view_destruction(
         fields.field("limit"),
         ErrorValue::Unsigned(u128::MAX)
     ));
-    let mut next: &dyn purrdf_hash::error::StructuredError = &cloned;
+    let mut next: &dyn thin_rust_error::StructuredError = &cloned;
     let mut events = Vec::with_capacity(8);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     loop {
         let fields = Capture::read_with_buffer(next, events);
         let nested = fields.events.iter().find_map(|event| match event {

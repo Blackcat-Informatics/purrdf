@@ -17,18 +17,18 @@
 //! noted otherwise at the probe: `read`'s full fold always reaches
 //! `reader::parallel_content_ids`'s `purrdf_par::map` (every segment's frame
 //! ids are hashed in parallel, unconditionally, not just above a segment-count
-//! threshold), so that one probe uses a [`purrdf_alloc_probe::WholeProcessWindow`]
+//! threshold), so that one probe uses a [`thin_rust_alloc_probe::WholeProcessWindow`]
 //! instead — a per-thread window there would miss every worker's traffic and
 //! report the parallel fold as nearly free. The streaming-sink reader
 //! (`read_to_sink_with_options`) never reaches the pool: it walks frames one at a
 //! time on the calling thread, so its probes stay per-thread.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, WholeProcessWindow};
 use purrdf_ed25519::SigningKey;
 use purrdf_lex::cbor::Value;
 use purrdf_testkit::bench::{
     BatchSize, Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, WholeProcessWindow};
 
 use purrdf_gts::codec::{
     Codec, EncodeOptions, RsyncableLayout, decode_chain, encode_chain, encode_chain_with_layout,

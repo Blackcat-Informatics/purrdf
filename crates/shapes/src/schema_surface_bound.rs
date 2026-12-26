@@ -13,7 +13,7 @@
 mod coverage_corpus;
 
 use coverage_corpus::Corpus;
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 use crate::schema_surface::{CoverageForm, build_form};
 

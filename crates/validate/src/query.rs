@@ -191,7 +191,7 @@ impl std::fmt::Display for CoordinateInputError {
     }
 }
 
-purrdf_hash::error_sources!(CoordinateInputError, Now, EntropySeed);
+thin_rust_error::error_sources!(CoordinateInputError, Now, EntropySeed);
 
 /// The producer label a populated [`provenance`] carries: the evaluator that
 /// answered the query, whichever host called it.
@@ -365,10 +365,8 @@ impl<E: std::error::Error + 'static> std::error::Error for ReceiptBindError<E> {
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for ReceiptBindError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for ReceiptBindError<E> {
+    thin_rust_error::error_visit! {
         Json(error) => "receipt-bind-json" { "cause" => Record(error) },
         NotAReceipt { member } => "receipt-bind-not-a-receipt" { "member" => Code(member) },
         Refused(error) => "receipt-bind-refused" { "cause" => Record(error) },
@@ -414,8 +412,7 @@ pub fn bind_execution_receipt<V>(
 ) -> Result<String, ReceiptBindError<V::IdentityError>>
 where
     V: purrdf_core::ContentIdentified + ?Sized,
-    V::IdentityError:
-        std::error::Error + Send + Sync + purrdf_hash::error::StructuredError + 'static,
+    V::IdentityError: std::error::Error + Send + Sync + thin_rust_error::StructuredError + 'static,
 {
     use purrdf_lex::json::Value;
     use purrdf_sparql_eval::ReceiptError;
@@ -536,8 +533,8 @@ pub fn rule_execution_receipt_value_with_sources(
         .into())
 }
 
-impl purrdf_hash::error::StructuredError for CoordinateInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CoordinateInputError {
+    thin_rust_error::error_visit! {
         Now(cause) => "coordinate-input-now" { "cause" => Cause(cause) },
         EntropySeed(cause) => "coordinate-input-entropy-seed" { "cause" => Cause(cause) },
     }
@@ -572,8 +569,8 @@ mod tests {
 
     impl std::error::Error for IdentityRefused {}
 
-    impl purrdf_hash::error::StructuredError for IdentityRefused {
-        fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+    impl thin_rust_error::StructuredError for IdentityRefused {
+        fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
             visitor.variant("scripted-identity-refused");
         }
     }
@@ -721,7 +718,7 @@ mod tests {
         assert_eq!(tree.code, "receipt-bind-identity");
         assert!(matches!(
             tree.field("cause"),
-            purrdf_hash::error::ErrorValue::Cause(_)
+            thin_rust_error::ErrorValue::Cause(_)
         ));
         assert_eq!(tree.child("cause").code, "scripted-identity-refused");
 

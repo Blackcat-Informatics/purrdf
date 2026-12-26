@@ -5,8 +5,8 @@ use super::*;
 
 #[test]
 fn native_pattern_refusals_keep_original_operands_without_rendering() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let pattern = String::from("a{9,2}");
     let error = parse(&pattern).unwrap_err();

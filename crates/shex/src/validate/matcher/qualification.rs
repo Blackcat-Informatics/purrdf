@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::ast::TripleExprGroup;
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

@@ -50,7 +50,7 @@ pub enum GeoCallError {
     Engine(GeoError),
 }
 
-purrdf_lex::variant_from!(GeoCallError { Engine(GeoError) });
+thin_rust_error::variant_from!(GeoCallError { Engine(GeoError) });
 
 impl From<purrdf_lex::allocation::StorageError> for GeoCallError {
     fn from(error: purrdf_lex::allocation::StorageError) -> Self {
@@ -85,8 +85,8 @@ impl std::error::Error for GeoCallError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for GeoCallError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeoCallError {
+    thin_rust_error::error_visit! {
         Decode(cause) => "geo-invalid-record" { "cause" => Cause(cause) },
         Engine(cause) => "geo-engine" { "cause" => Cause(cause) },
     }

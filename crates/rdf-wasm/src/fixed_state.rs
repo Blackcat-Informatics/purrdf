@@ -25,13 +25,13 @@
 //! `bits`, `signed`, `exponent`, `unit`, `dictionary`, `length`, `table` or
 //! `of`. Table values are UTF-8 text.
 
-use purrdf::model::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf::model::layout::{
     AccessError, DictionarySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout, LayoutSpec,
     PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage, TableSpec, Value,
 };
 use purrdf::model::{InputLimits, Model, json::Json};
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 use wasm_bindgen::prelude::*;
 
 /// The largest declaration text accepted, in bytes.

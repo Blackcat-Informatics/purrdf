@@ -18,8 +18,8 @@ pub enum Occupant {
     Reserved(u32),
 }
 
-impl purrdf_hash::error::StructuredError for Occupant {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Occupant {
+    thin_rust_error::error_visit! {
         Field(id) => "layout-occupant-field" { "id" => Unsigned(u128::from(*id)) },
         Reserved(index) => "layout-occupant-reserved" { "index" => Unsigned(u128::from(*index)) },
     }
@@ -192,8 +192,8 @@ pub enum LayoutError {
     Shared(purrdf_lex::allocation::SharedAllocError),
 }
 
-impl purrdf_hash::error::StructuredError for LayoutError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LayoutError {
+    thin_rust_error::error_visit! {
         DuplicateId { space, id } => "layout-duplicate-id" {
             "space" => Code(space), "id" => Unsigned(u128::from(*id))
         },
@@ -325,9 +325,9 @@ impl fmt::Display for LayoutError {
     }
 }
 
-purrdf_hash::error_sources!(LayoutError, Storage, Shared);
+thin_rust_error::error_sources!(LayoutError, Storage, Shared);
 
-purrdf_lex::variant_from!(LayoutError { Storage(StorageError) });
+thin_rust_error::variant_from!(LayoutError { Storage(StorageError) });
 
 /// A refused image access. A refused write leaves every byte of the image as
 /// it was.
@@ -463,8 +463,8 @@ pub enum AccessError {
     Shared(purrdf_lex::allocation::SharedCloneError),
 }
 
-impl purrdf_hash::error::StructuredError for AccessError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AccessError {
+    thin_rust_error::error_visit! {
         StaleLayout { expected, actual } => "layout-stale" {
             "expected" => Bytes(expected.as_bytes()), "actual" => Bytes(actual.as_bytes())
         },
@@ -597,6 +597,6 @@ impl fmt::Display for AccessError {
     }
 }
 
-purrdf_hash::error_sources!(AccessError, Storage, Shared);
+thin_rust_error::error_sources!(AccessError, Storage, Shared);
 
-purrdf_lex::variant_from!(AccessError { Storage(StorageError) });
+thin_rust_error::variant_from!(AccessError { Storage(StorageError) });

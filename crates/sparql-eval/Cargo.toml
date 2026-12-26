@@ -31,6 +31,7 @@ path = "src/lib.rs"
 name = "purrdf_sparql_eval"
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 # The geometry kernel is independent of evaluator and language bindings.
 purrdf-geo-kernel = { workspace = true }
 # The IR + DatasetView read trait + SparqlEngine seam, in TermId space.
@@ -56,8 +57,8 @@ purrdf-cdt = { workspace = true }
 purrdf-xsd = { workspace = true }
 # The SPARQL MD5()/SHA1() built-ins and the SEP-0008 SHA-3 built-ins
 # (SHA3-224/256/384/512), and the fixed-key `FixedHasher` behind every
-# deterministic in-memory evaluator map: the workspace's zero-dependency hashing
-# leaf, pure integer arithmetic, wasm32-unknown-unknown-clean.
+# deterministic in-memory evaluator map: the workspace's hashing
+# root, pure integer arithmetic, wasm32-unknown-unknown-clean.
 purrdf-hash = { workspace = true }
 # SPARQL Results reader for decoding remote SERVICE responses. Wasm-clean
 # (its JSON reader is purrdf_lex::json).
@@ -82,10 +83,9 @@ getrandom = { workspace = true }
 
 [dev-dependencies]
 # The workspace's shared counting allocator, for the `prepared_reuse_counters`
-# example. Path-only and unpublished, so it is stripped from the packaged
-# manifest; std-only and dependency-free, so it compiles on every target this
+# example. It has no dependency, so it compiles on every target this
 # crate is tested on and needs no target gate.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # The shared test support: the property harness behind the governor differential
 # harness (`tests/governor_correctness.rs`, where every governed run is checked
 # against the SAME query and data run UNGOVERNED over generated (dataset, query,

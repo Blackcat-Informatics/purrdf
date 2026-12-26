@@ -836,7 +836,7 @@ mod tests {
                 (256, 1),
             ] {
                 let view = shared_graph(depth, roots, diamond, false);
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let prepared = prepare(&view, &blobs).unwrap();
                 let preparation = window.close();
                 let terms = prepared.dictionary.terms.len();
@@ -880,7 +880,7 @@ mod tests {
                         .files
                 );
 
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let read = read_with_ordinals(&written.files, &[ColumnarOrdinal::Quad(0)]);
                 let decoding = window.close();
                 eprintln!("diamond={diamond}, depth={depth}, roots={roots}, decoding={decoding:?}");
@@ -923,7 +923,7 @@ mod tests {
                 purrdf_core::TermId::from_index(u32::try_from(invalid.inner.term_count()).unwrap())
                     .unwrap();
             invalid.literal = Some((literal, datatype));
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let error = write(&invalid, &blobs, Compression::Uncompressed).unwrap_err();
             let refusal = window.close();
             assert!(
@@ -968,7 +968,7 @@ mod tests {
             let capture = purrdf_testkit::error_capture::Capture::read(&actual);
             assert_eq!(capture.code, "rdf-term-graph");
             assert!(matches!(capture.field("root"),
-                purrdf_hash::error::ErrorValue::Unsigned(root) if root == actual.root() as u128));
+                thin_rust_error::ErrorValue::Unsigned(root) if root == actual.root() as u128));
             let records = capture.records("records");
             assert_eq!(records.len(), actual.term_count());
             assert_eq!(records[actual.root()].code, "rdf-term-triple-reference");
@@ -980,7 +980,7 @@ mod tests {
         let (dataset, mut blobs) = fixture();
         let payload_bytes = 1024 * 1024;
         blobs.insert(vec![b'x'; payload_bytes]);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let prepared = prepare(&*dataset, &blobs).unwrap();
         let preparation = window.close();
         // The retained preparation owner is the canonical term dictionary,
@@ -991,7 +991,7 @@ mod tests {
         );
         let mut bytes = 0usize;
         let mut largest_output = 0usize;
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for table in Table::ALL {
             write_rows_to::<core::convert::Infallible, core::convert::Infallible>(
                 table,
@@ -1129,7 +1129,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let error: ColumnarWriteError<core::convert::Infallible> = match case {
                 0 => cyclic.resolve(id).unwrap_err(),
                 1 => empty.get(id).unwrap_err().into(),

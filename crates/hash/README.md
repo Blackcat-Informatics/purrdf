@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
   </a>
 </p>
 
-# `purrdf-hash` — Zero-Dependency BLAKE3, MD5, SHA-1, SHA-2, SHA-3, SHAKE, CRC-32 and a Fixed-Key Table Hasher
+# `purrdf-hash` — BLAKE3, MD5, SHA-1, SHA-2, SHA-3, SHAKE, CRC-32 and a Fixed-Key Table Hasher
 
 [![crates.io](https://img.shields.io/crates/v/purrdf-hash.svg)](https://crates.io/crates/purrdf-hash)
 [![docs.rs](https://docs.rs/purrdf-hash/badge.svg)](https://docs.rs/purrdf-hash)
@@ -19,8 +19,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 `purrdf-hash` is the PurRDF toolkit's digest leaf: the SPARQL `MD5()`,
 `SHA1()`, `SHA256()`, `SHA384()`, `SHA512()` and `SHA3-*()` built-ins, OpenPGP v4 key fingerprints and Datalog
 derivation identities all compute through it, and `fixed::FixedHasher` is
-the workspace's in-memory table hasher. It has **no runtime dependencies**.
-Its hashing paths allocate nothing, and it builds for `wasm32-unknown-unknown`.
+the workspace's in-memory table hasher. Its one runtime dependency is
+[`thin-rust-error`](https://crates.io/crates/thin-rust-error), first-party
+code with no dependency of its own. Its hashing paths allocate nothing, and it builds for `wasm32-unknown-unknown`.
 
 | Module | Algorithm | Specification | Output |
 |---|---|---|---|

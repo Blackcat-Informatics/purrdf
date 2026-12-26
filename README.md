@@ -591,7 +591,7 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-cdt`](./crates/cdt/) | SPARQL composite datatypes and their function library. |
 | [`purrdf-events`](./crates/rdf-events/) | Ingestion protocol and the shared RDF 1.2 text-direction type. |
 | [`purrdf-lex`](./crates/lex/) | Shared terminals, Unicode and JSON/YAML/CBOR/XML codecs. |
-| [`purrdf-hash`](./crates/hash/) | Zero-dependency hashes and shared identity kernels. |
+| [`purrdf-hash`](./crates/hash/) | Hashes and shared identity kernels. |
 | [`purrdf-model`](./crates/model/) | Standalone typed mappings and codec interfaces. |
 | [`purrdf-model-derive`](./crates/model-derive/) | Compiler-host derive for typed application mappings. |
 | [`purrdf-deflate`](./crates/deflate/) | Native deterministic DEFLATE/gzip. |
@@ -603,7 +603,6 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-par`](./crates/par/) | Structured parallelism: pool, chunk plans, join and ordered sort. |
 | [`purrdf-wasm`](./crates/rdf-wasm/) | Engine and ESM bindings for JavaScript. |
 | [`purrdf-testkit`](./crates/testkit/) | Published development library: goldens, properties and benchmark harness. |
-| [`purrdf-alloc-probe`](./crates/alloc-probe/) | Published development library: allocation measurement. |
 | [`purrdf-conformance-kit`](./crates/conformance-kit/) | Published development library: conformance grading. |
 
 The [Rust release order](docs/RELEASE.md#trusted-publisher-setup) lists

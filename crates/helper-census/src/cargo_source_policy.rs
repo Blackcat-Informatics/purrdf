@@ -9,9 +9,9 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use purrdf_hash::error::StructuredError;
 use purrdf_lex::json::{self, Value};
 use purrdf_toml::{Kind, Node, Profile, Scalar, SourceDocument};
+use thin_rust_error::StructuredError;
 
 #[derive(Debug)]
 pub(crate) enum Error {
@@ -69,7 +69,7 @@ impl std::error::Error for Error {
 }
 
 impl StructuredError for Error {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Usage => "cargo-source-usage" {},
         Read(path, cause) => "cargo-source-read" {
             "path" => Bytes(path.as_os_str().as_encoded_bytes()),
@@ -394,10 +394,10 @@ fn graph_path(root: &Path, path: &str, kind: &'static str, directory: bool) -> R
 #[cfg(test)]
 mod tests {
     use super::{check_graph, fs, json};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_lex::json::{Object, Value};
     use purrdf_testkit::error_capture::Capture;
     use std::error::Error as _;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn source_policy_preserves_the_missing_graph_field() {

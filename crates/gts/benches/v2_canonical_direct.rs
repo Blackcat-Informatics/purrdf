@@ -17,12 +17,12 @@
 use std::borrow::Cow;
 use std::time::Instant;
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
     CompactionOutcome, FrameCompression, Line, RdfFold, ReadCapacity, ReadGraph, ReferenceFold,
     Term, compact, read, write_canonical_segment, write_rdf_segment,
 };
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

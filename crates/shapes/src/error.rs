@@ -124,8 +124,8 @@ pub enum ShapesError {
     Invalid(String),
 }
 
-impl purrdf_hash::error::StructuredError for ShapesError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShapesError {
+    thin_rust_error::error_visit! {
         ShapeFiles(cause) => "shapes-shape-files" { "cause" => Cause(cause.as_ref()) },
         SparqlOperation(cause) => "shapes-sparql-operation" { "cause" => Cause(cause.as_ref()) },
         SparqlSyntax(cause) => "shapes-sparql-syntax" { "cause" => Cause(cause.as_ref()) },
@@ -673,10 +673,10 @@ pub struct IncompleteRelation {
     pub reason: purrdf_lex::allocation::SharedText,
 }
 
-impl purrdf_hash::error::StructuredError for IncompleteRelation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IncompleteRelation {
+    thin_rust_error::error_visit! {
         @record self { iri, reason } => "shapes-incomplete-relation" {
-            "iri" => Iri(&self.iri), "reason" => Message(&self.reason),
+            "iri" => Identifier(&self.iri), "reason" => Message(&self.reason),
         }
     }
 }
@@ -698,31 +698,31 @@ impl ProcessorFailure {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProcessorFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProcessorFailure {
+    thin_rust_error::error_visit! {
         UnknownStackFloor { construct, cause } => "shapes-processor-stack-floor" { "construct" => Code(construct), "cause" => Cause(cause) },
         ExpressionStackMargin => "shapes-processor-expression-stack" {},
         NowDatatype(cause)=>"shapes-processor-now-datatype"{"cause"=>Cause(cause.as_ref())},
-        CallStackMargin { iri } => "shapes-processor-call-stack" { "iri" => Iri(iri) },
-        ReentryStackMargin { shape } => "shapes-processor-reentry-stack" { "shape" => Term(shape.as_ref()) },
-        ValidationStackMargin { shape } => "shapes-processor-validation-stack" { "shape" => Term(shape.as_ref()) },
+        CallStackMargin { iri } => "shapes-processor-call-stack" { "iri" => Identifier(iri) },
+        ReentryStackMargin { shape } => "shapes-processor-reentry-stack" { "shape" => Record(shape.as_ref()) },
+        ValidationStackMargin { shape } => "shapes-processor-validation-stack" { "shape" => Record(shape.as_ref()) },
         Governor(cause) => "shapes-processor-governor" { "cause" => Cause(cause) },
         Stopped(cause) => "shapes-processor-stopped" { "cause" => Cause(cause) },
         IncompleteRelation { relations } => "shapes-processor-incomplete-relation" {
-            "relations" => List(relations.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "relations" => List(relations.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
         },
         CallDepth { iri, limit } => "shapes-processor-call-depth" {
-            "iri" => Iri(iri), "limit" => Unsigned(u128::from(*limit)),
+            "iri" => Identifier(iri), "limit" => Unsigned(u128::from(*limit)),
         },
         ExpressionDepth { depth, limit } => "shapes-processor-expression-depth" {
             "depth" => Unsigned(u128::from(*depth)), "limit" => Unsigned(u128::from(*limit)),
         },
         ValidationDepth { shape, depth, limit } => "shapes-processor-validation-depth" {
-            "shape" => Term(shape), "depth" => Unsigned(u128::from(*depth)),
+            "shape" => Record(shape), "depth" => Unsigned(u128::from(*depth)),
             "limit" => Unsigned(u128::from(*limit)),
         },
         ReentryCycle { shape, focus } => "shapes-processor-reentry-cycle" {
-            "shape" => Term(shape), "focus" => Term(focus.as_ref()),
+            "shape" => Record(shape), "focus" => Record(focus.as_ref()),
         },
         Internal { what } => "shapes-processor-internal" { "what" => Text(what) },
         RuleCoordinateStorage(cause)=>"shapes-processor-rule-coordinate-storage"{"cause"=>Cause(cause)},
@@ -1147,59 +1147,59 @@ impl fmt::Display for PreparationRefusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PreparationRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparationRefusal {
+    thin_rust_error::error_visit! {
         IncompatibleNodeExpressionGrammar(profile) => "shapes-preparation-node-expression-grammar" { "profile" => Text(profile.id()) },
         IncompatibleNativeRole { profile, node, term } => "shapes-preparation-native-role" {
-            "profile" => Record(profile), "node" => Term(node.as_ref()), "term" => Iri(term)
+            "profile" => Record(profile), "node" => Record(node.as_ref()), "term" => Identifier(term)
         },
         UnqualifiedRecursion(cause) => "shapes-preparation-unqualified-recursion" { "cause" => Cause(cause) },
         Storage(cause) => "shapes-preparation-storage" { "cause" => Cause(cause) },
-        UnknownFunction(iri) => "shapes-preparation-unknown-function" { "iri" => Iri(iri.as_str()) },
-        DuplicateFunction(iri) => "shapes-preparation-duplicate-function" { "iri" => Iri(iri.as_str()) },
-        MissingFunctionBody(iri) => "shapes-preparation-missing-function-body" { "iri" => Iri(iri.as_str()) },
+        UnknownFunction(iri) => "shapes-preparation-unknown-function" { "iri" => Identifier(iri.as_str()) },
+        DuplicateFunction(iri) => "shapes-preparation-duplicate-function" { "iri" => Identifier(iri.as_str()) },
+        MissingFunctionBody(iri) => "shapes-preparation-missing-function-body" { "iri" => Identifier(iri.as_str()) },
         UnboundModel => "shapes-preparation-unbound-model" {},
         ExpiredIndex => "shapes-preparation-expired-index" {},
         ForeignIndex => "shapes-preparation-foreign-index" {},
         StackMargin { construct } => "shapes-preparation-stack-margin" { "construct" => Text(construct) },
         UnknownStackFloor { construct, cause } => "shapes-preparation-stack-floor" { "construct" => Text(construct), "cause" => Cause(cause) },
-        DuplicateDefinition(term) => "shapes-preparation-duplicate-definition" { "term" => Term(term.as_ref()) },
-        OwningDefinition(term) => "shapes-preparation-owning-definition" { "term" => Term(term.as_ref()) },
+        DuplicateDefinition(term) => "shapes-preparation-duplicate-definition" { "term" => Record(term.as_ref()) },
+        OwningDefinition(term) => "shapes-preparation-owning-definition" { "term" => Record(term.as_ref()) },
         UnboundReference => "shapes-preparation-unbound-reference" {},
-        UnknownReference(term) => "shapes-preparation-unknown-reference" { "term" => Term(term.as_ref()) },
-        ExpectedProperty(term) => "shapes-preparation-expected-property" { "term" => Term(term.as_ref()) },
+        UnknownReference(term) => "shapes-preparation-unknown-reference" { "term" => Record(term.as_ref()) },
+        ExpectedProperty(term) => "shapes-preparation-expected-property" { "term" => Record(term.as_ref()) },
         InitializedIndex => "shapes-preparation-initialized-index" {},
         MissingValidationConditions(profile) => "shapes-preparation-missing-validation-conditions" { "profile" => Record(profile) },
         UnsupportedValidationConditions(profile) => "shapes-preparation-unsupported-validation-conditions" { "profile" => Record(profile) },
         UnsupportedEntailment { subject, regime, profile, named_rule_set } => "shapes-preparation-unsupported-entailment" {
-            "subject" => Value(subject.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Term(value))),
-            "regime" => Term(regime.as_ref()), "profile" => Record(profile),
+            "subject" => Value(subject.as_deref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Record(value))),
+            "regime" => Record(regime.as_ref()), "profile" => Record(profile),
             "named_rule_set" => Boolean(*named_rule_set), "section" => Text(ENTAILMENT_SECTION),
         },
         IncompatibleEntailmentSelection { subject, regime, profile } => "shapes-preparation-incompatible-entailment-selection" {
-            "subject" => Term(subject.as_ref()), "regime" => Term(regime.as_ref()), "profile" => Record(profile),
+            "subject" => Record(subject.as_ref()), "regime" => Record(regime.as_ref()), "profile" => Record(profile),
         },
         InvalidRecommendationForm { profile, predicate, occurrence, section, expected } => "shapes-preparation-invalid-recommendation-form" {
-            "profile" => Record(profile), "shape" => Term(&occurrence.shape), "predicate" => Iri(predicate),
-            "value" => Term(&occurrence.value), "location" => Text(&occurrence.location), "section" => Text(section),
+            "profile" => Record(profile), "shape" => Record(&occurrence.shape), "predicate" => Identifier(predicate),
+            "value" => Record(&occurrence.value), "location" => Text(&occurrence.location), "section" => Text(section),
             "expected" => Text(expected)
         },
         MissingContextualExecution { profile, node, term } => "shapes-preparation-missing-contextual-execution" {
-            "profile" => Record(profile), "node" => Term(node.as_ref()), "term" => Iri(term)
+            "profile" => Record(profile), "node" => Record(node.as_ref()), "term" => Identifier(term)
         },
-        IncompatibleConstraintParameterAnnotations { shape, profile } => "shapes-preparation-incompatible-constraint-parameter-annotations" { "shape" => Term(shape.as_ref()), "profile" => Record(profile) },
+        IncompatibleConstraintParameterAnnotations { shape, profile } => "shapes-preparation-incompatible-constraint-parameter-annotations" { "shape" => Record(shape.as_ref()), "profile" => Record(profile) },
     }
 }
 
-purrdf_hash::error_sources!(
+thin_rust_error::error_sources!(
     PreparationRefusal,
     patterns Self::Storage(cause) => cause,
     Self::UnqualifiedRecursion(cause) => cause,
     Self::UnknownStackFloor { cause, .. } => cause,
 );
 
-purrdf_lex::variant_from!(ShapesError { Preparation(PreparationRefusal) });
+thin_rust_error::variant_from!(ShapesError { Preparation(PreparationRefusal) });
 
 /// How a shape reference affects the containing constraint's truth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1405,8 +1405,8 @@ impl fmt::Display for RecursionRefusal {
 
 impl std::error::Error for RecursionRefusal {}
 
-impl purrdf_hash::error::StructuredError for RecursionPolarity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RecursionPolarity {
+    thin_rust_error::error_visit! {
         Positive => "shacl-recursion-positive" {},
         Negative => "shacl-recursion-negative" {},
         Both => "shacl-recursion-both" {},
@@ -1414,8 +1414,8 @@ impl purrdf_hash::error::StructuredError for RecursionPolarity {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RecursionDependency {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RecursionDependency {
+    thin_rust_error::error_visit! {
         @record self { source, target, parameter, polarity } => "shacl-recursion-dependency" {
             "source" => Text(&self.source), "target" => Text(&self.target),
             "parameter" => Text(&self.parameter), "polarity" => Record(&self.polarity),
@@ -1423,8 +1423,8 @@ impl purrdf_hash::error::StructuredError for RecursionDependency {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ScopedRecursionDependency {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopedRecursionDependency {
+    thin_rust_error::error_visit! {
         @record self { source, target, parameter, polarity } => "shacl-scoped-recursion-dependency" {
             "source" => Unsigned(self.source as u128), "target" => Unsigned(self.target as u128),
             "parameter" => Text(self.parameter), "polarity" => Record(&self.polarity),
@@ -1432,8 +1432,8 @@ impl purrdf_hash::error::StructuredError for ScopedRecursionDependency {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RecursionRefusalReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RecursionRefusalReason {
+    thin_rust_error::error_visit! {
         MissingSelection => "shacl-recursion-missing-selection" {},
         NonStratified { semantics } => "shacl-recursion-non-stratified" { "semantics" => Record(semantics) },
         PairLimit { limit, consumed } => "shacl-recursion-pair-limit" {
@@ -1445,19 +1445,19 @@ impl purrdf_hash::error::StructuredError for RecursionRefusalReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RecursionRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RecursionRefusal {
+    thin_rust_error::error_visit! {
         @record self { reason, component } => "shacl-recursion-refused" {
             "reason" => Record(&self.reason), "has_component" => Boolean(self.component.is_some()),
-            "members" => List(self.members().iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
-            "definitions" => List(self.definitions().iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "edges" => List(self.edges().iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "scoped_edges" => List(self.scoped_edges().iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "members" => List(self.members().iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
+            "definitions" => List(self.definitions().iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "edges" => List(self.edges().iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "scoped_edges" => List(self.scoped_edges().iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
         }
     }
 }
 
-purrdf_lex::variant_from!(ShapesError {
+thin_rust_error::variant_from!(ShapesError {
     ImportArrays(purrdf_core::imports::ImportArrayError),
     ScopeBinding(crate::scope_binding::ScopeBindingError),
     Storage(purrdf_lex::allocation::StorageError),
@@ -1815,7 +1815,7 @@ impl DeclarationSyntax {
         }
     }
 
-    fn cause(&self) -> &dyn purrdf_hash::error::StructuredError {
+    fn cause(&self) -> &dyn thin_rust_error::StructuredError {
         match self {
             Self::Query(result) => result.as_ref(),
             Self::Annotation(result) => result.as_ref(),
@@ -1985,7 +1985,7 @@ enum PrebindingCause {
 }
 
 impl PrebindingCause {
-    fn original(&self) -> &(dyn purrdf_hash::error::NativeError + 'static) {
+    fn original(&self) -> &(dyn thin_rust_error::NativeError + 'static) {
         match self {
             Self::Legacy(cause) => cause,
             Self::Dated(cause) => cause,
@@ -2067,9 +2067,9 @@ impl From<&str> for ShapesError {
     }
 }
 
-purrdf_lex::variant_from!(ShapesError { Conformance(crate::report::ConformanceError) });
+thin_rust_error::variant_from!(ShapesError { Conformance(crate::report::ConformanceError) });
 
-purrdf_lex::variant_from!(ShapesError { Text(crate::text_ingest::TextErrors) });
+thin_rust_error::variant_from!(ShapesError { Text(crate::text_ingest::TextErrors) });
 
 impl From<crate::free_expression::ExprSelectorError> for ShapesError {
     fn from(error: crate::free_expression::ExprSelectorError) -> Self {
@@ -2080,24 +2080,24 @@ impl From<crate::free_expression::ExprSelectorError> for ShapesError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ShaclJsRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShaclJsRefusal {
+    thin_rust_error::error_visit! {
         @record self { node, term, message } => "shacl-js-refusal" {
             "node" => Text(&self.node), "term" => Text(&self.term), "message" => Text(&self.message),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for UnsupportedTargetRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnsupportedTargetRefusal {
+    thin_rust_error::error_visit! {
         @record self { shape, target, message } => "shacl-unsupported-target" {
             "shape" => Text(&self.shape), "target" => Text(&self.target), "message" => Text(&self.message),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for SparqlTargetDisagreement {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SparqlTargetDisagreement {
+    thin_rust_error::error_visit! {
         @record self { shape, ask, select, node, asked } => "shacl-sparql-target-disagreement" {
             "shape" => Text(&self.shape), "ask" => Text(&self.ask), "select" => Text(&self.select),
             "node" => Text(&self.node), "asked" => Boolean(self.asked),
@@ -2105,27 +2105,27 @@ impl purrdf_hash::error::StructuredError for SparqlTargetDisagreement {
     }
 }
 
-impl purrdf_hash::error::StructuredError for IllFormedDeclaration {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IllFormedDeclaration {
+    thin_rust_error::error_visit! {
         @record self { declaration, rule, message, syntax } => "shacl-ill-formed-declaration" {
-            "syntax" => Value(self.syntax.as_ref().map(DeclarationSyntax::cause).map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Cause)),
+            "syntax" => Value(self.syntax.as_ref().map(DeclarationSyntax::cause).map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Cause)),
             "declaration" => Text(&self.declaration),
-            "rule" => Value(self.rule.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)),
+            "rule" => Value(self.rule.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Code)),
             "message" => Text(&self.message),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for IllFormedShapesGraph {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IllFormedShapesGraph {
+    thin_rust_error::error_visit! {
         @record self { violations } => "shacl-ill-formed-shapes-graph" {
-            "violations" => List(self.violations.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "violations" => List(self.violations.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for PrebindingViolation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PrebindingViolation {
+    thin_rust_error::error_visit! {
         @record self { declaration, message, cause, rule } => "shacl-prebinding-violation" {
             "declaration" => Text(&self.declaration), "message" => Text(&self.message),
             "cause" => Cause(self.cause.original()), "rule" => Boolean(self.rule),
@@ -2133,7 +2133,7 @@ impl purrdf_hash::error::StructuredError for PrebindingViolation {
     }
 }
 
-purrdf_lex::variant_from!(ShapesError { Binding(crate::engine::BindingRefusal) });
+thin_rust_error::variant_from!(ShapesError { Binding(crate::engine::BindingRefusal) });
 
 impl From<crate::expression::SparqlCallError> for ShapesError {
     fn from(error: crate::expression::SparqlCallError) -> Self {
@@ -2141,10 +2141,10 @@ impl From<crate::expression::SparqlCallError> for ShapesError {
     }
 }
 
-purrdf_lex::variant_from!(ShapesError { ViewAdmission(crate::data_view::ViewAdmissionError) });
+thin_rust_error::variant_from!(ShapesError { ViewAdmission(crate::data_view::ViewAdmissionError) });
 
-purrdf_lex::variant_from!(ShapesError { ProfileRequest(crate::profile::ProfileRequestError) });
+thin_rust_error::variant_from!(ShapesError { ProfileRequest(crate::profile::ProfileRequestError) });
 
-purrdf_lex::variant_from!(ShapesError { RuleAdmission(crate::rules::RuleAdmissionError) });
+thin_rust_error::variant_from!(ShapesError { RuleAdmission(crate::rules::RuleAdmissionError) });
 
-purrdf_lex::variant_from!(ShapesError { RuleWellFormedness(crate::srl::ir::WellFormednessError) });
+thin_rust_error::variant_from!(ShapesError { RuleWellFormedness(crate::srl::ir::WellFormednessError) });

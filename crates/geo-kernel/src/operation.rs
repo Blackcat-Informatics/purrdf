@@ -347,8 +347,8 @@ pub enum CoordinateUnit {
     Metres,
 }
 
-impl purrdf_hash::error::StructuredError for CoordinateUnit {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CoordinateUnit {
+    thin_rust_error::error_visit! {
         Degrees => "operation-unit-degrees" {},
         Metres => "operation-unit-metres" {},
     }
@@ -378,8 +378,8 @@ pub struct OperationReference {
     pub swapped_axes: bool,
 }
 
-impl purrdf_hash::error::StructuredError for OperationReference {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OperationReference {
+    thin_rust_error::error_visit! {
         @record self { realization, unit, swapped_axes } => "operation-reference" {
             "realization" => Record(&self.realization), "unit" => Record(&self.unit), "swapped_axes" => Boolean(self.swapped_axes)
         }
@@ -398,8 +398,8 @@ pub struct Applicability {
     /// Inclusive second-coordinate upper bound.
     pub north: Rat,
 }
-impl purrdf_hash::error::StructuredError for Applicability {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Applicability {
+    thin_rust_error::error_visit! {
         @record self { west, east, south, north } => "operation-applicability" {
             "west" => Record(&self.west), "east" => Record(&self.east),
             "south" => Record(&self.south), "north" => Record(&self.north)
@@ -550,17 +550,17 @@ crate::context::retained::native_detached_fields!(OperationPoint {
     copy: []
 });
 
-impl purrdf_hash::error::StructuredError for OperationPoint {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OperationPoint {
+    thin_rust_error::error_visit! {
         @record self { x, y, z, epoch } => "operation-point" {
             "x" => Record(&self.x), "y" => Record(&self.y),
             "z" => Value(match &self.z {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "epoch" => Value(match &self.epoch {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         }
     }

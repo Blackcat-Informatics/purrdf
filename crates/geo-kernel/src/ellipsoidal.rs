@@ -1438,7 +1438,7 @@ mod tests {
         );
         drop(context);
         drop(curve);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let last = error.clone();
         assert_eq!(window.close().allocations, 0);
         drop(error);
@@ -1536,7 +1536,7 @@ mod tests {
             let mut context =
                 MetricContext::new(crate::GeographicReference::wgs84(), policy).unwrap();
             context.begin(1).unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let refused = complete_metric(
                 GeometryMetricLaw::Length,
                 &mut context,

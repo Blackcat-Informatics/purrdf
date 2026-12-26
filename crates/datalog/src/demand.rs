@@ -49,8 +49,8 @@ pub enum Unsupported {
     UnboundVariable(String),
 }
 
-impl purrdf_hash::error::StructuredError for Unsupported {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Unsupported {
+    thin_rust_error::error_visit! {
         Head(form) => "datalog-demand-unsupported-head" { "form" => Record(form) },
         Guard => "datalog-demand-unsupported-guard" {},
         Negation => "datalog-demand-unsupported-negation" {},
@@ -86,12 +86,10 @@ pub enum DemandError<E> {
     },
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for DemandError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for DemandError<E> {
+    thin_rust_error::error_visit! {
         Unsupported { rule, reason } => "datalog-demand-unsupported" {
-            "rule" => Value(rule.map_or(purrdf_hash::error::ErrorValue::Absent, |ordinal| purrdf_hash::error::ErrorValue::Unsigned(ordinal as u128))),
+            "rule" => Value(rule.map_or(thin_rust_error::ErrorValue::Absent, |ordinal| thin_rust_error::ErrorValue::Unsigned(ordinal as u128))),
             "reason" => Record(reason),
         },
         Compile(cause) => "datalog-demand-compile" { "cause" => Cause(cause) },

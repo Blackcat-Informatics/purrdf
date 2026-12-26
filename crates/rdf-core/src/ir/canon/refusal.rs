@@ -115,10 +115,10 @@ impl PartialEq for ReservedVocabulary {
 }
 impl Eq for ReservedVocabulary {}
 
-impl purrdf_hash::error::StructuredError for ReservedVocabulary {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReservedVocabulary {
+    thin_rust_error::error_visit! {
         @record self { payload } => "canonical-reserved-vocabulary" {
-            "iri" => Iri(self.iri()),
+            "iri" => Identifier(self.iri()),
             "position" => Record(&self.payload.position),
         }
     }
@@ -357,7 +357,7 @@ mod tests {
                     assert_eq!(captured.child("cause").code, "caller-refused");
                     assert!(matches!(
                         captured.child("cause").field("limit"),
-                        purrdf_hash::error::ErrorValue::Unsigned(17)
+                        thin_rust_error::ErrorValue::Unsigned(17)
                     ));
                 }
             }

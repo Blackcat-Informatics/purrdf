@@ -3,8 +3,8 @@
 
 //! Actual borrowed iteration and clone storage, measured at the public seam.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_text::unicode::{sentence_bounds, sentence_indices};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

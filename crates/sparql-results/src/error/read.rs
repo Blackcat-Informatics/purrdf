@@ -62,8 +62,8 @@ pub enum ReadShape {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ReadShape {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadShape {
+    thin_rust_error::error_visit! {
         TopObject => "results-read-top-object" {},
         Select => "results-read-select" {},
         Head => "results-read-head" {},
@@ -104,8 +104,8 @@ pub enum ReadToken {
     Variable,
 }
 
-impl purrdf_hash::error::StructuredError for ReadToken {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadToken {
+    thin_rust_error::error_visit! {
         Direction => "results-token-direction" {},
         BindingType => "results-token-binding-type" {},
         Boolean => "results-token-boolean" {},
@@ -130,11 +130,11 @@ pub enum ReadReason {
     Predicate(TermValue),
 }
 
-impl purrdf_hash::error::StructuredError for ReadReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadReason {
+    thin_rust_error::error_visit! {
         Shape(shape) => "results-read-shape" { "shape" => Record(shape) },
         Token { kind, token } => "results-read-token" { "kind" => Record(kind), "token" => Text(token) },
-        Predicate(term) => "results-read-non-iri-predicate" { "term" => Term(term) },
+        Predicate(term) => "results-read-non-iri-predicate" { "term" => Record(term) },
     }
 }
 
@@ -175,8 +175,8 @@ impl ReadRefusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ReadRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadRefusal {
+    thin_rust_error::error_visit! {
         @record self { format, reason } => "results-read-refusal" {
             "format" => Record(&self.format), "reason" => Cause(&self.reason)
         }
@@ -246,8 +246,8 @@ impl std::error::Error for ReadRefusal {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn readers_retain_original_tokens_after_input_destruction() {

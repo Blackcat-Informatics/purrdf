@@ -18,7 +18,8 @@ const PREFIXES: &str =
     "@prefix ex: <http://example.org/> . @prefix sh: <http://www.w3.org/ns/shacl#> .";
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 fn shapes(text: &str) -> Arc<Shapes> {
     Arc::new(turtle::loads(PREFIXES, text))
@@ -882,7 +883,7 @@ fn warm_complete_core_allocation_count_has_no_per_focus_growth() {
                 .legacy()
                 .conforms
         );
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let report = binding.validate_focus_node_ids(requested).unwrap();
         let measurement = window.close();
         assert!(report.legacy().conforms);

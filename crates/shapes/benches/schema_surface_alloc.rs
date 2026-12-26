@@ -25,11 +25,11 @@
 
 use std::hint::black_box;
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_shapes::json_schema::{
     SchemaCompileError, SchemaDocument, compile_schema, compile_schema_relation,
     stream_schema_relation,
 };
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

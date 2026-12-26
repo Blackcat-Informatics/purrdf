@@ -23,8 +23,8 @@ pub enum DiagnosticValue {
 
 crate::resident_clone!(DiagnosticValue);
 
-impl purrdf_hash::error::StructuredError for DiagnosticValue {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DiagnosticValue {
+    thin_rust_error::error_visit! {
         Text(value) => "diagnostic-text" { "value" => Text(value) },
         Unsigned(value) => "diagnostic-unsigned" { "value" => Unsigned(u128::from(*value)) },
         Signed(value) => "diagnostic-signed" { "value" => Signed(i128::from(*value)) },
@@ -96,8 +96,8 @@ pub struct DiagnosticParameter {
 
 crate::resident_clone!(DiagnosticParameter);
 
-impl purrdf_hash::error::StructuredError for DiagnosticParameter {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DiagnosticParameter {
+    thin_rust_error::error_visit! {
         @record self { name, value } => "diagnostic-parameter" {
             "name" => Text(&self.name),
             "value" => Record(&self.value),
@@ -209,8 +209,8 @@ impl fmt::Display for DiagnosticPresentationError {
 
 impl std::error::Error for DiagnosticPresentationError {}
 
-impl purrdf_hash::error::StructuredError for DiagnosticPresentationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DiagnosticPresentationError {
+    thin_rust_error::error_visit! {
         Storage(error) => "diagnostic-storage" { "cause" => Cause(error) },
         EmptyIdentity => "diagnostic-empty-identity" {},
         InvalidParameter(name) => "diagnostic-invalid-parameter" { "name" => Text(name) },
@@ -222,7 +222,7 @@ impl purrdf_hash::error::StructuredError for DiagnosticPresentationError {
     }
 }
 
-crate::variant_from!(DiagnosticPresentationError { Storage(crate::allocation::StorageError) });
+thin_rust_error::variant_from!(DiagnosticPresentationError { Storage(crate::allocation::StorageError) });
 
 /// Validated, extensible presentation data. Its identity is distinct from a code:
 /// one diagnostic code can cover multiple message templates.
@@ -236,17 +236,17 @@ pub struct DiagnosticPresentation {
 
 crate::resident_clone!(DiagnosticPresentation);
 
-impl purrdf_hash::error::StructuredError for DiagnosticPresentation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DiagnosticPresentation {
+    thin_rust_error::error_visit! {
         @record self { message_id, parameters, english, detail } => "diagnostic-presentation" {
             "message_id" => Code(&self.message_id),
             "parameters" => List(self.parameters.iter().map(|parameter| {
-                purrdf_hash::error::ErrorValue::Record(parameter)
+                thin_rust_error::ErrorValue::Record(parameter)
             })),
             "english" => Text(&self.english),
             "detail" => Value(self.detail.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |detail| purrdf_hash::error::ErrorValue::Record(detail),
+                thin_rust_error::ErrorValue::Absent,
+                |detail| thin_rust_error::ErrorValue::Record(detail),
             )),
         }
     }

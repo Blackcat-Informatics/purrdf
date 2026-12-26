@@ -12,7 +12,8 @@ use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_
 use std::hint::black_box;
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 macro_rules! rows {
     ($($label:literal),+) => { &[$(
@@ -196,6 +197,6 @@ fn main() {
         samples: "PURRDF_REGEX_SAMPLES",
     };
     run_prepared_count_rows(&spec, &sample, &|work| {
-        purrdf_alloc_probe::whole_process_report(work)
+        thin_rust_alloc_probe::whole_process_report(work)
     });
 }

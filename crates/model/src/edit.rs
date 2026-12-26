@@ -51,8 +51,8 @@ impl std::fmt::Display for Conflict {
     }
 }
 impl std::error::Error for Conflict {}
-impl purrdf_hash::error::StructuredError for Conflict {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Conflict {
+    thin_rust_error::error_visit! {
         @record self { at, other, expected } => "model-edit-conflict" {
             "first" => ByteCount(self.at as u128), "other" => ByteCount(self.other as u128), "expected" => Text(self.expected)
         }
@@ -110,8 +110,8 @@ impl std::fmt::Display for OutputLimit {
     }
 }
 impl std::error::Error for OutputLimit {}
-impl purrdf_hash::error::StructuredError for OutputLimit {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OutputLimit {
+    thin_rust_error::error_visit! {
         @record self { attempted, limit } => "model-edit-output-limit" {
             "attempted" => ByteCount(self.attempted), "limit" => ByteCount(self.limit as u128)
         }
@@ -127,7 +127,7 @@ impl Output {
     fn append(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         let attempted = self.bytes.len() as u128 + bytes.len() as u128;
         if attempted > self.limit as u128 {
-            return Err(purrdf_hash::error::io_error(
+            return Err(thin_rust_error::io_error(
                 std::io::ErrorKind::FileTooLarge,
                 OutputLimit {
                     attempted,

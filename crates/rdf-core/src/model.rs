@@ -43,17 +43,17 @@ pub struct RdfLiteral {
     pub direction: Option<RdfTextDirection>,
 }
 
-impl purrdf_hash::error::StructuredError for RdfLiteral {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RdfLiteral {
+    thin_rust_error::error_visit! {
         @record self { lexical_form, datatype, language, direction } => "rdf-literal" {
             "lexical" => Text(&self.lexical_form),
             "datatype" => Value(self.datatype.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Iri)),
+                thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Identifier)),
             "language" => Value(self.language.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+                thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
             "direction" => Value(self.direction.map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |direction| purrdf_hash::error::ErrorValue::Code(direction.as_str()))),
+                thin_rust_error::ErrorValue::Absent,
+                |direction| thin_rust_error::ErrorValue::Code(direction.as_str()))),
         }
     }
 }
@@ -247,21 +247,21 @@ purrdf_lex::constructors! {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RdfTerm {
-    purrdf_hash::error_visit! {
-        Iri(iri)=>"rdf-model-iri"{"iri"=>Iri(iri)},
+impl thin_rust_error::StructuredError for RdfTerm {
+    thin_rust_error::error_visit! {
+        Iri(iri)=>"rdf-model-iri"{"iri"=>Identifier(iri)},
         BlankNode(label)=>"rdf-model-blank"{"label"=>Text(label)},
         Literal(literal)=>"rdf-model-literal"{"literal"=>Record(literal)},
         Triple(triple)=>"rdf-model-triple"{"triple"=>Record(triple.as_ref())},
     }
 }
 
-impl purrdf_hash::error::StructuredError for RdfTriple {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RdfTriple {
+    thin_rust_error::error_visit! {
         @record self {subject,predicate,object,location}=>"rdf-model-statement"{
-            "subject"=>Term(&self.subject),"predicate"=>Iri(&self.predicate),
-            "object"=>Term(&self.object),
-            "location"=>Value(self.location.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,|location|purrdf_hash::error::ErrorValue::Record(location))),
+            "subject"=>Record(&self.subject),"predicate"=>Identifier(&self.predicate),
+            "object"=>Record(&self.object),
+            "location"=>Value(self.location.as_ref().map_or(thin_rust_error::ErrorValue::Absent,|location|thin_rust_error::ErrorValue::Record(location))),
         }
     }
 }

@@ -3,7 +3,6 @@
 
 use std::{env, fs, path::PathBuf};
 
-use purrdf::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf::iri::vocab::{rdf, sh};
 use purrdf::shapes::rust_model::{
     ModelChoice, Representation, RustModelError, compile_rust_models,
@@ -13,6 +12,7 @@ use purrdf::shapes::{
     term::Term,
 };
 use purrdf::{NativeRdfFormat, TermValue, dataset_view::GraphSelector, parse_dataset};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 const BOOK: &str = "https://example.org/Book";
 const OFFSET: &str = "https://example.org/offset";
@@ -219,9 +219,9 @@ impl<'a> ErrorVisitor<'a> for LocationInspection<'a> {
 
     fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'a>) {
         match (name, value) {
-            (Some("shape"), ErrorValue::Term(shape)) => self.shape = Some(shape),
+            (Some("shape"), ErrorValue::Record(shape)) => self.shape = Some(shape),
             (Some("path"), ErrorValue::Record(path)) => self.path = Some(path),
-            (Some("iri"), ErrorValue::Iri(iri)) => self.iri = Some(iri),
+            (Some("iri"), ErrorValue::Identifier(iri)) => self.iri = Some(iri),
             _ => {}
         }
     }

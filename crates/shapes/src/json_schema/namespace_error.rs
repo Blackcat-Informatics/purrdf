@@ -17,8 +17,8 @@ pub enum NamespaceContext {
     ClassKey,
 }
 
-impl purrdf_hash::error::StructuredError for NamespaceContext {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NamespaceContext {
+    thin_rust_error::error_visit! {
         Curie => "namespace-curie" {},
         IriValue => "namespace-iri-value" {},
         ClassKey => "namespace-class-key" {},
@@ -63,8 +63,8 @@ pub enum NamespaceError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for NamespaceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NamespaceError {
+    thin_rust_error::error_visit! {
         UndeclaredPrimary { prefix } => "namespace-undeclared-primary" { "prefix" => Text(prefix) },
         EmptyLocal { input } => "namespace-empty-local" { "input" => Text(input) },
         EmptyClassKey => "namespace-empty-class-key" {},
@@ -125,7 +125,7 @@ impl fmt::Display for NamespaceError {
     }
 }
 
-purrdf_hash::error_sources!(NamespaceError, patterns
+thin_rust_error::error_sources!(NamespaceError, patterns
     Self::InvalidIri { cause, .. } => cause,
 );
 

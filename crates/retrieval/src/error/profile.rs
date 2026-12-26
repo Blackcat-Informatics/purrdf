@@ -97,7 +97,7 @@ pub enum ProfileRefusal {
     },
 }
 
-purrdf_lex::variant_from!(ProfileRefusal { Decode(PlanError) });
+thin_rust_error::variant_from!(ProfileRefusal { Decode(PlanError) });
 
 impl ProfileRefusal {
     pub(super) fn boxed(source: impl Into<Self>) -> Box<Self> {
@@ -105,16 +105,16 @@ impl ProfileRefusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProfileRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProfileRefusal {
+    thin_rust_error::error_visit! {
         Decode(source) => "fusion-profile-decode" { "source" => Cause(source) },
         Version { found, expected } => "fusion-profile-version" {
             "found" => Unsigned(u128::from(*found)),
             "expected" => Unsigned(u128::from(*expected)),
         },
         DecayTag { found } => "fusion-profile-decay-tag" { "found" => Unsigned(u128::from(*found)) },
-        DuplicateStratum { stratum } => "fusion-profile-duplicate-stratum" { "stratum" => Iri(stratum.as_str()) },
-        StratumOrder { previous, current } => "fusion-profile-stratum-order" { "previous" => Iri(previous.as_str()), "current" => Iri(current.as_str()) },
+        DuplicateStratum { stratum } => "fusion-profile-duplicate-stratum" { "stratum" => Identifier(stratum.as_str()) },
+        StratumOrder { previous, current } => "fusion-profile-stratum-order" { "previous" => Identifier(previous.as_str()), "current" => Identifier(current.as_str()) },
         TieBreakTag { found, maximum } => "fusion-profile-tie-break-tag" {
             "found" => Unsigned(u128::from(*found)),
             "maximum" => Unsigned(u128::from(*maximum)),

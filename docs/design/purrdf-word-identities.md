@@ -122,7 +122,7 @@ transaction; single-record validation completes before opening an output file.
 ## Immutable scoped prefix plans
 
 `purrdf_core::content_prefix::PrefixPlan` owns the admitted sorted digest index
-above the zero-dependency lexical codec. It retains the original alias
+above the word codec of `purrdf-hash`. It retains the original alias
 `Presentation`, including scope and mapping revision. `from_aliases` reads the
 actual owner; source constructors require the complete membership of the supplied
 presentation. Equal digests are deduplicated. A sorted-source constructor validates

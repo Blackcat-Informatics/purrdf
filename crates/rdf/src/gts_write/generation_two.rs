@@ -9,9 +9,9 @@ use purrdf_gts::v2::{
     FoldError, Line, LiteralDirection, RdfFold, Term, TermId as WireId, rdf_segment_bytes,
     write_rdf_segment,
 };
-use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::{Memory, Resident, retain_native_cause};
 use purrdf_lex::walk::WorkList;
+use thin_rust_error::NativeError;
 
 use crate::{QuadIds, RdfDataset, RdfDiagnostic, RdfTextDirection, TermId, TermRef};
 

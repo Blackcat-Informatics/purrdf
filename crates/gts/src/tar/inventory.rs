@@ -61,8 +61,8 @@ impl Span {
         })
     }
 }
-impl purrdf_hash::error::StructuredError for Span {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Span {
+    thin_rust_error::error_visit! {
         @record self { start, end } => "gts-tar-span" {
             "start" => ByteCount(u128::from(self.start)), "end" => ByteCount(u128::from(self.end)),
         }

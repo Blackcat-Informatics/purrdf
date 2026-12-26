@@ -283,8 +283,8 @@ pub enum FloorError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FloorError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FloorError {
+    thin_rust_error::error_visit! {
         Unsupported => "stack-floor-unsupported" {},
         Read { call, code } => "stack-floor-read" {
             "call" => Code(call),
@@ -332,8 +332,8 @@ impl MarginRefusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for MarginRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MarginRefusal {
+    thin_rust_error::error_visit! {
         Exhausted => "stack-margin-exhausted" {},
         UnknownFloor(cause) => "stack-margin-unknown-floor" { "cause" => Cause(cause) },
     }
@@ -348,7 +348,7 @@ impl core::fmt::Display for MarginRefusal {
     }
 }
 
-purrdf_hash::error_sources!(MarginRefusal, UnknownFloor);
+thin_rust_error::error_sources!(MarginRefusal, UnknownFloor);
 
 /// The first refusal latched by an infallible stack walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,8 +359,8 @@ pub struct WalkRefusal {
     pub cause: MarginRefusal,
 }
 
-impl purrdf_hash::error::StructuredError for WalkRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WalkRefusal {
+    thin_rust_error::error_visit! {
         @record self{construct,cause}=>"stack-walk-refusal"{
             "construct"=>Code(self.construct),"cause"=>Cause(&self.cause),
         }
@@ -876,11 +876,11 @@ pub enum StackError {
         available: usize,
     },
     /// The operating system would not start a thread with the requested stack.
-    Spawn(purrdf_hash::error::IoFailure),
+    Spawn(thin_rust_error::IoFailure),
 }
 
-impl purrdf_hash::error::StructuredError for StackError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StackError {
+    thin_rust_error::error_visit! {
         ExceedsFloor { requested, available } => "stack-exceeds-floor" {
             "requested" => ByteCount(*requested as u128),
             "available" => ByteCount(*available as u128)
@@ -1765,7 +1765,7 @@ mod tests {
                 cause: MarginRefusal::UnknownFloor(error),
             })
         );
-        use purrdf_hash::error::ErrorValue;
+        use thin_rust_error::ErrorValue;
         let walk = walk.unwrap_err();
         let fields = purrdf_testkit::error_capture::Capture::read(&walk);
         assert!(matches!(

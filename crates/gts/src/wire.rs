@@ -162,8 +162,8 @@ impl core::fmt::Display for TornAppendError {
 
 purrdf_lex::error_source!(TornAppendError, cause);
 
-impl purrdf_hash::error::StructuredError for TornAppendError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TornAppendError {
+    thin_rust_error::error_visit! {
         @record self { offset, cause } => "gts-torn-append" {
             "offset" => Unsigned(u128::from(self.offset)), "cause" => Cause(&self.cause)
         }
@@ -247,8 +247,8 @@ impl core::fmt::Display for HeaderError {
 
 impl std::error::Error for HeaderError {}
 
-impl purrdf_hash::error::StructuredError for HeaderError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HeaderError {
+    thin_rust_error::error_visit! {
         Tag { actual } => "gts-header-tag" {
             "actual" => Unsigned(u128::from(*actual)),
             "expected" => Unsigned(u128::from(SELF_DESCRIBE_TAG))

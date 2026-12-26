@@ -212,10 +212,10 @@ purrdf_lex::error_source!(ProjectionError {
     Fold,
     Labelling
 });
-purrdf_lex::variant_from!(ProjectionError { Read(ReadError), Fold(FoldError), Labelling(ViewError<io::Error>) });
+thin_rust_error::variant_from!(ProjectionError { Read(ReadError), Fold(FoldError), Labelling(ViewError<io::Error>) });
 
-impl purrdf_hash::error::StructuredError for ProjectionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProjectionError {
+    thin_rust_error::error_visit! {
         Read(cause) => "gts-v2-snapshot-source-read" { "cause" => Cause(cause) },
         UnavailableState(state) => "gts-v2-snapshot-state-unavailable" { "state" => Bytes(state) },
         Fold(cause) => "gts-v2-snapshot-import" { "cause" => Cause(cause) },

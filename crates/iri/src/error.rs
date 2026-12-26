@@ -62,8 +62,8 @@ pub enum AuthorityError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for AuthorityError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AuthorityError {
+    thin_rust_error::error_visit! {
         TrailingIpLiteral => "iri-authority-trailing-ip-literal" {},
         UnterminatedIpLiteral => "iri-authority-unterminated-ip-literal" {},
         IpvFutureVersion { offset } => "iri-authority-ipvfuture-version" {
@@ -166,9 +166,9 @@ pub enum IriError {
 
 purrdf_lex::resident_clone!(IriError);
 
-impl purrdf_hash::error::StructuredError for IriError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for IriError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant(self.diagnostic_code());
         match self {
             Self::Empty | Self::MissingScheme => {}
@@ -181,12 +181,14 @@ impl purrdf_hash::error::StructuredError for IriError {
                 visitor.value(Some("offset"), ErrorValue::ByteCount(*offset as u128));
             }
             Self::BadAuthority(cause) => visitor.value(Some("cause"), ErrorValue::Cause(cause)),
-            Self::NonAbsoluteBase(base) => visitor.value(Some("base"), ErrorValue::Iri(base)),
+            Self::NonAbsoluteBase(base) => {
+                visitor.value(Some("base"), ErrorValue::Identifier(base));
+            }
             Self::NoBase { reference } => {
-                visitor.value(Some("reference"), ErrorValue::Iri(reference));
+                visitor.value(Some("reference"), ErrorValue::Identifier(reference));
             }
             Self::NotAbsoluteByGrammar { reference, base } => {
-                visitor.value(Some("reference"), ErrorValue::Iri(reference));
+                visitor.value(Some("reference"), ErrorValue::Identifier(reference));
                 visitor.value(Some("base"), ErrorValue::Record(base));
             }
         }

@@ -91,11 +91,11 @@ pub enum PageSummaryError {
     Storage(StorageError),
 }
 
-purrdf_lex::variant_from!(PageSummaryError { Storage(StorageError) });
-purrdf_hash::error_sources!(PageSummaryError, patterns Self::Storage(cause)|Self::IdentityStorage(cause)=>cause,);
+thin_rust_error::variant_from!(PageSummaryError { Storage(StorageError) });
+thin_rust_error::error_sources!(PageSummaryError, patterns Self::Storage(cause)|Self::IdentityStorage(cause)=>cause,);
 
-impl purrdf_hash::error::StructuredError for PageSummaryError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PageSummaryError {
+    thin_rust_error::error_visit! {
         Term { position, index, terms } => "page-summary-term" {
             "position" => Code(position), "index" => Unsigned(*index as u128), "terms" => Unsigned(*terms as u128),
         },
@@ -798,8 +798,8 @@ mod tests {
     #[test]
     fn invalid_summary_rows_keep_the_local_position_and_graph() {
         use crate::{PageFault, PageId, PagedQueryError};
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let graph = TermId::from_index(1).unwrap();
         let mut counts = [0, 0];
         super::bump_term(&mut counts, graph, "base-quad subject").unwrap();

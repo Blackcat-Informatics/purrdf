@@ -409,33 +409,33 @@ pub enum PlanDefect {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PlanDefect {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PlanDefect {
+    thin_rust_error::error_visit! {
     ProducerIri{cause}=>"plan-defect-producer-iri" {"cause"=>Cause(cause)},
-    RegistryIri{cause,iri}=>"plan-defect-registry-iri" {"cause"=>Cause(cause),"iri"=>Iri(iri)},
-    CandidateRows{stratum,rows,actual}=>"plan-defect-candidate-rows" {"stratum"=>Iri(stratum.as_str()),"rows"=>Unsigned(u128::from(*rows)),"actual"=>Value(actual.map_or(purrdf_hash::error::ErrorValue::Absent,|v|purrdf_hash::error::ErrorValue::Unsigned(u128::from(v))))},
-    WrongStratum{producer,bound,expected}=>"plan-defect-wrong-stratum" {"producer"=>Iri(producer),"bound"=>Iri(bound.as_str()),"expected"=>Iri(expected.as_str())},
-    UnavailableScope{producer}=>"plan-defect-unavailable-scope" {"producer"=>Iri(producer)},
-    UnknownProducer{producer}=>"plan-defect-unknown-producer" {"producer"=>Iri(producer)},
-    UnknownStratum{producer,stratum}=>"plan-defect-unknown-stratum" {"producer"=>Iri(producer),"stratum"=>Iri(stratum.as_str())},
-    MissingDepth{producer,stratum}=>"plan-defect-missing-depth" {"producer"=>Iri(producer),"stratum"=>Iri(stratum.as_str())},
-    UnknownTerm{producer,index,count}=>"plan-defect-unknown-term" {"producer"=>Iri(producer),"index"=>Unsigned(u128::from(*index)),"count"=>Unsigned(*count as u128)},
-    DuplicateBinding{stratum,first,second}=>"plan-defect-duplicate-binding" {"stratum"=>Iri(stratum.as_str()),"first"=>Iri(first),"second"=>Iri(second)},
+    RegistryIri{cause,iri}=>"plan-defect-registry-iri" {"cause"=>Cause(cause),"iri"=>Identifier(iri)},
+    CandidateRows{stratum,rows,actual}=>"plan-defect-candidate-rows" {"stratum"=>Identifier(stratum.as_str()),"rows"=>Unsigned(u128::from(*rows)),"actual"=>Value(actual.map_or(thin_rust_error::ErrorValue::Absent,|v|thin_rust_error::ErrorValue::Unsigned(u128::from(v))))},
+    WrongStratum{producer,bound,expected}=>"plan-defect-wrong-stratum" {"producer"=>Identifier(producer),"bound"=>Identifier(bound.as_str()),"expected"=>Identifier(expected.as_str())},
+    UnavailableScope{producer}=>"plan-defect-unavailable-scope" {"producer"=>Identifier(producer)},
+    UnknownProducer{producer}=>"plan-defect-unknown-producer" {"producer"=>Identifier(producer)},
+    UnknownStratum{producer,stratum}=>"plan-defect-unknown-stratum" {"producer"=>Identifier(producer),"stratum"=>Identifier(stratum.as_str())},
+    MissingDepth{producer,stratum}=>"plan-defect-missing-depth" {"producer"=>Identifier(producer),"stratum"=>Identifier(stratum.as_str())},
+    UnknownTerm{producer,index,count}=>"plan-defect-unknown-term" {"producer"=>Identifier(producer),"index"=>Unsigned(u128::from(*index)),"count"=>Unsigned(*count as u128)},
+    DuplicateBinding{stratum,first,second}=>"plan-defect-duplicate-binding" {"stratum"=>Identifier(stratum.as_str()),"first"=>Identifier(first),"second"=>Identifier(second)},
     UnknownUnserved{index,count}=>"plan-defect-unknown-unserved" {"index"=>Unsigned(u128::from(*index)),"count"=>Unsigned(*count as u128)},
     DuplicateUnserved{index}=>"plan-defect-duplicate-unserved" {"index"=>Unsigned(u128::from(*index))},
-    BoundUnserved{index,producer}=>"plan-defect-bound-unserved" {"index"=>Unsigned(u128::from(*index)),"producer"=>Iri(producer)},
+    BoundUnserved{index,producer}=>"plan-defect-bound-unserved" {"index"=>Unsigned(u128::from(*index)),"producer"=>Identifier(producer)},
     Candidate{cause}=>"plan-defect-candidate" {"cause"=>Cause(cause)},
     CallerOrdering{limit}=>"plan-defect-caller-ordering" {"limit"=>Unsigned(*limit as u128)},
-    NoPlacement{producer}=>"plan-defect-no-placement" {"producer"=>Iri(producer)},
-    NoDeclaration{producer}=>"plan-defect-no-declaration" {"producer"=>Iri(producer)},
-    NoRank{producer}=>"plan-defect-no-rank" {"producer"=>Iri(producer)},
-    NoArguments{producer}=>"plan-defect-no-arguments" {"producer"=>Iri(producer)},
-    CandidatePosition{producer,position,arity,bound}=>"plan-defect-candidate-position" {"producer"=>Iri(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
-    BlockPosition{producer,position,arity,bound}=>"plan-defect-block-position" {"producer"=>Iri(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
-    RankPosition{producer,position,arity,bound}=>"plan-defect-rank-position" {"producer"=>Iri(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
+    NoPlacement{producer}=>"plan-defect-no-placement" {"producer"=>Identifier(producer)},
+    NoDeclaration{producer}=>"plan-defect-no-declaration" {"producer"=>Identifier(producer)},
+    NoRank{producer}=>"plan-defect-no-rank" {"producer"=>Identifier(producer)},
+    NoArguments{producer}=>"plan-defect-no-arguments" {"producer"=>Identifier(producer)},
+    CandidatePosition{producer,position,arity,bound}=>"plan-defect-candidate-position" {"producer"=>Identifier(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
+    BlockPosition{producer,position,arity,bound}=>"plan-defect-block-position" {"producer"=>Identifier(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
+    RankPosition{producer,position,arity,bound}=>"plan-defect-rank-position" {"producer"=>Identifier(producer),"position"=>Unsigned(*position as u128),"arity"=>Unsigned(*arity as u128),"bound"=>Boolean(*bound)},
         }
 }
-purrdf_hash::error_sources!(PlanDefect,patterns
+thin_rust_error::error_sources!(PlanDefect,patterns
     Self::RegistryIri{cause,..}|Self::ProducerIri{cause}=>cause,
     Self::Candidate{cause}=>cause,
 );
@@ -788,27 +788,27 @@ pub enum AdmissionError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for AdmissionError {
-    purrdf_hash::error_visit! {
-        MissingMandatoryProducer { producer } => "retrieval-admission-missing-producer" { "producer" => Iri(producer.as_str()) },
-        InsufficientBindings { producer, required, provided } => "retrieval-admission-insufficient-bindings" { "producer" => Iri(producer.as_str()), "required" => Unsigned(*required as u128), "provided" => Unsigned(*provided as u128) },
-        HollowBinding { producer, request_term } => "retrieval-admission-hollow-binding" { "producer" => Iri(producer.as_str()), "request_term" => Unsigned(u128::from(*request_term)) },
-        ZeroDepth { stratum } => "retrieval-admission-zero-depth" { "stratum" => Iri(stratum.as_str()) },
-        DepthWithoutProbe { stratum, depth, ceiling } => "retrieval-admission-depth-without-probe" { "stratum" => Iri(stratum.as_str()), "depth" => Unsigned(u128::from(*depth)), "ceiling" => Unsigned(u128::from(*ceiling)) },
-        DepthBoundViolation { stratum, declared, requested, mode } => "retrieval-admission-depth-bound-violation" { "stratum" => Iri(stratum.as_str()), "declared" => Unsigned(u128::from(*declared)), "requested" => Unsigned(u128::from(*requested)), "mode" => Record(mode) },
+impl thin_rust_error::StructuredError for AdmissionError {
+    thin_rust_error::error_visit! {
+        MissingMandatoryProducer { producer } => "retrieval-admission-missing-producer" { "producer" => Identifier(producer.as_str()) },
+        InsufficientBindings { producer, required, provided } => "retrieval-admission-insufficient-bindings" { "producer" => Identifier(producer.as_str()), "required" => Unsigned(*required as u128), "provided" => Unsigned(*provided as u128) },
+        HollowBinding { producer, request_term } => "retrieval-admission-hollow-binding" { "producer" => Identifier(producer.as_str()), "request_term" => Unsigned(u128::from(*request_term)) },
+        ZeroDepth { stratum } => "retrieval-admission-zero-depth" { "stratum" => Identifier(stratum.as_str()) },
+        DepthWithoutProbe { stratum, depth, ceiling } => "retrieval-admission-depth-without-probe" { "stratum" => Identifier(stratum.as_str()), "depth" => Unsigned(u128::from(*depth)), "ceiling" => Unsigned(u128::from(*ceiling)) },
+        DepthBoundViolation { stratum, declared, requested, mode } => "retrieval-admission-depth-bound-violation" { "stratum" => Identifier(stratum.as_str()), "declared" => Unsigned(u128::from(*declared)), "requested" => Unsigned(u128::from(*requested)), "mode" => Record(mode) },
         StaleStatistics { plan_revision, current_revision } => "retrieval-admission-stale-statistics" { "plan_revision" => Text(plan_revision), "current_revision" => Text(current_revision) },
         RegistryMismatch { expected_instance, got_instance } => "retrieval-admission-registry-mismatch" { "expected_instance" => Record(expected_instance), "got_instance" => Record(got_instance) },
         RegistryFingerprintMismatch { expected, got } => "retrieval-admission-fingerprint-mismatch" { "expected" => Text(expected), "got" => Text(got) },
         InvalidPlanVersion { version } => "retrieval-admission-invalid-plan-version" { "version" => Unsigned(u128::from(*version)) },
-        UnsatisfiablePlacement { producer, rule, cause } => "retrieval-admission-unsatisfiable-placement" { "producer" => Iri(producer.as_str()), "rule" => Code(rule), "cause" => Cause(cause) },
-        Rendering { producer, cause } => "retrieval-admission-rendering" { "producer" => Iri(producer.as_str()), "cause" => Cause(cause) },
+        UnsatisfiablePlacement { producer, rule, cause } => "retrieval-admission-unsatisfiable-placement" { "producer" => Identifier(producer.as_str()), "rule" => Code(rule), "cause" => Cause(cause) },
+        Rendering { producer, cause } => "retrieval-admission-rendering" { "producer" => Identifier(producer.as_str()), "cause" => Cause(cause) },
         Storage(cause) => "retrieval-admission-storage" { "cause" => Cause(cause) },
         MalformedPlan { reason } => "retrieval-admission-malformed-plan" { "reason" => Cause(reason.as_ref()) },
         RegistryDeclaration(cause) => "retrieval-admission-registry-declaration" { "cause" => Cause(&**cause) },
         RegistryFingerprint(cause) => "retrieval-admission-registry-fingerprint" { "cause" => Cause(&**cause) },
         Plan(cause) => "retrieval-admission-plan" { "cause" => Cause(&**cause) },
         CandidateScope(cause) => "retrieval-admission-candidate-scope" { "cause" => Cause(&**cause) },
-        UnsupportedCandidateScope { producer } => "retrieval-admission-unsupported-candidate-scope" { "producer" => Iri(producer) },
+        UnsupportedCandidateScope { producer } => "retrieval-admission-unsupported-candidate-scope" { "producer" => Identifier(producer) },
     }
 }
 
@@ -915,7 +915,7 @@ impl fmt::Display for AdmissionError {
     }
 }
 
-purrdf_hash::error_sources!(AdmissionError, patterns
+thin_rust_error::error_sources!(AdmissionError, patterns
     Self::RegistryDeclaration(cause) | Self::RegistryFingerprint(cause) | Self::CandidateScope(cause) => cause.as_ref(),
     Self::Plan(cause) => cause.as_ref(),
     Self::MalformedPlan{reason}=>reason.as_ref(),
@@ -1286,8 +1286,8 @@ pub enum BoundMode {
     Undeclared,
 }
 
-impl purrdf_hash::error::StructuredError for BoundMode {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BoundMode {
+    thin_rust_error::error_visit! {
         Invoked { mode } => "bound-mode-invoked" { "mode" => Record(mode) },
         Subsuming { declared, invoked } => "bound-mode-subsuming" { "declared" => Record(declared), "invoked" => Record(invoked) },
         Uninvoked { declared } => "bound-mode-uninvoked" { "declared" => Record(declared) },

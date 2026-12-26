@@ -10,7 +10,8 @@ use purrdf_lex::{json, json_escape, percent, unicode, xml};
 use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_rows};
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 const ROWS: &[&str] = &[
     "json_read",
@@ -144,6 +145,6 @@ fn main() {
         samples: "PURRDF_LEX_COUNT_SAMPLES",
     };
     run_prepared_count_rows(&spec, &run_row, &|work| {
-        purrdf_alloc_probe::whole_process_report(work)
+        thin_rust_alloc_probe::whole_process_report(work)
     });
 }

@@ -214,10 +214,10 @@ impl core::fmt::Display for ImportArrayError {
     }
 }
 
-purrdf_hash::error_sources!(ImportArrayError, Storage);
+thin_rust_error::error_sources!(ImportArrayError, Storage);
 
-impl purrdf_hash::error::StructuredError for ImportArrayError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ImportArrayError {
+    thin_rust_error::error_visit! {
         Length { iris, documents } => "import-array-length" {
             "iris" => Unsigned(*iris as u128), "documents" => Unsigned(*documents as u128),
         },
@@ -225,7 +225,7 @@ impl purrdf_hash::error::StructuredError for ImportArrayError {
     }
 }
 
-purrdf_lex::variant_from!(ImportArrayError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(ImportArrayError { Storage(purrdf_lex::allocation::StorageError) });
 
 /// Why [`ImportMap::try_insert`] refused a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,11 +283,11 @@ impl std::error::Error for ImportKeyError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ImportKeyError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ImportKeyError {
+    thin_rust_error::error_visit! {
         NotAbsolute { iri, reason } => "imports-key-not-absolute" {
             "iri" => Text(iri),
-            "reason" => Value(reason.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |reason| purrdf_hash::error::ErrorValue::Cause(reason))),
+            "reason" => Value(reason.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |reason| thin_rust_error::ErrorValue::Cause(reason))),
         },
         Duplicate { iri } => "imports-key-duplicate" { "iri" => Text(iri) },
     }
@@ -707,23 +707,23 @@ pub enum VersionConflictKind {
     },
 }
 
-impl purrdf_hash::error::StructuredError for VersionConflict {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for VersionConflict {
+    thin_rust_error::error_visit! {
         @record self { first, second, kind } => "imports-version-conflict" {
-            "first" => Value(self.first.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Iri)),
-            "second" => Value(self.second.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Iri)),
+            "first" => Value(self.first.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Identifier)),
+            "second" => Value(self.second.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Identifier)),
             "kind" => Record(&self.kind),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for VersionConflictKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for VersionConflictKind {
+    thin_rust_error::error_visit! {
         SameSeries { series, first_version, second_version } => "imports-same-series" {
-            "series" => Iri(series), "first_version" => Iri(first_version),
-            "second_version" => Iri(second_version),
+            "series" => Identifier(series), "first_version" => Identifier(first_version),
+            "second_version" => Identifier(second_version),
         },
-        IncompatibleWith { iri } => "imports-incompatible-with" { "iri" => Iri(iri) },
+        IncompatibleWith { iri } => "imports-incompatible-with" { "iri" => Identifier(iri) },
     }
 }
 
@@ -1380,8 +1380,8 @@ mod tests {
     #[test]
     fn import_key_refusals_retain_native_iri_causes_and_key_policy() {
         use super::ImportKeyError;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let mut map = ImportMap::default();
         for offered in ["", "http://exa mple.org/library"] {

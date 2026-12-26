@@ -115,8 +115,8 @@ pub enum ErrorKind {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ErrorKind {
+    thin_rust_error::error_visit! {
         Syntax(error) => "model-yaml-syntax" { "cause" => Cause(error) },
         Model(error) => "model-yaml-value" { "cause" => Cause(error) },
         MissingDocument => "model-yaml-missing-document" {},
@@ -250,9 +250,9 @@ impl std::error::Error for Error {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Error {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for Error {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("model-yaml");
         if let Some(document) = self.document() {
             visitor.value(Some("document"), ErrorValue::Unsigned(document as u128));

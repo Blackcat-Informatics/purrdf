@@ -11,13 +11,13 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::files::{
     FileEntry, FileEntryKind, UnpackOptions, pack_entries_v2, unpack_with_options,
 };
 use purrdf_gts::reader::read;
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -38,7 +38,7 @@ fn filesystem_pack_unpack_and_diff_keep_native_paths_and_original_io() {
     );
     let cause = std::error::Error::source(&error)
         .unwrap()
-        .downcast_ref::<purrdf_hash::error::IoFailure>()
+        .downcast_ref::<thin_rust_error::IoFailure>()
         .unwrap();
     assert_eq!(cause.kind(), std::io::ErrorKind::NotFound);
     assert!(error.to_string().starts_with(&format!("{missing:?}: ")));

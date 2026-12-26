@@ -7,8 +7,8 @@ use purrdf_core::loss::{
     LossDefinition, LossEntry, LossLedger, LossProfile, LossSoundnessError, check_ledger_sound,
     check_ledger_sound_in,
 };
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 /// Dynamic caller vocabulary must remain owned after registration input disposal.
 fn definition(code: &str, description: &str) -> LossDefinition {

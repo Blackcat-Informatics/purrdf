@@ -4,9 +4,9 @@
 //! Fixed-work windows for fresh output buffers and borrowed record decoding.
 #![allow(missing_docs)]
 
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_model::{Codec, InputLimits, Model, cbor::Cbor, decode, encode, json::Json};
 use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_rows};
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -174,6 +174,6 @@ fn main() {
                 _ => unreachable!("registered codec"),
             }
         },
-        &|work| purrdf_alloc_probe::whole_process_report(work),
+        &|work| thin_rust_alloc_probe::whole_process_report(work),
     );
 }

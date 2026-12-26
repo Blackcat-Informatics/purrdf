@@ -11,8 +11,8 @@ use purrdf_capnp::{
 use purrdf_core::ir::{BlankScope, RdfDatasetBuilder, TermValue};
 use purrdf_core::{RdfLiteral, datatype::XSD_INTEGER, vocab::rdf};
 use purrdf_events::TextDirection;
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 const NAMESPACE: &str = "https://example.org/";
 const SUBJECT: &str = "https://example.org/subject";

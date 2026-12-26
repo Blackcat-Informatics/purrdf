@@ -30,14 +30,14 @@ pub enum ProjectionReason {
     ReifierObject,
 }
 
-impl purrdf_hash::error::StructuredError for ProjectionReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProjectionReason {
+    thin_rust_error::error_visit! {
         CyclicTriple => "columnar-projection-cyclic-triple" {},
         DatatypeNotIri { actual } => "columnar-projection-datatype-not-iri" {
-            "actual" => Term(actual),
+            "actual" => Record(actual),
         },
         DatatypeGraphNotIri { actual } => "columnar-projection-datatype-not-iri" {
-            "actual" => Term(actual),
+            "actual" => Record(actual),
         },
         UnresolvedSource => "columnar-projection-unresolved-source" {},
         MissingTerm => "columnar-projection-missing-term" {},

@@ -119,16 +119,16 @@ impl fmt::Display for ProjectionKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProjectionKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProjectionKind {
+    thin_rust_error::error_visit! {
         Tag(tag) => "model-cbor-unsupported-tag" { "tag" => Unsigned(u128::from(*tag)) },
         BignumPayload(major) => "model-cbor-bignum-payload" { "major" => Unsigned(u128::from(*major)) },
         IntegerRange { negative, argument, cause } => "model-cbor-integer-range" {
             "negative" => Boolean(*negative), "argument" => Unsigned(*argument),
-            "cause" => Value(cause.as_ref().map_or(crate::error::ErrorValue::Absent, |cause| crate::error::ErrorValue::Cause(cause)))
+            "cause" => Value(cause.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause)))
         },
         WideInteger(encoded) => "model-cbor-integer-range" { "encoded" => Bytes(encoded) },
-        FloatRange(bits) => "model-cbor-float-range" { "value" => Value(crate::error::ErrorValue::Float64Bits(*bits)), "bits" => Unsigned(32) },
+        FloatRange(bits) => "model-cbor-float-range" { "value" => Value(thin_rust_error::ErrorValue::Float64Bits(*bits)), "bits" => Unsigned(32) },
         Simple(code) => "model-cbor-simple" { "code" => Unsigned(u128::from(*code)) },
         DuplicateField => "model-cbor-duplicate-field" {},
         OptionArity => "model-cbor-option-arity" {},
@@ -158,8 +158,8 @@ impl std::error::Error for ProjectionError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProjectionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProjectionError {
+    thin_rust_error::error_visit! {
         @record self { at, kind } => "model-cbor-item" {
             "offset" => ByteCount(self.at as u128),
             "kind" => Cause(&self.kind),

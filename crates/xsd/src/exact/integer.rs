@@ -34,15 +34,15 @@ enum Repr {
     Big(BigInt),
 }
 
-impl purrdf_hash::error::StructuredError for Integer {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for Integer {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         let Self(value) = self;
         visitor.variant("xsd-integer");
         visitor.value(
             Some("value"),
             match value {
-                Repr::Small(value) => purrdf_hash::error::ErrorValue::Signed(*value),
-                Repr::Big(value) => purrdf_hash::error::ErrorValue::Record(value),
+                Repr::Small(value) => thin_rust_error::ErrorValue::Signed(*value),
+                Repr::Big(value) => thin_rust_error::ErrorValue::Record(value),
             },
         );
     }

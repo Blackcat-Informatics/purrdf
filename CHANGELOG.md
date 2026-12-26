@@ -8,6 +8,27 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ## [Unreleased]
 
+### Removed
+
+- Breaking: the crate `purrdf-alloc-probe`, the unpublished crate `purrdf-args` and the
+  error inspection of `purrdf-hash` leave the suite. The published crates
+  [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe),
+  [`thin-rust-args`](https://crates.io/crates/thin-rust-args) and
+  [`thin-rust-error`](https://crates.io/crates/thin-rust-error) take their
+  place, and PurRDF re-exports none of them. Migration: depend on the new crate and
+  change the path.
+
+  | Removed | Use |
+  |---|---|
+  | crate `purrdf-alloc-probe` | crate `thin-rust-alloc-probe` |
+  | `purrdf_alloc_probe::report_peak`, which printed | `thin_rust_alloc_probe::peak_report`, which returns the `String` |
+  | every other item of `purrdf_alloc_probe` | the same name in `thin_rust_alloc_probe` |
+  | crate `purrdf-args`, which was never published | crate `thin-rust-args`, same item names |
+  | module `purrdf_hash::error` | crate `thin_rust_error`, same item names |
+  | modules `purrdf_lex::error`, `purrdf_model::error`, `purrdf::error` and `purrdf::model::error` | crate `thin_rust_error`, same item names |
+  | `purrdf_hash::error_visit!` and `purrdf_hash::error_sources!` | `thin_rust_error::error_visit!` and `thin_rust_error::error_sources!` |
+  | `purrdf_lex::variant_from!` | `thin_rust_error::variant_from!` |
+
 ### Added
 
 - `DatasetView` has three methods with default bodies, which change no existing
@@ -47,6 +68,45 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `?` and reads the success as complete now calls `into_complete()`, which returns the
   `CompleteSparqlResult` or the incomplete outcome. `evidence()` reads the receipts of
   either outcome.
+- Breaking: the help text and the usage errors of the `purrdf` command have new
+  wording. Command names, options, exit statuses and the stream each text goes to are
+  the same. Migration: a script that compares the text of a usage error reads
+  the exit status instead.
+- Breaking: two `kind` tags of the native records that errors and query answers
+  carry have new names. `"term"` is `"record"` and `"iri"` is `"identifier"`.
+  Codes, field names and values are the same. The affected surfaces are:
+
+  - The native cause of an error: `purrdf_error_native_cause_json` in C,
+    `nativeCause` and `nativeCauseJson` in JavaScript, `native_cause` and
+    `native_cause_json` in Python, and `purrdf_validate::native_error::to_json`
+    in Rust.
+  - The rows of a successful `SELECT` answer: `queryGtsAttachments`,
+    `GtsShardSet.queryJson` and `GtsShardSet.queryGovernedJson` in JavaScript,
+    and `query_gts_attachments`, `GtsShardSet.query` and
+    `GtsShardSet.query_governed` in Python. Each bound cell, and each part of a
+    triple term, has the tag `"record"`. The `iri` of an IRI and the `datatype` of
+    a literal have the tag `"identifier"`. The evidence of a governed answer
+    can also hold the native cause of a silenced `SERVICE` call.
+  - The `cause` of a geographic refusal with the code `invalid-record`, in the
+    response JSON of `purrdf_geo_session_call` and `purrdf_geo_point_index_call`
+    in C and of the geographic session and point index in JavaScript and Python.
+
+  The answers of `queryEvidenceJson`, `query_evidence`,
+  `purrdf_gts_shard_query_v1` and the shard query of the command line have
+  neither value, so they are the same as before. Migration: compare `kind`
+  with the new tags. `"record"` was already the tag of every other nested
+  record, so read the `code` inside the record to tell them apart: an RDF term
+  has `rdf-term-iri`, `rdf-term-blank`, `rdf-term-literal` or
+  `rdf-term-triple`.
+- Breaking: `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri`
+  is `ErrorValue::Identifier`. Migration: match the new variants.
+- `ErrorVisitor` has the method `is_stopped`, which returns `false` unless a
+  visitor defines it. `error_visit!` and `visit_list` stop before the next
+  field or entry once it returns `true`.
+- Breaking: `purrdf_lex::message_error!` expands to paths in `thin_rust_error`.
+  Migration: a crate that calls the macro depends on `thin-rust-error`.
+- `purrdf-hash` depends on `thin-rust-error`, which has no dependency, and on
+  nothing else. `purrdf-events` depends on `thin-rust-error` in its place.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,

@@ -174,8 +174,8 @@ pub enum ReaderReason {
     RowOrder,
 }
 
-impl purrdf_hash::error::StructuredError for ReaderReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReaderReason {
+    thin_rust_error::error_visit! {
         CyclicTriple => "columnar-cyclic-triple" {},
         NamedGraphFlag { row, flag } => "columnar-named-graph-flag" {
             "row" => Unsigned(*row as u128), "flag" => Signed(i128::from(*flag)),
@@ -194,7 +194,7 @@ impl purrdf_hash::error::StructuredError for ReaderReason {
             "row" => Unsigned(*row as u128), "language" => Text(language),
         },
         LanguageDatatype { row, actual, expected } => "columnar-language-datatype" {
-            "row" => Unsigned(*row as u128), "actual" => Iri(actual), "expected" => Iri(expected),
+            "row" => Unsigned(*row as u128), "actual" => Identifier(actual), "expected" => Identifier(expected),
         },
         DirectionWithoutLanguage { row } => "columnar-direction-without-language" {
             "row" => Unsigned(*row as u128),

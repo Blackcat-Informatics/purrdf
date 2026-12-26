@@ -66,8 +66,8 @@ enum CarrierResolutionFailure<'a> {
     },
 }
 
-impl purrdf_hash::error::StructuredError for CarrierResolutionFailure<'_> {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CarrierResolutionFailure<'_> {
+    thin_rust_error::error_visit! {
         ConflictingOperation { first, second, first_chain, second_chain } => "carrier-conflicting-operation" {
             "operation" => Record(&first.name), "first_source" => Record(&first.source), "first_target" => Record(&first.target),
             "first_chain" => Record(first_chain), "second_source" => Record(&second.source), "second_target" => Record(&second.target),
@@ -2131,8 +2131,8 @@ mod tests {
 
     #[test]
     fn native_reference_refusals_keep_original_declarations_without_warming_identity() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let cold = GeographicReference::cgcs2000();
         assert!(cold.cached_identity().is_none());
@@ -2180,7 +2180,9 @@ mod tests {
             let fields = Capture::read(clone.original()).child("cause");
             assert_eq!(fields.code, "carrier-reference-registration");
             assert_eq!(fields.child("reason").code, code);
-            assert!(matches!(fields.field("reference"), ErrorValue::Iri(value) if value == name));
+            assert!(
+                matches!(fields.field("reference"), ErrorValue::Identifier(value) if value == name)
+            );
             assert!(matches!(
                 fields.child("actual").field("ellipsoid"),
                 ErrorValue::Record(_)
@@ -2203,8 +2205,8 @@ mod tests {
 
     #[test]
     fn native_unit_refusals_keep_exact_factors_and_registration_priority() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         for (name, factor, expected, code) in [
             (ogc::uom::METRE, -2, None, "unit-factor-nonpositive"),
@@ -2235,7 +2237,7 @@ mod tests {
             let fields = Capture::read(clone.original()).child("cause");
             assert_eq!(fields.code, "carrier-unit-factor");
             assert_eq!(fields.child("reason").code, code);
-            assert!(matches!(fields.field("unit"), ErrorValue::Iri(value) if value == name));
+            assert!(matches!(fields.field("unit"), ErrorValue::Identifier(value) if value == name));
             assert!(matches!(fields.field("actual"), ErrorValue::Record(_)));
             let GeoError::BindingConfiguration(cause) = clone.original() else {
                 panic!("native unit refusal")
@@ -2261,8 +2263,8 @@ mod tests {
 
     #[test]
     fn unresolved_output_unit_keeps_its_original_identifier_and_domain_class() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let profile = GeoProfile::standard();
         let unit = Crs::new("https://example.org/unit/未知").unwrap();
@@ -2275,7 +2277,7 @@ mod tests {
         assert_eq!(fields.code, "vocabulary-unregistered-output-unit");
         assert!(matches!(
             fields.field("unit"),
-            ErrorValue::Iri("https://example.org/unit/未知")
+            ErrorValue::Identifier("https://example.org/unit/未知")
         ));
         assert!(last.is_expression_error());
         assert_eq!(
@@ -2292,8 +2294,8 @@ mod tests {
 
     #[test]
     fn native_metric_selection_refusals_keep_the_original_carrier_pair() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let empty = GeoProfile::standard().metric_reference(&[]).unwrap_err();
         assert_eq!(
@@ -2323,19 +2325,19 @@ mod tests {
             assert_eq!(fields.code, "carrier-ambiguous-metric-surface");
             assert!(matches!(
                 fields.field("first"),
-                ErrorValue::Iri("https://example.org/first-surface")
+                ErrorValue::Identifier("https://example.org/first-surface")
             ));
             assert!(matches!(
                 fields.field("second"),
-                ErrorValue::Iri("https://example.org/second-surface")
+                ErrorValue::Identifier("https://example.org/second-surface")
             ));
         }
     }
 
     #[test]
     fn native_operation_lookup_keeps_the_original_identifier_in_both_paths() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let profile = GeoProfile::standard();
         let name = Crs::new("https://example.org/original-operation").unwrap();
@@ -2354,7 +2356,7 @@ mod tests {
             assert_eq!(fields.code, "carrier-unknown-operation");
             assert!(matches!(
                 fields.field("operation"),
-                ErrorValue::Iri("https://example.org/original-operation")
+                ErrorValue::Identifier("https://example.org/original-operation")
             ));
         }
     }
@@ -2371,7 +2373,7 @@ mod tests {
         // The first real string fits; admitting the second cannot fit usize.
         let baseline = usize::MAX - source.as_str().len();
         memory.add_bytes(baseline).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result =
             CarrierResolutionFailure::MissingOperation(&source, &target).with_memory(&mut memory);
         let allocations = window.close();
@@ -2383,8 +2385,8 @@ mod tests {
 
     #[test]
     fn native_endpoint_refusal_keeps_required_and_actual_reference_fields() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let carrier = Crs::new("https://example.org/original-carrier").unwrap();
         let reference = GeographicReference::wgs84();
@@ -2401,7 +2403,7 @@ mod tests {
         assert_eq!(fields.code, "carrier-invalid-endpoint");
         assert!(matches!(
             fields.field("carrier"),
-            ErrorValue::Iri("https://example.org/original-carrier")
+            ErrorValue::Identifier("https://example.org/original-carrier")
         ));
         assert_eq!(
             fields.child("expected").child("unit").code,
@@ -2420,8 +2422,8 @@ mod tests {
 
     #[test]
     fn native_binding_conflicts_keep_original_chain_ids_and_endpoint_axes() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let (mut profile, target) = projected_profile();
         let source = Crs::new(ogc::CRS84).unwrap();
@@ -2461,15 +2463,15 @@ mod tests {
         assert_eq!(fields.code, "carrier-conflicting-operation");
         assert!(matches!(
             fields.field("operation"),
-            ErrorValue::Iri("http://example.org/project")
+            ErrorValue::Identifier("http://example.org/project")
         ));
         assert!(matches!(
             fields.field("first_source"),
-            ErrorValue::Iri(ogc::CRS84)
+            ErrorValue::Identifier(ogc::CRS84)
         ));
         assert!(matches!(
             fields.field("second_target"),
-            ErrorValue::Iri("http://example.org/projected")
+            ErrorValue::Identifier("http://example.org/projected")
         ));
         assert!(
             matches!(fields.child("first_chain").field("bytes"), ErrorValue::Bytes(bytes) if bytes == first.as_bytes())
@@ -2669,7 +2671,7 @@ mod tests {
             },
         ] {
             let mut budget = PreparationBudget::new(ExecutionPolicy::new(limits).unwrap());
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = profile.clone_in_budget(&mut budget);
             let allocations = window.close();
             assert!(matches!(
@@ -2680,7 +2682,7 @@ mod tests {
             assert_eq!(allocations.requested_bytes, 0);
         }
         let mut budget = PreparationBudget::new(generous);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let copy = profile.clone_in_budget(&mut budget).unwrap();
         let allocations = window.close();
         assert_eq!(copy, profile);
@@ -2717,7 +2719,7 @@ mod tests {
             let name = unit.clone();
             let value = factor.clone();
             let mut budget = PreparationBudget::new(ExecutionPolicy::new(limits).unwrap());
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let refused = profile.register_linear_unit_in_budget(name, value, &mut budget);
             let stats = window.close();
             assert!(matches!(
@@ -2743,7 +2745,7 @@ mod tests {
         assert_eq!(profile.policy().id(), policy);
         let mut appended = Vec::new();
         profile.query_identity().append_to(&mut appended);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for _ in 0..32 {
             assert_eq!(profile.binding_id(), expected);
             assert_eq!(profile.query_identity().binding, expected);

@@ -261,7 +261,7 @@ fn copy_root<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use purrdf_alloc_probe::CurrentThreadWindow;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     #[test]
     fn support_metadata_refusal_precedes_payload_allocation_and_keeps_original_cause() {

@@ -540,7 +540,7 @@ fn check_binding_selection(signatures: &purrdf_gts::v2::SignatureInputs<'_>, ori
         assert_eq!(restriction.index.segment, 0);
         let fields = purrdf_testkit::error_capture::Capture::read(restriction);
         assert!(
-            matches!(fields.field("revision"),purrdf_hash::error::ErrorValue::Unsigned(n) if n==u128::from(restriction.index.revision))
+            matches!(fields.field("revision"),thin_rust_error::ErrorValue::Unsigned(n) if n==u128::from(restriction.index.revision))
         );
         assert_eq!(fields.child("law").code, "gts-summary-exclusion-attested");
         assert_eq!(fields.child("comparison").code, "gts-summary-verified");
@@ -1701,7 +1701,7 @@ fn statement_source_operands_admit_exact_capacity_and_keep_handles_after_refusal
     let probe = purrdf_testkit::error_capture::Capture::read(&error);
     assert_eq!(probe.child("family").code, "gts-source-binding");
     assert!(
-        matches!(probe.child("cause").field("handle"),purrdf_hash::error::ErrorValue::Unsigned(number) if number == u128::from(u64::MAX))
+        matches!(probe.child("cause").field("handle"),thin_rust_error::ErrorValue::Unsigned(number) if number == u128::from(u64::MAX))
     );
     let first = terms.add_iri(b"urn:s").unwrap();
     assert!(

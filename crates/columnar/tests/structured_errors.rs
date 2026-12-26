@@ -7,7 +7,6 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_columnar::{
     BloomOptions, ColumnOptions, ColumnarError, ColumnarSinkError, ColumnarWriteError, Compression,
     EncodingPolicy, ParquetFiles, Table, ValueBodyReason, WriteOptions, project, read, write,
@@ -17,8 +16,9 @@ use purrdf_core::{
     ContentDigest, ContentStore, ContentStoreError, DatasetView, GraphMatch, QuadIds, RdfDataset,
     RdfDatasetBuilder, RdfStoreCapabilities, TermGuard, TermId, TermRef, TermValue,
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -111,7 +111,7 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 impl StructuredError for Refusal {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Read { phase, observed, owner } => "columnar-test-read" {
             "phase" => Code(phase),
             "observed" => ByteCount(*observed),
@@ -600,7 +600,7 @@ impl<'error> ErrorVisitor<'error> for NativeInspection {
     fn value(&mut self, _: Option<&'static str>, value: ErrorValue<'error>) {
         self.fields += 1;
         match value {
-            ErrorValue::Cause(value) | ErrorValue::Record(value) | ErrorValue::Term(value) => {
+            ErrorValue::Cause(value) | ErrorValue::Record(value) => {
                 value.visit(self);
             }
             ErrorValue::Bytes(bytes) => self.bytes += bytes.len(),
@@ -855,7 +855,7 @@ fn native_cause_transport_preserves_storage_and_full_width_rows() {
     };
     let mut resident = purrdf_lex::allocation::Resident;
     let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
-    let native: Box<dyn purrdf_hash::error::NativeError> = memory.boxed(refusal).unwrap();
+    let native: Box<dyn thin_rust_error::NativeError> = memory.boxed(refusal).unwrap();
     let native = purrdf_lex::allocation::SharedOwned::try_from_admitted(
         native,
         purrdf_lex::allocation::Resident,

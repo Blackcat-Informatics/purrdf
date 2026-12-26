@@ -264,8 +264,8 @@ impl fmt::Display for MappingError {
 
 impl std::error::Error for MappingError {}
 
-impl purrdf_hash::error::StructuredError for MappingError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MappingError {
+    thin_rust_error::error_visit! {
         @record self { byte_offset, reason } => "xml-model-mapping" {
             "byte_offset" => ByteCount(self.byte_offset as u128),
             "reason" => Text(self.reason)

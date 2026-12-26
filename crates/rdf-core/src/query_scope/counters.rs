@@ -176,8 +176,8 @@ impl<S: Admission> ScopeCounters<S> {
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for ScopeError<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for ScopeError<E> {
+    thin_rust_error::error_visit! {
         NonCanonicalConstraints => "query-scope-non-canonical-constraints" {},
         Aborted => "query-scope-aborted" {},
         Callback(cause) => "query-scope-callback" { "cause" => Cause(cause) },

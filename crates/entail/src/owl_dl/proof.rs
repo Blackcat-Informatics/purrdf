@@ -150,7 +150,7 @@ use crate::owl_dl::graph::{Assumptions, Budget, GeneratedRoot, NominalId, State,
 use crate::owl_dl::hyper::{Ground, ground_head};
 use crate::report::Construct;
 
-purrdf_lex::variant_from!(impl<E> DlProofError<E> { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(impl<E> DlProofError<E> { Storage(purrdf_lex::allocation::StorageError) });
 
 // ── The wire format's fixed vocabulary ──────────────────────────────────────────
 
@@ -5160,7 +5160,7 @@ enum FiniteRoleRefusal {
     Storage(purrdf_lex::allocation::StorageError),
 }
 
-purrdf_lex::variant_from!(FiniteRoleRefusal { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(FiniteRoleRefusal { Storage(purrdf_lex::allocation::StorageError) });
 
 struct CompletionView<'a> {
     /// NI applies only to calculi containing nonempty nominal concepts.
@@ -7157,10 +7157,10 @@ mod tests {
         let captured = purrdf_testkit::error_capture::Capture::read(&error);
         assert_eq!(captured.code, "owl-proof-input-mismatch");
         assert!(
-            matches!(captured.field("expected"), purrdf_hash::error::ErrorValue::Text(value) if value == expected)
+            matches!(captured.field("expected"), thin_rust_error::ErrorValue::Text(value) if value == expected)
         );
         assert!(
-            matches!(captured.field("stated"), purrdf_hash::error::ErrorValue::Text(value) if value == stated)
+            matches!(captured.field("stated"), thin_rust_error::ErrorValue::Text(value) if value == stated)
         );
     }
 
@@ -7251,17 +7251,17 @@ mod tests {
         assert_eq!(captured.code, "owl-proof-witness-mismatch");
         assert!(matches!(
             captured.field("position"),
-            purrdf_hash::error::ErrorValue::Unsigned(0)
+            thin_rust_error::ErrorValue::Unsigned(0)
         ));
         let derived = captured.child("derived");
         let stated = captured.child("stated");
         assert_eq!(derived.code, "owl-proof-fact-concept");
         assert_eq!(stated.code, derived.code);
         assert!(
-            matches!(derived.field("concept"), purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(original))
+            matches!(derived.field("concept"), thin_rust_error::ErrorValue::Unsigned(value) if value == u128::from(original))
         );
         assert!(
-            matches!(stated.field("concept"), purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(original.wrapping_add(1)))
+            matches!(stated.field("concept"), thin_rust_error::ErrorValue::Unsigned(value) if value == u128::from(original.wrapping_add(1)))
         );
     }
 
@@ -7975,7 +7975,7 @@ mod tests {
         let captured = purrdf_testkit::error_capture::Capture::read(&error);
         assert_eq!(captured.code, "owl-proof-malformed");
         assert!(
-            matches!(captured.field("detail"), purrdf_hash::error::ErrorValue::Message(value) if !value.is_empty())
+            matches!(captured.field("detail"), thin_rust_error::ErrorValue::Message(value) if !value.is_empty())
         );
     }
 
@@ -8358,17 +8358,17 @@ mod tests {
         assert_eq!(captured.code, "owl-proof-alternative-mismatch");
         assert!(matches!(
             captured.field("position"),
-            purrdf_hash::error::ErrorValue::Unsigned(0)
+            thin_rust_error::ErrorValue::Unsigned(0)
         ));
         let derived = captured.child("derived").records("atoms");
         let stated = captured.child("stated").records("atoms");
         assert_eq!((derived.len(), stated.len()), (atoms, atoms));
         assert_eq!(derived[0].code, "owl-proof-ground-concept");
         assert!(
-            matches!(derived[0].field("concept"), purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(original))
+            matches!(derived[0].field("concept"), thin_rust_error::ErrorValue::Unsigned(value) if value == u128::from(original))
         );
         assert!(
-            matches!(stated[0].field("concept"), purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(original.wrapping_add(1)))
+            matches!(stated[0].field("concept"), thin_rust_error::ErrorValue::Unsigned(value) if value == u128::from(original.wrapping_add(1)))
         );
     }
 

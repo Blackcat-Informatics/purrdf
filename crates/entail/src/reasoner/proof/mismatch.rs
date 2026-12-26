@@ -5,8 +5,8 @@
 
 use super::{ClaimSubject, DlAxiom, DlCompleteness, ProofAnswer, Verdict};
 use crate::reasoner::SchemaObstruction;
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use std::fmt::{self, Display};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 impl ClaimSubject {
     pub(super) fn retain(&self) -> Result<Box<Self>, purrdf_lex::allocation::StorageError> {
@@ -87,30 +87,30 @@ impl ClaimSubject {
 }
 
 impl StructuredError for ClaimSubject {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     Consistent => "owl-claim-consistent" {},
-    ClassSatisfiable { class } => "owl-claim-class-satisfiable" {"class" => Term(class)},
-    Subsumption { sub,sup } => "owl-claim-subsumption" {"sub" => Term(sub),"sup" => Term(sup)},
-    Type { individual,class } => "owl-claim-type" {"individual" => Term(individual),"class" => Term(class)},
+    ClassSatisfiable { class } => "owl-claim-class-satisfiable" {"class" => Record(class)},
+    Subsumption { sub,sup } => "owl-claim-subsumption" {"sub" => Record(sub),"sup" => Record(sup)},
+    Type { individual,class } => "owl-claim-type" {"individual" => Record(individual),"class" => Record(class)},
     Axiom { axiom } => "owl-claim-axiom" {"axiom" => Record(axiom.as_ref())},
     Module { digest } => "owl-claim-module" {"digest" => Bytes(digest)},
     }
 }
 impl StructuredError for DlAxiom {
-    purrdf_hash::error_visit! {
-    SubClassOf { sub,sup } => "owl-axiom-sub-class-of" {"sub" => Term(sub),"sup" => Term(sup)},
-    EquivalentClasses { left,right } => "owl-axiom-equivalent-classes" {"left" => Term(left),"right" => Term(right)},
-    DisjointClasses { left,right } => "owl-axiom-disjoint-classes" {"left" => Term(left),"right" => Term(right)},
-    ClassAssertion { individual,class } => "owl-axiom-class-assertion" {"individual" => Term(individual),"class" => Term(class)},
-    ObjectPropertyAssertion { subject,property,object } => "owl-axiom-object-property-assertion" {"subject" => Term(subject),"property" => Term(property),"object" => Term(object)},
-    SameIndividual { left,right } => "owl-axiom-same-individual" {"left" => Term(left),"right" => Term(right)},
-    DifferentIndividuals { left,right } => "owl-axiom-different-individuals" {"left" => Term(left),"right" => Term(right)},
-    SubObjectPropertyOf { sub,sup } => "owl-axiom-sub-object-property-of" {"sub" => Term(sub),"sup" => Term(sup)},
+    thin_rust_error::error_visit! {
+    SubClassOf { sub,sup } => "owl-axiom-sub-class-of" {"sub" => Record(sub),"sup" => Record(sup)},
+    EquivalentClasses { left,right } => "owl-axiom-equivalent-classes" {"left" => Record(left),"right" => Record(right)},
+    DisjointClasses { left,right } => "owl-axiom-disjoint-classes" {"left" => Record(left),"right" => Record(right)},
+    ClassAssertion { individual,class } => "owl-axiom-class-assertion" {"individual" => Record(individual),"class" => Record(class)},
+    ObjectPropertyAssertion { subject,property,object } => "owl-axiom-object-property-assertion" {"subject" => Record(subject),"property" => Record(property),"object" => Record(object)},
+    SameIndividual { left,right } => "owl-axiom-same-individual" {"left" => Record(left),"right" => Record(right)},
+    DifferentIndividuals { left,right } => "owl-axiom-different-individuals" {"left" => Record(left),"right" => Record(right)},
+    SubObjectPropertyOf { sub,sup } => "owl-axiom-sub-object-property-of" {"sub" => Record(sub),"sup" => Record(sup)},
     }
 }
 
 impl StructuredError for Verdict {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     True=>"owl-verdict-true"{},
     False=>"owl-verdict-false"{},
     Unknown=>"owl-verdict-unknown"{},
@@ -118,7 +118,7 @@ impl StructuredError for Verdict {
 }
 
 impl StructuredError for DlCompleteness {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     Decided=>"owl-decided"{},
     DecidedWithinBoundaries=>"owl-decided-within-boundaries"{},
     BudgetExhausted=>"owl-budget-exhausted"{},
@@ -220,13 +220,13 @@ impl Display for AnswerDetail {
 }
 
 impl StructuredError for AnswerDetail {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         self.0.visit(visitor);
     }
 }
 
 impl StructuredError for Answer {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     Subject{at,stated,reported}=>"owl-subject-mismatch"{"at"=>Unsigned(*at as u128),"stated"=>Record(stated.as_ref()),"reported"=>Record(reported.as_ref())},
     Count{stated,reported}=>"owl-claim-count"{"stated"=>Unsigned(*stated as u128),"reported"=>Unsigned(*reported as u128)},
     Verdict{subject,verdict,claims,actual}=>"owl-claim-verdict"{
@@ -314,13 +314,13 @@ Receipt::Trace{field,stated,recorded}=>write!(f,"the receipt states {stated} {fi
 }
 
 impl StructuredError for ReceiptDetail {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         self.0.visit(visitor);
     }
 }
 
 impl StructuredError for Receipt {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
     Missing{run}=>"owl-receipt-missing"{"run"=>Unsigned(*run as u128)},
     Truncated=>"owl-receipt-truncated"{},
     Absent{run}=>"owl-receipt-absent-run"{"run"=>Unsigned(*run as u128)},

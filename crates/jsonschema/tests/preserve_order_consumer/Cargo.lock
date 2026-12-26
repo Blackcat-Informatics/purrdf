@@ -26,13 +26,16 @@ dependencies = [
 [[package]]
 name = "purrdf-hash"
 version = "5.1.3"
+dependencies = [
+ "thin-rust-error",
+]
 
 [[package]]
 name = "purrdf-iri"
 version = "5.1.3"
 dependencies = [
- "purrdf-hash",
  "purrdf-lex",
+ "thin-rust-error",
 ]
 
 [[package]]
@@ -44,6 +47,7 @@ dependencies = [
  "purrdf-lex",
  "purrdf-regex",
  "purrdf-xsd",
+ "thin-rust-error",
 ]
 
 [[package]]
@@ -60,6 +64,7 @@ name = "purrdf-lex"
 version = "5.1.3"
 dependencies = [
  "purrdf-hash",
+ "thin-rust-error",
 ]
 
 [[package]]
@@ -67,6 +72,7 @@ name = "purrdf-regex"
 version = "5.1.3"
 dependencies = [
  "purrdf-hash",
+ "thin-rust-error",
 ]
 
 [[package]]
@@ -75,6 +81,7 @@ version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-regex",
+ "thin-rust-error",
  "wasm-bindgen",
 ]
 
@@ -84,6 +91,7 @@ version = "5.1.3"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
+ "thin-rust-error",
 ]
 
 [[package]]
@@ -111,6 +119,12 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "thin-rust-error"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7799c10efcbe003c7270d5bafcec00140090c136519ce1c25c8d79551200ff11"
 
 [[package]]
 name = "unicode-ident"

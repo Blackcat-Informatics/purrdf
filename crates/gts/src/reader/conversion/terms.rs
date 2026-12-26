@@ -96,7 +96,7 @@ pub(super) fn keep<T>(
     }
 }
 
-purrdf_lex::variant_from!(Failure {
+thin_rust_error::variant_from!(Failure {
     Decode(DecodeError),
     Allocation(TryReserveError),
     Semantic(Finding),
@@ -136,7 +136,7 @@ impl fmt::Display for Failure {
     }
 }
 
-purrdf_hash::error_sources!(Failure, Decode, Allocation, Write, Encode);
+thin_rust_error::error_sources!(Failure, Decode, Allocation, Write, Encode);
 
 #[derive(Default)]
 pub(super) struct SourceTerms {
@@ -540,8 +540,8 @@ fn read_triple<'a>(
     Ok(SourceTerm::Triple(triple))
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Decode(cause) => "conversion-term-decode" { "cause" => Cause(cause) },
         Allocation(cause) => "conversion-term-allocation" { "cause" => Cause(cause) },
         Semantic(finding) => "conversion-term-semantic" { "finding" => Record(finding) },
@@ -550,8 +550,8 @@ impl purrdf_hash::error::StructuredError for Failure {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Finding {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Finding {
+    thin_rust_error::error_visit! {
         Reference => "conversion-finding-reference" {},
         BlobDigest => "conversion-finding-blob-digest" {},
         Payload => "conversion-finding-payload" {},

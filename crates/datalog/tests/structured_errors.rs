@@ -4,8 +4,8 @@
 //! Original term and proof refusal data through the portable public API.
 
 use purrdf_datalog::term::{RetainedTerm, TermDag};
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 fn structural_answers_share_terms_and_variables_after_producer_destruction() {
     use purrdf_datalog::resolve_fol::{

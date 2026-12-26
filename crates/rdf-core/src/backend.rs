@@ -229,9 +229,9 @@ pub enum SparqlResult {
     Boolean(bool),
 }
 
-impl purrdf_hash::error::StructuredError for SparqlResult {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for SparqlResult {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         match self {
             Self::Solutions {
                 variables,
@@ -251,7 +251,7 @@ impl purrdf_hash::error::StructuredError for SparqlResult {
                         None,
                         row.iter().map(|cell| {
                             cell.as_ref()
-                                .map_or(ErrorValue::Absent, |value| ErrorValue::Term(value))
+                                .map_or(ErrorValue::Absent, |value| ErrorValue::Record(value))
                         }),
                     );
                 }
@@ -384,9 +384,9 @@ pub trait RdfSerializer {
     ) -> Result<(), RdfDiagnostic>;
 }
 
-impl purrdf_hash::error::StructuredError for DatasetHandle {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for DatasetHandle {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("dataset-handle");
         visitor.value(
             Some("ownership"),

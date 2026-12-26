@@ -414,7 +414,7 @@ impl fmt::Display for WalkError {
     }
 }
 
-purrdf_hash::error_sources!(
+thin_rust_error::error_sources!(
     WalkError,
     patterns
         Self::Source { cause, .. } => cause,
@@ -438,21 +438,21 @@ const fn item_code(kind: ItemKind) -> &'static str {
 
 /// The numeric code of an item kind this reader does not name, so two unknown
 /// kinds stay distinguishable. A named kind has no numeric field.
-fn item_kind_value(kind: ItemKind) -> purrdf_hash::error::ErrorValue<'static> {
+fn item_kind_value(kind: ItemKind) -> thin_rust_error::ErrorValue<'static> {
     match kind {
-        ItemKind::Unknown(code) => purrdf_hash::error::ErrorValue::Unsigned(u128::from(code)),
-        _ => purrdf_hash::error::ErrorValue::Absent,
+        ItemKind::Unknown(code) => thin_rust_error::ErrorValue::Unsigned(u128::from(code)),
+        _ => thin_rust_error::ErrorValue::Absent,
     }
 }
 
-fn digest_value(digest: Option<&Digest>) -> purrdf_hash::error::ErrorValue<'_> {
-    digest.map_or(purrdf_hash::error::ErrorValue::Absent, |digest| {
-        purrdf_hash::error::ErrorValue::Bytes(digest)
+fn digest_value(digest: Option<&Digest>) -> thin_rust_error::ErrorValue<'_> {
+    digest.map_or(thin_rust_error::ErrorValue::Absent, |digest| {
+        thin_rust_error::ErrorValue::Bytes(digest)
     })
 }
 
-impl purrdf_hash::error::StructuredError for WalkError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WalkError {
+    thin_rust_error::error_visit! {
         Source { offset, cause } => "gts-v2-walk-source" {
             "offset" => ByteCount(u128::from(*offset)), "cause" => Cause(cause),
         },

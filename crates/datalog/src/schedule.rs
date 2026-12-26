@@ -104,8 +104,8 @@ pub enum ScheduleRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ScheduleRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScheduleRefusal {
+    thin_rust_error::error_visit! {
         UnknownRule { rule, rules } => "schedule-unknown-rule" { "rule" => Unsigned(*rule as u128), "rules" => Unsigned(*rules as u128) },
         RepeatedRule { rule } => "schedule-repeated-rule" { "rule" => Unsigned(*rule as u128) },
         MissingRule { rule } => "schedule-missing-rule" { "rule" => Unsigned(*rule as u128) },
@@ -2280,7 +2280,7 @@ mod tests {
             let detail = fields.child("detail");
             assert_eq!(detail.code, code);
             assert!(
-                matches!(detail.field("rule"), purrdf_hash::error::ErrorValue::Unsigned(value) if value == index)
+                matches!(detail.field("rule"), thin_rust_error::ErrorValue::Unsigned(value) if value == index)
             );
         }
         let program = compile_scheduled(

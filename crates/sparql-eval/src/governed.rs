@@ -76,8 +76,8 @@ pub enum GovernedOutcome {
     BudgetExhausted(BudgetExhausted),
 }
 
-impl purrdf_hash::error::StructuredError for GovernedOutcome {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GovernedOutcome {
+    thin_rust_error::error_visit! {
         Complete { result, evidence, relations, coordinates } => "sparql-governed-complete" {
             "result" => Record(result), "governors" => Record(evidence),
             "relations" => Record(relations), "coordinates" => Record(coordinates)
@@ -361,11 +361,11 @@ pub struct RelationIdentity {
     pub witness: RelationWitness,
 }
 
-impl purrdf_hash::error::StructuredError for RelationIdentity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RelationIdentity {
+    thin_rust_error::error_visit! {
         @record self { fingerprint, iris, witness } => "sparql-relation-identity" {
             "fingerprint" => Text(&self.fingerprint),
-            "iris" => List(self.iris.iter().map(|iri| purrdf_hash::error::ErrorValue::Text(iri))),
+            "iris" => List(self.iris.iter().map(|iri| thin_rust_error::ErrorValue::Text(iri))),
             "witness" => Record(&self.witness)
         }
     }
@@ -417,10 +417,8 @@ pub enum PartialAnswers<R = PartialSparqlResult> {
     Unknown(NonMonotoneBarrier),
 }
 
-impl<R: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for PartialAnswers<R>
-{
-    purrdf_hash::error_visit! {
+impl<R: thin_rust_error::StructuredError> thin_rust_error::StructuredError for PartialAnswers<R> {
+    thin_rust_error::error_visit! {
         Certain(result) => "sparql-partial-certain" { "result" => Record(result) },
         AtMost(result) => "sparql-partial-at-most" { "result" => Record(result) },
         Unknown(barrier) => "sparql-partial-unknown" { "barrier" => Record(barrier) },
@@ -533,8 +531,8 @@ pub struct PartialSparqlResult {
     positional_prefix: bool,
 }
 
-impl purrdf_hash::error::StructuredError for PartialSparqlResult {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PartialSparqlResult {
+    thin_rust_error::error_visit! {
         @record self { result, positional_prefix } => "sparql-partial-result" {
             "result" => Record(&self.result),
             "positional_prefix" => Boolean(self.positional_prefix),
@@ -763,10 +761,10 @@ pub struct GovernedEvidence<Evidence> {
     pub governors: GovernorEvidence,
 }
 
-impl<Evidence: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<Evidence: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for GovernedEvidence<Evidence>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { coordinates, view, governors } => "sparql-governed-evidence" {
             "coordinates" => Record(&self.coordinates),
             "view" => Record(&self.view),

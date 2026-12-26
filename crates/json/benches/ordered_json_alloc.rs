@@ -7,10 +7,10 @@
 //! instrument, the window that counts every thread — the same scope the
 //! hand-rolled process counters this replaced had.
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_json::{SourceDocument, analyze, decode_document, project};
 use purrdf_rdf::{NativeRdfFormat, serialize_dataset_to_format};
 use std::hint::black_box;
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[path = "support/fixture.rs"]
 mod fixture;

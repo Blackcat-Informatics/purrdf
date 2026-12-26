@@ -6,12 +6,12 @@
 #[path = "support/statistics.rs"]
 mod statistics;
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use thin_rust_error::ErrorValue;
 
 use purrdf_core::{
     BlankScope, CanonicalPagedError, ContentIdentified, DatasetView, FallibleDatasetView,

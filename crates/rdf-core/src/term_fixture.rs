@@ -359,13 +359,10 @@ impl std::fmt::Display for ProbeFault {
 
 impl std::error::Error for ProbeFault {}
 
-impl purrdf_hash::error::StructuredError for ProbeFault {
-    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'a>) {
+impl thin_rust_error::StructuredError for ProbeFault {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
         visitor.variant("probe-fault");
-        visitor.value(
-            Some("message"),
-            purrdf_hash::error::ErrorValue::Text(self.0),
-        );
+        visitor.value(Some("message"), thin_rust_error::ErrorValue::Text(self.0));
     }
 }
 

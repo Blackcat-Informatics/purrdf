@@ -3,9 +3,9 @@
 
 //! Exact transfer refusal coordinates from the original covered message.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_mime::{Limits, Profile, SourceDocument, Vocabulary, analyze};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 fn attachment_refusal_keeps_part_and_absolute_offset() {
     let profile = Profile::new(
@@ -92,7 +92,7 @@ fn attachment_refusal_keeps_part_and_absolute_offset() {
     let bad_namespace = Vocabulary::under("https://example.org/mime").unwrap_err();
     assert!(matches!(
         Capture::read(&bad_namespace).field("base"),
-        ErrorValue::Iri("https://example.org/mime")
+        ErrorValue::Identifier("https://example.org/mime")
     ));
     let bad_term = profile.vocabulary().term("Missing").unwrap_err();
     assert!(matches!(

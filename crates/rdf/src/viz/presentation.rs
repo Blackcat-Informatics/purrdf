@@ -133,13 +133,13 @@ impl VizPresentationError {
 
     /// Borrow the original native refusal without copying or rendering it.
     #[must_use]
-    pub fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+    pub fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         self.native_cause.as_ref().map(|cause| &***cause)
     }
 
     fn with_native_cause(
         mut self,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
     ) -> Result<Self, purrdf_lex::allocation::StorageError> {
         self.native_cause = Some(purrdf_lex::allocation::retain_native_cause(cause)?);
         Ok(self)

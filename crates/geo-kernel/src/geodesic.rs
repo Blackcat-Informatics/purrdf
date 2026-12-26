@@ -914,8 +914,8 @@ enum SolveError {
     External(GeoError),
 }
 
-impl purrdf_hash::error::StructuredError for SolveError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SolveError {
+    thin_rust_error::error_visit! {
         Math(cause) => "geodesic-solve-math" { "cause" => Cause(cause) },
         Iterations => "geodesic-solve-iterations" {},
         External(cause) => "geodesic-solve-external" { "cause" => Cause(cause) },
@@ -936,8 +936,8 @@ pub enum NativeEntryOperation {
     /// Admission of a reference comparison.
     ReferenceComparison,
 }
-impl purrdf_hash::error::StructuredError for NativeEntryOperation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NativeEntryOperation {
+    thin_rust_error::error_visit! {
         ReferenceIdentity => "geodesic-entry-reference-identity" {},
         ReferenceComparison => "geodesic-entry-reference-comparison" {},
     }
@@ -2932,7 +2932,7 @@ mod tests {
         let mut context = MetricContext::wgs84().unwrap();
         let mut progress = crate::context::WorkProgress::integer(None);
         let mut chunks = super::ChunkObserver::borrowed(&mut progress);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let identity = chunks.reference_identity(None, &mut context).unwrap_err();
         let comparison = chunks
             .reference_matches(&reference, &mut context)
@@ -3032,7 +3032,7 @@ mod tests {
                 .unwrap();
                 let mut context = MetricContext::new(reference.clone(), policy).unwrap();
                 let mut receipt = Receipt { work: 0, peak: 0 };
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let result = match entry {
                     0 => prepared
                         .distance_metered(&origin, &origin, &mut context, &mut receipt)
@@ -3074,7 +3074,7 @@ mod tests {
                 assert_eq!(context.workspace_peak(), receipt.peak);
                 // A separate actual cold render is the positive allocator
                 // control; it cannot have happened during the refused entry.
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let _binding = prepared.reference().id();
                 let rendered = window.close();
                 assert!(rendered.allocations > 0);

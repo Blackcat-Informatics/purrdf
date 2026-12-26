@@ -74,7 +74,7 @@ cargo lane:
   publishing;
 - every workspace crate version must match the tag version.
 
-Every functional version of every crate in the 47-crate release set is
+Every functional version of every crate in the 46-crate release set is
 published by that lane. Functional publication requires the crate records to be
 locked with *Require trusted publishing* (`trustpub_only`). That setting prevents
 an API token from publishing a new version: crates.io answers with
@@ -96,8 +96,8 @@ versions using a token with the separate yank permission, retaining the records
 and publisher settings. The complete setup and historical bootstrap receipts
 are in the release process document linked above.
 
-Eleven workspace members are deliberately never published to crates.io:
-`purrdf-args` (the command-line argument parser), `purrdf-capi` (built directly with Cargo and distributed as `libpurrdf`),
+Ten workspace members are deliberately never published to crates.io:
+`purrdf-capi` (built directly with Cargo and distributed as `libpurrdf`),
 `purrdf-sparql-conformance` (the test harness), `purrdf-shacl-conformance`
 (checkout-bound SHACL corpus fixtures), `purrdf-hash-conformance` (frozen-vector
 suites), `purrdf-cli` (the command-line binary), `purrdf-envelope-probe`
@@ -105,7 +105,7 @@ suites), `purrdf-cli` (the command-line binary), `purrdf-envelope-probe`
 (the wasm post-link step), `helper-census` (the structural census), and
 `purrdf-python` (the extension crate distributed through PyPI).
 
-The reusable development libraries `purrdf-alloc-probe`, `purrdf-testkit` and
+The reusable development libraries `purrdf-testkit` and
 `purrdf-conformance-kit` are published with the suite. Their versioned registry
 dependencies remain in packaged manifests and are verified in dependency order.
 The checkout-bound `purrdf-shacl-conformance` and host-only `helper-census`

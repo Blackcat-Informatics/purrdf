@@ -12,8 +12,8 @@ pub enum PhysicalType {
     ByteArray,
 }
 
-impl purrdf_hash::error::StructuredError for PhysicalType {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PhysicalType {
+    thin_rust_error::error_visit! {
         Int64 => "columnar-physical-int64" {},
         ByteArray => "columnar-physical-byte-array" {},
     }
@@ -190,15 +190,15 @@ const BLOBS: TableSchema = TableSchema {
     columns: BLOBS_COLUMNS,
 };
 
-impl purrdf_hash::error::StructuredError for Repetition {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Repetition {
+    thin_rust_error::error_visit! {
         Required => "columnar-required" {},
         Optional => "columnar-optional" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for ColumnSchema {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ColumnSchema {
+    thin_rust_error::error_visit! {
         @record self { name, physical_type, repetition, utf8 } => "columnar-column-schema" {
             "name" => Code(self.name), "physical_type" => Record(&self.physical_type),
             "repetition" => Record(&self.repetition), "utf8" => Boolean(self.utf8),

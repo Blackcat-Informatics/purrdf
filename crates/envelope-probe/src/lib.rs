@@ -43,7 +43,7 @@
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{Measurement, WholeProcessWindow};
+use thin_rust_alloc_probe::{Measurement, WholeProcessWindow};
 
 use purrdf_core::{
     DatasetView, FallibleDatasetView, GraphMatch, InMemoryPageProvider, PagedDataset,

@@ -4,9 +4,9 @@
 //! Fallible shared ownership of original native diagnostic causes.
 
 use super::{Memory, Resident, SharedOwned, StorageError};
-use purrdf_hash::error::NativeError;
 use std::error::Error;
 use std::sync::OnceLock;
+use thin_rust_error::NativeError;
 
 /// An independently admitted original native cause, shared without payload copies.
 pub type NativeCause = SharedOwned<Box<dyn NativeError>>;

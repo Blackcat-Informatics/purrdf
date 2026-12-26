@@ -863,7 +863,7 @@ mod tests {
                 "geographic index requires its actual target reference and original profile policy"
             );
             drop((context, actual, target));
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let last = error.clone();
             assert_eq!(window.close().allocations, 0);
             drop(error);
@@ -986,7 +986,7 @@ mod tests {
                 MetricContext::new(GeographicReference::wgs84(), profile.policy()).unwrap();
             let source = Arc::clone(&source);
             let target = target.clone();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = GeographicGeoIndex::prepare(source, &profile, target, &mut context);
             let allocations = window.close();
             assert!(matches!(

@@ -18,6 +18,7 @@ categories = ["text-processing", "parser-implementations"]
 workspace = true
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-core.workspace = true
 purrdf-hash.workspace = true
 purrdf-lex.workspace = true

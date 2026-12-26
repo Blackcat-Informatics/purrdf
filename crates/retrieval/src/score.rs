@@ -170,8 +170,8 @@ impl core::fmt::Display for Score {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Score {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Score {
+    thin_rust_error::error_visit! {
         @record self { raw, precision } => "retrieval-score" {
             "raw" => Unsigned(self.raw), "scale_digits" => Unsigned(u128::from(self.precision.digits()))
         }

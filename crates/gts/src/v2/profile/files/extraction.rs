@@ -53,7 +53,7 @@ pub enum Error {
     },
 }
 
-purrdf_lex::variant_from!(Error { Read(ReadError), Tree(SegmentWriteError), Capacity(TryReserveError) });
+thin_rust_error::variant_from!(Error { Read(ReadError), Tree(SegmentWriteError), Capacity(TryReserveError) });
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -101,8 +101,8 @@ impl std::error::Error for Error {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Read(cause) => "gts-files-extraction-read" { "cause" => Cause(cause) },
         Profile => "gts-files-extraction-profile" {},
         Tree(cause) => "gts-files-extraction-tree" { "cause" => Cause(cause) },
@@ -154,8 +154,8 @@ pub enum Restricted {
     SetId,
 }
 
-impl purrdf_hash::error::StructuredError for Problem {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Problem {
+    thin_rust_error::error_visit! {
         Name(problem) => "gts-files-name" { "problem" => Record(problem) },
         Path => "gts-files-path" {},
         HardLink => "gts-files-hard-link" {},
@@ -168,8 +168,8 @@ impl purrdf_hash::error::StructuredError for Problem {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Restricted {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Restricted {
+    thin_rust_error::error_visit! {
         Special => "gts-files-special" {},
         Acl => "gts-files-acl" {},
         Owner => "gts-files-owner" {},

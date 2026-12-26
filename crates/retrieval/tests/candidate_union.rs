@@ -276,11 +276,11 @@ fn invalid_candidate_kind_keeps_the_original_read_name() {
     assert_eq!(reason.code, "candidate-read-kind");
     assert!(matches!(
         reason.field("actual"),
-        purrdf_hash::error::ErrorValue::Text("Xandidate-union")
+        thin_rust_error::ErrorValue::Text("Xandidate-union")
     ));
     assert!(matches!(
         reason.field("expected"),
-        purrdf_hash::error::ErrorValue::Code("candidate-union")
+        thin_rust_error::ErrorValue::Code("candidate-union")
     ));
 }
 
@@ -869,7 +869,7 @@ fn an_actual_partial_native_failure_keeps_its_rank_and_healthy_sibling_evidence(
     assert_eq!(reason.code, "ranked-stream-invocation");
     assert!(matches!(
         reason.child("cause").field("message"),
-        purrdf_hash::error::ErrorValue::Message("native candidate test producer refused")
+        thin_rust_error::ErrorValue::Message("native candidate test producer refused")
     ));
     assert!(matches!(
         failed.read_error,

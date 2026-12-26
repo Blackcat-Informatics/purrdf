@@ -562,8 +562,8 @@ mod tests {
 
     #[test]
     fn malformed_pax_lengths_and_bytes_retain_native_causes_without_panicking() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         for body in [b"0 x=y\n".as_slice(), b"1 x=y\n", b"0001 x=y\n"] {
             let error = parse_pax_body(body).unwrap_err();
             assert_eq!(Capture::read(&error).code, "gts-tar-pax-overrun");
@@ -603,8 +603,8 @@ mod tests {
 
     #[test]
     fn full_width_member_bounds_refuse_before_body_allocation() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let entry = FileEntry {
             path: "large".into(),
             ..FileEntry::default()
@@ -631,8 +631,8 @@ mod tests {
 
     #[test]
     fn imported_mtime_keeps_full_unsigned_input_and_native_format_error() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         for seconds in [u64::MAX, i64::MAX as u64] {
             let mut records = BTreeMap::new();
             records.insert("mtime".to_owned(), seconds.to_string());

@@ -322,8 +322,8 @@ impl core::fmt::Display for JsonEscapeError {
 
 impl std::error::Error for JsonEscapeError {}
 
-impl purrdf_hash::error::StructuredError for JsonEscapeErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for JsonEscapeErrorKind {
+    thin_rust_error::error_visit! {
         Truncated => "json-escape-truncated" {},
         BadEscape => "json-escape-invalid" {},
         BadHex => "json-escape-bad-hex" {},
@@ -333,8 +333,8 @@ impl purrdf_hash::error::StructuredError for JsonEscapeErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for JsonEscapeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for JsonEscapeError {
+    thin_rust_error::error_visit! {
         @record self { kind, offset } => "json-escape" {
             "kind" => Cause(&self.kind),
             "offset" => ByteCount(self.offset as u128),

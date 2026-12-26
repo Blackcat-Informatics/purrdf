@@ -17,7 +17,7 @@ rules. This skill is the procedure.
   with `--save-baseline NAME`, then compare with `--baseline NAME`. A reported
   regression needs its whole interval above the threshold; a noisy result is not
   a regression.
-- Count allocations with `purrdf_alloc_probe`. Report allocation calls,
+- Count allocations with `thin_rust_alloc_probe`. Report allocation calls,
   requested bytes, retained-byte delta and peak working bytes separately.
   Requested bytes are traffic. Retained and peak bytes are what the change
   leaves and needs.

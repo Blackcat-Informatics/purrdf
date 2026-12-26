@@ -174,14 +174,14 @@ pub struct CommandLineExit {
     pub stderr: String,
 }
 
-impl From<&purrdf_args::Outcome> for CommandLineExit {
-    fn from(outcome: &purrdf_args::Outcome) -> Self {
+impl From<&thin_rust_args::Outcome> for CommandLineExit {
+    fn from(outcome: &thin_rust_args::Outcome) -> Self {
         let (stdout, stderr) = match outcome {
-            purrdf_args::Outcome::Help(text) | purrdf_args::Outcome::Version(text) => {
+            thin_rust_args::Outcome::Help(text) | thin_rust_args::Outcome::Version(text) => {
                 (text.clone(), String::new())
             }
-            purrdf_args::Outcome::HelpRequired(text) => (String::new(), text.clone()),
-            purrdf_args::Outcome::Usage(error) => (String::new(), error.to_string()),
+            thin_rust_args::Outcome::HelpRequired(text) => (String::new(), text.clone()),
+            thin_rust_args::Outcome::Usage(error) => (String::new(), error.to_string()),
         };
         Self {
             status: outcome.exit_code(),
@@ -205,7 +205,7 @@ pub fn check_command_line(argv: &[std::ffi::OsString]) -> Result<(), CommandLine
 }
 
 /// Writes a parse outcome that ends the process and exits with its status.
-fn exit_on_outcome(outcome: &purrdf_args::Outcome) -> ! {
+fn exit_on_outcome(outcome: &thin_rust_args::Outcome) -> ! {
     let exit = CommandLineExit::from(outcome);
     print!("{}", exit.stdout);
     eprint!("{}", exit.stderr);
@@ -1410,8 +1410,8 @@ fn dispatch_with_request(
 mod tests {
     use std::error::Error as _;
 
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     use super::*;
 

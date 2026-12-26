@@ -320,8 +320,8 @@ fn cancelled_paged() -> PagedDataset {
 
 #[test]
 fn query_time_failure_cannot_masquerade_as_an_empty_result() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::{Capture, Event};
+    use thin_rust_error::ErrorValue;
 
     let paged = cancelled_paged();
     let view = paged.query_view(PagedQueryLimits::UNBOUNDED);

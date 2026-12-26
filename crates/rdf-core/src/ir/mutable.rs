@@ -1885,15 +1885,15 @@ pub struct QuadValues {
     pub g: Option<TermValue>,
 }
 
-impl purrdf_hash::error::StructuredError for QuadValues {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for QuadValues {
+    thin_rust_error::error_visit! {
         @record self { s, p, o, g } => "rdf-quad-values" {
-            "subject" => Term(&self.s),
-            "predicate" => Term(&self.p),
-            "object" => Term(&self.o),
+            "subject" => Record(&self.s),
+            "predicate" => Record(&self.p),
+            "object" => Record(&self.o),
             "graph" => Value(self.g.as_ref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |graph| purrdf_hash::error::ErrorValue::Term(graph))),
+                thin_rust_error::ErrorValue::Absent,
+                |graph| thin_rust_error::ErrorValue::Record(graph))),
         }
     }
 }

@@ -493,73 +493,73 @@ pub struct PfAttestation {
     pub service: ServiceLevel,
 }
 
-impl purrdf_hash::error::StructuredError for PfAttestation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PfAttestation {
+    thin_rust_error::error_visit! {
         @record self { generation, service } => "pf-attestation" {
             "generation" => Record(&self.generation), "service" => Record(&self.service)
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for IndexGeneration {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexGeneration {
+    thin_rust_error::error_visit! {
         Undeclared => "index-generation-undeclared" {},
         Declared(value) => "index-generation-declared" { "value" => Text(value) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for ServiceLevel {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ServiceLevel {
+    thin_rust_error::error_visit! {
         Undeclared => "service-level-undeclared" {},
         Incomplete { reason } => "service-level-incomplete" { "reason" => Message(reason.as_str()) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for DuplicatePolicy {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DuplicatePolicy {
+    thin_rust_error::error_visit! {
         Unique => "duplicate-policy-unique" {},
         Allowed => "duplicate-policy-allowed" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for RankFidelity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RankFidelity {
+    thin_rust_error::error_visit! {
         @record self { completeness, order } => "rank-fidelity" {
             "completeness" => Record(&self.completeness), "order" => Record(&self.order)
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for Completeness {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Completeness {
+    thin_rust_error::error_visit! {
         Complete => "completeness-complete" {},
         Lossy { evidence } => "completeness-lossy" { "evidence" => Text(evidence) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for OrderFidelity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OrderFidelity {
+    thin_rust_error::error_visit! {
         Faithful => "order-fidelity-faithful" {},
         Perturbed { evidence } => "order-fidelity-perturbed" { "evidence" => Text(evidence) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for ExclusionBasis {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExclusionBasis {
+    thin_rust_error::error_visit! {
         Unavailable => "exclusion-basis-unavailable" {},
         Membership => "exclusion-basis-membership" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for DomainTag {
-    purrdf_hash::error_visit! {
-        @tuple self (_value) => "candidate-domain-tag" { "iri" => Iri(self.as_str()) }
+impl thin_rust_error::StructuredError for DomainTag {
+    thin_rust_error::error_visit! {
+        @tuple self (_value) => "candidate-domain-tag" { "iri" => Identifier(self.as_str()) }
     }
 }
 
-impl purrdf_hash::error::StructuredError for CandidateDomains {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for CandidateDomains {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         match self {
             Self::Unrestricted => visitor.variant("candidate-domains-unrestricted"),
             Self::Within(tags) => {
@@ -1726,8 +1726,8 @@ pub enum RequestFacet {
     UpperBound,
 }
 
-impl purrdf_hash::error::StructuredError for RequestFacet {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RequestFacet {
+    thin_rust_error::error_visit! {
         Value => "request-facet-value" {},
         ScopedLexicalValue => "request-facet-scoped-lexical-value" {},
         Language => "request-facet-language" {},

@@ -41,7 +41,7 @@ use super::{
     VizValueRef, VizVocabularyMapping,
 };
 
-purrdf_lex::variant_from!(VizError { Decode(DecodeError) });
+thin_rust_error::variant_from!(VizError { Decode(DecodeError) });
 
 /// An identifier newtype is its string.
 macro_rules! viz_identifier_json {
@@ -803,9 +803,9 @@ purrdf_model::json_record!(VizSvgDocument as "struct VizSvgDocument" {
 mod tests {
     use super::*;
     use crate::viz::VizTextDirection;
-    use purrdf_alloc_probe::CurrentThreadWindow;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::{Capture, Event};
+    use thin_rust_alloc_probe::CurrentThreadWindow;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn variants_spell_their_camel_case_names() {

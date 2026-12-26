@@ -198,13 +198,13 @@ pub struct UserFunction {
 /// equality compares that identity rather than its rendered message.
 #[derive(Clone)]
 pub struct UserFunctionRefusal {
-    cause: Arc<dyn purrdf_hash::error::NativeError>,
+    cause: Arc<dyn thin_rust_error::NativeError>,
     observer: Option<Arc<dyn UserFunctionAdmission>>,
 }
 
 impl UserFunctionRefusal {
     /// Retain an exact caller-owned cause. This allocates only on refusal.
-    pub fn new(cause: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub fn new(cause: impl thin_rust_error::NativeError + 'static) -> Self {
         Self {
             cause: Arc::new(cause),
             observer: None,
@@ -234,8 +234,8 @@ impl UserFunctionRefusal {
 
 purrdf_hash::debug_non_exhaustive!(UserFunctionRefusal { cause });
 
-impl purrdf_hash::error::StructuredError for UserFunctionRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UserFunctionRefusal {
+    thin_rust_error::error_visit! {
         @record self { cause, observer } => "sparql-user-function-refusal" {
             "cause" => Cause(&*self.cause),
         }
@@ -776,8 +776,8 @@ pub enum Arity {
     AtLeast(usize),
 }
 
-impl purrdf_hash::error::StructuredError for Arity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Arity {
+    thin_rust_error::error_visit! {
         Exact(count) => "function-arity-exact" { "count" => Unsigned(*count as u128) },
         Range { min, max } => "function-arity-range" {
             "minimum" => Unsigned(*min as u128), "maximum" => Unsigned(*max as u128),
@@ -2720,14 +2720,14 @@ mod tests {
 
         impl std::error::Error for InvocationCause {}
 
-        impl purrdf_hash::error::StructuredError for InvocationCause {
+        impl thin_rust_error::StructuredError for InvocationCause {
             fn visit<'error>(
                 &'error self,
-                visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+                visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
             ) {
                 let Self(body, _fault_injection) = self;
                 visitor.variant("test-invocation-cause");
-                visitor.value(Some("body"), purrdf_hash::error::ErrorValue::Text(body));
+                visitor.value(Some("body"), thin_rust_error::ErrorValue::Text(body));
             }
         }
 

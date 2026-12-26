@@ -11,7 +11,8 @@ to downstream projects. Add it to your test dependencies:
 purrdf-testkit = "4.0.1"
 ```
 
-Its one first-party dependency is `purrdf-hash`, the zero-dependency root.
+Its first-party dependencies are `purrdf-hash`, the root of the crate graph,
+`purrdf-regex` and `thin-rust-error`.
 The library builds for `wasm32-unknown-unknown`; executing its harness on that
 target requires the external host described below. File-system helpers are
 native facilities.

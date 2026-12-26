@@ -1239,8 +1239,8 @@ mod tests {
 
     #[test]
     fn a_dated_unselected_global_rule_has_no_execution_refusal() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         use crate::error::ShapesError;
         use crate::report::CompleteValidationError;
@@ -1265,7 +1265,7 @@ mod tests {
         };
         let refusal = Capture::read(&refusal);
         assert_eq!(refusal.code, "shacl-rule-set-missing");
-        assert!(matches!(refusal.field("iri"), ErrorValue::Iri(iri) if iri == chosen));
+        assert!(matches!(refusal.field("iri"), ErrorValue::Identifier(iri) if iri == chosen));
         assert_eq!(
             infer(rec, graph).unwrap().inferred(),
             [[

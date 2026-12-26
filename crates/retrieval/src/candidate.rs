@@ -74,13 +74,13 @@ pub enum CandidateEncodingError {
         entries: usize,
     },
 }
-impl purrdf_hash::error::StructuredError for CandidateEncodingError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CandidateEncodingError {
+    thin_rust_error::error_visit! {
         ReadKind{actual}=>"candidate-read-kind"{"actual"=>Text(actual),"expected"=>Code(CANDIDATE_KIND)},
-        RowOrder{previous,current,index}=>"candidate-row-order"{"previous"=>Iri(previous),"current"=>Iri(current),"index"=>Unsigned(u128::from(*index))},
-        DuplicateBinding{stratum,first,second}=>"candidate-duplicate-binding"{"stratum"=>Iri(stratum),"first"=>Iri(first),"second"=>Iri(second)},
-        MissingRows{stratum,producer}=>"candidate-missing-rows"{"stratum"=>Iri(stratum),"producer"=>Iri(producer)},
-        ExtraRows{stratum,rows,declared,selected}=>"candidate-extra-rows"{"stratum"=>Iri(stratum),"rows"=>Unsigned(u128::from(*rows)),"declared"=>Unsigned(*declared as u128),"selected"=>Unsigned(*selected as u128)},
+        RowOrder{previous,current,index}=>"candidate-row-order"{"previous"=>Identifier(previous),"current"=>Identifier(current),"index"=>Unsigned(u128::from(*index))},
+        DuplicateBinding{stratum,first,second}=>"candidate-duplicate-binding"{"stratum"=>Identifier(stratum),"first"=>Identifier(first),"second"=>Identifier(second)},
+        MissingRows{stratum,producer}=>"candidate-missing-rows"{"stratum"=>Identifier(stratum),"producer"=>Identifier(producer)},
+        ExtraRows{stratum,rows,declared,selected}=>"candidate-extra-rows"{"stratum"=>Identifier(stratum),"rows"=>Unsigned(u128::from(*rows)),"declared"=>Unsigned(*declared as u128),"selected"=>Unsigned(*selected as u128)},
         Statistics{derivations,entries}=>"candidate-statistics"{"derivations"=>Unsigned(*derivations as u128),"entries"=>Unsigned(*entries as u128)},
     }
 }
@@ -146,13 +146,13 @@ pub enum CandidatePlanError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for CandidatePlanError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CandidatePlanError {
+    thin_rust_error::error_visit! {
         Plan(cause) => "candidate-plan" { "cause" => Cause(cause) },
-        DepthWithoutProbe { stratum, requested, ceiling } => "candidate-depth-without-probe" { "stratum" => Iri(stratum.as_str()), "requested" => Unsigned(u128::from(*requested)), "ceiling" => Unsigned(u128::from(*ceiling)) },
-        DuplicateDepth { stratum } => "candidate-duplicate-depth" { "stratum" => Iri(stratum.as_str()) },
-        MissingDepth { stratum } => "candidate-missing-depth" { "stratum" => Iri(stratum.as_str()) },
-        UnexpectedDepth { stratum } => "candidate-unexpected-depth" { "stratum" => Iri(stratum.as_str()) },
+        DepthWithoutProbe { stratum, requested, ceiling } => "candidate-depth-without-probe" { "stratum" => Identifier(stratum.as_str()), "requested" => Unsigned(u128::from(*requested)), "ceiling" => Unsigned(u128::from(*ceiling)) },
+        DuplicateDepth { stratum } => "candidate-duplicate-depth" { "stratum" => Identifier(stratum.as_str()) },
+        MissingDepth { stratum } => "candidate-missing-depth" { "stratum" => Identifier(stratum.as_str()) },
+        UnexpectedDepth { stratum } => "candidate-unexpected-depth" { "stratum" => Identifier(stratum.as_str()) },
         InvalidEncoding { reason } => "candidate-invalid-encoding" { "reason" => Cause(reason) },
         Storage(cause)=>"candidate-storage"{"cause"=>Cause(cause)},
     }
@@ -196,7 +196,7 @@ impl std::error::Error for CandidatePlanError {
         }
     }
 }
-purrdf_lex::variant_from!(CandidatePlanError { Plan(PlanError),Storage(StorageError) });
+thin_rust_error::variant_from!(CandidatePlanError { Plan(PlanError),Storage(StorageError) });
 impl CandidatePlanError {
     fn invalid(
         build: impl FnOnce(&mut Memory<'_, Resident>) -> Result<CandidateEncodingError, StorageError>,
@@ -314,15 +314,15 @@ impl CandidateDepths {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CandidateDepths {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for CandidateDepths {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let Self(depths) = self;
         visitor.variant("retrieval-candidate-depths");
         visitor.begin_list(Some("depths"), depths.len());
         for (stratum, depth) in depths.iter() {
             visitor.begin_record(None, "retrieval-stratum-depth");
-            visitor.value(Some("stratum"), ErrorValue::Iri(stratum.as_str()));
+            visitor.value(Some("stratum"), ErrorValue::Identifier(stratum.as_str()));
             visitor.value(Some("depth"), ErrorValue::Unsigned(u128::from(*depth)));
             visitor.end_record();
         }

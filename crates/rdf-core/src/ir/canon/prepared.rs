@@ -141,8 +141,8 @@ impl std::fmt::Display for PreparedRefusal {
 
 impl std::error::Error for PreparedRefusal {}
 
-impl purrdf_hash::error::StructuredError for PreparedRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparedRefusal {
+    thin_rust_error::error_visit! {
         Family => "canonical-prepared-family" {},
         Hash => "canonical-prepared-hash" {},
         Presentation => "canonical-prepared-presentation" {},
@@ -1088,13 +1088,13 @@ impl<D: DatasetView> CanonState<'_, D> {
     }
 }
 
-impl<E, Ev, I> purrdf_hash::error::StructuredError for PreparedCanonError<E, Ev, I>
+impl<E, Ev, I> thin_rust_error::StructuredError for PreparedCanonError<E, Ev, I>
 where
-    E: purrdf_hash::error::StructuredError,
-    Ev: purrdf_hash::error::StructuredError,
-    I: purrdf_hash::error::StructuredError,
+    E: thin_rust_error::StructuredError,
+    Ev: thin_rust_error::StructuredError,
+    I: thin_rust_error::StructuredError,
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Mismatch(cause) => "prepared-canon-mismatch" { "cause" => Cause(cause) },
         Identity(cause) => "prepared-canon-identity" { "cause" => Cause(cause) },
         View(cause) => "prepared-canon-view" { "cause" => Cause(cause) },

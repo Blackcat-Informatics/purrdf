@@ -5,8 +5,8 @@
 
 use std::borrow::Cow;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_markdown::{CodeSpanLimits, SyntaxError, replace_code_spans};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

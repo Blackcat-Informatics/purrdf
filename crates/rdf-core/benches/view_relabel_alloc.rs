@@ -17,11 +17,11 @@
 
 use std::hint::black_box;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{
     CANON_CORPUS_POLICY, CanonicalizationControl, RdfDataset, canonical_relabel,
     canonical_relabel_view, try_canonical_digest_view,
 };
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[path = "support/view_relabel_fixture.rs"]
 mod fixture;

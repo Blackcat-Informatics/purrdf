@@ -524,8 +524,8 @@ fn check(parameter: CParameter, value: Option<u32>) -> Result<(), ParameterError
     Ok(())
 }
 
-impl purrdf_hash::error::StructuredError for CParameter {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CParameter {
+    thin_rust_error::error_visit! {
         WindowLog => "zstd-parameter-window-log" {},
         HashLog => "zstd-parameter-hash-log" {},
         ChainLog => "zstd-parameter-chain-log" {},
@@ -541,8 +541,8 @@ impl purrdf_hash::error::StructuredError for CParameter {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Bounds {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Bounds {
+    thin_rust_error::error_visit! {
         @record self { lower_bound, upper_bound } => "zstd-parameter-bounds" {
             "lower_bound" => Signed(i128::from(self.lower_bound)),
             "upper_bound" => Signed(i128::from(self.upper_bound)),
@@ -550,8 +550,8 @@ impl purrdf_hash::error::StructuredError for Bounds {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ParameterError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ParameterError {
+    thin_rust_error::error_visit! {
         OutOfBounds { parameter, value, bounds } => "zstd-parameter-out-of-bounds" {
             "parameter" => Record(parameter),
             "value" => Signed(i128::from(*value)),

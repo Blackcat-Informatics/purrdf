@@ -2172,7 +2172,7 @@ mod tests {
                 .child("native_cause");
             assert_eq!(cause.code, "rdf-xml-depth");
             assert!(
-                matches!(cause.field("depth"), purrdf_hash::error::ErrorValue::Unsigned(depth) if depth == crate::nesting::MAX_PARSE_NESTING_DEPTH as u128 + 1)
+                matches!(cause.field("depth"), thin_rust_error::ErrorValue::Unsigned(depth) if depth == crate::nesting::MAX_PARSE_NESTING_DEPTH as u128 + 1)
             );
             assert!(
                 error.message.contains("element nesting reaches"),

@@ -38,8 +38,8 @@ pub enum LedgerReadError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for LedgerReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LedgerReadError {
+    thin_rust_error::error_visit! {
         Declaration(cause) => "ledger-read-declaration" { "cause" => Cause(cause) },
         ForeignId => "ledger-read-foreign-id" {},
         SourceChanged => "ledger-read-source-changed" {},
@@ -136,9 +136,9 @@ impl<'a, S: Admission, L: LedgerSource<'a>> DatasetView for LedgerDataset<'a, S,
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
-        purrdf_hash::error::StructuredError::visit(error, visitor);
+        thin_rust_error::StructuredError::visit(error, visitor);
     }
     type TermGuard<'b>
         = TermRef<'b, LedgerTermId>

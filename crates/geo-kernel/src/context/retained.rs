@@ -433,9 +433,9 @@ pub enum RetainedProductionFailure<S> {
     },
 }
 
-impl<S> purrdf_hash::error::StructuredError for RetainedProductionFailure<S> {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl<S> thin_rust_error::StructuredError for RetainedProductionFailure<S> {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         match self {
             Self::Published(error) => {
                 visitor.variant("geo-production-published");
@@ -632,8 +632,8 @@ pub fn retain_failure_with_storage<S: Admission + Send + Sync + 'static>(
 /// is exposed; publication cannot detach the payload from its original lease.
 pub struct Retained<T>(Shared<Produced<T>>);
 
-impl<T: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for Retained<T> {
-    purrdf_hash::error_visit! {
+impl<T: thin_rust_error::StructuredError> thin_rust_error::StructuredError for Retained<T> {
+    thin_rust_error::error_visit! {
         @tuple self (_owner) => "geo-retained-value" { "value" => Record(&**self) }
     }
 }
@@ -1610,9 +1610,9 @@ mod tests {
     use core::alloc::Layout;
     use core::cell::Cell;
     use core::sync::atomic::{AtomicUsize, Ordering};
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_lex::allocation::{Admission, Memory, SharedOwned, StorageError};
     use std::sync::Arc;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     struct Account {
         live: AtomicUsize,
@@ -3727,8 +3727,8 @@ mod tests {
 
     #[test]
     fn geojson_reference_refusal_releases_parked_scratch_before_return() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let (account, mut observer) = observer(usize::MAX);
         let literal =
             crate::wkt::parse("POINT(1 2)", crate::standard_vocabulary().default_wkt_crs())
@@ -3763,11 +3763,11 @@ mod tests {
         assert!(error.is_expression_error());
         let fields = Capture::read(error.original()).child("cause");
         assert!(
-            matches!(fields.field("actual"), ErrorValue::Iri(value) if value == purrdf_iri::vocab::ogc::CRS84)
+            matches!(fields.field("actual"), ErrorValue::Identifier(value) if value == purrdf_iri::vocab::ogc::CRS84)
         );
         assert!(matches!(
             fields.field("required"),
-            ErrorValue::Iri("https://example.org/other-crs")
+            ErrorValue::Identifier("https://example.org/other-crs")
         ));
         drop(error);
         assert_eq!(account.live.load(Ordering::Relaxed), 0);

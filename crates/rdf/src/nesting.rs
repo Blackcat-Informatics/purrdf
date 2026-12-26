@@ -50,10 +50,10 @@ impl std::fmt::Display for XmlReadError {
     }
 }
 
-purrdf_hash::error_sources!(XmlReadError, patterns Self::TooDeep { cause, .. } | Self::Malformed(cause) => cause);
+thin_rust_error::error_sources!(XmlReadError, patterns Self::TooDeep { cause, .. } | Self::Malformed(cause) => cause);
 
-impl purrdf_hash::error::StructuredError for XmlReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XmlReadError {
+    thin_rust_error::error_visit! {
         TooDeep { depth, cause } => "rdf-xml-depth" { "depth" => Unsigned(*depth as u128), "cause" => Cause(cause) },
         DeclarationsUnread => "rdf-xml-declarations-unread" {},
         Malformed(cause) => "rdf-xml-malformed" { "cause" => Cause(cause) },

@@ -100,8 +100,8 @@ pub enum RoleHierarchyError {
     Stopped,
 }
 
-impl purrdf_hash::error::StructuredError for RoleHierarchyError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RoleHierarchyError {
+    thin_rust_error::error_visit! {
         Witness { original, presentation } => "role-hierarchy-witness" {
             "original" => Cause(original.as_ref()),
             "presentation" => Record(presentation),
@@ -131,7 +131,7 @@ impl purrdf_hash::error::StructuredError for RoleHierarchyError {
     }
 }
 
-purrdf_lex::variant_from!(RoleHierarchyError { Storage(StorageError) });
+thin_rust_error::variant_from!(RoleHierarchyError { Storage(StorageError) });
 
 impl From<GraphError> for RoleHierarchyError {
     fn from(error: GraphError) -> Self {
@@ -2001,7 +2001,7 @@ mod tests {
         let mut healthy = Account::default();
         {
             let mut memory = Memory::new(&mut healthy);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let hierarchy = reader.hierarchy(&mut memory).unwrap();
             let measured = window.close();
             assert_eq!(
@@ -2034,7 +2034,7 @@ mod tests {
         let measured;
         {
             let mut memory = Memory::new(&mut healthy);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let program = source
                 .compile(None, None, &mut memory)
                 .expect("healthy compiler");
@@ -2067,7 +2067,7 @@ mod tests {
             ..Account::default()
         };
         let mut memory = Memory::new(&mut account);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = source.compile(None, None, &mut memory);
         let measured = window.close();
         assert!(matches!(
@@ -2118,7 +2118,7 @@ mod tests {
         let source = hierarchy();
         let mut account = Account::default();
         let mut memory = Memory::new(&mut account);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = source.compile(None, Some(&Cancel), &mut memory);
         let measured = window.close();
         assert!(matches!(result, Err(RoleHierarchyError::Stopped)));

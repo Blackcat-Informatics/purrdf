@@ -67,8 +67,8 @@ pub fn increment_count(value: &mut u64) -> Result<(), StorageError> {
     Ok(())
 }
 
-impl purrdf_hash::error::StructuredError for StorageError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StorageError {
+    thin_rust_error::error_visit! {
         Capacity(error) => "storage-capacity" { "cause" => Cause(error) },
         SizeOverflow => "storage-size-overflow" {},
         AllocationFailed => "storage-allocation-failed" {},
@@ -292,8 +292,8 @@ impl fmt::Display for CapacityError {
 
 impl std::error::Error for CapacityError {}
 
-impl purrdf_hash::error::StructuredError for CapacityError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CapacityError {
+    thin_rust_error::error_visit! {
         @record self { space, attempted, limit } => "capacity-exceeded" {
             "space" => Code(self.space.as_str()),
             "attempted" => Unsigned(self.attempted()),
@@ -302,7 +302,7 @@ impl purrdf_hash::error::StructuredError for CapacityError {
     }
 }
 
-crate::variant_from!(StorageError { Capacity(CapacityError) });
+thin_rust_error::variant_from!(StorageError { Capacity(CapacityError) });
 
 /// A borrowed caller's live-capacity admission for one native computation.
 pub trait Admission {

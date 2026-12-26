@@ -184,7 +184,7 @@ impl std::fmt::Debug for Support {
     }
 }
 
-purrdf_lex::variant_from!(Error { Storage(StorageError) });
+thin_rust_error::variant_from!(Error { Storage(StorageError) });
 
 fn poll(kb: &Kb) -> Result<(), Error> {
     if kb

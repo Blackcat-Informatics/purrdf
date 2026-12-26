@@ -5,8 +5,8 @@
 
 use std::hint::black_box;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_model::json::Json;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 mod fixture;
 

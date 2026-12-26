@@ -28,5 +28,6 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [dependencies]
+# The stream adapters report through `io_error`, which the feature `std` supplies.
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-hash.workspace = true
-purrdf-lex.workspace = true

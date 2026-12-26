@@ -13,7 +13,7 @@ mod metaschemas;
 mod terms;
 use terms::example_org as id;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 use purrdf_shapes::constraints::{conforms, validate_shape, validate_shape_with};
 use purrdf_shapes::data::ShaclData;

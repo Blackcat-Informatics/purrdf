@@ -3,7 +3,6 @@
 
 //! Compact borrowed probe cursors and dataset-independent allocation costs.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_core::{
     BlankScope, CompositeDatasetView, CompositeSource, DatasetMut, DatasetView, DeltaDatasetView,
     GraphMatch, GraphPlacement, MutableDataset, QuadValues, RdfDataset, RdfDatasetBuilder, TermRef,
@@ -11,6 +10,7 @@ use purrdf_core::{
 };
 use std::hint::black_box;
 use std::sync::Arc;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

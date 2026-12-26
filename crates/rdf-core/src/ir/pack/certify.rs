@@ -63,10 +63,10 @@ pub enum DatasetMaterializationError<E = core::convert::Infallible> {
     Freeze(RdfDiagnostic),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for DatasetMaterializationError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Import(cause) => "dataset-materialization-import" { "cause" => Cause(cause) },
         Freeze(cause) => "dataset-materialization-freeze" { "cause" => Cause(cause) },
     }
@@ -107,7 +107,7 @@ impl DatasetMaterializationError {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> DatasetMaterializationError<E> {
+thin_rust_error::variant_from!(impl<E> DatasetMaterializationError<E> {
     Import(DatasetImportError<E>),
     Freeze(RdfDiagnostic),
 });

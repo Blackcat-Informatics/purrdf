@@ -667,7 +667,7 @@ pub fn export_gts_rdf_nquads_with_dictionary<D, A: Admission + ?Sized>(
 ) -> Result<GtsTextExport, RdfDiagnostic>
 where
     D: ResolutionStorage<TermKey>,
-    D::Error: purrdf_hash::error::NativeError + 'static,
+    D::Error: thin_rust_error::NativeError + 'static,
 {
     export_with_dictionary(
         dictionary,
@@ -708,7 +708,7 @@ pub fn export_gts_rdf_nquads_from_reader_with_dictionary<D, A: Admission + ?Size
 ) -> Result<GtsTextExport, RdfDiagnostic>
 where
     D: ResolutionStorage<TermKey>,
-    D::Error: purrdf_hash::error::NativeError + 'static,
+    D::Error: thin_rust_error::NativeError + 'static,
 {
     export_with_dictionary(
         dictionary,
@@ -741,7 +741,7 @@ fn export_with_dictionary<D, A: Admission + ?Sized>(
 ) -> Result<GtsTextExport, RdfDiagnostic>
 where
     D: ResolutionStorage<TermKey>,
-    D::Error: purrdf_hash::error::NativeError + 'static,
+    D::Error: thin_rust_error::NativeError + 'static,
 {
     let baseline = memory.admitted_bytes();
     let diagnostic_bytes = std::cell::Cell::new(0);
@@ -837,7 +837,7 @@ pub fn export_gts_rdf_nquads_with_dictionary_and_limits<D, A: Admission + ?Sized
 ) -> Result<GtsTextExport, RdfDiagnostic>
 where
     D: ResolutionStorage<TermKey>,
-    D::Error: purrdf_hash::error::NativeError + 'static,
+    D::Error: thin_rust_error::NativeError + 'static,
 {
     purrdf_gts::reader::check_read_limits(bytes, ReadOptions::new(true, None), limits)
         .map_err(crate::gts_core::read_limit_failure)?;

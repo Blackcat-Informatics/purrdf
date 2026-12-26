@@ -134,8 +134,8 @@ impl UnsupportedKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for UnsupportedKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnsupportedKind {
+    thin_rust_error::error_visit! {
         QuotedTripleTermVariable => "sparql-unsupported-quoted-triple-term-variable" {},
         CustomFunction => "sparql-unsupported-custom-function" {},
         HeldInUnconfigured => "sparql-unsupported-heldin-unconfigured" {},
@@ -167,8 +167,8 @@ pub enum NativeDiagnosticKind {
     StandardFunctionConflict,
 }
 
-impl purrdf_hash::error::StructuredError for NativeDiagnosticKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NativeDiagnosticKind {
+    thin_rust_error::error_visit! {
         Function => "sparql-native-function" {},
         FunctionOperational => "sparql-native-function-operational" {},
         Data => "sparql-native-data" {},
@@ -320,8 +320,8 @@ impl core::fmt::Display for NativeDiagnostic {
 }
 impl std::error::Error for NativeDiagnostic {}
 
-impl purrdf_hash::error::StructuredError for NativeDiagnostic {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NativeDiagnostic {
+    thin_rust_error::error_visit! {
         @record self { kind, payload } => "sparql-native-diagnostic" {
             "kind" => Record(&self.kind), "text" => Text(self.message()),
         }
@@ -723,8 +723,8 @@ pub enum EvalError {
     HostSourceMissing(crate::host_source::HostSourceMissing),
 }
 
-impl purrdf_hash::error::StructuredError for EvalError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EvalError {
+    thin_rust_error::error_visit! {
         NativeDiagnostic(error) => "sparql-eval-native-diagnostic" { "cause" => Cause(error) },
         RetainedDiagnostic(error) => "sparql-eval-retained-diagnostic" { "cause" => Cause(error) },
         RetainedNativeFailure(error) => "sparql-eval-retained-native-failure" { "cause" => Cause(error) },
@@ -741,26 +741,26 @@ impl purrdf_hash::error::StructuredError for EvalError {
         AllocationFailed { construct } => "sparql-eval-allocation-failed" { "construct" => Text(construct) },
         Unsupported { what, kind } => "sparql-eval-unsupported" {
             "what" => Text(what), "kind" => Value(kind.as_ref().map_or(
-                purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))),
+                thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))),
         },
         Dataset(error) => "sparql-eval-dataset" { "cause" => Cause(error) },
         Internal(message) => "sparql-eval-internal" { "message" => Text(message) },
         FunctionBodyOutcome { function, body, outcome } => "sparql-eval-function-body-outcome" {
-            "function" => Iri(function), "body" => Text(body), "outcome" => Text(outcome),
+            "function" => Identifier(function), "body" => Text(body), "outcome" => Text(outcome),
         },
         Invariant(reason) => "sparql-eval-invariant" { "cause" => Cause(reason) },
         Remote { endpoint, cause } => "sparql-eval-remote" {
-            "endpoint" => Iri(endpoint), "cause" => Cause(cause),
+            "endpoint" => Identifier(endpoint), "cause" => Cause(cause),
         },
         ServiceUnconfigured { endpoint, cause } => "sparql-eval-service-unconfigured" {
-            "endpoint" => Iri(endpoint), "cause" => Cause(cause),
+            "endpoint" => Identifier(endpoint), "cause" => Cause(cause),
         },
         ServiceDenied(error) => "sparql-eval-service-denied" { "cause" => Cause(error) },
         ServiceHostDenied { endpoint, message } => "sparql-eval-service-host-denied" {
-            "endpoint" => Iri(endpoint), "message" => Message(message),
+            "endpoint" => Identifier(endpoint), "message" => Message(message),
         },
         ServiceHostFault { endpoint, message } => "sparql-eval-service-host-fault" {
-            "endpoint" => Iri(endpoint), "message" => Message(message),
+            "endpoint" => Identifier(endpoint), "message" => Message(message),
         },
         Data(message) => "sparql-eval-data" { "message" => Text(message) },
         Function(message) => "sparql-eval-function" { "message" => Message(message) },
@@ -773,7 +773,7 @@ impl purrdf_hash::error::StructuredError for EvalError {
         Config(message) => "sparql-eval-config" { "message" => Text(message) },
         CompositeBound(message) => "sparql-eval-composite-bound" { "message" => Text(message) },
         RelationIncomplete { iri, reason } => "sparql-eval-relation-incomplete" {
-            "iri" => Iri(iri.as_str()), "reason" => Message(reason.as_str()),
+            "iri" => Identifier(iri.as_str()), "reason" => Message(reason.as_str()),
         },
         FloatEnvironment(error) => "sparql-eval-float-environment" { "cause" => Cause(error) },
         StackExhausted { construct } => "sparql-eval-stack-exhausted" { "construct" => Text(construct) },
@@ -1311,7 +1311,7 @@ impl EvalError {
     }
 }
 
-purrdf_lex::variant_from!(EvalError {
+thin_rust_error::variant_from!(EvalError {
     Parse(ParseError),
     HostSourceMissing(crate::host_source::HostSourceMissing),
 });

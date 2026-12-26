@@ -27,10 +27,8 @@ pub enum StandpointError<K> {
     Storage(StorageError),
 }
 
-impl<K: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for StandpointError<K>
-{
-    purrdf_hash::error_visit! {
+impl<K: thin_rust_error::StructuredError> thin_rust_error::StructuredError for StandpointError<K> {
+    thin_rust_error::error_visit! {
         Undeclared(key) => "standpoint-undeclared" { "key" => Record(key) },
         Unscoped(key) => "standpoint-unscoped" { "key" => Record(key) },
         Cycle { sharper, broader } => "standpoint-cycle" {
@@ -41,7 +39,7 @@ impl<K: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
     }
 }
 
-purrdf_lex::variant_from!(impl<K> StandpointError<K> {
+thin_rust_error::variant_from!(impl<K> StandpointError<K> {
     Storage(StorageError),
     Graph(GraphError),
 });

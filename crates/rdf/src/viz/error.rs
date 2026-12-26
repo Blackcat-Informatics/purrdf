@@ -6,8 +6,8 @@
 use std::fmt;
 
 use purrdf_core::xml_escape::InvalidXmlChar;
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::json::record::DecodeError;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 use super::{
     VizLayoutError, VizPredicateError, VizPresentationError, VizPresentationIssue, VizSceneError,
@@ -34,7 +34,7 @@ impl fmt::Display for VizFocusAmbiguity {
 impl std::error::Error for VizFocusAmbiguity {}
 
 impl StructuredError for VizFocusAmbiguity {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { focus, term_matches, statement_matches } => "rdf-viz-focus-ambiguity" {
             "focus" => Text(&self.focus),
             "term_matches" => List(self.term_matches.iter().map(|id| ErrorValue::Text(&id.0))),
@@ -69,7 +69,7 @@ impl fmt::Display for VizIdentityCollision {
 impl std::error::Error for VizIdentityCollision {}
 
 impl StructuredError for VizIdentityCollision {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { identity, prefix, existing_key, incoming_key } => "rdf-viz-identity-conflict" {
             "identity" => Text(&self.identity), "prefix" => Text(&self.prefix),
             "existing_key" => Text(&self.existing_key), "incoming_key" => Text(&self.incoming_key),
@@ -153,7 +153,7 @@ impl fmt::Display for VizError {
     }
 }
 
-purrdf_hash::error_sources!(
+thin_rust_error::error_sources!(
     VizError,
     InvalidVocabulary,
     InvalidSpec,
@@ -169,7 +169,7 @@ purrdf_hash::error_sources!(
 );
 
 impl StructuredError for VizError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         TooLarge { limit, actual, allowed } => "rdf-viz-too-large" {
             "limit" => Code(limit), "actual" => Unsigned(*actual as u128),
             "allowed" => Unsigned(*allowed as u128),
@@ -208,7 +208,7 @@ impl std::error::Error for VizPresentationError {
 }
 
 impl StructuredError for VizPresentationError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { issue, instruction, message, native_cause } => "rdf-viz-presentation-refusal" {
             "issue" => Code(match self.issue {
                 VizPresentationIssue::Binding => "binding",

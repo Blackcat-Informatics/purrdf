@@ -58,7 +58,7 @@ def build(label, repo, output, profile, env, jobs):
     shutil.copy2(repo / "Cargo.lock", project / "Cargo.lock")
     shutil.copy2(ROOT / "scripts/hash-workloads.rs", project / "src/workloads.rs")
     (project / "src/timing.rs").write_text('mod workloads;\nfn main() { workloads::entry(false); }\n')
-    (project / "src/allocations.rs").write_text('mod workloads;\n#[global_allocator]\nstatic ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;\nfn main() { workloads::entry(true); }\n')
+    (project / "src/allocations.rs").write_text('mod workloads;\n#[global_allocator]\nstatic ALLOCATOR: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;\nfn main() { workloads::entry(true); }\n')
     identity = source_identity(repo)
     receipt = {"head": git(repo, "rev-parse", "HEAD"), "source_sha256": identity,
                "status": git(repo, "status", "--short"), "repo": str(repo), "tooling_testkit": source_identity(ROOT / "crates/testkit")}

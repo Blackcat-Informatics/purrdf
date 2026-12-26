@@ -54,8 +54,8 @@ impl core::fmt::Display for CapacityFailure {
 
 impl std::error::Error for CapacityFailure {}
 
-impl purrdf_hash::error::StructuredError for CapacityFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CapacityFailure {
+    thin_rust_error::error_visit! {
         Stopped => "text-capacity-stopped" {},
         LayoutOverflow => "text-capacity-layout-overflow" {},
         Allocator { construct } => "text-capacity-allocator" {
@@ -193,12 +193,12 @@ pub(crate) fn arithmetic_error(
 }
 
 /// Capture the source's original value under the construction API's resident owner.
-pub(crate) fn source_error(cause: impl purrdf_hash::error::NativeError + 'static) -> TextError {
+pub(crate) fn source_error(cause: impl thin_rust_error::NativeError + 'static) -> TextError {
     source_error_with(cause, &WorkspaceCapability::resident())
 }
 
 pub(crate) fn source_error_with(
-    cause: impl purrdf_hash::error::NativeError + 'static,
+    cause: impl thin_rust_error::NativeError + 'static,
     workspace: &WorkspaceCapability,
 ) -> TextError {
     match purrdf_sparql_eval::RetainedNativeFailure::error(

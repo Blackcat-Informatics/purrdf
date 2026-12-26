@@ -3,8 +3,8 @@
 
 //! `purrdf-iri` — the native **IRI/URI value space** for the RDF 1.2 query stack.
 //!
-//! A pure-Rust, wasm-clean crate whose one dependency is the zero-dependency
-//! lexical layer [`purrdf_lex`], and the second
+//! A pure-Rust, wasm-clean crate over the lexical layer [`purrdf_lex`] and the
+//! error inspection of [`thin_rust_error`], and the second
 //! foundation slice of the native SPARQL engine. It is deliberately decoupled
 //! from `purrdf-core` (no dependency in either direction yet); the IR keeps
 //! IRIs **lexical-verbatim** (Constitution C0.1) and this crate is the

@@ -17,7 +17,7 @@
 //! otherwise include. Output lines are
 //! `allocs <quads> <row id> allocations=<n> requested_bytes=<n> retained_bytes=<n> peak_bytes=<n> witness=<count>`.
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[path = "support/frozen_eval.rs"]
 mod fixture;

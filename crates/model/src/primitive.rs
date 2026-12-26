@@ -47,8 +47,8 @@ impl<C: std::error::Error + 'static> std::error::Error for IntegerRange<C> {
     }
 }
 
-impl<C: crate::error::StructuredError> crate::error::StructuredError for IntegerRange<C> {
-    purrdf_hash::error_visit! {
+impl<C: thin_rust_error::StructuredError> thin_rust_error::StructuredError for IntegerRange<C> {
+    thin_rust_error::error_visit! {
         Signed { value, cause } => "model-integer-signed" { "value" => Signed(*value), "cause" => Cause(cause) },
         Unsigned { value, cause } => "model-integer-unsigned" { "value" => Unsigned(*value), "cause" => Cause(cause) },
     }
@@ -61,8 +61,8 @@ fn integer<T>(
 ) -> Result<T, ModelError>
 where
     T: TryFrom<i128> + TryFrom<u128>,
-    <T as TryFrom<i128>>::Error: purrdf_hash::error::NativeError + 'static,
-    <T as TryFrom<u128>>::Error: purrdf_hash::error::NativeError + 'static,
+    <T as TryFrom<i128>>::Error: thin_rust_error::NativeError + 'static,
+    <T as TryFrom<u128>>::Error: thin_rust_error::NativeError + 'static,
 {
     match value {
         Scalar::Signed(value) => T::try_from(*value).map_err(|cause| {

@@ -20,8 +20,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 (NIST SP 800-38D) and AES-256-GCM-SIV (RFC 8452), each with a 96-bit nonce and a
 128-bit tag. The GTS COSE_Encrypt0 envelope, the recipient key wrap and the
 sealed frames of GTS version 2 encrypt through it. Its runtime dependencies are
-`purrdf-hash` (the execution-path family and secret wiping) and `purrdf-ed25519`
-(the one constant-time comparison, which checks the tag). It builds for
+`purrdf-hash` (the execution-path family and secret wiping), `purrdf-ed25519`
+(the one constant-time comparison, which checks the tag) and `thin-rust-error`
+(error inspection). It builds for
 `wasm32-unknown-unknown` and uses no threads, clock, filesystem or entropy:
 keys and nonces are caller-supplied.
 

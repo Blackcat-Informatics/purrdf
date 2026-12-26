@@ -156,10 +156,10 @@ impl core::fmt::Display for SubstringPlanBatchError {
 }
 
 purrdf_lex::error_source!(SubstringPlanBatchError { Allocation });
-purrdf_lex::variant_from!(SubstringPlanBatchError { Allocation(TryReserveError) });
+thin_rust_error::variant_from!(SubstringPlanBatchError { Allocation(TryReserveError) });
 
-impl purrdf_hash::error::StructuredError for SubstringPlanBatchError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SubstringPlanBatchError {
+    thin_rust_error::error_visit! {
         ItemLimit { attempted, limit } => "gts-substring-plan-item-limit" {
             "attempted" => Unsigned(u128::from(*attempted)),
             "limit" => Unsigned(u128::from(*limit)),

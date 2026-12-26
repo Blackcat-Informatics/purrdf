@@ -3,7 +3,7 @@
 
 //! Source-preserving lexical admission and native scalar editing boundaries.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 

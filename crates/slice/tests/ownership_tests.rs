@@ -259,8 +259,8 @@ fn ownership_mismatch() {
 
 #[test]
 fn parsed_not_textual_edges() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let tmp = temp_dir!().unwrap();
     let root = tmp.path();
@@ -338,7 +338,7 @@ fn parsed_not_textual_edges() {
         if let OwnershipDiagnostic::UnparseableQuery { slice, logical_path, cause } = diagnostic {
             let captured = Capture::read(diagnostic);
             assert_eq!(captured.code, "slice-ownership-unparseable-query");
-            assert!(matches!(captured.field("slice"), ErrorValue::Iri(value) if value == iri("sliceB")));
+            assert!(matches!(captured.field("slice"), ErrorValue::Identifier(value) if value == iri("sliceB")));
             assert!(matches!(captured.field("logical_path"), ErrorValue::Text(value) if value == logical_path));
             Some((slice, logical_path, cause, captured.child("cause")))
         } else {

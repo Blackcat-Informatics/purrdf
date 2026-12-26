@@ -6,12 +6,12 @@
 //! plain, compressed, deduplicated and compressed-deduplicated, and the
 //! summary filter's avoided probes and measured false-positive rate.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::{
     FrameCompression, PayloadReuse, ReadCapacity, ReadGraph, ReuseCounters, ReuseRetained,
     SegmentWriter, read,
 };
 use purrdf_testkit::bench::{Bench, BenchmarkId, bench_group, bench_main, black_box};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

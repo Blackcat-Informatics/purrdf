@@ -95,8 +95,8 @@ pub enum ImageMetric {
     /// Ground ellipsoidal longitude/latitude of this actual target reference.
     Geographic(Box<GeographicReference>),
 }
-impl purrdf_hash::error::StructuredError for ImageMetric {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ImageMetric {
+    thin_rust_error::error_visit! {
         CartesianMetres => "image-metric-cartesian-metres" {},
         Geographic(reference) => "image-metric-geographic" { "reference" => Record(&**reference) },
     }

@@ -8,9 +8,7 @@ mod support;
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, SparqlRequest, TrippedGovernor};
-use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_eval::protocol::ProtocolRequest;
 use purrdf_sparql_eval::{
     FallibleSparqlError, GovernedFallibleOutcome, GovernorState, NativeSparqlEngine,
@@ -18,6 +16,8 @@ use purrdf_sparql_eval::{
 };
 use purrdf_testkit::error_capture::{CallerRefusal, Capture, Event};
 use support::local_dataset;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

@@ -663,8 +663,8 @@ pub enum DiffStatus {
     Error,
 }
 
-impl purrdf_hash::error::StructuredError for DiffStatus {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DiffStatus {
+    thin_rust_error::error_visit! {
         Current => "gts-diff-current" {},
         Fetch => "gts-diff-fetch" {},
         Diverged => "gts-diff-diverged" {},

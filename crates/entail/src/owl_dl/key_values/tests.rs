@@ -5,9 +5,9 @@
 
 use super::{Index, Reads};
 use crate::EntailError;
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use std::collections::{BTreeMap, BTreeSet};
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 fn rows() -> Vec<(u32, u32, u32)> {
     let mut rows = Vec::new();

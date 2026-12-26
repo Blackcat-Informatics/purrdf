@@ -28,8 +28,8 @@ use purrdf_gts::model::{DiagnosticCause, Graph, ReifierRow, Term, TermKind};
 use purrdf_gts::reader::{ReadOptions, StreamingSink, read, read_to_sink_with_options};
 use purrdf_gts::resolution::SelfReaching;
 use purrdf_gts::writer::Writer;
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 #[path = "support/reifier_terms.rs"]
 mod reifier_terms;

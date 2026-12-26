@@ -161,15 +161,15 @@ impl std::error::Error for SparqlCallError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SparqlUnsupported {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SparqlUnsupported {
+    thin_rust_error::error_visit! {
         Aggregate => "sparql-call-aggregate" {}, GraphPattern => "sparql-call-graph-pattern" {},
         Unknown => "sparql-call-unknown" {}, Namespace => "sparql-call-namespace" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for SparqlCallForm {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SparqlCallForm {
+    thin_rust_error::error_visit! {
         Call(keyword) => "sparql-call-form" { "keyword" => Text(keyword) },
         Infix(operator) => "sparql-infix-form" { "operator" => Text(operator) },
         Prefix(operator) => "sparql-prefix-form" { "operator" => Text(operator) },
@@ -178,21 +178,21 @@ impl purrdf_hash::error::StructuredError for SparqlCallForm {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SparqlCallError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SparqlCallError {
+    thin_rust_error::error_visit! {
         Unsupported { iri, local, reason } => "shacl-sparql-call-unsupported" {
-            "iri" => Iri(iri), "local" => Value(local.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Text)), "reason" => Record(reason),
+            "iri" => Identifier(iri), "local" => Value(local.as_deref().map_or(thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Text)), "reason" => Record(reason),
         },
         Arity { iri, form, actual, minimum, maximum } => "shacl-sparql-call-arity" {
-            "iri" => Iri(iri), "form" => Record(form), "actual" => Unsigned(*actual as u128),
+            "iri" => Identifier(iri), "form" => Record(form), "actual" => Unsigned(*actual as u128),
             "minimum" => Unsigned(*minimum as u128),
-            "maximum" => Value(maximum.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Unsigned(value as u128))),
+            "maximum" => Value(maximum.map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Unsigned(value as u128))),
         },
-        AtNode { node, cause } => "shacl-sparql-call-at-node" { "node" => Term(node.as_ref()), "cause" => Cause(cause.as_ref()) },
+        AtNode { node, cause } => "shacl-sparql-call-at-node" { "node" => Record(node.as_ref()), "cause" => Cause(cause.as_ref()) },
         RenderedSyntax { iri, node, expression, probe, cause } => "shacl-sparql-call-syntax" {
-            "iri" => Iri(iri), "node" => Term(node.as_ref()), "expression" => Text(expression),
+            "iri" => Identifier(iri), "node" => Record(node.as_ref()), "expression" => Text(expression),
             "probe" => Text(probe), "cause" => Cause(cause.as_ref()),
         },
     }

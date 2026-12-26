@@ -35,6 +35,7 @@ test = false
 bench = false
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 purrdf = { workspace = true }
 purrdf-core = { workspace = true }
 purrdf-columnar = { workspace = true }

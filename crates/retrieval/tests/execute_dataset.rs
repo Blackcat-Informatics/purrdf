@@ -1421,7 +1421,7 @@ fn a_relation_whose_index_moved_mid_run_refuses_the_whole_run() {
                 "the refusal names the count that was wrong: {reason}"
             );
             assert!(
-                matches!(purrdf_testkit::error_capture::Capture::read(&reason).field("relation"),purrdf_hash::error::ErrorValue::Iri(iri) if iri==ex("pf/alpha")),
+                matches!(purrdf_testkit::error_capture::Capture::read(&reason).field("relation"),thin_rust_error::ErrorValue::Identifier(iri) if iri==ex("pf/alpha")),
                 "and the relation whose index moved: {reason}"
             );
         }

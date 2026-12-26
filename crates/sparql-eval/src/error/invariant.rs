@@ -31,8 +31,8 @@ impl StackExpectation {
     }
 }
 
-impl purrdf_hash::error::StructuredError for StackExpectation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StackExpectation {
+    thin_rust_error::error_visit! {
         Term => "vm-stack-term" {},
         TermOrTriple => "vm-stack-term-or-triple" {},
         Boolean => "vm-stack-boolean" {},
@@ -59,8 +59,8 @@ macro_rules! invariants {
             },
         }
 
-        impl purrdf_hash::error::StructuredError for EvaluatorInvariant {
-            purrdf_hash::error_visit! {
+        impl thin_rust_error::StructuredError for EvaluatorInvariant {
+            thin_rust_error::error_visit! {
                 $($variant => $code {},)+
                 UnexpectedStackValue { expected } => "eval-invariant-stack-value" {
                     "expected" => Record(expected),

@@ -3202,7 +3202,7 @@ mod tests {
         proof.claims.remove(last);
         match proof.covers(&reported) {
             Err(error @ DlProofError::AnswerNotCovered { .. }) => {
-                use purrdf_hash::error::ErrorValue;
+                use thin_rust_error::ErrorValue;
                 let detail = purrdf_testkit::error_capture::Capture::read(&error).child("detail");
                 assert_eq!(detail.code, "owl-claim-count");
                 assert!(
@@ -3643,7 +3643,7 @@ mod tests {
             &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
         ) {
             Err(error @ DlProofError::ReceiptMismatch { .. }) => {
-                use purrdf_hash::error::ErrorValue;
+                use thin_rust_error::ErrorValue;
                 let detail = purrdf_testkit::error_capture::Capture::read(&error).child("detail");
                 assert_eq!(detail.code, "owl-receipt-reading");
                 assert!(matches!(

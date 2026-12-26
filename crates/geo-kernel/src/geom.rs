@@ -62,9 +62,9 @@ use crate::exact::Rat;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Crs(purrdf_lex::allocation::SharedText);
 
-impl purrdf_hash::error::StructuredError for Crs {
-    purrdf_hash::error_visit! {
-        @tuple self (_owner) => "coordinate-reference" { "iri" => Iri(self.as_str()) }
+impl thin_rust_error::StructuredError for Crs {
+    thin_rust_error::error_visit! {
+        @tuple self (_owner) => "coordinate-reference" { "iri" => Identifier(self.as_str()) }
     }
 }
 
@@ -197,8 +197,8 @@ pub enum CoordDim {
     Xyzm,
 }
 
-impl purrdf_hash::error::StructuredError for CoordDim {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CoordDim {
+    thin_rust_error::error_visit! {
         Xy => "coordinate-dimension-xy" {},
         Xyz => "coordinate-dimension-xyz" {},
         Xym => "coordinate-dimension-xym" {},
@@ -270,17 +270,17 @@ pub struct Coord {
     m: Option<Rat>,
 }
 
-impl purrdf_hash::error::StructuredError for Coord {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Coord {
+    thin_rust_error::error_visit! {
         @record self { x, y, z, m } => "coordinate" {
             "x" => Record(&self.x), "y" => Record(&self.y),
             "z" => Value(match &self.z {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "m" => Value(match &self.m {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         }
     }
@@ -775,8 +775,8 @@ pub enum GeometryShapeReason {
     OpenRing,
 }
 
-impl purrdf_hash::error::StructuredError for GeometryShapeReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeometryShapeReason {
+    thin_rust_error::error_visit! {
         CoordinateDimension { declared, actual } => "geometry-coordinate-dimension" { "declared" => Record(declared), "actual" => Record(actual) },
         CollectionDimension { declared, actual } => "geometry-collection-dimension" { "declared" => Record(declared), "actual" => Record(actual) },
         SinglePositionLine => "geometry-single-position-line" {},
@@ -828,8 +828,8 @@ pub struct GeometryShapeError {
     /// Whether materializing a well-formed GeoJSON value exposed this refusal.
     pub geojson_context: bool,
 }
-impl purrdf_hash::error::StructuredError for GeometryShapeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeometryShapeError {
+    thin_rust_error::error_visit! {
         @record self { reason, geojson_context } => "geometry-shape" {
             "reason" => Cause(&self.reason), "geojson_context" => Boolean(self.geojson_context)
         }
@@ -1057,8 +1057,8 @@ mod tests {
 
     #[test]
     fn a_crs_iri_must_be_an_absolute_iri_and_ordinary_ones_still_are() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         // Empty names no system.
         let empty = Crs::new("").unwrap_err();
@@ -1088,7 +1088,7 @@ mod tests {
             drop(error);
             let fields = Capture::read(&cloned).child("cause");
             assert_eq!(fields.code, "crs-invalid-identifier");
-            assert!(matches!(fields.field("iri"), ErrorValue::Iri(value) if value == bad));
+            assert!(matches!(fields.field("iri"), ErrorValue::Identifier(value) if value == bad));
             assert!(!cloned.is_expression_error());
             assert!(
                 std::error::Error::source(&cloned)
@@ -1145,10 +1145,10 @@ mod tests {
             let fields = purrdf_testkit::error_capture::Capture::read(&last).child("cause");
             assert_eq!(fields.code, "geometry-crs-mismatch");
             assert!(
-                matches!(fields.field("first"), purrdf_hash::error::ErrorValue::Iri(value) if value == first)
+                matches!(fields.field("first"), thin_rust_error::ErrorValue::Identifier(value) if value == first)
             );
             assert!(
-                matches!(fields.field("second"), purrdf_hash::error::ErrorValue::Iri(value) if value == second)
+                matches!(fields.field("second"), thin_rust_error::ErrorValue::Identifier(value) if value == second)
             );
             assert!(last.is_expression_error());
             assert_eq!(

@@ -3,7 +3,6 @@
 
 //! Count document reads, writes and SHACL generation, excluding input setup.
 #![allow(missing_docs)]
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_core::RdfDatasetBuilder;
 use purrdf_model::{
     InputLimits, Model, decode, encode,
@@ -18,6 +17,7 @@ use purrdf_shapes::{
 use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_rows};
 use purrdf_toml::typed::Toml;
 use std::fmt::Write as _;
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -167,6 +167,6 @@ fn main() {
                 None => measure(row, false, size, window),
             },
         },
-        &|work| purrdf_alloc_probe::whole_process_report(work),
+        &|work| thin_rust_alloc_probe::whole_process_report(work),
     );
 }

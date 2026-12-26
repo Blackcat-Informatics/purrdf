@@ -3,9 +3,9 @@
 
 //! Native literal shape admission and compatible implied datatype expansion.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{LiteralComponentError, RdfDatasetBuilder, RdfLiteral, RdfTextDirection};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

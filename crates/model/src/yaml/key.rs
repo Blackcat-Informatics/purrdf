@@ -33,8 +33,8 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-impl purrdf_hash::error::StructuredError for Refusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Refusal {
+    thin_rust_error::error_visit! {
         Repeated { first, repeated } => "yaml-model-duplicate-key" { "first" => ByteCount(*first as u128), "repeated" => ByteCount(*repeated as u128) },
         CollectionKey => "yaml-model-collection-key" {},
         NullOption => "yaml-model-null-option" {},

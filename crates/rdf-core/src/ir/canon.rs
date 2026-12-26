@@ -118,12 +118,12 @@ pub use terms::screen_comparison_terms_with_memory;
 mod result;
 pub use result::Canonicalized;
 mod order;
-impl<E, Ev> purrdf_hash::error::StructuredError for ViewCanonError<E, Ev>
+impl<E, Ev> thin_rust_error::StructuredError for ViewCanonError<E, Ev>
 where
-    E: purrdf_hash::error::StructuredError,
-    Ev: purrdf_hash::error::StructuredError,
+    E: thin_rust_error::StructuredError,
+    Ev: thin_rust_error::StructuredError,
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         NotReady { checkpoint, error, evidence } => "view-canon-not-ready" {
             "checkpoint" => Record(checkpoint),
             "error" => Cause(error),
@@ -2698,8 +2698,8 @@ impl RdfcGroupStats {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RdfcGroupStats {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RdfcGroupStats {
+    thin_rust_error::error_visit! {
         @record self { occurrences, distinct } => "rdfc-related-group" {
             "occurrences" => Unsigned(self.occurrences as u128),
             "distinct" => Unsigned(self.distinct as u128),
@@ -2744,8 +2744,8 @@ pub enum RdfcSearchContext {
     },
 }
 
-impl purrdf_hash::error::StructuredError for RdfcSearchContext {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RdfcSearchContext {
+    thin_rust_error::error_visit! {
         InitialFrame { root_ordinal } => "rdfc-initial-frame" {
             "root_ordinal" => Unsigned(*root_ordinal as u128),
             "frame_ordinal" => Unsigned(*root_ordinal as u128),
@@ -2972,8 +2972,8 @@ pub struct BudgetExceeded {
     pub context: RdfcSearchContext,
 }
 
-impl purrdf_hash::error::StructuredError for BudgetExceeded {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BudgetExceeded {
+    thin_rust_error::error_visit! {
         @record self { blank_count, limit, work, context } => "canonical-budget-exceeded" {
             "blank_count" => Unsigned(self.blank_count as u128),
             "limit" => Unsigned(u128::from(self.limit)),
@@ -3016,8 +3016,8 @@ pub enum TermPosition {
     Graph,
 }
 
-impl purrdf_hash::error::StructuredError for TermPosition {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TermPosition {
+    thin_rust_error::error_visit! {
         Subject => "canonical-position-subject" {},
         Predicate => "canonical-position-predicate" {},
         Object => "canonical-position-object" {},
@@ -3084,8 +3084,8 @@ pub enum CanonError<E = Infallible> {
     SourceInconsistent,
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for CanonError<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for CanonError<E> {
+    thin_rust_error::error_visit! {
         Invalid(cause) => "canonical-invalid" { "cause" => Cause(cause) },
         Storage(cause) => "canonical-storage" { "cause" => Cause(cause) },
         BudgetExceeded(cause) => "canonical-budget" { "cause" => Cause(cause.as_ref()) },
@@ -3157,7 +3157,7 @@ impl<E: std::error::Error + 'static> std::error::Error for CanonError<E> {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> CanonError<E> {
+thin_rust_error::variant_from!(impl<E> CanonError<E> {
     Storage(purrdf_lex::allocation::StorageError),
     Invalid(crate::RdfDiagnostic),
     BudgetExceeded(Box<BudgetExceeded>),
@@ -8371,12 +8371,12 @@ mod tests {
 
     impl std::error::Error for FlatProbeFault {}
 
-    impl purrdf_hash::error::StructuredError for FlatProbeFault {
-        fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+    impl thin_rust_error::StructuredError for FlatProbeFault {
+        fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
             visitor.variant("flat-probe-fault");
             visitor.value(
                 Some("message"),
-                purrdf_hash::error::ErrorValue::Message(self.0),
+                thin_rust_error::ErrorValue::Message(self.0),
             );
         }
     }
@@ -10005,7 +10005,7 @@ mod tests {
             assert_eq!(original.code, "flat-probe-fault");
             assert!(matches!(
                 original.field("message"),
-                purrdf_hash::error::ErrorValue::Message("the flat probe view faulted")
+                thin_rust_error::ErrorValue::Message("the flat probe view faulted")
             ));
             let native = std::error::Error::source(&error)
                 .and_then(std::error::Error::source)
@@ -10049,7 +10049,7 @@ mod tests {
         assert_eq!(captured_cause.code, "flat-probe-fault");
         assert!(matches!(
             captured_cause.field("message"),
-            purrdf_hash::error::ErrorValue::Message("the flat probe view faulted")
+            thin_rust_error::ErrorValue::Message("the flat probe view faulted")
         ));
         assert_eq!(
             std::error::Error::source(&error)

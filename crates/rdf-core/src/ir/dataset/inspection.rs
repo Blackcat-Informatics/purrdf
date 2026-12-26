@@ -6,7 +6,7 @@
 
 use super::super::frozen_terms::FrozenTerms;
 use super::{QuadIds, RdfDataset, TermRef};
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 
 impl<'error> TermRef<'error> {
     pub(super) fn visit_error_record(
@@ -17,7 +17,7 @@ impl<'error> TermRef<'error> {
         match self {
             Self::Iri(iri) => {
                 visitor.begin_record(name, "rdf-interned-iri");
-                visitor.value(Some("iri"), ErrorValue::Iri(iri));
+                visitor.value(Some("iri"), ErrorValue::Identifier(iri));
             }
             Self::Blank { label, scope } => {
                 visitor.begin_record(name, "rdf-interned-blank");
@@ -117,7 +117,7 @@ impl StructuredError for FrozenTerms {
             Some("derivation_predicate_iri"),
             derivation_predicate_iri
                 .as_deref()
-                .map_or(ErrorValue::Absent, ErrorValue::Iri),
+                .map_or(ErrorValue::Absent, ErrorValue::Identifier),
         );
     }
 }

@@ -7,11 +7,11 @@
 
 use std::hint::black_box;
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_core::{
     QuadIds, RdfDatasetBuilder, SegmentedBuildLimits, SegmentedBuilder, TermBox, TermValue,
 };
 use purrdf_lex::allocation::{Memory, Resident};
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

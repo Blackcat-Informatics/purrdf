@@ -42,7 +42,6 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::canonical_labelling::{
     LabellingCapacity, Limit, Line, Scope, Term, admit, label, label_reference, label_view,
     label_view_with_capacity, lines_of_view,
@@ -50,6 +49,7 @@ use purrdf_core::canonical_labelling::{
 use purrdf_core::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId};
 use purrdf_testkit::bench::counter::{CountRows, CountWork, run_count_rows};
 use purrdf_xsd::datatype::XSD_STRING;
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[path = "../tests/support/nested_chain.rs"]
 mod nested_chain;
@@ -487,7 +487,7 @@ fn main() {
         run_count_rows(
             &COUNT_ROWS,
             &prepare,
-            &purrdf_alloc_probe::whole_process_report,
+            &thin_rust_alloc_probe::whole_process_report,
         );
         return;
     }

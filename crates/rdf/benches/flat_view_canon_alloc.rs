@@ -40,7 +40,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_core::rdfc12::RDFC_V2_CORPUS_POLICY;
 use purrdf_core::{CANON_CORPUS_POLICY, CanonPhase, CanonicalizationControl, ContentIdentified};
 use purrdf_hash::sha2::Sha256;
@@ -55,6 +54,7 @@ use purrdf_rdf::{
     ContentDigest, ContentStore, DatasetProvenance, PipelineBundle, RdfDataset, RdfLookaside,
     StopSignal, try_canonical_digest_view, try_canonicalize_view,
 };
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[path = "support/canon_load.rs"]
 mod load;

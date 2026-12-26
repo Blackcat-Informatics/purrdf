@@ -39,8 +39,8 @@ pub enum TermParseError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for TermParseError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TermParseError {
+    thin_rust_error::error_visit! {
         Iri { input, cause } => "shacl-term-iri-refused" { "input" => Text(input), "cause" => Cause(cause) },
         RelativeIri { input } => "shacl-term-relative-iri" { "input" => Text(input) },
         Text { input, carrier, term_offset, diagnostics } => "shacl-term-text-refused" {

@@ -86,8 +86,8 @@ pub enum Error {
     ExpectedFull,
 }
 
-impl crate::error::StructuredError for Error {
-    crate::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Header { offset } => "word-id-header" { "offset" => ByteCount(*offset as u128) },
         Syntax { offset } => "word-id-syntax" { "offset" => ByteCount(*offset as u128) },
         UnknownWord { offset, word } => "word-id-unknown-word" { "offset" => ByteCount(*offset as u128), "word" => Unsigned(*word as u128) },
@@ -158,10 +158,10 @@ impl core::error::Error for AllocationError {
         Some(&self.0)
     }
 }
-impl crate::error::StructuredError for AllocationError {
-    fn visit<'a>(&'a self, visitor: &mut dyn crate::error::ErrorVisitor<'a>) {
+impl thin_rust_error::StructuredError for AllocationError {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
         visitor.variant("word-id-allocation");
-        visitor.value(Some("cause"), crate::error::ErrorValue::Cause(&self.0));
+        visitor.value(Some("cause"), thin_rust_error::ErrorValue::Cause(&self.0));
     }
 }
 
@@ -171,8 +171,8 @@ pub struct Prefix {
     lower: Digest32,
     words: u8,
 }
-impl crate::error::StructuredError for Prefix {
-    crate::error_visit! {
+impl thin_rust_error::StructuredError for Prefix {
+    thin_rust_error::error_visit! {
         @record self { lower, words } => "word-id-prefix" {
             "lower" => Record(&self.lower), "payload_words" => Unsigned(u128::from(self.words)),
         }
@@ -201,8 +201,8 @@ pub enum Reference {
     /// Checked leading bits, meaningful only under an external scope.
     Prefix(Prefix),
 }
-impl crate::error::StructuredError for Reference {
-    crate::error_visit! {
+impl thin_rust_error::StructuredError for Reference {
+    thin_rust_error::error_visit! {
         Full(digest) => "word-id-full" { "digest" => Record(digest) },
         Prefix(prefix) => "word-id-reference-prefix" { "prefix" => Record(prefix) },
     }
@@ -503,14 +503,17 @@ impl core::error::Error for BatchError {
         Some(&self.cause)
     }
 }
-impl crate::error::StructuredError for BatchError {
-    fn visit<'a>(&'a self, visitor: &mut dyn crate::error::ErrorVisitor<'a>) {
+impl thin_rust_error::StructuredError for BatchError {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
         visitor.variant("word-id-batch");
         visitor.value(
             Some("record"),
-            crate::error::ErrorValue::Unsigned(self.record as u128),
+            thin_rust_error::ErrorValue::Unsigned(self.record as u128),
         );
-        visitor.value(Some("cause"), crate::error::ErrorValue::Cause(&self.cause));
+        visitor.value(
+            Some("cause"),
+            thin_rust_error::ErrorValue::Cause(&self.cause),
+        );
     }
 }
 

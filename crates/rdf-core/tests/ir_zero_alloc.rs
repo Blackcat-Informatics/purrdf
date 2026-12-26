@@ -15,8 +15,8 @@ mod borrowed;
 use borrowed::term_ref_len;
 use std::hash::{Hash, Hasher};
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{BlankScope, QuadIds, QuadRef, RdfDatasetBuilder, RdfLiteral};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 // A CURRENT-THREAD window, not a whole-process one: `cargo test` runs every test in
 // the binary concurrently on separate threads sharing one process and one

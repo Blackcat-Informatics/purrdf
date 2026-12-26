@@ -99,8 +99,8 @@ impl std::error::Error for CoSignError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CoSignError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CoSignError {
+    thin_rust_error::error_visit! {
         Empty => "gts-v2-cosign-empty" {},
         Generation(generation) => "gts-v2-cosign-generation" { "generation" => Record(generation) },
         Framing { offset, cause } => "gts-v2-cosign-framing" {
@@ -120,7 +120,7 @@ impl purrdf_hash::error::StructuredError for CoSignError {
     }
 }
 
-purrdf_lex::variant_from!(CoSignError { Write(SegmentWriteError) });
+thin_rust_error::variant_from!(CoSignError { Write(SegmentWriteError) });
 
 /// Append a signed commit over the final registry 3 header segment of an existing file.
 ///

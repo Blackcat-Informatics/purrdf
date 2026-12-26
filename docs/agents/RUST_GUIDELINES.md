@@ -33,7 +33,7 @@ implementation, and call the existing owner. Examples include:
 | Fixed-key hash tables | `purrdf_core::hash::table` and `purrdf_hash::fixed::FixedState` |
 | Exact integer and decimal arithmetic | `purrdf_xsd` |
 | W3C vocabulary constants | `purrdf_iri::vocab` and `purrdf_xsd::datatype` |
-| Typed error inspection | `purrdf_hash::error` |
+| Typed error inspection | `thin_rust_error` |
 
 Prefer private or `pub(crate)` implementation details. Public signatures,
 variant payloads, ownership, trait requirements and persisted laws are consumer
@@ -63,8 +63,8 @@ unless its implementation and contract establish that fact.
 
 Keep semantic failure data typed and retain the original native cause. Implement
 `std::error::Error::source` where a cause exists; the shared
-`purrdf_hash::error_sources!` macro handles the supported source patterns.
-Use `purrdf_hash::error::StructuredError`, `ErrorVisitor` and `ErrorValue` for
+`thin_rust_error::error_sources!` macro handles the supported source patterns.
+Use `thin_rust_error::StructuredError`, `ErrorVisitor` and `ErrorValue` for
 borrowed inspection without rendering or cloning. Producers expose stable codes
 and every semantic field through the existing `error_visit!` protocol.
 
@@ -137,7 +137,7 @@ Use the repository's shared native support:
 - `purrdf_testkit::prop_test!` and `rng` for generated inputs and shrinking.
 - `purrdf_testkit::assert_golden!` for byte-exact goldens.
 - `purrdf_testkit::temp_dir!`, `temp_file!` and unit-test temporary owners.
-- `purrdf_testkit::bench` for benchmarks and `purrdf_alloc_probe` for measured
+- `purrdf_testkit::bench` for benchmarks and `thin_rust_alloc_probe` for measured
   allocation windows. Choose thread or process measurement to match execution.
 
 General semantics, grammar, arithmetic, refusal, ownership and conformance run

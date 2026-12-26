@@ -7,9 +7,9 @@ use purrdf_core::{
     GraphSelector, TermValue, collections::ListErrorKind, dataset_view::TermLookupError,
     ir::NativeBuildError,
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_model::ModelError;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 use super::{Cardinality, Field, copy_graph, text};
 
@@ -27,10 +27,10 @@ pub struct FieldLocation {
 }
 
 impl StructuredError for FieldLocation {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { graph, subject, predicate, field } => "rdf-resource-field" {
-            "graph" => Cause(&self.graph), "subject" => Term(&self.subject),
-            "predicate" => Iri(&self.predicate), "field" => Text(self.field),
+            "graph" => Cause(&self.graph), "subject" => Record(&self.subject),
+            "predicate" => Identifier(&self.predicate), "field" => Text(self.field),
         }
     }
 }
@@ -57,7 +57,7 @@ pub enum ValueError {
     Allocation(TryReserveError),
 }
 
-purrdf_lex::variant_from!(ValueError { Storage(StorageError), Allocation(TryReserveError), Model(ModelError) });
+thin_rust_error::variant_from!(ValueError { Storage(StorageError), Allocation(TryReserveError), Model(ModelError) });
 
 impl fmt::Display for ValueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -80,10 +80,10 @@ impl fmt::Display for ValueError {
     }
 }
 
-purrdf_hash::error_sources!(ValueError, Integer, Model, Storage, Allocation);
+thin_rust_error::error_sources!(ValueError, Integer, Model, Storage, Allocation);
 
 impl StructuredError for ValueError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Representation => "rdf-resource-value-representation" {},
         ReferenceIdentity => "rdf-resource-reference-identity" {},
         LexicalIdentity => "rdf-resource-lexical-identity" {},
@@ -144,10 +144,10 @@ impl fmt::Display for FieldFault {
     }
 }
 
-purrdf_hash::error_sources!(FieldFault, Value);
+thin_rust_error::error_sources!(FieldFault, Value);
 
 impl StructuredError for FieldFault {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Cardinality { expected, actual } => "rdf-resource-cardinality" {
             "expected" => Code(expected.code()), "actual" => Unsigned(*actual as u128),
         },
@@ -199,7 +199,7 @@ impl Error for FieldFailure {
 }
 
 impl StructuredError for FieldFailure {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { location, kind } => "rdf-resource-field-failure" {
             "location" => Cause(&self.location), "cause" => Cause(&self.kind),
         }
@@ -233,7 +233,7 @@ pub enum Fault {
     Allocation(TryReserveError),
 }
 
-purrdf_lex::variant_from!(Fault { Build(NativeBuildError), Storage(StorageError), Allocation(TryReserveError) });
+thin_rust_error::variant_from!(Fault { Build(NativeBuildError), Storage(StorageError), Allocation(TryReserveError) });
 
 impl Fault {
     pub(super) fn field(
@@ -291,7 +291,7 @@ impl Error for Fault {
 }
 
 impl StructuredError for Fault {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Mapping(reason) => "rdf-resource-mapping" { "reason" => Text(reason) },
         UnknownField(name) => "rdf-resource-unknown-field" { "field" => Text(name) },
         Field(cause) => "rdf-resource-field-refusal" { "cause" => Cause(cause.as_ref()) },

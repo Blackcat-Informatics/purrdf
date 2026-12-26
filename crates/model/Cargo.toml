@@ -26,13 +26,14 @@ path = "src/lib.rs"
 name = "purrdf_model"
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-hash = { workspace = true }
 purrdf-lex = { workspace = true }
 purrdf-model-derive = { workspace = true }
 purrdf-xsd = { workspace = true }
 
 [dev-dependencies]
-purrdf-alloc-probe.workspace = true
+thin-rust-alloc-probe.workspace = true
 purrdf-testkit = { workspace = true }
 
 [[bench]]

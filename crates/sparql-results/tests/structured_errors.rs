@@ -3,14 +3,14 @@
 
 //! Original result-reader and writer failures through the portable public API.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{RdfDatasetBuilder, SparqlResult, TermValue};
-use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_results::{
     Error, MalformedResult, ProvenanceNamespace, ResultProvenance, SparqlResultsFormat, from_json,
     from_xml, serialize, serialize_into, to_xml,
 };
 use purrdf_testkit::error_capture::{CallerRefusal, Capture};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -99,7 +99,7 @@ fn namespace_refusals_keep_spelling_and_original_iri_causes() {
     assert_eq!(fields.code, "results-namespace-iri");
     assert!(matches!(
         fields.field("iri"),
-        ErrorValue::Iri("urn:bad value λ")
+        ErrorValue::Identifier("urn:bad value λ")
     ));
     assert!(
         std::error::Error::source(&error)
@@ -170,7 +170,7 @@ struct RefusingWriter;
 
 impl std::io::Write for RefusingWriter {
     fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(purrdf_hash::error::io_error(
+        Err(thin_rust_error::io_error(
             std::io::ErrorKind::BrokenPipe,
             CallerRefusal { limit: u128::MAX },
         ))

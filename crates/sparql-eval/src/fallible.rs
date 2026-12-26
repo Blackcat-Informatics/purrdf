@@ -39,10 +39,10 @@ pub enum GovernedFallibleOutcome<Evidence> {
     },
 }
 
-impl<Evidence: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<Evidence: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for GovernedFallibleOutcome<Evidence>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Complete(complete) => "sparql-fallible-complete" {
             "result" => Record(&complete.result), "evidence" => Record(&*complete.evidence),
         },
@@ -114,10 +114,10 @@ pub struct CompleteSparqlResult<Evidence> {
     pub evidence: RetainedEvidence<Evidence>,
 }
 
-impl<Evidence: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<Evidence: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for CompleteSparqlResult<Evidence>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { result, evidence } => "sparql-complete" {
             "result" => Record(&self.result),
             "evidence" => Record(&*self.evidence),
@@ -201,8 +201,8 @@ impl std::fmt::Display for QueryControlFailure {
 
 impl std::error::Error for QueryControlFailure {}
 
-impl purrdf_hash::error::StructuredError for QueryControlFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for QueryControlFailure {
+    thin_rust_error::error_visit! {
         Unpriced(construct) => "sparql-control-unpriced" { "construct" => Text(construct) },
         LayoutOverflow => "sparql-control-layout-overflow" {},
         DiagnosticFormatting => "sparql-control-diagnostic-formatting" {},
@@ -273,13 +273,13 @@ pub enum FallibleSparqlError<OperationalError, Evidence> {
 
 /// The view's root cause and receipt are borrowed as their own structured values,
 /// so a caller-defined operational error is inspected without being formatted.
-impl<OperationalError, Evidence> purrdf_hash::error::StructuredError
+impl<OperationalError, Evidence> thin_rust_error::StructuredError
     for FallibleSparqlError<OperationalError, Evidence>
 where
-    OperationalError: purrdf_hash::error::StructuredError,
-    Evidence: purrdf_hash::error::StructuredError,
+    OperationalError: thin_rust_error::StructuredError,
+    Evidence: thin_rust_error::StructuredError,
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Query { diagnostic, evidence } => "sparql-fallible-query" {
             "cause" => Cause(diagnostic), "evidence" => Record(evidence),
         },

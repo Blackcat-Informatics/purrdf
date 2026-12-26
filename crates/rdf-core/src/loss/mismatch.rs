@@ -7,9 +7,9 @@ use super::{
     LossTerm, LossValue,
 };
 use crate::ir::{Nested, try_fold_nested_with_memory};
-use purrdf_hash::error::ErrorValue;
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use std::borrow::Cow;
+use thin_rust_error::ErrorValue;
 
 /// The first differing entry in canonical ledger order. A missing entry
 /// indicates the original ledger ended at this position.
@@ -27,8 +27,8 @@ pub struct LossDifference {
     pub actual: Option<Box<LossEntry>>,
 }
 
-impl purrdf_hash::error::StructuredError for LossDifference {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LossDifference {
+    thin_rust_error::error_visit! {
         @record self {index,expected_len,actual_len,expected,actual}=>"loss-entry-mismatch"{
             "index"=>Unsigned(self.index as u128),
             "expected_len"=>Unsigned(self.expected_len as u128),

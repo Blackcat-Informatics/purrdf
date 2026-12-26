@@ -6,8 +6,8 @@
 use super::FrameSlot;
 use crate::{BlankScope, DatasetView, RdfTextDirection, TermRef};
 use purrdf_core::dataset_view::TermGuard as _;
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::allocation::{Memory, NativeCause, Resident, StorageError, retain_native_cause};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 /// A bounded diagnostic snapshot, not a complete RDF value.
 ///
@@ -52,9 +52,9 @@ pub enum OffendingTerm {
 }
 
 impl StructuredError for OffendingTerm {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Cutoff => "gts-term-cutoff" {},
-        Iri(iri) => "gts-term-iri" { "iri" => Iri(iri) },
+        Iri(iri) => "gts-term-iri" { "iri" => Identifier(iri) },
         Blank { label, scope } => "gts-term-blank" { "label" => Text(label), "scope" => Unsigned(u128::from(scope.ordinal())) },
         Literal { lexical, datatype, language, direction } => "gts-term-literal" {
             "lexical" => Text(lexical),
@@ -162,7 +162,7 @@ pub enum IngestCheckpoint {
     AfterRows,
 }
 impl StructuredError for IngestCheckpoint {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         BeforeRows => "gts-ingest-before-rows" {},
         AfterRows => "gts-ingest-after-rows" {},
     }
@@ -228,7 +228,7 @@ pub enum GtsIngestError {
     },
 }
 impl GtsIngestError {
-    pub(super) fn source_read(error: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub(super) fn source_read(error: impl thin_rust_error::NativeError + 'static) -> Self {
         match retain_native_cause(error) {
             Ok(cause) => Self::SourceRead { cause },
             Err(cause) => Self::Storage(cause),
@@ -242,7 +242,7 @@ impl GtsIngestError {
     }
     pub(super) fn not_ready(
         checkpoint: IngestCheckpoint,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         match retain_native_cause(error) {
             Ok(cause) => Self::ViewNotReady { checkpoint, cause },
@@ -250,9 +250,9 @@ impl GtsIngestError {
         }
     }
 }
-purrdf_lex::variant_from!(GtsIngestError { Storage(StorageError) });
+thin_rust_error::variant_from!(GtsIngestError { Storage(StorageError) });
 impl StructuredError for GtsIngestError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Storage(cause) => "gts-ingest-storage" { "cause" => Cause(cause) },
         PackedGraphId { id } => "gts-ingest-packed-graph-id" { "id" => Unsigned(u128::from(*id)) },
         SourceRead { cause } => "gts-ingest-source-read" { "cause" => Cause(&***cause) },
@@ -362,13 +362,13 @@ pub enum GtsEmitError {
     },
 }
 impl StructuredError for FrameSlot {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Snapshot => "gts-frame-slot-snapshot" {},
         Blob(rep) => "gts-frame-slot-blob" { "representation" => Text(rep) },
     }
 }
 impl StructuredError for GtsEmitError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Storage(cause) => "gts-emit-storage" { "cause" => Cause(cause) },
         Poisoned(cause) => "gts-emit-poisoned" { "cause" => Cause(&***cause) },
         Writer(cause) => "gts-emit-writer" { "cause" => Cause(cause) },
@@ -393,7 +393,7 @@ impl std::fmt::Display for GtsEmitError {
         }
     }
 }
-purrdf_lex::variant_from!(GtsEmitError { Writer(purrdf_gts::writer::WriterError) });
+thin_rust_error::variant_from!(GtsEmitError { Writer(purrdf_gts::writer::WriterError) });
 impl std::error::Error for GtsEmitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {

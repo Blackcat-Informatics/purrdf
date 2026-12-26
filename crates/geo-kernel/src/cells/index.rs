@@ -37,8 +37,8 @@ pub struct PointIndexLimits {
     /// Greatest simultaneously retained scratch/index/result workspace bytes.
     pub max_workspace_bytes: u64,
 }
-impl purrdf_hash::error::StructuredError for PointIndexLimits {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PointIndexLimits {
+    thin_rust_error::error_visit! {
         @record self { max_points, max_work_items, max_workspace_bytes } => "geo-point-index-limits" {
             "max_points" => Unsigned(u128::from(self.max_points)),
             "max_work_items" => Unsigned(u128::from(self.max_work_items)),

@@ -95,8 +95,8 @@ purrdf_lex::error_source!(SignatureWriteError {
     Verification
 });
 
-impl purrdf_hash::error::StructuredError for SignatureWriteError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SignatureWriteError {
+    thin_rust_error::error_visit! {
         Randomness(cause) => "gts-v2-randomness" {"cause" => Cause(cause)},
         UnsupportedKey => "gts-v2-signature-unsupported-key" {},
         DuplicateKey { algorithm, key_id } => "gts-v2-duplicate-signing-key" {
@@ -109,10 +109,10 @@ impl purrdf_hash::error::StructuredError for SignatureWriteError {
     }
 }
 
-purrdf_lex::variant_from!(SignatureWriteError {
+thin_rust_error::variant_from!(SignatureWriteError {
     Preparation(io::Error), Signing(composite::Error), Verification(mldsa65::Error),
 });
-purrdf_lex::variant_from!(SegmentWriteError { Signature(SignatureWriteError) });
+thin_rust_error::variant_from!(SegmentWriteError { Signature(SignatureWriteError) });
 
 impl<W: Write> SegmentWriter<W> {
     // P12 statements sign their ordinary, complete blob directly. Stage

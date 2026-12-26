@@ -210,16 +210,16 @@ pub enum PayloadRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PayloadRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PayloadRefusal {
+    thin_rust_error::error_visit! {
         NodeCount { levels, records } => "hnsw-payload-node-count" { "levels" => Unsigned(*levels as u128), "records" => Unsigned(*records as u128) },
         LayerCount { row, level, layers } => "hnsw-payload-layer-count" { "row" => Unsigned(*row as u128), "level" => Unsigned(u128::from(*level)), "layers" => Unsigned(*layers as u128) },
         Neighbor { row, layer, neighbor, rows } => "hnsw-payload-neighbor" { "row" => Unsigned(*row as u128), "layer" => Unsigned(*layer as u128), "neighbor" => Unsigned(*neighbor as u128), "rows" => Unsigned(*rows as u128) },
         SelfLink { row, layer } => "hnsw-payload-self-link" { "row" => Unsigned(*row as u128), "layer" => Unsigned(*layer as u128) },
         NonFinite { row, layer, bits } => "hnsw-payload-non-finite" { "row" => Unsigned(*row as u128), "layer" => Unsigned(*layer as u128), "distance" => Float64Bits(*bits) },
         EntryMismatch { recorded, expected } => "hnsw-payload-entry-mismatch" {
-            "recorded" => Value(recorded.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(value as u128))),
-            "expected" => Value(expected.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(value as u128))),
+            "recorded" => Value(recorded.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(value as u128))),
+            "expected" => Value(expected.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(value as u128))),
         },
         Degree { row, layer, degree, bound } => "hnsw-payload-degree" { "row" => Unsigned(*row as u128), "layer" => Unsigned(u128::from(*layer)), "degree" => Unsigned(*degree as u128), "bound" => Unsigned(*bound as u128) },
         Magic { actual, expected } => "hnsw-payload-magic" { "actual" => Bytes(actual), "expected" => Bytes(expected) },

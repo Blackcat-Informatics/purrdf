@@ -108,8 +108,8 @@ purrdf_lex::error_source!(AppendError => {
     Self::Torn { cause, .. } => cause,
 });
 
-impl purrdf_hash::error::StructuredError for AppendError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AppendError {
+    thin_rust_error::error_visit! {
         ReadLimit(cause) => "gts-append-read-limit" { "cause" => Cause(cause) },
         Torn { offset, cause } => "gts-append-torn" { "offset" => ByteCount(*offset as u128), "cause" => Cause(cause) },
         MissingHeader => "gts-append-missing-header" {},
@@ -126,7 +126,7 @@ impl purrdf_hash::error::StructuredError for AppendError {
         DictionaryEntry { name, bytes } => "gts-append-dictionary-entry" { "name" => Record(name), "bytes" => Record(bytes) },
         MissingDictionary { id, name } => "gts-append-missing-dictionary" { "id" => Signed(i128::from(*id)), "name" => Text(name) },
         MissingHead { actual } => "gts-append-missing-head" {
-            "actual" => Value(actual.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value)))
+            "actual" => Value(actual.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value)))
         },
     }
 }

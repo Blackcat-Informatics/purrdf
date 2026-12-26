@@ -5,8 +5,8 @@
 #[path = "support/references.rs"]
 mod references;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_iri::{BaseIri, BaseOrigin, BaseScope};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

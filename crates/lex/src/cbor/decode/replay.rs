@@ -564,7 +564,7 @@ impl<R: Read + Seek + ?Sized> Read for ByteRangeReader<'_, R> {
 }
 fn native_io(error: impl Into<DecodeError>) -> io::Error {
     let error = error.into();
-    purrdf_hash::error::io_error(io::ErrorKind::InvalidData, error)
+    thin_rust_error::io_error(io::ErrorKind::InvalidData, error)
 }
 
 #[cfg(test)]

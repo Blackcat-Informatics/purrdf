@@ -47,10 +47,10 @@ use std::hint::black_box;
 use std::io::Read;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_rdf::{
     RdfDataset, SerializeGraph, parse_dataset, parse_dataset_from_reader, serialize_dataset,
 };
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

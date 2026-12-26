@@ -124,7 +124,7 @@ mod tests {
         })
         .unwrap();
         let mut context = MetricContext::new(GeographicReference::wgs84(), policy).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let refusal = reported_double(&value, &mut context);
         let allocations = window.close();
         assert!(matches!(

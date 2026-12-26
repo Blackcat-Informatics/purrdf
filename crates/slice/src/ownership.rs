@@ -159,8 +159,8 @@ pub enum EdgeKind {
     Generated,
 }
 
-impl purrdf_hash::error::StructuredError for EdgeKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EdgeKind {
+    thin_rust_error::error_visit! {
         Ontology => "slice-edge-ontology" {},
         Shape => "slice-edge-shape" {},
         Mapping => "slice-edge-mapping" {},
@@ -287,17 +287,17 @@ pub enum OwnershipDiagnostic {
     },
 }
 
-impl purrdf_hash::error::StructuredError for OwnershipDiagnostic {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for OwnershipDiagnostic {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         match self {
             Self::Conflict { term, claimants } => {
                 visitor.variant("slice-ownership-conflict");
-                visitor.value(Some("term"), ErrorValue::Iri(term.as_str()));
+                visitor.value(Some("term"), ErrorValue::Identifier(term.as_str()));
                 visit_list(
                     visitor,
                     Some("claimants"),
-                    claimants.iter().map(|iri| ErrorValue::Iri(iri)),
+                    claimants.iter().map(|iri| ErrorValue::Identifier(iri)),
                 );
             }
             Self::Mismatch {
@@ -306,9 +306,9 @@ impl purrdf_hash::error::StructuredError for OwnershipDiagnostic {
                 physical,
             } => {
                 visitor.variant("slice-ownership-mismatch");
-                visitor.value(Some("term"), ErrorValue::Iri(term.as_str()));
-                visitor.value(Some("declared"), ErrorValue::Iri(declared));
-                visitor.value(Some("physical"), ErrorValue::Iri(physical));
+                visitor.value(Some("term"), ErrorValue::Identifier(term.as_str()));
+                visitor.value(Some("declared"), ErrorValue::Identifier(declared));
+                visitor.value(Some("physical"), ErrorValue::Identifier(physical));
             }
             Self::UndeclaredDependency {
                 from_slice,
@@ -316,8 +316,8 @@ impl purrdf_hash::error::StructuredError for OwnershipDiagnostic {
                 edge_kind,
             } => {
                 visitor.variant("slice-ownership-undeclared-dependency");
-                visitor.value(Some("from_slice"), ErrorValue::Iri(from_slice));
-                visitor.value(Some("to_slice"), ErrorValue::Iri(to_slice));
+                visitor.value(Some("from_slice"), ErrorValue::Identifier(from_slice));
+                visitor.value(Some("to_slice"), ErrorValue::Identifier(to_slice));
                 visitor.value(Some("edge_kind"), ErrorValue::Record(edge_kind));
             }
             Self::StaleDependency {
@@ -325,12 +325,12 @@ impl purrdf_hash::error::StructuredError for OwnershipDiagnostic {
                 to_slice,
             } => {
                 visitor.variant("slice-ownership-stale-dependency");
-                visitor.value(Some("from_slice"), ErrorValue::Iri(from_slice));
-                visitor.value(Some("to_slice"), ErrorValue::Iri(to_slice));
+                visitor.value(Some("from_slice"), ErrorValue::Identifier(from_slice));
+                visitor.value(Some("to_slice"), ErrorValue::Identifier(to_slice));
             }
             Self::Unowned { term } => {
                 visitor.variant("slice-ownership-unowned");
-                visitor.value(Some("term"), ErrorValue::Iri(term.as_str()));
+                visitor.value(Some("term"), ErrorValue::Identifier(term.as_str()));
             }
             Self::UnparseableQuery {
                 slice,
@@ -338,7 +338,7 @@ impl purrdf_hash::error::StructuredError for OwnershipDiagnostic {
                 cause,
             } => {
                 visitor.variant("slice-ownership-unparseable-query");
-                visitor.value(Some("slice"), ErrorValue::Iri(slice));
+                visitor.value(Some("slice"), ErrorValue::Identifier(slice));
                 visitor.value(Some("logical_path"), ErrorValue::Text(logical_path));
                 visitor.value(Some("cause"), ErrorValue::Cause(cause));
             }

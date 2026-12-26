@@ -25,10 +25,10 @@ impl core::fmt::Display for QueryArtifactError {
     }
 }
 
-purrdf_hash::error_sources!(QueryArtifactError, Utf8, Sparql);
+thin_rust_error::error_sources!(QueryArtifactError, Utf8, Sparql);
 
-impl purrdf_hash::error::StructuredError for QueryArtifactError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for QueryArtifactError {
+    thin_rust_error::error_visit! {
         Utf8(cause) => "slice-query-utf8" { "cause" => Cause(cause) },
         Sparql(cause) => "slice-query-sparql" { "cause" => Cause(cause) },
     }

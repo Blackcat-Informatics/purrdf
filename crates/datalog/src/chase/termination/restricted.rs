@@ -738,8 +738,8 @@ fn refused<A: Admission + ?Sized>(
     }
 }
 
-impl purrdf_hash::error::StructuredError for FrozenError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FrozenError {
+    thin_rust_error::error_visit! {
         ForeignTerm => "frozen-foreign-term" {},
         LexicalAccess => "frozen-lexical-access" {},
     }

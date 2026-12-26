@@ -355,8 +355,8 @@ pub(crate) fn model_spans<'d>(document: &Document<'d>) -> Vec<VerbatimSpan<'d>> 
     spans
 }
 
-impl purrdf_hash::error::StructuredError for DecodeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DecodeError {
+    thin_rust_error::error_visit! {
         MissingDocumentFact { predicate } => "markdown-missing-document-fact" {
             "predicate" => Code(predicate),
         },
@@ -364,12 +364,12 @@ impl purrdf_hash::error::StructuredError for DecodeError {
             "stated" => Text(stated),
         },
         IncompleteSpan { subject, missing } => "markdown-incomplete-span" {
-            "subject" => Iri(subject),
+            "subject" => Identifier(subject),
             "missing" => Code(missing),
         },
         UnknownContinuedPiece { subject, piece } => "markdown-unknown-continued-piece" {
-            "subject" => Iri(subject),
-            "piece" => Iri(piece),
+            "subject" => Identifier(subject),
+            "piece" => Identifier(piece),
         },
         Reconstruct(cause) => "markdown-reconstruct" { "cause" => Cause(cause) },
     }

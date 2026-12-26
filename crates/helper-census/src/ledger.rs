@@ -47,6 +47,8 @@ pub(crate) struct Job {
     pub(crate) id: String,
     /// The single implementation, `crate::path::item`.
     pub(crate) home: String,
+    /// The foundation package that holds the home, when no workspace crate does.
+    pub(crate) home_package: Option<String>,
     /// Further public entry points of the same implementation.
     pub(crate) entry_points: Vec<String>,
     pub(crate) vectors: Vec<String>,
@@ -127,10 +129,11 @@ impl Ledger {
     }
 }
 
-const JOB_KEYS: [&str; 13] = [
+const JOB_KEYS: [&str; 14] = [
     "id",
     "summary",
     "home",
+    "home_package",
     "entry_points",
     "spec",
     "vectors",
@@ -142,7 +145,7 @@ const JOB_KEYS: [&str; 13] = [
     "variant",
     "capacity_proof",
 ];
-const JOB_OPTIONAL: [&str; 2] = ["variant", "capacity_proof"];
+const JOB_OPTIONAL: [&str; 3] = ["home_package", "variant", "capacity_proof"];
 const FORBIDDEN_KEYS: [&str; 3] = ["constants", "fingerprints", "names"];
 const DISTINCT_KEYS: [&str; 5] = ["members", "kind", "criterion", "anchor", "reason"];
 const VARIANT_KEYS: [&str; 6] = [
@@ -331,8 +334,21 @@ fn job(row: &BTreeMap<String, Value>) -> Result<Job, String> {
             );
         }
     };
+    let home = string(row, "home")?;
+    let home_package = row
+        .get("home_package")
+        .map(|_| string(row, "home_package"))
+        .transpose()?;
+    if let Some(package) = &home_package
+        && !in_package(&home, package)
+    {
+        return Err(format!(
+            "job `{id}`: home `{home}` is not a path into home_package `{package}`"
+        ));
+    }
     Ok(Job {
-        home: string(row, "home")?,
+        home,
+        home_package,
         entry_points: strings(row, "entry_points")?,
         vectors: strings(row, "vectors")?,
         benches: strings(row, "bench")?,
@@ -344,6 +360,12 @@ fn job(row: &BTreeMap<String, Value>) -> Result<Job, String> {
         capacity_proofs,
         id,
     })
+}
+
+/// Whether `path` names an item of `package`'s library.
+pub(crate) fn in_package(path: &str, package: &str) -> bool {
+    path.split_once("::")
+        .is_some_and(|(library, item)| !item.is_empty() && library == package.replace('-', "_"))
 }
 
 fn forbidden_table(table: &BTreeMap<String, Value>) -> Result<Forbidden, String> {
@@ -426,6 +448,7 @@ fn variant(table: &BTreeMap<String, Value>) -> Result<Variant, String> {
 #[cfg(test)]
 mod tests {
     use super::parse;
+    use crate::source::{Memory, Workspace};
 
     const ROW: &str = "[[job]]\nid = \"j\"\nsummary = \"s\"\nhome = \"c::f\"\nentry_points = []\nspec = \"x\"\nvectors = []\nbench = []\nsites = []\nreplaces_external = []\nenforced = true\n[job.forbidden]\nconstants = [\"0xcbf2_9ce4_8422_2325\"]\nfingerprints = [\"table:hex-lower\"]\nnames = ['^f$']\n";
 
@@ -443,6 +466,38 @@ mod tests {
         assert!(parse(&missing).unwrap_err().contains("enforced"));
         let unknown = ROW.replace("enforced = true\n", "enforced = true\nenforcd = true\n");
         assert!(parse(&unknown).unwrap_err().contains("enforcd"));
+    }
+
+    #[test]
+    fn a_foundation_home_is_a_path_into_its_package() {
+        let row = |home: &str| {
+            ROW.replace(
+                "home = \"c::f\"",
+                &format!("home = \"{home}\"\nhome_package = \"a-b\""),
+            )
+        };
+        let ledger = parse(&row("a_b::f")).expect("a foundation home");
+        let job = ledger.job("j").expect("the row");
+        assert_eq!(job.home_package.as_deref(), Some("a-b"));
+        for other in ["c::f", "a_b::", "a_b"] {
+            assert!(parse(&row(other)).unwrap_err().contains("home_package"));
+        }
+
+        let workspace = |text: &str| {
+            let files = [
+                ("crates/c/Cargo.toml", "[package]\nname=\"c\"\n"),
+                ("crates/c/src/lib.rs", text),
+            ];
+            Workspace::walk(&Memory {
+                files: files
+                    .map(|(path, text)| (path.to_owned(), text.to_owned()))
+                    .into(),
+            })
+            .expect("fixture inventory")
+        };
+        let named = |text: &str| crate::census::reaches(job, &workspace(text), "a_b::f");
+        assert!(named("use a_b::f;\n"));
+        assert!(!named("use a_b::g;\n"));
     }
 
     const DISTINCT: &str = "[[distinct]]\nmembers = [\"c::g\", \"c::f\"]\nkind = \"KIND\"\ncriterion = \"b\"\nanchor = \"c::f\"\nreason = \"r\"\n";

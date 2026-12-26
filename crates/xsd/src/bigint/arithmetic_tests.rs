@@ -68,7 +68,7 @@ mod tests {
             divisor.limb_len() as u64,
         )
         .unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let (quotient, remainder) = dividend.div_rem(&divisor).unwrap();
         let measurement = window.close();
         assert_eq!(quotient, divisor);
@@ -108,7 +108,7 @@ mod tests {
                     } else {
                         divisor.clone()
                     };
-                    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                     let (quotient, remainder) = signed_dividend
                         .div_rem(&signed_divisor)
                         .expect("nonzero divisor");
@@ -157,7 +157,7 @@ mod tests {
 
             let capacity = dividend.limb_len() + 256;
             let scratch = LimbScratch::new(128, capacity).expect("admitted recursive destinations");
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let actual = dividend
                 .div_rem_in(&divisor, &scratch)
                 .expect("recursive division fits the admitted arena")
@@ -180,7 +180,7 @@ mod tests {
             );
 
             let insufficient = LimbScratch::new(3, capacity).expect("ordinary division arena");
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let refusal = dividend.div_rem_in(&divisor, &insufficient);
             assert_eq!(
                 window.close().allocations,
@@ -209,7 +209,7 @@ mod tests {
             .expect("addressable deep normalization layout");
             let cost =
                 crate::exact::cost::div(dividend.limb_len() as u64, divisor.limb_len() as u64);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let actual = dividend.div_rem(&divisor).expect("nonzero divisor");
             let measurement = window.close();
             assert!(
@@ -231,7 +231,7 @@ mod tests {
         let layout = value.decimal_render_layout(0).expect("addressable layout");
         let capacity = value.limb_len().max(layout.group_capacity());
         let scratch = LimbScratch::new(2, capacity).expect("two admitted destinations");
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let prepared = value
             .prepare_decimal_digits_in(&scratch)
             .expect("one quotient and one group destination");
@@ -250,7 +250,7 @@ mod tests {
         );
 
         let one = LimbScratch::new(1, capacity).expect("one admitted destination");
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         assert_eq!(
             value.prepare_decimal_digits_in(&one).unwrap_err(),
             LimbScratchError::Exhausted { destinations: 1 }
@@ -258,12 +258,12 @@ mod tests {
         assert_eq!(window.close().allocations, 0);
         assert_eq!(one.available(), 1, "refusal returns the group destination");
 
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let prepared = value.prepare_decimal_digits().expect("native rendering");
         assert_eq!(window.close().allocations, 2, "one group and one quotient");
         assert_eq!(prepared.to_string(), digits);
 
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let lexical = value.to_string();
         let rendered = window.close();
         assert_eq!(lexical, digits);
@@ -287,7 +287,7 @@ mod tests {
                 ),
             ] {
                 let layout = value.decimal_render_layout(0).unwrap();
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let prepared = value.prepare_decimal_digits().unwrap();
                 let measured = window.close();
                 assert_eq!(prepared.to_string(), expected, "{groups} groups");
@@ -309,7 +309,7 @@ mod tests {
         let layout = value.decimal_render_layout(0).unwrap();
         let capacity = value.limb_len() * 2 + 128;
         let scratch = LimbScratch::new(128, capacity).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let prepared = value.prepare_decimal_digits_in(&scratch).unwrap();
         assert_eq!(scratch.available(), 127);
         drop(prepared);
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(window.close().allocations, 0);
 
         let one = LimbScratch::new(1, capacity).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         assert!(matches!(
             value.prepare_decimal_digits_in(&one),
             Err(LimbScratchError::Exhausted { .. })
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(window.close().allocations, 0);
 
         let narrow = LimbScratch::new(128, layout.group_capacity() - 1).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         assert!(matches!(
             value.prepare_decimal_digits_in(&narrow),
             Err(LimbScratchError::Capacity { .. })

@@ -227,7 +227,7 @@ pub enum ValidationError {
     /// Checked native storage refusal.
     Storage(StorageError),
 }
-purrdf_lex::variant_from!(ValidationError { Storage(StorageError) });
+thin_rust_error::variant_from!(ValidationError { Storage(StorageError) });
 impl From<crate::scope::ScopeValidationError> for ValidationError {
     fn from(error: crate::scope::ScopeValidationError) -> Self {
         match error {
@@ -236,7 +236,7 @@ impl From<crate::scope::ScopeValidationError> for ValidationError {
         }
     }
 }
-purrdf_lex::variant_from!(ValidationError { Scope(crate::scope::ScopeError) });
+thin_rust_error::variant_from!(ValidationError { Scope(crate::scope::ScopeError) });
 impl core::fmt::Display for ValidationError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -917,8 +917,8 @@ fn check_path<S: Admission + ?Sized>(
     Ok(())
 }
 
-impl purrdf_hash::error::StructuredError for ValidationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ValidationError {
+    thin_rust_error::error_visit! {
         Invalid(message) => "algebra-invalid" { "message" => Text(message) },
         Iri(cause) => "algebra-iri" { "cause" => Cause(&**cause) },
         Scope(cause) => "algebra-scope" { "cause" => Cause(cause) },

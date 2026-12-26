@@ -13,7 +13,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use purrdf_alloc_probe::{Measurement, WholeProcessWindow};
+use thin_rust_alloc_probe::{Measurement, WholeProcessWindow};
 
 /// Serializes tests that share process-global evaluation counters.
 ///

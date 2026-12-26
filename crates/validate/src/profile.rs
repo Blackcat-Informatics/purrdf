@@ -374,8 +374,8 @@ impl std::error::Error for ProfileRefusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProfileRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProfileRefusal {
+    thin_rust_error::error_visit! {
         UnknownProfile { id } => "profile-unknown" { "id" => Text(id) },
         UnsupportedVersion { id, requested } => "profile-unsupported-version" {
             "id" => Code(id), "requested" => Signed(i128::from(*requested)),

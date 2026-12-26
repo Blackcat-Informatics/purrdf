@@ -290,7 +290,7 @@ fn inventory(directory: &Path, expected: &BTreeSet<String>) -> Result<(), String
 pub fn write_acceptance(path: &Path, acceptance: &Acceptance) -> std::io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let json = purrdf_model::json::record_string(acceptance)
-        .map_err(|error| purrdf_hash::error::io_error(std::io::ErrorKind::Other, error))?;
+        .map_err(|error| thin_rust_error::io_error(std::io::ErrorKind::Other, error))?;
     file.write_all(json.as_bytes())
         .and_then(|()| file.write_all(b"\n"))
         .and_then(|()| file.flush())

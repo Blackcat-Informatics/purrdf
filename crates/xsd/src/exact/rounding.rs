@@ -189,8 +189,8 @@ pub struct DivisionPolicyError {
     text: String,
 }
 
-impl purrdf_hash::error::StructuredError for DivisionPolicyError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DivisionPolicyError {
+    thin_rust_error::error_visit! {
         @record self { text } => "division-policy-invalid" { "text" => Text(&self.text) }
     }
 }

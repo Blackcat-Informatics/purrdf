@@ -186,8 +186,8 @@ pub enum DecimalTextError {
     Storage(purrdf_lex::allocation::StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for DecimalTextError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DecimalTextError {
+    thin_rust_error::error_visit! {
         Numeric(error) => "decimal-text-numeric" { "cause" => Cause(error) },
         Storage(error) => "decimal-text-storage" { "cause" => Cause(error) },
     }
@@ -204,7 +204,7 @@ impl fmt::Display for DecimalTextError {
 
 impl std::error::Error for DecimalTextError {}
 
-purrdf_lex::variant_from!(DecimalTextError {
+thin_rust_error::variant_from!(DecimalTextError {
     Storage(purrdf_lex::allocation::StorageError),
     Numeric(crate::bigint::LimbScratchError),
 });
@@ -282,8 +282,8 @@ pub struct Decimal {
     scale: u32,
 }
 
-impl purrdf_hash::error::StructuredError for Decimal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Decimal {
+    thin_rust_error::error_visit! {
         @record self { unscaled, scale } => "xsd-exact-decimal" {
             "unscaled" => Record(&self.unscaled), "scale" => Unsigned(u128::from(self.scale)),
         }

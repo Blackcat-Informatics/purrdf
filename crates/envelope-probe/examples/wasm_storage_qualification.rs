@@ -8,12 +8,12 @@
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{
     DatasetView, SegmentedBytes, SegmentedError, SegmentedReadLimits, SegmentedReceipt,
     SegmentedReceiptAuthority, SegmentedSession, TermValue,
 };
 use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use wasm_bindgen::prelude::*;
 
 #[global_allocator]

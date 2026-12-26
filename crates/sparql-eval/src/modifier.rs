@@ -7687,7 +7687,7 @@ mod tests {
                             .parse_query(&format!("{text} LIMIT {limit} OFFSET {offset}"))
                             .unwrap();
                         let mut context = EvalCtx::new(dataset.as_ref());
-                        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                         let result = eval(limited.pattern(), &mut context).unwrap();
                         let resources = window.close();
                         let work = ORDER_WINDOW_WORK.with(|work| work.replace((0, 0, 0)));
@@ -8014,7 +8014,7 @@ mod tests {
             let mut random = purrdf_testkit::rng::SplitMix64::new(0x5757_1200);
             let keys: Vec<_> = (0..count).map(|_| random.below_usize(97)).collect();
             let comparisons = std::cell::Cell::new(0usize);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let reference = order_permutation(count, &workspace, |left, right| {
                 comparisons.set(comparisons.get() + 1);
                 Ok(keys[left].cmp(&keys[right]))
@@ -8035,7 +8035,7 @@ mod tests {
                 (0, count),
             ] {
                 comparisons.set(0);
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let heap =
                     owners::window_permutation(count, skip..keep, &workspace, |left, right| {
                         comparisons.set(comparisons.get() + 1);
@@ -8055,7 +8055,7 @@ mod tests {
                 drop(heap);
 
                 comparisons.set(0);
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let partition =
                     owners::window_partition(count, skip..keep, &workspace, |left, right| {
                         comparisons.set(comparisons.get() + 1);
@@ -8227,7 +8227,7 @@ mod tests {
             rows
         };
         drop(run());
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let answer = run();
         let stats = window.close();
         eprintln!("count bound and distinct {stats:?}");

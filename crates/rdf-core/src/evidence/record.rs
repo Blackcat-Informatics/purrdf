@@ -24,15 +24,15 @@ pub enum EvidenceRecordError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for EvidenceRecordError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EvidenceRecordError {
+    thin_rust_error::error_visit! {
         Standpoint(cause) => "evidence-record-standpoint" { "cause" => Cause(cause) },
         ConflictingAggregateBound(column) => "evidence-record-conflicting-bound" { "column" => Record(column) },
         Storage(cause) => "evidence-record-storage" { "cause" => Cause(cause) },
     }
 }
 
-purrdf_lex::variant_from!(EvidenceRecordError { Storage(StorageError) });
+thin_rust_error::variant_from!(EvidenceRecordError { Storage(StorageError) });
 
 impl core::fmt::Display for EvidenceRecordError {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

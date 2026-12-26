@@ -9,9 +9,9 @@ use purrdf_core::{
     collections::{ListVocab, try_build_rdf_list},
     ir::NativeBuildError,
 };
-use purrdf_hash::error::StructuredError;
 use purrdf_iri::vocab::rdf;
 use purrdf_lex::allocation::Resident;
+use thin_rust_error::StructuredError;
 
 use super::{
     Cardinality, Fault, Field, FieldFault, Mapping, ReadError, ResourceModel, ResourceRef,
@@ -64,8 +64,8 @@ pub enum EditError {
     Claim(&'static str),
 }
 
-purrdf_lex::variant_from!(EditError { Resource(Fault), Native(NativeBuildError) });
-purrdf_hash::error_sources!(EditError, Resource, Native);
+thin_rust_error::variant_from!(EditError { Resource(Fault), Native(NativeBuildError) });
+thin_rust_error::error_sources!(EditError, Resource, Native);
 
 impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -81,7 +81,7 @@ impl fmt::Display for EditError {
 }
 
 impl StructuredError for EditError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Resource(cause) => "rdf-resource-edit" { "cause" => Cause(cause) },
         Native(cause) => "rdf-resource-edit-native" { "cause" => Cause(cause) },
         ResourceMissing => "rdf-resource-edit-resource-missing" {},

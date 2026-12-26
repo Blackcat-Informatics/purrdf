@@ -19,6 +19,7 @@ workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 # The engine under test + its algebra front-end.
 purrdf-sparql-eval = { workspace = true }
 purrdf-sparql-algebra = { workspace = true }
@@ -53,7 +54,7 @@ purrdf-validate = { workspace = true }
 purrdf-lex = { workspace = true }
 
 [dev-dependencies]
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 # Runs the deep-structure tests on a stack of a stated size: a fresh thread
 # natively, the running stack under a fresh floor on wasm32.
 purrdf-stack = { workspace = true }

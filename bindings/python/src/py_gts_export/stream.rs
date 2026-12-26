@@ -43,7 +43,7 @@ impl purrdf::GtsBlobStager for Stager {
     fn scratch(&mut self) -> io::Result<Box<dyn purrdf_lex::cbor::ReplayStorage>> {
         let handle = self
             .begin()
-            .map_err(|cause| purrdf_lex::error::io_error(io::ErrorKind::Other, cause))?;
+            .map_err(|cause| thin_rust_error::io_error(io::ErrorKind::Other, cause))?;
         Ok(Box::new(Scratch {
             reader: PayloadReader {
                 read: Arc::clone(&self.read),

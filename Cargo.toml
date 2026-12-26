@@ -6,8 +6,6 @@ resolver = "2"
 members = [
     "bindings/python",
     "crates/aes",
-    "crates/args",
-    "crates/alloc-probe",
     "crates/bench",
     "crates/capnp",
     "crates/cdt",
@@ -94,8 +92,6 @@ purrdf-rs = { package = "purrdf", path = "crates/purrdf", version = "5.1.3" }
 # Published development instruments keep explicit versions so registry packages
 # retain their dev-dependencies and publication can verify the complete graph.
 purrdf-aes = { path = "crates/aes", version = "5.1.3" }
-purrdf-args = { path = "crates/args" }
-purrdf-alloc-probe = { path = "crates/alloc-probe", version = "5.1.3" }
 purrdf-cdt = { path = "crates/cdt", version = "5.1.3" }
 purrdf-columnar = { path = "crates/columnar", version = "5.1.3" }
 purrdf-conformance-kit = { path = "crates/conformance-kit", version = "5.1.3" }
@@ -130,7 +126,7 @@ purrdf-slice = { path = "crates/slice", version = "5.1.3" }
 purrdf-sparql-algebra = { path = "crates/sparql-algebra", version = "5.1.3" }
 purrdf-sparql-eval = { path = "crates/sparql-eval", version = "5.1.3" }
 purrdf-sparql-results = { path = "crates/sparql-results", version = "5.1.3" }
-# Shared published test support depends on the zero-dependency hash root.
+# Shared published test support depends on the hash root.
 # Hash vector suites remain in hash-conformance to keep that graph acyclic.
 purrdf-testkit = { path = "crates/testkit", version = "5.1.3" }
 purrdf-stack = { path = "crates/stack", version = "5.1.3" }
@@ -140,6 +136,17 @@ purrdf-xsd = { path = "crates/xsd", version = "5.1.3" }
 purrdf-zstd = { path = "crates/zstd", version = "5.1.3" }
 
 # --- external crates ---
+# The thin-rust foundation crates. `thin-rust-error` has no dependency, and
+# `thin-rust-args` depends on `thin-rust-error` alone.
+# `thin-rust-error` is the borrowed error inspection every structured error
+# implements, with `error_visit!`, `error_sources!` and `variant_from!`. Its
+# default feature `std` adds the implementations for `String`, `std::io::Error`
+# and the other standard-library types, and `io_error`. A crate that is `no_std`
+# itself takes it without that feature unless it uses that part.
+thin-rust-args = "0.1.0"
+thin-rust-error = { version = "0.1.0", default-features = false }
+# The counting allocator and measurement windows of tests, benches and examples.
+thin-rust-alloc-probe = "0.1.0"
 # The structural source censuses (the rdf and shapes census tests and the
 # unpublished helper-census binary); both already occur in the resolved graph.
 # `span-locations` gives the helper census line numbers and the byte ranges it

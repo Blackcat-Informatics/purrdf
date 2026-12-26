@@ -4,8 +4,8 @@
 //! Work and allocation observations through the resident production entry.
 
 use super::*;
-use purrdf_alloc_probe::{CurrentThreadWindow, Measurement};
 use std::cell::Cell;
+use thin_rust_alloc_probe::{CurrentThreadWindow, Measurement};
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Work {

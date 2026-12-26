@@ -172,10 +172,10 @@ impl<E: std::error::Error + 'static, V: fmt::Debug> std::error::Error for Datase
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError, V: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for DatasetStateError<E, V>
+impl<E: thin_rust_error::StructuredError, V: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for DatasetStateError<E, V>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Operation(failure) => "dataset-state-operation" { "cause" => Cause(failure) },
         Read(error) => "dataset-state-read" { "cause" => Cause(error) },
         IncoherentEmbeddedBlank => "dataset-state-incoherent-blank" {},

@@ -696,7 +696,7 @@ mod tests {
                     .push_annotation_in_graph(r, p, root, Some(g))
                     .expect("named annotation");
                 let dataset = builder.freeze().expect("valid object-only nesting");
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let bytes = to_gts(&dataset, &RdfLookaside::default(), "purrdf-test")
                     .expect("deep GTS writer");
                 let allocation = window.close();

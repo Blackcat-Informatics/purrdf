@@ -18,8 +18,8 @@ pub enum UnitFactorReason {
     ConflictingRegistration,
 }
 
-impl purrdf_hash::error::StructuredError for UnitFactorReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnitFactorReason {
+    thin_rust_error::error_visit! {
         NonPositive => "unit-factor-nonpositive" {},
         OfficialMetre => "unit-factor-official-metre" {},
         ConflictingRegistration => "unit-factor-conflicting-registration" {},
@@ -41,8 +41,8 @@ pub enum ReferenceRegistrationReason {
     TransformedContext,
 }
 
-impl purrdf_hash::error::StructuredError for ReferenceRegistrationReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReferenceRegistrationReason {
+    thin_rust_error::error_visit! {
         Crs84 => "reference-registration-crs84" {},
         Epsg4326 => "reference-registration-epsg4326" {},
         ConflictingRegistration => "reference-registration-conflicting" {},
@@ -81,8 +81,8 @@ pub enum ReferenceMismatchReason {
     /// A symbolic point must use its actual target context.
     SymbolicPointContext,
 }
-impl purrdf_hash::error::StructuredError for ReferenceMismatchReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReferenceMismatchReason {
+    thin_rust_error::error_visit! {
         GeographicIndex => "reference-mismatch-geographic-index" {},
         GeographicTopology => "reference-mismatch-geographic-topology" {},
         BufferMaterialization => "reference-mismatch-buffer-materialization" {},
@@ -133,8 +133,8 @@ pub enum ImageEndpointReason {
     GeographicPreparation,
 }
 
-impl purrdf_hash::error::StructuredError for ImageEndpointReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ImageEndpointReason {
+    thin_rust_error::error_visit! {
         Chain => "image-endpoints-chain" {},
         GeographicPreparation => "image-endpoints-geographic-preparation" {},
     }
@@ -150,8 +150,8 @@ pub enum ImageTargetReason {
     /// A geographic image curve requires its actual declared target.
     CurveReference,
 }
-impl purrdf_hash::error::StructuredError for ImageTargetReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ImageTargetReason {
+    thin_rust_error::error_visit! {
         MetricUnits => "image-target-metric-units" {},
         MetricReference => "image-target-metric-reference" {},
         CurveReference => "image-target-curve-reference" {},
@@ -166,8 +166,8 @@ pub enum GeoIndexAdmissionReason {
     /// The original profile and worker use different admission policies.
     Policy,
 }
-impl purrdf_hash::error::StructuredError for GeoIndexAdmissionReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeoIndexAdmissionReason {
+    thin_rust_error::error_visit! {
         Reference => "geographic-index-admission-reference" {},
         Policy => "geographic-index-admission-policy" {},
     }
@@ -399,8 +399,8 @@ pub enum BindingConfigError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for BindingConfigError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BindingConfigError {
+    thin_rust_error::error_visit! {
         GeographicIndexAdmission { reason, target, declared, actual, expected_policy, actual_policy } => "carrier-geographic-index-admission" {
             "reason" => Record(reason), "target" => Record(target), "declared" => Record(declared), "actual" => Record(actual),
             "expected_policy" => Record(expected_policy), "actual_policy" => Record(actual_policy)
@@ -429,15 +429,15 @@ impl purrdf_hash::error::StructuredError for BindingConfigError {
             "admitted" => Record(admitted), "expected" => Record(expected)
         },
         UnitFactor { unit, actual, expected, reason } => "carrier-unit-factor" {
-            "unit" => Iri(unit), "actual" => Record(actual), "reason" => Record(reason),
+            "unit" => Identifier(unit), "actual" => Record(actual), "reason" => Record(reason),
             "expected" => Value(match expected {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         },
         EmptyMetricSources => "carrier-empty-metric-sources" {},
         AmbiguousMetricSurface { first, second } => "carrier-ambiguous-metric-surface" {
-            "first" => Iri(first), "second" => Iri(second)
+            "first" => Identifier(first), "second" => Identifier(second)
         },
         ImageEndpoints { reason, expected_source, actual_source, expected_target, actual_target } => "carrier-image-endpoints" {
             "reason" => Record(reason),
@@ -445,13 +445,13 @@ impl purrdf_hash::error::StructuredError for BindingConfigError {
             "expected_target" => Record(expected_target), "actual_target" => Record(actual_target)
         },
         ConflictingOperation { operation, first_source, first_target, first_chain, second_source, second_target, second_chain } => "carrier-conflicting-operation" {
-            "operation" => Iri(operation), "first_source" => Iri(first_source), "first_target" => Iri(first_target),
-            "first_chain" => Record(first_chain), "second_source" => Iri(second_source), "second_target" => Iri(second_target),
+            "operation" => Identifier(operation), "first_source" => Identifier(first_source), "first_target" => Identifier(first_target),
+            "first_chain" => Record(first_chain), "second_source" => Identifier(second_source), "second_target" => Identifier(second_target),
             "second_chain" => Record(second_chain)
         },
-        UnknownOperation { operation } => "carrier-unknown-operation" { "operation" => Iri(operation) },
+        UnknownOperation { operation } => "carrier-unknown-operation" { "operation" => Identifier(operation) },
         ReferenceRegistration { reference, actual, expected, reason } => "carrier-reference-registration" {
-            "reference" => Iri(reference), "actual" => Record(actual), "expected" => Record(expected), "reason" => Record(reason)
+            "reference" => Identifier(reference), "actual" => Record(actual), "expected" => Record(expected), "reason" => Record(reason)
         },
         ReferenceMismatch { reason, actual, expected } => "carrier-reference-mismatch" {
             "reason" => Record(reason), "actual" => Record(actual), "expected" => Record(expected)
@@ -465,13 +465,13 @@ impl purrdf_hash::error::StructuredError for BindingConfigError {
         },
         NonNativeReference { actual } => "carrier-nonnative-reference" { "actual" => Record(actual) },
         InvalidEndpoint { carrier, expected, actual } => "carrier-invalid-endpoint" {
-            "carrier" => Iri(carrier), "expected" => Record(expected), "actual" => Record(actual)
+            "carrier" => Identifier(carrier), "expected" => Record(expected), "actual" => Record(actual)
         },
         MultipleOperations { source, target, first, second } => "carrier-multiple-operations" {
-            "source" => Iri(source), "target" => Iri(target), "first" => Record(first), "second" => Record(second)
+            "source" => Identifier(source), "target" => Identifier(target), "first" => Record(first), "second" => Record(second)
         },
         ConflictingEndpoint { carrier, first, second } => "carrier-conflicting-endpoint" {
-            "carrier" => Iri(carrier), "first" => Record(first), "second" => Record(second)
+            "carrier" => Identifier(carrier), "first" => Record(first), "second" => Record(second)
         },
     }
 }

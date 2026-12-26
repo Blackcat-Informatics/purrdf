@@ -3,9 +3,9 @@
 
 //! Native failures from the public ordered JSON reader.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_json::{Bounds, Profile, SourceDocument, Vocabulary, analyze};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 fn source_refusals_keep_offsets_and_declared_limits() {
     let mut bounds = Bounds::standard();

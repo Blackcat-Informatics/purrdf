@@ -80,17 +80,17 @@ impl fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
-impl purrdf_hash::error::StructuredError for WireError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for WireError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("gts-v2-malformed-value");
         visitor.value(Some("reason"), ErrorValue::Code(self.reason.code()));
         visitor.value(Some("offset"), ErrorValue::ByteCount(self.offset as u128));
     }
 }
 
-impl purrdf_hash::error::StructuredError for MalformedReason {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for MalformedReason {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant(self.code());
     }
 }

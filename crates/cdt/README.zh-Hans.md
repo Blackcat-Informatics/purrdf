@@ -7,7 +7,7 @@
 
 为 PurRDF 的 RDF 1.2 查询栈提供原生 SPARQL **复合数据类型**（SEP-0009：`cdt:List` 和 `cdt:Map`）。
 
-`purrdf-cdt` 是一个**封闭的叶子 crate**：运行时仅依赖 `purrdf-events`（其中的 `TextDirection` 是唯一的 RDF 1.2 基础方向类型，`purrdf_cdt::TextDirection` 会重新导出它）、`purrdf-iri`（绝对 IRI 验证）、`purrdf-xsd`（XSD 值空间）、`purrdf-lex`（项语法以及字面量和 IRI 的规范转义器）和 `purrdf-hash`（`UCHAR` 转义所用的大写十六进制数字）。它与 `purrdf-core` 在任何方向上都没有依赖关系，因此内核以后可以依赖它而不形成循环。它使用 `#![no_std]` 加 `alloc`，与工作区中的其他发布 crate 一样可构建到 `wasm32-unknown-unknown`。
+`purrdf-cdt` 是一个**封闭的叶子 crate**：运行时仅依赖 `purrdf-events`（其中的 `TextDirection` 是唯一的 RDF 1.2 基础方向类型，`purrdf_cdt::TextDirection` 会重新导出它）、`purrdf-iri`（绝对 IRI 验证）、`purrdf-xsd`（XSD 值空间）、`purrdf-lex`（项语法以及字面量和 IRI 的规范转义器）和 `thin-rust-error`（其错误的结构化检查）。它与 `purrdf-core` 在任何方向上都没有依赖关系，因此内核以后可以依赖它而不形成循环。它使用 `#![no_std]` 加 `alloc`，与工作区中的其他发布 crate 一样可构建到 `wasm32-unknown-unknown`。
 
 提供以下能力：
 

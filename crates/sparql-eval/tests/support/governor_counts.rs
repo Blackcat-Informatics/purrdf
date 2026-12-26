@@ -5,7 +5,6 @@
 
 use std::{ffi::OsString, hint::black_box, path::Path, sync::Arc};
 
-use purrdf_alloc_probe::{Measurement, WholeProcessWindow};
 use purrdf_core::{
     GovernorEvidence, RdfDataset, SparqlEngine, SparqlRequest, SparqlResult, TermValue,
 };
@@ -16,6 +15,7 @@ use purrdf_testkit::bench::counter::{
     CountContext, CountReport, CountUnit, CounterCommand, CounterControl, collect_instructions,
     save_report,
 };
+use thin_rust_alloc_probe::{Measurement, WholeProcessWindow};
 
 use super::governor_workloads::{
     AnswerGuard, GROUPED, LOOP_QUERIES, LOOP_ROWS, SAME_TERM, loop_dataset, loop_governors,

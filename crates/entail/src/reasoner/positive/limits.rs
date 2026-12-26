@@ -47,7 +47,7 @@ pub enum PositiveWorldError<E, V> {
     },
 }
 
-purrdf_lex::variant_from!(impl<E, V> PositiveWorldError<E, V> { Entail(crate::EntailError<E>) });
+thin_rust_error::variant_from!(impl<E, V> PositiveWorldError<E, V> { Entail(crate::EntailError<E>) });
 
 impl<E: std::fmt::Display, V> std::fmt::Display for PositiveWorldError<E, V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -86,10 +86,10 @@ impl<E: std::error::Error + 'static, V: std::fmt::Debug + 'static> std::error::E
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError, V: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for PositiveWorldError<E, V>
+impl<E: thin_rust_error::StructuredError, V: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for PositiveWorldError<E, V>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Entail(error) => "positive-world-entailment" { "cause" => Cause(error) },
         State(error) => "positive-world-state" { "cause" => Cause(error) },
         Drain(failure) => "positive-world-drain" { "cause" => Cause(failure) },

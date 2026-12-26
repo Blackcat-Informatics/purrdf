@@ -12,7 +12,8 @@
 //!
 //! # A closed leaf, on purpose
 //!
-//! `purrdf-cdt` depends on exactly two crates — [`purrdf_iri`] and [`purrdf_xsd`] —
+//! `purrdf-cdt` depends on the foundation crates [`purrdf_iri`], [`purrdf_xsd`],
+//! [`purrdf_lex`], [`purrdf_events`] and [`thin_rust_error`],
 //! and on **no** part of `purrdf-core`, in either direction. That is the whole point
 //! of the shape: composite values must be reachable from the kernel, so the kernel
 //! will depend on this crate, and a dependency in the other direction would close

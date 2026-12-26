@@ -29,6 +29,7 @@ path = "src/lib.rs"
 name = "purrdf_validate"
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 # Base16 rendering and reading of the digests this crate prints and parses.
 purrdf-hash = { workspace = true }
 # SHACL validation report types (ValidationReport / ValidationResult / Severity /
@@ -77,7 +78,7 @@ purrdf-xsd = { workspace = true }
 # natively, the running stack under a fresh floor on wasm32.
 purrdf-stack = { workspace = true }
 purrdf-testkit = { workspace = true }
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 
 [[test]]
 name = "dl_proof_vectors"

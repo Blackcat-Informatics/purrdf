@@ -28,11 +28,11 @@ pub struct MetricSourceDomain {
     lower: [Rat; 2],
     upper: [Rat; 2],
 }
-impl purrdf_hash::error::StructuredError for MetricSourceDomain {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MetricSourceDomain {
+    thin_rust_error::error_visit! {
         @record self { lower, upper } => "metric-source-domain" {
-            "lower" => List(self.lower.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "upper" => List(self.upper.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value)))
+            "lower" => List(self.lower.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "upper" => List(self.upper.iter().map(|value| thin_rust_error::ErrorValue::Record(value)))
         }
     }
 }
@@ -187,8 +187,8 @@ pub struct Polynomial2dInverse {
     /// Every admissible source root is sought in this closed metre rectangle.
     pub source_domain: MetricSourceDomain,
 }
-impl purrdf_hash::error::StructuredError for Polynomial2dInverse {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Polynomial2dInverse {
+    thin_rust_error::error_visit! {
         @record self { polynomial, source_domain } => "polynomial-2d-inverse" {
             "polynomial" => Record(&self.polynomial), "source_domain" => Record(&self.source_domain)
         }
@@ -352,8 +352,8 @@ pub struct BilinearGridInverse {
     /// Explicit original source rectangle; no root outside it is admissible.
     pub source_domain: MetricSourceDomain,
 }
-impl purrdf_hash::error::StructuredError for BilinearGridInverse {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BilinearGridInverse {
+    thin_rust_error::error_visit! {
         @record self { grid, source_domain } => "bilinear-grid-inverse" {
             "grid" => Record(&self.grid), "source_domain" => Record(&self.source_domain)
         }

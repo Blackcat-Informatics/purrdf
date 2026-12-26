@@ -75,7 +75,7 @@ impl std::fmt::Display for OrgError {
     }
 }
 
-purrdf_hash::error_sources!(
+thin_rust_error::error_sources!(
     OrgError,
     patterns Self::Iri(e) => e,
     Self::Rdf(e) => e,
@@ -84,13 +84,13 @@ purrdf_hash::error_sources!(
     Self::Utf8(e) => e,
     Self::Integer(_, e) => e,
 );
-purrdf_lex::variant_from!(OrgError {
+thin_rust_error::variant_from!(OrgError {
     Iri(purrdf_core::IriError), Rdf(purrdf_core::RdfDiagnostic),
     Cover(purrdf_core::cover::ReconstructError), Storage(purrdf_lex::allocation::StorageError)
 });
 
-impl purrdf_hash::error::StructuredError for OrgError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OrgError {
+    thin_rust_error::error_visit! {
         Iri(e) => "org-iri" { "cause" => Cause(e) },
         Rdf(e) => "org-rdf" { "cause" => Cause(e) },
         Cover(e) => "org-cover" { "cause" => Cause(e) },

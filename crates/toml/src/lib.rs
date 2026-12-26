@@ -105,10 +105,10 @@ impl std::fmt::Display for TomlError {
     }
 }
 
-purrdf_hash::error_sources!(TomlError, Storage, Iri, Rdf, Cover);
+thin_rust_error::error_sources!(TomlError, Storage, Iri, Rdf, Cover);
 
-impl purrdf_hash::error::StructuredError for TomlError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TomlError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "toml-storage" { "cause" => Cause(cause) },
         Utf8 { at } => "toml-utf8" { "at" => ByteCount(*at as u128) },
         Syntax { location, expected } => "toml-syntax" {
@@ -127,7 +127,7 @@ impl purrdf_hash::error::StructuredError for TomlError {
     }
 }
 
-purrdf_lex::variant_from!(TomlError {
+thin_rust_error::variant_from!(TomlError {
     Storage(purrdf_lex::allocation::StorageError),
     Iri(purrdf_core::IriError), Rdf(purrdf_core::RdfDiagnostic),
     Cover(purrdf_core::cover::ReconstructError)

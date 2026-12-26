@@ -659,7 +659,7 @@ pub enum LexicalCause {
 }
 
 impl LexicalCause {
-    fn native(&self) -> &(dyn purrdf_hash::error::NativeError + 'static) {
+    fn native(&self) -> &(dyn thin_rust_error::NativeError + 'static) {
         match self {
             Self::Float(error) => error,
             Self::Hex(error) => error,
@@ -667,8 +667,8 @@ impl LexicalCause {
     }
 }
 
-impl purrdf_hash::error::StructuredError for LexicalCause {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+impl thin_rust_error::StructuredError for LexicalCause {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
         self.native().visit(visitor);
     }
 }
@@ -738,16 +738,16 @@ pub enum XsdError {
     Storage(crate::bigint::LimbScratchError),
 }
 
-impl purrdf_hash::error::StructuredError for XsdError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XsdError {
+    thin_rust_error::error_visit! {
         InvalidLexical { datatype, lexical, reason, cause } => "xsd-invalid-lexical" {
-            "datatype" => Iri(datatype.iri()), "lexical" => Text(lexical), "reason" => Text(reason),
-            "cause" => Value(cause.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+            "datatype" => Identifier(datatype.iri()), "lexical" => Text(lexical), "reason" => Text(reason),
+            "cause" => Value(cause.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause))),
         },
         OutOfRange { datatype, lexical, reason } => "xsd-out-of-range" {
-            "datatype" => Iri(datatype.iri()), "lexical" => Text(lexical), "reason" => Text(reason),
+            "datatype" => Identifier(datatype.iri()), "lexical" => Text(lexical), "reason" => Text(reason),
         },
-        DivisionByZero { datatype } => "xsd-division-by-zero" { "datatype" => Iri(datatype.iri()) },
+        DivisionByZero { datatype } => "xsd-division-by-zero" { "datatype" => Identifier(datatype.iri()) },
         TypeMismatch { reason } => "xsd-type-mismatch" { "reason" => Text(reason) },
         Indeterminate { reason } => "xsd-indeterminate" { "reason" => Text(reason) },
         Exact(error) => "xsd-exact" { "cause" => Cause(error) },
@@ -1037,7 +1037,7 @@ impl std::fmt::Display for XsdError {
     }
 }
 
-purrdf_hash::error_sources!(XsdError, patterns
+thin_rust_error::error_sources!(XsdError, patterns
     Self::InvalidLexical { cause: Some(cause), .. } => cause.native(),
     Self::Exact(cause) => cause,
     Self::Storage(cause) => cause,

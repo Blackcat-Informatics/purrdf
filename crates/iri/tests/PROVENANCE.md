@@ -5,8 +5,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 # Provenance of the `purrdf-iri` conformance vectors
 
-`purrdf-iri` takes **no third-party dependency** — its one runtime dependency is
-the zero-dependency `purrdf-lex` (enforced by `make rdf-core-hygiene`).
+`purrdf-iri` takes **no third-party dependency** — its runtime dependencies
+are the first-party `purrdf-lex` and `thin-rust-error` (enforced by
+`make rdf-core-hygiene`).
 It therefore cannot pull a test harness, parse Turtle/JSON manifests, or fetch a
 suite at test time — every conformance vector is **committed inline** and
 deterministic. This document is the single auditable record of where those
@@ -59,7 +60,7 @@ normative examples (the base, each reference, and each expected target are the
 RFC's own strings). The `w3c_iri.rs` positive/negative strings are the RFCs' own
 example IRIs plus the character classes their grammars mandate; they are faithful
 to the normative text rather than fetched from a git suite, because (a) the crate
-is zero-dependency and (b) no standalone W3C IRI manifest exists to vendor. Any
+has no third-party dependency and (b) no standalone W3C IRI manifest exists to vendor. Any
 future divergence from these normative tables is a real bug, not a skip.
 
 ## The language-tag differential table: oracle, not source

@@ -13,10 +13,9 @@
 
 use std::fmt;
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, NativeError, StructuredError};
 use purrdf_lex::allocation::{Memory, Resident};
+use thin_rust_error::{ErrorValue, ErrorVisitor, NativeError, StructuredError};
 
-pub use purrdf_hash::error;
 pub use purrdf_lex::allocation::StorageError;
 /// Generate the public encode, decode and description traits.
 ///
@@ -331,7 +330,7 @@ enum Detail {
 }
 
 impl StructuredError for Detail {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Float32(bits) => "model-nonfinite-f32" { "value" => Value(ErrorValue::Float32Bits(*bits)) },
         Float64(bits) => "model-nonfinite-f64" { "value" => Value(ErrorValue::Float64Bits(*bits)) },
         Excess{declared}=>"model-excess-members"{"declared"=>Unsigned(*declared as u128),"minimum"=>Unsigned(*declared as u128 + 1)},
@@ -614,7 +613,7 @@ impl fmt::Display for SinkCount {
 }
 impl std::error::Error for SinkCount {}
 impl StructuredError for SinkCount {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { offered, accepted } => "model-sink-count" {
             "offered" => ByteCount(self.offered as u128), "accepted" => ByteCount(self.accepted as u128)
         }
@@ -656,7 +655,7 @@ fn invalid_count(offered: usize, accepted: usize) -> std::io::Error {
     } else {
         std::io::ErrorKind::InvalidData
     };
-    error::io_error(kind, SinkCount { offered, accepted })
+    thin_rust_error::io_error(kind, SinkCount { offered, accepted })
 }
 
 #[inline]

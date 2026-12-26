@@ -266,7 +266,7 @@ mod tests {
     fn selected_products_fit_admission_and_return_supplied_storage() {
         use crate::bigint::LimbScratch;
         use crate::exact::cost::{IntegerOperation, integer_operation_layout};
-        use purrdf_alloc_probe::CurrentThreadWindow;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
 
         for limbs in [THRESHOLD - 1, THRESHOLD, THRESHOLD + 1] {
             let bits = u32::try_from(limbs * 64).unwrap();

@@ -33,8 +33,8 @@ pub struct FnoRejectedCatalog {
     /// Original semantic reason and operands.
     pub reason: FnoAdmissionReason,
 }
-impl purrdf_hash::error::StructuredError for FnoRejectedCatalog {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FnoRejectedCatalog {
+    thin_rust_error::error_visit! {
         @record self {input,reason} => "fno-admission" {
             "input"=>Record(&self.input),"reason"=>Cause(&self.reason),
         }
@@ -96,30 +96,30 @@ pub enum FnoAdmissionReason {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FnoAdmissionReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FnoAdmissionReason {
+    thin_rust_error::error_visit! {
         Iri { subject, predicate, value, cause } => "fno-iri" {
-            "subject" => Term(subject), "predicate" => Iri(predicate),
+            "subject" => Record(subject), "predicate" => Identifier(predicate),
             "value" => Text(value), "cause" => Cause(cause),
         },
         ExpectedLiteral { subject, predicate, value } => "fno-expected-literal" {
-            "subject" => Term(subject), "predicate" => Iri(predicate), "value" => Term(value),
+            "subject" => Record(subject), "predicate" => Identifier(predicate), "value" => Record(value),
         },
         Literal { subject, predicate, cause } => "fno-literal" {
-            "subject" => Term(subject), "predicate" => Iri(predicate), "cause" => Cause(cause),
+            "subject" => Record(subject), "predicate" => Identifier(predicate), "cause" => Cause(cause),
         },
-        ConflictingNode { subject } => "fno-conflicting-node" { "subject" => Term(subject) },
+        ConflictingNode { subject } => "fno-conflicting-node" { "subject" => Record(subject) },
         Reference { subject, predicate, target } => "fno-reference" {
-            "subject" => Term(subject), "predicate" => Iri(predicate), "target" => Iri(target),
+            "subject" => Record(subject), "predicate" => Identifier(predicate), "target" => Identifier(target),
         },
     }
 }
 
-impl purrdf_hash::error::StructuredError for FnoAdmissionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FnoAdmissionError {
+    thin_rust_error::error_visit! {
         @record self { input, reason } => "fno-admission" {
             "input" => Record(&self.input), "reason" => Cause(match self.reason {
-                super::FnoConstructionFailure::Semantic(ref reason) => &**reason as &dyn purrdf_hash::error::StructuredError,
+                super::FnoConstructionFailure::Semantic(ref reason) => &**reason as &dyn thin_rust_error::StructuredError,
                 super::FnoConstructionFailure::Storage(ref cause) => cause,
                 super::FnoConstructionFailure::Source(never)=>match never {},
             }),

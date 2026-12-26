@@ -36,10 +36,10 @@ pub enum RowIndexError {
     Storage(StorageError),
 }
 
-purrdf_lex::variant_from!(RowIndexError { Storage(StorageError) });
+thin_rust_error::variant_from!(RowIndexError { Storage(StorageError) });
 
-impl purrdf_hash::error::StructuredError for RowIndexError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RowIndexError {
+    thin_rust_error::error_visit! {
         ColumnOutOfBounds { column, width } => "datalog-row-index-column" { "column" => Unsigned(*column as u128), "width" => Unsigned(*width as u128) },
         DuplicateColumn { column } => "datalog-row-index-duplicate" { "column" => Unsigned(*column as u128) },
         PrefixTooLong { provided, indexed } => "datalog-row-index-prefix" { "provided" => Unsigned(*provided as u128), "indexed" => Unsigned(*indexed as u128) },
@@ -68,7 +68,7 @@ impl fmt::Display for RowIndexError {
     }
 }
 
-purrdf_hash::error_sources!(RowIndexError, Storage);
+thin_rust_error::error_sources!(RowIndexError, Storage);
 
 /// Sort original row positions by the requested integer columns. Equal keys keep
 /// insertion order through an explicit position tie-break, even for an empty key.

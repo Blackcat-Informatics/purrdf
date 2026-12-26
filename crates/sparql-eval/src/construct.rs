@@ -596,9 +596,9 @@ enum GraphConstructionError {
     Storage(purrdf_lex::allocation::StorageError),
     Build(purrdf_core::NativeBuildError),
 }
-purrdf_lex::variant_from!(GraphConstructionError { Evaluation(EvalError) });
-purrdf_lex::variant_from!(GraphConstructionError { Storage(purrdf_lex::allocation::StorageError) });
-purrdf_lex::variant_from!(GraphConstructionError { Build(purrdf_core::NativeBuildError) });
+thin_rust_error::variant_from!(GraphConstructionError { Evaluation(EvalError) });
+thin_rust_error::variant_from!(GraphConstructionError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(GraphConstructionError { Build(purrdf_core::NativeBuildError) });
 
 fn build_construct_graph<D: DatasetView + Sync>(
     plan: &ConstructPlan<'_>,

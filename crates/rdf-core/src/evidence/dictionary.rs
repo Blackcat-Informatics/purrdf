@@ -19,15 +19,15 @@ pub enum EvidenceDictionaryError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for EvidenceDictionaryError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EvidenceDictionaryError {
+    thin_rust_error::error_visit! {
         InvalidId => "evidence-dictionary-invalid-id" {},
         IdentityCollision => "evidence-dictionary-identity-collision" {},
         Storage(cause) => "evidence-dictionary-storage" { "cause" => Cause(cause) },
     }
 }
 
-purrdf_lex::variant_from!(EvidenceDictionaryError { Storage(StorageError) });
+thin_rust_error::variant_from!(EvidenceDictionaryError { Storage(StorageError) });
 
 impl core::fmt::Display for EvidenceDictionaryError {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

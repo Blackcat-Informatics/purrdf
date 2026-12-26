@@ -1047,7 +1047,7 @@ fn a_heading_never_gains_a_second_id() {
 // Every fault family reports its semantic fields through the visitor.
 #[test]
 fn structured_errors_expose_their_fields() {
-    use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+    use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
     #[derive(Default)]
     struct Collect(Vec<String>);
     impl<'e> ErrorVisitor<'e> for Collect {

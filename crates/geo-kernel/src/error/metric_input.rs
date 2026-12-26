@@ -11,8 +11,8 @@ pub enum DistanceEnclosureReason {
     /// The original lower bound is negative.
     Negative,
 }
-impl purrdf_hash::error::StructuredError for DistanceEnclosureReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DistanceEnclosureReason {
+    thin_rust_error::error_visit! {
         Reversed => "distance-enclosure-reversed" {},
         Negative => "distance-enclosure-negative" {},
     }
@@ -26,8 +26,8 @@ pub enum TravelOperation {
     /// Azimuth/length arc preparation.
     Arc,
 }
-impl purrdf_hash::error::StructuredError for TravelOperation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TravelOperation {
+    thin_rust_error::error_visit! {
         Direct => "geodesic-travel-direct" {},
         Arc => "geodesic-travel-arc" {},
     }
@@ -45,8 +45,8 @@ pub enum UnitParameterOperation {
     /// A point on an azimuth/length arc.
     AzimuthArc,
 }
-impl purrdf_hash::error::StructuredError for UnitParameterOperation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnitParameterOperation {
+    thin_rust_error::error_visit! {
         ArcInterval => "unit-parameter-arc-interval" {},
         ShortestArc => "unit-parameter-shortest-arc" {},
         LinearEdge => "unit-parameter-linear-edge" {},
@@ -64,8 +64,8 @@ pub enum UnitParameterRequirement {
     /// The first parameter exceeds the last parameter.
     Order,
 }
-impl purrdf_hash::error::StructuredError for UnitParameterRequirement {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnitParameterRequirement {
+    thin_rust_error::error_visit! {
         Lower => "unit-parameter-lower" {},
         Upper => "unit-parameter-upper" {},
         Order => "unit-parameter-order" {},
@@ -121,8 +121,8 @@ pub enum MetricInputError {
         precision_bits: u32,
     },
 }
-impl purrdf_hash::error::StructuredError for MetricInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MetricInputError {
+    thin_rust_error::error_visit! {
         BranchLength { minimum, length } => "metric-selected-branch-length" {
             "minimum" => Record(&**minimum), "length" => Record(&**length)
         },
@@ -132,8 +132,8 @@ impl purrdf_hash::error::StructuredError for MetricInputError {
         Parameter { operation, requirement, lower, upper } => "metric-unit-parameter" {
             "operation" => Record(operation), "requirement" => Record(requirement), "lower" => Record(&**lower),
             "upper" => Value(match upper {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(&**value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(&**value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "minimum" => Unsigned(0), "maximum" => Unsigned(1)
         },

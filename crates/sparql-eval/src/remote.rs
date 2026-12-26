@@ -303,8 +303,8 @@ impl core::fmt::Display for ResultsDecodeCause {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ResultsDecodeCause {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ResultsDecodeCause {
+    thin_rust_error::error_visit! {
         Json(cause) => "service-results-json" { "cause" => Cause(cause) },
         Format(cause) => "service-results-format" { "cause" => Cause(cause) },
         LanguageTag { format, language, cause } => "service-results-language-tag" {
@@ -313,7 +313,7 @@ impl purrdf_hash::error::StructuredError for ResultsDecodeCause {
     }
 }
 
-purrdf_hash::error_sources!(
+thin_rust_error::error_sources!(
     ResultsDecodeCause,
     patterns
         Self::Json(cause) => cause,
@@ -321,13 +321,13 @@ purrdf_hash::error_sources!(
         Self::LanguageTag { cause, .. } => cause,
 );
 
-impl purrdf_hash::error::StructuredError for RemoteError {
-    purrdf_hash::error_visit! {
-        HttpStatus {iri,status} => "service-http-status" {"iri"=>Iri(iri),"status"=>Unsigned(u128::from(status.code()))},
+impl thin_rust_error::StructuredError for RemoteError {
+    thin_rust_error::error_visit! {
+        HttpStatus {iri,status} => "service-http-status" {"iri"=>Identifier(iri),"status"=>Unsigned(u128::from(status.code()))},
         Transport(message) => "service-transport" { "message" => Message(message) },
         Decode(message) => "service-decode" { "message" => Message(message) },
         ResultsDecode { endpoint, cause } => "service-results-decode" {
-            "endpoint" => Iri(endpoint), "cause" => Cause(&**cause),
+            "endpoint" => Identifier(endpoint), "cause" => Cause(&**cause),
         },
         Forwarded(error) => "service-forwarded-evaluation" { "cause" => Cause(&**error) },
         Disabled => "service-disabled" {},
@@ -335,10 +335,10 @@ impl purrdf_hash::error::StructuredError for RemoteError {
         NoSource => "service-no-source" {},
         Denied(error) => "service-denied" { "cause" => Cause(error) },
         HostDenied { endpoint, message } => "service-host-denied" {
-            "endpoint" => Iri(endpoint), "message" => Message(message),
+            "endpoint" => Identifier(endpoint), "message" => Message(message),
         },
         HostFault { endpoint, message } => "service-host-fault" {
-            "endpoint" => Iri(endpoint), "message" => Message(message),
+            "endpoint" => Identifier(endpoint), "message" => Message(message),
         },
         Governed(governor) => "service-governed" { "governor" => Record(governor) },
         GovernedAfterCompletion(governor) => "service-governed-after-completion" {
@@ -350,7 +350,7 @@ impl purrdf_hash::error::StructuredError for RemoteError {
         SourceRead(message) => "service-source-read" { "message" => Text(message) },
         WorkspaceStopped => "service-workspace-stopped" {},
         ExchangeIdExhausted => "service-exchange-id-exhausted" {},
-        OpaqueRedirect { endpoint } => "service-opaque-redirect" { "endpoint" => Iri(endpoint) },
+        OpaqueRedirect { endpoint } => "service-opaque-redirect" { "endpoint" => Identifier(endpoint) },
     }
 }
 
@@ -407,7 +407,7 @@ impl core::fmt::Display for RemoteError {
     }
 }
 
-purrdf_hash::error_sources!(
+thin_rust_error::error_sources!(
     RemoteError,
     patterns
         Self::UnknownStackFloor { cause, .. } => cause,
@@ -428,7 +428,7 @@ impl core::fmt::Display for NoSourceText<'_> {
     }
 }
 
-purrdf_lex::variant_from!(RemoteError { Denied(ServiceDenial) });
+thin_rust_error::variant_from!(RemoteError { Denied(ServiceDenial) });
 
 /// The complete `SERVICE` request handed to a [`ServiceResolver`].
 ///
@@ -701,11 +701,11 @@ pub enum ServiceBuildError {
     /// Original native checked-layout, admission or allocator marker.
     Storage(purrdf_lex::allocation::StorageError),
 }
-purrdf_lex::variant_from!(ServiceBuildError { Storage(purrdf_lex::allocation::StorageError) });
-purrdf_lex::variant_from!(ServiceBuildError { Operational(EvalError) });
+thin_rust_error::variant_from!(ServiceBuildError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(ServiceBuildError { Operational(EvalError) });
 
-impl purrdf_hash::error::StructuredError for ServiceBuildError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ServiceBuildError {
+    thin_rust_error::error_visit! {
         Remote(error) => "service-build-remote" { "cause" => Cause(error) },
         Operational(error) => "service-build-operational" { "cause" => Cause(error) },
         Storage(error) => "service-build-storage" { "cause" => Cause(error) },
@@ -806,8 +806,8 @@ impl std::error::Error for AdmittedRemoteError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for AdmittedRemoteError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AdmittedRemoteError {
+    thin_rust_error::error_visit! {
         @record self { payload } => "service-admitted-error" { "cause" => Cause(self.error()) }
     }
 }
@@ -820,7 +820,7 @@ pub enum ServiceResolutionError {
     /// Typed evaluator failure; operational variants are never silenced.
     Operational(EvalError),
 }
-purrdf_lex::variant_from!(ServiceResolutionError { Operational(EvalError) });
+thin_rust_error::variant_from!(ServiceResolutionError { Operational(EvalError) });
 impl fmt::Display for ServiceResolutionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -838,8 +838,8 @@ impl std::error::Error for ServiceResolutionError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ServiceResolutionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ServiceResolutionError {
+    thin_rust_error::error_visit! {
         Invocation(error) => "service-resolution-invocation" { "cause" => Cause(error) },
         Operational(error) => "service-resolution-operational" { "cause" => Cause(error) },
     }
@@ -942,10 +942,10 @@ impl std::error::Error for RetainedServiceFailure {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RetainedServiceFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RetainedServiceFailure {
+    thin_rust_error::error_visit! {
         @record self { endpoint, error } => "service-retained-failure" {
-            "endpoint" => Iri(self.endpoint.as_str()), "cause" => Cause(&self.error),
+            "endpoint" => Identifier(self.endpoint.as_str()), "cause" => Cause(&self.error),
         }
     }
 }

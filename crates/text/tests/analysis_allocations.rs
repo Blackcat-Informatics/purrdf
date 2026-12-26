@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Allocation scaling of many protected emoji after a nonidentity transformation.
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_core::{RdfDatasetBuilder, RdfLiteral, TermValue};
 use purrdf_sparql_eval::PropertyFunctionRegistry;
 use purrdf_text::{
@@ -10,6 +9,7 @@ use purrdf_text::{
     TextSearchRelation, rank_partition,
 };
 use std::sync::Arc;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[path = "support/sparql.rs"]
 mod sparql_fixture;

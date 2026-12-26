@@ -97,7 +97,7 @@ mod host {
         let receipt = SegmentedReceipt::from_authenticated_bytes(&encoded_receipt, &pin)?;
         let file = File::open(path)?;
         let provider = Arc::new(SegmentedFileProvider::from_file(file, receipt.snapshot())?);
-        let window = purrdf_alloc_probe::WholeProcessWindow::open();
+        let window = thin_rust_alloc_probe::WholeProcessWindow::open();
         let session = SegmentedSession::open(
             provider,
             &receipt,
@@ -149,7 +149,7 @@ mod host {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -475,7 +475,7 @@ mod tests {
         let mut context = MetricContext::wgs84().unwrap();
         let solver = PreparedGeodesic::prepare(GeographicReference::wgs84(), &mut context).unwrap();
         let original = point("116", "40");
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let prepared = solver.prepare_point(&original, &mut context).unwrap();
         assert_eq!(prepared.retained_workspace_bytes(), 0);
         let clone = prepared.clone();
@@ -515,7 +515,7 @@ mod tests {
                 PreparedGeodesic::prepare(GeographicReference::wgs84(), &mut context).unwrap();
             let prepared = solver.prepare_point(&original, &mut context).unwrap();
             assert!(prepared.retained_workspace_bytes() > 0);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let clone = prepared.clone();
             assert_eq!(window.close().allocations, 0);
             drop((prepared, context, solver));

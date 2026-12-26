@@ -74,7 +74,7 @@ fn cut_band_metadata_borrows_original_wide_box_endpoints_without_allocating() {
     .expect("cut-crossing exact source");
     let cut_west = Rat::from_i64(-180);
     let cut_east = Rat::from_i64(180);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let bands = area.intervals(&cut_west, &cut_east, true);
     let measured = window.close();
     assert_eq!(measured.allocations, 0);
@@ -106,10 +106,10 @@ fn sequential_cover_workers_reuse_the_largest_admitted_source_arena() {
 
     // This executable installs CountingAllocator in geodesic::preparation's
     // test module. Check the actual allocator before claiming a zero count.
-    let instrument = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let instrument = thin_rust_alloc_probe::CurrentThreadWindow::open();
     std::hint::black_box(Vec::<u8>::with_capacity(512));
     assert_eq!(instrument.close().allocations, 1);
-    let measured = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let measured = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let reused = budget
         .context_for_sources(reference, &[&original])
         .expect("borrow the existing larger source arena");
@@ -899,8 +899,8 @@ fn original_radius_and_box_precision_are_admitted_before_exact_products() {
 
 #[test]
 fn invalid_cover_policies_keep_original_full_width_limits_before_allocation() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let center = point(0, 0);
     let radius = Metres::new(Rat::one());
@@ -922,7 +922,7 @@ fn invalid_cover_policies_keep_original_full_width_limits_before_allocation() {
             max_workspace_bytes: 0,
         },
     ] {
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = grid()
             .cover_disk_mixed(&center, &radius, levels, limits)
             .unwrap_err();
@@ -946,7 +946,7 @@ fn invalid_cover_policies_keep_original_full_width_limits_before_allocation() {
 fn reported_threshold_conversion_refuses_before_extreme_owner_allocation() {
     let center = point(0, 0);
     let levels = CoverLevels::new(0, 0).unwrap();
-    let instrument = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let instrument = thin_rust_alloc_probe::CurrentThreadWindow::open();
     std::hint::black_box(Vec::<u8>::with_capacity(512));
     assert_eq!(instrument.close().allocations, 1);
     for bits in [1, f64::MAX.to_bits()] {
@@ -965,7 +965,7 @@ fn reported_threshold_conversion_refuses_before_extreme_owner_allocation() {
                 ..MixedCoverLimits::DEFAULT
             },
         ] {
-            let measured = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let measured = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = grid().cover_reported_disk_mixed(&center, threshold, levels, limits);
             let allocations = measured.close();
             assert!(matches!(
@@ -977,7 +977,7 @@ fn reported_threshold_conversion_refuses_before_extreme_owner_allocation() {
             assert_eq!(allocations.allocations, 0);
             assert_eq!(allocations.requested_bytes, 0);
             let mut observer = RefusingObserver::after(u64::MAX);
-            let measured = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let measured = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let observed = grid().cover_reported_disk_mixed_metered(
                 &center,
                 threshold,
@@ -992,7 +992,7 @@ fn reported_threshold_conversion_refuses_before_extreme_owner_allocation() {
             assert!(observer.calls > 0);
         }
         let mut observer = RefusingObserver::after(1);
-        let measured = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let measured = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = grid().cover_reported_disk_mixed_metered(
             &center,
             threshold,
@@ -1292,12 +1292,12 @@ fn warmed_street_scale_covers_allocate_only_their_output_growth() {
             .expect("default-limit cover")
     };
     // Check the counting allocator is the one installed before claiming a bound.
-    let instrument = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let instrument = thin_rust_alloc_probe::CurrentThreadWindow::open();
     std::hint::black_box(Vec::<u8>::with_capacity(512));
     assert_eq!(instrument.close().allocations, 1);
     drop(cover(1_000));
     for radius in [30_000, 400_000] {
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let complete = cover(radius);
         let measured = window.close();
         let visited = complete.receipt().visited_nodes;

@@ -6,8 +6,8 @@
 use crate::ShapesError;
 use crate::srl::CheckLevel;
 use crate::term::{NamedNode, Term};
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{Memory, Resident};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// A refused rule source, check level, processor or rule set.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,12 +150,12 @@ impl StructuredError for RuleAdmissionError {
             Failure::ReservedBaseGraph { role, iri } => {
                 visitor.variant("shacl-rule-reserved-base-graph");
                 visitor.value(Some("role"), ErrorValue::Code(role));
-                visitor.value(Some("iri"), ErrorValue::Iri(iri));
+                visitor.value(Some("iri"), ErrorValue::Identifier(iri));
             }
             Failure::ConflictingSources => visitor.variant("shacl-rule-sources-conflict"),
             Failure::GraphOnSrl(graph) => {
                 visitor.variant("srl-unexpected-shapes-graph");
-                visitor.value(Some("graph"), ErrorValue::Iri(graph));
+                visitor.value(Some("graph"), ErrorValue::Identifier(graph));
             }
             Failure::UnknownLevel(level) => {
                 visitor.variant("srl-unknown-check-level");
@@ -176,12 +176,12 @@ impl StructuredError for RuleAdmissionError {
                 } else {
                     "shacl-rule-processor"
                 });
-                visitor.value(Some("subject"), ErrorValue::Term(subject));
-                visitor.value(Some("processor"), ErrorValue::Term(processor));
+                visitor.value(Some("subject"), ErrorValue::Record(subject));
+                visitor.value(Some("processor"), ErrorValue::Record(processor));
             }
             Failure::MissingSet(iri) => {
                 visitor.variant("shacl-rule-set-missing");
-                visitor.value(Some("iri"), ErrorValue::Iri(iri.as_str()));
+                visitor.value(Some("iri"), ErrorValue::Identifier(iri.as_str()));
             }
         }
     }

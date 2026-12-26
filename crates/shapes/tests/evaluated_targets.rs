@@ -622,8 +622,8 @@ fn a_select_node_expression_target_selects_its_output_nodes() {
 /// same query well-formed, which loads and targets its output.
 #[test]
 fn an_ill_formed_node_expression_target_is_refused_and_the_well_formed_one_targets() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let error = parse_shapes(
         &format!(
@@ -639,7 +639,7 @@ fn an_ill_formed_node_expression_target_is_refused_and_the_well_formed_one_targe
         declaration.field("predicate"),
         ErrorValue::Code("sh:targetNode")
     ));
-    assert!(matches!(declaration.field("owner"), ErrorValue::Term(_)));
+    assert!(matches!(declaration.field("owner"), ErrorValue::Record(_)));
     assert!(error.to_string().contains("sh:targetNode"), "{error}");
     let report = validate(
         "ex:S a sh:NodeShape ;

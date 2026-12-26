@@ -2140,11 +2140,11 @@ mod tests {
         assert_eq!(metric.code, "embedding-metric-extension");
         assert!(matches!(
             metric.field("identifier"),
-            purrdf_hash::error::ErrorValue::Text("https://example.org/metric")
+            thin_rust_error::ErrorValue::Text("https://example.org/metric")
         ));
         assert!(matches!(
             metric.field("parameters"),
-            purrdf_hash::error::ErrorValue::Bytes([1, 2, 3])
+            thin_rust_error::ErrorValue::Bytes([1, 2, 3])
         ));
     }
 }

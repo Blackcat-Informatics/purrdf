@@ -90,8 +90,8 @@ impl PartialEq for ShapesProductRefusal {
 
 impl Eq for ShapesProductRefusal {}
 
-impl purrdf_hash::error::StructuredError for ShapesProductRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShapesProductRefusal {
+    thin_rust_error::error_visit! {
         Shapes(cause) => "shacl-product-shapes" { "cause" => Cause(cause) },
         Admission(cause) => "shacl-product-admission" { "cause" => Cause(cause) },
         Request(cause) => "shacl-product-request" { "cause" => Cause(&**cause) },
@@ -232,8 +232,8 @@ impl std::error::Error for SelectedProductError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SelectedProductError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SelectedProductError {
+    thin_rust_error::error_visit! {
         Product(cause) => "shacl-selected-product" { "cause" => Cause(cause) },
         Law(cause) => "shacl-selected-law" { "cause" => Cause(cause) },
     }
@@ -1489,7 +1489,7 @@ mod tests {
         assert_eq!(cause.code, "shacl-product-admission");
         assert!(matches!(
             cause.child("cause").field("dimension"),
-            purrdf_hash::error::ErrorValue::Code("magic")
+            thin_rust_error::ErrorValue::Code("magic")
         ));
         // The message channel carries the prose WITHOUT the label doubled into it.
         assert!(!admission.message().starts_with("magic: "));

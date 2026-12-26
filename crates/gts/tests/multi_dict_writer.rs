@@ -295,8 +295,8 @@ fn append_rejects_out_of_range_and_conflicting_declared_levels() {
     assert!(err.to_string().contains("conflicting zstd levels"), "{err}");
     let fields = purrdf_testkit::error_capture::Capture::read(&err).child("cause");
     assert_eq!(fields.code, "gts-writer-append-levels");
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Event;
+    use thin_rust_error::ErrorValue;
     assert!(matches!(
         fields.events.as_slice(),
         [

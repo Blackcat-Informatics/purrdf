@@ -440,25 +440,25 @@ pub enum TermValue {
     },
 }
 
-impl purrdf_hash::error::StructuredError for TermValue {
-    purrdf_hash::error_visit! {
-        Iri(iri) => "rdf-term-iri" { "iri" => Iri(iri) },
+impl thin_rust_error::StructuredError for TermValue {
+    thin_rust_error::error_visit! {
+        Iri(iri) => "rdf-term-iri" { "iri" => Identifier(iri) },
         Blank { label, scope } => "rdf-term-blank" {
             "label" => Text(label),
             "scope" => Unsigned(u128::from(scope.ordinal())),
         },
         Literal { lexical_form, datatype, language, direction } => "rdf-term-literal" {
             "lexical_form" => Text(lexical_form),
-            "datatype" => Iri(datatype),
-            "language" => Value(language.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Text)),
-            "direction" => Value(direction.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Code(value.as_str()))),
+            "datatype" => Identifier(datatype),
+            "language" => Value(language.as_deref().map_or(thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Text)),
+            "direction" => Value(direction.map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Code(value.as_str()))),
         },
         Triple { s, p, o } => "rdf-term-triple" {
-            "subject" => Term(&**s),
-            "predicate" => Term(&**p),
-            "object" => Term(&**o),
+            "subject" => Record(&**s),
+            "predicate" => Record(&**p),
+            "object" => Record(&**o),
         },
     }
 }
@@ -793,8 +793,8 @@ impl std::fmt::Display for NonIriPredicate {
 
 impl std::error::Error for NonIriPredicate {}
 
-impl purrdf_hash::error::StructuredError for NonIriPredicate {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for NonIriPredicate {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         let Self = self;
         visitor.variant("rdf-non-iri-predicate");
     }
