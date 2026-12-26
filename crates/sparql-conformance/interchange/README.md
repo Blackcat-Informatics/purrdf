@@ -163,7 +163,10 @@ with SHA-256 `28055a09ebdbb0b65af8c52dbf89d472cfae15336d6254004f1c4f839bb27bdb`.
 For Comunica copy the two npm manifests and the JavaScript adapter
 to the fresh directory. The lock pins the query engine, input
 `@comunica/actor-rdf-parse-n3`, output `@comunica/actor-rdf-serialize-n3`
-and the N3 store. Each adapter uses the corresponding host API.
+and the N3 store. The manifest overrides `domutils` to 4.1.2, because the
+HTML parser the query engine requires admits only versions with published
+advisories; the adapter reads no HTML. Each adapter uses the corresponding
+host API.
 
 ```sh
 python3 -B "$adapters/oxigraph_probe.py" oxigraph-output
