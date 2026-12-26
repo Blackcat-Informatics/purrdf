@@ -1394,9 +1394,37 @@ impl SnapshotBuilder {
         self.encode_snapshot(&order, &remap, &quads, &reifies, &annot)
     }
 
-    /// Release ingestion-only storage and retire source rows as their canonical
-    /// replacements become available. Keep the term index for datatype lookup.
-    fn into_snapshot_canonical_bytes(mut self) -> Vec<u8> {
+    /// Consume the builder and return the canonical CBOR encoding of its snapshot
+    /// payload: byte-for-byte `canonical(&self.snapshot_payload())`, with no
+    /// `Value` tree built.
+    ///
+    /// The builder's storage is released as the encoding proceeds: the
+    /// ingestion-only tables first, then each table of source rows once its
+    /// canonical replacement exists. A caller that frames the snapshot itself
+    /// therefore never holds a payload tree beside the builder's tables.
+    ///
+    /// The bytes describe the last fully accepted state, as
+    /// [`Self::snapshot_payload`] does, and with the same limit: a poisoned
+    /// builder is not to be published.
+    ///
+    /// # Framing
+    ///
+    /// The result is one deterministic CBOR item, and a `purrdf_gts` writer
+    /// accepts it in two ways:
+    ///
+    /// - `Writer::add_frame_with_canonical_payload` embeds the item as the
+    ///   frame's payload. The frame is the one an untransformed
+    ///   `FrameOptions::payload` tree produces.
+    /// - `FrameOptions::raw` with a transform or encryption uses the bytes as
+    ///   given. A payload tree is encoded by the same canonical function before
+    ///   the transform, so both give the identical frame.
+    ///
+    /// `FrameOptions::raw` with no transform and no encryption is different: the
+    /// writer wraps the bytes in a CBOR byte string, and that frame is not the
+    /// frame of the payload tree.
+    #[must_use]
+    pub fn into_snapshot_canonical_bytes(mut self) -> Vec<u8> {
+        // The term index stays: the encoder reads datatypes through it.
         drop(std::mem::take(&mut self.bnode_keys));
         self.bnode_index = HashTable::new();
         self.bnode_wire = HashTable::new();
@@ -2003,6 +2031,9 @@ mod tests {
                 builder.snapshot_content_id(),
                 purrdf_gts::wire::digest_str(&canonical_bytes)
             );
+            // The consuming form releases the tables as it encodes and must
+            // still write the same bytes.
+            assert_eq!(builder.into_snapshot_canonical_bytes(), canonical_bytes);
         }
     }
 
