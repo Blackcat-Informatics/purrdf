@@ -4,7 +4,7 @@
 use std::fmt;
 use std::hash::Hash;
 
-use purrdf_hash::error::{ErrorValue, StructuredError};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 pub use purrdf_lex::diagnostic::{
     DiagnosticParameter, DiagnosticPresentation, DiagnosticPresentationError, DiagnosticValue,
@@ -46,7 +46,7 @@ impl fmt::Display for RdfSeverity {
 }
 
 impl StructuredError for RdfSeverity {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant(self.as_str());
     }
 }
@@ -87,7 +87,7 @@ pub struct RdfLocation {
 purrdf_lex::resident_clone!(RdfLocation);
 
 impl StructuredError for RdfLocation {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { path, line, column, logical, subject, gts_term_id,
             gts_quad_index, gts_reifier_id, gts_frame_index, gts_segment_index }
         => "rdf-location" {
@@ -314,7 +314,7 @@ enum AttachmentCause {
 }
 
 impl AttachmentCause {
-    fn native(&self) -> &(dyn purrdf_hash::error::NativeError + 'static) {
+    fn native(&self) -> &(dyn thin_rust_error::NativeError + 'static) {
         match self {
             Self::Shared(cause) => &***cause,
             Self::Language { cause, .. } => cause,
@@ -326,10 +326,10 @@ impl AttachmentCause {
 /// Its grant covers both the erased error box and this shared control; clones
 /// retain that same grant rather than charging or copying the original payload.
 pub type DiagnosticCause =
-    purrdf_lex::allocation::SharedOwned<Box<dyn purrdf_hash::error::NativeError>>;
+    purrdf_lex::allocation::SharedOwned<Box<dyn thin_rust_error::NativeError>>;
 
 impl StructuredError for DiagnosticAttachments {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { presentation, storage, cause } => "rdf-diagnostic-attachments" {
             "presentation" => Value(self.presentation.as_ref().map_or(ErrorValue::Absent, |value| ErrorValue::Record(value))),
             "storage" => Value(self.storage.as_ref().map_or(ErrorValue::Absent, |value| ErrorValue::Cause(value))),
@@ -343,7 +343,7 @@ impl StructuredError for DiagnosticAttachments {
 }
 
 impl StructuredError for RdfDiagnostic {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { severity, code, message, detail, location, attachments }
         => "rdf-diagnostic" {
             "severity" => Record(&self.severity),
@@ -575,7 +575,7 @@ impl RdfDiagnostic {
 
     /// Borrow the original native error, without formatting or copying it.
     #[must_use]
-    pub fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+    pub fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         self.attachments
             .as_ref()?
             .cause
@@ -595,7 +595,7 @@ impl RdfDiagnostic {
     pub fn from_native_error<'text>(
         code: impl Into<std::borrow::Cow<'text, str>>,
         message: impl Into<std::borrow::Cow<'text, str>>,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> Result<Self, purrdf_lex::allocation::StorageError> {
         use purrdf_lex::allocation::{Memory, Resident};
         use std::borrow::Cow;
@@ -610,7 +610,7 @@ impl RdfDiagnostic {
             }
         };
         let diagnostic = Self::error(into_text(code.into())?, into_text(message.into())?);
-        let boxed: Box<dyn purrdf_hash::error::NativeError> = memory.boxed(error)?;
+        let boxed: Box<dyn thin_rust_error::NativeError> = memory.boxed(error)?;
         let cause = purrdf_lex::allocation::SharedOwned::try_from_admitted(boxed, Resident)
             .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
         diagnostic.with_native_cause(cause, &mut memory)
@@ -624,7 +624,7 @@ impl RdfDiagnostic {
     /// the refusal through [`From<StorageError>`].
     pub fn from_native_cause<'text>(
         code: impl Into<std::borrow::Cow<'text, str>>,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         let message = purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
             .format(&error);

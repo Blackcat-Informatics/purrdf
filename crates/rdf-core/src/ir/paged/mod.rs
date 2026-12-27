@@ -396,8 +396,8 @@ impl std::error::Error for PagedFreezeError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PagedFreezeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PagedFreezeError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "paged-freeze-storage" { "cause" => Cause(cause) },
         Page(cause) => "paged-freeze-page" { "cause" => Cause(cause) },
         LogicalCountExhausted => "paged-freeze-logical-count-exhausted" {},
@@ -413,8 +413,8 @@ impl purrdf_hash::error::StructuredError for PagedFreezeError {
             "stream" => Text(overlap.table.label()),
             "subject" => Record(&overlap.subject), "predicate" => Record(&overlap.predicate),
             "object" => Record(&overlap.object),
-            "graph" => Value(overlap.graph.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Record(value))),
+            "graph" => Value(overlap.graph.as_ref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Record(value))),
         },
         Summary{page,cause}=>"paged-freeze-summary"{
             "page"=>Unsigned(u128::from(page.0)),"cause"=>Cause(cause),

@@ -55,7 +55,7 @@ impl<R: Read> Read for WorkLimited<R> {
         let required = self.work.total.get().saturating_add(read);
         self.work.total.set(required);
         if required > self.work.limit {
-            return Err(purrdf_hash::error::io_error(
+            return Err(thin_rust_error::io_error(
                 io::ErrorKind::InvalidData,
                 CodecError::Limit {
                     limit: self.work.limit,
@@ -71,7 +71,7 @@ impl<R: Read> Read for Limited<R> {
         let count = output.len().min(self.remaining.saturating_add(1));
         let read = self.inner.read(&mut output[..count])?;
         self.remaining = self.remaining.checked_sub(read).ok_or_else(|| {
-            purrdf_hash::error::io_error(
+            thin_rust_error::io_error(
                 io::ErrorKind::InvalidData,
                 CodecError::Limit { limit: self.limit },
             )
@@ -199,7 +199,7 @@ fn drain(source: &mut dyn Read) -> io::Result<()> {
 }
 
 fn unavailable(reason: &'static str, detail: CodecUnavailable) -> io::Error {
-    purrdf_hash::error::io_error(
+    thin_rust_error::io_error(
         io::ErrorKind::Unsupported,
         CodecError::Unavailable { reason, detail },
     )

@@ -97,8 +97,8 @@ impl UstarError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for UstarError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UstarError {
+    thin_rust_error::error_visit! {
         HeaderOffsetOverflow { offset } => "ustar-header-offset-overflow" {
             "offset" => ByteCount(*offset as u128),
         },
@@ -163,4 +163,4 @@ impl core::fmt::Display for UstarError {
     }
 }
 
-purrdf_hash::error_sources!(UstarError, native utf8_error);
+thin_rust_error::error_sources!(UstarError, native utf8_error);

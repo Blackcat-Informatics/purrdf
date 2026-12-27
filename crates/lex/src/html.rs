@@ -123,8 +123,8 @@ impl ErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ErrorKind {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for ErrorKind {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         let (Self::UnknownNamedCharacterReference
         | Self::AbsenceOfDigitsInNumericCharacterReference
         | Self::MissingSemicolonAfterCharacterReference
@@ -149,8 +149,8 @@ pub struct Diagnostic {
     pub source: Range<usize>,
 }
 
-impl purrdf_hash::error::StructuredError for Diagnostic {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Diagnostic {
+    thin_rust_error::error_visit! {
         @record self { kind, source } => "html-character-reference" {
             "kind" => Cause(&self.kind),
             "source_start" => ByteCount(self.source.start as u128),
@@ -286,8 +286,8 @@ impl fmt::Display for ResolveIntoError {
 }
 impl std::error::Error for ResolveIntoError {}
 
-impl purrdf_hash::error::StructuredError for ResolveIntoError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ResolveIntoError {
+    thin_rust_error::error_visit! {
         Capacity => "html-destination-capacity" {},
         LayoutOverflow => "html-layout-overflow" {},
     }

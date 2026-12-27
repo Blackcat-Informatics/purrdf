@@ -130,8 +130,8 @@ pub struct GtsReadUsage {
     pub work: usize,
 }
 
-impl purrdf_hash::error::StructuredError for GtsReadUsage {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GtsReadUsage {
+    thin_rust_error::error_visit! {
         @record self { encoded_input_bytes, items, largest_encoded_frame_bytes,
             largest_decoded_frame_bytes, largest_decoded_blob_bytes,
             total_decoded_bytes, terms, rows, metadata_entries, diagnostics, work }
@@ -210,12 +210,12 @@ impl std::fmt::Display for GtsReadResource {
     }
 }
 
-impl purrdf_hash::error::StructuredError for GtsReadResource {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for GtsReadResource {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("gts-read-resource");
         visitor.value(
             Some("resource"),
-            purrdf_hash::error::ErrorValue::Text(self.label()),
+            thin_rust_error::ErrorValue::Text(self.label()),
         );
     }
 }
@@ -245,8 +245,8 @@ impl std::fmt::Display for GtsReadLimitError {
 
 impl std::error::Error for GtsReadLimitError {}
 
-impl purrdf_hash::error::StructuredError for GtsReadLimitError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GtsReadLimitError {
+    thin_rust_error::error_visit! {
         @record self { resource, required, limit, usage } => "gts-read-limit" {
             "resource" => Cause(&self.resource),
             "required" => Unsigned(self.required as u128),

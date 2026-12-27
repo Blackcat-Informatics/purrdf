@@ -6,7 +6,6 @@
 mod fixture;
 
 use capnp::message::{Builder, HeapAllocator};
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_capnp::{
     Limits, Membership, PackLimits, PageCompletion, PreparedSnapshot, Unpacked, graph_items,
     write_graph_page,
@@ -18,6 +17,7 @@ use purrdf_core::{
 use purrdf_sparql_eval::{NativeSparqlEngine, PreparedQuery, QueryOptions};
 use purrdf_testkit::bench::{Bench, BenchmarkGroup, bench_group, bench_main, black_box};
 use std::convert::Infallible;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

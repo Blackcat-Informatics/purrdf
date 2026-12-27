@@ -722,7 +722,7 @@ mod tests {
         assert_eq!(captured.code, "srl-filter-unbound");
         assert!(matches!(
             captured.field("variable"),
-            purrdf_hash::error::ErrorValue::Text("v")
+            thin_rust_error::ErrorValue::Text("v")
         ));
 
         // An assignment rebinding a variable.

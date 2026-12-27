@@ -100,8 +100,8 @@ impl fmt::Display for BackendUnavailable {
 
 impl std::error::Error for BackendUnavailable {}
 
-impl purrdf_hash::error::StructuredError for BackendUnavailable {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for BackendUnavailable {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("aes-backend-unavailable");
     }
 }

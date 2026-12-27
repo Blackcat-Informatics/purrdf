@@ -34,7 +34,8 @@ name = "lubm-check"
 path = "src/lubm_check_main.rs"
 
 [dependencies]
-# The generator's SplitMix64 stream is `purrdf_hash::mix`, the zero-dependency
+thin-rust-error = { workspace = true, default-features = true }
+# The generator's SplitMix64 stream is `purrdf_hash::mix`, in the
 # root every crate may reach. W3C terms come from their shared vocabulary home.
 # Actual graph and query-result acceptance uses the existing RDF/model and
 # SPARQL Results homes rather than a private scanner or result parser.
@@ -42,7 +43,6 @@ purrdf-hash = { workspace = true }
 purrdf-iri = { workspace = true }
 purrdf-xsd = { workspace = true }
 purrdf-lex = { workspace = true }
-purrdf-model = { workspace = true }
 purrdf-rdf = { workspace = true }
 purrdf-sparql-results = { workspace = true }
 # The vector-retrieval lane measures the shipped exact scan, the HNSW index and the PURREMB

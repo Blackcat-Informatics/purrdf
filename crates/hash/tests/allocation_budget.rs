@@ -3,12 +3,12 @@
 
 //! Hashing owns bounded state and must never allocate for any message size.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_hash::{
     Digest, blake3,
     sha3::{Sha3_256, Shake256},
 };
 use std::hint::black_box;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -40,7 +40,7 @@ fn hex_allocates_only_the_successful_owned_result() {
                     byte: b'G',
                 }
             );
-            assert_eq!(invalid, purrdf_alloc_probe::Measurement::default());
+            assert_eq!(invalid, thin_rust_alloc_probe::Measurement::default());
         }
     }
 }

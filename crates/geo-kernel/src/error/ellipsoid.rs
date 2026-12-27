@@ -23,8 +23,8 @@ impl EllipsoidRequirement {
     }
 }
 
-impl purrdf_hash::error::StructuredError for EllipsoidRequirement {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EllipsoidRequirement {
+    thin_rust_error::error_visit! {
         PositiveSemimajor => "ellipsoid-positive-semimajor" {},
         InverseFlatteningAboveOne => "ellipsoid-inverse-flattening-above-one" {},
     }
@@ -46,8 +46,8 @@ crate::context::retained::native_detached_fields!(EllipsoidInputError {
     copy: [requirement]
 });
 
-impl purrdf_hash::error::StructuredError for EllipsoidInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EllipsoidInputError {
+    thin_rust_error::error_visit! {
         @record self { semimajor, inverse_flattening, requirement } => "ellipsoid-input" {
             "semimajor" => Record(&self.semimajor), "inverse_flattening" => Record(&self.inverse_flattening),
             "requirement" => Record(&self.requirement)

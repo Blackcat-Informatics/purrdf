@@ -927,7 +927,7 @@ json_string_enum!(OkfLinkStyle {
     Paragraphs => "paragraphs",
 });
 
-purrdf_model::json_record!(OkfCategory as "struct OkfCategory" {
+purrdf_lex::json_record!(OkfCategory as "struct OkfCategory" {
     "directory" => directory: required,
     "document_type" => document_type: required,
     "index_heading" => index_heading: required,
@@ -937,7 +937,7 @@ purrdf_model::json_record!(OkfCategory as "struct OkfCategory" {
 
 impl FromJson for OkfPathStrategy {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum OkfPathStrategy",
             "kind",
@@ -968,7 +968,7 @@ purrdf_lex::json_record!(impl ToJson for OkfPathStrategy => |item, fields| {
 
 impl FromJson for OkfValueMode {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum OkfValueMode",
             "kind",
@@ -1000,7 +1000,7 @@ purrdf_lex::json_record!(impl ToJson for OkfValueMode => |item, fields| {
     }
 });
 
-purrdf_model::json_record!(OkfFieldMapping as "struct OkfFieldMapping" {
+purrdf_lex::json_record!(OkfFieldMapping as "struct OkfFieldMapping" {
     "predicates" => predicates: required,
     "cardinality" => cardinality: required,
     "value_mode" => value_mode: required,
@@ -1008,7 +1008,7 @@ purrdf_model::json_record!(OkfFieldMapping as "struct OkfFieldMapping" {
 
 impl FromJson for OkfResourceMapping {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum OkfResourceMapping",
             "kind",
@@ -1034,7 +1034,7 @@ purrdf_lex::json_record!(impl ToJson for OkfResourceMapping => |item, fields| {
     }
 });
 
-purrdf_model::json_record!(OkfFrontmatterMappings as "struct OkfFrontmatterMappings" {
+purrdf_lex::json_record!(OkfFrontmatterMappings as "struct OkfFrontmatterMappings" {
     "title" => title: optional,
     "description" => description: optional,
     "resource" => resource: required,
@@ -1045,7 +1045,7 @@ purrdf_model::json_record!(OkfFrontmatterMappings as "struct OkfFrontmatterMappi
 
 impl FromJson for OkfBodyValueMode {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum OkfBodyValueMode",
             "kind",
@@ -1069,14 +1069,14 @@ purrdf_lex::json_record!(impl ToJson for OkfBodyValueMode => |item, fields| {
     }
 });
 
-purrdf_model::json_record!(OkfBodySection as "struct OkfBodySection" {
+purrdf_lex::json_record!(OkfBodySection as "struct OkfBodySection" {
     "heading" => heading: optional,
     "predicates" => predicates: required,
     "style" => style: required,
     "value_mode" => value_mode: required,
 });
 
-purrdf_model::json_record!(OkfLinkSection as "struct OkfLinkSection" {
+purrdf_lex::json_record!(OkfLinkSection as "struct OkfLinkSection" {
     "heading" => heading: optional,
     "predicates" => predicates: required,
     "relation_label" => relation_label: optional,
@@ -1085,7 +1085,7 @@ purrdf_model::json_record!(OkfLinkSection as "struct OkfLinkSection" {
     "targets" => targets: required,
 });
 
-purrdf_model::json_record!(OkfIndexConfig as "struct OkfIndexConfig" {
+purrdf_lex::json_record!(OkfIndexConfig as "struct OkfIndexConfig" {
     "root_heading" => root_heading: required,
     "categories_heading" => categories_heading: required,
     "fidelity_heading" => fidelity_heading: required,
@@ -1093,7 +1093,7 @@ purrdf_model::json_record!(OkfIndexConfig as "struct OkfIndexConfig" {
 });
 
 // Every member, then [`OkfGenerationConfig::new`]'s whole-profile checks.
-purrdf_model::json_record!(OkfGenerationConfig as "struct OkfGenerationConfig" {
+purrdf_lex::json_record!(OkfGenerationConfig as "struct OkfGenerationConfig" {
     "graph_selection" => graph_selection: required,
     "categories" => categories: required,
     "path_strategy" => path_strategy: required,

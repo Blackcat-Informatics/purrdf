@@ -163,20 +163,20 @@ impl PlacementReason {
         build(&mut memory).unwrap_or_else(Self::Storage)
     }
 }
-impl purrdf_hash::error::StructuredError for PlacementReason {
-    purrdf_hash::error_visit! {
-        FieldScope(producer)=>"placement-field-scope"{"producer"=>Iri(producer)},
-        UnknownFacet{producer,facet}=>"placement-unknown-facet"{"producer"=>Iri(producer),"facet"=>Record(facet)},
-        Tagged{producer,tag,datatype}=>"placement-tagged-datatype"{"producer"=>Iri(producer),"tag"=>Text(tag),"datatype"=>Iri(datatype)},
-        Interval(producer)=>"placement-interval"{"producer"=>Iri(producer)},
-        MissingDatatype{producer,kind,advice}=>"placement-missing-datatype"{"producer"=>Iri(producer),"kind"=>Code(kind),"advice"=>Message(advice)},
+impl thin_rust_error::StructuredError for PlacementReason {
+    thin_rust_error::error_visit! {
+        FieldScope(producer)=>"placement-field-scope"{"producer"=>Identifier(producer)},
+        UnknownFacet{producer,facet}=>"placement-unknown-facet"{"producer"=>Identifier(producer),"facet"=>Record(facet)},
+        Tagged{producer,tag,datatype}=>"placement-tagged-datatype"{"producer"=>Identifier(producer),"tag"=>Text(tag),"datatype"=>Identifier(datatype)},
+        Interval(producer)=>"placement-interval"{"producer"=>Identifier(producer)},
+        MissingDatatype{producer,kind,advice}=>"placement-missing-datatype"{"producer"=>Identifier(producer),"kind"=>Code(kind),"advice"=>Message(advice)},
         Scope(cause)=>"placement-lexical-scope"{"cause"=>Cause(cause)},
         Seed{text,cause}=>"placement-seed"{"text"=>Text(text),"cause"=>Cause(cause.as_ref())},
         Render(cause)=>"placement-render"{"cause"=>Cause(cause)},
         Storage(cause)=>"placement-storage"{"cause"=>Cause(cause)},
     }
 }
-purrdf_hash::error_sources!(PlacementReason,patterns
+thin_rust_error::error_sources!(PlacementReason,patterns
     Self::Scope(cause)=>cause,
     Self::Seed{cause,..}=>cause.as_ref(),
     Self::Render(cause)=>cause,
@@ -266,13 +266,13 @@ pub enum PlacementError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PlacementError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PlacementError {
+    thin_rust_error::error_visit! {
         NoAcceptedAlternative { term_index } => "placement-no-accepted-alternative" { "term_index" => Unsigned(u128::from(*term_index)) },
         MissingFacet { term_index, facet } => "placement-missing-facet" { "term_index" => Unsigned(u128::from(*term_index)), "facet" => Record(facet) },
         Unrenderable { term_index, facet, reason } => "placement-unrenderable" { "term_index" => Unsigned(u128::from(*term_index)), "facet" => Record(facet), "reason" => Cause(reason) },
         PositionConflict { position } => "placement-position-conflict" { "position" => Unsigned(*position as u128) },
-        NoSatisfiableMode { invocation, declared } => "placement-no-satisfiable-mode" { "invocation" => Code(invocation), "declared" => List(declared.iter().map(|value| purrdf_hash::error::ErrorValue::Code(value))) },
+        NoSatisfiableMode { invocation, declared } => "placement-no-satisfiable-mode" { "invocation" => Code(invocation), "declared" => List(declared.iter().map(|value| thin_rust_error::ErrorValue::Code(value))) },
     }
 }
 
@@ -312,7 +312,7 @@ impl std::fmt::Display for PlacementError {
     }
 }
 
-purrdf_hash::error_sources!(PlacementError,patterns Self::Unrenderable{reason,..}=>reason,);
+thin_rust_error::error_sources!(PlacementError,patterns Self::Unrenderable{reason,..}=>reason,);
 
 impl PlacementError {
     /// The stable name of the rule that refused.
@@ -1315,7 +1315,7 @@ mod tests {
         assert_eq!(cause.code, "retrieval-render-blank-not-ground");
         assert!(matches!(
             cause.field("label"),
-            purrdf_hash::error::ErrorValue::Text("b0")
+            thin_rust_error::ErrorValue::Text("b0")
         ));
         match error {
             PlacementError::Unrenderable { reason, .. } => {

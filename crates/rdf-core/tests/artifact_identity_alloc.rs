@@ -3,9 +3,9 @@
 
 //! Refreshing an identity hashes its retained payloads without copying them.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::artifact::Identity;
 use purrdf_hash::sha2::Sha256;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

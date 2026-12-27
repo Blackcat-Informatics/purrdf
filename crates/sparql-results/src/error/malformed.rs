@@ -29,9 +29,9 @@ pub enum MalformedResult {
     },
 }
 
-impl purrdf_hash::error::StructuredError for MalformedResult {
-    purrdf_hash::error_visit! {
-        Predicate { term, cause } => "results-predicate" { "term" => Term(term), "cause" => Cause(cause) },
+impl thin_rust_error::StructuredError for MalformedResult {
+    thin_rust_error::error_visit! {
+        Predicate { term, cause } => "results-predicate" { "term" => Record(term), "cause" => Cause(cause) },
         RowWidth { bindings, variables } => "results-row-width" { "bindings" => Unsigned(*bindings as u128), "variables" => Unsigned(*variables as u128) },
         MissingHeader { column, variables } => "results-missing-header" { "column" => Unsigned(*column as u128), "variables" => Unsigned(*variables as u128) },
     }

@@ -168,8 +168,8 @@ fn same_document_blank_target_and_current_shape_keep_their_identity() {
 
 #[test]
 fn validation_handle_budget_is_admitted_before_mapping() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let source = data();
     let snapshot = Arc::new(

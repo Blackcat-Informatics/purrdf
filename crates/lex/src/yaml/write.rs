@@ -925,8 +925,8 @@ impl core::fmt::Display for EmitError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for EmitError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EmitError {
+    thin_rust_error::error_visit! {
         Style { requested } => "yaml-emission-style" { "requested" => Code(requested.code()) },
         EscapeName { name } => "yaml-emission-escape-name" { "name" => Character(*name) },
         Escape { offset, character } => "yaml-emission-escape" { "byte" => ByteCount(*offset as u128), "character" => Character(*character) },
@@ -937,7 +937,7 @@ impl purrdf_hash::error::StructuredError for EmitError {
         Allocation { limit } => "yaml-emission-allocation-limit" { "limit" => ByteCount(*limit as u128) },
     }
 }
-purrdf_hash::error_sources!(EmitError, Storage);
+thin_rust_error::error_sources!(EmitError, Storage);
 
 /// Emit one string scalar through the same quoting/escaping bodies as
 /// [`write`](fn@write), reporting the actual safe style. Output is measured without

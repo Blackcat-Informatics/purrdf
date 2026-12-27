@@ -77,8 +77,8 @@ pub enum LiteralComparisonProfileError {
     TimeDatatype,
 }
 
-impl purrdf_hash::error::StructuredError for LiteralComparisonProfileError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LiteralComparisonProfileError {
+    thin_rust_error::error_visit! {
         DuplicateDatatype => "literal-comparison-profile-duplicate-datatype" {},
         TimeDatatype => "literal-comparison-profile-time-datatype" {},
     }
@@ -134,8 +134,8 @@ pub enum LiteralComparisonOp {
     Equal,
 }
 
-impl purrdf_hash::error::StructuredError for LiteralComparisonOp {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LiteralComparisonOp {
+    thin_rust_error::error_visit! {
         Less => "literal-less" {},
         LessOrEqual => "literal-less-or-equal" {},
         Equal => "literal-equal" {},
@@ -151,8 +151,8 @@ pub enum LiteralOperandSide {
     Right,
 }
 
-impl purrdf_hash::error::StructuredError for LiteralOperandSide {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LiteralOperandSide {
+    thin_rust_error::error_visit! {
         Left => "left-operand" {},
         Right => "right-operand" {},
     }
@@ -169,8 +169,8 @@ pub enum LiteralIncomparability {
     DigestAlgorithms,
 }
 
-impl purrdf_hash::error::StructuredError for LiteralIncomparability {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LiteralIncomparability {
+    thin_rust_error::error_visit! {
         Families => "literal-value-families" {},
         TimezoneStatus => "literal-timezone-status" {},
         DigestAlgorithms => "literal-digest-algorithms" {},
@@ -188,8 +188,8 @@ pub enum LiteralComparisonRefusal {
     Incomparable(LiteralIncomparability),
 }
 
-impl purrdf_hash::error::StructuredError for LiteralComparisonRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LiteralComparisonRefusal {
+    thin_rust_error::error_visit! {
         Invalid(side) => "literal-comparison-invalid" { "side" => Record(side) },
         Unsupported(side) => "literal-comparison-unsupported" { "side" => Record(side) },
         Incomparable(reason) => "literal-comparison-incomparable" { "reason" => Record(reason) },

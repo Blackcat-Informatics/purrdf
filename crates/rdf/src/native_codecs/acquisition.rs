@@ -64,7 +64,7 @@ pub enum NativeParseError {
     },
 }
 
-purrdf_lex::variant_from!(NativeParseError {
+thin_rust_error::variant_from!(NativeParseError {
     Storage(StorageError),
     SourceAssociation(super::source_occurrence::SourceAssociationError),
     Diagnostic(RdfDiagnostic),
@@ -82,8 +82,8 @@ impl From<purrdf_core::ir::NativeBuildError> for NativeParseError {
 /// A native parsing refusal or the caller's unchanged progress failure.
 pub type TextError<E> = ControlledError<NativeParseError, E>;
 
-impl purrdf_hash::error::StructuredError for NativeParseError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NativeParseError {
+    thin_rust_error::error_visit! {
         Syntax(cause) => "native-parse-syntax" { "cause" => Cause(cause) },
         Diagnostic(cause) => "native-parse-diagnostic" { "cause" => Cause(cause) },
         Storage(cause) => "native-parse-storage" { "cause" => Cause(cause) },
@@ -147,7 +147,7 @@ impl NativeParseError {
         }
     }
 }
-purrdf_hash::error_sources!(NativeParseError, native native_cause);
+thin_rust_error::error_sources!(NativeParseError, native native_cause);
 
 /// The full caller input survives every acquisition refusal, including when no
 /// owned copy could be admitted. The original account is retained last.
@@ -229,7 +229,7 @@ pub(crate) enum ParserContext<'a, A: Admission, C> {
     Borrowed(&'a mut RunContext<A, C>),
 }
 
-purrdf_lex::variant_from!(impl ['a, A, C] ParserContext<'a, A, C> where [A: Admission] {
+thin_rust_error::variant_from!(impl ['a, A, C] ParserContext<'a, A, C> where [A: Admission] {
     Owned(RunContext<A, C>),
     Borrowed(&'a mut RunContext<A, C>),
 });

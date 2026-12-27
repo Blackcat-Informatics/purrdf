@@ -1486,6 +1486,7 @@ mod tests {
             jobs: vec![crate::ledger::Job {
                 id: "logical-capacity-panic".to_owned(),
                 home: "purrdf_lex::allocation::CapacityError::slot".to_owned(),
+                home_package: None,
                 entry_points: Vec::new(),
                 vectors: Vec::new(),
                 benches: Vec::new(),

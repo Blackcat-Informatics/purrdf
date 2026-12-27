@@ -130,7 +130,7 @@ fn word_prefix_plans_are_minimal_and_retain_the_exact_alias_snapshot() {
     let prefix = captured.child("reference").child("prefix");
     assert!(matches!(
         prefix.field("payload_words"),
-        purrdf_hash::error::ErrorValue::Unsigned(1)
+        thin_rust_error::ErrorValue::Unsigned(1)
     ));
     assert_eq!(prefix.child("lower").code, "digest32");
     assert!(

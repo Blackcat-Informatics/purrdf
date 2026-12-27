@@ -155,8 +155,8 @@ mod tests {
 
     #[test]
     fn native_json_causes_and_source_characters_survive_input_destruction() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         for text in ["[1,]", "[1", "é", r#""\uD800""#] {
             let input = text.to_owned();
@@ -198,10 +198,10 @@ mod tests {
 
     #[test]
     fn native_json_refusal_preserves_wide_limits_and_physical_failure_priority() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_lex::allocation::StorageError;
         use purrdf_lex::json::{Error, ErrorKind};
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let error = super::refusal(
             "",
@@ -232,7 +232,7 @@ mod tests {
 
         let mut resident = purrdf_lex::allocation::Resident;
         let storage = crate::carrier::CarrierStorage::resume(&mut resident, usize::MAX);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = super::refusal_with_storage(
             "",
             Error::new(ErrorKind::Storage(StorageError::AdmissionFailed), 0),

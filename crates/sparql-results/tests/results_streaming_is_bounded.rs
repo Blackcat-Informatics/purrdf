@@ -16,13 +16,13 @@
 //! graph twice. Every other kind was bounded; that one was decorative, and no assertion
 //! anywhere distinguished them.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::sink::DRAIN_BUFFER_BYTES;
 use purrdf_core::{RdfDatasetBuilder, RdfLiteral, RdfTerm, SparqlResult, TermValue};
 use purrdf_sparql_results::{
     ProvenanceNamespace, ResultProvenance, SparqlResultsFormat, serialize, serialize_into,
 };
 use std::io::Write;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 /// Registered here, not by the crate: `#[global_allocator]` is one per binary.
 #[global_allocator]

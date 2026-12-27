@@ -241,7 +241,7 @@ fn relative_selector_with_no_base_is_refused() {
     assert_eq!(fields.code, "shex-iri");
     assert!(matches!(
         fields.field("lexical"),
-        purrdf_hash::error::ErrorValue::Text("alice")
+        thin_rust_error::ErrorValue::Text("alice")
     ));
     assert_eq!(fields.child("cause").code, "iri-relative-no-base");
     assert!(

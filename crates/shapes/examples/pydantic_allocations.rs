@@ -9,7 +9,7 @@
 
 use std::hint::black_box;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[allow(
     dead_code,

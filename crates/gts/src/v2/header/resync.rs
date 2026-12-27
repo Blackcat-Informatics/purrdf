@@ -208,9 +208,9 @@ impl fmt::Display for ResyncRefusal {
 
 impl std::error::Error for ResyncRefusal {}
 
-impl purrdf_hash::error::StructuredError for ResyncRefusal {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for ResyncRefusal {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("gts-v2-resync-total-decoded");
         visitor.value(Some("offset"), ErrorValue::ByteCount(self.offset as u128));
         visitor.value(

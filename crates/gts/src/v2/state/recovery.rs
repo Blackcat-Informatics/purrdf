@@ -56,7 +56,7 @@ pub struct Recovery {
     pub(super) extents: Extents,
     pub(super) decision: Decision,
     pub(super) pages: Vec<SelectedPage>,
-    pub(super) image: purrdf_model::layout::StateImage<Plain>,
+    pub(super) image: purrdf_layout::StateImage<Plain>,
     pub(super) manifest: Plain,
 }
 

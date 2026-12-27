@@ -47,11 +47,11 @@ macro_rules! identity_type {
         #[repr(transparent)]
         pub struct $name(Digest32);
 
-        impl purrdf_hash::error::StructuredError for $name {
-            fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        impl thin_rust_error::StructuredError for $name {
+            fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
                 let Self(digest) = self;
                 visitor.variant(concat!("embedding-", stringify!($name)));
-                visitor.value(Some("bytes"), purrdf_hash::error::ErrorValue::Bytes(digest.as_bytes()));
+                visitor.value(Some("bytes"), thin_rust_error::ErrorValue::Bytes(digest.as_bytes()));
             }
         }
 

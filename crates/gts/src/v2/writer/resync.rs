@@ -7,8 +7,8 @@ use std::io::{self, Cursor, Write};
 use std::num::NonZeroUsize;
 
 use purrdf_hash::blake3::Hasher;
-use purrdf_hash::error::StructuredError;
 use purrdf_lex::cbor::head;
+use thin_rust_error::StructuredError;
 
 use crate::v2::fields::{write_option, write_uint};
 use crate::v2::header::{HEADER_CONTEXT, ResyncMarker};
@@ -246,7 +246,7 @@ impl<E: std::error::Error + 'static> std::error::Error for DisplacedAppend<E> {
 }
 
 impl<E: StructuredError> StructuredError for DisplacedAppend<E> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { confirmed_end, cause } => "gts-v2-append-displaced" {
             "confirmed_end" => ByteCount(u128::from(self.confirmed_end)),
             "cause" => Cause(&self.cause),

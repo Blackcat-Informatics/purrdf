@@ -403,7 +403,7 @@ fn transformed_index_and_keyed_predecessor_use_the_original_capability_decoder()
     };
     assert!(matches!(
         purrdf_testkit::error_capture::Capture::read(&**cause).field("reason"),
-        purrdf_hash::error::ErrorValue::Code("missing-key")
+        thin_rust_error::ErrorValue::Code("missing-key")
     ));
     let (mut unknown, torn) = crate::wire::iter_items(&original);
     assert!(torn.is_none());
@@ -432,7 +432,7 @@ fn transformed_index_and_keyed_predecessor_use_the_original_capability_decoder()
     };
     assert!(matches!(
         purrdf_testkit::error_capture::Capture::read(&**cause).field("reason"),
-        purrdf_hash::error::ErrorValue::Code("unknown-codec")
+        thin_rust_error::ErrorValue::Code("unknown-codec")
     ));
     let capabilities = DecodeCapabilities::new(Arc::new(|kid: &str| {
         (kid == "dictionary-key").then_some([7; 32])

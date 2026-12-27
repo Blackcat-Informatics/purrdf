@@ -11,7 +11,7 @@ use super::{
     definition::{Assets, pin},
 };
 use crate::v2::{fields::Fields, working::label};
-use purrdf_model::layout::{
+use purrdf_layout::{
     AccessError, Epoch, FieldRef, FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec,
     PhysicalSpec, PlacementSpec, SchemaSpec, SharedLayout, StateImage, Value,
 };

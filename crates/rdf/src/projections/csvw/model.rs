@@ -176,7 +176,7 @@ pub struct CsvwDatatype {
     pub max_exclusive: Option<Value>,
 }
 
-purrdf_model::json_record!(CsvwNumericFormat as "struct CsvwNumericFormat" {
+purrdf_lex::json_record!(CsvwNumericFormat as "struct CsvwNumericFormat" {
     "pattern" => pattern: optional,
     "decimal_char" => decimal_char: required,
     "group_char" => group_char: optional,
@@ -185,7 +185,7 @@ purrdf_model::json_record!(CsvwNumericFormat as "struct CsvwNumericFormat" {
 impl FromJson for CsvwDatatypeFormat {
     /// `{"kind": "pattern" | "numeric", "value": …}`; other members are ignored.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf_model::json::index(
+        let index = purrdf_lex::json::record::index(
             value,
             "adjacently tagged enum CsvwDatatypeFormat",
             &["kind", "value"],
@@ -210,7 +210,7 @@ purrdf_lex::json_record!(impl ToJson for CsvwDatatypeFormat => |item, fields| {
     }
 });
 
-purrdf_model::json_record!(CsvwDatatype as "struct CsvwDatatype" {
+purrdf_lex::json_record!(CsvwDatatype as "struct CsvwDatatype" {
     "id" => id: optional,
     "base" => base: required,
     "format" => format: optional,

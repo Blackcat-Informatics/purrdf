@@ -21,8 +21,8 @@ pub enum XmlNamespaceError {
     XmlnsElementPrefix,
 }
 
-impl purrdf_hash::error::StructuredError for XmlNamespaceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XmlNamespaceError {
+    thin_rust_error::error_visit! {
         XmlnsPrefixDeclaration => "xml-xmlns-prefix-declaration" {},
         XmlPrefixBinding => "xml-prefix-namespace-mismatch" {},
         XmlNamespaceBinding => "xml-namespace-prefix-mismatch" {},
@@ -160,8 +160,8 @@ pub enum XmlErrorKind {
     ContentOutsideRoot,
 }
 
-impl purrdf_hash::error::StructuredError for XmlErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XmlErrorKind {
+    thin_rust_error::error_visit! {
         Doctype => "xml-doctype-refused" {},
         ExternalEntity => "xml-external-entity" {},
         ParameterEntity => "xml-parameter-entity" {},
@@ -348,8 +348,8 @@ impl fmt::Display for XmlError {
 
 impl std::error::Error for XmlError {}
 
-impl purrdf_hash::error::StructuredError for XmlError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XmlError {
+    thin_rust_error::error_visit! {
         @record self { kind, offset } => "xml-document" {
             "kind" => Cause(&self.kind),
             "offset" => ByteCount(self.offset as u128),

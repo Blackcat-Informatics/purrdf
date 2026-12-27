@@ -3,9 +3,9 @@
 
 //! Allocation shape of the native solution-row clone at both storage widths.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::TermId;
 use purrdf_sparql_eval::{RowBag, RowEvidence, Solution, SolutionTerm, WorkspaceCapability};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{RdfDataset, RdfDatasetBuilder};
 use purrdf_sparql_eval::NativeSparqlEngine;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

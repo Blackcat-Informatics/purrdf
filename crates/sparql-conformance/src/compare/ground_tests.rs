@@ -5,10 +5,10 @@
 
 use super::tests::{blank, case_with, lit};
 use super::*;
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{
     CanonError, CanonicalizationControl, SearchConfiguration, SearchPolicy, TermBox,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

@@ -67,22 +67,22 @@ pub struct OutputUnit {
     pub children: Vec<Self>,
 }
 
-impl purrdf_hash::error::StructuredError for OutputUnit {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OutputUnit {
+    thin_rust_error::error_visit! {
         @record self { valid, keyword_location, absolute_keyword_location, instance_location, error, annotation, children } => "schema-output-unit" {
             "valid" => Boolean(self.valid),
             "keyword_location" => Text(&self.keyword_location),
-            "absolute_keyword_location" => Iri(&self.absolute_keyword_location),
+            "absolute_keyword_location" => Identifier(&self.absolute_keyword_location),
             "instance_location" => Text(&self.instance_location),
-            "error" => Value(match &self.error { Some(error) => purrdf_hash::error::ErrorValue::Cause(&**error), None => purrdf_hash::error::ErrorValue::Absent }),
-            "annotation" => Value(match &self.annotation { Some(value) => purrdf_hash::error::ErrorValue::Record(value), None => purrdf_hash::error::ErrorValue::Absent }),
-            "children" => List(self.children.iter().map(|child| purrdf_hash::error::ErrorValue::Record(child)))
+            "error" => Value(match &self.error { Some(error) => thin_rust_error::ErrorValue::Cause(&**error), None => thin_rust_error::ErrorValue::Absent }),
+            "annotation" => Value(match &self.annotation { Some(value) => thin_rust_error::ErrorValue::Record(value), None => thin_rust_error::ErrorValue::Absent }),
+            "children" => List(self.children.iter().map(|child| thin_rust_error::ErrorValue::Record(child)))
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for Output {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Output {
+    thin_rust_error::error_visit! {
         @record self { root } => "schema-output" { "root" => Record(&self.root) }
     }
 }

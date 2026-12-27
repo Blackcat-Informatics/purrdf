@@ -14,7 +14,7 @@ use purrdf_jsonschema::{
 use purrdf_lex::json::{self as lexjson, Object, Value};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 const DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
 const DRAFT_2019_09: &str = "https://json-schema.org/draft/2019-09/schema";
@@ -684,8 +684,8 @@ fn a_reference_chain_past_its_bound_stops_and_one_at_the_bound_validates() {
 }
 
 fn caller_policy_admits_long_chains_and_retains_truthful_refusals() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     for keyword in ["$ref", "$dynamicRef"] {
         let length = MAX_REF_CHAIN + 20;
@@ -750,13 +750,13 @@ fn admitted_reference_chain_resource_growth() {
         let schema = compile(reference_chain(length, "$ref")).expect("schema");
         let input = json(r#""text""#);
         let policy = EvaluationPolicy::default().with_reference_chain_limit(length);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let valid = schema
             .is_valid_with_policy(&input, policy)
             .expect("admitted");
         let flag = window.close();
         assert!(valid);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let output = schema
             .evaluate_with_policy(&input, policy)
             .expect("admitted");
@@ -973,11 +973,11 @@ fn a_schema_invalid_against_the_metaschema_is_refused_and_its_valid_neighbour_is
                 reason.code == "schema-duplicate-items"
                     && matches!(
                         reason.field("first"),
-                        purrdf_hash::error::ErrorValue::Unsigned(0)
+                        thin_rust_error::ErrorValue::Unsigned(0)
                     )
                     && matches!(
                         reason.field("second"),
-                        purrdf_hash::error::ErrorValue::Unsigned(1)
+                        thin_rust_error::ErrorValue::Unsigned(1)
                     )
             }));
             let SchemaError::InvalidSchema { errors, .. } = error else {
@@ -1027,14 +1027,14 @@ fn a_schema_invalid_against_the_metaschema_is_refused_and_its_valid_neighbour_is
         assert_eq!(reason.child("expected").code, requirement);
         let actual = reason.child("actual");
         assert!(
-            matches!(actual.field("lexeme"), purrdf_hash::error::ErrorValue::Text(value) if value == lexeme)
+            matches!(actual.field("lexeme"), thin_rust_error::ErrorValue::Text(value) if value == lexeme)
         );
     }
 }
 
 fn native_output_keeps_cardinality_after_schema_and_input_destruction() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let schema = compile(json(r#"{"maxItems": 1}"#)).expect("schema");
     let input = json("[1,2,3]");
@@ -1375,8 +1375,8 @@ fn an_instance_repeating_a_member_name_is_evaluated_member_by_member() {
 }
 
 fn content_reports_retain_decoded_bytes_and_native_causes_after_input_disposal() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let schema = compile(in_dialect(
         DRAFT_07,
@@ -1406,8 +1406,8 @@ fn content_reports_retain_decoded_bytes_and_native_causes_after_input_disposal()
 }
 
 fn public_schema_producers_retain_original_uri_and_pattern_causes() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let uri = String::from("https://[invalid");
     let error = Registry::new()
@@ -1417,7 +1417,7 @@ fn public_schema_producers_retain_original_uri_and_pattern_causes() {
     let captured = Capture::read(&error);
     assert!(matches!(
         captured.field("uri"),
-        ErrorValue::Iri("https://[invalid")
+        ErrorValue::Identifier("https://[invalid")
     ));
     assert_eq!(captured.child("reason").code, "schema-uri-parse");
     assert!(std::error::Error::source(&error).is_some());

@@ -12,8 +12,8 @@ pub enum PreparationPhase {
     OriginalValidation,
 }
 
-impl purrdf_hash::error::StructuredError for PreparationPhase {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparationPhase {
+    thin_rust_error::error_visit! {
         BufferRadius => "preparation-buffer-radius" {},
         OriginalValidation => "preparation-original-validation" {},
     }
@@ -27,8 +27,8 @@ pub enum OutputReceiptReason {
     /// A result or extra receipt still holds the registered output authority.
     LiveOwners,
 }
-impl purrdf_hash::error::StructuredError for OutputReceiptReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OutputReceiptReason {
+    thin_rust_error::error_visit! {
         Unknown => "output-receipt-unknown" {},
         LiveOwners => "output-receipt-live-owners" {},
     }
@@ -145,8 +145,8 @@ pub enum ContextConfigError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ContextConfigError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContextConfigError {
+    thin_rust_error::error_visit! {
         PreparationWork { phase, baseline_work, actual_work, retained_workspace, complete_peak } => "context-preparation-work" {
             "phase" => Record(phase), "baseline_work" => Unsigned(u128::from(*baseline_work)),
             "actual_work" => Unsigned(u128::from(*actual_work)),

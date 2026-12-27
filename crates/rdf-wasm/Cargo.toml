@@ -30,6 +30,7 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 # The wasm-clean engine: the GTS-feature build of purrdf excludes PyO3 and
 # parses/serializes RDF text + RDF/XML through the first-party native codecs
 # (crates/rdf/src/native_codecs/, reading XML through purrdf_lex::xml) — no purrdf-gts codec, no
@@ -67,6 +68,9 @@ purrdf-validate = { workspace = true }
 purrdf-shapes = { workspace = true }
 # The borrowed error inspection protocol the host-boundary failures implement.
 purrdf-hash = { workspace = true }
+# Fixed state layouts: the compiled field table and image behind `FixedState`
+# and the authenticated state pages a GTS state reader exposes.
+purrdf-layout = { workspace = true }
 # The workspace's one JSON reader and writer: option documents a JS caller
 # passes as text, and the JSON strings this surface returns.
 purrdf-lex = { workspace = true }

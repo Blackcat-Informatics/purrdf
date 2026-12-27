@@ -39,16 +39,16 @@ pub enum GuardError {
     Link,
 }
 
-impl purrdf_hash::error::StructuredError for DirectoryId {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DirectoryId {
+    thin_rust_error::error_visit! {
         @record self { device, inode } => "gts-directory-id" {
             "device" => Unsigned(u128::from(self.device)), "inode" => Unsigned(u128::from(self.inode)),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for GuardError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GuardError {
+    thin_rust_error::error_visit! {
         Unsupported { handle_relative, no_follow } => "gts-guard-unsupported" {
             "handle_relative" => Boolean(*handle_relative), "no_follow" => Boolean(*no_follow)
         },
@@ -351,8 +351,8 @@ pub enum ExchangeFailure {
     Restoration,
 }
 
-impl purrdf_hash::error::StructuredError for ExchangeFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExchangeFailure {
+    thin_rust_error::error_visit! {
         Interrupted => "gts-exchange-interrupted" {},
         Authority => "gts-exchange-authority" {},
         Preparation(cause) => "gts-exchange-preparation" { "cause" => Cause(cause) },

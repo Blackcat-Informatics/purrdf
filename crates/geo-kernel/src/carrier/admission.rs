@@ -836,7 +836,7 @@ mod tests {
                     Rounding::Up => "rounding-up",
                 }
             );
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let last = error.clone();
             assert_eq!(window.close().allocations, 0);
             drop(error);
@@ -855,7 +855,7 @@ mod tests {
             ..crate::ExecutionLimits::GEOMETRY
         })
         .unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = admission
             .decimal_text(&value, None, Rounding::NearestEven)
             .unwrap_err();

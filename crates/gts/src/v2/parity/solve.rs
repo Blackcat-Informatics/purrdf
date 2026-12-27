@@ -76,8 +76,8 @@ impl std::error::Error for ParitySolveError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ParitySolveError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ParitySolveError {
+    thin_rust_error::error_visit! {
         Span(cause) => "gts-v2-parity-solve-span" { "cause" => Cause(cause) },
         TooManyErasures { stripe, count } => "gts-v2-parity-erasures" {
             "stripe" => Unsigned(*stripe as u128), "count" => Unsigned(*count as u128)
@@ -86,7 +86,7 @@ impl purrdf_hash::error::StructuredError for ParitySolveError {
     }
 }
 
-purrdf_lex::variant_from!(ParitySolveError { Span(ParitySpanLength), Resource(TryReserveError) });
+thin_rust_error::variant_from!(ParitySolveError { Span(ParitySpanLength), Resource(TryReserveError) });
 
 impl ParityTable<'_> {
     /// Solve the failing shards of a placed span.

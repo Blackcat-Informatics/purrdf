@@ -3,10 +3,10 @@
 
 //! Structured inspection of validation-boundary refusals.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
 use purrdf_validate::query::CoordinateInputs;
 use purrdf_validate::xpath_regex::{Profile, parse_profile};
+use thin_rust_error::ErrorValue;
 
 /// An unknown regex law reports the name the caller supplied as text data; a
 /// known name still parses, so the refusal is not blanket.

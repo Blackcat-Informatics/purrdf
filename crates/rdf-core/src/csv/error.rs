@@ -98,7 +98,7 @@ pub enum CsvErrorKind {
         /// The sink's error kind.
         kind: std::io::ErrorKind,
         /// Original sink failure, shared by every clone.
-        cause: purrdf_hash::error::IoFailure,
+        cause: thin_rust_error::IoFailure,
     },
 }
 
@@ -202,8 +202,8 @@ impl std::error::Error for CsvError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CsvPosition {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CsvPosition {
+    thin_rust_error::error_visit! {
         @record self { row, line, column, byte } => "csv-position" {
             "row" => Unsigned(u128::from(self.row)),
             "line" => Unsigned(u128::from(self.line)),
@@ -213,8 +213,8 @@ impl purrdf_hash::error::StructuredError for CsvPosition {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CsvErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CsvErrorKind {
+    thin_rust_error::error_visit! {
         SourceRowExhausted => "csv-source-row-exhausted" {},
         ColumnLimit => "csv-column-limit" {},
         NotUtf8 { field, valid_up_to } => "csv-not-utf8" {
@@ -239,13 +239,13 @@ impl purrdf_hash::error::StructuredError for CsvErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CsvError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CsvError {
+    thin_rust_error::error_visit! {
         @record self { kind, position } => "csv" {
             "kind" => Record(self.kind()),
             "position" => Value(self.position().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |position| purrdf_hash::error::ErrorValue::Record(position),
+                thin_rust_error::ErrorValue::Absent,
+                |position| thin_rust_error::ErrorValue::Record(position),
             )),
         }
     }

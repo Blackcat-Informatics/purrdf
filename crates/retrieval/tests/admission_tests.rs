@@ -2809,7 +2809,7 @@ fn a_plan_that_both_binds_a_term_and_reports_it_unanswered_is_refused() {
     assert_eq!(fields.code, "plan-defect-bound-unserved");
     assert!(matches!(
         fields.field("index"),
-        purrdf_hash::error::ErrorValue::Unsigned(0)
+        thin_rust_error::ErrorValue::Unsigned(0)
     ));
     assert_eq!(error.dimension(), "malformed_plan");
     match error {

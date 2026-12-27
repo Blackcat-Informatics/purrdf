@@ -12,11 +12,11 @@
 
 use std::hint::black_box;
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_rdf::native_codecs::jsonld::{
     CompiledJsonLdContext, JsonLdSerializeOptions, parse_jsonld, serialize_dataset_to_jsonld,
     serialize_dataset_to_jsonld_with_options,
 };
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[path = "support/jsonld.rs"]
 mod fixture;

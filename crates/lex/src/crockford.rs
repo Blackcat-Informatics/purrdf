@@ -45,8 +45,8 @@ pub enum CrockfordError {
     Overflow,
 }
 
-impl purrdf_hash::error::StructuredError for CrockfordError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CrockfordError {
+    thin_rust_error::error_visit! {
         Length { found } => "crockford-length" { "found" => ByteCount(*found as u128) },
         Digit { offset, byte } => "crockford-digit" {
             "offset" => ByteCount(*offset as u128),

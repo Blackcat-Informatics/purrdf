@@ -6,7 +6,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::ContentIdentified as _;
 use purrdf_iri::vocab::{rdf, rdfs};
 use purrdf_rdf::{
@@ -15,6 +14,7 @@ use purrdf_rdf::{
 };
 use purrdf_shapes::data_view::{ShaclDatasetView, ShaclRead};
 use purrdf_shapes::engine::{PreparedShapes, ValidationOptions, parse_shapes};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

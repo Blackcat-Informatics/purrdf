@@ -32,8 +32,8 @@ pub enum GraphError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for GraphError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GraphError {
+    thin_rust_error::error_visit! {
         InvalidEdge { from, to } => "graph-invalid-edge" {
             "from" => Unsigned(*from as u128), "to" => Unsigned(*to as u128),
         },
@@ -41,7 +41,7 @@ impl purrdf_hash::error::StructuredError for GraphError {
     }
 }
 
-purrdf_lex::variant_from!(GraphError { Storage(StorageError) });
+thin_rust_error::variant_from!(GraphError { Storage(StorageError) });
 
 impl core::fmt::Display for GraphError {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

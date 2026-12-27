@@ -135,8 +135,8 @@ fn generated_definition_block<'a>(source: &'a str, start: &str, next: &str) -> &
 /// standalone emitter after the original schema has been dropped.
 #[test]
 fn catalog_failure_reaches_every_language_emitter() {
-    use purrdf_hash::error::{ErrorValue, NativeError};
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::{ErrorValue, NativeError};
 
     let input = purrdf_shapes::json_schema::CompiledSchema {
         schema_json: r#"{"$defs":{},"\u0024defs":{}}"#.to_owned(),
@@ -2662,7 +2662,7 @@ fn enumeration_expansion_is_bounded_by_the_configured_limit() {
         purrdf_shapes::import_json_schema(&text, &limited)
     };
     let refused = import(51).expect_err("51 thousand copied members exceed the limit");
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     let fields = purrdf_testkit::error_capture::Capture::read(&refused);
     assert_eq!(fields.code, "schema-import-expansion");
     assert!(matches!(fields.field("key"), ErrorValue::Text("Colors")));

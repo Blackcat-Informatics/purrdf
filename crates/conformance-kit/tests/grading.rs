@@ -709,18 +709,10 @@ fn earl_verdicts_require_valid_expectations_and_actual_observations() {
         purrdf_lex::json::record::from_slice::<outcome::Record>(bytes.as_bytes()).unwrap(),
         good,
     );
-    let mut typed = Vec::new();
-    purrdf_model::encode(&purrdf_model::json::Json::default(), &good, &mut typed).unwrap();
-    assert_eq!(typed, bytes.as_bytes());
-    let decoded: outcome::Record = purrdf_model::decode(
-        &purrdf_model::json::Json::default(),
-        &typed,
-        purrdf_model::InputLimits {
-            max_bytes: typed.len(),
-        },
-    )
-    .unwrap();
-    assert_eq!(decoded, good);
+    assert_eq!(
+        purrdf_lex::json::record::record_string(&good).unwrap(),
+        bytes
+    );
     let mut records = vec![good];
     let to_earl = |records: &[outcome::Record]| {
         outcome::to_earl(
@@ -779,6 +771,73 @@ fn conformance_json_keeps_declared_field_errors_and_null_reason() {
     assert_eq!(
         item.message(),
         "invalid type: boolean `false`, expected a string"
+    );
+}
+
+/// The inventory and review record families write the exact bytes their
+/// readers accept: declared member order, renamed members, `null` for an
+/// absent optional member and the compact string escapes.
+fn conformance_record_families_keep_their_json_bytes() {
+    use purrdf_conformance_kit::{inventory, reviews};
+    use purrdf_lex::json::record::{FromJson, ToJson};
+    fn exact<T: FromJson + ToJson + PartialEq + std::fmt::Debug>(value: &T, expected: &str) {
+        assert_eq!(purrdf_lex::json::write_compact(&value.to_json()), expected);
+        assert_eq!(
+            &purrdf_lex::json::record::from_slice::<T>(expected.as_bytes()).unwrap(),
+            value
+        );
+    }
+    exact(
+        &inventory::ServiceInput {
+            endpoint: "http://example.org/service".into(),
+            data: inventory::Input {
+                path: "data \"quoted\"\u{1}é.ttl".into(),
+                media_type: Some("text/turtle".into()),
+                graph: None,
+            },
+        },
+        r#"{"endpoint":"http://example.org/service","data":{"path":"data \"quoted\"\u0001é.ttl","mediaType":"text/turtle","graph":null}}"#,
+    );
+    exact(
+        &inventory::ExpectedSpec {
+            kind: "report".into(),
+            node: None,
+            reason: Some("closed".into()),
+            conforms: Some(false),
+            path: None,
+        },
+        r#"{"kind":"report","node":null,"reason":"closed","conforms":false,"path":null}"#,
+    );
+    exact(
+        &inventory::Suite {
+            inventory: "suite.json".into(),
+            directory: "suite".into(),
+            kind: "shacl".into(),
+            case_count: 2,
+            manifests: vec!["a.ttl".into(), "b.ttl".into()],
+        },
+        r#"{"inventory":"suite.json","directory":"suite","kind":"shacl","caseCount":2,"manifests":["a.ttl","b.ttl"]}"#,
+    );
+    exact(
+        &reviews::Index {
+            contract_version: 1,
+            copyright: "Example".into(),
+            license: "CC-BY-4.0".into(),
+            cases: vec![reviews::Case {
+                id: "case-1".into(),
+                status: "reviewed".into(),
+                reviewer: "independent".into(),
+                derivation: "specification\ttext".into(),
+                payloads: vec![reviews::Artifact {
+                    path: "case-1.ttl".into(),
+                    blake3: "00".repeat(32),
+                }],
+            }],
+        },
+        &format!(
+            r#"{{"contractVersion":1,"copyright":"Example","license":"CC-BY-4.0","cases":[{{"id":"case-1","status":"reviewed","reviewer":"independent","derivation":"specification\ttext","payloads":[{{"path":"case-1.ttl","blake3":"{}"}}]}}]}}"#,
+            "00".repeat(32)
+        ),
     );
 }
 
@@ -1333,6 +1392,7 @@ purrdf_testkit::harness_main!(
     source_metadata_and_empty_graph_declarations_are_observable,
     earl_verdicts_require_valid_expectations_and_actual_observations,
     conformance_json_keeps_declared_field_errors_and_null_reason,
+    conformance_record_families_keep_their_json_bytes,
     a_report_renders_both_projections_over_two_iri_styles,
     inapplicable_and_other_unfinished_outcomes_map_to_their_earl_terms,
     the_earl_rendering_matches_its_golden,

@@ -53,10 +53,10 @@ impl core::fmt::Display for Error {
         }
     }
 }
-purrdf_hash::error_sources!(Error, Configuration, Native);
-purrdf_lex::variant_from!(Error { Configuration(RdfDiagnostic), Native(YamlError) });
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+thin_rust_error::error_sources!(Error, Configuration, Native);
+thin_rust_error::variant_from!(Error { Configuration(RdfDiagnostic), Native(YamlError) });
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Configuration(cause) => "yaml-source-configuration" { "cause" => Cause(cause) },
         Native(cause) => "yaml-source-native" { "cause" => Cause(cause) },
     }

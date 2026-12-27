@@ -71,8 +71,8 @@ pub enum ValueBodyReason {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ValueBodyReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ValueBodyReason {
+    thin_rust_error::error_visit! {
         Encoding(cause) => "columnar-value-encoding" { "cause" => Cause(cause) },
         Varint { offset, cause } => "columnar-value-varint" {
             "offset" => ByteCount(*offset as u128), "cause" => Cause(cause),

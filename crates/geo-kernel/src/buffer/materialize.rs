@@ -1423,10 +1423,10 @@ mod tests {
         let mut observer = RejectArena { observed: 0 };
         let mut progress = WorkProgress::new(Some(&mut observer));
         let mut storage = MaterializationStorage::admitted_transient(0);
-        let instrument = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let instrument = thin_rust_alloc_probe::CurrentThreadWindow::open();
         std::hint::black_box(Vec::<u8>::with_capacity(512));
         assert_eq!(instrument.close().allocations, 1);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = prepare_disks(&mut context, &mut progress, &mut storage);
         let measured = window.close();
         assert_eq!(
@@ -1576,7 +1576,7 @@ mod tests {
         )
         .unwrap();
         let mut context = MetricContext::wgs84().unwrap();
-        let storage = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let storage = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let output = offset.materialize(&profile, &crs, &mut context).unwrap();
         let bytes = output.retained_workspace_bytes();
         // Native exact publication has no guessed 2048-byte minimum. The

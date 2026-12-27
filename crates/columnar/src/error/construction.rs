@@ -74,8 +74,8 @@ pub enum ConstructionReason {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ConstructionReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ConstructionReason {
+    thin_rust_error::error_visit! {
         ColumnCount { table, actual, expected } => "columnar-parquet-column-count" {
             "table" => Code(table.name()), "actual" => Unsigned(*actual as u128), "expected" => Unsigned(*expected as u128),
         },

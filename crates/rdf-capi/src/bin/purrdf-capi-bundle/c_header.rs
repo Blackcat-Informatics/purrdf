@@ -283,14 +283,14 @@ impl fmt::Display for Contract {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Contract {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Contract {
+    thin_rust_error::error_visit! {
         Duplicate { kind, name } => "duplicate-name" {
             "kind" => Code(kind),
             "name" => Text(name),
         },
         UnplacedEnums { names } => "unplaced-enums" {
-            "names" => List(names.iter().map(|n| purrdf_hash::error::ErrorValue::Text(n))),
+            "names" => List(names.iter().map(|n| thin_rust_error::ErrorValue::Text(n))),
         },
         MissingEnum { name } => "missing-enum" { "name" => Text(name) },
         UndeclaredType { user, name } => "undeclared-type" {
@@ -306,16 +306,16 @@ impl purrdf_hash::error::StructuredError for Contract {
     }
 }
 
-impl purrdf_hash::error::StructuredError for HeaderError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HeaderError {
+    thin_rust_error::error_visit! {
         Io { path, source } => "io" {
             "path" => Value(path.to_str().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Text,
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Text,
             )),
-            "io_kind" => Value(purrdf_hash::error::io_error_kind_name(source.kind()).map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Code,
+            "io_kind" => Value(thin_rust_error::io_error_kind_name(source.kind()).map_or(
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Code,
             )),
         },
         Source(error) => "source" { "error" => Cause(error) },

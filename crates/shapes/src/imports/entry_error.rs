@@ -15,8 +15,8 @@ pub enum ImportEntryError {
     Merge(purrdf_core::RdfDiagnostic),
 }
 
-impl purrdf_hash::error::StructuredError for ImportEntryError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ImportEntryError {
+    thin_rust_error::error_visit! {
         Key(cause) => "shapes-import-key" { "cause" => Cause(cause) },
         Turtle(cause) => "shapes-import-turtle" { "cause" => Cause(cause) },
         Merge(cause) => "shapes-import-merge" { "cause" => Cause(cause) },
@@ -42,4 +42,4 @@ impl std::fmt::Display for ImportEntryError {
     }
 }
 
-purrdf_hash::error_sources!(ImportEntryError, Key, Turtle, Merge);
+thin_rust_error::error_sources!(ImportEntryError, Key, Turtle, Merge);

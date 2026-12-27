@@ -730,7 +730,7 @@ pub fn project_dataset_json(dataset: &RdfDataset, spec: &VizSpec) -> Result<Stri
 }
 
 fn compact_json(value: &impl ToJson) -> Result<String, VizError> {
-    purrdf_model::json::record_string(value).map_err(VizError::Storage)
+    purrdf_lex::json::record::record_string(value).map_err(VizError::Storage)
 }
 
 #[derive(Debug, Clone)]
@@ -1937,10 +1937,10 @@ mod tests {
     /// shallow IDs needed to reproduce their original presentation after drop.
     #[test]
     fn dataset_predicate_refusals_retain_values_and_shallow_ids() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
         use purrdf_core::BlankScope;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
+        use thin_rust_error::ErrorValue;
 
         let mut b = RdfDatasetBuilder::new();
         let s = b.intern_iri(&format!("{EX}s")).unwrap();
@@ -2037,7 +2037,7 @@ mod tests {
                 panic!("native IDs")
             };
             let ids = Capture::read_with_buffer(ids, ids_events);
-            let ErrorValue::Term(term) = snapshot.field("actual") else {
+            let ErrorValue::Record(term) = snapshot.field("actual") else {
                 panic!("native term")
             };
             let term = Capture::read_with_buffer(term, term_events);
@@ -2069,7 +2069,7 @@ mod tests {
                     assert!(matches!(term.field("direction"), ErrorValue::Code("rtl")));
                 }
                 TermValue::Triple { .. } => {
-                    let ErrorValue::Term(object) = term.field("object") else {
+                    let ErrorValue::Record(object) = term.field("object") else {
                         panic!("owned child")
                     };
                     assert!(matches!(
@@ -2099,10 +2099,10 @@ mod tests {
     /// graph filtering and reifier admission still precede object-kind checks.
     #[test]
     fn owned_predicate_refusals_move_values_without_rendering() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
         use purrdf_core::BlankScope;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
+        use thin_rust_error::ErrorValue;
 
         let actual = TermValue::Blank {
             label: "é猫".to_owned(),
@@ -2122,7 +2122,7 @@ mod tests {
             panic!("native cause")
         };
         let cause = Capture::read_with_buffer(cause, cause_events);
-        let ErrorValue::Term(term) = cause.field("actual") else {
+        let ErrorValue::Record(term) = cause.field("actual") else {
             panic!("native owner")
         };
         let term = Capture::read_with_buffer(term, term_events);
@@ -2625,9 +2625,9 @@ mod tests {
     /// separate original candidate lists after caller input/spec destruction.
     #[test]
     fn ambiguous_focus_retains_original_candidate_lists() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::{Capture, Event};
+        use thin_rust_alloc_probe::CurrentThreadWindow;
+        use thin_rust_error::ErrorValue;
 
         let mut input = rich_input();
         let statement = project_graph_input(&input, &VizSpec::default())
@@ -2714,9 +2714,9 @@ mod tests {
     /// registry state; this is not a claim of finding an FNV collision.
     #[test]
     fn identity_registration_conflict_retains_original_operands() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
+        use thin_rust_error::ErrorValue;
 
         let (error, identity) = {
             let spec = VizSpec::default();
@@ -2782,9 +2782,9 @@ mod tests {
 
     #[test]
     fn invalid_focus_and_duplicate_table_fields_hard_error() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
+        use thin_rust_error::ErrorValue;
 
         let expected_focus = format!("{EX}missing");
         let err = {

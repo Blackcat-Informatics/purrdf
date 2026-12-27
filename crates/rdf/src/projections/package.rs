@@ -114,7 +114,7 @@ impl ProjectionLimits {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for ProjectionLimits as "struct ProjectionLimits" {
+purrdf_lex::json_record!(impl FromJson for ProjectionLimits as "struct ProjectionLimits" {
     "max_artifacts" => max_artifacts: required,
     "max_artifact_bytes" => max_artifact_bytes: required,
     "max_total_bytes" => max_total_bytes: required,
@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(capture.code, "ustar-truncated-padding");
         assert!(matches!(
             capture.field("available"),
-            purrdf_hash::error::ErrorValue::ByteCount(184)
+            thin_rust_error::ErrorValue::ByteCount(184)
         ));
     }
 

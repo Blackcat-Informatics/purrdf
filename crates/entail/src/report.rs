@@ -105,8 +105,8 @@ pub struct TerminationCertificate {
     criterion: TerminationCriterion,
 }
 
-impl purrdf_hash::error::StructuredError for TerminationCertificate {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TerminationCertificate {
+    thin_rust_error::error_visit! {
         @record self { summary, criterion } => "entailment-termination" {
             "summary" => Record(&self.summary),
             "criterion" => Record(&self.criterion),
@@ -763,8 +763,8 @@ pub struct Boundary {
     construct: Construct,
 }
 
-impl purrdf_hash::error::StructuredError for Boundary {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Boundary {
+    thin_rust_error::error_visit! {
         @record self { construct } => "entailment-boundary" {
             "construct" => Code(self.construct.as_str()),
         }
@@ -811,11 +811,11 @@ pub struct WitnessTriple {
     object: TermValue,
 }
 
-impl purrdf_hash::error::StructuredError for WitnessTriple {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WitnessTriple {
+    thin_rust_error::error_visit! {
         @record self { subject, predicate, object } => "entailment-witness-triple" {
-            "subject" => Term(&self.subject), "predicate" => Term(&self.predicate),
-            "object" => Term(&self.object),
+            "subject" => Record(&self.subject), "predicate" => Record(&self.predicate),
+            "object" => Record(&self.object),
         }
     }
 }
@@ -893,12 +893,12 @@ pub struct InconsistencyWitness {
     graph: Option<TermValue>,
 }
 
-impl purrdf_hash::error::StructuredError for InconsistencyWitness {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InconsistencyWitness {
+    thin_rust_error::error_visit! {
         @record self { rule, premises, graph } => "entailment-inconsistency-witness" {
             "rule" => Code(self.rule.as_str()),
-            "premises" => List(self.premises.iter().map(|premise| purrdf_hash::error::ErrorValue::Record(premise))),
-            "graph" => Value(self.graph.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |graph| purrdf_hash::error::ErrorValue::Term(graph))),
+            "premises" => List(self.premises.iter().map(|premise| thin_rust_error::ErrorValue::Record(premise))),
+            "graph" => Value(self.graph.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |graph| thin_rust_error::ErrorValue::Record(graph))),
         }
     }
 }
@@ -967,8 +967,8 @@ pub struct InconsistentRun {
     report: ReasoningReport,
 }
 
-impl purrdf_hash::error::StructuredError for InconsistentRun {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InconsistentRun {
+    thin_rust_error::error_visit! {
         @record self { witness, report } => "entailment-inconsistent-run" {
             "witness" => Record(&self.witness), "report" => Record(&self.report),
         }
@@ -1216,9 +1216,9 @@ pub struct ReasoningReport {
     mechanism: Option<EntailmentMechanism>,
 }
 
-impl purrdf_hash::error::StructuredError for ReasoningReport {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for ReasoningReport {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         let Self {
             regime,
             rules_fired,

@@ -27,14 +27,14 @@ pub enum SourceAttachmentError {
     Canonical(Arc<CanonError>),
 }
 
-purrdf_lex::variant_from!(SourceAttachmentError {
+thin_rust_error::variant_from!(SourceAttachmentError {
     Embedding(EmbeddingError),
 });
-purrdf_lex::variant_from!(SourceAttachmentError { Columnar(ColumnarError) via Arc::new });
-purrdf_lex::variant_from!(SourceAttachmentError { Canonical(CanonError) via Arc::new });
+thin_rust_error::variant_from!(SourceAttachmentError { Columnar(ColumnarError) via Arc::new });
+thin_rust_error::variant_from!(SourceAttachmentError { Canonical(CanonError) via Arc::new });
 
-impl purrdf_hash::error::StructuredError for SourceAttachmentError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceAttachmentError {
+    thin_rust_error::error_visit! {
         FormatMismatch { expected, actual } => "purremb-source-format-mismatch" {
             "expected" => Unsigned(u128::from(expected.code())), "actual" => Unsigned(u128::from(actual.code())),
         },

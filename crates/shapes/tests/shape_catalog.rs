@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_shapes::constraints::{conforms, validate_shape, validate_shape_with};
 use purrdf_shapes::data::ShaclData;
 use purrdf_shapes::engine::parse_shapes;
@@ -15,6 +14,7 @@ use purrdf_shapes::shapes::{Constraint, ModelOwner};
 use purrdf_shapes::term::{NamedNode, Term};
 use purrdf_shapes::text_ingest::parse_turtle_to_dataset;
 use purrdf_shapes::{PreparationRefusal, ShapesError};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -46,8 +46,8 @@ fn shared_reading_dag_preparation_and_expansion_have_no_unfolding_growth() {
     let snapshot = Arc::new(mutation.snapshot_view().unwrap());
     let mut baseline: Option<(
         u64,
-        purrdf_alloc_probe::Measurement,
-        purrdf_alloc_probe::Measurement,
+        thin_rust_alloc_probe::Measurement,
+        thin_rust_alloc_probe::Measurement,
     )> = None;
     // The reversed paths compact repeated IDs in their original buffer.
     // Pin each expansion so a second frontier allocation or a larger boxed

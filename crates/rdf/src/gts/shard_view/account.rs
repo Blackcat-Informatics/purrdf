@@ -229,7 +229,7 @@ mod tests {
                 );
                 let details = purrdf_testkit::error_capture::Capture::read(&error);
                 let record = &details.records("entries")[0];
-                use purrdf_hash::error::ErrorValue;
+                use thin_rust_error::ErrorValue;
                 assert!(matches!(
                     record.field("capacity"),
                     ErrorValue::Boolean(true)

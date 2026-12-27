@@ -146,7 +146,7 @@ impl SchemaImportError {
         }
     }
 
-    fn native_cause(&self) -> Option<&(dyn purrdf_lex::error::NativeError + 'static)> {
+    fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         match &self.0 {
             SchemaImportFailure::Context { cause, .. } => {
                 let cause = cause.as_deref()?;
@@ -510,11 +510,11 @@ impl std::fmt::Display for SchemaImportError {
     }
 }
 
-purrdf_hash::error_sources!(SchemaImportError, native native_cause);
+thin_rust_error::error_sources!(SchemaImportError, native native_cause);
 
-impl purrdf_lex::error::StructuredError for SchemaImportError {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for SchemaImportError {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         match &self.0 {
             SchemaImportFailure::Context { detail, cause } => match cause.as_deref() {
                 Some(SchemaImportCause::Dialect { supplied }) => {
@@ -523,7 +523,7 @@ impl purrdf_lex::error::StructuredError for SchemaImportError {
                     visitor.value(Some("supplied"), ErrorValue::Text(supplied));
                     visitor.value(
                         Some("expected"),
-                        ErrorValue::Iri(super::JSON_SCHEMA_DIALECT),
+                        ErrorValue::Identifier(super::JSON_SCHEMA_DIALECT),
                     );
                 }
                 Some(SchemaImportCause::Reference {
@@ -595,7 +595,7 @@ impl purrdf_lex::error::StructuredError for SchemaImportError {
                 }) => {
                     visitor.variant("schema-import-identity-collision");
                     visitor.value(Some("role"), ErrorValue::Code(role));
-                    visitor.value(Some("iri"), ErrorValue::Iri(iri));
+                    visitor.value(Some("iri"), ErrorValue::Identifier(iri));
                     visitor.value(Some("path"), ErrorValue::Text(path));
                     visitor.value(Some("previous"), ErrorValue::Text(previous));
                     visitor.value(

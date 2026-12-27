@@ -9,9 +9,9 @@ use std::collections::TryReserveError;
 use std::fmt;
 use std::io::{self, Write};
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_iri::vocab::rdf;
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
+use thin_rust_error::ErrorValue;
 
 use crate::FastSet;
 use crate::v2::forward::OpenerState;
@@ -226,8 +226,8 @@ impl std::error::Error for CatalogueError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CatalogueError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CatalogueError {
+    thin_rust_error::error_visit! {
         Read(cause) => "gts-roll-set-catalogue-read" { "cause" => Cause(cause.as_ref()) },
         NotRollSet => "gts-roll-set-catalogue-profile-missing" {},
         Profile(finding) => "gts-roll-set-catalogue-profile" {

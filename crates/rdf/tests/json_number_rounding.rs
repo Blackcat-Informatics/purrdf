@@ -424,9 +424,9 @@ fn csvw_schema_bounds_admit_the_value_they_spell() {
 /// Metadata bounds retain their original XSD refusal after the input is released.
 #[test]
 fn csvw_schema_bound_refusals_retain_native_xsd_fields() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
     use purrdf_xsd::{ErrorCode, XsdDatatype, XsdError};
+    use thin_rust_error::ErrorValue;
 
     let metadata_iri = "http://example.org/bounds-metadata.json";
     let schema_iri = "http://example.org/bounds-schema.json";
@@ -498,7 +498,9 @@ fn csvw_schema_bound_refusals_retain_native_xsd_fields() {
         assert!(matches!(inspected.field("path"), ErrorValue::Text(path) if path == schema_iri));
         let cause = inspected.child("cause");
         assert_eq!(cause.code, identity);
-        assert!(matches!(cause.field("datatype"), ErrorValue::Iri(iri) if iri == datatype.iri()));
+        assert!(
+            matches!(cause.field("datatype"), ErrorValue::Identifier(iri) if iri == datatype.iri())
+        );
         assert!(matches!(cause.field("lexical"), ErrorValue::Text(text) if text == lexical));
         let accepted = read(base, "1", "10", "5").expect("valid neighboring bounds");
         assert_eq!(accepted.warnings, []);

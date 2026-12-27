@@ -93,7 +93,7 @@ pub enum LexReason {
     },
 }
 
-purrdf_lex::variant_from!(LexReason { Message(String) });
+thin_rust_error::variant_from!(LexReason { Message(String) });
 
 impl LexReason {
     /// Original raw caller text; native lexical reasons allocate no payload.
@@ -124,14 +124,14 @@ impl LexReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for LexReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LexReason {
+    thin_rust_error::error_visit! {
         Message(message) => "sparql-lex-message" { "message" => Message(message) },
         UnexpectedCharacter(character) => "sparql-lex-unexpected-character" {
             "character" => Character(*character),
         },
         ExpectedAnd { next } => "sparql-lex-expected-and" {
-            "next" => Value(next.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Character)),
+            "next" => Value(next.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Character)),
         },
         UnterminatedString { quote, long } => "sparql-lex-unterminated-string" {
             "quote" => Character(*quote), "long" => Boolean(*long),
@@ -149,13 +149,13 @@ impl purrdf_hash::error::StructuredError for LexReason {
         RawNewline { character } => "sparql-lex-raw-newline" { "character" => Character(*character) },
         EmptyVariableName { sigil, next } => "sparql-lex-empty-variable" {
             "sigil" => Character(*sigil),
-            "next" => Value(next.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Character)),
+            "next" => Value(next.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Character)),
         },
         BlankLabelStart { next } => "sparql-lex-blank-label-start" {
-            "next" => Value(next.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Character)),
+            "next" => Value(next.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Character)),
         },
         EmptyLanguageTag { next } => "sparql-lex-empty-language-tag" {
-            "next" => Value(next.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Character)),
+            "next" => Value(next.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Character)),
         },
     }
 }

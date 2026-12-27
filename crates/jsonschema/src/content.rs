@@ -41,8 +41,8 @@ pub enum Base64Refusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for Base64Refusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Base64Refusal {
+    thin_rust_error::error_visit! {
         Length { symbols } => "schema-base64-length" { "symbols" => Unsigned(*symbols as u128) },
         Padding { group, padding, last } => "schema-base64-padding" { "group" => Unsigned(*group as u128), "padding" => Unsigned(*padding as u128), "last" => Boolean(*last) },
         Symbol { offset, byte } => "schema-base64-symbol" { "offset" => Unsigned(*offset as u128), "byte" => Unsigned(u128::from(*byte)) },
@@ -75,8 +75,8 @@ pub enum ContentRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ContentRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContentRefusal {
+    thin_rust_error::error_visit! {
         Base64 { text, cause } => "schema-content-base64" { "text" => Text(text), "cause" => Cause(cause) },
         Json { bytes, cause } => "schema-content-json" { "bytes" => Bytes(bytes), "cause" => Cause(cause) },
     }
@@ -259,8 +259,8 @@ mod tests {
 
     #[test]
     fn content_retains_original_native_decoder_causes_after_input_death() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let text = String::from("Zm9%");
         let error = Content {

@@ -36,10 +36,10 @@
 //! ([`presented_value_error`]).
 
 use purrdf_core::{DiagnosticPresentation, DiagnosticValue, RdfDiagnostic};
-use purrdf_lex::error::StructuredError;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use thin_rust_error::StructuredError;
 
 /// Preserve the original error class and attach the actual native execution receipt.
 pub(crate) fn with_execution_receipt(py: Python<'_>, error: PyErr, receipt: String) -> PyErr {
@@ -115,12 +115,12 @@ pub(crate) fn native_error_with_message(
 }
 
 /// Present a native refusal directly as a Python value error with its typed fields.
-pub(crate) fn native_refusal(py: Python<'_>, cause: &impl purrdf_lex::error::NativeError) -> PyErr {
+pub(crate) fn native_refusal(py: Python<'_>, cause: &impl thin_rust_error::NativeError) -> PyErr {
     with_native_error(py, PyValueError::new_err(cause.to_string()), Some(cause))
 }
 
 /// Retain a host prefix and the native fields on the same value error.
-pub(crate) fn prefixed_refusal(prefix: &str, cause: &impl purrdf_lex::error::NativeError) -> PyErr {
+pub(crate) fn prefixed_refusal(prefix: &str, cause: &impl thin_rust_error::NativeError) -> PyErr {
     Python::attach(|py| {
         with_native_error(
             py,

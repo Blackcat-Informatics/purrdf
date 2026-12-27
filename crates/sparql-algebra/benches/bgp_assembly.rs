@@ -3,12 +3,12 @@
 
 //! Compare joined groups against the same rows in a flat triple block.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_lex::allocation::{Admission, Memory, Resident, SharedText, StorageError};
 use purrdf_sparql_algebra::error::ParseError;
 use purrdf_sparql_algebra::parser::ParserAdmission;
 use purrdf_sparql_algebra::{ParserOptions, Query, SparqlParser};
 use purrdf_testkit::bench::{Bench, BenchmarkId, bench_group, bench_main, black_box};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

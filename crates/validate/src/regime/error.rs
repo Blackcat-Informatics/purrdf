@@ -6,7 +6,7 @@
 use core::fmt;
 use purrdf_core::{RdfDiagnostic, TermValue};
 use purrdf_entail::{EntailError, OwnedDirectnessRefusal, Regime, Service};
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 
 use super::{MODULE_METHOD_NAMES, PROGRAM_REGIME_NAMES, PROOF_SERVICE_NAMES, REGIME_NAMES};
 
@@ -201,18 +201,18 @@ impl fmt::Display for RequestError {
 impl std::error::Error for RequestError {}
 
 impl StructuredError for RequestError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         UnsupportedService { service, operation } => "reasoning-unsupported-service" {
             "service" => Code(service.as_str()), "operation" => Code(operation),
         },
         UnknownName { kind, offered } => "reasoning-unknown-name" { "kind" => Record(kind), "offered" => Text(offered) },
         UnexpectedProgram { regime, spelling, program } => "reasoning-unexpected-program" { "regime" => Code(regime.token()), "spelling" => Text(spelling), "program" => Text(program) },
-        RuleImport { spelling, program, location, profile } => "reasoning-rule-import" { "spelling" => Text(spelling), "program" => Text(program), "location" => Iri(location), "profile" => Value(profile.as_deref().map_or(ErrorValue::Absent, ErrorValue::Iri)) },
+        RuleImport { spelling, program, location, profile } => "reasoning-rule-import" { "spelling" => Text(spelling), "program" => Text(program), "location" => Identifier(location), "profile" => Value(profile.as_deref().map_or(ErrorValue::Absent, ErrorValue::Identifier)) },
         UnexpectedArgument { service, argument } => "reasoning-unexpected-argument" { "service" => Text(service), "argument" => Text(argument) },
         ModuleArgument { argument } => "reasoning-module-argument" { "argument" => Text(argument) },
         UnrecordedSession { service, spelling } => "reasoning-unrecorded-session" { "service" => Code(service.as_str()), "spelling" => Text(spelling) },
         VariableMarker { pattern, marker } => "reasoning-variable-marker" { "pattern" => Text(pattern), "marker" => Character(*marker) },
-        VariableDatatype { pattern, variable, lexical_form, datatype } => "reasoning-variable-datatype" { "pattern" => Text(pattern), "variable" => Text(variable), "lexical_form" => Text(lexical_form), "datatype" => Iri(datatype) },
+        VariableDatatype { pattern, variable, lexical_form, datatype } => "reasoning-variable-datatype" { "pattern" => Text(pattern), "variable" => Text(variable), "lexical_form" => Text(lexical_form), "datatype" => Identifier(datatype) },
         ExplanationLock => "reasoning-explanation-lock" {},
         ConsumedPositiveSession => "reasoning-positive-consumed" {},
     }
@@ -239,10 +239,10 @@ pub enum InputRole {
 }
 
 impl StructuredError for InputRole {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Premise => "reasoning-input-premise" {},
         Conclusion => "reasoning-input-conclusion" {},
-        Import(iri) => "reasoning-input-import" { "iri" => Iri(iri) },
+        Import(iri) => "reasoning-input-import" { "iri" => Identifier(iri) },
         Term => "reasoning-input-term" {},
         Statement => "reasoning-input-statement" {},
         Pattern => "reasoning-input-pattern" {},
@@ -336,7 +336,7 @@ impl std::error::Error for InputError {
 }
 
 impl StructuredError for InputError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Parse { role, offered, parsed, cause } => "reasoning-input-parse" {
             "role" => Record(role), "offered" => Text(offered),
             "parsed" => Value(parsed.as_deref().map_or(ErrorValue::Absent, ErrorValue::Text)),
@@ -353,7 +353,7 @@ impl StructuredError for InputError {
             "scaffold_intact" => Value(scaffold_intact.map_or(ErrorValue::Absent, ErrorValue::Boolean)),
         },
         Graph { role, offered, graph } => "reasoning-input-graph" {
-            "role" => Record(role), "offered" => Text(offered), "graph" => Term(graph),
+            "role" => Record(role), "offered" => Text(offered), "graph" => Record(graph),
         },
     }
 }
@@ -391,7 +391,7 @@ pub enum EntailContext {
 }
 
 impl StructuredError for super::RegimeHost {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Rust => "reasoning-host-rust" {},
         Python => "reasoning-host-python" {},
         PythonText => "reasoning-host-python-text" {},
@@ -402,7 +402,7 @@ impl StructuredError for super::RegimeHost {
 }
 
 impl StructuredError for super::RegimeService {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Materialize => "reasoning-service-materialize" {},
         CertainAnswers => "reasoning-service-certain-answers" {},
         GraphEntails => "reasoning-service-graph-entails" {},
@@ -412,7 +412,7 @@ impl StructuredError for super::RegimeService {
 }
 
 impl StructuredError for EntailContext {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Native => "reasoning-context-native" {},
         Prefix(operation) => "reasoning-context-prefix" { "operation" => Text(operation) },
         Operation(operation) => "reasoning-context-operation" { "operation" => Text(operation) },
@@ -572,7 +572,7 @@ impl std::error::Error for ReasoningError {
 }
 
 impl StructuredError for ReasoningError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         PositiveWorld(cause) => "reasoning-positive-world" { "cause" => Cause(cause.as_ref()) },
         PositiveLimits { offered, cause } => "reasoning-positive-limits" { "offered" => Text(offered), "cause" => Cause(cause.as_ref()) },
         ImportArrays(cause) => "reasoning-import-arrays" { "cause" => Cause(cause) },
@@ -593,13 +593,13 @@ impl StructuredError for ReasoningError {
     }
 }
 
-purrdf_lex::variant_from!(ReasoningError { Fixture(super::FixtureError) via Box::new });
-purrdf_lex::variant_from!(ReasoningError { Input(InputError) via Box::new });
-purrdf_lex::variant_from!(ReasoningError {
+thin_rust_error::variant_from!(ReasoningError { Fixture(super::FixtureError) via Box::new });
+thin_rust_error::variant_from!(ReasoningError { Input(InputError) via Box::new });
+thin_rust_error::variant_from!(ReasoningError {
     PositiveWorld(purrdf_entail::reasoner::PositiveWorldError<std::convert::Infallible, ()>) via Box::new
 });
 
-purrdf_lex::variant_from!(ReasoningError {
+thin_rust_error::variant_from!(ReasoningError {
     ImportArrays(purrdf_core::imports::ImportArrayError),
     ProofDocument(super::ProofDocumentError),
     Request(RequestError),

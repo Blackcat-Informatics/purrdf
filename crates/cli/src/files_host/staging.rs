@@ -47,8 +47,8 @@ impl std::error::Error for Failure {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         @record self { staged, cause } => "files-host-staging" {
             "staged" => Boolean(self.staged),
             "cause" => Cause(&self.cause),

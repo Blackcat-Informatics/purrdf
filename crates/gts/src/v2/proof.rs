@@ -55,8 +55,8 @@ impl std::fmt::Display for ProofAdmissionError {
 
 impl std::error::Error for ProofAdmissionError {}
 
-impl purrdf_hash::error::StructuredError for ProofAdmissionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProofAdmissionError {
+    thin_rust_error::error_visit! {
         @record self { length } => "gts-v2-proof-admission" {
             "length" => ByteCount(self.length as u128),
             "limit" => ByteCount(DETACHED_PROOF_BYTE_LIMIT as u128),
@@ -184,7 +184,7 @@ impl Finding {
     }
 }
 
-purrdf_lex::variant_from! { Finding { Malformed(Malformed) } }
+thin_rust_error::variant_from! { Finding { Malformed(Malformed) } }
 
 #[derive(Clone, Copy)]
 struct Path<'a> {
@@ -426,8 +426,8 @@ impl std::fmt::Display for WriteError {
 
 purrdf_lex::error_source!(WriteError { Write });
 
-impl purrdf_hash::error::StructuredError for WriteError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WriteError {
+    thin_rust_error::error_visit! {
         Order => "gts-v2-proof-order" {},
         Write(error) => "gts-v2-proof-write" { "cause" => Cause(error) }
     }

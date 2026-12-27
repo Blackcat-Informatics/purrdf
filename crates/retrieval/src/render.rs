@@ -93,8 +93,8 @@ pub enum RenderError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for RenderError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RenderError {
+    thin_rust_error::error_visit! {
         BlankNotGround { label } => "retrieval-render-blank-not-ground" { "label" => Text(label) },
         DirectionWithoutLanguage { lexical_form } => "retrieval-render-direction-without-language" { "lexical_form" => Text(lexical_form) },
         MalformedLanguageTag { tag } => "retrieval-render-malformed-language-tag" { "tag" => Text(tag) },

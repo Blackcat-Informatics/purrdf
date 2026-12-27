@@ -93,8 +93,8 @@ impl fmt::Display for EncodedVerificationError {
 
 impl std::error::Error for EncodedVerificationError {}
 
-impl purrdf_hash::error::StructuredError for EncodedVerificationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EncodedVerificationError {
+    thin_rust_error::error_visit! {
         NonCanonicalScalar => "ed25519-noncanonical-scalar" {},
         SmallOrderKey => "ed25519-small-order-key" {},
         SmallOrderNonce => "ed25519-small-order-nonce" {},
@@ -102,8 +102,8 @@ impl purrdf_hash::error::StructuredError for EncodedVerificationError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SignatureError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SignatureError {
+    thin_rust_error::error_visit! {
         InvalidPublicKey => "ed25519-invalid-public-key" {},
         InvalidR => "ed25519-invalid-r" {},
         NonCanonicalS => "ed25519-non-canonical-s" {},
@@ -474,8 +474,8 @@ fn challenge(r: &[u8; 32], a: &[u8; 32], message: &[u8]) -> Scalar {
 #[cfg(test)]
 mod inspection_tests {
     use super::{Signature, VerifyingKey};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn original_signature_and_key_length_failures_expose_typed_counts() {

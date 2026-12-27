@@ -30,7 +30,7 @@ pub(crate) enum TranslationError {
     Storage(StorageError),
     Summary(PageSummaryError),
 }
-purrdf_lex::variant_from!(TranslationError { Storage(StorageError), Summary(PageSummaryError) });
+thin_rust_error::variant_from!(TranslationError { Storage(StorageError), Summary(PageSummaryError) });
 
 /// The local↔global term-id map for a single page of a
 /// [`PagedDataset`](super::PagedDataset).

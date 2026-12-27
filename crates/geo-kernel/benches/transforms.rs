@@ -18,7 +18,7 @@ use purrdf_hash::hex::Digest32;
 use purrdf_testkit::bench::{Bench, Throughput, bench_group, bench_main, black_box};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn reference(identity: u8, unit: CoordinateUnit) -> OperationReference {
     OperationReference {
@@ -190,7 +190,7 @@ fn transforms(bench: &mut Bench) {
             operation
                 .apply_batch(&points, &mut output, &mut context)
                 .unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             operation
                 .apply_batch(&points, &mut output, &mut context)
                 .unwrap();

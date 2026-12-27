@@ -178,10 +178,10 @@ pub struct GeoIndexConfig {
     graph: GraphSelector,
 }
 
-impl purrdf_hash::error::StructuredError for GeoIndexConfig {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeoIndexConfig {
+    thin_rust_error::error_visit! {
         @record self { serializations, graph } => "geo-index-config" {
-            "serializations" => List(self.serializations.iter().map(|term| purrdf_hash::error::ErrorValue::Term(term))),
+            "serializations" => List(self.serializations.iter().map(|term| thin_rust_error::ErrorValue::Record(term))),
             "graph" => Record(&self.graph)
         }
     }
@@ -438,7 +438,7 @@ impl GeoIndex {
     ///   datatype. [`GeoError::WktSyntax`] for malformed WKT grammar.
     ///   [`GeoError::IndexSerialization`] for a nonliteral serialization object;
     ///   native reader and structural causes retain their declared carrier.
-    pub fn from_dataset<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+    pub fn from_dataset<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
         dataset: &D,
         vocab: &GeoVocab,
         config: &GeoIndexConfig,
@@ -454,9 +454,7 @@ impl GeoIndex {
     /// canonical ordering and fingerprint admission under the worker's policy.
     /// # Errors
     /// Adds operational work/storage/output refusal to [`Self::from_dataset`].
-    pub fn from_dataset_in_context<
-        D: DatasetView<ReadError: purrdf_hash::error::StructuredError>,
-    >(
+    pub fn from_dataset_in_context<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
         dataset: &D,
         vocab: &GeoVocab,
         config: &GeoIndexConfig,
@@ -468,7 +466,7 @@ impl GeoIndex {
     /// Project the same exact dataset with bounded work/cancellation callbacks.
     /// # Errors
     /// Adds observer refusal to [`Self::from_dataset_in_context`].
-    pub fn from_dataset_metered<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+    pub fn from_dataset_metered<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
         dataset: &D,
         vocab: &GeoVocab,
         config: &GeoIndexConfig,
@@ -478,7 +476,7 @@ impl GeoIndex {
         Self::project_observed(dataset, vocab, config, context, Some(observer))
     }
 
-    fn project_observed<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+    fn project_observed<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
         dataset: &D,
         vocab: &GeoVocab,
         config: &GeoIndexConfig,
@@ -509,7 +507,7 @@ impl GeoIndex {
         }
     }
 
-    fn project_dataset<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+    fn project_dataset<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
         dataset: &D,
         vocab: &GeoVocab,
         config: &GeoIndexConfig,
@@ -1226,7 +1224,7 @@ fn parse_serialization(
 /// wiring, so the refusal names it rather than indexing a term with an invented
 /// datatype.
 #[cfg(test)]
-fn resolve_value<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+fn resolve_value<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
     dataset: &D,
     id: D::Id,
 ) -> Result<TermValue, GeoError> {
@@ -1240,7 +1238,7 @@ fn resolve_value<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>
 /// orders would emit rows in different orders if the sort read ids. Subjects that
 /// resolve to the same value are coalesced, so the table is a strict total order
 /// and `GeoIndex::entry_of`'s binary search is exact.
-fn finish_entries<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+fn finish_entries<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
     dataset: &D,
     mut by_subject: FastMap<D::Id, Vec<Keyed>>,
     work: &mut ProjectionWork<'_, '_>,
@@ -1384,7 +1382,7 @@ fn relation_position(relation: SpatialRelation) -> usize {
 /// iteration order — and each vector is sorted and deduplicated, because a
 /// duplicate asserted triple in the data is still one entailed triple and BGP
 /// matching over a set of triples yields one solution.
-fn collect_asserted<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+fn collect_asserted<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
     dataset: &D,
     vocab: &GeoVocab,
     graph: GraphMatch<D::Id>,
@@ -1517,7 +1515,7 @@ fn fingerprint(
 ///   a wrong-dataset symptom when the index built cleanly.
 /// * [`GeoError::IndexBinding`] if the digests differ, retaining both so a host can see
 ///   which pairing it made.
-pub fn verify_binding<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+pub fn verify_binding<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
     index: &GeoIndex,
     dataset: &D,
     vocab: &GeoVocab,

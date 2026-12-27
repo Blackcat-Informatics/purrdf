@@ -167,23 +167,23 @@ pub(crate) struct ChildEdge {
     pub(crate) selects_by_position: bool,
 }
 
-impl purrdf_hash::error::StructuredError for ChildRole {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ChildRole {
+    thin_rust_error::error_visit! {
         PrefixMonotone => "spine-prefix-monotone" {},
         Antitone => "spine-antitone" {},
         Opaque => "spine-opaque" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for PrefixFidelity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PrefixFidelity {
+    thin_rust_error::error_visit! {
         Positional => "prefix-positional" {},
         BagOnly => "prefix-bag-only" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for ChildEdge {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ChildEdge {
+    thin_rust_error::error_visit! {
         @record self { role, fidelity, selects_by_position } => "spine-child-edge" {
             "role" => Record(&self.role),
             "fidelity" => Record(&self.fidelity),

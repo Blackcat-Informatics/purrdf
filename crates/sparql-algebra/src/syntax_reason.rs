@@ -10,9 +10,9 @@
 
 use core::fmt;
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 use purrdf_lex::text_out::Quoted;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 use crate::lexer::Token;
 
@@ -144,7 +144,7 @@ impl fmt::Display for Expectation {
 }
 
 impl StructuredError for Expectation {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Token(token) => "sparql-expected-token" { "token" => Cause(token) },
         Keyword(keyword) => "sparql-expected-keyword" { "keyword" => Text(keyword) },
         Description(description) => "sparql-expected-production" { "description" => Text(description) },
@@ -162,7 +162,7 @@ pub enum LabelScope {
 }
 
 impl StructuredError for LabelScope {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         UpdateOperation => "sparql-label-scope-update-operation" {},
         BasicGraphPattern => "sparql-label-scope-basic-graph-pattern" {},
     }
@@ -183,7 +183,7 @@ pub enum ScopeTarget {
 }
 
 impl StructuredError for ScopeTarget {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Bind => "sparql-scope-target-bind" {},
         Unfold => "sparql-scope-target-unfold" {},
         GroupBy => "sparql-scope-target-group-by" {},
@@ -222,7 +222,7 @@ impl ModifierClause {
 }
 
 impl StructuredError for ModifierClause {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         GroupBy => "sparql-modifier-clause-group-by" {},
         OrderBy => "sparql-modifier-clause-order-by" {},
     }
@@ -618,7 +618,7 @@ fn found_value(found: Option<&OwnedToken>) -> ErrorValue<'_> {
 }
 
 impl StructuredError for SyntaxReason {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Message(message) => "sparql-syntax-message" { "message" => Message(message) },
         Grammar(text) => "sparql-syntax-grammar" { "text" => Text(text) },
         Expected { expected, found } => "sparql-syntax-expected" {
@@ -632,7 +632,7 @@ impl StructuredError for SyntaxReason {
             "prefix" => Text(prefix), "local" => Text(local),
         },
         EmptyModifierClause { clause } => "sparql-syntax-empty-modifier-clause" { "clause" => Record(clause) },
-        UnknownExtensionFunction { iri } => "sparql-syntax-unknown-extension-function" { "iri" => Iri(iri) },
+        UnknownExtensionFunction { iri } => "sparql-syntax-unknown-extension-function" { "iri" => Identifier(iri) },
         StarOutsideCount { function } => "sparql-syntax-star-outside-count" { "function" => Text(function) },
         RepeatedUnfoldTarget { variable } => "sparql-syntax-repeated-unfold-target" { "variable" => Text(variable) },
         InvalidBaseDirection { direction, tag } => "sparql-syntax-invalid-base-direction" {

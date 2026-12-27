@@ -22,8 +22,8 @@ impl core::fmt::Display for IngestError {
 
 purrdf_lex::error_source!(IngestError { Freeze });
 
-impl purrdf_hash::error::StructuredError for IngestError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IngestError {
+    thin_rust_error::error_visit! {
         Freeze(cause) => "event-ingest-freeze" { "cause" => Cause(cause) },
         Datatype { literal, datatype } => "event-ingest-datatype" { "literal" => Unsigned(u128::from(*literal)), "datatype" => Unsigned(*datatype as u128) },
         Reifier { reifier, triple } => "event-ingest-reifier" { "reifier" => Unsigned(*reifier as u128), "triple" => Unsigned(*triple as u128) },

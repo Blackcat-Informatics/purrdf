@@ -1017,8 +1017,8 @@ mod tests {
 
     #[test]
     fn image_context_refusals_keep_both_original_reference_declarations() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let (profile, source, target) = mercator_profile();
         let name = Crs::new("http://example.org/inverse-projection").unwrap();
@@ -1052,7 +1052,7 @@ mod tests {
             assert_eq!(fields.child("reason").code, reason);
             assert!(matches!(
                 fields.field("reference"),
-                ErrorValue::Iri(ogc::CRS84)
+                ErrorValue::Identifier(ogc::CRS84)
             ));
             let GeoError::BindingConfiguration(cause) = error.original() else {
                 panic!("native context refusal")
@@ -1302,7 +1302,7 @@ mod tests {
             })
             .unwrap();
             let mut context = MetricContext::new(GeographicReference::wgs84(), policy).unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let refused = match entry {
                 0 => profile
                     .prepare_transformed_literal_named(&long, &literals[0], None, &mut context)
@@ -1594,7 +1594,7 @@ mod tests {
                 ExecutionPolicy::new(limits).unwrap(),
             )
             .unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = profile.prepare_transformed_edge_named(
                 &name,
                 &wide_start,

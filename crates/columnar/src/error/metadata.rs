@@ -7,8 +7,8 @@ use crate::parquet::{ColumnProfile, MetadataProfile, PageProfile, RowGroupProfil
 use crate::{ColumnSchema, Table};
 use core::{fmt, num::TryFromIntError};
 
-impl purrdf_hash::error::StructuredError for crate::Compression {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for crate::Compression {
+    thin_rust_error::error_visit! {
         Uncompressed => "columnar-compression-uncompressed" {},
         Zstd => "columnar-compression-zstd" {},
         ZstdLevel(level) => "columnar-compression-zstd-level" { "level" => Signed(i128::from(*level)) },
@@ -219,11 +219,11 @@ pub enum MetadataReason {
     },
 }
 
-impl purrdf_hash::error::StructuredError for MetadataReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MetadataReason {
+    thin_rust_error::error_visit! {
         PageEncodings { observed, declared } => "columnar-page-encodings" {
             "observed" => Record(observed),
-            "declared" => List(declared.iter().map(|value| purrdf_hash::error::ErrorValue::Signed(i128::from(*value)))),
+            "declared" => List(declared.iter().map(|value| thin_rust_error::ErrorValue::Signed(i128::from(*value)))),
         },
         Metadata { profile } => "columnar-parquet-metadata" { "profile" => Record(profile) },
         SchemaRoot { observed, expected_children } => "columnar-parquet-schema-root" {
@@ -275,8 +275,8 @@ impl purrdf_hash::error::StructuredError for MetadataReason {
             "actual" => ByteCount(*actual as u128), "expected" => ByteCount(*expected as u128),
         },
         CompressedTotal { declared, actual } => "columnar-parquet-compressed-total" {
-            "declared" => Value(declared.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Signed(i128::from(value)))),
+            "declared" => Value(declared.map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Signed(i128::from(value)))),
             "actual" => Signed(i128::from(*actual)),
         },
         Magic => "columnar-parquet-magic" {},

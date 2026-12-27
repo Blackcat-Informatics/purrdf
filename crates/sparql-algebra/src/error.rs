@@ -64,8 +64,8 @@ impl IriTermReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for IriTermReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IriTermReason {
+    thin_rust_error::error_visit! {
         Validation { cause, include_code } => "sparql-iri-validation" {
             "cause" => Cause(cause.as_ref()), "include_code" => Boolean(*include_code),
         },
@@ -167,8 +167,8 @@ pub enum ParseError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ParseError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ParseError {
+    thin_rust_error::error_visit! {
         Storage(error) => "sparql-parse-storage" { "cause" => Cause(error) },
         Lex { reason, at } => "sparql-parse-lex" {
             "reason" => Cause(reason), "at" => ByteCount(*at as u128),
@@ -184,10 +184,10 @@ impl purrdf_hash::error::StructuredError for ParseError {
         },
         Unsupported(feature) => "sparql-parse-unsupported" { "feature" => Text(feature) },
         Iri { lexical, reason } => "sparql-parse-iri" {
-            "lexical" => Iri(lexical), "reason" => Cause(reason),
+            "lexical" => Identifier(lexical), "reason" => Cause(reason),
         },
         CdtArity { iri, expected, found, at } => "sparql-parse-cdt-arity" {
-            "iri" => Iri(iri), "expected" => Record(expected),
+            "iri" => Identifier(iri), "expected" => Record(expected),
             "found" => Unsigned(*found as u128), "at" => ByteCount(*at as u128),
         },
     }
@@ -589,7 +589,7 @@ impl fmt::Display for ParseError {
     }
 }
 
-purrdf_lex::variant_from!(ParseError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(ParseError { Storage(purrdf_lex::allocation::StorageError) });
 
 // `Debug` mirrors `Display` so test failures print the human-readable reason
 // rather than a struct dump (matches the `purrdf-iri`/`purrdf-xsd` convention).

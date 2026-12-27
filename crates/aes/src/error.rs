@@ -27,8 +27,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Length => "aes-length" {},
         Authentication => "aes-authentication" {},
     }

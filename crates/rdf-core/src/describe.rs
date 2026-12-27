@@ -73,10 +73,8 @@ pub enum DescribeError<E> {
     /// A malformed term returned by the view.
     Invalid(&'static str),
 }
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for DescribeError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for DescribeError<E> {
+    thin_rust_error::error_visit! {
         Source(cause) => "description-source" { "cause" => Cause(cause) },
         Storage(cause) => "description-storage" { "cause" => Cause(cause) },
         Build(cause) => "description-build" { "cause" => Cause(cause) },
@@ -94,7 +92,7 @@ impl<E: std::fmt::Display> std::fmt::Display for DescribeError<E> {
     }
 }
 impl<E: std::error::Error + 'static> std::error::Error for DescribeError<E> {}
-purrdf_lex::variant_from!(impl<E> DescribeError<E> { Storage(StorageError) });
+thin_rust_error::variant_from!(impl<E> DescribeError<E> { Storage(StorageError) });
 
 type ReifierDeclaration<I> = (I, I, Option<I>);
 type AnnotationBinding<I> = (I, I, Option<I>);
@@ -107,7 +105,7 @@ fn read_diagnostic(error: impl std::fmt::Display) -> RdfDiagnostic {
 }
 
 /// A read failure of the native dataset, with its original typed cause.
-fn native_read_diagnostic(error: impl purrdf_hash::error::NativeError + 'static) -> RdfDiagnostic {
+fn native_read_diagnostic(error: impl thin_rust_error::NativeError + 'static) -> RdfDiagnostic {
     RdfDiagnostic::from_native_cause("rdf-describe-source-read", error)
 }
 

@@ -64,8 +64,8 @@ impl KeywordRequirement {
     }
 }
 
-impl purrdf_hash::error::StructuredError for KeywordRequirement {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for KeywordRequirement {
+    thin_rust_error::error_visit! {
         Schema => "schema-requirement-schema" {},
         String => "schema-requirement-string" {},
         NonEmptySchemas => "schema-requirement-nonempty-schemas" {},
@@ -101,8 +101,8 @@ pub enum KeywordRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for KeywordRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for KeywordRefusal {
+    thin_rust_error::error_visit! {
         Requirement { expected, actual } => "schema-keyword-requirement" { "expected" => Record(expected), "actual" => Record(actual) },
         RepeatedMember { name } => "schema-keyword-repeated-member" { "name" => Text(name) },
     }
@@ -153,16 +153,16 @@ pub enum IdentifierRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for IdentifierRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IdentifierRefusal {
+    thin_rust_error::error_visit! {
         RepeatedAnchor { name } => "schema-identifier-repeated-anchor" { "name" => Text(name) },
         Anchor { value } => "schema-identifier-anchor" { "value" => Record(value) },
         IdType { value } => "schema-identifier-type" { "value" => Record(value) },
         PlainFragment { id, cause } => "schema-identifier-plain-fragment" {
-            "id" => Iri(id),
-            "cause" => Value(cause.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Cause(value)))
+            "id" => Identifier(id),
+            "cause" => Value(cause.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Cause(value)))
         },
-        NonEmptyFragment { id } => "schema-identifier-nonempty-fragment" { "id" => Iri(id) },
+        NonEmptyFragment { id } => "schema-identifier-nonempty-fragment" { "id" => Identifier(id) },
     }
 }
 

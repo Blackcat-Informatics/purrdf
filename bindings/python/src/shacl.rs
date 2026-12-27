@@ -2105,10 +2105,7 @@ fn shapes_error(py: Python<'_>, error: purrdf_validate::ShapesError) -> PyErr {
     }
 }
 
-fn native_shacl_error(
-    py: Python<'_>,
-    error: impl purrdf_lex::error::NativeError + 'static,
-) -> PyErr {
+fn native_shacl_error(py: Python<'_>, error: impl thin_rust_error::NativeError + 'static) -> PyErr {
     let diagnostic = purrdf_validate::native_error::diagnostic("shapes-refused", error, None);
     let message = diagnostic.message.clone();
     crate::py_store::presentation::native_error_with_message(py, message, &diagnostic)

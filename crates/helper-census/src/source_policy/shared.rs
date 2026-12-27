@@ -215,7 +215,7 @@ pub(super) fn check(
         let mut fail =
             |detail: String| findings.push(format!("helpers-ledger.toml job {id}: {detail}"));
         for point in &job.entry_points {
-            if workspace.resolve(point).is_none() {
+            if !census::reaches(job, workspace, point) {
                 fail(format!("entry point {point} does not resolve"));
             }
         }

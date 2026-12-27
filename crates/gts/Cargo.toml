@@ -21,13 +21,14 @@ all-features = true
 workspace = true
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 # The shared L1 canonical labeller for the generation 2 file fold.
 purrdf-core = { workspace = true }
 # P12 physical fields use the shared compiled spans and masked image writes.
-purrdf-model = { workspace = true }
-# The zero-dependency, wasm-clean RDF 1.2 ingestion protocol: the
+purrdf-layout = { workspace = true }
+# The wasm-clean RDF 1.2 ingestion protocol: the
 # neutral `RdfEventSink` seam the GTS event bridge (`event_stream`) folds into.
-# This edge is acyclic — `purrdf-events` depends on nothing — so it never risks
+# This edge is acyclic — `purrdf-events` depends on no workspace crate — so it never risks
 # a cycle and keeps `make wasm` green.
 purrdf-events = { workspace = true }
 # The workspace's ONE owner of BCP 47 language tags. A container's `"l"` field is
@@ -40,7 +41,7 @@ purrdf-iri = { workspace = true }
 # the ULID text form, the one CBOR codec (`purrdf_lex::cbor`) every GTS item is
 # encoded and decoded with, and the one JSON reader (`purrdf_lex::json`) behind
 # detached MMR proofs and the frozen corpus's `<id>.expected.json` oracles. A
-# leaf over `purrdf-hash` only, and wasm32-clean.
+# leaf over `purrdf-hash` and `thin-rust-error` only, and wasm32-clean.
 purrdf-lex = { workspace = true }
 # The RFC 3339 grammar and writer (`purrdf_xsd::rfc3339`) behind the files/tar
 # profiles' `modified` timestamps; `src/rfc3339.rs` names the profiles' reading
@@ -63,7 +64,7 @@ purrdf-ed25519 = { workspace = true }
 # SHA-1 — only for OpenPGP v4 key fingerprints (RFC 4880 §12.2), not used as a
 # general-purpose hash — and the fixed-key `FixedHasher` (no runtime seeding,
 # wasm-clean) for the segment-decode / event-bridge dedup maps and the digest
-# index. The workspace's zero-dependency hashing leaf.
+# index. The workspace's hashing root.
 purrdf-hash = { workspace = true }
 # Native AES-256-GCM (COSE_Encrypt0, §9.3) and RFC 8452 AES-256-GCM-SIV (P8
 # inner frames). Callers provide the nonce/IV through the portable core API, so
@@ -75,9 +76,8 @@ purrdf-aes = { workspace = true }
 # natively, the running stack under a fresh floor on wasm32.
 purrdf-stack = { workspace = true }
 # The workspace's shared counting allocator, for the `authoring` bench probes.
-# Path-only and unpublished, so it is stripped from the packaged manifest;
-# std-only and dependency-free, so it is wasm32-clean and needs no target gate.
-purrdf-alloc-probe = { workspace = true }
+# It has no dependency and is wasm32-clean, so it needs no target gate.
+thin-rust-alloc-probe = { workspace = true }
 # Isolated temporary directories under the target directory for the unpack
 # tests. Path-only and unpublished, so it is stripped from the packaged manifest.
 purrdf-testkit = { workspace = true }

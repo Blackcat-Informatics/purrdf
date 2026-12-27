@@ -18,14 +18,14 @@ pub enum EmbeddingSourceError {
     Canonical(crate::CanonError),
 }
 
-purrdf_lex::variant_from!(EmbeddingSourceError {
+thin_rust_error::variant_from!(EmbeddingSourceError {
     Pack(crate::PackError),
     Dataset(crate::DatasetMaterializationError),
     Canonical(crate::CanonError),
 });
 
-impl purrdf_hash::error::StructuredError for EmbeddingSourceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EmbeddingSourceError {
+    thin_rust_error::error_visit! {
         Pack(cause) => "purremb-source-pack" { "cause" => Cause(cause) },
         Dataset(cause) => "purremb-source-dataset" { "cause" => Cause(cause) },
         Canonical(cause) => "purremb-source-canonical" { "cause" => Cause(cause) },
@@ -80,8 +80,8 @@ pub enum DigestKind {
     Index,
 }
 
-impl purrdf_hash::error::StructuredError for DigestKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DigestKind {
+    thin_rust_error::error_visit! {
         Section => "purremb-digest-section" {},
         ArtifactRoot => "purremb-digest-artifact-root" {},
         SourceExact => "purremb-digest-source-exact" {},
@@ -246,8 +246,8 @@ pub enum EmbeddingError {
     LiteralComponents(crate::LiteralComponentError),
 }
 
-impl purrdf_hash::error::StructuredError for EmbeddingError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EmbeddingError {
+    thin_rust_error::error_visit! {
         Truncated => "purremb-truncated" {},
         BadMagic => "purremb-bad-magic" {},
         BadTrailerMagic => "purremb-bad-trailer-magic" {},
@@ -419,7 +419,7 @@ impl EmbeddingError {
     }
 }
 
-purrdf_lex::variant_from!(EmbeddingError {
+thin_rust_error::variant_from!(EmbeddingError {
     FloatEnvironment(crate::distance::FloatEnvironmentError),
 });
 
@@ -451,13 +451,13 @@ impl std::error::Error for EmbeddingWriteError {
     }
 }
 
-purrdf_lex::variant_from!(EmbeddingWriteError {
+thin_rust_error::variant_from!(EmbeddingWriteError {
     Format(EmbeddingError),
     Io(std::io::Error),
 });
 
-impl purrdf_hash::error::StructuredError for EmbeddingWriteError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EmbeddingWriteError {
+    thin_rust_error::error_visit! {
         Format(cause) => "embedding-write-format" { "cause" => Cause(cause) },
         Io(cause) => "embedding-write-io" { "cause" => Cause(cause) },
     }

@@ -7,8 +7,8 @@
 //! in the length of the path while the allocation count, the retained bytes and
 //! the walk units stay linear.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::canonical_labelling::{Limit, Line, Scope, Term, label, label_view};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[path = "support/nested_chain.rs"]
 mod nested_chain;

@@ -24,7 +24,7 @@ use purrdf_sparql_eval::{
 };
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 #[test]
 fn values_seeded_reifiers_keep_their_named_graph_annotations() {
@@ -246,7 +246,7 @@ fn resident_subject_join_borrows_warm_runs_and_declines_an_unordered_probe() {
     assert!(!dataset.may_scan_in_subject_order(right, None, graph));
     assert!(!dataset.may_scan_in_subject_order(Some(mixed), Some(y), graph));
 
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let mut cursor = dataset
         .ordered_subject_quads(
             StatisticsStream::Asserted,
@@ -865,8 +865,8 @@ fn chronological_segmented_stack_matches_eager_raw_and_prepared_queries() {
 #[test]
 fn chronological_segmented_provider_failure_preserves_original_final_evidence() {
     use purrdf_core::{SegmentedLayer, SegmentedLayerMetadata, SegmentedStack};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let (image, _) = fixture();
     let (earlier, _) = fixture_with_layout(1024, 8);
     let earlier_layer = Arc::new(
@@ -965,7 +965,7 @@ fn assert_inspected_request(
     inspected: &purrdf_testkit::error_capture::Capture<'_>,
     expected: &purrdf_core::SegmentedRequest,
 ) {
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     assert_eq!(inspected.code, "segmented-request");
     assert_inspected_snapshot(&inspected.child("snapshot"), expected.snapshot());
     assert!(
@@ -983,8 +983,8 @@ fn assert_inspected_snapshot(
     inspected: &purrdf_testkit::error_capture::Capture<'_>,
     expected: SegmentedSnapshot,
 ) {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Event;
+    use thin_rust_error::ErrorValue;
     assert_eq!(inspected.code, "segmented-snapshot");
     assert!(matches!(
         inspected.events.first(),
@@ -1009,7 +1009,7 @@ fn persistent_id_binding_retains_original_admission_and_refuses_atomically() {
         .prepare_execution(query, None, &["this"], &QueryOptions::EMPTY)
         .unwrap();
     let before = source.evidence().live_bytes();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let ((), receipt) = execution.bind_id_fallible(0, &source, id).unwrap();
     let measured = window.close();
     assert!(u64::try_from(measured.peak_working_bytes).unwrap() <= receipt.peak_bytes());
@@ -1038,7 +1038,7 @@ fn persistent_id_binding_retains_original_admission_and_refuses_atomically() {
     drop(cold);
     let small = open(&image, floor);
     let baseline = small.evidence();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let refused = execution.bind_id_fallible(0, &small, id);
     let measured = window.close();
     assert!(matches!(
@@ -1142,8 +1142,8 @@ impl SegmentedProvider for RefusingProvider {
 /// Dense storage blocks must price only the selected subject range and retain provider refusals.
 #[test]
 fn dense_pages_price_only_the_exact_subject_range_and_preserve_source_refusal() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let (image, resident) = fixture_with_layout(8192, 128);
     let source = open(&image, CEILING);
     let target = source
@@ -1254,7 +1254,7 @@ fn long_host_refusal_keeps_its_typed_cause_without_unbounded_report_allocation()
             refuse: AtomicBool::new(false),
             operation,
         });
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let source = SegmentedSession::open(
             provider.clone(),
             image.receipt(),
@@ -1317,7 +1317,7 @@ fn selective_join_matches_resident_and_actual_peak_stays_below_shared_ledger() {
     let expected = engine
         .query_prepared(&resident, &prepared, &[], &QueryOptions::EMPTY)
         .unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let source = open_with_evidence(&image, CEILING, 2, 16_384);
     let answer = engine
         .query_prepared_fallible_view(&source, &prepared, &[], &QueryOptions::EMPTY)
@@ -1390,7 +1390,7 @@ fn fallible_explain_measures_the_segmented_store_within_its_certified_reservatio
         .unwrap()
         .render();
 
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     // Four measuring runs share the session's demand-grown request ledger.
     let source = SegmentedSession::open(
         Arc::new(image.provider()),
@@ -1448,7 +1448,7 @@ fn fallible_explain_measures_the_segmented_store_within_its_certified_reservatio
     // Repeat on the same healthy storage session. A retained execution guard
     // would accumulate a live charge even though each measuring run has ended.
     for _ in 0..3 {
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let (again, receipt) = engine
             .explain_query_fallible_view(&source, QUERY, None)
             .unwrap();
@@ -1503,7 +1503,7 @@ fn fallible_explain_preserves_a_segmented_provider_fault_over_a_fired_stop() {
     provider.refuse.store(true, Ordering::Relaxed);
     let stop = Arc::new(CancellationFlag::new());
     stop.cancel();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let error = engine
         .explain_query_with_stop_signal_fallible_view(
             &source,
@@ -1765,7 +1765,7 @@ fn duplicate_computed_payload_releases_temporaries_and_retains_extracted_output(
         Some(TermValue::simple_literal(payload.as_str()))
     );
 
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     // The 201 distinct objects force decoded-term page traffic while the output
     // remains identical. Trace capacity is independently ample; the same 8 MB
     // physical ceiling still governs every source and engine owner.
@@ -2310,7 +2310,7 @@ fn ordered_query_matches_resident_and_tiny_capacity_refuses() {
         let expected = engine
             .query_prepared(&resident, &prepared, &[], &QueryOptions::EMPTY)
             .unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let source = open(&image, CEILING);
         let answer = engine
             .query_prepared_fallible_view(&source, &prepared, &[], &QueryOptions::EMPTY)
@@ -2381,7 +2381,7 @@ fn governed_reporting_refuses_independently_tight_capacity() {
                     _ => GovernedEntry::Operation(&state),
                 };
                 let ceiling = opening + headroom;
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let source = open(&image, ceiling);
                 let before = source.evidence();
                 let outcome = entry.run(
@@ -2487,7 +2487,7 @@ fn construct_mint_prefix_completes_and_tight_refusal_preserves_destination() {
             .push_quad(blank, predicate, object, None)
             .unwrap();
         let before = source.evidence();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = engine.construct_prepared_fallible_in_operation_into_view(
             &source,
             &prepared,
@@ -2562,7 +2562,7 @@ fn request_metadata_and_prefix_match_resident_and_refuse_tight_capacity() {
                 1 => GovernedEntry::Prepared,
                 _ => GovernedEntry::Operation(&state),
             };
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let source = open_with_evidence(&image, CEILING, 2, 16_384);
             let answer = entry
                 .run(
@@ -2632,7 +2632,7 @@ fn request_metadata_and_prefix_match_resident_and_refuse_tight_capacity() {
     let source = open(&image, baseline_ceiling(&image));
     let engine = NativeSparqlEngine::new();
     let before = source.evidence();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = engine.query_fallible_view(
         &source,
         SparqlRequest {
@@ -2671,7 +2671,7 @@ fn explain_tight_capacity_releases_native_preparation_and_reporting() {
     for query in [QUERY, ordered.as_str()] {
         for headroom in [0, 1] {
             let engine = NativeSparqlEngine::new();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let source = open(&image, opening + headroom);
             let before = source.evidence();
             let error = engine
@@ -2724,7 +2724,7 @@ fn configured_explain_matches_resident_and_retains_last_owner() {
                 let engine = NativeSparqlEngine::new();
                 let source = open_with_evidence(&image, CEILING, 2, 16_384);
                 let stop = Arc::new(CancellationFlag::new());
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let (explanation, receipt) = if signalled {
                     engine.explain_query_with_stop_signal_fallible_view(
                         &source, query, None, &options, stop,
@@ -2823,7 +2823,7 @@ fn prepared_governed_cold_sessions_match_text_receipts_and_release_reporting() {
                 1 => GovernedEntry::Prepared,
                 _ => GovernedEntry::Operation(&state),
             };
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let source = open(&image, CEILING);
             let outcome = entry.run(
                 &engine,
@@ -2904,7 +2904,7 @@ fn interned_graph_retention_keeps_original_account_until_last_extraction() {
     let mut execution = engine
         .prepare_execution(query, None, &[], &QueryOptions::EMPTY)
         .unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let source = open(&image, CEILING);
     let opening = source.evidence();
     let opening_owners =
@@ -2932,7 +2932,7 @@ fn interned_graph_retention_keeps_original_account_until_last_extraction() {
             > opening_owners,
         "graph owns its original grant after the distinct execution and engine owners are destroyed"
     );
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let shared = graph.clone();
     let extracted_handle = shared.dataset_handle();
     let clones = window.close();

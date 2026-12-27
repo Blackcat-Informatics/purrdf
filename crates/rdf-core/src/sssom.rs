@@ -1367,16 +1367,16 @@ fn resolve_iri(entity: &str, meta: &SssomMeta) -> RdfTerm {
     RdfTerm::iri(entity.to_owned())
 }
 
-impl purrdf_hash::error::StructuredError for SssomColumnLayoutError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SssomColumnLayoutError {
+    thin_rust_error::error_visit! {
         EmptyName => "sssom-column-empty-name" {},
         InvalidDelimiter(name) => "sssom-column-invalid-delimiter" { "name" => Text(name) },
         DuplicateName(name) => "sssom-column-duplicate-name" { "name" => Text(name) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for SssomCommentError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SssomCommentError {
+    thin_rust_error::error_visit! {
         MissingMarker => "sssom-comment-missing-marker" {},
         EmbeddedLineTerminator => "sssom-comment-embedded-line-terminator" {},
         AmbiguousBeforeTable => "sssom-comment-ambiguous-before-table" {},

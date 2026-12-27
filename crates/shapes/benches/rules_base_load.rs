@@ -28,12 +28,12 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, whole_process_report};
 use purrdf_rdf::RdfDataset;
 use purrdf_shapes::engine::{parse_shapes, validate_dataset};
 use purrdf_shapes::srl::{self, InferOptions};
 use purrdf_shapes::text_ingest::parse_ntriples_to_dataset;
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
+use thin_rust_alloc_probe::{CountingAllocator, whole_process_report};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

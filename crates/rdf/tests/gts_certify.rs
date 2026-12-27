@@ -5,10 +5,10 @@
 //! and refold-digest equivalence, `verify_compaction`, `compose`, and the
 //! certifying authoring wrapper `compact_and_certify`.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::FastMap;
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

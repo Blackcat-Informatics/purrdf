@@ -6,7 +6,7 @@
 //! Every refusal the index raises against its input data or its own retained
 //! structure is one of these values. It travels as the typed cause of a
 //! [`purrdf_sparql_eval::RetainedNativeFailure`], so a consumer reads its stable
-//! code and fields through [`purrdf_hash::error::StructuredError`] and never
+//! code and fields through [`thin_rust_error::StructuredError`] and never
 //! parses the human-readable message, which `Display` alone produces.
 
 use purrdf_core::TermValue;
@@ -322,8 +322,8 @@ pub(crate) enum DataRefusal {
     ConflictingAnalyses { identity: [u8; 32] },
 }
 
-impl purrdf_hash::error::StructuredError for DataRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DataRefusal {
+    thin_rust_error::error_visit! {
         TokenPositions { tokens } => "text-data-token-positions" {
             "tokens" => Unsigned(*tokens as u128),
         },
@@ -367,15 +367,15 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
             "document" => Unsigned(u128::from(*document)),
         },
         DictionaryOccurrenceOrder { begin, end, at } => "text-data-dictionary-occurrence-order" {
-            "begin" => Unsigned(*begin as u128), "end" => Value(end.map_or(purrdf_hash::error::ErrorValue::Absent, |end| purrdf_hash::error::ErrorValue::Unsigned(end as u128))), "at" => Unsigned(*at as u128),
+            "begin" => Unsigned(*begin as u128), "end" => Value(end.map_or(thin_rust_error::ErrorValue::Absent, |end| thin_rust_error::ErrorValue::Unsigned(end as u128))), "at" => Unsigned(*at as u128),
         },
         DictionaryOrdinal { ordinal } => "text-data-dictionary-ordinal" { "ordinal" => Unsigned(u128::from(*ordinal)) },
         PartitionDisappeared { partition } => "text-data-partition-disappeared" {
             "partition" => Unsigned(*partition as u128),
         },
         PostingSeek { document, target } => "text-data-posting-seek" {
-            "document" => Value(document.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
-            "target" => Value(target.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
+            "document" => Value(document.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
+            "target" => Value(target.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
         },
         PostingWindow { document, block_end, fields, block, suffix } => "text-data-posting-window" {
             "document" => Unsigned(u128::from(*document)), "block_end" => Unsigned(u128::from(*block_end)),
@@ -406,12 +406,12 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
         QueryTermOrder { position, term_bytes, prior_bytes } => "text-data-query-term-order" {
             "position" => Unsigned(*position as u128),
             "term_bytes" => ByteCount(*term_bytes as u128),
-            "prior_bytes" => Value(prior_bytes.map_or(purrdf_hash::error::ErrorValue::Absent, |bytes| purrdf_hash::error::ErrorValue::ByteCount(bytes as u128))),
+            "prior_bytes" => Value(prior_bytes.map_or(thin_rust_error::ErrorValue::Absent, |bytes| thin_rust_error::ErrorValue::ByteCount(bytes as u128))),
         },
         QueryFrequencyTotal { position, frequency_sum, total } => "text-data-query-frequency-total" {
             "position" => Unsigned(*position as u128),
-            "frequency_sum" => Value(frequency_sum.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Unsigned)),
-            "total" => Value(total.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Unsigned)),
+            "frequency_sum" => Value(frequency_sum.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Unsigned)),
+            "total" => Value(total.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Unsigned)),
         },
         EmptyCorpus => "text-data-empty-corpus" {},
         QueryTermOrdinal { ordinal } => "text-data-query-term-ordinal" {
@@ -425,8 +425,8 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
         },
         FieldLengthsDisagree { ordinal, first, found } => "text-data-field-lengths-disagree" {
             "ordinal" => Unsigned(*ordinal as u128),
-            "first" => List(first.iter().map(|length| purrdf_hash::error::ErrorValue::Unsigned(u128::from(*length)))),
-            "found" => List(found.iter().map(|length| purrdf_hash::error::ErrorValue::Unsigned(u128::from(*length)))),
+            "first" => List(first.iter().map(|length| thin_rust_error::ErrorValue::Unsigned(u128::from(*length)))),
+            "found" => List(found.iter().map(|length| thin_rust_error::ErrorValue::Unsigned(u128::from(*length)))),
         },
         TermFrequencyExceedsLength { ordinal, running, term_frequency, length } => "text-data-term-frequency-exceeds-length" {
             "ordinal" => Unsigned(*ordinal as u128),
@@ -458,8 +458,8 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
             "configured" => Unsigned(*configured as u128), "observed" => Unsigned(*observed as u128),
         },
         EmptySourceCoverage { ordinals, counts } => "text-data-empty-source-coverage" {
-            "ordinals" => List(ordinals.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(*value as u128))),
-            "counts" => List(counts.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(*value))),
+            "ordinals" => List(ordinals.iter().map(|value| thin_rust_error::ErrorValue::Unsigned(*value as u128))),
+            "counts" => List(counts.iter().map(|value| thin_rust_error::ErrorValue::Unsigned(*value))),
         },
         EmptyPopulationTokens { total_tokens } => "text-data-empty-population-tokens" {
             "total_tokens" => Unsigned(u128::from(*total_tokens)),
@@ -528,7 +528,7 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
             "expected" => Bytes(expected), "actual" => Bytes(actual),
         },
         UncoveredPredicates { predicates } => "text-data-uncovered-predicates" {
-            "predicates" => List(predicates.iter().map(|predicate| purrdf_hash::error::ErrorValue::Term(predicate))),
+            "predicates" => List(predicates.iter().map(|predicate| thin_rust_error::ErrorValue::Record(predicate))),
         },
         CursorHead { document, ordinal } => "text-data-cursor-head" {
             "document" => Unsigned(u128::from(*document)), "ordinal" => Unsigned(*ordinal as u128),
@@ -738,7 +738,7 @@ impl core::fmt::Display for DataRefusal {
 
 impl std::error::Error for DataRefusal {}
 
-purrdf_lex::variant_from!(DataRefusal {
+thin_rust_error::variant_from!(DataRefusal {
     Invariant(IndexInvariant),
 });
 
@@ -785,8 +785,8 @@ pub(crate) enum Flat {
 /// cause, record and term, in visiting order. Retained causes compare by owner,
 /// so a test compares this complete structure instead.
 #[cfg(test)]
-pub(crate) fn structure(error: &dyn purrdf_hash::error::StructuredError) -> Vec<Flat> {
-    use purrdf_hash::error::{ErrorValue, ErrorVisitor};
+pub(crate) fn structure(error: &dyn thin_rust_error::StructuredError) -> Vec<Flat> {
+    use thin_rust_error::{ErrorValue, ErrorVisitor};
     struct Flatten(Vec<Flat>);
     impl<'error> ErrorVisitor<'error> for Flatten {
         fn variant(&mut self, code: &'static str) {
@@ -805,12 +805,10 @@ pub(crate) fn structure(error: &dyn purrdf_hash::error::StructuredError) -> Vec<
                 ErrorValue::Code(value) => Flat::Code(value.to_owned()),
                 ErrorValue::Text(value) => Flat::Text(value.to_owned()),
                 ErrorValue::Message(value) => Flat::Message(value.to_owned()),
-                ErrorValue::Iri(value) => Flat::Iri(value.to_owned()),
+                ErrorValue::Identifier(value) => Flat::Iri(value.to_owned()),
                 ErrorValue::Bytes(value) => Flat::Bytes(value.to_vec()),
                 ErrorValue::ByteCount(value) => Flat::ByteCount(value),
-                ErrorValue::Cause(nested)
-                | ErrorValue::Record(nested)
-                | ErrorValue::Term(nested) => {
+                ErrorValue::Cause(nested) | ErrorValue::Record(nested) => {
                     self.0.push(Flat::Begin(name, 0));
                     nested.visit(self);
                     Flat::End
@@ -839,8 +837,8 @@ pub(crate) fn structure(error: &dyn purrdf_hash::error::StructuredError) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{DataRefusal, IndexInvariant, SourceText};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::{Capture, Event};
+    use thin_rust_error::ErrorValue;
 
     /// A comparable projection of the scalar kinds these refusals report.
     #[derive(Debug, PartialEq, Eq)]

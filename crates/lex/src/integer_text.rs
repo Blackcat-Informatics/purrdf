@@ -27,8 +27,8 @@ pub enum RadixError {
     Overflow,
 }
 
-impl purrdf_hash::error::StructuredError for RadixError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RadixError {
+    thin_rust_error::error_visit! {
         InvalidRadix { radix } => "integer-radix" {
             "radix" => Unsigned(u128::from(*radix)),
         },

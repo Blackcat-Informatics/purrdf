@@ -8,7 +8,6 @@ mod fixture;
 #[path = "support/gts_dictionary.rs"]
 mod storage;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::sink::WriterDrain;
 use purrdf_gts::dictionary::{
     DictionaryError, DictionaryResidence, ResidentTermStorage, SpillPolicy, SpillingDictionary,
@@ -22,6 +21,7 @@ use purrdf_rdf::{
     SerializeGraph, export_gts_rdf_nquads_with_dictionary, import_gts_events,
     import_gts_events_with_dictionary, import_gts_indexed_term, parse_dataset, serialize_dataset,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -319,11 +319,11 @@ fn whole_read_admission_spools_a_large_frame_instead_of_decoding_it_contiguously
         );
         assert!(matches!(
             cause.child("resource").field("resource"),
-            purrdf_hash::error::ErrorValue::Text("decoded-frame-bytes")
+            thin_rust_error::ErrorValue::Text("decoded-frame-bytes")
         ));
         assert!(matches!(
             cause.field("limit"),
-            purrdf_hash::error::ErrorValue::Unsigned(limit) if limit == (frame_len - 1) as u128
+            thin_rust_error::ErrorValue::Unsigned(limit) if limit == (frame_len - 1) as u128
         ));
 
         let admitted = GtsReadLimits {
@@ -1359,8 +1359,8 @@ fn forward_text_export_preserves_exact_rows_eof_and_late_input_refusal() {
     use std::io::{self, Read};
 
     use purrdf_gts::reader::GtsReadLimits;
-    use purrdf_hash::error::IoFailure;
     use purrdf_rdf::export_gts_rdf_nquads_from_reader_with_dictionary;
+    use thin_rust_error::IoFailure;
 
     const REFUSAL: i32 = 77;
     #[derive(Clone, Copy)]

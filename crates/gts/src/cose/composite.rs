@@ -77,8 +77,8 @@ impl core::fmt::Display for Error {
 }
 purrdf_lex::error_source!(Error { MlDsa });
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         InvalidPublicKey => "gts-composite-invalid-public-key" {},
         InvalidSecretKey => "gts-composite-invalid-secret-key" {},
         InvalidSignature => "gts-composite-invalid-signature" {},

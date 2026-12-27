@@ -17,7 +17,7 @@ use shape_cases::{
 };
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 purrdf_testkit::harness_main!(
     dictionary_property,
@@ -50,11 +50,11 @@ fn source_read_providers_keep_native_fields_after_disposal() {
         InMemoryPageProvider, PagedDataset, PagedQueryError, PagedQueryLimits, SegmentedError,
         SegmentedReadLimits,
     };
-    use purrdf_hash::error::ErrorValue;
     use purrdf_sparql_eval::EvalError;
     use purrdf_testkit::error_capture::Capture;
     use purrdf_text::{TextError, TextIndex};
     use std::sync::Arc;
+    use thin_rust_error::ErrorValue;
 
     let fixture = shape_cases::Fixture::text(&[(
         "https://example.org/document".into(),
@@ -107,7 +107,7 @@ fn source_read_providers_keep_native_fields_after_disposal() {
         };
         assert!(core::ptr::eq(original.cause(), retained.cause()));
         let buffer = Vec::with_capacity(4);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let fields = Capture::read_with_buffer(retained.cause(), buffer);
         let measured = window.close();
         assert_eq!(measured.allocations, 0);
@@ -187,7 +187,6 @@ impl purrdf_sparql_eval::shapes::ShapeProvider for DictionaryMismatchProbe {
 
 fn dictionary_mismatch_retains_original_query_admission() {
     use purrdf_core::{SegmentedReadLimits, SparqlRequest, TermValue};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_sparql_eval::shapes::ShapeRegistry;
     use purrdf_sparql_eval::{
         EvalError, ExtensionEnv, NativeDiagnosticKind, NativeSparqlEngine,
@@ -197,6 +196,7 @@ fn dictionary_mismatch_retains_original_query_admission() {
     use purrdf_text::dictionary::{Dictionary, DictionaryEntry};
     use purrdf_text::{Analyzer, AnalyzerProfile, GraphSelector, TextIndex, TextIndexConfig};
     use std::sync::{Arc, Mutex};
+    use thin_rust_error::ErrorValue;
 
     let fixture =
         shape_cases::Fixture::text(&[("urn:document".into(), "river".into(), None, false)]);
@@ -295,7 +295,7 @@ fn dictionary_mismatch_retains_original_query_admission() {
             let retained_bytes = live() - baseline;
             assert!(retained_bytes > 0);
             let buffer = Vec::with_capacity(4);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let cloned = error.clone();
             let EvalError::RetainedNativeFailure(clone) = &cloned else {
                 unreachable!()

@@ -56,7 +56,7 @@ impl VoidGraphSelector {
 impl FromJson for VoidGraphSelector {
     /// `{"mode": "default-graph"}` or `{"mode": "named-graph", "graph_iri": …}`.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum RawVoidGraphSelector",
             "mode",
@@ -146,7 +146,7 @@ impl VoidSourceRoles {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for VoidSourceRoles as "struct RawVoidSourceRoles" {
+purrdf_lex::json_record!(impl FromJson for VoidSourceRoles as "struct RawVoidSourceRoles" {
     "rdf_type" => rdf_type: required::<String>,
     "header_version" => header_version: required::<String>,
     "header_abstract" => header_abstract: required::<String>,
@@ -324,7 +324,7 @@ impl VoidDatasetPrefix {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for VoidDatasetPrefix as "struct RawVoidDatasetPrefix" {
+purrdf_lex::json_record!(impl FromJson for VoidDatasetPrefix as "struct RawVoidDatasetPrefix" {
     "dataset_iri" => dataset_iri: required::<String>,
     "iri_prefix" => iri_prefix: required::<String>,
 } => VoidDatasetPrefix::new);
@@ -374,7 +374,7 @@ impl VoidExternalLinkMapping {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for VoidExternalLinkMapping as "struct RawVoidExternalLinkMapping" {
+purrdf_lex::json_record!(impl FromJson for VoidExternalLinkMapping as "struct RawVoidExternalLinkMapping" {
     "source_predicate" => source_predicate: required::<String>,
     "target_predicate" => target_predicate: required::<String>,
 } => VoidExternalLinkMapping::new);
@@ -480,7 +480,7 @@ impl FromJson for VoidStaticValue {
     /// `{"kind": "iri" | "typed-literal" | "language-literal", …}`, each arm
     /// through its validating constructor, and no undeclared member.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum RawVoidStaticValue",
             "kind",
@@ -551,7 +551,7 @@ impl VoidStaticStatement {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for VoidStaticStatement as "struct RawVoidStaticStatement" {
+purrdf_lex::json_record!(impl FromJson for VoidStaticStatement as "struct RawVoidStaticStatement" {
     "predicate" => predicate: required::<String>,
     "object" => object: required,
 } => VoidStaticStatement::new);
@@ -666,7 +666,7 @@ impl VoidExecutionLimits {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for VoidExecutionLimits as "struct RawVoidExecutionLimits" {
+purrdf_lex::json_record!(impl FromJson for VoidExecutionLimits as "struct RawVoidExecutionLimits" {
     "max_input_records" => max_input_records: required,
     "max_output_records" => max_output_records: required,
     "max_partitions" => max_partitions: required,
@@ -1019,7 +1019,7 @@ impl FromJson for VoidConfig {
     /// (absent or `null` for none) through
     /// [`VoidConfig::with_document_base_iri`].
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf_model::json::index(
+        let index = purrdf_lex::json::record::index(
             value,
             "struct RawVoidConfig",
             &[

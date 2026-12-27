@@ -143,10 +143,10 @@ pub enum DatasetImportError<E> {
     Storage(StorageError),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for DatasetImportError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Read(cause) => "dataset-import-read" { "cause" => Cause(cause) },
         Capacity(cause) => "dataset-import-capacity" { "cause" => Cause(cause) },
         Storage(cause) => "dataset-import-storage" { "cause" => Cause(cause) },

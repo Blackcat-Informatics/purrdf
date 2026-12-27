@@ -763,7 +763,7 @@ fn dcat_rdf_projects_deterministically_and_remains_write_only_through_the_cli() 
         "-",
     ]);
     assert_eq!(lifted.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&lifted.stderr).contains("invalid value 'dcat-rdf'"));
+    assert!(String::from_utf8_lossy(&lifted.stderr).contains("the value 'dcat-rdf'"));
 }
 
 #[test]
@@ -809,7 +809,7 @@ fn void_projects_deterministically_and_remains_write_only_through_the_cli() {
         "-",
     ]);
     assert_eq!(lifted.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&lifted.stderr).contains("invalid value 'void'"));
+    assert!(String::from_utf8_lossy(&lifted.stderr).contains("the value 'void'"));
 }
 
 #[test]
@@ -919,7 +919,7 @@ fn curated_csvw_terms_projects_deterministically_and_is_absent_from_lift() {
         "-",
     ]);
     assert_eq!(lifted.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&lifted.stderr).contains("invalid value 'csvw-terms'"));
+    assert!(String::from_utf8_lossy(&lifted.stderr).contains("the value 'csvw-terms'"));
 }
 
 #[test]
@@ -996,5 +996,5 @@ fn curated_okf_terms_projects_the_shared_exact_bundle_and_is_absent_from_lift() 
         "-",
     ]);
     assert_eq!(lifted.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&lifted.stderr).contains("invalid value 'okf-terms'"));
+    assert!(String::from_utf8_lossy(&lifted.stderr).contains("the value 'okf-terms'"));
 }

@@ -69,8 +69,8 @@ pub struct MissingSnapshotBlock {
     pub capacity: bool,
 }
 
-impl purrdf_hash::error::StructuredError for MissingSnapshotBlock {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MissingSnapshotBlock {
+    thin_rust_error::error_visit! {
         @record self { location, capacity } => "gts-snapshot-missing-block" {
             "location" => Record(&self.location), "capacity" => Boolean(self.capacity)
         }

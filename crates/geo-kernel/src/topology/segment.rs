@@ -825,7 +825,7 @@ mod tests {
             let mut context =
                 crate::MetricContext::new(crate::GeographicReference::wgs84(), policy).unwrap();
             let mut progress = crate::context::WorkProgress::new(None);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = super::intersect_admitted(
                 &endpoints[0],
                 &endpoints[1],
@@ -853,7 +853,7 @@ mod tests {
         let mut context =
             crate::MetricContext::new(crate::GeographicReference::wgs84(), policy).unwrap();
         let mut progress = crate::context::WorkProgress::new(None);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         assert!(
             !super::same_planar_inner(
                 &a,

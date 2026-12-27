@@ -6,9 +6,9 @@
 use super::writer::CompressionLevelError;
 use purrdf_zstd::encoding::CompressionLevel;
 
-impl purrdf_hash::error::StructuredError for CompressionLevelError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for CompressionLevelError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("compression-level-out-of-range");
         visitor.value(
             Some("requested"),

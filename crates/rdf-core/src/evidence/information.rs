@@ -17,8 +17,8 @@ pub enum StandpointKey {
     Declared(Digest32),
 }
 
-impl purrdf_hash::error::StructuredError for StandpointKey {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StandpointKey {
+    thin_rust_error::error_visit! {
         Unscoped => "evidence-standpoint-unscoped" {},
         Declared(id) => "evidence-standpoint-declared" { "identity" => Bytes(id.as_bytes()) },
     }

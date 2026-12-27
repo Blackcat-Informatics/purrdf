@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn soundness_refusals_retain_native_fields_after_input_destruction() {
-        use purrdf_hash::error::ErrorValue;
+        use thin_rust_error::ErrorValue;
         for requested_from in ["rdf-1.2-dataset", "other-source"] {
             let mut ledger = LossLedger::new();
             let source = String::from(requested_from);

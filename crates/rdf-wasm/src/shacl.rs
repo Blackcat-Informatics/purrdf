@@ -2745,39 +2745,39 @@ impl ShaclFailure for ShaclProductRefusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ShaclImportError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShaclImportError {
+    thin_rust_error::error_visit! {
         @record self { native, kind, iris, message } => "shacl-import" {
             "native" => Cause(&self.native),
             "kind" => Code(&self.kind),
-            "iris" => List(self.iris.iter().map(|iri| purrdf_hash::error::ErrorValue::Iri(iri))),
+            "iris" => List(self.iris.iter().map(|iri| thin_rust_error::ErrorValue::Identifier(iri))),
             "message" => Message(&self.message),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for ShaclProductRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShaclProductRefusal {
+    thin_rust_error::error_visit! {
         @record self { dimension, code, message, native } => "shacl-product" {
             "dimension" => Value(self.dimension.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Code,
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Code,
             )),
             "code" => Value(self.code.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Code,
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Code,
             )),
             "message" => Message(&self.message),
             "native" => Value(self.native.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |cause| purrdf_hash::error::ErrorValue::Cause(cause),
+                thin_rust_error::ErrorValue::Absent,
+                |cause| thin_rust_error::ErrorValue::Cause(cause),
             )),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for ShaclRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShaclRefusal {
+    thin_rust_error::error_visit! {
         Product(cause) => "shacl-refusal-product" { "cause" => Cause(cause) },
         Import(cause) => "shacl-refusal-import" { "cause" => Cause(cause) },
         Execution(original, receipt) => "shacl-refusal-execution" {
@@ -2888,8 +2888,8 @@ pub(crate) mod tests {
     /// same graph with its import supplied validates.
     #[test]
     fn an_unresolved_owl_import_is_refused_as_the_import_class_with_its_iris() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::{Capture, Event};
+        use thin_rust_error::ErrorValue;
         const MISSING: &str = "http://example.org/missing";
         let shapes = format!(
             "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
@@ -2912,7 +2912,7 @@ pub(crate) mod tests {
             import
                 .events
                 .iter()
-                .any(|event| matches!(event, Event::Value(None, ErrorValue::Iri(MISSING)))),
+                .any(|event| matches!(event, Event::Value(None, ErrorValue::Identifier(MISSING)))),
             "the unresolved IRI is a list entry: {:?}",
             import.events
         );
@@ -2939,8 +2939,8 @@ pub(crate) mod tests {
     /// code beside the message, and a valid shapes graph packs.
     #[test]
     fn a_product_request_over_malformed_shapes_is_refused_as_the_product_class() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let mut control =
             purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
         let packed = pack_product_request(SHAPES, None, &[], &[], None, None, &mut control);

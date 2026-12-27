@@ -946,8 +946,8 @@ pub enum RelationalProjectionError {
         cause: purrdf_gts::codec::CodecError,
     },
 }
-impl purrdf_hash::error::StructuredError for RelationalProjectionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RelationalProjectionError {
+    thin_rust_error::error_visit! {
         BlobDecode { digest, cause } => "gts-relational-blob-decode" { "digest" => Text(digest), "cause" => Cause(cause) },
     }
 }
@@ -1449,8 +1449,8 @@ mod tests {
     #[test]
     fn relational_projection_preserves_lazy_blob_digest_and_native_codec_failure() {
         use purrdf_gts::codec::{Codec, CodecError, CodecFailure, CodecUnavailable};
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let digest = purrdf_gts::writer::digest_string(b"expected decoded payload");
         for codec in ["gzip", "not-a-codec"] {
             let mut graph = Graph::default();

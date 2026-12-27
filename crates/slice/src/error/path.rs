@@ -13,7 +13,7 @@ pub enum PathRefusal {
         /// Original caller path.
         path: PathBuf,
         /// Original filesystem cause.
-        cause: purrdf_hash::error::IoFailure,
+        cause: thin_rust_error::IoFailure,
     },
     /// The absolute native path has no UTF-8 file-IRI spelling.
     NonUtf8 {
@@ -47,11 +47,11 @@ pub enum PathRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PathRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PathRefusal {
+    thin_rust_error::error_visit! {
         Canonicalize { path, cause } => "slice-path-canonicalize" { "path" => Bytes(path.as_os_str().as_encoded_bytes()), "cause" => Cause(cause) },
         NonUtf8 { path, absolute } => "slice-path-non-utf8" { "path" => Bytes(path.as_os_str().as_encoded_bytes()), "absolute" => Bytes(absolute.as_os_str().as_encoded_bytes()) },
-        Iri { path, iri, cause } => "slice-path-iri" { "path" => Bytes(path.as_os_str().as_encoded_bytes()), "iri" => Iri(iri), "cause" => Cause(cause) },
+        Iri { path, iri, cause } => "slice-path-iri" { "path" => Bytes(path.as_os_str().as_encoded_bytes()), "iri" => Identifier(iri), "cause" => Cause(cause) },
         OutsideRoot { path, root } => "slice-path-outside-root" { "path" => Bytes(path.as_os_str().as_encoded_bytes()), "root" => Bytes(root.as_os_str().as_encoded_bytes()) },
         Component { path, component } => "slice-path-component" { "path" => Bytes(path.as_os_str().as_encoded_bytes()), "component" => Bytes(component.as_encoded_bytes()) },
     }

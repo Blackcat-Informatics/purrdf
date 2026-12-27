@@ -7,13 +7,13 @@
 //! can build (a coefficient of one digit at a scale of millions, a product of a
 //! short and a very long integer) as well as for ordinary ones.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_xsd::exact::{Cost, Decimal, DivisionPolicy, Integer, Rounding};
 use purrdf_xsd::numeric::{
     CostOp, numeric_cost, numeric_render_cost, numeric_to_float_cost, numeric_unary_cost,
 };
 use purrdf_xsd::{XsdDatatype, XsdValue, numeric_total_cmp};
 use std::hint::black_box;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

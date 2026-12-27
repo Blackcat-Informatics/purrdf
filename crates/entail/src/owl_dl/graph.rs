@@ -3778,7 +3778,8 @@ mod tests {
     use super::*;
 
     #[global_allocator]
-    static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+    static GLOBAL: thin_rust_alloc_probe::CountingAllocator =
+        thin_rust_alloc_probe::CountingAllocator;
 
     /// THE PERSISTENT VECTOR IS A VECTOR: pushes, reads and writes across every height the
     /// radix tree grows through agree with a plain one, and a clone taken at any point is
@@ -4136,7 +4137,7 @@ mod tests {
         };
         // Warm-up: the stamps grow to the graph, the closures are cached, the pool fills.
         let warm = read(&mut out);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let again = read(&mut out);
         let measured = window.close();
         assert_eq!(warm, again);

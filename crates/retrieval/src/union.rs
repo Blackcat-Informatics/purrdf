@@ -93,9 +93,9 @@ impl UnionProducer {
     }
 }
 
-impl purrdf_hash::error::StructuredError for UnionCandidate {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for UnionCandidate {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let Self { ranks, block } = self;
         visitor.variant("retrieval-union-candidate");
         visitor.value(
@@ -107,8 +107,8 @@ impl purrdf_hash::error::StructuredError for UnionCandidate {
         visitor.begin_list(Some("ranks"), ranks.len());
         for (producer, values) in ranks.iter() {
             visitor.begin_record(None, "retrieval-producer-ranks");
-            visitor.value(Some("producer"), ErrorValue::Iri(producer.as_str()));
-            purrdf_hash::error::visit_list(
+            visitor.value(Some("producer"), ErrorValue::Identifier(producer.as_str()));
+            thin_rust_error::visit_list(
                 visitor,
                 Some("ranks"),
                 values
@@ -121,24 +121,24 @@ impl purrdf_hash::error::StructuredError for UnionCandidate {
     }
 }
 
-impl purrdf_hash::error::StructuredError for UnionProducer {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnionProducer {
+    thin_rust_error::error_visit! {
         @record self { requested_depth, status, contract, announced, settled, rows_pulled, last_rank,
             rows_materialised, rows_emitted, receipt_verified, completed_prefix, read_error,
             settlement_error } => "retrieval-union-producer" {
             "requested_depth" => Unsigned(u128::from(self.requested_depth)),
-            "status" => Value(self.status.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))),
-            "contract" => Value(self.contract.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))),
-            "announced" => Value(self.announced.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))),
-            "settled" => Value(self.settled.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))),
+            "status" => Value(self.status.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))),
+            "contract" => Value(self.contract.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))),
+            "announced" => Value(self.announced.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))),
+            "settled" => Value(self.settled.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))),
             "rows_pulled" => Unsigned(u128::from(self.rows_pulled)),
             "last_rank" => Unsigned(u128::from(self.last_rank)),
-            "rows_materialised" => Value(self.rows_materialised.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
-            "rows_emitted" => Value(self.rows_emitted.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
+            "rows_materialised" => Value(self.rows_materialised.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
+            "rows_emitted" => Value(self.rows_emitted.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
             "receipt_verified" => Boolean(self.receipt_verified),
             "completed_prefix" => Boolean(self.completed_prefix),
-            "read_error" => Value(self.read_error.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Cause(value))),
-            "settlement_error" => Value(self.settlement_error.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Cause(value)))
+            "read_error" => Value(self.read_error.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Cause(value))),
+            "settlement_error" => Value(self.settlement_error.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Cause(value)))
         }
     }
 }
@@ -165,9 +165,9 @@ pub struct CandidateUnion {
     pub producer_decisions: SharedWorkspace<Vec<ProducerDecision>>,
 }
 
-impl purrdf_hash::error::StructuredError for CandidateUnion {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for CandidateUnion {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         let Self {
             plan_id,
             candidates,
@@ -186,7 +186,7 @@ impl purrdf_hash::error::StructuredError for CandidateUnion {
         visitor.begin_list(Some("candidates"), candidates.len());
         for (term, candidate) in candidates.iter() {
             visitor.begin_record(None, "retrieval-union-entry");
-            visitor.value(Some("term"), ErrorValue::Term(term));
+            visitor.value(Some("term"), ErrorValue::Record(term));
             visitor.value(Some("candidate"), ErrorValue::Record(candidate));
             visitor.end_record();
         }
@@ -194,7 +194,7 @@ impl purrdf_hash::error::StructuredError for CandidateUnion {
         visitor.begin_list(Some("producers"), producers.len());
         for (iri, producer) in producers.iter() {
             visitor.begin_record(None, "retrieval-union-producer-entry");
-            visitor.value(Some("producer"), ErrorValue::Iri(iri.as_str()));
+            visitor.value(Some("producer"), ErrorValue::Identifier(iri.as_str()));
             visitor.value(Some("observation"), ErrorValue::Record(producer));
             visitor.end_record();
         }
@@ -253,16 +253,16 @@ pub enum UnionError {
     Protocol(ProtocolError),
 }
 
-impl purrdf_hash::error::StructuredError for UnionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnionError {
+    thin_rust_error::error_visit! {
         DepthMismatch { stratum, executed, requested } => "retrieval-union-depth-mismatch" {
-            "stratum" => Iri(stratum.as_str()),
-            "executed" => Value(executed.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
-            "requested" => Value(requested.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
+            "stratum" => Identifier(stratum.as_str()),
+            "executed" => Value(executed.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
+            "requested" => Value(requested.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
         },
         InconsistentExecution { reason } => "retrieval-union-inconsistent-execution" { "reason" => Text(reason) },
         RowsPastDepth { stratum, rank, rows, depth } => "retrieval-union-rows-past-depth" {
-            "stratum" => Iri(stratum.as_str()), "rank" => Unsigned(u128::from(*rank)), "rows" => Unsigned(u128::from(*rows)), "depth" => Unsigned(u128::from(*depth)),
+            "stratum" => Identifier(stratum.as_str()), "rank" => Unsigned(u128::from(*rank)), "rows" => Unsigned(u128::from(*rows)), "depth" => Unsigned(u128::from(*depth)),
         },
         Protocol(cause) => "retrieval-union-protocol" { "cause" => Cause(cause) },
     }
@@ -301,7 +301,7 @@ impl std::error::Error for UnionError {
         }
     }
 }
-purrdf_lex::variant_from!(UnionError { Protocol(ProtocolError) });
+thin_rust_error::variant_from!(UnionError { Protocol(ProtocolError) });
 
 /// A whole-stage refusal with the original cause and all ranks/evidence observed so far.
 #[derive(Debug)]
@@ -316,11 +316,11 @@ pub struct UnionFailure<'d> {
     pub execution: CandidateExecutionResult<'d>,
 }
 
-impl purrdf_hash::error::StructuredError for UnionFailure<'_> {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnionFailure<'_> {
+    thin_rust_error::error_visit! {
         @record self { cause, partial, execution } => "retrieval-union-failure" {
             "cause" => Cause(&self.cause),
-            "partial" => Value(self.partial.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))),
+            "partial" => Value(self.partial.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))),
             "execution" => Record(&self.execution)
         }
     }
@@ -1001,7 +1001,7 @@ mod admission_failure_tests {
         assert_eq!(fields.code, "retrieval-union-failure");
         assert!(matches!(
             fields.field("partial"),
-            purrdf_hash::error::ErrorValue::Absent
+            thin_rust_error::ErrorValue::Absent
         ));
         let execution_fields = fields.child("execution");
         let read_fields = execution_fields.records("streams");
@@ -1009,16 +1009,16 @@ mod admission_failure_tests {
         for read in read_fields {
             assert!(matches!(
                 read.field("requested_depth"),
-                purrdf_hash::error::ErrorValue::Unsigned(3)
+                thin_rust_error::ErrorValue::Unsigned(3)
             ));
             let settlement = read.child("admission_failure_settlement");
             assert!(matches!(
                 settlement.field("kind"),
-                purrdf_hash::error::ErrorValue::Code("settled")
+                thin_rust_error::ErrorValue::Code("settled")
             ));
             assert!(matches!(
                 settlement.field("attestation"),
-                purrdf_hash::error::ErrorValue::Absent
+                thin_rust_error::ErrorValue::Absent
             ));
         }
         let mut retained = failure.execution;
@@ -1082,7 +1082,7 @@ mod admission_failure_tests {
         let partial = fields.child("partial");
         assert!(matches!(
             partial.field("completed_prefix"),
-            purrdf_hash::error::ErrorValue::Boolean(false)
+            thin_rust_error::ErrorValue::Boolean(false)
         ));
         assert!(partial.records("candidates").is_empty());
         assert!(partial.records("producers").is_empty());

@@ -452,12 +452,12 @@ fn an_undecidable_facet_is_reported_within_boundaries_rather_than_guessed() {
         assert!(std::ptr::eq(refusal.certificate(), original));
         let captured = purrdf_testkit::error_capture::Capture::read(&refusal);
         assert_eq!(captured.code, "owl-directness-unavailable");
-        let purrdf_hash::error::ErrorValue::Record(record) = captured.field("certificate") else {
+        let thin_rust_error::ErrorValue::Record(record) = captured.field("certificate") else {
             panic!("the original certificate must remain a structured record");
         };
         assert!(std::ptr::addr_eq(
             record,
-            original as &dyn purrdf_hash::error::StructuredError,
+            original as &dyn thin_rust_error::StructuredError,
         ));
     }
 }
@@ -2971,8 +2971,8 @@ fn object_property_cancellation_preserves_partial_proof_coverage() {
 }
 
 #[global_allocator]
-static HIERARCHY_ALLOCATOR: purrdf_alloc_probe::CountingAllocator =
-    purrdf_alloc_probe::CountingAllocator;
+static HIERARCHY_ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 /// Same-source reasoning and owned allocations remain deterministic as the property universe grows.
 /// The window excludes source parsing and includes hierarchy preparation, native
@@ -2988,7 +2988,7 @@ fn object_property_classification_reports_deterministic_native_costs() {
         let input = ds(&triples);
         let run = || {
             let mut reasoner = Reasoner::new(&input).unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let answer = reasoner.classify_object_properties().unwrap();
             let memory = window.close();
             (answer, memory)
@@ -3319,10 +3319,10 @@ fn class_analysis_measures_avoided_duplicate_native_classification() {
     for (label, input) in [("Horn", kittens()), ("nominal", class_analysis_nominal())] {
         let reasoner = Reasoner::new(&input).unwrap();
         let run = || {
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let analysis = reasoner.classify_and_realize().unwrap();
             let combined = window.close();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let hierarchy = reasoner.classify().unwrap();
             let realization = reasoner.realize().unwrap();
             let separate = window.close();

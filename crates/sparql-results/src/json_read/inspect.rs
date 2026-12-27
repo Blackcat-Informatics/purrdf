@@ -6,7 +6,7 @@ use super::{
     BindingFields, BindingRow, BindingValue, Component, JsonRelease, Lexical, Member, Open,
     RowScratch, Shaped, TermValue, TripleParts,
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 
 fn retained(record: Option<&impl StructuredError>) -> ErrorValue<'_> {
     record.map_or(ErrorValue::Absent, |record| ErrorValue::Record(record))
@@ -15,7 +15,7 @@ fn retained(record: Option<&impl StructuredError>) -> ErrorValue<'_> {
 fn outcome(result: Option<&Shaped<TermValue>>) -> ErrorValue<'_> {
     match result {
         None => ErrorValue::Absent,
-        Some(Ok(value)) => ErrorValue::Term(value),
+        Some(Ok(value)) => ErrorValue::Record(value),
         Some(Err(error)) => ErrorValue::Cause(error),
     }
 }
@@ -31,7 +31,7 @@ fn visit_row<'a>(
         row.iter().map(|value| {
             value
                 .as_ref()
-                .map_or(ErrorValue::Absent, |term| ErrorValue::Term(term))
+                .map_or(ErrorValue::Absent, |term| ErrorValue::Record(term))
         }),
     );
 }
@@ -82,7 +82,7 @@ impl StructuredError for JsonRelease {
         visitor.value(
             Some("term"),
             term.as_ref()
-                .map_or(ErrorValue::Absent, |term| ErrorValue::Term(term)),
+                .map_or(ErrorValue::Absent, |term| ErrorValue::Record(term)),
         );
         visitor.value(
             Some("primary"),
@@ -100,7 +100,7 @@ impl StructuredError for JsonRelease {
 }
 
 impl StructuredError for RowScratch {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { open, bound } => "sparql-results-json-scratch" {
             "open"=>List(self.open.iter().map(|frame|ErrorValue::Record(frame))),
             "bound"=>List(self.bound.iter().copied().map(ErrorValue::Boolean)),
@@ -109,14 +109,14 @@ impl StructuredError for RowScratch {
 }
 
 impl StructuredError for Open {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Binding(fields) => "sparql-results-json-open-binding" { "fields"=>Record(fields.as_ref()) },
         Triple(parts) => "sparql-results-json-open-triple" { "parts"=>Record(parts.as_ref()) },
     }
 }
 
 impl StructuredError for BindingFields {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {kind,value,language,its_dir,dir,datatype,finished} => "sparql-results-json-binding-fields" {
             "kind"=>Value(retained(self.kind.as_ref())),
             "value"=>Value(retained(self.value.as_ref())),
@@ -130,14 +130,14 @@ impl StructuredError for BindingFields {
 }
 
 impl StructuredError for Member {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         String(text) => "sparql-results-json-string-member" { "text"=>Record(text) },
         Other => "sparql-results-json-other-member" {},
     }
 }
 
 impl StructuredError for Lexical {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Borrowed(span) => "sparql-results-json-lexical-span" {
             "start"=>ByteCount(span.start as u128), "end"=>ByteCount(span.end as u128),
         },
@@ -146,7 +146,7 @@ impl StructuredError for Lexical {
 }
 
 impl StructuredError for BindingValue {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         String(text) => "sparql-results-json-string-value" { "text"=>Record(text) },
         Triple(parts) => "sparql-results-json-triple-value" { "parts"=>Record(parts.as_ref()) },
         Finished(result) => "sparql-results-json-finished-value" { "result"=>Value(outcome(Some(result))) },
@@ -155,7 +155,7 @@ impl StructuredError for BindingValue {
 }
 
 impl StructuredError for TripleParts {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {subject,predicate,object,reading,finished,boxed} => "sparql-results-json-triple-parts" {
             "subject"=>Value(outcome(self.subject.as_ref())),
             "predicate"=>Value(outcome(self.predicate.as_ref())),
@@ -164,7 +164,7 @@ impl StructuredError for TripleParts {
             "reading"=>Value(self.reading.map_or(ErrorValue::Absent,|component|ErrorValue::Code(match component{
                 Component::Subject=>"subject",Component::Predicate=>"predicate",Component::Object=>"object",
             }))),
-            "boxed"=>List(self.boxed.iter().map(|term|term.as_deref().map_or(ErrorValue::Absent,|term|ErrorValue::Term(term)))),
+            "boxed"=>List(self.boxed.iter().map(|term|term.as_deref().map_or(ErrorValue::Absent,|term|ErrorValue::Record(term)))),
         }
     }
 }

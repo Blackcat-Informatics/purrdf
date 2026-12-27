@@ -103,9 +103,9 @@ pub struct PagedQueryEvidence {
     pub consumed_bytes: u64,
 }
 
-impl purrdf_hash::error::StructuredError for PagedQueryEvidence {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for PagedQueryEvidence {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let Self {
             generation,
             requested_pages,
@@ -275,7 +275,7 @@ impl PageReadCause {
         })
     }
 
-    pub(super) fn native(cause: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub(super) fn native(cause: impl thin_rust_error::NativeError + 'static) -> Self {
         Self(match retain_native_cause(cause) {
             Ok(error) => PageReadError::Native(error),
             Err(error) => PageReadError::Storage(error),
@@ -295,11 +295,11 @@ impl PageReadCause {
         }
     }
 
-    pub(super) fn structured(&self) -> Option<&dyn purrdf_hash::error::StructuredError> {
+    pub(super) fn structured(&self) -> Option<&dyn thin_rust_error::StructuredError> {
         match &self.0 {
             PageReadError::Opaque(cause) => cause
                 .downcast_ref::<std::io::Error>()
-                .map(|error| error as &dyn purrdf_hash::error::StructuredError),
+                .map(|error| error as &dyn thin_rust_error::StructuredError),
             PageReadError::Native(cause) => Some(&***cause),
             PageReadError::Shared(cause) => Some(cause),
             PageReadError::Storage(cause) => Some(cause),
@@ -335,8 +335,8 @@ impl PagedQueryError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PagedQueryError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PagedQueryError {
+    thin_rust_error::error_visit! {
         RangeStorage(cause) => "paged-query-range-storage" { "cause" => Cause(cause) },
         OutOfRange(cause) => "paged-query-out-of-range" { "cause" => Cause(cause) },
         PageCountMismatch { expected, actual } => "paged-query-page-count-mismatch" {
@@ -355,11 +355,11 @@ impl purrdf_hash::error::StructuredError for PagedQueryError {
         ProviderRead { page, cause } => "paged-query-provider-read" {
             "page" => Unsigned(u128::from(page.0)),
             "cause" => Value(cause.structured().map_or(
-                purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Cause)),
+                thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Cause)),
         },
         StaleGeneration { page, expected, actual } => "paged-query-stale-generation" {
-            "page" => Value(page.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |page| purrdf_hash::error::ErrorValue::Unsigned(u128::from(page.0)))),
+            "page" => Value(page.map_or(thin_rust_error::ErrorValue::Absent,
+                |page| thin_rust_error::ErrorValue::Unsigned(u128::from(page.0)))),
             "expected" => Unsigned(u128::from(expected.0)), "actual" => Unsigned(u128::from(actual.0)),
         },
         PageBudgetExceeded { page, limit, consumed } => "paged-query-page-budget-exceeded" {
@@ -1092,9 +1092,9 @@ impl DatasetView for PagedQueryView<'_> {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
-        purrdf_hash::error::StructuredError::visit(error, visitor);
+        thin_rust_error::StructuredError::visit(error, visitor);
     }
     type TermGuard<'a>
         = crate::TermRef<'a, Self::Id>

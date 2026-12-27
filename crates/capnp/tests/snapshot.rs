@@ -13,9 +13,9 @@ use purrdf_core::{
     CANON_CORPUS_POLICY, CanonicalizationControl, DatasetView, PackCheckpoint, PackError,
     SparqlResult, term_fixture::BudgetedView,
 };
-use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 #[test]
 fn forward_after_query_retains_scopes_layers_and_original_bytes() {

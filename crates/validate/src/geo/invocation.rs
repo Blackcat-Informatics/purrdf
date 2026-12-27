@@ -277,7 +277,7 @@ mod tests {
         })
         .unwrap();
         let invocation = Invocation::new(policy);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = invocation.admit_refusal(&error, None);
         let stats = window.close();
         assert!(matches!(

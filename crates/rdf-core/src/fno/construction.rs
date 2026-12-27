@@ -22,7 +22,7 @@ pub enum FnoConstructionFailure<N, R = core::convert::Infallible> {
     Semantic(N),
 }
 
-purrdf_lex::variant_from!(impl<N, R> FnoConstructionFailure<N, R> {
+thin_rust_error::variant_from!(impl<N, R> FnoConstructionFailure<N, R> {
     Storage(StorageError)
 });
 
@@ -59,11 +59,11 @@ impl<N: PartialEq, R: PartialEq> PartialEq for FnoConstructionFailure<SharedOwne
     }
 }
 impl<N: Eq, R: Eq> Eq for FnoConstructionFailure<SharedOwned<N>, R> {}
-impl<N: purrdf_hash::error::StructuredError, R: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for FnoConstructionFailure<SharedOwned<N>, R>
+impl<N: thin_rust_error::StructuredError, R: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for FnoConstructionFailure<SharedOwned<N>, R>
 {
-    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'a>) {
-        use purrdf_hash::error::ErrorValue;
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
+        use thin_rust_error::ErrorValue;
         match self {
             Self::Source(cause) => {
                 visitor.variant("fno-construction-source");
@@ -1036,10 +1036,10 @@ impl RetainedFields for super::FnoReadError {
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for FnoConstructorRefusal<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { input, cause } => "fno-constructor-refusal" {
             "input" => Record(&self.input),
             "cause" => Cause(&self.cause),

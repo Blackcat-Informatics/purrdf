@@ -373,12 +373,12 @@ where
     }
 }
 
-impl<const N: usize> purrdf_hash::error::StructuredError for ProofError<N>
+impl<const N: usize> thin_rust_error::StructuredError for ProofError<N>
 where
     Arity<N>: StoreShape<N>,
-    <Arity<N> as StoreShape<N>>::Graph: purrdf_hash::error::StructuredError,
+    <Arity<N> as StoreShape<N>>::Graph: thin_rust_error::StructuredError,
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Storage(cause) => "datalog-proof-storage" { "cause" => Cause(cause) },
         DerivationsNotRecorded => "datalog-proof-derivations-not-recorded" {},
         Malformed { detail } => "datalog-proof-malformed" { "detail" => Cause(detail) },
@@ -393,13 +393,13 @@ where
         MissingGroupBase { rule, group, atom } => "datalog-proof-missing-group-base" { "rule" => Unsigned(*rule as u128), "group" => Unsigned(*group as u128), "atom" => Unsigned(*atom as u128) },
         UnboundHeadVariable { rule, variable } => "datalog-proof-unbound-head-variable" { "rule" => Unsigned(*rule as u128), "variable" => Text(variable) },
         UnboundGuardVariable { rule, guard, variable } => "datalog-proof-unbound-guard-variable" { "rule" => Unsigned(*rule as u128), "guard" => Unsigned(*guard as u128), "variable" => Text(variable) },
-        GuardRejected { rule, guard, operation, inputs } => "datalog-proof-guard-rejected" { "rule" => Unsigned(*rule as u128), "guard" => Unsigned(*guard as u128), "operation" => Record(operation), "inputs" => List(inputs.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value.as_str()))) },
+        GuardRejected { rule, guard, operation, inputs } => "datalog-proof-guard-rejected" { "rule" => Unsigned(*rule as u128), "guard" => Unsigned(*guard as u128), "operation" => Record(operation), "inputs" => List(inputs.iter().map(|value| thin_rust_error::ErrorValue::Text(value.as_str()))) },
         GuardedRule { rule } => "datalog-proof-guarded-rule" { "rule" => Unsigned(*rule as u128) },
         GoalMismatch { rule, derived, stated } => "datalog-proof-goal-mismatch" { "rule" => Unsigned(*rule as u128), "derived" => Record(derived.as_ref()), "stated" => Record(stated.as_ref()) },
     }
 }
 
-purrdf_lex::variant_from!(impl [const N: usize] ProofError<N> where [Arity<N>: StoreShape<N>] { Storage(StorageError) });
+thin_rust_error::variant_from!(impl [const N: usize] ProofError<N> where [Arity<N>: StoreShape<N>] { Storage(StorageError) });
 
 // ── The term ────────────────────────────────────────────────────────────────────
 
@@ -2609,23 +2609,23 @@ mod tests {
         assert_eq!(detail.code, "proof-utf8");
         assert!(matches!(
             detail.field("bytes"),
-            purrdf_hash::error::ErrorValue::Bytes([0xff, 0xfe])
+            thin_rust_error::ErrorValue::Bytes([0xff, 0xfe])
         ));
         let utf8 = detail.child("cause");
         assert!(matches!(
             utf8.field("valid_up_to"),
-            purrdf_hash::error::ErrorValue::ByteCount(0)
+            thin_rust_error::ErrorValue::ByteCount(0)
         ));
         let failure = ProofArena::<4>::decode(&wrong_kind).unwrap_err();
         let fields = purrdf_testkit::error_capture::Capture::read(&failure);
         let detail = fields.child("detail");
         assert!(matches!(
             detail.field("kind"),
-            purrdf_hash::error::ErrorValue::Unsigned(9)
+            thin_rust_error::ErrorValue::Unsigned(9)
         ));
         assert!(matches!(
             detail.field("position"),
-            purrdf_hash::error::ErrorValue::Unsigned(0)
+            thin_rust_error::ErrorValue::Unsigned(0)
         ));
     }
 

@@ -26,14 +26,14 @@ impl core::fmt::Display for WriteError {
         }
     }
 }
-purrdf_hash::error_sources!(WriteError, Storage);
-impl purrdf_hash::error::StructuredError for WriteError {
-    purrdf_hash::error_visit! {
+thin_rust_error::error_sources!(WriteError, Storage);
+impl thin_rust_error::StructuredError for WriteError {
+    thin_rust_error::error_visit! {
         Bytes { limit } => "json-output-bytes" { "limit" => ByteCount(u128::from(*limit)) },
         Storage(cause) => "json-output-storage" { "cause" => Cause(cause) },
     }
 }
-crate::variant_from!(WriteError { Storage(StorageError) });
+thin_rust_error::variant_from!(WriteError { Storage(StorageError) });
 
 /// Append a JSON fragment, checking the optional total byte ceiling before growth.
 /// # Errors

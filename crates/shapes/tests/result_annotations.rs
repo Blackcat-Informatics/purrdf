@@ -283,7 +283,7 @@ fn an_annotation_needs_exactly_one_iri_property() {
     assert_eq!(issue.code, "shacl-result-annotation-property");
     assert!(matches!(
         issue.field("count"),
-        purrdf_hash::error::ErrorValue::Unsigned(2)
+        thin_rust_error::ErrorValue::Unsigned(2)
     ));
     assert_eq!(issue.records("values").len(), 2);
     turtle::refused(

@@ -14,7 +14,7 @@ use purrdf_testkit::bench::{Bench, bench_group, bench_main, black_box};
 use std::{sync::Arc, time::Duration};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn covers(bench: &mut Bench) {
     let grid = CubeHilbertQ62V1::new(NativeGridProfile::Wgs84);
@@ -75,7 +75,7 @@ fn geometry_metrics(bench: &mut Bench) {
         ("area", ellipsoidal::area),
     ] {
         let expected = metric(&geometry, &mut context).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let output = metric(&geometry, &mut context).unwrap();
         let allocations = window.close();
         assert_eq!(output, expected);
@@ -101,7 +101,7 @@ fn geometry_metrics(bench: &mut Bench) {
         expected_distance.exact(),
         &Rat::parse_decimal("110574.388558").unwrap()
     );
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let distance = ellipsoidal::distance(&point, &line, &mut context).unwrap();
     let allocations = window.close();
     assert_eq!(distance, expected_distance);
@@ -138,7 +138,7 @@ fn geometry_buffer(bench: &mut Bench) {
     let receipt = expected.output_receipt();
     drop(expected);
     context.release_materialized_output(receipt).unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let output = offset.materialize(&profile, &crs, &mut context).unwrap();
     assert_eq!(output.literal(), &expected_literal);
     let receipt = output.output_receipt();

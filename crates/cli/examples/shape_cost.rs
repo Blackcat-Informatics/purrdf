@@ -14,7 +14,7 @@
 
 use std::fmt::Write as _;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

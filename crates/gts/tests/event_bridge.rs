@@ -9,11 +9,11 @@
 //! them against the offline `reader::read` union graph, plus the id/scope,
 //! provenance, cancellation, and hard-failure contracts.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_hash::fixed::FixedState;
 use purrdf_testkit::error_capture::{CallerRefusal, Capture};
 use std::collections::HashMap;
 use std::sync::Arc;
+use thin_rust_error::ErrorValue;
 
 use core::ops::ControlFlow;
 

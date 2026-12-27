@@ -35,8 +35,8 @@ purrdf_lex::error_source!(TransportKeyError => {
     Self::PublicKey { source, .. } => source,
 });
 
-impl purrdf_hash::error::StructuredError for TransportKeyError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TransportKeyError {
+    thin_rust_error::error_visit! {
         OpenPgp(cause) => "gts-transport-key-openpgp" { "cause" => Cause(cause) },
         PublicKey { key, source } => "gts-transport-key-public" { "key" => Bytes(key), "cause" => Cause(source) },
     }
@@ -114,8 +114,8 @@ purrdf_lex::error_source!(VerificationError => {
     Self::VisualFingerprint(cause) => cause,
 });
 
-impl purrdf_hash::error::StructuredError for VerificationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for VerificationError {
+    thin_rust_error::error_visit! {
         TrustedPublicKey(cause) => "gts-verify-trusted-key" { "cause" => Cause(cause) },
         EmbeddedKey { kid, cause } => "gts-verify-embedded-key" { "kid" => Text(kid), "cause" => Cause(cause) },
         MissingTransportKey => "gts-verify-missing-transport-key" {},

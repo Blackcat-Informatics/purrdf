@@ -8,7 +8,6 @@
 
 use std::io::Read;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_ed25519::SigningKey;
 use purrdf_gts::codec::Codec;
 use purrdf_gts::cose;
@@ -18,6 +17,7 @@ use purrdf_gts::writer::{
     StreamError, StreamWriter, Writer, WriterError, WriterOptions,
 };
 use purrdf_lex::cbor::Value;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

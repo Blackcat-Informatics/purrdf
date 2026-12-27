@@ -6,7 +6,7 @@ use super::tree::{Key, Target};
 use super::{NativePattern, QuadOrder, SnapshotError, SnapshotLocation};
 use crate::v2::fields::{Fields, push};
 use crate::v2::snapshot::{SnapshotRangeInput, SnapshotReader, SnapshotRole};
-use purrdf_hash::error::{ErrorValue, StructuredError};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 /// Limit of a half-open shard interval, in the selected set's declared order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,7 +20,7 @@ pub enum ShardBound {
 }
 
 impl StructuredError for ShardBound {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         First => "gts-shard-bound-first" {},
         Key(slots) => "gts-shard-bound-key" {
             "ranks" => List(slots.iter().map(|&rank| ErrorValue::Unsigned(u128::from(rank))))
@@ -57,7 +57,7 @@ pub struct ShardInterval {
 }
 
 impl StructuredError for ShardInterval {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { lower, upper } => "gts-shard-interval" {
             "lower" => Record(&self.lower), "upper" => Record(&self.upper)
         }
@@ -148,7 +148,7 @@ pub struct MissingShard {
 }
 
 impl StructuredError for MissingShard {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { interval, publication, block, capacity } => "gts-shard-missing" {
             "interval" => Record(&self.interval),
             "publication" => Value(self.publication.as_ref().map_or(ErrorValue::Absent, |p| ErrorValue::Bytes(p))),

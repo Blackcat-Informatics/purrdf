@@ -9,7 +9,7 @@ use super::{
 };
 use crate::filesystem::{Expansion, ExpansionError, FileMatch, Source};
 use purrdf_core::BlankScope;
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// The caller's logical directory identity and explicit filesystem projection predicates.
 #[derive(Debug, Clone, Copy)]

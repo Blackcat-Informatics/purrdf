@@ -718,7 +718,7 @@ pub fn import_gts_events_with_dictionary<D>(
 ) -> Result<GtsBundle, RdfDiagnostic>
 where
     D: purrdf_gts::segment_decode::ResolutionStorage<TermId>,
-    D::Error: purrdf_hash::error::NativeError + 'static,
+    D::Error: thin_rust_error::NativeError + 'static,
 {
     let [quads, reifiers, annotations] = replay;
     let mut resolver = SegmentResolver::with_storage(
@@ -760,7 +760,7 @@ pub fn import_gts_events_with_dictionary_and_limits<D>(
 ) -> Result<GtsBundle, RdfDiagnostic>
 where
     D: purrdf_gts::segment_decode::ResolutionStorage<TermId>,
-    D::Error: purrdf_hash::error::NativeError + 'static,
+    D::Error: thin_rust_error::NativeError + 'static,
 {
     purrdf_gts::reader::check_read_limits(
         bytes,
@@ -771,9 +771,7 @@ where
     import_gts_events_with_dictionary(bytes, dictionary, resolution, replay)
 }
 
-fn dictionary_import_failure<E: purrdf_hash::error::NativeError + 'static>(
-    cause: E,
-) -> RdfDiagnostic {
+fn dictionary_import_failure<E: thin_rust_error::NativeError + 'static>(cause: E) -> RdfDiagnostic {
     import_storage_failure(
         "rdf-ir-gts-dictionary",
         "GTS dictionary operation failed",
@@ -789,7 +787,7 @@ fn replay_import_failure(cause: std::io::Error) -> RdfDiagnostic {
     )
 }
 
-fn import_storage_failure<E: purrdf_hash::error::NativeError + 'static>(
+fn import_storage_failure<E: thin_rust_error::NativeError + 'static>(
     code: &str,
     message: &str,
     cause: E,

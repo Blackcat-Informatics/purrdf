@@ -919,7 +919,7 @@ pub(super) enum ComparisonError {
     Resource(TryReserveError),
 }
 
-purrdf_lex::variant_from! { ComparisonError { Resource(TryReserveError) } }
+thin_rust_error::variant_from! { ComparisonError { Resource(TryReserveError) } }
 
 /// The digest `D` of each term, computed once per term (P5-23b).
 pub(super) struct Digests<'a> {

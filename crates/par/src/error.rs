@@ -31,8 +31,8 @@ pub enum PoolError {
     BroadcastInsidePlan,
 }
 
-impl purrdf_hash::error::StructuredError for PoolError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PoolError {
+    thin_rust_error::error_visit! {
         ZeroThreads => "par-zero-threads" {},
         Spawn(cause) => "par-spawn" { "cause" => Cause(cause) },
         Allocation(cause) => "par-allocation" { "cause" => Cause(cause) },

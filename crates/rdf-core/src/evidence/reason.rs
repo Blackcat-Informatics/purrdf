@@ -21,13 +21,13 @@ const REASON_DOMAIN: Domain = Domain::new(b"purrdf-core/evidence-reason/v1");
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReasonId(Digest32);
 
-impl purrdf_hash::error::StructuredError for ReasonId {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for ReasonId {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         let Self(id) = self;
         visitor.variant("evidence-reason-id");
         visitor.value(
             Some("digest"),
-            purrdf_hash::error::ErrorValue::Bytes(id.as_bytes()),
+            thin_rust_error::ErrorValue::Bytes(id.as_bytes()),
         );
     }
 }
@@ -51,15 +51,15 @@ pub enum ReasonError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for ReasonError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReasonError {
+    thin_rust_error::error_visit! {
         ConcernMustBeTriple => "evidence-reason-concern-must-be-triple" {},
         CauseMustBeIri => "evidence-reason-cause-must-be-iri" {},
         Storage(cause) => "evidence-reason-storage" { "cause" => Cause(cause) },
     }
 }
 
-purrdf_lex::variant_from!(ReasonError { Storage(StorageError) });
+thin_rust_error::variant_from!(ReasonError { Storage(StorageError) });
 
 impl fmt::Display for ReasonError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -179,8 +179,8 @@ pub enum ReasonTableError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for ReasonTableError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReasonTableError {
+    thin_rust_error::error_visit! {
         Aborted => "reason-table-aborted" {},
         UnknownReason(reason) => "reason-table-unknown" { "reason" => Record(reason) },
         IdentityCollision(reason) => "reason-table-identity-collision" { "reason" => Record(reason) },

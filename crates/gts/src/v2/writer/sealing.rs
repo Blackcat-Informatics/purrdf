@@ -89,7 +89,7 @@ pub enum SealedWriteError {
     /// The content record or payload holds an item at depth 1025.
     Nesting,
 }
-purrdf_lex::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Content(ContentError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
+thin_rust_error::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Content(ContentError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
 
 impl std::fmt::Display for SealedWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -129,8 +129,8 @@ impl std::error::Error for SealedWriteError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for SealedWriteError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SealedWriteError {
+    thin_rust_error::error_visit! {
         Key => "gts-v2-author-key" {},
         DuplicateRecipient => "gts-v2-author-duplicate-recipient" {},
         PackLayout => "gts-v2-author-pack-layout" {},

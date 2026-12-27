@@ -14,7 +14,8 @@ use crate::{
 };
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 #[derive(Default)]
 struct OutputLedger {
@@ -39,8 +40,8 @@ impl purrdf_geo_kernel::MetricWorkObserver for OutputLedger {
 #[test]
 fn source_admission_policy_mismatch_retains_both_policies_before_arity_dispatch() {
     use purrdf_geo_kernel::{ExecutionPolicy, PreparationBudget};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let profile = GeoProfile::standard();
     let admitted = ExecutionPolicy::unbounded();
@@ -81,8 +82,8 @@ fn source_admission_policy_mismatch_retains_both_policies_before_arity_dispatch(
 #[test]
 fn native_domain_operands_agree_in_resident_and_standard_scalar_paths() {
     use super::GeofFunction;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let profile = GeoProfile::standard();
     let vocabulary = GeoVocab::standard();
@@ -161,7 +162,7 @@ fn carrier_term_moves_admitted_text_and_charges_its_remaining_owned_storage() {
             peak: context.workspace_peak(),
             ..OutputLedger::default()
         };
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let term =
             super::geographic_carrier_term(lexical, kind, &mut context, &mut receipt).unwrap();
         let allocations = window.close();
@@ -191,7 +192,7 @@ fn carrier_term_moves_admitted_text_and_charges_its_remaining_owned_storage() {
             refuse_call: Some(1),
             ..OutputLedger::default()
         };
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let refusal = super::geographic_carrier_term(lexical, kind, &mut context, &mut receipt);
         let allocations = window.close();
         assert_eq!(refusal, Err(purrdf_geo_kernel::GeoError::Cancelled));
@@ -862,7 +863,7 @@ fn metric_literal_formatting_is_charged_before_allocation_and_keeps_live_output(
         ..OutputLedger::default()
     };
     let value = purrdf_geo_kernel::Rat::from_i64(1);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let term = super::geographic_double(&value, &mut context, &mut ledger).unwrap();
     let allocations = window.close();
     assert_eq!(allocations.allocations, 2);
@@ -898,7 +899,7 @@ fn metric_literal_formatting_is_charged_before_allocation_and_keeps_live_output(
         refuse_call: Some(3),
         ..OutputLedger::default()
     };
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let refusal = super::geographic_double(&value, &mut context, &mut ledger);
     let allocations = window.close();
     assert_eq!(refusal, Err(purrdf_geo_kernel::GeoError::Cancelled));
@@ -921,7 +922,7 @@ fn complete_unit_argument_refuses_before_iri_construction() {
     .unwrap();
     let mut budget = purrdf_geo_kernel::PreparationBudget::new(policy);
     let mut ledger = OutputLedger::default();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let refusal = super::standard_unit_factor(&profile, &unit, &mut budget, &mut ledger, None);
     let allocations = window.close();
     assert!(matches!(
@@ -939,7 +940,7 @@ fn complete_unit_argument_refuses_before_iri_construction() {
         refuse_call: Some(1),
         ..OutputLedger::default()
     };
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let refusal = super::standard_unit_factor(&profile, &unit, &mut budget, &mut ledger, None);
     let allocations = window.close();
     assert_eq!(refusal, Err(purrdf_geo_kernel::GeoError::Cancelled));

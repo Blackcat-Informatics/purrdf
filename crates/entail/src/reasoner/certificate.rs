@@ -246,16 +246,16 @@ pub struct DlCertificate {
     peak_depth: u64,
 }
 
-impl purrdf_hash::error::StructuredError for DlCertificate {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DlCertificate {
+    thin_rust_error::error_visit! {
         @record self {
             schema_obstruction, storage_refusal, exhausted, stopped, boundaries,
             steps, budget, work, work_budget, decisions, peak_nodes, disjunctions, peak_depth
         } => "owl-dl-certificate" {
-            "schema_obstruction" => Value(self.schema_obstruction.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |original| purrdf_hash::error::ErrorValue::Record(original))),
-            "storage_refusal" => Value(self.storage_refusal.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |original| purrdf_hash::error::ErrorValue::Cause(original))),
+            "schema_obstruction" => Value(self.schema_obstruction.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |original| thin_rust_error::ErrorValue::Record(original))),
+            "storage_refusal" => Value(self.storage_refusal.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |original| thin_rust_error::ErrorValue::Cause(original))),
             "exhausted" => Boolean(self.exhausted), "stopped" => Boolean(self.stopped),
-            "boundaries" => List(self.boundaries.iter().map(|boundary| purrdf_hash::error::ErrorValue::Record(boundary))),
+            "boundaries" => List(self.boundaries.iter().map(|boundary| thin_rust_error::ErrorValue::Record(boundary))),
             "steps" => Unsigned(u128::from(self.steps)), "budget" => Unsigned(u128::from(self.budget)),
             "work" => Unsigned(u128::from(self.work)), "work_budget" => Unsigned(u128::from(self.work_budget)),
             "decisions" => Unsigned(u128::from(self.decisions)),
@@ -563,8 +563,8 @@ impl core::fmt::Display for DirectnessRefusal<'_> {
 
 impl std::error::Error for DirectnessRefusal<'_> {}
 
-impl purrdf_hash::error::StructuredError for DirectnessRefusal<'_> {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DirectnessRefusal<'_> {
+    thin_rust_error::error_visit! {
         @record self { certificate } => "owl-directness-unavailable" {
             "certificate" => Record(self.certificate),
         }
@@ -608,8 +608,8 @@ impl core::fmt::Display for OwnedDirectnessRefusal {
 
 impl std::error::Error for OwnedDirectnessRefusal {}
 
-impl purrdf_hash::error::StructuredError for OwnedDirectnessRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OwnedDirectnessRefusal {
+    thin_rust_error::error_visit! {
         @record self { certificate } => "owl-directness-unavailable" {
             "certificate" => Record(&self.certificate),
         }

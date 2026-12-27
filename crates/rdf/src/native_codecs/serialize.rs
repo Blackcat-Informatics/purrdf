@@ -1420,8 +1420,8 @@ mod serialize_to_format_tests {
 mod build_residency {
     use super::build_ser_graph;
     use crate::{NativeRdfFormat, SerializeGraph};
-    use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
     use purrdf_core::{RdfDatasetBuilder, RdfLiteral, RdfTerm};
+    use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
     #[global_allocator]
     static GLOBAL: CountingAllocator = CountingAllocator;

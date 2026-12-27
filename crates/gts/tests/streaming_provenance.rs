@@ -246,7 +246,7 @@ impl StreamingSink for OrderingSink {
             return Some(Ok(Box::new(LocalReplay::default())));
         }
         self.refuse_scratch.then(|| {
-            Err(purrdf_hash::error::io_error(
+            Err(thin_rust_error::io_error(
                 std::io::ErrorKind::Other,
                 purrdf_testkit::error_capture::CallerRefusal { limit: u128::MAX },
             ))
@@ -393,7 +393,7 @@ impl TermStorage for StoredTerms {
                 .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
         {
             self.refused_reads += 1;
-            return Err(purrdf_hash::error::io_error(
+            return Err(thin_rust_error::io_error(
                 std::io::ErrorKind::Other,
                 purrdf_testkit::error_capture::CallerRefusal { limit: u128::MAX },
             )
@@ -926,7 +926,7 @@ fn stored_reader_preserves_order_and_pins_and_returns_original_storage_failures(
     struct NativeRefusal;
     impl std::io::Read for NativeRefusal {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            Err(purrdf_hash::error::io_error(
+            Err(thin_rust_error::io_error(
                 std::io::ErrorKind::Other,
                 DictionaryError::Corrupt("original source refusal"),
             ))

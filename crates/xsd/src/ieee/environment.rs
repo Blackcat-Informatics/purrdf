@@ -107,8 +107,8 @@ pub enum FloatEnvironmentEvidence {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FloatEnvironmentEvidence {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FloatEnvironmentEvidence {
+    thin_rust_error::error_visit! {
         Register { name, bits } => "float-environment-register" {
             "name" => Code(name), "bits" => Unsigned(u128::from(*bits)),
         },
@@ -164,8 +164,8 @@ pub enum FloatEnvironmentError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FloatEnvironmentError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FloatEnvironmentError {
+    thin_rust_error::error_visit! {
         TrapsEnabled { evidence } => "float-environment-traps-enabled" { "evidence" => Record(evidence) },
         FlushToZero { evidence } => "float-environment-flush-to-zero" { "evidence" => Record(evidence) },
         RoundingMode { evidence } => "float-environment-rounding-mode" { "evidence" => Record(evidence) },

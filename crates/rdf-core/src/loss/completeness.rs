@@ -54,11 +54,11 @@ impl core::fmt::Display for LossCompletenessError {
 
 impl core::error::Error for LossCompletenessError {}
 
-impl purrdf_hash::error::StructuredError for LossCompletenessError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LossCompletenessError {
+    thin_rust_error::error_visit! {
         @record self { missing, unexpected } => "loss-ledger-incomplete" {
-            "missing" => List(self.missing.iter().map(|code| purrdf_hash::error::ErrorValue::Code(code))),
-            "unexpected" => List(self.unexpected.iter().map(|code| purrdf_hash::error::ErrorValue::Code(code))),
+            "missing" => List(self.missing.iter().map(|code| thin_rust_error::ErrorValue::Code(code))),
+            "unexpected" => List(self.unexpected.iter().map(|code| thin_rust_error::ErrorValue::Code(code))),
         }
     }
 }

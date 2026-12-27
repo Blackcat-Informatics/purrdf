@@ -338,7 +338,7 @@ pub enum CarrierError {
     /// Original before-allocation storage refusal.
     Storage(StorageError),
 }
-purrdf_lex::variant_from!(CarrierError { Storage(StorageError) });
+thin_rust_error::variant_from!(CarrierError { Storage(StorageError) });
 impl core::fmt::Display for CarrierError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -2883,8 +2883,8 @@ pub(crate) fn function_keyword(f: &Function) -> Option<&'static str> {
     })
 }
 
-impl purrdf_hash::error::StructuredError for CarrierError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CarrierError {
+    thin_rust_error::error_visit! {
         Parse(cause) => "carrier-parse" { "cause" => Cause(cause) },
         Storage(cause) => "carrier-storage" { "cause" => Cause(cause) },
     }

@@ -32,8 +32,8 @@ pub enum IntegerDictionaryError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for IntegerDictionaryError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IntegerDictionaryError {
+    thin_rust_error::error_visit! {
         UnknownSymbol { symbol } => "datalog-integer-unknown-symbol" { "symbol" => Text(symbol) },
         DuplicateSymbol { symbol } => "datalog-integer-duplicate-symbol" { "symbol" => Text(symbol) },
         LexicalUnavailable { id } => "datalog-integer-lexical-unavailable" { "id" => Unsigned(u128::from(*id)) },

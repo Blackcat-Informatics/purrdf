@@ -3,8 +3,8 @@
 //! Source pointers and property identities across schema projections.
 
 use super::*;
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 #[test]
 fn namespace_refusals_name_the_input_member_through_triples_and_cardinality() {

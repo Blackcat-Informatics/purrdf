@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-layout"
+description = "Fixed state layouts for PurRDF: a validated declaration compiled into one field-access table over a byte image, with masked checked writes and pinned schema and layout identities"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/purrdf-layout"
+rust-version.workspace = true
+keywords = ["layout", "state", "bitfield", "rdf", "wasm"]
+categories = ["data-structures", "encoding"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib"]
+path = "src/lib.rs"
+name = "purrdf_layout"
+
+[dependencies]
+thin-rust-error = { workspace = true, default-features = true }
+purrdf-hash = { workspace = true }
+purrdf-lex = { workspace = true }
+purrdf-xsd = { workspace = true }
+
+[dev-dependencies]
+purrdf-testkit = { workspace = true }
+
+[[bench]]
+name = "layout"
+harness = false

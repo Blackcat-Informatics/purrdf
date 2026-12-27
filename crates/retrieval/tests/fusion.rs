@@ -7,13 +7,13 @@
 //! so a protocol violation can be produced deliberately; the oracle recomputes
 //! the fused order from first principles and must agree with the engine.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_retrieval::fixture::PRECISION_12;
 use purrdf_testkit::error_capture::Capture;
 use purrdf_testkit::rng::xorshift64_next;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use thin_rust_error::ErrorValue;
 
 use purrdf_retrieval::{
     AdmissionEnvironment, CandidateDomains, ClassWidth, Completeness, DecayRule, DomainTag,
@@ -1505,7 +1505,9 @@ fn duplicate_profile_strata_keep_the_original_key_and_first_fault() {
     let capture = Capture::read(&error);
     let reason = capture.child("reason");
     assert_eq!(reason.code, "fusion-profile-duplicate-stratum");
-    assert!(matches!(reason.field("stratum"), ErrorValue::Iri(value) if value == key.as_str()));
+    assert!(
+        matches!(reason.field("stratum"), ErrorValue::Identifier(value) if value == key.as_str())
+    );
 }
 
 #[test]

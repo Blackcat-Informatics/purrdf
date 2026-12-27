@@ -65,9 +65,9 @@ pub enum ManifestRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ManifestRefusal {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for ManifestRefusal {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         match self {
             Self::MissingSemanticDigest { phase, path, role } => {
                 visitor.variant("slice-missing-semantic-digest");
@@ -77,11 +77,11 @@ impl purrdf_hash::error::StructuredError for ManifestRefusal {
             }
             Self::UnknownCacheSlice { slice } => {
                 visitor.variant("slice-unknown-cache-slice");
-                visitor.value(Some("slice"), ErrorValue::Iri(slice));
+                visitor.value(Some("slice"), ErrorValue::Identifier(slice));
             }
             Self::UnknownDependencySlice { slice } => {
                 visitor.variant("slice-unknown-dependency-slice");
-                visitor.value(Some("slice"), ErrorValue::Iri(slice));
+                visitor.value(Some("slice"), ErrorValue::Identifier(slice));
             }
             Self::SliceSubjects { prefix, subjects } => {
                 visitor.variant("slice-subject-count");
@@ -90,7 +90,7 @@ impl purrdf_hash::error::StructuredError for ManifestRefusal {
                 visit_list(
                     visitor,
                     Some("subjects"),
-                    subjects.iter().map(|value| ErrorValue::Iri(value)),
+                    subjects.iter().map(|value| ErrorValue::Identifier(value)),
                 );
             }
             Self::PatchDependencies {
@@ -103,18 +103,18 @@ impl purrdf_hash::error::StructuredError for ManifestRefusal {
                 visit_list(
                     visitor,
                     Some("actual"),
-                    actual.iter().map(|value| ErrorValue::Iri(value)),
+                    actual.iter().map(|value| ErrorValue::Identifier(value)),
                 );
                 visit_list(
                     visitor,
                     Some("expected"),
-                    expected.iter().map(|value| ErrorValue::Iri(value)),
+                    expected.iter().map(|value| ErrorValue::Identifier(value)),
                 );
             }
             Self::PatchSubject { path, slice } => {
                 visitor.variant("slice-patch-subject");
                 visitor.value(Some("path"), ErrorValue::Text(path));
-                visitor.value(Some("slice"), ErrorValue::Iri(slice));
+                visitor.value(Some("slice"), ErrorValue::Identifier(slice));
             }
             Self::MissingPredicateBlock { prefix } => {
                 visitor.variant("slice-missing-predicate-block");
@@ -173,10 +173,10 @@ pub enum ParseRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ParseRefusal {
-    purrdf_hash::error_visit! {
-        TermEquivalence { subject } => "slice-term-equivalence-file-missing" { "subject" => Iri(subject) },
-        MappingSet { subject } => "slice-mapping-set-file-missing" { "subject" => Iri(subject) },
+impl thin_rust_error::StructuredError for ParseRefusal {
+    thin_rust_error::error_visit! {
+        TermEquivalence { subject } => "slice-term-equivalence-file-missing" { "subject" => Identifier(subject) },
+        MappingSet { subject } => "slice-mapping-set-file-missing" { "subject" => Identifier(subject) },
     }
 }
 

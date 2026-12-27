@@ -28,8 +28,8 @@ pub enum Ecma262Error {
     Unsupported(&'static str),
 }
 
-impl purrdf_hash::error::StructuredError for Ecma262Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Ecma262Error {
+    thin_rust_error::error_visit! {
         Source(cause) => "ecma-pattern-source" { "cause" => Cause(cause) },
         Syntax(reason) => "ecma-pattern-syntax" { "reason" => Cause(reason) },
         TooLarge => "ecma-pattern-too-large" { "limit" => ByteCount(MAX_TRANSLATED_BYTES as u128) },
@@ -50,7 +50,7 @@ impl fmt::Display for Ecma262Error {
     }
 }
 
-purrdf_hash::error_sources!(Ecma262Error, patterns
+thin_rust_error::error_sources!(Ecma262Error, patterns
     Self::Source(cause)=>cause,
     Self::Syntax(cause)=>cause,
 );
@@ -448,8 +448,8 @@ mod tests {
 
     #[test]
     fn invalid_and_over_limit_sources_fail_closed() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let nested = |depth| format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
         to_ecma_262(&nested(250), "").expect("normalization at the group limit");
         let error =

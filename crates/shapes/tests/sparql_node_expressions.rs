@@ -151,9 +151,9 @@ fn select_expression_projecting_two_variables_is_a_load_error() {
 /// An unparsable `sh:select` is refused at shapes-load, not at the first focus node.
 #[test]
 fn select_expression_with_an_unparsable_query_is_a_load_error() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
     use std::error::Error;
+    use thin_rust_error::ErrorValue;
     let query = "SELECT ?x WHERE { $this";
     let failure = parse_shapes(
         &format!(r#"{PREFIXES} ex:S a sh:NodeShape ; sh:expression [ sh:select "{query}" ] ."#),
@@ -180,7 +180,7 @@ fn select_expression_with_an_unparsable_query_is_a_load_error() {
         declaration.field("key"),
         ErrorValue::Code("sh:select")
     ));
-    assert!(matches!(declaration.field("node"), ErrorValue::Term(_)));
+    assert!(matches!(declaration.field("node"), ErrorValue::Record(_)));
     assert!(
         matches!(syntax.child("cause").field("at"), ErrorValue::ByteCount(at) if Some(at) == parser.byte_offset().map(|offset| offset as u128))
     );

@@ -110,7 +110,8 @@ discipline described in [Slices, Mappings & Provenance](../slices.md).
 
 ## One term-syntax authority
 
-The crate depends on `purrdf-core`, `purrdf-lex` and `purrdf-iri`, and stays
+The crate depends on `purrdf-core`, `purrdf-lex`, `purrdf-iri` and
+`thin-rust-error`, and stays
 wasm-clean. Shared lexical readers and IRI validation serve the result formats;
 term and N-Triples syntax come from the kernel's emit primitives and the shared
 lexical term writer. Results, codecs and diagnostics therefore use the same

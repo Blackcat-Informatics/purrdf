@@ -54,8 +54,8 @@ impl ContentHasher {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ContentDigest {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContentDigest {
+    thin_rust_error::error_visit! {
         @tuple self (digest) => "content-digest-sha256" { "digest" => Record(digest) }
     }
 }
@@ -119,8 +119,8 @@ pub enum ContentStoreError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ContentStoreError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContentStoreError {
+    thin_rust_error::error_visit! {
         DigestMismatch { stored, actual } => "content-digest-mismatch" {
             "stored" => Record(stored), "actual" => Record(actual),
         },
@@ -245,8 +245,8 @@ impl ContentStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use purrdf_hash::error::{ErrorValue, StructuredError};
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::{ErrorValue, StructuredError};
 
     /// Inspect the native digest owner through the existing byte-value home.
     fn assert_digest(value: &dyn StructuredError, expected: &ContentDigest) {

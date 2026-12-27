@@ -19,7 +19,8 @@ use purrdf_shapes::{
 use purrdf_testkit::prop::prelude::*;
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 const NODE_EXPR_PREFIXES: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
      @prefix ex: <http://example.org/ns#> .\n";
@@ -478,9 +479,9 @@ fn deep_built_models_refuse_preparation_on_a_small_stack() {
 
 #[test]
 fn shallow_path_copy_and_drop_add_no_work_list_allocations() {
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_shapes::shapes::Path;
     use purrdf_shapes::term::NamedNode;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     let first = "http://example.org/ns#a";
     let second = "http://example.org/ns#b";

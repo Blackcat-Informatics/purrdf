@@ -259,8 +259,8 @@ impl fmt::Display for LoweringRefusal {
 
 impl std::error::Error for LoweringRefusal {}
 
-impl purrdf_hash::error::StructuredError for LoweringRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LoweringRefusal {
+    thin_rust_error::error_visit! {
         Size { size, capacity } => "labelling-lowering-size" {
             "size" => Unsigned(u128::from(*size)),
             "capacity" => Unsigned(u128::from(*capacity)),
@@ -470,8 +470,8 @@ impl<E: std::error::Error + 'static> std::error::Error for ViewError<E> {
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for ViewError<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for ViewError<E> {
+    thin_rust_error::error_visit! {
         Read(cause) => "labelling-view-read" { "cause" => Cause(cause) },
         ForeignId => "labelling-view-foreign-id" {},
         Refused(refusal) => "labelling-view-refused" {

@@ -3,26 +3,34 @@
 
 //! Native workload admission, graph acceptance, namespace projection and result checks.
 use purrdf_bench::lubm::{Spec, check};
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
-fn artifact(mut source: impl Read, name: &str) -> Result<String, String> {
-    use purrdf_model::{
-        InputLimits,
-        stream::{Framing, Reader},
-    };
-    let mut stream = Reader::new(
-        Framing::Lines,
-        InputLimits {
-            max_bytes: usize::MAX,
-        },
-    );
-    let mut executable = None;
-    while let Some(line) = stream
-        .next_bytes(&mut source)
+/// Read one line of a line-framed stream into `line`, without its LF or CRLF
+/// terminator. A final line may be unterminated; `false` marks the end.
+fn next_line(source: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool, String> {
+    line.clear();
+    if source
+        .read_until(b'\n', line)
         .map_err(|error| error.to_string())?
+        == 0
     {
-        let record = purrdf_lex::json::read_slice(line, purrdf_lex::json::Limits::DEFAULT)
+        return Ok(false);
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    Ok(true)
+}
+
+fn artifact(mut source: impl BufRead, name: &str) -> Result<String, String> {
+    let mut line = Vec::new();
+    let mut executable = None;
+    while next_line(&mut source, &mut line)? {
+        let record = purrdf_lex::json::read_slice(&line, purrdf_lex::json::Limits::DEFAULT)
             .map_err(|e| e.to_string())?;
         let string = |key| record.get(key).and_then(purrdf_lex::json::Value::as_str);
         if string("reason") == Some("compiler-artifact")

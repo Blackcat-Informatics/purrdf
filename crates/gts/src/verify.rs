@@ -47,7 +47,7 @@ impl VerificationKey {
     }
 }
 
-purrdf_lex::variant_from!(VerificationKey {
+thin_rust_error::variant_from!(VerificationKey {
     Ed25519(VerifyingKey),
     Composite(Box<crate::cose::composite::VerifyingKey>),
 });

@@ -36,10 +36,10 @@ pub struct InsertRefusal<T, E> {
     pub cause: ControlledError<TryReserveError, E>,
 }
 
-impl<T: purrdf_hash::error::StructuredError, E: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for InsertRefusal<T, E>
+impl<T: thin_rust_error::StructuredError, E: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for InsertRefusal<T, E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self{value,cause}=>"table-insert-refusal"{
             "value"=>Record(&self.value),"cause"=>Cause(&self.cause),
         }

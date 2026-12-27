@@ -513,8 +513,8 @@ mod tests {
             (Some("lfp"), None, Some(1)),
             (Some("other"), Some(1), Some(1)),
         ] {
-            use purrdf_hash::error::ErrorValue;
             use purrdf_testkit::error_capture::Capture;
+            use thin_rust_error::ErrorValue;
             let error = {
                 let mode = mode.map(str::to_owned);
                 requested_shacl_recursion(mode.as_deref(), pairs, iterations).unwrap_err()

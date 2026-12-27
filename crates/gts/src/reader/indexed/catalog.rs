@@ -46,8 +46,8 @@ impl fmt::Display for CatalogError {
     }
 }
 impl std::error::Error for CatalogError {}
-impl purrdf_hash::error::StructuredError for CatalogError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CatalogError {
+    thin_rust_error::error_visit! {
         SegmentMissing(segment) => "gts-indexed-segment-missing" {
             "segment" => Unsigned(u128::from(*segment))
         },

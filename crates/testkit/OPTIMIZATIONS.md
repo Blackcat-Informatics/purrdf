@@ -68,5 +68,5 @@ the run time and memory of the tests and benches that use it.
 More samples and longer measurement tighten the interval and lengthen the run.
 `--quick` is fast and its intervals are wide. Higher `PURRDF_PROP_CASES` finds more
 and costs proportionally more time. Benchmarks report time; allocation measurement
-belongs to `purrdf_alloc_probe`, which AGENTS.md names as the shared harness for
+belongs to `thin_rust_alloc_probe`, which AGENTS.md names as the shared harness for
 allocation counts.

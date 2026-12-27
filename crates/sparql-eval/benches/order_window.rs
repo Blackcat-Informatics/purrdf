@@ -4,11 +4,11 @@
 //! padded subject IRIs in order and a seeded permutation of integer objects.
 //! Allocation sampling holds the answer live and precedes timed iterations.
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{RdfDatasetBuilder, RdfLiteral, SparqlEngine, SparqlRequest, SparqlResult};
 use purrdf_sparql_eval::NativeSparqlEngine;
 use purrdf_testkit::bench::{Bench, Throughput, bench_group, bench_main};
 use purrdf_testkit::rng::permute;
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

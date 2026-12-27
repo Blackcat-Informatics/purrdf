@@ -89,8 +89,8 @@ pub enum ExactError {
     ScaleOverflow,
 }
 
-impl purrdf_hash::error::StructuredError for ExactError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExactError {
+    thin_rust_error::error_visit! {
         InvalidLexical { kind, lexical, reason } => "exact-invalid-lexical" {
             "kind" => Code(kind.name()), "lexical" => Text(lexical), "reason" => Text(reason),
         },
@@ -177,8 +177,8 @@ pub enum ExactParseError {
     Storage(crate::bigint::LimbScratchError),
 }
 
-impl purrdf_hash::error::StructuredError for ExactParseError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExactParseError {
+    thin_rust_error::error_visit! {
         InvalidLexical { kind, reason } => "exact-parse-invalid-lexical" {
             "kind" => Code(kind.name()), "reason" => Text(reason),
         },
@@ -234,8 +234,8 @@ pub enum ExactOperationError {
     Storage(crate::bigint::LimbScratchError),
 }
 
-impl purrdf_hash::error::StructuredError for ExactOperationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExactOperationError {
+    thin_rust_error::error_visit! {
         Value(error) => "exact-operation-value" { "cause" => Cause(error) },
         Storage(error) => "exact-operation-storage" { "cause" => Cause(error) },
     }
@@ -257,7 +257,7 @@ impl ExactOperationError {
         }
     }
 }
-purrdf_lex::variant_from!(ExactOperationError {
+thin_rust_error::variant_from!(ExactOperationError {
     Value(ExactError),
     Storage(crate::bigint::LimbScratchError),
 });

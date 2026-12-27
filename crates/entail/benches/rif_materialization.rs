@@ -3,10 +3,10 @@
 
 //! Allocation counts for RIF materialization over a source and one copying rule.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{RdfDatasetBuilder, TermValue};
 use purrdf_entail::{Atom, RifTerm, Rule, RuleSet, materialize_rif};
 use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_rows};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

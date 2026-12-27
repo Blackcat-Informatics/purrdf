@@ -86,7 +86,7 @@ impl<READ: Read> FrameSequence<READ> {
         let dict = dictionary
             .map(DictionaryHandle::decode_dict)
             .transpose()
-            .map_err(|cause| purrdf_hash::error::io_error(crate::io::ErrorKind::Other, cause))?;
+            .map_err(|cause| thin_rust_error::io_error(crate::io::ErrorKind::Other, cause))?;
         let mut result = Self {
             inner: StreamingDecoder {
                 decoder,
@@ -133,7 +133,7 @@ impl<READ: Read> FrameSequence<READ> {
                     }
                 }
                 Err(error) => {
-                    return Err(purrdf_hash::error::io_error(
+                    return Err(thin_rust_error::io_error(
                         crate::io::ErrorKind::Other,
                         error,
                     ));
@@ -269,7 +269,7 @@ impl<READ: Read, DEC: BorrowMut<FrameDecoder>> Read for StreamingDecoder<READ, D
             // checksum at this finish point. No-op in other modes.
 
             if let Err(e) = decoder.verify_content_checksum() {
-                return Err(purrdf_hash::error::io_error(crate::io::ErrorKind::Other, e));
+                return Err(thin_rust_error::io_error(crate::io::ErrorKind::Other, e));
             }
             //No more bytes can ever be decoded
             return Ok(0);
@@ -300,7 +300,7 @@ impl<READ: Read, DEC: BorrowMut<FrameDecoder>> Read for StreamingDecoder<READ, D
                 decoder.decode_blocks(&mut self.source, BlockDecodingStrategy::UptoBytes(step))
             {
                 {
-                    return Err(purrdf_hash::error::io_error(crate::io::ErrorKind::Other, e));
+                    return Err(thin_rust_error::io_error(crate::io::ErrorKind::Other, e));
                 }
             }
         }
@@ -318,7 +318,7 @@ impl<READ: Read, DEC: BorrowMut<FrameDecoder>> Read for StreamingDecoder<READ, D
             && decoder.can_collect() == 0
             && let Err(e) = decoder.verify_content_checksum()
         {
-            return Err(purrdf_hash::error::io_error(crate::io::ErrorKind::Other, e));
+            return Err(thin_rust_error::io_error(crate::io::ErrorKind::Other, e));
         }
 
         Ok(written)
@@ -357,9 +357,7 @@ impl<READ: Read, DEC: BorrowMut<FrameDecoder>> Read for StreamingDecoder<READ, D
             self.decoder
                 .borrow_mut()
                 .decode_current_frame_to_vec(&compressed, output, dict.as_ref())
-                .map_err(|cause| {
-                    purrdf_hash::error::io_error(crate::io::ErrorKind::Other, cause)
-                })?;
+                .map_err(|cause| thin_rust_error::io_error(crate::io::ErrorKind::Other, cause))?;
             return Ok(output.len() - start_total);
         }
         // Mid-frame fallback: drain the partially-read CURRENT frame through the
@@ -390,9 +388,7 @@ impl<READ: Read, DEC: BorrowMut<FrameDecoder>> Read for StreamingDecoder<READ, D
             self.decoder
                 .borrow_mut()
                 .decode_concatenated_frames_to_vec(&mut input, output, dict.as_ref())
-                .map_err(|cause| {
-                    purrdf_hash::error::io_error(crate::io::ErrorKind::Other, cause)
-                })?;
+                .map_err(|cause| thin_rust_error::io_error(crate::io::ErrorKind::Other, cause))?;
         }
         Ok(output.len() - start_total)
     }

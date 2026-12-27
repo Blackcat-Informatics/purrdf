@@ -77,7 +77,7 @@ use purrdf_retrieval::block_on;
 use purrdf_retrieval::fixture::iri;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 /// The reciprocal-rank smoothing constant this host fuses under.
 const K: u32 = 60;
 /// The row bound this host asks for. Fused enumeration is top-k by
@@ -3345,7 +3345,7 @@ fn scoped_fused_acceptance_retains_original_two_stratum_scores_and_order() {
             original_unknown.score > established.rows[0].score,
             "original uncertain score precedes the established partition in this fixture"
         );
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         fused
             .with_accepted_rows(&[], |rows| {
                 let mut count = 0;
@@ -3641,7 +3641,7 @@ fn native_suffix_settlement_refusal_is_typed_terminal_and_releases_rows() {
             .unwrap(),
     );
     drop(prepare);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let execution = block_on(purrdf_retrieval::execute_scoped_within(
         &compiled,
         &registry,

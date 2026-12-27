@@ -53,7 +53,6 @@ use std::hint::black_box;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_core::source::SourceVisit;
 use purrdf_core::{
     ContentIdentified, DatasetMut, DatasetView, GraphMatch, MutableDataset, QuadValues, RdfDataset,
@@ -61,6 +60,7 @@ use purrdf_core::{
     SegmentedLayerMetadata, SegmentedReadLimits, SegmentedResidentHead, SegmentedStack,
     TermFactory, TermId, TermValue, TripleDatasetBuilder,
 };
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[path = "../tests/support/source_snapshot.rs"]
 mod source_snapshot;
@@ -488,6 +488,6 @@ const SPEC: CountRows<'static> = CountRows {
 /// Run this target's rows through the shared count runner.
 fn main() {
     run_prepared_count_rows(&SPEC, &run_row, &|work| {
-        purrdf_alloc_probe::whole_process_report(work)
+        thin_rust_alloc_probe::whole_process_report(work)
     });
 }

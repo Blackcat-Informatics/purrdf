@@ -76,35 +76,35 @@ pub enum OwlSyntaxError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for OwlSyntaxError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OwlSyntaxError {
+    thin_rust_error::error_visit! {
         IncompleteCapture => "owl-syntax-incomplete-capture" {},
         AmbiguousOperand { node, predicate, operands } => "owl-syntax-ambiguous-operand" {
-            "node" => Term(node), "predicate" => Term(predicate),
-            "operands" => List(operands.iter().map(|term| purrdf_hash::error::ErrorValue::Term(term))),
+            "node" => Record(node), "predicate" => Record(predicate),
+            "operands" => List(operands.iter().map(|term| thin_rust_error::ErrorValue::Record(term))),
         },
         ExpressionDepth { node, active_depth, limit } => "owl-syntax-expression-depth" {
-            "node" => Term(node), "active_depth" => Unsigned(*active_depth as u128),
+            "node" => Record(node), "active_depth" => Unsigned(*active_depth as u128),
             "limit" => Unsigned(*limit as u128),
         },
-        DataRangeCycle { node } => "owl-syntax-data-range-cycle" { "node" => Term(node) },
+        DataRangeCycle { node } => "owl-syntax-data-range-cycle" { "node" => Record(node) },
         DataRangeDepth { node, active_depth, limit } => "owl-syntax-data-range-depth" {
-            "node" => Term(node), "active_depth" => Unsigned(*active_depth as u128),
+            "node" => Record(node), "active_depth" => Unsigned(*active_depth as u128),
             "limit" => Unsigned(*limit as u128),
         },
-        MissingProperty { node } => "owl-syntax-missing-property" { "node" => Term(node) },
+        MissingProperty { node } => "owl-syntax-missing-property" { "node" => Record(node) },
         MissingQualifiedFiller { node } => "owl-syntax-missing-qualified-filler" {
-            "node" => Term(node),
+            "node" => Record(node),
         },
         CardinalityLexical { literal, cause } => "owl-syntax-cardinality-lexical" {
-            "literal" => Term(literal), "cause" => Cause(cause),
+            "literal" => Record(literal), "cause" => Cause(cause),
         },
         CardinalityRange { literal, value, maximum } => "owl-syntax-cardinality-range" {
-            "literal" => Term(literal), "value" => Unsigned(u128::from(*value)),
+            "literal" => Record(literal), "value" => Unsigned(u128::from(*value)),
             "maximum" => Unsigned(u128::from(*maximum)),
         },
         CardinalityNotLiteral { value } => "owl-syntax-cardinality-not-literal" {
-            "value" => Term(value),
+            "value" => Record(value),
         },
     }
 }

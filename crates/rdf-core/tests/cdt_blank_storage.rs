@@ -3,7 +3,6 @@
 
 //! Actual allocation measurements for composite blank-label ingress and decoding.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::BlankScope;
 use purrdf_core::blank_label::{
     LabelAlphabet, decode_blank_label, decode_blank_label_with_memory, encode_blank_label,
@@ -14,6 +13,7 @@ use purrdf_core::cdt_blank::{
 };
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 use std::borrow::Cow;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

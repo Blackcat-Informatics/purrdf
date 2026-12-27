@@ -3,7 +3,7 @@
 
 //! `purrdf-hash-conformance` — the frozen-vector suites of `purrdf-hash`.
 //!
-//! `purrdf-hash` is the workspace's zero-dependency root: every crate may
+//! `purrdf-hash` is the workspace's root: every crate may
 //! depend on it, `purrdf-testkit` included. Its vector replays need testkit's
 //! vector format, deterministic stream and `harness = false` runner, so they
 //! live in this unpublished crate instead of in `purrdf-hash`'s own tests,

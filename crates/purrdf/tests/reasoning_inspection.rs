@@ -3,7 +3,6 @@
 
 //! Original query, entailment and materialization failures through the umbrella.
 
-use purrdf::error::ErrorValue;
 use purrdf::ir::import::DatasetImportError;
 use purrdf::iri::vocab::{owl, rdf};
 use purrdf::sparql::{NativeSparqlEngine, QueryOptions};
@@ -12,6 +11,7 @@ use purrdf::{
     ReasoningError, SparqlRequest, query_with_entailment,
 };
 use purrdf_testkit::error_capture::{CallerRefusal, Capture};
+use thin_rust_error::ErrorValue;
 
 fn actual_query_and_entailment_failures_retain_their_original_owners() {
     let mut builder = RdfDatasetBuilder::new();

@@ -712,10 +712,7 @@ fn a_retry_needs_the_durable_decision_and_cannot_write() {
             &mut meter(),
         )
         .unwrap();
-    assert!(matches!(
-        value,
-        Some(purrdf_model::layout::Value::Unsigned(46))
-    ));
+    assert!(matches!(value, Some(purrdf_layout::Value::Unsigned(46))));
     let export = super::Export {
         actor: request.actor,
         audience: request.audience,

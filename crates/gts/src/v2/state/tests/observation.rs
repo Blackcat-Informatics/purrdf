@@ -264,10 +264,7 @@ fn two_validators_disagree_about_the_same_displaced_exposure() {
                     },
                     meter,
                 )?;
-                assert!(matches!(
-                    value,
-                    Some(purrdf_model::layout::Value::Unsigned(44))
-                ));
+                assert!(matches!(value, Some(purrdf_layout::Value::Unsigned(44))));
                 Ok(report)
             },
         )

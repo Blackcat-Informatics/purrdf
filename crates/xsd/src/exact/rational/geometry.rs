@@ -21,8 +21,8 @@ pub struct Rat {
     value: Rational,
 }
 
-impl purrdf_hash::error::StructuredError for Rat {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Rat {
+    thin_rust_error::error_visit! {
         @record self { value } => "geometric-rational" { "value" => Record(&self.value) }
     }
 }

@@ -192,8 +192,8 @@ impl fmt::Display for TermExpired {
     }
 }
 impl std::error::Error for TermExpired {}
-impl purrdf_hash::error::StructuredError for TermExpired {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TermExpired {
+    thin_rust_error::error_visit! {
         @record self { id } => "datalog-term-expired" { "id" => Unsigned(u128::from(self.id.index())) }
     }
 }

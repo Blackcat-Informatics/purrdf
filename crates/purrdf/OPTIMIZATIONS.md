@@ -4,8 +4,7 @@
 `purrdf` is the umbrella facade. It re-exports `purrdf-rdf` at the root and the
 other published crates under modules (`columnar`, `gts`, `sparql`, `shapes`,
 `shex`, `entail`, `datalog`, `geo`, `text`, `hnsw`, `retrieval`, `validate`,
-`iri`, `xsd`, `events`, `viz`, `slice`, `markdown`, `mime`, `json`, `toml`,
-`yaml`, `glob`, `regex`). Overview in the [crate README](README.md).
+`iri`, `xsd`, `events`, `viz`, `slice`, `layout`, `yaml`, `glob`, `regex`). Overview in the [crate README](README.md).
 
 The root and the re-export modules have no engine of their own to tune:
 every optimization is the one of the crate behind the module, so follow that
@@ -66,15 +65,6 @@ calling `purrdf-rdf` directly because the root re-exports it.
 
 Prefer the streaming and writer-based entry points of the sub-crates, and the
 `_to` forms of `prepare_gts_columnar` for large GTS blobs.
-
-## Measure typed document writes
-
-Run `cargo bench -p purrdf --bench document_counts -- --counts` on Linux
-with user instruction counters available. The benchmark measures TOML,
-XML and YAML reads and writes and SHACL Rust generation. It retains the output
-through each window, checks decoded records or generated field counts
-afterward and excludes input construction. Set `PURRDF_DOCUMENT_ROWS`
-and `PURRDF_DOCUMENT_SAMPLES` to vary the workload and sample count.
 
 ## Trade-offs
 

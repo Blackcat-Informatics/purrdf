@@ -4,9 +4,9 @@
 //! Structured inspection of compression refusals, read without matching their enums.
 
 use purrdf_gts::v2::FrameCompression;
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
 use purrdf_zstd::encoding::{CompressionLevel, CompressionParameters};
+use thin_rust_error::ErrorValue;
 
 /// A level outside the accepted range reports the requested value and both
 /// bounds with their signs; the boundary level is still accepted.

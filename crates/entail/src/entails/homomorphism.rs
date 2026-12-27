@@ -1004,7 +1004,7 @@ mod tests {
                     ])),
                 ],
             ];
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let rows = find_all(patterns, &closure, &vars).expect("within budget");
             let measured = window.close();
             assert!(rows.is_empty());

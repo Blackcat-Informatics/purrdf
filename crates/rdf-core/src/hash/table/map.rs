@@ -2913,14 +2913,10 @@ pub struct OccupiedError<'a, K, V, S, A: Allocator = Global> {
     pub value: V,
 }
 
-impl<
-    K: purrdf_hash::error::StructuredError,
-    V: purrdf_hash::error::StructuredError,
-    S,
-    A: Allocator,
-> purrdf_hash::error::StructuredError for OccupiedError<'_, K, V, S, A>
+impl<K: thin_rust_error::StructuredError, V: thin_rust_error::StructuredError, S, A: Allocator>
+    thin_rust_error::StructuredError for OccupiedError<'_, K, V, S, A>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self{entry,value}=>"table-occupied"{
             "key"=>Record(self.entry.key()),"old_value"=>Record(self.entry.get()),"new_value"=>Record(&self.value),
         }

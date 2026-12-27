@@ -30,9 +30,9 @@ fn an_unusable_base_iri_keeps_its_native_iri_error() {
 /// an empty list.
 #[test]
 fn a_parse_refusal_reports_the_directives_in_force() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_rdf::{NativeRdfFormat, parse_dataset_controlled};
     use std::convert::Infallible;
+    use thin_rust_error::ErrorValue;
     let refuse = |source: &'static [u8]| {
         let Err(refusal) = parse_dataset_controlled(
             source,
@@ -51,7 +51,7 @@ fn a_parse_refusal_reports_the_directives_in_force() {
     let capture = Capture::read(&refusal);
     assert!(matches!(
         capture.field("base"),
-        ErrorValue::Iri("https://example.org/b/")
+        ErrorValue::Identifier("https://example.org/b/")
     ));
     let prefixes = capture.records("prefixes");
     assert_eq!(prefixes.len(), 1);
@@ -61,7 +61,7 @@ fn a_parse_refusal_reports_the_directives_in_force() {
     ));
     assert!(matches!(
         prefixes[0].field("namespace"),
-        ErrorValue::Iri("https://example.org/")
+        ErrorValue::Identifier("https://example.org/")
     ));
 
     let bare = refuse(b"<<<<");

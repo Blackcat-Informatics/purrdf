@@ -29,11 +29,11 @@ pub enum CanonicalReason {
     },
 }
 
-impl purrdf_hash::error::StructuredError for CanonicalReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CanonicalReason {
+    thin_rust_error::error_visit! {
         Cell { column, actual, expected, repetition } => "columnar-canonical-cell" {
             "column" => Code(column),
-            "actual" => Value(actual.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |kind| purrdf_hash::error::ErrorValue::Record(kind))),
+            "actual" => Value(actual.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |kind| thin_rust_error::ErrorValue::Record(kind))),
             "expected" => Record(expected),
             "repetition" => Code(match repetition { Repetition::Required => "required", Repetition::Optional => "optional" }),
         },

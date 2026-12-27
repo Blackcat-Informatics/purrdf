@@ -91,8 +91,8 @@ pub enum FolConstructionError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FolPosition {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FolPosition {
+    thin_rust_error::error_visit! {
         Head => "fol-head" {},
         Body { literal } => "fol-body" { "literal" => Unsigned(*literal as u128) },
         Goal => "fol-goal" {},
@@ -104,12 +104,12 @@ impl purrdf_hash::error::StructuredError for FolPosition {
     }
 }
 
-impl purrdf_hash::error::StructuredError for FolConstructionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FolConstructionError {
+    thin_rust_error::error_visit! {
         UnknownNode { node, position, clause, nodes } => "fol-construction-node" {
             "node" => Unsigned(u128::from(node.index())),
             "position" => Record(position),
-            "clause" => Value(clause.map_or(purrdf_hash::error::ErrorValue::Absent, |index| purrdf_hash::error::ErrorValue::Unsigned(index as u128))),
+            "clause" => Value(clause.map_or(thin_rust_error::ErrorValue::Absent, |index| thin_rust_error::ErrorValue::Unsigned(index as u128))),
             "nodes" => Unsigned(*nodes as u128)
         },
         NotMetavariable { index, node, name } => "fol-construction-not-metavariable" {

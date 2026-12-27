@@ -21,7 +21,7 @@ all-features = true
 workspace = true
 
 [lib]
-# rlib-only CLOSED LEAF: `purrdf-iri` and `purrdf-xsd` are the ONLY permitted
+# rlib-only CLOSED LEAF: the crates listed below are the ONLY permitted
 # runtime dependencies. There is no dependency on `purrdf-core` in either
 # direction — that is exactly what lets `purrdf-core` depend on this crate later
 # without a cycle. `#![no_std]` + `alloc`, so it stays wasm-clean.
@@ -30,8 +30,8 @@ path = "src/lib.rs"
 name = "purrdf_cdt"
 
 [dependencies]
-# The uppercase hex digits of the `\uXXXX` / `\UXXXXXXXX` escapes the writer emits.
-purrdf-hash = { workspace = true }
+# Without the feature `std`: this crate is `no_std` and uses no part of it.
+thin-rust-error.workspace = true
 purrdf-lex = { workspace = true }
 # Absolute-IRI validation for every IRIREF the grammar admits.
 purrdf-iri = { workspace = true }
@@ -51,4 +51,4 @@ purrdf-stack = { workspace = true }
 purrdf-testkit = { workspace = true }
 
 # Real allocator evidence for original native storage admission.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }

@@ -538,20 +538,20 @@ fn validated_iri_term(iri: &str) -> Result<RdfTerm, RdfDiagnostic> {
 
 #[test]
 fn relative_iri_errors_keep_both_native_validation_reasons() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let relative = id_term("relative").unwrap_err();
     let source = Capture::read(relative.native_cause().unwrap());
     assert!(matches!(
         source.field("reference"),
-        ErrorValue::Iri("relative")
+        ErrorValue::Identifier("relative")
     ));
     let rejected = native_iri_term("relative").unwrap_err();
     let source = Capture::read(rejected.native_cause().unwrap());
     assert_eq!(source.code, "sparql-parse-iri");
     assert!(matches!(
         source.field("lexical"),
-        ErrorValue::Iri("relative")
+        ErrorValue::Identifier("relative")
     ));
     id_term("https://example.org/absolute").unwrap();
 }

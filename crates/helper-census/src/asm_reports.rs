@@ -18,7 +18,7 @@ struct Request {
     configurations: Vec<String>,
     sites: Vec<String>,
 }
-purrdf_model::json_record!(Request as "assembly aggregation request" {
+purrdf_lex::json_record!(Request as "assembly aggregation request" {
     "directory" => directory: required,
     "schema" => schema: required,
     "source" => source: required,
@@ -34,7 +34,7 @@ struct Identity {
     manifest: String,
     compiler: String,
 }
-purrdf_model::json_record!(Identity as "assembly measurement identity" {
+purrdf_lex::json_record!(Identity as "assembly measurement identity" {
     "schema" => schema: required,
     "source" => source: required,
     "manifest" => manifest: required,
@@ -84,7 +84,7 @@ fn merge(request: &Request, receipt: &str, reports: Vec<(String, Value)>) -> Res
     let mut merged = BTreeMap::new();
     for (path, report) in reports {
         let index =
-            purrdf_model::json::index(&report, "assembly report", &["identity", "status", "cells"])
+            json::record::index(&report, "assembly report", &["identity", "status", "cells"])
                 .map_err(|error| format!("{path}: {error}"))?;
         let mut record = index.reader().map_err(|error| format!("{path}: {error}"))?;
         let identity: Identity = record

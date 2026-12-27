@@ -64,8 +64,8 @@ impl core::fmt::Display for SummaryScanError {
 
 purrdf_lex::error_source!(SummaryScanError { Probe, Range });
 
-impl purrdf_hash::error::StructuredError for SummaryScanError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SummaryScanError {
+    thin_rust_error::error_visit! {
         Probe(cause) => "gts-v2-summary-scan-probe" { "cause" => Cause(cause) },
         Range(cause) => "gts-v2-summary-scan-range" { "cause" => Cause(cause) },
     }

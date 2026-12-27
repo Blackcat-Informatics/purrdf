@@ -4,9 +4,9 @@
 
 use super::SchemaEmissionError;
 use crate::{GraphqlDefinitionMap, GraphqlEnumValueMap, GraphqlNameMap, GraphqlUnionMemberMap};
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use std::collections::BTreeMap;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 /// The first map entry whose presence or value differs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +17,7 @@ pub struct MapDifference {
     actual: Option<Entry>,
 }
 impl StructuredError for MapDifference {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {component,key,expected,actual}=>"schema-entry-mismatch"{
             "component"=>Code(self.component),
             "key"=>Value(self.key.as_deref().map_or(ErrorValue::Absent,ErrorValue::Text)),
@@ -42,29 +42,29 @@ struct Field {
     name: String,
 }
 impl StructuredError for Field {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {property,name}=>"schema-graphql-field"{"property"=>Text(&self.property),"name"=>Text(&self.name)}
     }
 }
 impl StructuredError for GraphqlDefinitionMap {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {output_type,input_type}=>"schema-graphql-definition"{"output_type"=>Text(&self.output_type),"input_type"=>Text(&self.input_type)}
     }
 }
 impl StructuredError for GraphqlEnumValueMap {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {source_value,graphql_name}=>"schema-graphql-value"{"source_value"=>Record(&self.source_value),"graphql_name"=>Text(&self.graphql_name)}
     }
 }
 impl StructuredError for GraphqlUnionMemberMap {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {branch,input_field,output_type,wrapped}=>"schema-graphql-member"{
             "branch"=>Unsigned(self.branch as u128),"input_field"=>Text(&self.input_field),"output_type"=>Text(&self.output_type),"wrapped"=>Boolean(self.wrapped)
         }
     }
 }
 impl StructuredError for Entry {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Name(name)=>"schema-entry-name"{"name"=>Text(name)},
         Definition(value)=>"schema-entry-definition"{"definition"=>Record(value)},
         Fields(values)=>"schema-entry-fields"{"fields"=>List(values.iter().map(|entry|ErrorValue::Record(entry)))},

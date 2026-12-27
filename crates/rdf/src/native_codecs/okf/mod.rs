@@ -232,7 +232,7 @@ impl OkfError {
 
     fn native(
         detail: String,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
         context: impl FnOnce(
             &mut purrdf_lex::allocation::Memory<'_, purrdf_lex::allocation::Resident>,
         ) -> Result<Context, purrdf_lex::allocation::StorageError>,
@@ -249,7 +249,7 @@ impl OkfError {
     fn decimal(
         detail: String,
         lexical: &str,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         Self::native(detail, error, |memory| {
             Ok(Context::Decimal {
@@ -261,7 +261,7 @@ impl OkfError {
         detail: String,
         datatype: &str,
         lexical: &str,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         Self::native(detail, error, |memory| {
             Ok(Context::Literal {
@@ -271,7 +271,7 @@ impl OkfError {
         })
     }
 
-    fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+    fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         match &self.reason {
             OkfReason::Native(native) => Some(&**native.cause),
             OkfReason::Storage(storage) => Some(storage),
@@ -301,11 +301,11 @@ impl std::fmt::Display for OkfError {
     }
 }
 
-purrdf_hash::error_sources!(OkfError,native native_cause);
+thin_rust_error::error_sources!(OkfError,native native_cause);
 
-impl purrdf_hash::error::StructuredError for OkfError {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for OkfError {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         match &self.reason {
             OkfReason::Message => {
                 visitor.variant("message-OkfError");
@@ -324,7 +324,7 @@ impl purrdf_hash::error::StructuredError for OkfError {
                 visitor.variant("okf-duplicate-resource");
                 visitor.value(Some("path"), ErrorValue::Text(path));
                 visitor.value(Some("first_path"), ErrorValue::Text(first_path));
-                visitor.value(Some("iri"), ErrorValue::Iri(iri));
+                visitor.value(Some("iri"), ErrorValue::Identifier(iri));
             }
             OkfReason::DanglingLink {
                 path,
@@ -401,7 +401,7 @@ impl purrdf_hash::error::StructuredError for OkfError {
                 Context::Iri { label, value } => {
                     visitor.variant("okf-iri");
                     visitor.value(Some("label"), ErrorValue::Text(label));
-                    visitor.value(Some("value"), ErrorValue::Iri(value));
+                    visitor.value(Some("value"), ErrorValue::Identifier(value));
                 }
                 Context::Frontmatter { path } => {
                     visitor.variant("okf-frontmatter");
@@ -414,7 +414,7 @@ impl purrdf_hash::error::StructuredError for OkfError {
                 }
                 Context::Literal { datatype, lexical } => {
                     visitor.variant("okf-literal");
-                    visitor.value(Some("datatype"), ErrorValue::Iri(datatype));
+                    visitor.value(Some("datatype"), ErrorValue::Identifier(datatype));
                     visitor.value(Some("lexical"), ErrorValue::Text(lexical));
                 }
                 Context::Decimal { lexical } => {

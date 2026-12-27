@@ -3,8 +3,6 @@
 
 //! Original scanner/parser bytes, before-growth refusal and retained typed failures.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
-use purrdf_hash::error::ErrorValue;
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 use purrdf_sparql_algebra::SparqlParser;
 use purrdf_sparql_algebra::algebra::{
@@ -14,6 +12,8 @@ use purrdf_sparql_algebra::ast::{Literal, NamedNode};
 use purrdf_sparql_algebra::error::ParseError;
 use purrdf_sparql_algebra::lexer::{LexerOptions, tokenize, tokenize_with_memory};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -468,7 +468,7 @@ fn aggregate_errors_expose_all_functions_and_private_fields() {
         let function = fields.child("function");
         assert_eq!(function.code, code);
         if code == "sparql-aggregate-custom" {
-            assert!(matches!(function.field("iri"), ErrorValue::Iri(iri)
+            assert!(matches!(function.field("iri"), ErrorValue::Identifier(iri)
                 if iri == "https://example.org/aggregate"));
         }
         assert_eq!(error.owned_text_bytes(), 0);

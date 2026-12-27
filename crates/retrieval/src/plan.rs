@@ -267,8 +267,8 @@ pub struct UnservedTerm {
     pub reason: UnservedReason,
 }
 
-impl purrdf_hash::error::StructuredError for UnservedTerm {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnservedTerm {
+    thin_rust_error::error_visit! {
         @record self { request_term, reason } => "retrieval-unserved-term" {
             "request_term" => Unsigned(u128::from(self.request_term)),
             "reason" => Record(&self.reason)
@@ -276,8 +276,8 @@ impl purrdf_hash::error::StructuredError for UnservedTerm {
     }
 }
 
-impl purrdf_hash::error::StructuredError for UnservedReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnservedReason {
+    thin_rust_error::error_visit! {
         NoProducerAccepts => "retrieval-no-producer-accepts" {},
         EveryAcceptingProducerRejected => "retrieval-every-accepting-producer-rejected" {},
         AcceptedWithoutPlacement => "retrieval-accepted-without-placement" {},
@@ -285,20 +285,20 @@ impl purrdf_hash::error::StructuredError for UnservedReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProducerBinding {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProducerBinding {
+    thin_rust_error::error_visit! {
         @record self { producer, stratum, request_terms } => "retrieval-producer-binding" {
             "producer" => Text(&self.producer),
-            "stratum" => Iri(self.stratum.as_str()),
-            "request_terms" => List(self.request_terms.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(*value))))
+            "stratum" => Identifier(self.stratum.as_str()),
+            "request_terms" => List(self.request_terms.iter().map(|value| thin_rust_error::ErrorValue::Unsigned(u128::from(*value))))
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProducerDecision {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProducerDecision {
+    thin_rust_error::error_visit! {
         Selected { producer, stratum } => "retrieval-producer-selected" {
-            "producer" => Text(producer), "stratum" => Iri(stratum.as_str())
+            "producer" => Text(producer), "stratum" => Identifier(stratum.as_str())
         },
         Rejected { producer, reason } => "retrieval-producer-rejected" {
             "producer" => Text(producer), "reason" => Record(reason)
@@ -306,8 +306,8 @@ impl purrdf_hash::error::StructuredError for ProducerDecision {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RejectionReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RejectionReason {
+    thin_rust_error::error_visit! {
         NotRanked => "retrieval-rejection-not-ranked" {},
         NoAcceptedTerm => "retrieval-rejection-no-accepted-term" {},
         DepthExceeded => "retrieval-rejection-depth-exceeded" {},

@@ -331,8 +331,8 @@ pub enum GeoError {
     PointIndexReferenceMismatch,
 }
 
-impl purrdf_hash::error::StructuredError for GeoError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeoError {
+    thin_rust_error::error_visit! {
         Retained(cause) => "geo-retained" { "cause" => Cause(cause) },
         SourceRead(cause) => "geo-source-read" { "cause" => Cause(cause) },
         Arity(cause) => "geo-arity" { "cause" => Cause(cause) },
@@ -375,9 +375,9 @@ impl purrdf_hash::error::StructuredError for GeoError {
         CoordinateOutOfRange { axis, value } => "geo-coordinate-out-of-range" { "axis" => Code(axis), "value" => Record(value) },
         NonFiniteCoordinate { axis, bits } => "geo-non-finite-coordinate" { "axis" => Code(axis), "bits" => Float64Bits(*bits) },
         NonFiniteThreshold { bits } => "geo-non-finite-threshold" { "bits" => Float64Bits(*bits) },
-        NonNumericThreshold { datatype } => "geo-nonnumeric-threshold" { "datatype" => Iri(datatype.iri()) },
-        UnregisteredCrs(iri) => "geo-unregistered-crs" { "iri" => Iri(iri) },
-        MissingOperation { source, target } => "geo-missing-operation" { "source" => Iri(source), "target" => Iri(target) },
+        NonNumericThreshold { datatype } => "geo-nonnumeric-threshold" { "datatype" => Identifier(datatype.iri()) },
+        UnregisteredCrs(iri) => "geo-unregistered-crs" { "iri" => Identifier(iri) },
+        MissingOperation { source, target } => "geo-missing-operation" { "source" => Identifier(source), "target" => Identifier(target) },
         MissingHeight => "geo-missing-height" {},
         AmbiguousGeodesic => "geo-ambiguous-geodesic" {},
         AmbiguousTransform { roots } => "geo-ambiguous-transform" { "roots" => Unsigned(u128::from(*roots)) },
@@ -422,8 +422,8 @@ impl purrdf_hash::error::StructuredError for GeoError {
 #[derive(Clone, Debug)]
 pub struct RetainedGeoError(pub(crate) purrdf_lex::allocation::SharedOwned<GeoError>);
 
-impl purrdf_hash::error::StructuredError for RetainedGeoError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RetainedGeoError {
+    thin_rust_error::error_visit! {
         @tuple self (_owner) => "geo-retained-error" { "cause" => Cause(self.original()) }
     }
 }
@@ -439,7 +439,7 @@ impl RetainedGeoError {
 impl GeoError {
     /// Publish an already caller-owned resident diagnostic without copying it.
     /// Bounded producers use their original retained-allocation factory.
-    pub(crate) fn resident_failure<T: purrdf_hash::error::NativeError + 'static>(
+    pub(crate) fn resident_failure<T: thin_rust_error::NativeError + 'static>(
         cause: T,
         make: fn(crate::context::Retained<T>) -> Self,
     ) -> Self {
@@ -452,7 +452,7 @@ impl GeoError {
     /// Publish an already constructed inline native cause under its original
     /// physical account. Any owned heap fields must already have their owner;
     /// this factory does not admit prior resident copies for a bounded caller.
-    pub(crate) fn retained_failure<T: purrdf_hash::error::NativeError + 'static>(
+    pub(crate) fn retained_failure<T: thin_rust_error::NativeError + 'static>(
         cause: T,
         make: fn(crate::context::Retained<T>) -> Self,
         observer: Option<&mut dyn crate::MetricWorkObserver>,
@@ -462,7 +462,7 @@ impl GeoError {
     }
 
     /// The same native publication within an already active progress owner.
-    pub(crate) fn retained_failure_with_progress<T: purrdf_hash::error::NativeError + 'static>(
+    pub(crate) fn retained_failure_with_progress<T: thin_rust_error::NativeError + 'static>(
         cause: T,
         make: fn(crate::context::Retained<T>) -> Self,
         progress: &mut crate::context::WorkProgress<'_>,
@@ -602,7 +602,7 @@ impl GeoError {
     #[must_use]
     pub fn from_native_cause_metered(
         make: fn(GeoFailureCause) -> Self,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
         observer: Option<&mut dyn crate::MetricWorkObserver>,
     ) -> Self {
         Self::from_native_cause_with_progress(
@@ -614,7 +614,7 @@ impl GeoError {
 
     fn from_native_cause_with_progress(
         make: fn(GeoFailureCause) -> Self,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
         progress: &mut crate::context::WorkProgress<'_>,
     ) -> Self {
         match RetainedGeoCause::capture(cause, progress) {
@@ -625,12 +625,12 @@ impl GeoError {
 
     /// Retain an original resident source cause without rendering it.
     #[must_use]
-    pub fn native_source(cause: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub fn native_source(cause: impl thin_rust_error::NativeError + 'static) -> Self {
         Self::native_source_with_progress(cause, &mut crate::context::WorkProgress::integer(None))
     }
 
     pub(crate) fn native_source_with_progress(
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
         progress: &mut crate::context::WorkProgress<'_>,
     ) -> Self {
         Self::from_native_cause_with_progress(Self::SourceRead, cause, progress)
@@ -1266,7 +1266,7 @@ purrdf_lex::error_source!(GeoError => {
     Self::FloatEnvironment(cause) => cause
 });
 
-purrdf_lex::variant_from!(GeoError {
+thin_rust_error::variant_from!(GeoError {
     Storage(purrdf_lex::allocation::StorageError),
     NumericalScratch(purrdf_xsd::integer::LimbScratchError),
 });

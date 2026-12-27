@@ -281,7 +281,7 @@ impl JsonRelease {
     pub(crate) fn primary<'a>(
         &'a self,
         cause: &'a StorageError,
-    ) -> &'a (dyn purrdf_hash::error::NativeError + 'static) {
+    ) -> &'a (dyn thin_rust_error::NativeError + 'static) {
         if let Some(primary) = &self.primary {
             primary
         } else if let Some(error) = self.original_error() {
@@ -518,8 +518,8 @@ impl std::fmt::Display for ReadError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for ReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadError {
+    thin_rust_error::error_visit! {
         Lexical(cause) => "sparql-results-read-lexical" { "cause" => Cause(cause) },
         Storage(cause) => "sparql-results-read-storage" { "cause" => Cause(cause) },
     }
@@ -3100,7 +3100,7 @@ mod tests {
             };
             let fields = purrdf_testkit::error_capture::Capture::read(&error);
             assert!(
-                matches!(fields.field("language"), purrdf_hash::error::ErrorValue::Text(value) if value == *tag)
+                matches!(fields.field("language"), thin_rust_error::ErrorValue::Text(value) if value == *tag)
             );
             assert_eq!(fields.child("cause").code, cause.diagnostic_code());
             assert_eq!(language, tag);
@@ -3353,7 +3353,7 @@ mod tests {
             };
             let fields = purrdf_testkit::error_capture::Capture::read(&cause);
             assert!(
-                matches!(fields.field("offset"), purrdf_hash::error::ErrorValue::ByteCount(value) if value == cause.offset() as u128)
+                matches!(fields.field("offset"), thin_rust_error::ErrorValue::ByteCount(value) if value == cause.offset() as u128)
             );
         }
     }

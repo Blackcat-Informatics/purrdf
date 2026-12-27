@@ -6,7 +6,7 @@
 
 use super::super::{Error, Frozen, Meter, Release, Resource, ValueName};
 use super::{Column, Domain, Table};
-use purrdf_model::layout::Value;
+use purrdf_layout::Value;
 
 /// A contiguous run of elements in one schema field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

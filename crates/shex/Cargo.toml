@@ -31,7 +31,7 @@ path = "src/lib.rs"
 name = "purrdf_shex"
 
 [dependencies]
-purrdf-hash.workspace = true
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-core = { workspace = true }
 purrdf-iri = { workspace = true }
 # The RDF 1.2 term syntax and literal/IRI escapers the ShExC writer and the
@@ -41,7 +41,7 @@ purrdf-stack = { workspace = true }
 purrdf-xsd = { workspace = true }
 
 [dev-dependencies]
-purrdf-alloc-probe.workspace = true
+thin-rust-alloc-probe.workspace = true
 # Byte-exact golden files for the scanner boundary sweep. Path-only and
 # unpublished, so it is stripped from the packaged manifest.
 purrdf-testkit = { workspace = true }

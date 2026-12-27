@@ -450,8 +450,8 @@ pub enum WalkError<E> {
     LayoutOverflow,
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for WalkError<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for WalkError<E> {
+    thin_rust_error::error_visit! {
         Visitor(cause)=>"sparql-walk-visitor"{"cause"=>Cause(cause)},
         Allocation(cause)=>"sparql-walk-allocation"{"cause"=>Cause(cause)},
         LayoutOverflow=>"sparql-walk-layout-overflow"{},
@@ -706,10 +706,8 @@ pub enum MutationError<E> {
     Storage(purrdf_lex::allocation::StorageError),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for MutationError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for MutationError<E> {
+    thin_rust_error::error_visit! {
         Visitor(cause)=>"sparql-mutation-visitor"{"cause"=>Cause(cause)},
         Storage(cause)=>"sparql-mutation-storage"{"cause"=>Cause(cause)},
     }
@@ -717,9 +715,9 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
 
 #[test]
 fn walk_refusals_keep_original_visitor_payloads() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_lex::allocation::{Memory, Resident};
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let mut expression = Expression::Variable(Variable::new("v"));
     let read =
         try_walk_pre_post(NodeRef::Expr(&expression), |_, _| Err(19u32), |_| Ok(())).unwrap_err();

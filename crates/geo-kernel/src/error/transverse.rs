@@ -22,8 +22,8 @@ pub enum TransverseInputReason {
     Zone,
 }
 
-impl purrdf_hash::error::StructuredError for TransverseInputReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TransverseInputReason {
+    thin_rust_error::error_visit! {
         Scale => "transverse-input-scale" {},
         Eccentricity => "transverse-input-eccentricity" {},
         UtmZone => "transverse-input-utm-zone" {},
@@ -63,17 +63,17 @@ pub struct TransverseInputError {
     pub comparison: Option<crate::context::Retained<crate::Rat>>,
 }
 
-impl purrdf_hash::error::StructuredError for TransverseInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TransverseInputError {
+    thin_rust_error::error_visit! {
         @record self { reason, projection, point, comparison } => "transverse-input" {
             "reason" => Record(&self.reason), "projection" => Record(&self.projection),
             "point" => Value(match &self.point {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "comparison" => Value(match &self.comparison {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(&**value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(&**value),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         }
     }

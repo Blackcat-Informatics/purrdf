@@ -33,8 +33,8 @@ pub enum CatalogProblem {
     Identity,
 }
 
-impl purrdf_hash::error::StructuredError for CatalogProblem {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CatalogProblem {
+    thin_rust_error::error_visit! {
         Key => "gts-catalog-key" {},
         Order => "gts-catalog-order" {},
         Children => "gts-catalog-children" {},

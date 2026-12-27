@@ -51,8 +51,8 @@ impl GeoBindingId {
     }
 }
 
-impl purrdf_hash::error::StructuredError for GeoBindingId {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GeoBindingId {
+    thin_rust_error::error_visit! {
         @tuple self (digest) => "geo-binding-id" { "digest" => Bytes(digest.as_bytes()) }
     }
 }
@@ -138,8 +138,8 @@ pub enum AxisOrder {
     LatLon,
 }
 
-impl purrdf_hash::error::StructuredError for AxisOrder {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AxisOrder {
+    thin_rust_error::error_visit! {
         LonLat => "axis-order-longitude-latitude" {},
         LatLon => "axis-order-latitude-longitude" {},
     }
@@ -156,8 +156,8 @@ pub struct PreparedEllipsoid {
     eccentricity_squared: Rat,
 }
 
-impl purrdf_hash::error::StructuredError for PreparedEllipsoid {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparedEllipsoid {
+    thin_rust_error::error_visit! {
         @record self { semimajor, inverse_flattening, semiminor, normal_minimum, normal_maximum, eccentricity_squared } => "prepared-ellipsoid" {
             "semimajor" => Record(&self.semimajor), "inverse_flattening" => Record(&self.inverse_flattening),
             "semiminor" => Record(&self.semiminor), "normal_minimum" => Record(self.normal_minimum.exact()),
@@ -545,9 +545,9 @@ pub struct GeographicReference {
     identity: std::sync::OnceLock<GeoBindingId>,
 }
 
-impl purrdf_hash::error::StructuredError for GeographicReference {
+impl thin_rust_error::StructuredError for GeographicReference {
     // Identity is a derived cache, never inspected or initialized by this view.
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { ellipsoid, datum, axes, identity } => "geographic-reference" {
             "ellipsoid" => Record(&self.ellipsoid), "datum" => Record(&self.datum), "axes" => Record(&self.axes)
         }
@@ -760,8 +760,8 @@ pub struct ExecutionLimits {
     pub max_scratch_destinations: u32,
 }
 
-impl purrdf_hash::error::StructuredError for ExecutionLimits {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExecutionLimits {
+    thin_rust_error::error_visit! {
         @record self { max_output_elements, max_work_items, max_workspace_bytes, max_iterations, max_subdivision_levels, max_precision_bits, max_scratch_destinations } => "geo-execution-limits" {
             "max_output_elements" => Unsigned(u128::from(self.max_output_elements)),
             "max_work_items" => Unsigned(u128::from(self.max_work_items)),
@@ -805,8 +805,8 @@ pub struct ExecutionPolicy {
     id: ExecutionPolicyId,
 }
 
-impl purrdf_hash::error::StructuredError for ExecutionPolicy {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExecutionPolicy {
+    thin_rust_error::error_visit! {
         @record self { limits, id } => "geo-execution-policy" {
             "limits" => Record(&self.limits), "id" => Bytes(self.id.0.as_bytes())
         }
@@ -936,7 +936,7 @@ mod tests {
         ));
         let scratch = purrdf_xsd::integer::LimbScratch::new(8, 8).unwrap();
         let values = crate::numerical::ExactValues::admitted(&scratch);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let actual = crate::numerical::reference_identity_using(&reference, &values).unwrap();
         let allocation = window.close();
         assert_eq!(actual, expected);
@@ -1169,7 +1169,7 @@ mod tests {
         let reference =
             GeographicReference::new(ellipsoid, Digest32::new([7; 32]), AxisOrder::LonLat);
         let binding = reference.id();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for _ in 0..64 {
             let copy = std::hint::black_box(reference.clone());
             let bounds = std::hint::black_box(copy.ellipsoid().normal_metric_bounds());
@@ -1282,8 +1282,8 @@ mod tests {
 
     #[test]
     fn insufficient_positive_precision_is_admitted_as_a_policy() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let mut limits = ExecutionLimits::GEOMETRY;
         limits.max_precision_bits = 1;
@@ -1323,7 +1323,7 @@ mod tests {
                 ..ExecutionLimits::UNBOUNDED
             },
         ] {
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let error = ExecutionPolicy::new(limits).unwrap_err();
             let allocations = window.close();
             assert_eq!(allocations.allocations, 0);

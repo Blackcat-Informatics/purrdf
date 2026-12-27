@@ -5,7 +5,7 @@
 
 use crate::GeoError;
 use crate::context::{Retained, WorkProgress};
-use purrdf_hash::error::{NativeError, StructuredError};
+use thin_rust_error::{NativeError, StructuredError};
 
 /// An original cause and the native account owning its immutable box.
 #[derive(Clone)]
@@ -36,7 +36,7 @@ impl RetainedGeoCause {
 }
 
 impl StructuredError for RetainedGeoCause {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @tuple self (_owner) => "geo-native-cause" { "cause" => Cause(self.original()) }
     }
 }
@@ -75,7 +75,7 @@ pub enum GeoFailureCause {
 }
 
 impl StructuredError for GeoFailureCause {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Native(cause) => "geo-cause-native" { "cause" => Cause(cause) },
         Message(message) => "geo-cause-message" { "message" => Message(message) },
     }

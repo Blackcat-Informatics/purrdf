@@ -56,8 +56,8 @@ pub enum FileFinding {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FileFinding {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FileFinding {
+    thin_rust_error::error_visit! {
         EmptyInput=>"gts-v2-empty-file"{},
         NotThisFormat{length}=>"gts-v2-unknown-opener"{"length"=>ByteCount(*length as u128)},
         UnsupportedGeneration{length}=>"gts-v2-unsupported-generation"{"length"=>ByteCount(*length as u128)},
@@ -69,8 +69,8 @@ impl purrdf_hash::error::StructuredError for FileFinding {
         },
     }
 }
-impl purrdf_hash::error::StructuredError for ItemRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ItemRefusal {
+    thin_rust_error::error_visit! {
         @record self {offset,boundary,length,limit,nesting}=>"gts-v2-item-refusal"{
             "offset"=>ByteCount(self.offset as u128),"boundary"=>ByteCount(self.boundary as u128),"length"=>ByteCount(self.length as u128),
             "limit"=>Unsigned(u128::from(self.limit)),"nesting"=>Boolean(self.nesting),

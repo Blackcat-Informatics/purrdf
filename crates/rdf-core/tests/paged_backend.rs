@@ -1480,7 +1480,7 @@ fn snapshot_and_byte_metadata_survive_selection_and_compaction() {
 
 #[test]
 fn provider_fault_categories_remain_distinct() {
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     let provider = InMemoryPageProvider::new(vec![build_page(&[]).unwrap()]);
     provider.materialize(PageId(0)).expect("first page exists");
     let refusal = PagedQueryError::from(provider.materialize(PageId(1)).unwrap_err());

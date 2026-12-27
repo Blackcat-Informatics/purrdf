@@ -543,8 +543,8 @@ fn check_logical_path(path: &str) -> Result<(), BundleError> {
     Ok(())
 }
 
-impl purrdf_hash::error::StructuredError for BundleError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BundleError {
+    thin_rust_error::error_visit! {
         DigestMismatch { stored, actual } => "bundle-digest-mismatch" {
             "stored" => Record(stored),
             "actual" => Record(actual),
@@ -553,7 +553,7 @@ impl purrdf_hash::error::StructuredError for BundleError {
         DuplicateArtifactId { id } => "bundle-duplicate-artifact-id" { "id" => Record(id) },
         AbsolutePath { path } => "bundle-absolute-path" { "path" => Text(path) },
         PathTraversal { path } => "bundle-path-traversal" { "path" => Text(path) },
-        ConflictingManifest { iri } => "bundle-conflicting-manifest" { "iri" => Iri(iri) },
+        ConflictingManifest { iri } => "bundle-conflicting-manifest" { "iri" => Identifier(iri) },
         MissingBlob { blob_id, path } => "bundle-missing-blob" {
             "blob_id" => Record(blob_id),
             "path" => Text(path),

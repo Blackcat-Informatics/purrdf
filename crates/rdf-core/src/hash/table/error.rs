@@ -33,8 +33,8 @@ impl core::fmt::Display for TryReserveError {
 
 impl core::error::Error for TryReserveError {}
 
-impl purrdf_hash::error::StructuredError for TryReserveError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TryReserveError {
+    thin_rust_error::error_visit! {
         CapacityOverflow => "table-reserve-capacity-overflow" {},
         AllocError { layout } => "table-reserve-alloc" {
             "size" => ByteCount(layout.size() as u128),

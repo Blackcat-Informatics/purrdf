@@ -24,9 +24,9 @@ consumer gets the same byte-identical semantics.
 
 ## Explicit application vocabularies
 
-PurRDF is not an ontology. Structural Markdown and ordered JSON offer named
-standard profiles and vocabularies under their shipped specifications; callers
-select a profile deliberately or supply a vocabulary. There is no implicit
+PurRDF is not an ontology. Codecs with a shipped specification offer named
+profiles and vocabularies under that specification; callers select a profile
+deliberately or supply a vocabulary. There is no implicit
 namespace fallback. Other application vocabularies — slice manifests,
 statement-metadata downcast, box roles, SPARQL extension-function namespaces,
 JSON-Schema namespaces — are **caller-supplied configuration with no
@@ -47,8 +47,9 @@ update the affected golden files, visibly.
 ## The kernel ring-fence
 
 `purrdf-core` must never depend on PyO3, and a hygiene gate asserts the
-dependency tree. The root `purrdf-hash` keeps **zero runtime dependencies**,
-and the foundation leaves above it (`purrdf-lex`, `purrdf-iri`, `purrdf-xsd`, `purrdf-events`)
+dependency tree. The root `purrdf-hash` depends on `thin-rust-error`,
+first-party code with no dependency of its own, and on **nothing else**, so no
+outside code comes in under the root. The foundation leaves above it (`purrdf-lex`, `purrdf-iri`, `purrdf-xsd`, `purrdf-events`)
 depend only on the first-party crates their `layers.toml` rows allow and on no
 third-party crate. Diagnostics stay structured and SARIF-free in the
 kernel; the SARIF boundary is the `purrdf-validate` leaf.

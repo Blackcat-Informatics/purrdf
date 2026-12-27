@@ -29,14 +29,6 @@ stable module (`purrdf::sparql`, `purrdf::shapes`, `purrdf::shex`, `purrdf::gts`
 `purrdf::entail`, `purrdf::validate`, …), so anything a consumer legitimately imports
 is reachable from `purrdf` alone — never by reaching into a sub-crate.
 
-For typed configuration, import `Model`, `encode`, `decode` and a format
-adapter such as `json::Json` from
-[`purrdf::model`](https://docs.rs/purrdf/latest/purrdf/model/). On a type that
-derives `Model`, set `#[model(crate = ::purrdf::model)]`. The same module
-preserves the RDF term types, including `RdfTerm` and `RdfLiteral`. A
-configuration-only application can instead use
-[`purrdf-model`](https://docs.rs/purrdf-model/) without the query engine.
-
 ## Why does this exist?
 
 RDF tooling fragments along two axes. **Across languages**: every ecosystem has its
@@ -208,12 +200,11 @@ let schema = purrdf::shex::parse_shexc(
 | `text` | [`purrdf-text`](https://crates.io/crates/purrdf-text) (inverted index, exact fixed-point BM25 ranking) |
 | `retrieval` | [`purrdf-retrieval`](https://crates.io/crates/purrdf-retrieval) (plan → compile → execute → fuse over the ranked producers) |
 | `validate` | [`purrdf-validate`](https://crates.io/crates/purrdf-validate) (SARIF 2.1.0 boundary) |
-| `markdown` | [`purrdf-markdown`](https://crates.io/crates/purrdf-markdown) (structural Markdown slicer under the shipped specification) |
-| `org` | [`purrdf-org`](https://crates.io/crates/purrdf-org) (lossless Org notebooks and typed edits) |
+| `layout` | [`purrdf-layout`](https://crates.io/crates/purrdf-layout) (fixed-width state layouts and checked field access) |
 | `datalog` | [`purrdf-datalog`](https://crates.io/crates/purrdf-datalog) (the semi-naive engine `entail`'s public types carry) |
 | `slice` | [`purrdf-slice`](https://crates.io/crates/purrdf-slice) (slice catalog) |
 | `viz` | RDF 1.2 semantic projection, deterministic layout, and SVG export |
-| `iri` / `xsd` / `events` | the foundation leaves (`events` with no dependencies; `iri` and `xsd` over the lexical layer `purrdf-lex` and the zero-dependency root `purrdf-hash`) |
+| `iri` / `xsd` / `events` | the foundation leaves (`events` over `thin-rust-error` alone; `iri` and `xsd` over the lexical layer `purrdf-lex` and the root `purrdf-hash`) |
 
 The same engine ships to [PyPI](https://pypi.org/project/purrdf/) (`pip install purrdf`)
 and [npm](https://www.npmjs.com/package/@blackcatinformatics/purrdf) as an RDF/JS-shaped

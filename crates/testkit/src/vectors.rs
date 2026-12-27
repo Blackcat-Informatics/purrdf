@@ -119,8 +119,8 @@ impl fmt::Display for VectorError {
 
 impl std::error::Error for VectorError {}
 
-impl purrdf_hash::error::StructuredError for VectorError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for VectorError {
+    thin_rust_error::error_visit! {
         MissingHeader(key) => "vector-missing-header" { "key" => Code(key) },
         DuplicateHeader(key) => "vector-duplicate-header" { "key" => Text(key) },
         MalformedCount(value) => "vector-malformed-count" { "value" => Text(value) },

@@ -170,14 +170,14 @@ pub(crate) trait ViewOp {
 /// Nothing computes that identity unless asked.
 pub(crate) trait InputView:
     DatasetView<ReadError = std::convert::Infallible>
-    + purrdf_core::ContentIdentified<IdentityError: purrdf_hash::error::NativeError + 'static>
+    + purrdf_core::ContentIdentified<IdentityError: thin_rust_error::NativeError + 'static>
     + Sync
 {
 }
 
 impl<
     D: DatasetView<ReadError = std::convert::Infallible>
-        + purrdf_core::ContentIdentified<IdentityError: purrdf_hash::error::NativeError + 'static>
+        + purrdf_core::ContentIdentified<IdentityError: thin_rust_error::NativeError + 'static>
         + Sync,
 > InputView for D
 {
@@ -328,8 +328,8 @@ impl std::error::Error for RawReadError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for RawReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RawReadError {
+    thin_rust_error::error_visit! {
         Io(cause) => "raw-input-io" { "cause" => Cause(cause) },
         Transport(cause) => "raw-input-transport" { "cause" => Cause(cause) },
         Storage(cause) => "raw-input-storage" { "cause" => Cause(cause) },
@@ -1499,8 +1499,8 @@ pub(crate) fn serialize_input_to_nquads(
     run_over_input(path, format, base, input_options, NQuadsOp, canonical)
 }
 
-impl purrdf_hash::error::StructuredError for GtsTransportInputLimit {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GtsTransportInputLimit {
+    thin_rust_error::error_visit! {
         @record self { maximum } => "gts-transport-input-limit" {
             "maximum" => ByteCount(self.maximum as u128),
         }
@@ -1544,8 +1544,8 @@ mod retrieval_tests {
 #[cfg(test)]
 mod transport_limit_tests {
     use super::{LimitedGtsTransport, RawReadError, read_stream_bounded};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn gts_transport_limit_retains_its_structured_resource_and_maximum() {

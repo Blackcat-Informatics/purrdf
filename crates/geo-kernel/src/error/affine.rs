@@ -15,8 +15,8 @@ pub enum HelmertInputReason {
     /// Epoch adjustment itself was entered without the required epoch.
     AdjustmentEpoch,
 }
-impl purrdf_hash::error::StructuredError for HelmertInputReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HelmertInputReason {
+    thin_rust_error::error_visit! {
         DeclaredScale => "helmert-input-declared-scale" {},
         ObservationEpoch => "helmert-input-observation-epoch" {},
         AdjustedScale => "helmert-input-adjusted-scale" {},
@@ -56,21 +56,21 @@ pub enum AffineInputError {
         parameters: crate::operation::Similarity2d,
     },
 }
-impl purrdf_hash::error::StructuredError for AffineInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AffineInputError {
+    thin_rust_error::error_visit! {
         Helmert { reason, parameters, point, height, adjusted_scale } => "affine-helmert-input" {
             "reason" => Record(reason), "parameters" => Record(&**parameters),
             "point" => Value(match point {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "height" => Value(match height {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(&**value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(&**value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "adjusted_scale" => Value(match adjusted_scale {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(&**value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(&**value),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         },
         SimilarityScale { parameters } => "affine-similarity-scale" { "parameters" => Record(parameters) },
@@ -177,8 +177,8 @@ pub enum OperationValidationContext {
     /// Original missing patch corner during image evaluation.
     GridHole,
 }
-impl purrdf_hash::error::StructuredError for OperationValidationContext {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OperationValidationContext {
+    thin_rust_error::error_visit! {
         AffineEpoch => "operation-validation-affine-epoch" {},
         SourceMetadata => "operation-validation-source-metadata" {},
         SourceDomain => "operation-validation-source-domain" {},

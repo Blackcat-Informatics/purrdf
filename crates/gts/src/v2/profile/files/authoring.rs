@@ -76,8 +76,8 @@ impl fmt::Display for FilesWriteProblem {
 
 impl std::error::Error for FilesWriteProblem {}
 
-impl purrdf_hash::error::StructuredError for FilesWriteProblem {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FilesWriteProblem {
+    thin_rust_error::error_visit! {
         Profile { check, count } => "gts-files-profile" {
             "check" => Unsigned(*check as u128),
             "count" => Unsigned(u128::from(*count)),

@@ -68,18 +68,18 @@ impl std::fmt::Display for SourceProbeError {
         write!(f, "{:?} source probe: {}", self.family, self.cause)
     }
 }
-purrdf_hash::error_sources!(SourceProbeError, patterns Self {cause,..} => cause,);
+thin_rust_error::error_sources!(SourceProbeError, patterns Self {cause,..} => cause,);
 
-impl purrdf_hash::error::StructuredError for SourceProbeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceProbeError {
+    thin_rust_error::error_visit! {
         @record self { family, cause } => "gts-source-probe" {
             "family" => Record(&self.family), "cause" => Cause(&self.cause),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for SourceIndexFamily {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceIndexFamily {
+    thin_rust_error::error_visit! {
         Binding => "gts-source-binding" {},
         Statement => "gts-source-statement" {},
         Suppression => "gts-source-suppression" {},

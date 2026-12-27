@@ -7,8 +7,8 @@ use super::*;
 
 #[test]
 fn computed_distance_refusals_retain_rows_metric_and_original_bits() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let workspace = crate::WorkspaceCapability::resident();
     let guard = KnnGuard::new(100, 10).expect("positive bounds");

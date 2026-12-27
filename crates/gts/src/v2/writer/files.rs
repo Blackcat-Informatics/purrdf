@@ -88,8 +88,8 @@ impl std::error::Error for FilesAppendError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for FilesAppendError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FilesAppendError {
+    thin_rust_error::error_visit! {
         Write(error) => "gts-files-append-write" { "cause" => Cause(error) },
         Read(error) => "gts-files-append-read" { "cause" => Cause(error) },
         FirstGeneration => "gts-files-append-generation" {},

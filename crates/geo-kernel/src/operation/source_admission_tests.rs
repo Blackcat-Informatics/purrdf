@@ -149,7 +149,7 @@ fn polynomial_refusals_keep_original_scales_and_sorted_coefficients() {
             .code,
         "polynomial-term"
     );
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let last = error.clone();
     assert_eq!(window.close().allocations, 0);
     drop(error);
@@ -562,7 +562,7 @@ fn native_affine_refusals_keep_rates_epoch_and_adjusted_scale() {
                 .code,
             "helmert-rates"
         );
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let last = error.clone();
         assert_eq!(window.close().allocations, 0);
         drop(error);
@@ -605,7 +605,7 @@ fn native_affine_refusals_keep_rates_epoch_and_adjusted_scale() {
     assert_eq!(math.work_used(), 0);
 
     let mut progress = WorkProgress::integer(None);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     assert_eq!(
         GeoError::math_validation_failure(
             GeoError::MemoryExhausted { limit: u64::MAX },
@@ -774,7 +774,7 @@ fn original_chain_and_image_target_failures_keep_compared_declarations() {
                 .code,
             "operation-reference"
         );
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let last = error.clone();
         assert_eq!(window.close().allocations, 0);
         drop(error);

@@ -298,8 +298,8 @@ pub struct BuildShape {
     identity: BuildIdentity,
 }
 
-impl purrdf_hash::error::StructuredError for BuildShape {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BuildShape {
+    thin_rust_error::error_visit! {
         @record self { bits, identity } => "distance-build-shape" {
             "bits" => Unsigned(u128::from(self.bits)),
             "identity" => Record(&self.identity),
@@ -519,8 +519,8 @@ const HERE_TEXT: &str = concat!(env!("PURRDF_BUILD_IDENTITY"), "; debug-assertio
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BuildIdentity(u64);
 
-impl purrdf_hash::error::StructuredError for BuildIdentity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BuildIdentity {
+    thin_rust_error::error_visit! {
         @tuple self (_digest) => "distance-build-identity" {
             "digest" => Unsigned(u128::from(self.0)),
         }

@@ -73,8 +73,8 @@ pub enum PageBodyReason {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PageBodyReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PageBodyReason {
+    thin_rust_error::error_visit! {
         EmptyFrameStream => "columnar-zstd-empty-frame-stream" {},
         FrameContentTotal { declared, expected } => "columnar-frame-content-total" {
             "declared" => ByteCount(u128::from(*declared)), "expected" => ByteCount(u128::from(*expected)),

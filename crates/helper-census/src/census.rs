@@ -209,8 +209,32 @@ pub(crate) struct Home {
     pub(crate) package: String,
 }
 
+/// Whether a home or entry point of `job` exists: an item of its foundation
+/// package that a first-party `use` names, or a defined workspace item.
+pub(crate) fn reaches(job: &Job, workspace: &Workspace, path: &str) -> bool {
+    match &job.home_package {
+        Some(package) if crate::ledger::in_package(path, package) => {
+            workspace.imports_external(path)
+        }
+        _ => workspace.resolve(path).is_some(),
+    }
+}
+
 /// Resolve a job's home, or say why it does not resolve.
 pub(crate) fn home(job: &Job, workspace: &Workspace) -> Result<Home, String> {
+    if let Some(package) = &job.home_package {
+        return if reaches(job, workspace, &job.home) {
+            Ok(Home {
+                symbol: job.home.clone(),
+                package: package.clone(),
+            })
+        } else {
+            Err(format!(
+                "job `{}`: no first-party `use` names the home `{}` of package `{package}`",
+                job.id, job.home
+            ))
+        };
+    }
     let symbol = workspace.resolve(&job.home).ok_or_else(|| {
         format!(
             "job `{}`: home `{}` does not resolve to a defined item",

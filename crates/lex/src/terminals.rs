@@ -80,7 +80,7 @@
 //! as a [`ByteClass`] over its own `const [u8; 256]` table and gets the same
 //! kernel rather than a retyped one.
 //!
-//! This module lives in the [`purrdf-lex`](crate) leaf, over the zero-dependency hash root, because
+//! This module lives in the [`purrdf-lex`](crate) leaf, over the hash root, because
 //! that is the one crate every grammar in the workspace reaches — the IRI
 //! parser, `purrdf-sparql-algebra`, `purrdf-shex` and the RDF text codecs — so
 //! sharing one transcription costs no new dependency edge and cannot introduce
@@ -1468,8 +1468,8 @@ impl core::fmt::Display for UcharError {
 
 impl core::error::Error for UcharError {}
 
-impl purrdf_hash::error::StructuredError for UcharError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UcharError {
+    thin_rust_error::error_visit! {
         NotAnEscape => "uchar-not-an-escape" {},
         BadHex => "uchar-bad-hex" {},
         NotAScalar => "uchar-not-a-scalar" {},

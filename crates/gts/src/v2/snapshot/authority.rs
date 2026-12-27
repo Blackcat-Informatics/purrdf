@@ -180,8 +180,8 @@ impl<'a> AuthorityFrame<'a> {
     }
 }
 
-impl purrdf_hash::error::StructuredError for AuthorityRejection {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AuthorityRejection {
+    thin_rust_error::error_visit! {
         FrameSize(size) => "authority-frame-size" { "bytes" => ByteCount(*size as u128) },
         ManifestSize(size) => "authority-manifest-size" { "bytes" => ByteCount(*size as u128) },
         Framing(cause) => "authority-framing" { "cause" => Cause(cause) },
@@ -199,4 +199,4 @@ impl purrdf_hash::error::StructuredError for AuthorityRejection {
     }
 }
 
-purrdf_lex::variant_from!(AuthorityRejection { Wire(WireError) });
+thin_rust_error::variant_from!(AuthorityRejection { Wire(WireError) });

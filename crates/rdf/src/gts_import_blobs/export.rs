@@ -97,7 +97,7 @@ impl GtsBlobOmission {
     }
     /// Borrow the original cause without rendering or reclassifying it.
     #[must_use]
-    pub fn native_cause(&self) -> Option<&(dyn purrdf_hash::error::NativeError + 'static)> {
+    pub fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         self.cause.as_ref().and_then(RdfDiagnostic::native_cause)
     }
 }
