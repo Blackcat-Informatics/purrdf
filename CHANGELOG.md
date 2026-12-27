@@ -141,6 +141,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- A least fixpoint of `purrdf-datalog` leaves out a match that makes a rule conclude one
+  of its own premises. An OWL-RL closure has many: `eq-ref` equates every term with
+  itself, and `eq-sym`, `eq-trans` and `eq-rep-*` then restated every triple of the graph.
+  The closure takes less time, with and without `owl:sameAs` in the source. Conclusions,
+  rule counts, witnesses and proofs are unchanged. The join steps that a report states are
+  lower, so the calculus identity advances to `purrdf-datalog-calculus-v5` and the planner
+  version to `purrdf-datalog-plan-v7`. Every reasoning-contract hash changes, and cached
+  closures and plans must be computed again. `AtomShape::restatements` names the term
+  positions that a plan compares for this.
 - A statement of a change that version 5.1.3 made and its changelog omits. The governed
   queries over a `FallibleDatasetView` return `GovernedFallibleSparqlResult`, whose
   success is a `GovernedFallibleOutcome`. In 5.1.2 they returned `FallibleSparqlResult`,

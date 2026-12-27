@@ -842,6 +842,9 @@ struct StepGovernor<'s> {
     meter_traversal: bool,
     /// Whether a join consumer reads native antecedent rows from its solutions.
     capture_sources: bool,
+    /// Whether an atom yields the rows its plan calls
+    /// [restatements](crate::plan::AtomShape::restatements).
+    keep_restatements: bool,
     /// Actual binary cursor rows, before semi-naive filtering, for complexity checks.
     #[cfg(test)]
     row_visits: u64,
@@ -890,6 +893,7 @@ impl<'s> StepGovernor<'s> {
             consumed: 0,
             meter_traversal: false,
             capture_sources: true,
+            keep_restatements: false,
             #[cfg(test)]
             row_visits: 0,
             pool,
@@ -1028,6 +1032,7 @@ impl<'s> StepGovernor<'s> {
             consumed: 0,
             meter_traversal: self.meter_traversal,
             capture_sources: self.capture_sources,
+            keep_restatements: self.keep_restatements,
             #[cfg(test)]
             row_visits: 0,
             pool: self.pool.clone(),
@@ -8696,6 +8701,163 @@ mod tests {
         let facts: BTreeSet<Fact> = evaluation.facts().facts_sorted().into_iter().collect();
         let derived: BTreeSet<Fact> = facts.difference(&seeded).cloned().collect();
         assert_eq!(derived, workload.expected);
+    }
+
+    /// Equality as an equivalence and a congruence over every position, which is where
+    /// most matches of a reflexive relation restate their premise. The facts of `case`
+    /// chain a few terms together and leave the others equal to themselves only.
+    fn equality_workload(case: usize) -> (Vec<DlClause>, RelationStore) {
+        let v = ClauseTerm::var;
+        let same = |s, o| ClauseAtom::positive(v(s), "urn:same", v(o));
+        let any = |s, p, o| ClauseAtom::quad(v(s), v(p), v(o), ClauseTerm::DefaultGraph);
+        let every = || any("?s", "?p", "?o");
+        let rules = vec![
+            DlClause::datalog(same("?s", "?s"), vec![every()]),
+            DlClause::datalog(same("?p", "?p"), vec![every()]),
+            DlClause::datalog(same("?o", "?o"), vec![every()]),
+            DlClause::datalog(same("?y", "?x"), vec![same("?x", "?y")]),
+            DlClause::datalog(same("?x", "?z"), vec![same("?x", "?y"), same("?y", "?z")]),
+            DlClause::datalog(any("?t", "?p", "?o"), vec![same("?s", "?t"), every()]),
+            DlClause::datalog(any("?s", "?t", "?o"), vec![same("?p", "?t"), every()]),
+            DlClause::datalog(any("?s", "?p", "?t"), vec![same("?o", "?t"), every()]),
+        ];
+        let mut edb = RelationStore::new();
+        let mut insert = |s: String, p: &str, o: String| {
+            edb.insert(&s, p, &o, RelationStore::DEFAULT_GRAPH).unwrap();
+        };
+        let term = |n: usize| format!("<urn:t{}>", n % 7);
+        for i in 0..6 {
+            insert(
+                term(i * case),
+                ["<urn:p>", "<urn:q>"][i % 2],
+                term(i + case),
+            );
+        }
+        for i in 0..case % 4 {
+            insert(term(i * 2 + case), "<urn:same>", term(i * 3 + 1));
+        }
+        if case % 5 == 0 {
+            insert("<urn:p>".into(), "<urn:same>", "<urn:q>".into());
+        }
+        (rules, edb)
+    }
+
+    /// Leaving out the matches that restate a premise changes the work and nothing else:
+    /// the facts, every derivation with its sources and height, and the model a retraction
+    /// leaves behind are those of the plan that visits every match.
+    #[test]
+    fn leaving_out_restatements_changes_only_the_work() {
+        use crate::maintenance::ChangeBatch;
+        use purrdf_lex::allocation::Resident;
+        let every_match = |rules: &[DlClause]| {
+            Parsed::new(rules.to_vec())
+                .unwrap()
+                .stratify()
+                .unwrap()
+                .plan()
+                .with_every_match()
+                .into_executable()
+        };
+        let options = EvalOptions::default().with_derivation_mode(DerivationMode::Record);
+        for case in 0..20 {
+            let (rules, mut edb) = equality_workload(case);
+            let (exe, reference) = (compile(rules.clone()).unwrap(), every_match(&rules));
+            let cold = |exe: &Executable, edb: &RelationStore| {
+                evaluate_guarded(exe, edb.clone(), &NoGuards, &options, None).unwrap()
+            };
+            let (found, expected) = (cold(&exe, &edb), cold(&reference, &edb));
+            assert_eq!(found.derivations(), expected.derivations(), "case {case}");
+            assert_eq!(
+                found.facts().facts_sorted(),
+                expected.facts().facts_sorted(),
+                "case {case}"
+            );
+            assert_eq!(
+                found.budget().stored_facts(),
+                expected.budget().stored_facts()
+            );
+            assert!(found.budget().join_steps() < expected.budget().join_steps());
+
+            let mut maintained = Maintained::<u64, Resident, _>::new(
+                &exe,
+                edb.clone(),
+                &NoGuards,
+                SessionContext {
+                    snapshot: purrdf_hash::hex::Digest32::new([1; 32]),
+                    guards: purrdf_hash::hex::Digest32::new([2; 32]),
+                    evidence: purrdf_hash::hex::Digest32::new([3; 32]),
+                },
+                options,
+            )
+            .unwrap();
+            assert!(matches!(
+                maintained.resume(options, None),
+                Ok(ResumeProgress::Complete)
+            ));
+            for (step, fact) in edb.clone().facts_sorted().iter().enumerate().step_by(2) {
+                let row = [&fact.subject, &fact.predicate, &fact.object, &fact.graph];
+                let ids = row.map(|term| maintained.facts().unwrap().term_id(term).unwrap());
+                let batch = ChangeBatch::new(step as u64, [(ids, -1)], Resident).unwrap();
+                maintained.apply(batch).unwrap();
+                assert!(matches!(
+                    maintained.resume(options, None),
+                    Ok(ResumeProgress::Complete)
+                ));
+                edb.remove_ids(row.map(|term| edb.term_id(term).unwrap()))
+                    .unwrap();
+                assert_eq!(
+                    maintained.facts().unwrap().facts_sorted(),
+                    cold(&reference, &edb).facts().facts_sorted(),
+                    "case {case}, retraction {step}"
+                );
+            }
+        }
+    }
+
+    /// A restatement is still a derivation with evidence of its own, so an evaluation that
+    /// captures evidence visits every match.
+    #[test]
+    fn captured_evidence_counts_restatements() {
+        use purrdf_core::evidence::{
+            EvidenceRecord, Frame, Information, InformationMap, SearchCompleteness,
+        };
+        use purrdf_lex::allocation::Resident;
+        let (rules, edb) = equality_workload(3);
+        let evidenced = |exe: &Executable| {
+            let count = edb.row_count();
+            let mut rows = crate::evidence::DerivationEvidence::with_admission(count, Resident);
+            rows.seed(RowId::from_index(0).unwrap(), |memory| {
+                EvidenceRecord::from_parts(
+                    &InformationMap::uniform(Information::Opposed),
+                    SearchCompleteness::Complete,
+                    &Frame::actual(),
+                    &[],
+                    &[],
+                    memory,
+                )
+            })
+            .unwrap();
+            let options = EvalOptions::default();
+            let scope = evidence_scope();
+            let found =
+                evaluate_evidenced(exe, edb.clone(), &options, &NoGuards, None, rows, scope)
+                    .unwrap();
+            let records = (0..found.evidence.row_count() as u64)
+                .map(|row| {
+                    let row = RowId::from_index(row).unwrap();
+                    format!("{:?}", found.evidence.record(row).unwrap())
+                })
+                .collect::<Vec<_>>();
+            (found.evaluation.budget(), records)
+        };
+        let reference = Parsed::new(rules.clone())
+            .unwrap()
+            .stratify()
+            .unwrap()
+            .plan()
+            .with_every_match()
+            .into_executable();
+        assert_eq!(evidenced(&compile(rules).unwrap()), evidenced(&reference));
     }
 
     /// Sequential and rule-parallel rounds are two schedules of one computation: the

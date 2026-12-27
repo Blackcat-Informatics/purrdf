@@ -843,6 +843,9 @@ pub struct AtomShape<const N: usize = 4> {
     /// of the repeated-variable diagonal filter, over any pair of the four positions
     /// (`T(?p, ?p, ?o, ?g)` is as much a self-join as `p(?x, ?x)` is).
     equalities: Box<[(usize, usize)]>,
+    /// Position pairs `(left, right)` with `left < right` on which a row that agrees makes
+    /// the rule conclude one of its own premises. See [`Self::restatements`].
+    restatements: Box<[(usize, usize)]>,
 }
 
 impl AtomShape<4> {
@@ -881,6 +884,19 @@ impl<const N: usize> AtomShape<N> {
     /// The position pairs that must agree for a row to match.
     pub fn equalities(&self) -> &[(usize, usize)] {
         &self.equalities
+    }
+
+    /// The position pairs on which a row that agrees can derive nothing new.
+    ///
+    /// They hold two different variables, and with both equal the rule's head is one of
+    /// its own body atoms. `T(?y, same, ?x) <- T(?x, same, ?y)` restates its premise for
+    /// every `T(a, same, a)`. The least fixpoint leaves such a row out before it is
+    /// counted as a candidate or joined with the rest of the body.
+    ///
+    /// Always empty in a plan for an ordered schedule or the chase, and for a rule with a
+    /// guard, a negation or more than one head atom.
+    pub fn restatements(&self) -> &[(usize, usize)] {
+        &self.restatements
     }
 
     /// This atom's static-arity adornment: bound where the position's value is known before the
@@ -962,6 +978,7 @@ fn atom_shape<const N: usize, A: Admission + ?Sized>(
         source: atom.read_source(),
         positions,
         equalities: memory.boxed_slice(equalities)?,
+        restatements: Box::default(),
     })
 }
 
@@ -1853,6 +1870,48 @@ impl<const N: usize> RulePlan<N> {
         Ok(output)
     }
 
+    /// Find each atom's [`AtomShape::restatements`].
+    ///
+    /// Only the least fixpoint may leave these matches out. There the premise is in the
+    /// store before the round starts, so its restatement is never a new fact and never the
+    /// derivation of one. In an ordered schedule a rule that restates an assumption keeps
+    /// it from being withdrawn. A guard is caller code that is entitled to see every
+    /// solution, and an immutable base row is no fact of the model.
+    fn find_restatements(&mut self, rule: &DlClause<N>) {
+        let mut heads = rule.head_atoms();
+        let (Some(head), None) = (heads.next(), heads.next()) else {
+            return;
+        };
+        if rule.is_guarded() || !self.negated.is_empty() || !rule.negations().is_empty() {
+            return;
+        }
+        for operator in &mut self.operators {
+            let terms = rule.body()[operator.body_index].terms();
+            let mut pairs = Vec::new();
+            for left in 0..N {
+                for right in (left + 1)..N {
+                    let (kept, merged) = (terms[left], terms[right]);
+                    if kept == merged || kept.variable().is_none() || merged.variable().is_none() {
+                        continue;
+                    }
+                    let unify = |term| if term == merged { kept } else { term };
+                    let restated = self
+                        .positive
+                        .iter()
+                        .map(|&at| &rule.body()[at])
+                        .any(|atom| {
+                            atom.read_source() == crate::clause::ReadSource::Evaluation
+                                && atom.terms().map(unify) == head.terms().map(unify)
+                        });
+                    if restated {
+                        pairs.push((left, right));
+                    }
+                }
+            }
+            operator.shape.restatements = pairs.into();
+        }
+    }
+
     /// The positive body-atom indices, in body order.
     pub fn positive(&self) -> &[usize] {
         &self.positive
@@ -2130,7 +2189,11 @@ impl<const N: usize> Stratified<N> {
         let plans = self
             .rules
             .iter()
-            .map(|rule| RulePlan::for_rule_with_estimates(rule, estimate))
+            .map(|rule| {
+                let mut plan = RulePlan::for_rule_with_estimates(rule, estimate);
+                plan.find_restatements(rule);
+                plan
+            })
             .collect();
         Planned {
             domains: self.domains,
@@ -2161,6 +2224,15 @@ pub struct Planned<const N: usize = 4> {
 }
 
 impl<const N: usize> Planned<N> {
+    /// The same plan without [`AtomShape::restatements`], as the reference to compare with.
+    #[cfg(test)]
+    pub(crate) fn with_every_match(mut self) -> Self {
+        for operator in self.plans.iter_mut().flat_map(|plan| &mut plan.operators) {
+            operator.shape.restatements = Box::default();
+        }
+        self
+    }
+
     /// Seal the plan into the terminal [`Executable`], preparing immutable rule shapes
     /// once and memoizing the head-predicate set a completion frontier reads.
     pub fn into_executable(self) -> Executable<N>
@@ -2716,6 +2788,56 @@ mod tests {
         assert!(!plan.has_cyclic_subplan());
     }
 
+    /// A pair is a restatement exactly if equating its variables turns the head into a
+    /// premise, and only a plain rule of the least fixpoint has any.
+    #[test]
+    fn a_match_that_restates_a_premise_is_found_in_the_plan() {
+        let of = |rule: DlClause| {
+            let executable = crate::seminaive::compile(vec![rule]).unwrap();
+            let plan = executable.rule_entry(0).1;
+            (0..plan.positive().len())
+                .map(|at| plan.operator_at(at).shape().restatements().to_vec())
+                .collect::<Vec<_>>()
+        };
+        let any = |s, p, o| ClauseAtom::quad(v(s), v(p), v(o), ClauseTerm::DefaultGraph);
+        let symmetric = DlClause::datalog(atom("?Y", S, "?X"), vec![atom("?X", S, "?Y")]);
+        assert_eq!(of(symmetric.clone()), [[(0, 2)]]);
+        assert_eq!(
+            of(DlClause::datalog(
+                atom("?X", S, "?Z"),
+                vec![atom("?X", S, "?Y"), atom("?Y", S, "?Z")],
+            )),
+            [[(0, 2)], [(0, 2)]]
+        );
+        // Substitution in the predicate position, where the pair and the premise it
+        // restates are in different atoms.
+        assert_eq!(
+            of(DlClause::datalog(
+                any("?S", "?Q", "?O"),
+                vec![atom("?P", S, "?Q"), any("?S", "?P", "?O")],
+            )),
+            [vec![(0, 2)], vec![]]
+        );
+        // The head is another relation, or keeps a variable no premise has in its place.
+        for body in [
+            vec![atom("?X", P, "?Y")],
+            vec![atom("?X", S, "?Z"), atom("?Z", P, "?Y")],
+        ] {
+            let none = vec![Vec::new(); body.len()];
+            assert_eq!(of(DlClause::datalog(atom("?Y", S, "?X"), body)), none);
+        }
+        let negated = DlClause::datalog(
+            atom("?Y", S, "?X"),
+            vec![
+                atom("?X", S, "?Y"),
+                ClauseAtom::negated(v("?X"), P, v("?Y")),
+            ],
+        );
+        assert_eq!(of(negated), [vec![]]);
+        let scheduled = RulePlan::for_rule(&symmetric);
+        assert_eq!(scheduled.operator_at(0).shape().restatements(), []);
+    }
+
     /// Every subject/object term shape is selected statically, and a fully ground atom
     /// becomes a membership probe with both surfaces rendered once.
     #[test]
@@ -3010,6 +3132,7 @@ mod tests {
             .iter()
             .map(|op| {
                 size_of_val(&*op.shape.equalities)
+                    + size_of_val(&*op.shape.restatements)
                     + op.shape
                         .positions
                         .iter()
