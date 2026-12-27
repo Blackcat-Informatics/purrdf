@@ -139,12 +139,14 @@ significant source formatting, parse a document and call
 source. The [source editing cases](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/purrdf/tests/model_source_edits.rs)
 show field insertion at the root and below it, array member replacement and located conflicts.
 
-PurRDF 6.0 removes the typed model, its derive macro, the named resources and
-the JSON and TOML document crates that this section describes; the
-[6.0.0 notes](releases/6.0.0.md) name the new home of each. It also removes the
-typed edit `purrdf_yaml::Document::edit` and keeps the YAML source conversion. `isotrip_yaml::Document::edit` is the home of the edit
-once code that uses PurRDF 6 can depend on that crate.
-PurRDF's YAML source conversion will be backed by isotrip from the release that follows the kernel's.
+PurRDF 6.0 removes the typed model, its derive macro and the JSON and TOML
+document crates that this section describes; the
+[6.0.0 notes](releases/6.0.0.md) name the new home of each. It removes the
+named resources too, and no published crate replaces them. It also removes
+the typed edit `purrdf_yaml::Document::edit` and keeps the YAML source
+conversion. `isotrip_yaml::Document::edit` is the home of the edit once code
+that uses PurRDF 6 can depend on that crate. PurRDF's YAML source conversion
+will be backed by isotrip from the release that follows the kernel's.
 
 ## The canonical line sequence
 

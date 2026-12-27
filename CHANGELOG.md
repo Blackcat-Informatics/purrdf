@@ -34,8 +34,7 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `purrdf-toml` and `purrdf::toml` to `isotrip-toml`, `purrdf-org` and
   `purrdf::org` to `isotrip-org`, `purrdf-markdown` and `purrdf::markdown` to
   `isotrip-markdown`, and `purrdf-mime` and `purrdf::mime` to `isotrip-mime`.
-  Each isotrip crate is at version 0.1.0. PurRDF keeps no shim, re-export or
-  copy of them.
+  PurRDF keeps no shim, re-export or copy of them.
 - Breaking: the typed model leaves PurRDF. `purrdf-model` and the typed-model
   items of `purrdf::model` move to `isotrip-value` (`isotrip_value`), and
   `purrdf-model-derive` with `#[derive(Model)]` moves to `isotrip-derive`. The

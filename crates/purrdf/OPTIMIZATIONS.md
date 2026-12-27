@@ -4,7 +4,7 @@
 `purrdf` is the umbrella facade. It re-exports `purrdf-rdf` at the root and the
 other published crates under modules (`columnar`, `gts`, `sparql`, `shapes`,
 `shex`, `entail`, `datalog`, `geo`, `text`, `hnsw`, `retrieval`, `validate`,
-`iri`, `xsd`, `events`, `viz`, `slice`, `yaml`, `glob`, `regex`). Overview in the [crate README](README.md).
+`iri`, `xsd`, `events`, `viz`, `slice`, `layout`, `yaml`, `glob`, `regex`). Overview in the [crate README](README.md).
 
 The root and the re-export modules have no engine of their own to tune:
 every optimization is the one of the crate behind the module, so follow that
