@@ -23,6 +23,9 @@
 //!
 //! The simple entailment lane measures endpoint selection against a growing
 //! predicate bucket, with a broad enumeration over the same closure as a control.
+//! The literal lane closes a growing number of distinct literals under OWL-RL, once
+//! consistent and once with a functional property that has two values. Its cost is
+//! expected to grow with the literals, not with the pairs of them.
 //! The refutation lane shrinks alternate supports and checks its warrant as
 //! unrelated source axioms grow.
 
@@ -30,14 +33,15 @@ use std::sync::Arc;
 
 use purrdf_testkit::bench::{Bench, BenchmarkId, bench_group, bench_main};
 
-use purrdf_core::{RdfDataset, RdfDatasetBuilder, TermValue};
+use purrdf_core::{RdfDataset, RdfDatasetBuilder, RdfLiteral, TermValue};
 use purrdf_entail::{
-    EntailmentOutcome, EntailmentWarrant, ImportMap, Materialization, QNode, QTriple, Regime,
-    certain_answers, entails, materialize, verify,
+    EntailError, EntailmentOutcome, EntailmentWarrant, ImportMap, Materialization, QNode, QTriple,
+    Regime, certain_answers, entails, materialize, verify,
 };
 
 use purrdf_iri::vocab::owl::{
-    CLASS, COMPLEMENT_OF, DIFFERENT_FROM, DISJOINT_WITH, PROPERTY_DISJOINT_WITH,
+    CLASS, COMPLEMENT_OF, DIFFERENT_FROM, DISJOINT_WITH, FUNCTIONAL_PROPERTY,
+    PROPERTY_DISJOINT_WITH,
 };
 use purrdf_iri::vocab::rdf::TYPE;
 use purrdf_iri::vocab::rdfs::{SUB_CLASS_OF as SUBCLASSOF, SUB_PROPERTY_OF};
@@ -140,6 +144,52 @@ fn bench_certain_answers(c: &mut Bench) {
             group.bench_with_input(BenchmarkId::new(name, n), &pattern, |bch, pattern| {
                 bch.iter(|| {
                     certain_answers(&ds, pattern, Regime::Simple, &imports).expect("answers")
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+/// `n` subjects with one distinct `xsd:string` each. With `clash`, one of them has a second
+/// value of a functional property, which `dt-diff` and `eq-diff1` refuse.
+fn distinct_literals(n: usize, clash: bool) -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let [ty, functional, key, label] = [
+        TYPE,
+        FUNCTIONAL_PROPERTY,
+        "http://example.org/key",
+        "http://example.org/label",
+    ]
+    .map(|iri| b.intern_iri(iri).unwrap());
+    b.push_quad(key, ty, functional, None).unwrap();
+    for i in 0..n {
+        let s = b.intern_iri(&format!("{EX}s{i}")).unwrap();
+        let o = b
+            .intern_literal(RdfLiteral::simple(format!("value {i}")))
+            .unwrap();
+        b.push_quad(s, label, o, None).unwrap();
+        if clash && i < 2 {
+            let s = b.intern_iri(&format!("{EX}s0")).unwrap();
+            b.push_quad(s, key, o, None).unwrap();
+        }
+    }
+    b.freeze().expect("freeze")
+}
+
+fn bench_literals(c: &mut Bench) {
+    let mut group = c.benchmark_group("owl_rl_literals");
+    for &n in &[250usize, 1_000, 4_000] {
+        for (name, clash) in [("distinct", false), ("clash", true)] {
+            let ds = distinct_literals(n, clash);
+            group.bench_with_input(BenchmarkId::new(name, n), &ds, |bch, ds| {
+                bch.iter(|| {
+                    let closed = materialize(ds, Materialization::OwlRl);
+                    if clash {
+                        assert!(matches!(closed, Err(EntailError::Inconsistent(_))));
+                    } else {
+                        assert!(closed.is_ok());
+                    }
                 });
             });
         }
@@ -285,6 +335,7 @@ bench_group!(
     bench_chase,
     bench_dataset,
     bench_certain_answers,
+    bench_literals,
     bench_refutation_shrink
 );
 bench_main!(benches);

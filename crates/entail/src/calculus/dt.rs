@@ -19,11 +19,12 @@
 //! ```text
 //! DT_VALUE(literal, datatype)      the literal's value lies in the datatype's value space
 //! DT_EQUAL(lt1, lt2)               two literals denote ONE value (reflexive)
+//! DT_DIFFERENT(lt1, lt2)           two EQUATED literals denote DIFFERENT values
 //! DT_ILL_TYPED(literal, datatype)  the literal's own datatype does not accept its lexical
 //! ```
 //!
 //! `purrdf-xsd` is a zero-dependency kernel crate and gains nothing from being used here;
-//! the pre-pass calls `parse_by_iri` and `value_eq` and nothing else.
+//! the pre-pass parses values with it and compares them, and nothing else.
 //!
 //! # Every conclusion of `dt-type2`, `dt-eq` and `dt-diff` has a LITERAL SUBJECT
 //!
@@ -54,16 +55,12 @@
 //! fact count falls from quadratic in the literals to linear in the equalities the chase
 //! found.
 //!
-//! What the guard does NOT change is the size of the pre-pass's own `DT_DIFFERENT`
-//! relation, which is quadratic in the number of literals the dataset holds whose datatype
-//! `purrdf-xsd` models. That is inherent to the rule — an inequality over `n` values IS
-//! `n²` pairs, and it cannot be a negation here (see [`crate::lists`]) — and it is bounded
-//! by the stored-fact limit
-//! ([`EvalOptions::with_max_stored_facts`](purrdf_datalog::seminaive::EvalOptions::with_max_stored_facts))
-//! like every other fact: a dataset whose distinct valued literals square past that limit
-//! is REFUSED with an accurate report, never truncated. That is the
-//! one place in this calculus where an ordinary input can meet a ceiling, and it is
-//! measured rather than assumed.
+//! The guard is also what lets `DT_DIFFERENT` hold only the pairs the closure equates. The
+//! relation in full is an inequality over the dataset's literals, `n²` pairs, and it cannot
+//! be a negation here (see [`crate::lists`]). A pair the closure never equates matches
+//! nothing in this clause, so [`crate::datatypes`] adds a row once a fixpoint equates two
+//! literals with different values, and the evaluation runs again. Only an inconsistent
+//! graph equates such a pair.
 
 use purrdf_datalog::clause::DlClause;
 

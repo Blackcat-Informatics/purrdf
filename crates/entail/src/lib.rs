@@ -1109,10 +1109,12 @@ pub fn materialize_until<D: DatasetView>(
 /// The four rule-table lanes — `Rdf`, `Rdfs`, `OwlRl` and `D` — are evaluated by
 /// `purrdf-datalog`, each graph of the dataset in its own store, and every one of those
 /// evaluations runs under `options`. Unstated fact, join and arena settings impose
-/// no logical ceiling on any target; physical storage admission still applies. A run
-/// past one is refused ([`EntailError::Evaluate`], [`EntailError::Chase`]) naming the
-/// limit, the numbers and `EvalOptions`' knob; a run inside them returns exactly the
-/// closure any larger limits would, and its report's
+/// no logical ceiling on any target; physical storage admission still applies. A graph
+/// that equates literals with different values is evaluated more than once, and its
+/// evaluations share one join-step limit. A run past one is refused
+/// ([`EntailError::Evaluate`], [`EntailError::Chase`]) naming the limit, the numbers and
+/// `EvalOptions`' knob; a run inside them returns exactly the closure any larger limits
+/// would, and its report's
 /// [`contract_hash`](ReasoningReport::contract_hash) names the calculus under `options`.
 ///
 /// `Rif` applies the stored-fact, join-step and term-arena limits to its
@@ -2755,10 +2757,10 @@ mod tests {
     /// only way a `owl:sameAs` between two literals can arise at all: the RDF 1.2 IR
     /// cannot hold one as an ASSERTION, because a literal may not be a subject.
     ///
-    /// It also exercises the one-orientation `DT_DIFFERENT` relation end to end. The
-    /// pre-pass emits `lt1 ≠ lt2` for `lt1 < lt2` only — halving the largest relation this
-    /// crate materializes — and `eq-sym` supplies the mirror, so the clash is found
-    /// whichever way round the derived equality happens to be committed.
+    /// It also exercises the one-orientation `DT_DIFFERENT` relation end to end. A pair the
+    /// closure equates gets the row `lt1 ≠ lt2` for `lt1 < lt2` only, and `eq-sym` supplies
+    /// the mirror, so the clash is found whichever way round the derived equality happens to
+    /// be committed.
     #[test]
     fn a_functional_data_property_with_two_values_is_inconsistent() {
         let functional = "http://www.w3.org/2002/07/owl#FunctionalProperty";
