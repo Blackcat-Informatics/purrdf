@@ -136,6 +136,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `purrdf-datalog` adds the join steps of evaluations that ran before, for a caller that
   evaluates more than once to reach one answer. A stated join-step limit rises by the same
   amount, because such a caller gives each evaluation what is left of it.
+  `BudgetReport::since_join_step` leaves out the join steps before a transaction of a
+  maintained model, and `EvalError::map_report` changes the report a refusal carries.
 
 ### Changed
 

@@ -611,6 +611,18 @@ impl BudgetReport {
         }
     }
 
+    /// This report with only the join steps after the first `start`, for one transaction of
+    /// a maintained model, whose count adds up over the model's lifetime.
+    ///
+    /// The limits are unchanged. [`Self::governed_by`] states those of the transaction.
+    #[must_use]
+    pub fn since_join_step(self, start: u64) -> Self {
+        Self {
+            join_steps: self.join_steps.saturating_sub(start),
+            ..self
+        }
+    }
+
     /// Join, guard, negative-probe and head candidate admissions across all rounds,
     /// including one refused reservation when a join-step ceiling is exceeded.
     /// Saturates at u64::MAX; an unrepresentable refusal observation still returns
@@ -1233,12 +1245,18 @@ impl<E> EvalError<E> {
     /// This refusal with the join steps of evaluations that ran before it added to the
     /// report it carries, if it carries one. See [`BudgetReport::with_earlier_join_steps`].
     #[must_use]
-    pub fn with_earlier_join_steps(mut self, earlier: u64) -> Self {
+    pub fn with_earlier_join_steps(self, earlier: u64) -> Self {
+        self.map_report(|report| report.with_earlier_join_steps(earlier))
+    }
+
+    /// This refusal with `change` applied to the report it carries, if it carries one.
+    #[must_use]
+    pub fn map_report(mut self, change: impl FnOnce(BudgetReport) -> BudgetReport) -> Self {
         if let Self::BudgetExhausted { report, .. }
         | Self::TermLimitExceeded { report, .. }
         | Self::Stopped { report } = &mut self
         {
-            *report = report.with_earlier_join_steps(earlier);
+            *report = change(*report);
         }
         self
     }

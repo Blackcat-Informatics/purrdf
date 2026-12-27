@@ -1202,9 +1202,9 @@ pub(crate) struct Seeded<'r> {
     regime: Regime,
     attribution: &'r [ChaseRule],
     options: EvalOptions,
-    /// The count of the model's join steps, which adds up over its lifetime, past which the
-    /// current trial is refused. Every transaction of one trial draws on the same allowance.
-    join_step_ceiling: u64,
+    /// The model's join steps, which add up over its lifetime, when the current trial began.
+    /// Every transaction of one trial draws on the same allowance from there.
+    trial_start: u64,
     additions: Vec<[purrdf_datalog::id::TermId; 4]>,
     premise: Digest32,
     transient_terms: BTreeSet<String>,
@@ -1341,7 +1341,7 @@ impl Refuter {
             regime: self.regime,
             attribution: &self.attribution,
             options: self.options,
-            join_step_ceiling: self.options.max_join_steps(),
+            trial_start: 0,
             additions: Vec::new(),
             premise,
             transient_terms: BTreeSet::new(),
@@ -1526,11 +1526,7 @@ impl Seeded<'_> {
     }
 
     fn apply_trial(&mut self, batch: ChangeBatch<Digest32, Resident>) -> Result<(), EntailError> {
-        self.join_step_ceiling = self
-            .model
-            .budget()
-            .join_steps()
-            .saturating_add(self.options.max_join_steps());
+        self.trial_start = self.model.budget().join_steps();
         self.commit(batch)?;
         self.separate_literals()
     }
@@ -1637,13 +1633,21 @@ impl Seeded<'_> {
 
     fn commit(&mut self, batch: ChangeBatch<Digest32, Resident>) -> Result<(), EntailError> {
         self.model.apply(batch).map_err(EntailError::from)?;
-        let options = self.options.with_max_join_steps(self.join_step_ceiling);
+        let options = self.options.with_max_join_steps(
+            self.trial_start
+                .saturating_add(self.options.max_join_steps()),
+        );
         if let ResumeProgress::Paused(error) = self
             .model
             .resume(options, None)
             .map_err(EntailError::from)?
         {
-            return Err(maintenance_evaluate_error(error));
+            // The caller's limits and the work of this trial, not the lifetime counts.
+            return Err(maintenance_evaluate_error(error.map_report(|report| {
+                report
+                    .since_join_step(self.trial_start)
+                    .governed_by(&self.options)
+            })));
         }
         Ok(())
     }
@@ -2310,16 +2314,13 @@ mod tests {
         let steps = run(None).unwrap();
         assert_eq!(run(Some(steps)).unwrap(), steps);
         let refusal = run(Some(steps - 1)).unwrap_err();
-        assert!(
-            matches!(
-                refusal,
-                EntailError::Evaluate(EvalError::BudgetExhausted {
-                    resource: BudgetResource::JoinSteps,
-                    ..
-                })
-            ),
-            "{refusal:?}"
-        );
+        let EntailError::Evaluate(EvalError::BudgetExhausted { resource, report }) = refusal else {
+            panic!("expected the join-step limit, found {refusal:?}");
+        };
+        // The report is about this trial, although the model has worked before.
+        assert_eq!(resource, BudgetResource::JoinSteps);
+        assert_eq!(report.join_steps(), steps);
+        assert_eq!(report.join_step_limit(), steps - 1);
     }
 
     /// The rows found on demand give the evaluation the full relation gives: the same
