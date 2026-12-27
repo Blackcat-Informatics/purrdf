@@ -231,6 +231,20 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
+- A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
+  first release whose named graphs hold reifiers, the default graph that `FROM` builds
+  held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an
+  annotation gave no row and no error. The merge of several graphs now holds each
+  reifier and annotation once, as it holds each triple. The same graphs come from
+  `USING` and `WITH` in an update and from the `default-graph-uri` and
+  `using-graph-uri` parameters of the protocol, and they are corrected with it. A
+  governed query is charged one candidate for each such row in each graph, as under
+  `GRAPH`. Run again any query with `FROM`, and any update with `USING` or `WITH`,
+  whose pattern can match a reifier or an annotation. An update that found too few
+  solutions left its data unchanged where it should have changed it, and a pattern
+  under `NOT EXISTS`, `MINUS` or `OPTIONAL` could give a wrong row. An update whose
+  `WHERE` holds such a pattern could therefore have written or deleted data it
+  should not have: check the data such an update produced.
 - A query with several `EXISTS` or `NOT EXISTS` answers each of them for its own
   pattern on every run of a prepared execution. Since 3.0.0, where a pattern
   names a pre-bound variable, the second and later runs with a value of one term
