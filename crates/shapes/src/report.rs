@@ -100,10 +100,10 @@ impl std::fmt::Display for SourceConstraintRefusal {
 
 impl std::error::Error for SourceConstraintRefusal {}
 
-impl purrdf_hash::error::StructuredError for SourceConstraintRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceConstraintRefusal {
+    thin_rust_error::error_visit! {
         @record self { shape, property, index } => "shacl-source-constraint-refused" {
-            "shape" => Term(&self.shape), "property" => Boolean(self.property),
+            "shape" => Record(&self.shape), "property" => Boolean(self.property),
             "index" => Unsigned(self.index as u128),
         }
     }
@@ -173,14 +173,14 @@ impl std::fmt::Display for QuerySourceRefusal {
 
 impl std::error::Error for QuerySourceRefusal {}
 
-impl purrdf_hash::error::StructuredError for QuerySourceRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for QuerySourceRefusal {
+    thin_rust_error::error_visit! {
         @record self { profile, purpose, source, index } => "shacl-query-source-refused" {
-            "profile" => Record(&self.profile), "source" => Term(&self.source),
-            "purpose" => Value(self.purpose.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Record(value))),
-            "index" => Value(self.index.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Unsigned(value as u128))),
+            "profile" => Record(&self.profile), "source" => Record(&self.source),
+            "purpose" => Value(self.purpose.as_ref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Record(value))),
+            "index" => Value(self.index.map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Unsigned(value as u128))),
         }
     }
 }
@@ -219,12 +219,12 @@ impl std::fmt::Display for SemanticFailure {
 
 impl std::error::Error for SemanticFailure {}
 
-impl purrdf_hash::error::StructuredError for SemanticFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SemanticFailure {
+    thin_rust_error::error_visit! {
         @record self { focus, source_constraint } => "shacl-semantic-failure" {
-            "focus" => Term(&self.focus),
-            "source_constraint" => Value(self.source_constraint.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Term(value))),
+            "focus" => Record(&self.focus),
+            "source_constraint" => Value(self.source_constraint.as_ref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Record(value))),
         }
     }
 }
@@ -263,8 +263,8 @@ impl std::fmt::Display for ResourceRefusal {
 
 impl std::error::Error for ResourceRefusal {}
 
-impl purrdf_hash::error::StructuredError for ResourceRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ResourceRefusal {
+    thin_rust_error::error_visit! {
         @record self { tripped, evidence } => "shacl-resource-refused" {
             "tripped" => Record(&self.tripped), "evidence" => Record(&self.evidence),
         }
@@ -458,8 +458,8 @@ pub enum CompleteValidationError {
     Execution(String),
 }
 
-impl purrdf_hash::error::StructuredError for CompleteValidationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CompleteValidationError {
+    thin_rust_error::error_visit! {
         RuleExecution { cause, coordinates } => "shacl-complete-rule-execution" {
             "cause" => Cause(cause.as_ref()), "coordinates" => Record(coordinates.as_ref()),
         },
@@ -477,7 +477,7 @@ impl purrdf_hash::error::StructuredError for CompleteValidationError {
     }
 }
 
-purrdf_lex::variant_from!(CompleteValidationError {
+thin_rust_error::variant_from!(CompleteValidationError {
     Shapes(ShapesError),
     Preparation(crate::product::ShapesProductError), Execution(String)
 });

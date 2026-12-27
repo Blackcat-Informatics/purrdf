@@ -179,11 +179,11 @@ pub enum BinaryReadError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for BinaryReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BinaryReadError {
+    thin_rust_error::error_visit! {
         InvalidLexical { datatype, reason, cause } => "binary-invalid-lexical" {
-            "datatype" => Iri(datatype.iri()), "reason" => Text(reason),
-            "cause" => Value(cause.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+            "datatype" => Identifier(datatype.iri()), "reason" => Text(reason),
+            "cause" => Value(cause.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause))),
         },
         LayoutOverflow => "binary-layout-overflow" {},
         OutputTooShort { needed, available } => "binary-output-too-short" {
@@ -596,11 +596,11 @@ mod tests {
         let original = purrdf_testkit::error_capture::Capture::read(&planned).child("cause");
         assert_eq!(original.code, "hex-invalid-digit");
         assert!(
-            matches!(original.field("byte"), purrdf_hash::error::ErrorValue::Unsigned(n) if n == u128::from(b'g'))
+            matches!(original.field("byte"), thin_rust_error::ErrorValue::Unsigned(n) if n == u128::from(b'g'))
         );
         assert!(matches!(
             original.field("offset"),
-            purrdf_hash::error::ErrorValue::ByteCount(1)
+            thin_rust_error::ErrorValue::ByteCount(1)
         ));
         BinaryPlan::new(XsdDatatype::HexBinary, "0f").expect("one valid byte");
         let error = parse_hex("0G").unwrap_err();
@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(cause.code, "hex-invalid-digit");
         assert!(matches!(
             cause.field("offset"),
-            purrdf_hash::error::ErrorValue::ByteCount(1)
+            thin_rust_error::ErrorValue::ByteCount(1)
         ));
         assert!(parse_hex("GG").is_err());
     }

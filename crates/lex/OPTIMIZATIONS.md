@@ -132,7 +132,22 @@ nested objects where per-frame storage dominates.
 
 ## Strict JSON records
 
-A model index provides borrowed field slots to the strict reader. A record
+`json_record!` decodes every record through `json::record::index`: one pass
+over the object fills a slot for each declared member, in declaration order,
+so reading a field is a slot lookup and the record holds no list of names.
+Field names are constant expressions for that reason. A repeated name is
+refused when its field is read, and an undeclared member is refused after
+every field, in document order.
+
+The `record_narrow_*` and `record_wide_*` rows of the `codec_counts` bench
+compare the index with a scan of the member list per field over 8192 rows. On
+an x86_64 Linux host in the release bench profile, a three-field record costs
+8192 allocations either way and 7,733,737 instructions indexed against
+7,971,305 scanned. A ten-field record costs 16,384 allocations and 122,880
+requested bytes indexed against 24,576 allocations and 1,695,744 bytes scanned,
+and 22,004,337 instructions against 59,491,072.
+
+The index provides borrowed field slots to the strict reader. A record
 with a variant-dependent field set tracks six names inline and admits
 overflow storage on demand. A caller-supplied allocation account still sees
 all dynamic name storage. The borrowed JSON visitor exposes declared fields,

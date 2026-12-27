@@ -2732,7 +2732,7 @@ pub fn verify_binding<D: DatasetView, P: CorpusProfile>(
     config: &TextIndexConfig<P>,
 ) -> Result<(), TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     if config != index.config() {
         return Err(index.config().binding_mismatch(config));
@@ -4188,11 +4188,11 @@ mod tests {
         let expected = index.source_fingerprint();
         assert!(matches!(
             refusal.field("expected"),
-            purrdf_hash::error::ErrorValue::Bytes(bytes) if bytes == expected
+            thin_rust_error::ErrorValue::Bytes(bytes) if bytes == expected
         ));
         assert!(matches!(
             refusal.field("actual"),
-            purrdf_hash::error::ErrorValue::Bytes(bytes) if bytes != expected && bytes.len() == 32
+            thin_rust_error::ErrorValue::Bytes(bytes) if bytes != expected && bytes.len() == 32
         ));
 
         // So is one extra subject, even though every original row survives.

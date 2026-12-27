@@ -33,8 +33,8 @@ pub enum ComponentValue {
     Binary64Bits(u64),
 }
 
-impl purrdf_hash::error::StructuredError for ComponentValue {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ComponentValue {
+    thin_rust_error::error_visit! {
         Binary32Bits(bits) => "hnsw-component-binary32" { "value" => Float32Bits(*bits) },
         Binary64Bits(bits) => "hnsw-component-binary64" { "value" => Float64Bits(*bits) },
     }
@@ -72,8 +72,8 @@ pub enum EmbeddingFailure {
     },
 }
 
-impl purrdf_hash::error::StructuredError for EmbeddingFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EmbeddingFailure {
+    thin_rust_error::error_visit! {
         Container(cause) => "hnsw-embedding-container" { "cause" => Cause(cause) },
         MissingVectorSpace(id) => "hnsw-embedding-missing-vector-space" { "id" => Record(id) },
         MissingTargetSet(id) => "hnsw-embedding-missing-target-set" { "id" => Record(id) },
@@ -309,8 +309,8 @@ pub enum HnswError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for HnswError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HnswError {
+    thin_rust_error::error_visit! {
         Workspace(cause) => "hnsw-workspace" { "cause" => Cause(cause) },
         InvalidParameter { name, value, minimum, reason } => "hnsw-invalid-parameter" {
             "name" => Code(name), "value" => Unsigned(*value as u128),
@@ -341,7 +341,7 @@ impl purrdf_hash::error::StructuredError for HnswError {
             "required" => ByteCount(u128::from(*required)), "maximum" => ByteCount(u128::from(*maximum)),
         },
         MissingIndexGuard { implementations } => "hnsw-missing-index-guard" {
-            "implementations" => List(implementations.iter().map(|value| purrdf_hash::error::ErrorValue::Code(value))),
+            "implementations" => List(implementations.iter().map(|value| thin_rust_error::ErrorValue::Code(value))),
         },
         AmbiguousIndexGuard { count } => "hnsw-ambiguous-index-guard" { "count" => Unsigned(*count as u128) },
         GuardProfile { cause } => "hnsw-guard-profile" { "cause" => Cause(cause.as_ref()) },
@@ -488,7 +488,7 @@ impl std::error::Error for HnswError {
     }
 }
 
-purrdf_lex::variant_from!(HnswError {
+thin_rust_error::variant_from!(HnswError {
     Workspace(purrdf_sparql_eval::EvalError),
     FloatEnvironment(purrdf_core::distance::FloatEnvironmentError),
     ArithmeticOverflow(ArithmeticRefusal),

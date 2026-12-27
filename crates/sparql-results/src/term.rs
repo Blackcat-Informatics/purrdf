@@ -186,7 +186,7 @@ mod tests {
         let predicate = term.child("predicate");
         assert!(matches!(
             predicate.field("lexical_form"),
-            purrdf_hash::error::ErrorValue::Text("not-a-predicate")
+            thin_rust_error::ErrorValue::Text("not-a-predicate")
         ));
     }
 

@@ -41,8 +41,8 @@ pub enum ZoneFamily {
     Utm,
 }
 
-impl purrdf_hash::error::StructuredError for ZoneFamily {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ZoneFamily {
+    thin_rust_error::error_visit! {
         GaussKruger3 => "transverse-zone-gauss-kruger-3" {},
         GaussKruger6 => "transverse-zone-gauss-kruger-6" {},
         Utm => "transverse-zone-utm" {},
@@ -58,8 +58,8 @@ pub enum Hemisphere {
     South,
 }
 
-impl purrdf_hash::error::StructuredError for Hemisphere {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Hemisphere {
+    thin_rust_error::error_visit! {
         North => "transverse-hemisphere-north" {},
         South => "transverse-hemisphere-south" {},
     }
@@ -88,8 +88,8 @@ pub struct TransverseMercator {
     pub zone_prefix: bool,
 }
 
-impl purrdf_hash::error::StructuredError for TransverseMercator {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TransverseMercator {
+    thin_rust_error::error_visit! {
         @record self { ellipsoid, family, zone, central_meridian, scale, false_easting, false_northing, hemisphere, zone_prefix } => "transverse-mercator" {
             "ellipsoid" => Record(&self.ellipsoid), "family" => Record(&self.family), "zone" => Unsigned(u128::from(self.zone)),
             "central_meridian" => Record(&self.central_meridian), "scale" => Record(&self.scale),
@@ -896,7 +896,7 @@ mod tests {
                     .code,
                 "transverse-mercator"
             );
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let last = error.clone();
             assert_eq!(window.close().allocations, 0);
             drop(error);

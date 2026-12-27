@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(cause.code, "results-namespace-iri");
         assert!(matches!(
             cause.field("iri"),
-            purrdf_hash::error::ErrorValue::Iri("http://example.org/<bad>")
+            thin_rust_error::ErrorValue::Identifier("http://example.org/<bad>")
         ));
         let original = purrdf_iri::parse("http://example.org/<bad>").unwrap_err();
         assert_eq!(

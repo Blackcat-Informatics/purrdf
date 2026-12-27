@@ -83,14 +83,14 @@ pub struct DateTime {
     tz: Option<i32>,
 }
 
-impl purrdf_hash::error::StructuredError for DateTime {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DateTime {
+    thin_rust_error::error_visit! {
         @record self { year, month, day, hour, minute, second, tz } => "xsd-date-time" {
             "year" => Signed(i128::from(self.year)), "month" => Unsigned(u128::from(self.month)),
             "day" => Unsigned(u128::from(self.day)), "hour" => Unsigned(u128::from(self.hour)),
             "minute" => Unsigned(u128::from(self.minute)), "second" => Record(&self.second),
-            "timezone_minutes" => Value(self.tz.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Signed(i128::from(value)))),
+            "timezone_minutes" => Value(self.tz.map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Signed(i128::from(value)))),
         }
     }
 }
@@ -631,16 +631,16 @@ pub enum TemporalReadError {
     Storage(crate::bigint::LimbScratchError),
 }
 
-impl purrdf_hash::error::StructuredError for TemporalReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TemporalReadError {
+    thin_rust_error::error_visit! {
         Invalid { datatype, reason } => "temporal-invalid" {
-            "datatype" => Iri(datatype.iri()), "reason" => Text(reason),
+            "datatype" => Identifier(datatype.iri()), "reason" => Text(reason),
         },
         OutOfRange { datatype, reason } => "temporal-out-of-range" {
-            "datatype" => Iri(datatype.iri()), "reason" => Text(reason),
+            "datatype" => Identifier(datatype.iri()), "reason" => Text(reason),
         },
         ConstructorRange { datatype, reason } => "temporal-constructor-range" {
-            "datatype" => Iri(datatype.iri()), "reason" => Text(reason),
+            "datatype" => Identifier(datatype.iri()), "reason" => Text(reason),
         },
         Storage(error) => "temporal-storage" { "cause" => Cause(error) },
     }

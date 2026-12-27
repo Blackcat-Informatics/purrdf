@@ -503,10 +503,10 @@ fn summary_delta_refuses_different_rows_with_matching_accounting() {
 
 #[test]
 fn summary_delta_preserves_the_original_literal_population_underflow() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_hash::multiset::MultisetError;
     use purrdf_testkit::error_capture::Capture;
     use purrdf_text::TextDeltaError;
+    use thin_rust_error::ErrorValue;
 
     let before = dataset_of(&[("edited", "before")]);
     let next = dataset_of(&[("edited", "after")]);
@@ -603,16 +603,16 @@ fn unavailable_source_evidence_refuses_without_scanning_and_preserves_read_failu
             assert!(fields.events.is_empty());
         } else {
             assert_eq!(fields.code, "text-delta-indexing");
-            let purrdf_hash::error::ErrorValue::Cause(cause) = fields.field("cause") else {
+            let thin_rust_error::ErrorValue::Cause(cause) = fields.field("cause") else {
                 panic!("the original indexing refusal remains a borrowed cause");
             };
             let fields = purrdf_testkit::error_capture::Capture::read(cause);
             assert_eq!(fields.code, "text-source-read");
-            let purrdf_hash::error::ErrorValue::Cause(retained) = fields.field("cause") else {
+            let thin_rust_error::ErrorValue::Cause(retained) = fields.field("cause") else {
                 panic!("the source failure keeps its admitted owner");
             };
             let fields = purrdf_testkit::error_capture::Capture::read(retained);
-            let purrdf_hash::error::ErrorValue::Cause(native) = fields.field("cause") else {
+            let thin_rust_error::ErrorValue::Cause(native) = fields.field("cause") else {
                 panic!("the source failure keeps its native fields");
             };
             assert_eq!(

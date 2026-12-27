@@ -8,12 +8,12 @@
 //! alone, and the sparse and relation-only forms state the same decisions
 //! without a copy of the provenance per cell.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_shapes::json_schema::{
     SchemaCompileError, SchemaCompileRequest, SchemaSurfaceMode, compile_schema,
     compile_schema_relation,
 };
 use purrdf_testkit::prop::prelude::*;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[path = "support/coverage_corpus.rs"]
 mod coverage_corpus;

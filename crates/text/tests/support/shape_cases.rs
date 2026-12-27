@@ -994,7 +994,7 @@ pub(crate) fn window_property() {
         let literal = engine(true)
             .query_with_options_view(&*dataset, request(&query), &QueryOptions::EMPTY)
             .unwrap();
-        let allocation = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let allocation = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let shaped = engine(false)
             .query_with_options_view(&*dataset, request(&query), &QueryOptions::EMPTY)
             .unwrap();
@@ -1518,8 +1518,8 @@ mod segmented_fixture;
 pub(crate) use segmented_fixture::segmented;
 
 pub(crate) fn bounded_shapes_keep_original_owners() {
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_core::{DatasetView, SegmentedReadLimits};
+    use thin_rust_alloc_probe::CurrentThreadWindow;
     const CEILING: u64 = 32_000_000;
     let fixture = Fixture::text(&[(
         "https://example.org/doc/a".into(),

@@ -253,7 +253,7 @@ impl JsonLdProfileVocabulary for DcatVocabulary {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for DcatConfig as "struct DcatConfig" {
+purrdf_lex::json_record!(impl FromJson for DcatConfig as "struct DcatConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "context" => context: required::<OfflineJsonLdContext>,
     "vocabulary" => vocabulary: required::<DcatVocabulary>,

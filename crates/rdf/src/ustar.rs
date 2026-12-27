@@ -500,9 +500,9 @@ mod tests {
 
     #[test]
     fn name_refusals_keep_native_causes_after_source_drops_without_inspection_allocation() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
+        use thin_rust_error::ErrorValue;
 
         for long in [false, true] {
             let name = "a".repeat(if long { 101 } else { 1 });

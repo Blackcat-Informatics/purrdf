@@ -134,8 +134,8 @@ pub enum Profile {
     Xpath31,
 }
 
-impl purrdf_hash::error::StructuredError for Profile {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Profile {
+    thin_rust_error::error_visit! {
         Xpath20 => "xpath-profile-2.0-2010-12-14" {},
         Xpath31 => "xpath-profile-3.1-2017-03-21" {},
     }
@@ -209,8 +209,8 @@ pub enum Resource {
     OutputBytes,
 }
 
-impl purrdf_hash::error::StructuredError for Resource {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Resource {
+    thin_rust_error::error_visit! {
         PatternBytes => "xpath-resource-pattern-bytes" {},
         CompileSteps => "xpath-resource-compile-steps" {},
         ProgramNodes => "xpath-resource-program-nodes" {},
@@ -645,8 +645,8 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-impl purrdf_hash::error::StructuredError for Refusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Refusal {
+    thin_rust_error::error_visit! {
         @record self { resource, required, limit } => "xpath-resource-refusal" {
             "resource" => Record(&self.resource), "required" => Unsigned(self.required),
             "limit" => Unsigned(u128::from(self.limit)),
@@ -705,10 +705,10 @@ pub enum Error {
     Replacement(super::ReplacementError),
 }
 
-purrdf_lex::variant_from!(Error { Resource(Refusal), Replacement(super::ReplacementError) });
+thin_rust_error::variant_from!(Error { Resource(Refusal), Replacement(super::ReplacementError) });
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Flags { offset, flag, profile } => "xpath-invalid-flags" {
             "offset" => ByteCount(*offset as u128), "flag" => Character(*flag),
             "profile" => Record(profile),
@@ -910,8 +910,8 @@ mod tests {
     }
 }
 
-impl<S> purrdf_hash::error::StructuredError for OwnedPatternError<S> {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl<S> thin_rust_error::StructuredError for OwnedPatternError<S> {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         // The caller's admission account is retained by the value and is not an
         // error field; the original native refusal is the semantic content.
         self.value.visit(visitor);

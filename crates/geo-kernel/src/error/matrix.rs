@@ -22,8 +22,8 @@ pub enum MatrixInputError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for MatrixInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MatrixInputError {
+    thin_rust_error::error_visit! {
         Entry { index, character } => "geo-matrix-entry" {
             "index" => Unsigned(*index as u128), "character" => Character(*character)
         },

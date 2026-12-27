@@ -20,7 +20,7 @@
 //!
 //! Every pinned figure here is a [`CurrentThreadWindow`] reading — the allocations
 //! made by the thread that opened it — and that is the choice
-//! `purrdf_alloc_probe` documents for a `cargo test` binary. The harness runs a
+//! `thin_rust_alloc_probe` documents for a `cargo test` binary. The harness runs a
 //! binary's test functions on threads it spawns and retires while they run, and it
 //! formats each completion on its own thread as it arrives; a `WholeProcessWindow`
 //! charges all of that to whichever measured region happens to be open, so an exact
@@ -66,7 +66,6 @@ use support::{fan_out, with_env};
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{
     RdfDataset, RdfDatasetBuilder, RdfLiteral, SparqlEngine, SparqlRequest, SparqlResult, TermValue,
 };
@@ -74,6 +73,7 @@ use purrdf_sparql_eval::{
     AggregateRegistry, ExtensionEnv, InternedOutcome, MemoryRelation, NativeSparqlEngine,
     PropertyFunctionRegistry, QueryOptions,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

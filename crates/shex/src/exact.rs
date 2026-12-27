@@ -569,10 +569,10 @@ pub fn validate_shape_map_exact_with_xpath(
     )
 }
 
-impl purrdf_hash::error::StructuredError for ExactBound {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExactBound {
+    thin_rust_error::error_visit! {
         @record self { lexical, datatype } => "shex-exact-bound" {
-            "lexical" => Text(&self.lexical), "datatype" => Iri(self.datatype.iri())
+            "lexical" => Text(&self.lexical), "datatype" => Identifier(self.datatype.iri())
         }
     }
 }

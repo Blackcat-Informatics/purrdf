@@ -8,11 +8,11 @@
 mod fixture;
 
 use fixture::{SELECTED_GRAPH, named_graph_data, preparation};
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_core::{DatasetView, GraphMatch, GraphSelector, TermValue};
 use purrdf_shapes::{data_view::ShaclDatasetView, rust_model::validate_resource_graph};
 use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_rows};
 use std::{hint::black_box, sync::Arc};
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -97,6 +97,6 @@ fn main() {
         samples: "PURRDF_RESOURCE_SAMPLES",
     };
     run_prepared_count_rows(&spec, &measure, &|work| {
-        purrdf_alloc_probe::whole_process_report(work)
+        thin_rust_alloc_probe::whole_process_report(work)
     });
 }

@@ -16,8 +16,8 @@ pub enum Alphabet {
     Distance,
 }
 
-impl purrdf_hash::error::StructuredError for Alphabet {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Alphabet {
+    thin_rust_error::error_visit! {
         CodeLength => "deflate-code-length" {},
         LiteralLength => "deflate-literal-length" {},
         Distance => "deflate-distance" {},
@@ -153,8 +153,8 @@ pub enum Error {
     Empty,
 }
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         InvalidBlockType => "deflate-invalid-block-type" {},
         StoredLengthMismatch { len, nlen } => "deflate-stored-length" {
             "len" => Unsigned(u128::from(*len)), "nlen" => Unsigned(u128::from(*nlen)),
@@ -284,6 +284,6 @@ impl From<Error> for std::io::Error {
         } else {
             std::io::ErrorKind::InvalidData
         };
-        purrdf_hash::error::io_error(kind, error)
+        thin_rust_error::io_error(kind, error)
     }
 }

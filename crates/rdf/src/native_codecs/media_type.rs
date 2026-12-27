@@ -449,8 +449,8 @@ impl std::fmt::Display for UnsupportedFormat {
 }
 
 impl std::error::Error for UnsupportedFormat {}
-impl purrdf_hash::error::StructuredError for UnsupportedFormat {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnsupportedFormat {
+    thin_rust_error::error_visit! {
         @record self {supplied,normalized} => "rdf-unsupported-format" {
             "supplied" => Text(&self.supplied), "normalized" => Text(&self.normalized),
         }

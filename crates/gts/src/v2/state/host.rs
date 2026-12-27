@@ -11,7 +11,7 @@ use super::{
 };
 use super::{DecisionPin, Head, RequestId, ValueName};
 use crate::v2::ReadLimits;
-use purrdf_model::layout::Value;
+use purrdf_layout::Value;
 use std::{cell::Cell, io};
 
 pub use purrdf_hash::SecretArray;

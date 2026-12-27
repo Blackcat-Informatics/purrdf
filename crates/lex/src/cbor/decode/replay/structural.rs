@@ -52,8 +52,8 @@ crate::error_source!(StructuralError => {
     Self { cause: DecodeCause::Nesting(cause) | DecodeCause::Inspection(cause), .. } => cause,
     Self { cause: DecodeCause::Kind(DecodeErrorKind::Io(cause)), .. } => cause,
 });
-impl purrdf_hash::error::StructuredError for StructuralError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for StructuralError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visit_failure(
             visitor,
             "cbor-structural-range",

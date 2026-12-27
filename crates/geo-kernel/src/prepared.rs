@@ -29,8 +29,8 @@ pub struct PreparedCoordinate {
     source: Coord,
     binding: GeoBindingId,
 }
-impl purrdf_hash::error::StructuredError for PreparedCoordinate {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparedCoordinate {
+    thin_rust_error::error_visit! {
         @record self { point, source, binding } => "prepared-coordinate" {
             "point" => Record(&self.point), "source" => Record(&self.source), "binding" => Record(&self.binding)
         }
@@ -1257,8 +1257,8 @@ pub enum PreparedEdgeKind {
     /// A continuous image through an explicit operation chain.
     Transformed,
 }
-impl purrdf_hash::error::StructuredError for PreparedEdgeKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparedEdgeKind {
+    thin_rust_error::error_visit! {
         SourceLinear => "prepared-edge-source-linear" {},
         AzimuthLength => "prepared-edge-azimuth-length" {},
         ShortestGeodesic => "prepared-edge-shortest-geodesic" {},
@@ -1545,8 +1545,8 @@ pub enum RegionInterior {
     Complement,
 }
 
-impl purrdf_hash::error::StructuredError for RegionInterior {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RegionInterior {
+    thin_rust_error::error_visit! {
         Written => "region-interior-written" {},
         Complement => "region-interior-complement" {},
     }
@@ -1562,8 +1562,8 @@ pub enum OrientedInterior {
     /// Closed complement of that complete intersection.
     Right,
 }
-impl purrdf_hash::error::StructuredError for OrientedInterior {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OrientedInterior {
+    thin_rust_error::error_visit! {
         Left => "oriented-interior-left" {},
         Right => "oriented-interior-right" {},
     }
@@ -2100,8 +2100,8 @@ pub enum PreparedRegionKind {
     /// The closed complement of a polygon union.
     ComplementOfPolygons,
 }
-impl purrdf_hash::error::StructuredError for PreparedRegionKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparedRegionKind {
+    thin_rust_error::error_visit! {
         Empty => "prepared-region-empty" {},
         Whole => "prepared-region-whole" {},
         Polygons => "prepared-region-polygons" {},

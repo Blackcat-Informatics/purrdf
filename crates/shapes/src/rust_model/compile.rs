@@ -55,6 +55,119 @@ pub struct ModelChoice<'a> {
     pub representation: Representation,
 }
 
+/// The Rust paths the generated source names, all supplied by the caller.
+///
+/// Each is a Rust simple path such as `::my_model::Model`: identifiers, raw
+/// identifiers included, separated by `::`, beginning with `::`, `crate`,
+/// `self` or `super` or with an identifier. A keyword segment is refused, and
+/// so is a `derive` path that ends in `crate`, `self` or `super`. The
+/// generator has no default for any of them.
+#[derive(Debug, Clone, Copy)]
+pub struct ModelPaths<'a> {
+    /// The derive macro the generated types use, such as `::my_model::Model`.
+    pub derive: &'a str,
+    /// The model crate the derive's `crate` attribute and byte strings name.
+    pub model: &'a str,
+    /// The typed resource module the `resource` attribute and the mappings name.
+    pub resource: &'a str,
+    /// The module that exports `XsdDatatype` for literal field datatypes.
+    pub xsd: &'a str,
+}
+
+impl ModelPaths<'_> {
+    fn check(&self) -> Result<(), RustModelError> {
+        for (role, path) in [
+            ("derive", self.derive),
+            ("model", self.model),
+            ("resource", self.resource),
+            ("xsd", self.xsd),
+        ] {
+            if !rust_path(path) {
+                return Err(binding_error(
+                    role,
+                    "the generated source needs a Rust path from its caller",
+                ));
+            }
+        }
+        if !names_item(self.derive) {
+            return Err(binding_error(
+                "derive",
+                "the derive path is written alone and must end in an identifier",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The strict and reserved keywords of the Rust reference (2024 edition),
+/// which no path segment may spell except as a raw identifier.
+const KEYWORDS: &[&str] = &[
+    "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+/// Whether `text` is an `IDENTIFIER_OR_KEYWORD` of the Rust reference:
+/// `XID_Start` or `_`, then `XID_Continue`, and not the lone `_`.
+fn identifier_or_keyword(text: &str) -> bool {
+    static IDENTIFIER: OnceLock<purrdf_regex::Regex> = OnceLock::new();
+    let pattern = IDENTIFIER.get_or_init(|| {
+        purrdf_regex::Regex::new(r"(?:\p{XID_Start}|_)\p{XID_Continue}*")
+            .expect("static identifier regex is valid")
+    });
+    text != "_"
+        && pattern
+            .find(text)
+            .is_some_and(|found| found.start() == 0 && found.end() == text.len())
+}
+
+/// Whether `segment` is an `IDENTIFIER`: a non-keyword identifier, or a raw
+/// identifier `r#name` whose name is not `crate`, `self`, `super` or `Self`.
+fn identifier(segment: &str) -> bool {
+    match segment.strip_prefix("r#") {
+        Some(raw) => {
+            identifier_or_keyword(raw) && !matches!(raw, "crate" | "self" | "super" | "Self")
+        }
+        None => identifier_or_keyword(segment) && !KEYWORDS.contains(&segment),
+    }
+}
+
+/// Whether `path` is a `SimplePath` of the Rust reference that names an item.
+///
+/// Segments are identifiers separated by `::`. A path may begin with `::`
+/// followed by an identifier, or with `crate`, `self` or `super`; `super` may
+/// repeat after a leading `self` or `super`. The emitter writes the `model`,
+/// `resource` and `xsd` paths with a name appended after `::` or as the
+/// `crate` and `resource` attribute values, where a path of `crate`, `self`
+/// or `super` alone is usable. The `derive` path is written alone and must
+/// also satisfy [`names_item`].
+fn rust_path(path: &str) -> bool {
+    let (global, relative) = match path.strip_prefix("::") {
+        Some(rest) => (true, rest),
+        None => (false, path),
+    };
+    let mut prefix = !global;
+    relative.split("::").enumerate().all(|(index, segment)| {
+        let allowed = match segment {
+            "crate" | "self" => prefix && index == 0,
+            "super" => prefix,
+            _ => identifier(segment),
+        };
+        prefix &= matches!(segment, "self" | "super") && allowed;
+        allowed
+    })
+}
+
+/// Whether a [`rust_path`] ends in an identifier rather than `crate`, `self`
+/// or `super`, so that it names an item when written alone.
+fn names_item(path: &str) -> bool {
+    path.rsplit("::")
+        .next()
+        .is_some_and(|last| !matches!(last, "crate" | "self" | "super"))
+}
+
 /// A generated field symbol and its native property.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -278,7 +391,7 @@ fn value<'a>(
     let datatype = datatype
         .and_then(XsdDatatype::from_iri)
         .ok_or("a Rust scalar needs one supported XSD datatype")?;
-    let rust = match choice {
+    let rust: &'static str = match choice {
         Some(Representation::Text) if datatype == XsdDatatype::String => "String",
         Some(Representation::Boolean) if datatype == XsdDatatype::Boolean => "bool",
         Some(Representation::SignedInteger) if datatype.is_integer_family() => "i128",
@@ -291,7 +404,7 @@ fn value<'a>(
         Some(Representation::Binary)
             if matches!(datatype, XsdDatatype::HexBinary | XsdDatatype::Base64Binary) =>
         {
-            "::purrdf::model::Bytes"
+            "Bytes"
         }
         Some(Representation::Double) if datatype == XsdDatatype::Double => "f64",
         _ => return Err("the Rust scalar does not match the declared datatype"),
@@ -391,13 +504,19 @@ struct Field<'a> {
 /// Original SHACL validation retains its target and class semantics,
 /// including subclass reasoning. Neither check implies the other.
 ///
+/// The generated source names only the Rust paths in `paths`.
+///
 /// # Errors
-/// Propagates schema and storage refusals. Identifies missing or incompatible
-/// storage decisions at the source shape and path, or at the ontology field.
+/// Refuses an empty or malformed path in `paths` as a binding error naming
+/// its role. Propagates schema and storage refusals. Identifies missing or
+/// incompatible storage decisions at the source shape and path, or at the
+/// ontology field.
 pub fn compile_rust_models<'a>(
     request: &'a SchemaCompileRequest<'_>,
     choices: &[ModelChoice<'_>],
+    paths: &ModelPaths<'_>,
 ) -> Result<RustModels<'a>, RustModelError> {
+    paths.check()?;
     let surface = build_form(request, CoverageForm::Relation)?;
     let sources = source_properties(request.shapes())?;
     let mut options = FastMap::default();
@@ -511,7 +630,7 @@ pub fn compile_rust_models<'a>(
                 value,
             });
         }
-        emit_type(&mut source, class, &names[class], &layout)?;
+        emit_type(&mut source, paths, class, &names[class], &layout)?;
         fields.insert(Memory::new(&mut Resident).string(class)?, model_fields);
     }
     if let Some((_, predicate)) = options.keys().min() {
@@ -543,14 +662,21 @@ fn push(out: &mut String, arguments: fmt::Arguments<'_>) -> Result<(), StorageEr
 
 fn emit_type(
     out: &mut String,
+    paths: &ModelPaths<'_>,
     class: &str,
     name: &str,
     fields: &[Field<'_>],
 ) -> Result<(), StorageError> {
+    let ModelPaths {
+        derive,
+        model,
+        resource,
+        xsd,
+    } = *paths;
     push(
         out,
         format_args!(
-            "/// RDF resource mapped to {class:?}.\n#[derive(::purrdf::model::Model)]\n#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]\npub struct {name} {{\n"
+            "/// RDF resource mapped to {class:?}.\n#[derive({derive})]\n#[model(crate = {model}, resource = {resource})]\npub struct {name} {{\n"
         ),
     )?;
     for field in fields {
@@ -563,6 +689,17 @@ fn emit_type(
         } = field;
         let (kind, argument, close) = match value {
             Value::Native => ("NativeTerm", "", ""),
+            Value::Literal(_, "Bytes") => {
+                push(
+                    out,
+                    format_args!(
+                        "    /// Native predicate {predicate:?}.\n    pub {name}: {wrapper}{open}{resource}::ModelLiteral<{model}::Bytes>{end},\n",
+                        open = if wrapper.is_empty() { "" } else { "<" },
+                        end = if wrapper.is_empty() { "" } else { ">" },
+                    ),
+                )?;
+                continue;
+            }
             Value::Literal(_, rust) => ("ModelLiteral<", *rust, ">"),
             Value::Reference(_, rust) => ("ResourceRef<", *rust, ">"),
         };
@@ -574,14 +711,14 @@ fn emit_type(
         push(
             out,
             format_args!(
-                "    /// Native predicate {predicate:?}.\n    pub {name}: {wrapper}{open}::purrdf::resource::{kind}{argument}{close}{end},\n"
+                "    /// Native predicate {predicate:?}.\n    pub {name}: {wrapper}{open}{resource}::{kind}{argument}{close}{end},\n"
             ),
         )?;
     }
     push(
         out,
         format_args!(
-            "}}\nimpl {name} {{\n    /// Native resource mapping.\n    /// # Errors\n    /// Propagates mapping validation.\n    pub fn mapping() -> Result<::purrdf::resource::Mapping<'static>, ::purrdf::resource::Fault> {{\n        const FIELDS: &[::purrdf::resource::Field<'static>] = &[\n"
+            "}}\nimpl {name} {{\n    /// Native resource mapping.\n    /// # Errors\n    /// Propagates mapping validation.\n    pub fn mapping() -> Result<{resource}::Mapping<'static>, {resource}::Fault> {{\n        const FIELDS: &[{resource}::Field<'static>] = &[\n"
         ),
     )?;
     for field in fields {
@@ -593,22 +730,29 @@ fn emit_type(
             ..
         } = field;
         match value {
-            Value::Literal(datatype, rust) => push(
-                out,
-                format_args!(
-                    "            ::purrdf::resource::Field::literal::<{rust}>({name:?}, {predicate:?}, ::purrdf::resource::Cardinality::{cardinality}, ::purrdf::xsd::XsdDatatype::{datatype:?}),\n"
-                ),
-            )?,
+            Value::Literal(datatype, rust) => {
+                let (prefix, separator) = if *rust == "Bytes" {
+                    (model, "::")
+                } else {
+                    ("", "")
+                };
+                push(
+                    out,
+                    format_args!(
+                        "            {resource}::Field::literal::<{prefix}{separator}{rust}>({name:?}, {predicate:?}, {resource}::Cardinality::{cardinality}, {xsd}::XsdDatatype::{datatype:?}),\n"
+                    ),
+                )?;
+            }
             Value::Native => push(
                 out,
                 format_args!(
-                    "            ::purrdf::resource::Field {{ name: {name:?}, predicate: {predicate:?}, cardinality: ::purrdf::resource::Cardinality::{cardinality}, value: ::purrdf::resource::ValueKind::Native }},\n"
+                    "            {resource}::Field {{ name: {name:?}, predicate: {predicate:?}, cardinality: {resource}::Cardinality::{cardinality}, value: {resource}::ValueKind::Native }},\n"
                 ),
             )?,
             Value::Reference(class, _) => push(
                 out,
                 format_args!(
-                    "            ::purrdf::resource::Field {{ name: {name:?}, predicate: {predicate:?}, cardinality: ::purrdf::resource::Cardinality::{cardinality}, value: ::purrdf::resource::ValueKind::Reference {{ class: {class:?} }} }},\n"
+                    "            {resource}::Field {{ name: {name:?}, predicate: {predicate:?}, cardinality: {resource}::Cardinality::{cardinality}, value: {resource}::ValueKind::Reference {{ class: {class:?} }} }},\n"
                 ),
             )?,
         }
@@ -616,7 +760,7 @@ fn emit_type(
     push(
         out,
         format_args!(
-            "        ];\n        ::purrdf::resource::Mapping::new({class:?}, FIELDS)\n    }}\n}}\n"
+            "        ];\n        {resource}::Mapping::new({class:?}, FIELDS)\n    }}\n}}\n"
         ),
     )
 }

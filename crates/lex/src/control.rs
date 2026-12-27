@@ -212,10 +212,10 @@ pub fn compare_bytes<C: Progress + ?Sized>(
     Ok(left.len().cmp(&right.len()))
 }
 
-impl<N: purrdf_hash::error::StructuredError, E: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for ControlledError<N, E>
+impl<N: thin_rust_error::StructuredError, E: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for ControlledError<N, E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Native(cause) => "controlled-native" { "cause" => Cause(cause) },
         Control(cause) => "controlled-control" { "cause" => Cause(cause) },
     }

@@ -141,25 +141,6 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 - **Reuse a compiled JSON-LD context.** `CompiledJsonLdContext::compile` once, then
   `serialize_dataset_to_jsonld_with_context(&view, &context)` across many
   datasets (documented as the allocation-light overload).
-- **Typed resource reads.** `resource::read_resource` uses the view's native
-  graph and pattern operations without freezing the view or serializing it.
-  Resident field reads use a warm graph-leading prefix when available and
-  otherwise search the frozen subject and predicate prefix, without warming
-  a secondary index. Component-indexed views probe reifiers for the
-  distinct resource and list cell subjects. Other views scan the selected
-  graph's reifier layer once. Reading owns the field values and statement
-  layer. Writing stages complete fields and returns a fresh owned dataset.
-  Reifier assertion checks use native IDs carried through freeze instead of
-  looking up the quoted values again.
-- **Typed field edits.** Open a resource for editing with
-  `resource::open_resource_edit`. A plan checks the exact facts of changed
-  fields and publishes only its admitted physical record changes to the
-  mutable delta. Changing a list builds a new spine without rewriting shared
-  old cells.
-- **Layout field terms.** `resource::LayoutBinding` checks each assignment's
-  datatype against its layout field once, then converts one term per access
-  through the shared literal conversion. It holds no dataset and writes
-  straight into the image; a byte string is decoded into one scratch buffer.
 - **Governed parsing.** `parse_dataset_controlled` parses Turtle 1.2 or TriG
   under an `Admission` and a `Progress` for caller-owned storage, work and stop
   authority. It refuses every other format and always retains the source
@@ -293,24 +274,10 @@ amortize that cost.
   sink is not transactional.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
 
-## Resource mappings
-
-Reuse a validated `Mapping` across subjects. Up to twelve fields need no
-lookup allocation. Wider records use one permutation of field indices to
-check predicate and name uniqueness, then retain it for binary search.
-Readers resolve borrowed vocabulary IRIs. Opening an edit captures original
-objects during field decoding, which avoids repeating the graph probes.
-Canonical string reads check the XML character domain and move the
-lexical buffer into the model. Fixed layouts look up validated table
-text by reference and take ownership of decoded binary storage.
-
-`NativeTerm` and `ResourceRef` use native terms in graph operations.
-Their document representations require storage for a flat sequence of
-term parts. Only an explicit follow operation reads the linked resource.
-
 ## Projection and visualization JSON
 
-Fixed records use the model field index. Internally tagged variants read
+Fixed records use the declared-order record index of `purrdf-lex`. Internally
+tagged variants read
 the tag first and declare only the fields of the selected variant. The
 compact writer borrows fields for projection packages, terms and visual
 exports. Dynamic metadata can still require a JSON subtree. The byte limit

@@ -64,7 +64,7 @@ impl HanCharacterIndex {
         config: &TextIndexConfig,
     ) -> Result<Self, TextError>
     where
-        D::ReadError: purrdf_hash::error::StructuredError,
+        D::ReadError: thin_rust_error::StructuredError,
     {
         Self::from_dataset_with_ranking(dataset, config, RankingProfile::single_field())
     }
@@ -79,7 +79,7 @@ impl HanCharacterIndex {
         ranking: RankingProfile,
     ) -> Result<Self, TextError>
     where
-        D::ReadError: purrdf_hash::error::StructuredError,
+        D::ReadError: thin_rust_error::StructuredError,
     {
         Ok(Self {
             index: Arc::new(TextIndex::from_dataset_with_ranking(

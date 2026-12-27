@@ -6,7 +6,6 @@
 use std::sync::Arc;
 
 use capnp::message::{Builder, HeapAllocator};
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_capnp::{
     GraphKind, Limits, Membership, OwnedPagePayload, PageCompletion, Unpacked, graph_items,
     results_capnp, write_graph_page,
@@ -14,6 +13,7 @@ use purrdf_capnp::{
 use purrdf_core::ir::{RdfDataset, RdfDatasetBuilder, TermRef};
 use purrdf_core::{RdfLiteral, datatype::XSD_INTEGER};
 use purrdf_testkit::bench::{Bench, bench_group, bench_main, black_box};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

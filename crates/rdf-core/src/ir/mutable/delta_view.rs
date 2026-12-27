@@ -24,8 +24,8 @@ pub enum DeltaViewId {
     Delta(TermId),
 }
 
-impl purrdf_hash::error::StructuredError for DeltaViewId {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DeltaViewId {
+    thin_rust_error::error_visit! {
         Base(id) => "delta-view-base-id" { "index" => Unsigned(id.index() as u128) },
         Delta(id) => "delta-view-added-id" { "index" => Unsigned(id.index() as u128) },
     }

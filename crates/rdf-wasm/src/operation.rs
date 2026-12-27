@@ -65,7 +65,7 @@ fn compact(value: &json::Value) -> Result<String, purrdf_lex::allocation::Storag
 
 /// Keep both record construction and compact serialization fallible.
 pub(crate) fn native_json(
-    record: &dyn purrdf_hash::error::StructuredError,
+    record: &dyn thin_rust_error::StructuredError,
 ) -> Result<String, purrdf_validate::native_error::InspectionError> {
     let value = purrdf_validate::native_error::to_json(record)?;
     Ok(compact(&value)?)
@@ -577,7 +577,7 @@ pub(crate) fn coded_error_with_cause(message: &str, code: &str, cause: Option<&s
 pub(crate) fn coded_native_error(
     message: &str,
     code: &str,
-    cause: &dyn purrdf_hash::error::StructuredError,
+    cause: &dyn thin_rust_error::StructuredError,
 ) -> JsValue {
     attach_native_fields(coded_error(message, code), cause)
 }
@@ -585,7 +585,7 @@ pub(crate) fn coded_native_error(
 /// Attach inspected fields while retaining the host's original diagnostic.
 pub(crate) fn attach_native_fields(
     error: JsValue,
-    cause: &dyn purrdf_hash::error::StructuredError,
+    cause: &dyn thin_rust_error::StructuredError,
 ) -> JsValue {
     use wasm_bindgen::JsCast;
     let fields = native_json(cause)
@@ -1363,8 +1363,8 @@ impl OperationInput<'_> {
     }
 }
 
-impl purrdf_hash::error::StructuredError for JobErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for JobErrorKind {
+    thin_rust_error::error_visit! {
         Error => "job-error" {},
         Cancelled => "job-cancelled" {},
         Deadline => "job-deadline" {},
@@ -1373,8 +1373,8 @@ impl purrdf_hash::error::StructuredError for JobErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for JobError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for JobError {
+    thin_rust_error::error_visit! {
         @record self {
             execution_receipt, canonicalization_json, native_canonical_cause,
             retained_native_diagnostic, kind, diagnostic, text, presentation
@@ -1382,20 +1382,20 @@ impl purrdf_hash::error::StructuredError for JobError {
             "kind" => Record(&self.kind),
             "diagnostic" => Cause(&*self.diagnostic),
             "retained_native_diagnostic" => Value(self.retained_native_diagnostic.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |cause| purrdf_hash::error::ErrorValue::Cause(cause),
+                thin_rust_error::ErrorValue::Absent,
+                |cause| thin_rust_error::ErrorValue::Cause(cause),
             )),
             "native_canonical_cause" => Value(self.native_canonical_cause.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |cause| purrdf_hash::error::ErrorValue::Cause(cause),
+                thin_rust_error::ErrorValue::Absent,
+                |cause| thin_rust_error::ErrorValue::Cause(cause),
             )),
             "execution_receipt" => Value(self.execution_receipt.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Text,
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Text,
             )),
             "canonicalization_json" => Value(self.canonicalization_json.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Text,
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Text,
             )),
         }
     }
@@ -1836,13 +1836,13 @@ mod tests {
         assert!(
             matches!(
                 seen.field("execution_receipt"),
-                purrdf_hash::error::ErrorValue::Text(receipt) if !receipt.is_empty()
+                thin_rust_error::ErrorValue::Text(receipt) if !receipt.is_empty()
             ),
             "a failed run carries the coordinates it executed under"
         );
         assert!(matches!(
             seen.field("native_canonical_cause"),
-            purrdf_hash::error::ErrorValue::Absent
+            thin_rust_error::ErrorValue::Absent
         ));
         assert_eq!(error.code(), "native-sparql-query-parse");
     }

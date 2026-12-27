@@ -190,7 +190,7 @@ impl std::error::Error for SkolemError {
     }
 }
 
-purrdf_lex::variant_from!(SkolemError {
+thin_rust_error::variant_from!(SkolemError {
     Storage(purrdf_lex::allocation::StorageError),
     Invalid(crate::RdfDiagnostic)
 });
@@ -945,20 +945,20 @@ pub fn deskolemize(dataset: &RdfDataset, authority: &str) -> Result<RdfDataset, 
     rebuild_dataset(dataset, &mut Deskolemizer { prefix, existing })
 }
 
-impl purrdf_hash::error::StructuredError for SkolemError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SkolemError {
+    thin_rust_error::error_visit! {
         Invalid(cause) => "skolem-invalid" { "cause" => Cause(cause) },
         Storage(cause) => "skolem-storage" { "cause" => Cause(cause) },
         InvalidAuthority { authority, reason } => "skolem-invalid-authority" {
             "authority" => Text(authority),
             "reason" => Code(reason),
         },
-        ReservedGenid { iri } => "skolem-reserved-genid" { "iri" => Iri(iri) },
+        ReservedGenid { iri } => "skolem-reserved-genid" { "iri" => Identifier(iri) },
         MalformedGenid { iri, reason } => "skolem-malformed-genid" {
-            "iri" => Iri(iri),
+            "iri" => Identifier(iri),
             "reason" => Code(reason),
         },
-        GenidInIriOnlyPosition { iri } => "skolem-genid-in-iri-only-position" { "iri" => Iri(iri) },
+        GenidInIriOnlyPosition { iri } => "skolem-genid-in-iri-only-position" { "iri" => Identifier(iri) },
         BlankCollision { label, scope } => "skolem-blank-collision" {
             "label" => Text(label),
             "scope" => Unsigned(u128::from(scope.ordinal())),

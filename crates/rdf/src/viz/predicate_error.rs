@@ -6,7 +6,7 @@
 use std::fmt;
 
 use purrdf_core::TermId;
-use purrdf_hash::error::StructuredError;
+use thin_rust_error::StructuredError;
 
 use super::term_key;
 use crate::{RdfDataset, TermRef, TermValue};
@@ -74,21 +74,21 @@ fn write_refusal(f: &mut fmt::Formatter<'_>, spelling: &str) -> fmt::Result {
 impl std::error::Error for VizPredicateError {}
 
 impl StructuredError for VizPredicateError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         DatasetAnnotation { predicate_id, actual } => "rdf-viz-annotation-predicate" {
             "predicate_index" => Unsigned(predicate_id.index() as u128),
-            "actual" => Term(actual),
+            "actual" => Record(actual),
         },
         DatasetQuad { predicate_id, actual } => "rdf-viz-quad-predicate" {
             "predicate_index" => Unsigned(predicate_id.index() as u128),
             "actual" => Record(actual),
         },
-        ExpectedIri { actual } => "rdf-viz-predicate-not-iri" { "actual" => Term(actual) },
+        ExpectedIri { actual } => "rdf-viz-predicate-not-iri" { "actual" => Record(actual) },
         ReifiesObjectNotTriple { actual } => "rdf-viz-reifies-object-not-triple" {
-            "actual" => Term(actual),
+            "actual" => Record(actual),
         },
         TripleAsOrdinaryTerm { actual } => "rdf-viz-triple-as-ordinary-term" {
-            "actual" => Term(actual),
+            "actual" => Record(actual),
         },
     }
 }
@@ -160,9 +160,9 @@ impl VizResolvedPredicate {
 }
 
 impl StructuredError for VizResolvedPredicate {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { actual, ids } => "rdf-viz-resolved-predicate" {
-            "actual" => Term(&self.actual), "ids" => Record(&self.ids),
+            "actual" => Record(&self.actual), "ids" => Record(&self.ids),
         }
     }
 }
@@ -179,7 +179,7 @@ enum NativeIds {
 }
 
 impl StructuredError for NativeIds {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Leaf => "rdf-viz-term-without-component-ids" {},
         Literal { datatype } => "rdf-viz-literal-native-ids" {
             "datatype_index" => Unsigned(datatype.index() as u128),

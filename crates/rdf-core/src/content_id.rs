@@ -84,8 +84,8 @@ pub struct ContentIdScheme {
     prefix: String,
 }
 
-impl purrdf_hash::error::StructuredError for ContentIdScheme {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContentIdScheme {
+    thin_rust_error::error_visit! {
         @record self { prefix } => "rdf-content-id-scheme" { "prefix" => Text(&self.prefix) }
     }
 }

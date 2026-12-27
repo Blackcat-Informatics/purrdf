@@ -7,8 +7,8 @@ use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::try_boxed;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 use crate::FastMap;
 use crate::v2::stored_reference::PayloadSpool;
@@ -179,7 +179,7 @@ impl std::error::Error for BlobArchiveError {
 }
 
 impl StructuredError for BlobArchiveError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Source(cause) => "gts-v2-blob-archive-source" { "cause" => Cause(cause) },
         Spool(cause) => "gts-v2-blob-archive-spool" { "cause" => Cause(cause) },
         Output(cause) => "gts-v2-blob-archive-output" { "cause" => Cause(cause) },

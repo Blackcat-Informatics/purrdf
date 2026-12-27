@@ -165,10 +165,10 @@ impl std::fmt::Display for LineError {
     }
 }
 
-purrdf_hash::error_sources!(LineError, patterns Self::Json { cause, .. } => cause);
+thin_rust_error::error_sources!(LineError, patterns Self::Json { cause, .. } => cause);
 
-impl purrdf_hash::error::StructuredError for LineError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LineError {
+    thin_rust_error::error_visit! {
         BlankLabel {line,label} => "hextuples-blank-label" {"line"=>Unsigned(u128::from(*line)),"label"=>Text(label)},
         Json { line, cause } => "hextuples-json" { "line" => Unsigned(u128::from(*line)), "cause" => Cause(cause) },
         ExpectedArray { line, kind } => "hextuples-expected-array" { "line" => Unsigned(u128::from(*line)), "kind" => Record(kind) },
@@ -601,7 +601,7 @@ mod tests {
         let attachments = purrdf_testkit::error_capture::Capture::read(&error).child("attachments");
         assert!(matches!(
             attachments.field("language_tag"),
-            purrdf_hash::error::ErrorValue::Text("toolongprimary")
+            thin_rust_error::ErrorValue::Text("toolongprimary")
         ));
         assert_eq!(
             attachments.child("native_cause").code,
@@ -615,7 +615,7 @@ mod tests {
             .child("native_cause");
         assert!(matches!(
             cause.field("label"),
-            purrdf_hash::error::ErrorValue::Text("has space")
+            thin_rust_error::ErrorValue::Text("has space")
         ));
     }
 
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(cause.code, "hextuples-json");
         assert!(matches!(
             cause.field("line"),
-            purrdf_hash::error::ErrorValue::Unsigned(2)
+            thin_rust_error::ErrorValue::Unsigned(2)
         ));
         assert_eq!(cause.child("cause").code, "json-document");
         assert!(

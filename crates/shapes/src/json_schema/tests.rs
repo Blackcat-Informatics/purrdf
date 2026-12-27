@@ -530,11 +530,11 @@ fn test_namespaces_unresolved_primary_prefix_is_err() {
     assert_eq!(captured.code, "namespace-invalid-iri");
     assert!(matches!(
         captured.field("input"),
-        purrdf_hash::error::ErrorValue::Text("ex:bad value")
+        thin_rust_error::ErrorValue::Text("ex:bad value")
     ));
     assert!(matches!(
         captured.field("expanded"),
-        purrdf_hash::error::ErrorValue::Text("https://example.org/bad value")
+        thin_rust_error::ErrorValue::Text("https://example.org/bad value")
     ));
     assert!(
         std::error::Error::source(&invalid)

@@ -11,7 +11,7 @@ use purrdf_sparql_eval::{NativeSparqlEngine, QueryGovernors, QueryOptions};
 use support::segmented::{CEILING, fixture, open_with_evidence};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn compare(found: &purrdf_sparql_eval::RetainedSparqlResult, expected: &SparqlResult) {
     match expected {
@@ -101,7 +101,7 @@ fn all_public_forms_and_routes_share_native_correlated_scopes_and_owned_outputs(
             .expect("independent resident production result");
         for route in 0..4 {
             let source = open_with_evidence(&image, CEILING, 2, 16_384);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let request = || SparqlRequest {
                 query,
                 base_iri: None,
@@ -158,7 +158,7 @@ fn all_public_forms_and_routes_share_native_correlated_scopes_and_owned_outputs(
             assert!(source.read_error().is_none());
             compare(&found, &expected);
             let original_live = source.evidence().live_bytes();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let retained = found.clone();
             drop(found);
             assert_eq!(
@@ -209,7 +209,7 @@ fn service_public_forms_direct_prepared_and_governed_price_the_real_native_produ
             .unwrap();
         for route in 0..4 {
             let source = open_with_evidence(&image, CEILING, 2, 16_384);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let request = || SparqlRequest {
                 query,
                 base_iri: None,
@@ -266,7 +266,7 @@ fn service_public_forms_direct_prepared_and_governed_price_the_real_native_produ
             assert!(source.read_error().is_none());
             compare(&result, &expected);
             let live = source.evidence().live_bytes();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let copy = result.clone();
             drop(result);
             assert_eq!(window.close().allocations, 0);
@@ -309,7 +309,7 @@ fn http_native_decode_and_blank_ingest_preserve_duplicates_and_physical_refusal_
     let source = open_with_evidence(&image, CEILING, 2, 16_384);
     let remote = HttpRemoteQuerySource::new(Native { refuse: false });
     let engine = NativeSparqlEngine::new();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = engine
         .query_fallible_view(
             &source,

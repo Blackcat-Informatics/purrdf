@@ -4,8 +4,8 @@
 //! Original identities and geometry at deterministic layout refusal.
 
 use super::{VizLayoutOptions, VizPoint, VizRect};
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use std::{fmt, num::TryFromIntError};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 /// The checked self-edge arithmetic operation that refused its original operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,18 +511,18 @@ impl std::error::Error for VizLayoutError {
 }
 
 impl StructuredError for VizRect {
-    purrdf_hash::error_visit! { @record self { x, y, width, height } => "rdf-viz-rectangle" {
+    thin_rust_error::error_visit! { @record self { x, y, width, height } => "rdf-viz-rectangle" {
         "x" => Signed(self.x.into()), "y" => Signed(self.y.into()),
         "width" => Signed(self.width.into()), "height" => Signed(self.height.into()),
     } }
 }
 impl StructuredError for VizPoint {
-    purrdf_hash::error_visit! { @record self { x, y } => "rdf-viz-point" {
+    thin_rust_error::error_visit! { @record self { x, y } => "rdf-viz-point" {
         "x" => Signed(self.x.into()), "y" => Signed(self.y.into()),
     } }
 }
 impl StructuredError for VizLayoutOptions {
-    purrdf_hash::error_visit! { @record self { margin, rank_spacing, node_spacing, component_spacing, component_wrap_width, crossing_sweeps, max_node_width } => "rdf-viz-layout-options" {
+    thin_rust_error::error_visit! { @record self { margin, rank_spacing, node_spacing, component_spacing, component_wrap_width, crossing_sweeps, max_node_width } => "rdf-viz-layout-options" {
         "margin" => Signed(self.margin.into()), "rank_spacing" => Signed(self.rank_spacing.into()),
         "node_spacing" => Signed(self.node_spacing.into()), "component_spacing" => Signed(self.component_spacing.into()),
         "component_wrap_width" => Signed(self.component_wrap_width.into()), "crossing_sweeps" => Unsigned(self.crossing_sweeps.into()),
@@ -531,7 +531,7 @@ impl StructuredError for VizLayoutOptions {
 }
 
 impl StructuredError for VizLayoutError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         MissingSceneNode { node } => "rdf-viz-layout-missing-scene-node" { "node" => Text(node) },
         MissingRank { node } => "rdf-viz-layout-missing-rank" { "node" => Text(node) },
         MissingWorkEndpoint { edge, source, target } => "rdf-viz-layout-missing-work-endpoint" { "edge" => Text(edge), "source" => Text(source), "target" => Text(target) },

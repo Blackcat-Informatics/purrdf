@@ -33,6 +33,19 @@ Project commitments:
 * **Subsume, extend, enhance.** If something we depend on is substandard or
   holds us back, take over its job, extend it, then improve it well past the
   original.
+* **Code with another home moves there.** Code whose home is another project
+  moves to that project, and PurRDF keeps no copy, shim or re-export of it.
+  PurRDF keeps a thin entry only where a user of an RDF 1.2 library expects
+  the function, such as SHACL and ShEx validation or RDF and RDFS entailment.
+  General-purpose parts get no entry: digests and ciphers, the argument
+  parser, the allocation probe, error inspection, the typed model, the
+  document crates for JSON, TOML, Org, Markdown and MIME, and Datalog. An
+  entry sits in a crate above the crates the other project builds on and is
+  published after that project, so no dependency cycle forms.
+* **Conversions are part of the RDF 1.2 base.** A caller of the RDF 1.2
+  functions can expect the conversion functions to be available from the same
+  base. The YAML source conversion is one of them: it stays in PurRDF with
+  every surface it has, whichever crate backs it.
 * **Low optionality, hard failures.** The build has no optional components,
   conditional imports or optional packages, and nothing swallows an error. Fail
   early with an actionable message. This is a rule about the build and its
@@ -201,19 +214,19 @@ holds the detail):
 | `purrdf-slice` | Slice catalog, artifacts, ownership analysis |
 | `purrdf-geo`, `purrdf-geo-kernel` | Geographic functions over an exact geometry and geodesy kernel |
 | `purrdf-text`, `purrdf-retrieval` | Full-text search with exact BM25; ranked retrieval plans and fusion |
-| `purrdf-json`, `purrdf-toml`, `purrdf-markdown`, `purrdf-org`, `purrdf-mime`, `purrdf-jsonschema`, `purrdf-glob` | Lossless document covers and validators, each under its shipped specification |
+| `purrdf-yaml`, `purrdf-jsonschema`, `purrdf-glob` | Lossless YAML documents and source conversion; JSON Schema validation; glob patterns |
+| `purrdf-layout` | Fixed-width state layouts: declarations, compiled images and their schema and physical identities |
 | `purrdf-validate` | The string boundary every language binding and host routes through |
-| `purrdf-hash` | The zero-dependency root: digests, the fixed-key table hasher, shared small kernels, error inspection |
-| `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, escapers, Unicode normalization |
+| `purrdf-hash` | The root of the crate graph: digests, the fixed-key table hasher, shared small kernels |
+| `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, JSON record codecs, escapers, Unicode normalization |
 | `purrdf-regex` | Unicode regular expressions, Boolean search, ordered captures and replacement |
 | `purrdf-iri`, `purrdf-xsd`, `purrdf-events`, `purrdf-cdt` | IRIs and W3C vocabulary terms; XSD values and exact arithmetic; the event protocol; composite datatypes |
 | `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519`, `purrdf-aes` | Native DEFLATE and gzip; Zstandard; Ed25519; AES-256-GCM and AES-256-GCM-SIV |
 | `purrdf-stack` | Remaining stack and running a computation on a stack of a stated size |
 | `purrdf-par` | Structured parallelism: the worker pool, fixed chunk plans, join and the ordered sort, with an inline path on wasm |
 | `purrdf-wasm` (`crates/rdf-wasm`), `purrdf-capi` (`crates/rdf-capi`), `bindings/python` | WebAssembly, C and Python bindings |
-| `purrdf-args` | The declarative argument parser the `purrdf` command is declared with |
 | `purrdf-cli` | The `purrdf` command |
-| `purrdf-testkit`, `purrdf-alloc-probe`, `purrdf-conformance-kit` | Published development libraries: goldens, properties, benches; allocation measurement; conformance grading |
+| `purrdf-testkit`, `purrdf-conformance-kit` | Published development libraries: goldens, properties, benches; conformance grading |
 | `purrdf-sparql-conformance`, `purrdf-shacl-conformance`, `purrdf-hash-conformance` | Conformance harnesses |
 | `helper-census`, `wasm-link`, `purrdf-bench`, `purrdf-envelope-probe` | Host tools: the structural census, the Cargo policy checks and the non-Rust ratchet, the wasm post-link step, the scale corpus, the hardware envelope |
 
@@ -251,9 +264,12 @@ replaced and refuses them on every edge.
 
   It runs in the commit hooks, in `make check` and in CI. The integration
   branch defaults to `origin/main`; `PURRDF_RATCHET_BASE` names another.
-* **Kernel ring-fence.** `purrdf-core` never depends on PyO3. `purrdf-hash`
-  has zero runtime dependencies. Each ring-fenced crate depends only on what
-  its `layers.toml` row lists (`make rdf-core-hygiene`,
+* **Kernel ring-fence.** `purrdf-core` never depends on PyO3. `purrdf-hash`,
+  the root, has no dependency outside first-party crates that themselves have
+  no dependency: it depends on `thin-rust-error` and on nothing else. Zero
+  dependencies exists so that no outside code comes in under the root crate, and
+  `thin-rust-error` is first-party code with no dependency of its own. Each
+  ring-fenced crate depends only on what its `layers.toml` row lists (`make rdf-core-hygiene`,
   `helper-census --cargo-policy layers ring-fence`).
 * **One home per job.** Call the home `helpers-ledger.toml` names; never write
   a second body. `helper-census --source-policy shared-helpers` fails on an unresolvable
@@ -354,7 +370,7 @@ PurRDF is a hot-path backbone over an immutable, value-interned dataset.
 
 * **Measure first.** A claimed improvement is shown against the same behavioral
   contract, on the shared harness (`purrdf_testkit::bench`,
-  `purrdf_alloc_probe`), by work counters, allocation counts, requested and
+  `thin_rust_alloc_probe`), by work counters, allocation counts, requested and
   retained bytes, with host and build conditions stated. Add or extend a bench
   when you claim a win. A single run must not get dearer for work that only
   pays back on a later one.
@@ -379,12 +395,12 @@ package/crate/binary identifiers are lowercase `purrdf`. See
 
 Tag-driven trusted publishing: `rust-v*` → crates.io (in dependency order),
 `py-v*` → PyPI (`purrdf`). See [`docs/RELEASE.md`](./docs/RELEASE.md). Version
-is single-sourced in `[workspace.package]`. Eleven members never reach
-crates.io: `purrdf-args`, `purrdf-capi`, `purrdf-sparql-conformance`,
+is single-sourced in `[workspace.package]`. Ten members never reach
+crates.io: `purrdf-capi`, `purrdf-sparql-conformance`,
 `purrdf-shacl-conformance`, `purrdf-hash-conformance`, `purrdf-cli`,
 `purrdf-envelope-probe`, `purrdf-bench`, `wasm-link`, `helper-census`, and
 `purrdf-python` (PyPI via maturin instead). The published development libraries
-`purrdf-alloc-probe`, `purrdf-testkit` and `purrdf-conformance-kit` keep explicit
+`purrdf-testkit` and `purrdf-conformance-kit` keep explicit
 versions and precede their consumers in publication order. Tagging and
 publishing are the owner's decision; an agent prepares, and does not tag.
 
@@ -418,10 +434,10 @@ before writing or reviewing Rust. Its core, as it applies here:
   `new()` with `purrdf_hash::default_from_new!` only when it must be `const`
   or differs. A constructor that is one conversion uses
   `purrdf_lex::constructors!`, a `From` that wraps a source into one variant
-  uses `purrdf_lex::variant_from!`, and an error that is one message uses
+  uses `thin_rust_error::variant_from!`, and an error that is one message uses
   `purrdf_lex::message_error!`.
 * **Errors are typed.** Keep semantic failure data in the error and keep the
-  native cause (`source`). Inspect through `purrdf_hash::error`
+  native cause (`source`). Inspect through `thin_rust_error`
   (`StructuredError`, `error_visit!`); render with `Display` only at the
   presentation boundary. Propagate with `?`. No `unwrap`, `expect` or panic for
   invalid input or resource exhaustion in production paths; an unavoidable

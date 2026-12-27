@@ -19,8 +19,8 @@ pub enum RifIriPhase {
     Reference,
 }
 
-impl purrdf_hash::error::StructuredError for RifIriPhase {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RifIriPhase {
+    thin_rust_error::error_visit! {
         CallerBase => "rif-iri-caller-base" {},
         ElementBase => "rif-iri-element-base" {},
         Reference => "rif-iri-reference" {},
@@ -50,8 +50,8 @@ pub enum RifComponent {
     ConstType,
 }
 
-impl purrdf_hash::error::StructuredError for RifComponent {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RifComponent {
+    thin_rust_error::error_visit! {
         ImportLocation => "rif-component-import-location" {},
         ForallFormula => "rif-component-forall-formula" {},
         ImpliesIf => "rif-component-implies-if" {},
@@ -211,15 +211,15 @@ pub enum RifXmlError {
     Variable(RifVariableError),
 }
 
-impl purrdf_hash::error::StructuredError for RifXmlError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RifXmlError {
+    thin_rust_error::error_visit! {
         Xml { cause, line, column } => "rif-xml-reader" {
             "cause" => Cause(cause), "line" => Unsigned(*line as u128),
             "column" => Unsigned(*column as u128),
         },
         Iri { phase, reference, base, cause } => "rif-xml-iri" {
-            "phase" => Record(phase), "reference" => Iri(reference),
-            "base" => Value(base.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, |base| purrdf_hash::error::ErrorValue::Record(base))),
+            "phase" => Record(phase), "reference" => Identifier(reference),
+            "base" => Value(base.as_deref().map_or(thin_rust_error::ErrorValue::Absent, |base| thin_rust_error::ErrorValue::Record(base))),
             "cause" => Cause(cause),
         },
         ExternalDeclarations => "rif-xml-external-declarations" {},
@@ -243,22 +243,22 @@ impl purrdf_hash::error::StructuredError for RifXmlError {
         },
         Namespace { element, actual } => "rif-xml-namespace" {
             "element" => Text(element),
-            "actual" => Value(actual.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Iri)),
+            "actual" => Value(actual.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Identifier)),
         },
         LocalConstant { datatype, value } => "rif-xml-local-constant" {
-            "datatype" => Iri(datatype), "value" => Text(value),
+            "datatype" => Identifier(datatype), "value" => Text(value),
         },
         UnsupportedConstant { datatype, value } => "rif-xml-unsupported-constant" {
-            "datatype" => Iri(datatype), "value" => Text(value),
+            "datatype" => Identifier(datatype), "value" => Text(value),
         },
         InvalidConstant { datatype, value, cause } => "rif-xml-invalid-constant" {
-            "datatype" => Iri(datatype), "value" => Text(value), "cause" => Cause(cause),
+            "datatype" => Identifier(datatype), "value" => Text(value), "cause" => Cause(cause),
         },
         InvalidLanguageConstant { value, cause } => "rif-xml-invalid-language-constant" {
             "value" => Text(value), "cause" => Cause(cause),
         },
         InvalidTokenConstant { datatype, value } => "rif-xml-invalid-token-constant" {
-            "datatype" => Iri(datatype), "value" => Text(value),
+            "datatype" => Identifier(datatype), "value" => Text(value),
         },
         PlainLiteralSeparator { value } => "rif-xml-plain-literal-separator" {
             "value" => Text(value),
@@ -270,7 +270,7 @@ impl purrdf_hash::error::StructuredError for RifXmlError {
     }
 }
 
-purrdf_lex::variant_from!(RifXmlError { Variable(RifVariableError), Missing(RifComponent) });
+thin_rust_error::variant_from!(RifXmlError { Variable(RifVariableError), Missing(RifComponent) });
 
 impl core::fmt::Display for RifXmlError {
     fn fmt(&self, output: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

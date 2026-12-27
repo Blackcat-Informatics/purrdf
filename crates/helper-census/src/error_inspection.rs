@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! The error-inspection gate pairs shipping `std::error::Error` declarations
-//! with `purrdf_hash::error::StructuredError` declarations for the same target.
+//! with `thin_rust_error::StructuredError` declarations for the same target.
 //!
 //! The scan reads shipping library, binary and build-script source reached
 //! through `mod` declarations, counting each source location once across Cargo
@@ -40,7 +40,6 @@ const TOOLING: &[&str] = &[
     "helper-census",
     "wasm-link",
     "purrdf-testkit",
-    "purrdf-alloc-probe",
     "purrdf-conformance-kit",
     "purrdf-bench",
     "purrdf-envelope-probe",
@@ -501,7 +500,7 @@ pub(crate) fn run(root: &Path) -> Result<std::process::ExitCode, String> {
         return Ok(std::process::ExitCode::SUCCESS);
     }
     Err(format!(
-        "{} problem(s):\n  {}\nImplement purrdf_hash::error::StructuredError for the type (error_visit!), or fix {EXEMPT}.",
+        "{} problem(s):\n  {}\nImplement thin_rust_error::StructuredError for the type (error_visit!), or fix {EXEMPT}.",
         problems.len(),
         problems.join("\n  ")
     ))
@@ -531,7 +530,7 @@ mod tests {
 
     const NONE: [String; 0] = [];
 
-    const INSPECTED: &str = "pub struct Known;\nimpl std::error::Error for Known {}\nimpl purrdf_hash::error::StructuredError for Known {}\n";
+    const INSPECTED: &str = "pub struct Known;\nimpl std::error::Error for Known {}\nimpl thin_rust_error::StructuredError for Known {}\n";
 
     /// A plain error and a macro-declared error without inspection are refused,
     /// while the same shapes with an implementation pass.
@@ -552,9 +551,9 @@ mod tests {
     /// names, and only for those.
     #[test]
     fn an_inspector_macro_covers_the_types_it_is_invoked_for() {
-        let covered = "macro_rules! inspect { ($t:ty) => { impl purrdf_hash::error::StructuredError for $t {} }; }\npub struct One;\nimpl std::error::Error for One {}\ninspect!(One);\n";
+        let covered = "macro_rules! inspect { ($t:ty) => { impl thin_rust_error::StructuredError for $t {} }; }\npub struct One;\nimpl std::error::Error for One {}\ninspect!(One);\n";
         assert_eq!(problems(covered, ""), NONE);
-        let other = "macro_rules! inspect { ($t:ty, $unused:ty) => { impl purrdf_hash::error::StructuredError for $t {} }; }\npub struct One;\nimpl std::error::Error for One {}\npub struct Two;\nimpl std::error::Error for Two {}\ninspect!(One, Two);\n";
+        let other = "macro_rules! inspect { ($t:ty, $unused:ty) => { impl thin_rust_error::StructuredError for $t {} }; }\npub struct One;\nimpl std::error::Error for One {}\npub struct Two;\nimpl std::error::Error for Two {}\ninspect!(One, Two);\n";
         let found = problems(other, "");
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("alpha::Two"));
@@ -740,7 +739,7 @@ mod tests {
     #[test]
     fn a_module_file_reached_from_two_roots_counts_once() {
         let mut tree = tree(
-            "mod shared;\nimpl purrdf_hash::error::StructuredError for shared::Shared {}\n",
+            "mod shared;\nimpl thin_rust_error::StructuredError for shared::Shared {}\n",
             "",
         );
         tree.files.insert(

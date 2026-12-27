@@ -48,15 +48,15 @@ pub enum GradeError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for GradeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GradeError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "grading-storage" { "cause" => Cause(cause) },
         Malformed(message) => "grading-malformed" { "message" => Text(message) },
         Mismatch(message) => "grading-mismatch" { "message" => Text(message) },
         Canonicalization(cause) => "grading-canonicalization" { "cause" => Cause(cause) },
         ProjectionLimit(message) => "grading-projection-limit" { "message" => Text(message) },
         DuplicateAssertion { subject, case } => "grading-duplicate-assertion" {
-            "subject" => Iri(subject), "case" => Iri(case),
+            "subject" => Identifier(subject), "case" => Identifier(case),
         },
     }
 }
@@ -82,9 +82,9 @@ impl fmt::Display for GradeError {
     }
 }
 
-purrdf_hash::error_sources!(GradeError, Storage, Canonicalization);
+thin_rust_error::error_sources!(GradeError, Storage, Canonicalization);
 
-purrdf_lex::variant_from!(GradeError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(GradeError { Storage(purrdf_lex::allocation::StorageError) });
 
 impl From<purrdf_core::RdfDiagnostic> for GradeError {
     fn from(error: purrdf_core::RdfDiagnostic) -> Self {

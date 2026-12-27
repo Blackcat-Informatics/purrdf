@@ -17,8 +17,8 @@ macro_rules! rules {
             }
         }
         impl std::error::Error for OpenPgpRule {}
-        impl purrdf_hash::error::StructuredError for OpenPgpRule {
-            purrdf_hash::error_visit! { $($variant => $code {}),+ }
+        impl thin_rust_error::StructuredError for OpenPgpRule {
+            thin_rust_error::error_visit! { $($variant => $code {}),+ }
         }
     };
 }
@@ -141,12 +141,12 @@ impl PartialEq for OpenPgpError {
 impl Eq for OpenPgpError {}
 purrdf_lex::error_source!(OpenPgpError { Rule });
 
-impl purrdf_hash::error::StructuredError for OpenPgpError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OpenPgpError {
+    thin_rust_error::error_visit! {
         Rule(rule) => "gts-openpgp-rule" { "rule" => Cause(rule) },
         PublicHeader { actual, version } => "gts-openpgp-public-header" {
             "actual" => ByteCount(*actual as u128),
-            "version" => Value(version.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
+            "version" => Value(version.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
             "expected_version" => Unsigned(4), "minimum_bytes" => ByteCount(6),
         },
         Algorithm { actual } => "gts-openpgp-algorithm" { "actual" => Unsigned(u128::from(*actual)), "expected" => Unsigned(u128::from(super::ED25519_ALGO)) },

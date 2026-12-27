@@ -864,6 +864,15 @@ impl Workspace {
         self.resolve(&absolute)
     }
 
+    /// Whether some first-party `use` names the absolute `path` of another
+    /// package. The compiler resolves that `use`, so the item exists.
+    pub(crate) fn imports_external(&self, path: &str) -> bool {
+        self.imports.values().any(|import| {
+            self.absolutise(&import.module, &import.target)
+                .is_some_and(|target| target == path)
+        })
+    }
+
     /// Resolve an error type or argument, following plain type aliases.
     pub(crate) fn resolve_error_path(&self, module: &str, written: &[String]) -> Option<String> {
         let mut resolved = self.error_path_binding(module, written)?;

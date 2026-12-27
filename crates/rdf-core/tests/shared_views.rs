@@ -603,7 +603,7 @@ fn mutable_freeze_obeys_caller_limits_and_preserves_the_effective_rdf() {
         let cause = purrdf_testkit::error_capture::Capture::read(&refused)
             .child("attachments")
             .child("native_cause");
-        use purrdf_hash::error::ErrorValue;
+        use thin_rust_error::ErrorValue;
         assert!(matches!(cause.field("dimension"), ErrorValue::Text(value) if value == name));
         match (cause.field("actual"), cause.field("limit")) {
             (ErrorValue::ByteCount(actual), ErrorValue::ByteCount(limit))

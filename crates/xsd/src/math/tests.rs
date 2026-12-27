@@ -205,7 +205,7 @@ fn directed_decimal_interval_rounding_preserves_signs_exact_boundaries_and_ties(
                 (Int::from_i128(lower), Int::from_i128(upper)),
             );
         }
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let refused = interval.round_decimal_with(u32::MAX, Up, &mut math);
         let measured = window.close();
         assert_eq!(refused, Err(MathError::WorkspaceExhausted));
@@ -446,7 +446,8 @@ fn outward_binary64_conversion_keeps_extremes_and_subnormal_bits_exact() {
 }
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 fn fast_contains_fixed(fast: FloatInterval, exact: &FixedInterval, math: &mut CoordinateMath) {
     let lower = FixedInterval::from_binary64(fast.lower(), math).expect("fast lower bits");
@@ -611,7 +612,7 @@ fn prepared_fast_inner_kernels_allocate_nothing_and_tables_share_across_workers(
         .expect("install immutable coefficients");
     let chunk = worker.enter_chunk().expect("validated chunk");
     let source = FloatInterval::point(0.7).expect("finite source");
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for _ in 0..4096 {
         std::hint::black_box(source.sin_cos(&mut worker, &chunk).expect("fast trig"));
         std::hint::black_box(source.atan(&mut worker, &chunk).expect("fast atan"));
@@ -784,10 +785,10 @@ fn interval_extrema_preserve_signed_boxes_and_admitted_detached_inputs() {
     );
     math.set_limb_scratch(crate::integer::LimbScratch::new(16, 32).unwrap())
         .unwrap();
-    let control = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let control = thin_rust_alloc_probe::CurrentThreadWindow::open();
     std::hint::black_box(Vec::<u8>::with_capacity(512));
     assert_eq!(control.close().allocations, 1);
-    let measured = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let measured = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let minimum = left.minimum(&right, &mut math).unwrap();
     let maximum = left.maximum(&right, &mut math).unwrap();
     assert_eq!(measured.close().allocations, 0);
@@ -862,10 +863,10 @@ fn high_precision_scoped_arithmetic_reuses_its_admitted_scale_storage() {
     math.set_limb_scratch(scratch).unwrap();
     let argument = rational(1, 3, &mut math);
     argument.sin_cos(&mut math).unwrap();
-    let instrument = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let instrument = thin_rust_alloc_probe::CurrentThreadWindow::open();
     std::hint::black_box(Vec::<u8>::with_capacity(512));
     assert_eq!(instrument.close().allocations, 1);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for _ in 0..8 {
         std::hint::black_box(argument.sin_cos(&mut math).unwrap());
     }
@@ -915,7 +916,7 @@ fn dyadic_powers_use_exact_grid_endpoints_and_refuse_growth_before_allocation() 
             assert_eq!(value.upper(), &exact);
         }
     }
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let refused = FixedInterval::power_of_two(i32::MIN, &mut math);
     let measured = window.close();
     assert_eq!(refused, Err(MathError::WorkspaceExhausted));
@@ -930,7 +931,7 @@ fn borrowed_arena_context_construction_allocates_no_integer_temporary() {
         ..MathLimits::DEFAULT
     };
     let expected = Int::from_i128(1).mul_pow2(448);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for _ in 0..16 {
         let math = CoordinateMath::new_with_borrowed_limb_scratch(limits, scratch.clone()).unwrap();
         assert_eq!(math.scale, expected);

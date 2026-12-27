@@ -182,7 +182,7 @@ pub enum Error {
     Write(io::Error),
 }
 
-purrdf_lex::variant_from! { Error { Read(ReadError), Allocation(TryReserveError), Write(io::Error) } }
+thin_rust_error::variant_from! { Error { Read(ReadError), Allocation(TryReserveError), Write(io::Error) } }
 purrdf_lex::error_source!(Error {
     Read,
     Allocation,
@@ -208,8 +208,8 @@ impl fmt::Display for Error {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Read(error) => "gts-v2-file-proof-read" { "cause" => Cause(error) },
         Allocation(error) => "gts-v2-file-proof-allocation" { "cause" => Cause(error) },
         SourceUnavailable => "gts-v2-file-proof-source-unavailable" {},

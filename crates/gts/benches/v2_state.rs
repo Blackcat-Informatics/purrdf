@@ -6,7 +6,6 @@
 //! The direct edit omits integrity and recovery. The immutable append
 //! receives an already verified image and manifest.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::{
     Binding, RdfFold, ReadGraph, ReadLimits, ReferenceFold, Referent, ResolvedLeaf, SegmentWriter,
     Term, ValueName,
@@ -22,6 +21,7 @@ use purrdf_lex::cbor::{
 };
 use purrdf_testkit::bench::{Bench, BenchmarkId, bench_group, bench_main, black_box};
 use std::io;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

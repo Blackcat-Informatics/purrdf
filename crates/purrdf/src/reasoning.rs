@@ -163,11 +163,9 @@ pub enum ReasoningError<E = std::convert::Infallible> {
     Materialization(purrdf_rdf::DatasetMaterializationError<E>),
 }
 
-impl<E: purrdf_lex::error::StructuredError> purrdf_lex::error::StructuredError
-    for ReasoningError<E>
-{
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_lex::error::ErrorVisitor<'error>) {
-        use purrdf_lex::error::{ErrorValue, StructuredError};
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for ReasoningError<E> {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, StructuredError};
         let (code, cause): (&'static str, &dyn StructuredError) = match self {
             Self::Query(cause) => ("reasoning-query", cause),
             Self::Entailment(cause) => ("reasoning-entailment", cause),
@@ -217,7 +215,7 @@ impl ReasoningError {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> ReasoningError<E> {
+thin_rust_error::variant_from!(impl<E> ReasoningError<E> {
     Query(RdfDiagnostic),
     Entailment(EntailError<E>),
     Materialization(purrdf_rdf::DatasetMaterializationError<E>),

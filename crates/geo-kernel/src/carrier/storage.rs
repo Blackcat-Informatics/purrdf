@@ -374,7 +374,7 @@ mod tests {
         let empty = owned_coordinates_storage([], &mut context, &mut progress).unwrap();
         assert_eq!(empty.bytes(), 0);
         assert_eq!(empty.coordinates(), 0);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let storage = owned_coordinates_storage(&coordinates, &mut context, &mut progress).unwrap();
         let allocations = window.close();
         assert_eq!(storage.bytes(), 2 * bytes);

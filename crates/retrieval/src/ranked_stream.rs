@@ -428,15 +428,15 @@ impl RowBlock {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RowBlock {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RowBlock {
+    thin_rust_error::error_visit! {
         Undeclared => "retrieval-row-block-undeclared" {},
         Declared(tag) => "retrieval-row-block-declared" { "tag" => Record(tag) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for StreamContract {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StreamContract {
+    thin_rust_error::error_visit! {
         @record self { rank_law, duplicates, fidelity, domains, exclusion } => "retrieval-stream-contract" {
             "rank_law" => Text(self.rank_law.as_str()),
             "duplicates" => Record(&self.duplicates),
@@ -655,8 +655,8 @@ pub enum ProducerReceipt {
     TermsRejected,
 }
 
-impl purrdf_hash::error::StructuredError for ProducerReceipt {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProducerReceipt {
+    thin_rust_error::error_visit! {
         Exhausted { rows_emitted } => "retrieval-receipt-exhausted" { "rows_emitted" => Unsigned(u128::from(*rows_emitted)) },
         DepthReached { rank } => "retrieval-receipt-depth-reached" { "rank" => Unsigned(u128::from(*rank)) },
         RowBoundReached { rank } => "retrieval-receipt-row-bound-reached" { "rank" => Unsigned(u128::from(*rank)) },
@@ -760,15 +760,15 @@ impl std::fmt::Display for ProducerReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProducerReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProducerReason {
+    thin_rust_error::error_visit! {
         @record self {text,cause} => "retrieval-producer-reason" {
-            "text" => Value(if self.cause.is_some(){purrdf_hash::error::ErrorValue::Text(&self.text)}else{purrdf_hash::error::ErrorValue::Message(&self.text)}),
+            "text" => Value(if self.cause.is_some(){thin_rust_error::ErrorValue::Text(&self.text)}else{thin_rust_error::ErrorValue::Message(&self.text)}),
             "cause" => Value(match &self.cause {
-                Some(ProducerCause::Evaluation(cause))=> purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
-                Some(ProducerCause::Lookup(cause))=>purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
-                Some(ProducerCause::Protocol(cause))=> purrdf_hash::error::ErrorValue::Cause(cause.as_ref()),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(ProducerCause::Evaluation(cause))=> thin_rust_error::ErrorValue::Cause(cause.as_ref()),
+                Some(ProducerCause::Lookup(cause))=>thin_rust_error::ErrorValue::Cause(cause.as_ref()),
+                Some(ProducerCause::Protocol(cause))=> thin_rust_error::ErrorValue::Cause(cause.as_ref()),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
         }
     }
@@ -808,10 +808,10 @@ impl std::fmt::Display for StreamFailure {
     }
 }
 
-purrdf_hash::error_sources!(StreamFailure, patterns Self::Invocation(cause) => cause, Self::Execution(cause) => cause.as_ref());
+thin_rust_error::error_sources!(StreamFailure, patterns Self::Invocation(cause) => cause, Self::Execution(cause) => cause.as_ref());
 
-impl purrdf_hash::error::StructuredError for StreamFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StreamFailure {
+    thin_rust_error::error_visit! {
         Message(text) => "ranked-stream-message" { "message" => Message(text) },
         Invocation(cause) => "ranked-stream-invocation" { "cause" => Cause(cause) },
         Execution(cause) => "ranked-stream-execution" { "cause" => Cause(cause.as_ref()) },
@@ -1305,28 +1305,28 @@ pub enum ProtocolError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ProtocolError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProtocolError {
+    thin_rust_error::error_visit! {
         NativeFailure(cause) => "ranked-stream-native-failure" { "cause" => Cause(cause) },
         Ordering(cause) => "ranked-stream-ordering" { "cause" => Cause(cause) },
         OutOfOrderRanks { expected, got } => "ranked-stream-out-of-order-ranks" { "expected" => Unsigned(u128::from(*expected)), "got" => Unsigned(u128::from(*got)) },
         NonContiguousRanks { gap } => "ranked-stream-non-contiguous-ranks" { "gap" => Unsigned(u128::from(*gap)) },
-        DuplicateItem { item, stratum } => "ranked-stream-duplicate-item" { "item" => Text(item), "stratum" => Iri(stratum) },
-        OutsideDeclaredDomain { item, stratum, named_by } => "ranked-stream-outside-domain" { "item" => Text(item), "stratum" => Iri(stratum), "named_by" => Iri(named_by) },
-        UnbackedDomainDeclaration { stratum, declared, rank } => "ranked-stream-unbacked-domain" { "stratum" => Iri(stratum), "declared" => List(declared.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))), "rank" => Unsigned(u128::from(*rank)) },
-        BlockOutsideDeclaredDomain { item, stratum, block, declared } => "ranked-stream-block-outside-domain" { "item" => Text(item), "stratum" => Iri(stratum), "block" => Text(block), "declared" => List(declared.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))) },
-        CandidateInTwoBlocks { item, stratum, block, named_by, named_by_block } => "ranked-stream-candidate-in-two-blocks" { "item" => Text(item), "stratum" => Iri(stratum), "block" => Text(block), "named_by" => Iri(named_by), "named_by_block" => Text(named_by_block) },
+        DuplicateItem { item, stratum } => "ranked-stream-duplicate-item" { "item" => Text(item), "stratum" => Identifier(stratum) },
+        OutsideDeclaredDomain { item, stratum, named_by } => "ranked-stream-outside-domain" { "item" => Text(item), "stratum" => Identifier(stratum), "named_by" => Identifier(named_by) },
+        UnbackedDomainDeclaration { stratum, declared, rank } => "ranked-stream-unbacked-domain" { "stratum" => Identifier(stratum), "declared" => List(declared.iter().map(|value| thin_rust_error::ErrorValue::Text(value))), "rank" => Unsigned(u128::from(*rank)) },
+        BlockOutsideDeclaredDomain { item, stratum, block, declared } => "ranked-stream-block-outside-domain" { "item" => Text(item), "stratum" => Identifier(stratum), "block" => Text(block), "declared" => List(declared.iter().map(|value| thin_rust_error::ErrorValue::Text(value))) },
+        CandidateInTwoBlocks { item, stratum, block, named_by, named_by_block } => "ranked-stream-candidate-in-two-blocks" { "item" => Text(item), "stratum" => Identifier(stratum), "block" => Text(block), "named_by" => Identifier(named_by), "named_by_block" => Text(named_by_block) },
         ContributionMismatch { expected, got } => "ranked-stream-contribution-mismatch" { "expected" => Record(expected), "got" => Record(got) },
         ForgedReceipt { declared, actual } => "ranked-stream-forged-receipt" { "declared" => Unsigned(u128::from(*declared)), "actual" => Unsigned(u128::from(*actual)) },
         ErrorAfterRows { rows_before } => "ranked-stream-error-after-rows" { "rows_before" => Unsigned(u128::from(*rows_before)) },
         NeverEndingSource => "ranked-stream-never-ending-source" {},
         UncomputableContribution { rank, reason } => "ranked-stream-uncomputable-contribution" { "rank" => Unsigned(u128::from(*rank)), "reason" => Text(reason) },
-        ExclusionContradicted { item, stratum } => "ranked-stream-exclusion-contradicted" { "item" => Text(item), "stratum" => Iri(stratum) },
-        ExclusionLookupFailed { stratum, reason } => "ranked-stream-exclusion-lookup-failed" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
+        ExclusionContradicted { item, stratum } => "ranked-stream-exclusion-contradicted" { "item" => Text(item), "stratum" => Identifier(stratum) },
+        ExclusionLookupFailed { stratum, reason } => "ranked-stream-exclusion-lookup-failed" { "stratum" => Identifier(stratum), "reason" => Cause(reason) },
         ExclusionUnavailable => "ranked-stream-exclusion-unavailable" {},
-        ReadFailed { stratum, rows_before, reason } => "ranked-stream-read-failed" { "stratum" => Iri(stratum), "rows_before" => Unsigned(u128::from(*rows_before)), "reason" => Cause(reason) },
-        AttestationMoved { stratum, reason } => "ranked-stream-attestation-moved" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
-        ExclusionAttestationMoved { stratum, reason } => "ranked-stream-exclusion-attestation-moved" { "stratum" => Iri(stratum), "reason" => Cause(reason) },
+        ReadFailed { stratum, rows_before, reason } => "ranked-stream-read-failed" { "stratum" => Identifier(stratum), "rows_before" => Unsigned(u128::from(*rows_before)), "reason" => Cause(reason) },
+        AttestationMoved { stratum, reason } => "ranked-stream-attestation-moved" { "stratum" => Identifier(stratum), "reason" => Cause(reason) },
+        ExclusionAttestationMoved { stratum, reason } => "ranked-stream-exclusion-attestation-moved" { "stratum" => Identifier(stratum), "reason" => Cause(reason) },
     }
 }
 

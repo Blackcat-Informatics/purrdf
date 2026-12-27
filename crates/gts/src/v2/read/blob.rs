@@ -286,12 +286,12 @@ impl UnitUsage {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RebuildResult {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RebuildResult {
+    thin_rust_error::error_visit! {
         @record self { offset, member, name, state, is_value, has_all_units } => "gts-v2-rebuild-result" {
             "offset" => ByteCount(self.offset as u128),
-            "member" => Value(self.member.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |member| purrdf_hash::error::ErrorValue::Unsigned(member as u128))),
+            "member" => Value(self.member.map_or(thin_rust_error::ErrorValue::Absent,
+                |member| thin_rust_error::ErrorValue::Unsigned(member as u128))),
             "name" => Record(&self.name),
             "state" => Record(&self.state),
             "is_value" => Boolean(self.is_value),
@@ -300,8 +300,8 @@ impl purrdf_hash::error::StructuredError for RebuildResult {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RebuildState {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RebuildState {
+    thin_rust_error::error_visit! {
         Verified => "gts-v2-rebuild-verified" {},
         MissingUnit => "gts-v2-rebuild-missing-unit" {},
         BlobLength => "gts-v2-rebuild-blob-length" {},

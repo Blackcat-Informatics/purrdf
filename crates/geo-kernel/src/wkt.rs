@@ -1377,7 +1377,7 @@ mod tests {
     fn public_parser_refuses_extreme_exponents_before_integer_allocation() {
         let default = crs();
         for text in ["POINT(1e100000 0)", "POINT(1e-100000 0)"] {
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = parse(text, &default);
             let allocations = window.close();
             assert!(matches!(result, Err(GeoError::WorkExhausted { .. })));
@@ -1543,8 +1543,8 @@ mod tests {
 
     #[test]
     fn native_wkt_grammar_fields_survive_input_destruction_for_every_reason() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let default_crs = crs();
         for (text, code, position) in [
@@ -1635,8 +1635,8 @@ mod tests {
 
     #[test]
     fn native_wkt_preview_and_inherited_ordinate_context_keep_original_utf8_and_dimension() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let input = "🙂".repeat(17);
         let preview = "🙂".repeat(16);
@@ -1690,7 +1690,7 @@ mod tests {
         );
         let mut cursor = super::Cursor::new("A");
         cursor.admission = Some(&admission);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = super::read_ordinate(&mut cursor, CoordDim::Xyz, 3).unwrap_err();
         let allocations = window.close();
         let GeoError::WktSyntax(cause) = error else {
@@ -1710,8 +1710,8 @@ mod tests {
 
     #[test]
     fn invalid_prefix_retains_its_original_opening_offset_and_native_iri_cause() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let input = " \t <https://example.org/%Q0> POINT(1 2)".to_owned();
         let error = read(&input).unwrap_err();
@@ -1727,7 +1727,7 @@ mod tests {
         let cause = fields.child("cause");
         assert!(matches!(
             cause.field("iri"),
-            ErrorValue::Iri("https://example.org/%Q0")
+            ErrorValue::Identifier("https://example.org/%Q0")
         ));
         assert_eq!(cause.child("cause").code, "iri-bad-percent-encoding");
         assert!(clone.is_expression_error());

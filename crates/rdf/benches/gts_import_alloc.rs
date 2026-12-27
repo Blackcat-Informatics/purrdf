@@ -18,7 +18,7 @@
 //!
 //! Run with cargo bench -p purrdf-rdf --bench gts_import_alloc.
 
-use purrdf_alloc_probe::CountingAllocator;
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[path = "../tests/support/gts_import.rs"]
 mod fixture;

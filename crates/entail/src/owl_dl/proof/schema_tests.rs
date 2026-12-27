@@ -6,8 +6,8 @@
 use super::*;
 use crate::reasoner::schema_tests::{Fixture, shared_schema};
 use crate::reasoner::{Reasoner, Verdict};
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_iri::vocab::rdfs;
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 /// Build a derived cardinality clash together with its owning prepared context.
 fn derived() -> (DlProof, DlProofContext<'static>) {

@@ -23,11 +23,11 @@ pub enum UnsupportedRefusal {
     NonTerminatingDecimal(crate::context::Retained<crate::Rat>),
 }
 
-impl purrdf_hash::error::StructuredError for UnsupportedRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnsupportedRefusal {
+    thin_rust_error::error_visit! {
         Message(message) => "geo-unsupported-message" { "message" => Message(message) },
         Datatype { datatype, term } => "geo-unsupported-datatype" {
-            "datatype" => Iri(datatype), "term" => Code(term.local_name())
+            "datatype" => Identifier(datatype), "term" => Code(term.local_name())
         },
         Scalar(cause) => "geo-unsupported-scalar" { "cause" => Cause(cause) },
         NonTerminatingDecimal(value) => "geo-nonterminating-decimal" { "value" => Record(value) },

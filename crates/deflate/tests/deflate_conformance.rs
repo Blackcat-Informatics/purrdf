@@ -680,11 +680,11 @@ fn bad_crc_refused_in_first_and_second_member() {
         .read_to_end(&mut Vec::new())
         .expect_err("streamed CRC failure");
     assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
-    let failure = purrdf_hash::error::IoFailure::from(io);
+    let failure = thin_rust_error::IoFailure::from(io);
     let record = purrdf_testkit::error_capture::Capture::read(&failure);
     assert!(matches!(
         record.field("message"),
-        purrdf_hash::error::ErrorValue::Absent
+        thin_rust_error::ErrorValue::Absent
     ));
     let bridge = record.child("cause");
     assert_eq!(bridge.code, "std-io-native-cause");
@@ -692,14 +692,14 @@ fn bad_crc_refused_in_first_and_second_member() {
     assert_eq!(cause.code, "gzip-crc-mismatch");
     assert!(matches!(
         cause.field("member"),
-        purrdf_hash::error::ErrorValue::Unsigned(0)
+        thin_rust_error::ErrorValue::Unsigned(0)
     ));
     let computed = Crc32::checksum(b"first member");
     assert!(
-        matches!(cause.field("computed"), purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(computed))
+        matches!(cause.field("computed"), thin_rust_error::ErrorValue::Unsigned(value) if value == u128::from(computed))
     );
     assert!(
-        matches!(cause.field("stored"), purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(computed ^ 1))
+        matches!(cause.field("stored"), thin_rust_error::ErrorValue::Unsigned(value) if value == u128::from(computed ^ 1))
     );
     assert!(
         failure
@@ -1189,12 +1189,12 @@ fn decompressed_limit_refuses_bomb() {
         .read_to_end(&mut Vec::new())
         .expect_err("bomb");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    let failure = purrdf_hash::error::IoFailure::from(err);
+    let failure = thin_rust_error::IoFailure::from(err);
     let record = purrdf_testkit::error_capture::Capture::read(&failure);
     let cause = record.child("cause").child("cause");
     assert_eq!(cause.code, "deflate-limit-exceeded");
     assert!(
-        matches!(cause.field("limit"), purrdf_hash::error::ErrorValue::ByteCount(value) if value == u128::from(limit))
+        matches!(cause.field("limit"), thin_rust_error::ErrorValue::ByteCount(value) if value == u128::from(limit))
     );
     // One byte under the true size refuses; the true size is accepted.
     let small = gzip::compress(&vec![0u8; 100_000], Level::DEFAULT);

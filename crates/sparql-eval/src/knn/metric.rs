@@ -98,8 +98,8 @@ pub enum Kernel {
     SquaredEuclidean,
 }
 
-impl purrdf_hash::error::StructuredError for Kernel {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Kernel {
+    thin_rust_error::error_visit! {
         Cosine => "knn-kernel-cosine" {},
         NegativeDot => "knn-kernel-negative-dot" {},
         SquaredEuclidean => "knn-kernel-squared-euclidean" {},
@@ -657,7 +657,7 @@ mod tests {
         let fields = purrdf_testkit::error_capture::Capture::read(&cause);
         assert_eq!(fields.code, "distance-non-finite");
         assert!(
-            matches!(fields.field("value"), purrdf_hash::error::ErrorValue::Float64Bits(bits)
+            matches!(fields.field("value"), thin_rust_error::ErrorValue::Float64Bits(bits)
             if bits == f64::INFINITY.to_bits())
         );
 

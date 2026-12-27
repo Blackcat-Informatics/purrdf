@@ -161,13 +161,10 @@ impl std::fmt::Display for RequiredNullableString {
 
 impl std::error::Error for RequiredNullableString {}
 
-impl purrdf_hash::error::StructuredError for RequiredNullableString {
-    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'a>) {
+impl thin_rust_error::StructuredError for RequiredNullableString {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
         visitor.variant("projection-required-nullable-string");
-        visitor.value(
-            Some("found"),
-            purrdf_hash::error::ErrorValue::Record(&self.0),
-        );
+        visitor.value(Some("found"), thin_rust_error::ErrorValue::Record(&self.0));
     }
 }
 
@@ -176,7 +173,7 @@ impl FromJson for ConstructViewConfig {
     /// explicit `null`, never absent, so a caller states that the query is
     /// self-contained rather than implying it by omission.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf_model::json::index(
+        let index = purrdf_lex::json::record::index(
             value,
             "struct RawConstructViewConfig",
             &[

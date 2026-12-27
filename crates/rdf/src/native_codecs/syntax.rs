@@ -32,7 +32,7 @@ pub(super) struct CodecName(pub(super) &'static str);
 
 pub(super) fn with_parse_cause(
     diagnostic: RdfDiagnostic,
-    cause: impl purrdf_hash::error::NativeError + 'static,
+    cause: impl thin_rust_error::NativeError + 'static,
 ) -> RdfDiagnostic {
     use purrdf_lex::allocation::{Memory, Resident, retain_native_cause};
     retain_native_cause(cause)

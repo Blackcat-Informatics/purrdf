@@ -206,7 +206,7 @@ pub enum SourceTermsError {
     Fold(FoldError),
 }
 
-purrdf_lex::variant_from!(SourceTermsError {
+thin_rust_error::variant_from!(SourceTermsError {
     Utf8(Utf8Error), Capacity(CapacityError), Fold(FoldError)
 });
 
@@ -234,8 +234,8 @@ impl std::error::Error for SourceTermsError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SourceTermsError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceTermsError {
+    thin_rust_error::error_visit! {
         Unbound(handle) => "gts-source-term-unbound" { "handle" => Unsigned(u128::from(*handle)) },
         Utf8(cause) => "gts-source-term-utf8" { "cause"=>Cause(cause), "offset" => ByteCount(cause.valid_up_to() as u128) },
         Capacity(cause) => "gts-source-term-capacity" { "cause" => Cause(cause) },

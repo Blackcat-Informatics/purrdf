@@ -13,7 +13,6 @@ mod collection;
 
 use core::num::{NonZeroU64, NonZeroUsize};
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::forward::{
     ContentFinding, Event, FrameFold, FrameFoldChange, OpaqueReason, ResultCursor, Stream,
 };
@@ -29,6 +28,7 @@ use purrdf_gts::v2::{
 use purrdf_lex::cbor::{self, Value, head};
 use purrdf_lex::json;
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

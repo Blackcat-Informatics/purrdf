@@ -65,9 +65,9 @@ impl fmt::Display for UlidError {
 
 purrdf_lex::error_source!(UlidError => { Self { reason: UlidReason::Parse(cause), .. } => cause });
 
-impl purrdf_hash::error::StructuredError for UlidError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for UlidError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let Self { detail, reason } = self;
         match reason {
             UlidReason::Message => {

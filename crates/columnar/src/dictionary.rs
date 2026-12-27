@@ -35,18 +35,18 @@ pub(crate) enum TermRecord {
     },
 }
 
-impl purrdf_hash::error::StructuredError for TermRecord {
-    purrdf_hash::error_visit! {
-        Iri(iri) => "rdf-term-iri" { "iri" => Iri(iri) },
+impl thin_rust_error::StructuredError for TermRecord {
+    thin_rust_error::error_visit! {
+        Iri(iri) => "rdf-term-iri" { "iri" => Identifier(iri) },
         Blank { label, scope } => "rdf-term-blank" {
             "label" => Text(label), "scope" => Unsigned(u128::from(scope.ordinal())),
         },
         Literal { lexical, datatype, language, direction } => "rdf-term-literal-reference" {
             "lexical_form" => Text(lexical), "datatype" => Unsigned(*datatype as u128),
-            "language" => Value(language.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Text)),
-            "direction" => Value(direction.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Code(value.as_str()))),
+            "language" => Value(language.as_deref().map_or(thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Text)),
+            "direction" => Value(direction.map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Code(value.as_str()))),
         },
         Triple { s, p, o } => "rdf-term-triple-reference" {
             "subject" => Unsigned(*s as u128), "predicate" => Unsigned(*p as u128),
@@ -108,9 +108,9 @@ impl ProjectionTermGraph {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProjectionTermGraph {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for ProjectionTermGraph {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         visitor.variant("rdf-term-graph");
         visitor.value(Some("root"), ErrorValue::Unsigned(self.root as u128));
         visit_list(

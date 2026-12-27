@@ -96,7 +96,7 @@ Most applications should stop at `purrdf`. The sub-crates
 `purrdf-iri`, `purrdf-lex`, `purrdf-xsd`, `purrdf-events`, `purrdf-hash`, `purrdf-wasm`) exist for
 consumers that want exactly one engine — for example, a tool that only needs
 IRI parsing can depend on `purrdf-iri` alone, whose dependencies are the
-first-party lexical layer `purrdf-lex` and the zero-dependency `purrdf-hash`. The crate
+first-party lexical layer `purrdf-lex` and `thin-rust-error`. The crate
 map is in the
 [repository README](https://github.com/Blackcat-Informatics/purrdf#crate-map).
 

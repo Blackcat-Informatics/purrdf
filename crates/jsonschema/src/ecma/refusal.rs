@@ -138,8 +138,8 @@ pub enum SyntaxRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for SyntaxRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SyntaxRefusal {
+    thin_rust_error::error_visit! {
         UnmatchedParenthesis => "ecma-unmatched-parenthesis" {},
         QuantifiedAssertion => "ecma-quantified-assertion" {},
         RepeatedModifier { flag } => "ecma-repeated-modifier" { "flag" => Character(*flag) },
@@ -296,8 +296,8 @@ pub enum PatternLimit {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PatternLimit {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PatternLimit {
+    thin_rust_error::error_visit! {
         GroupNesting { depth, maximum } => "ecma-group-limit" { "depth" => Unsigned(*depth as u128), "maximum" => Unsigned(*maximum as u128) },
         Decimal { value, digit } => "ecma-decimal-limit" { "value" => Unsigned(u128::from(*value)), "digit" => Unsigned(u128::from(*digit)), "maximum" => Unsigned(u128::from(u32::MAX)) },
         Slots { used, extra, maximum } => "ecma-slot-limit" { "used" => Unsigned(*used as u128), "extra" => Unsigned(*extra as u128), "maximum" => Unsigned(*maximum as u128) },

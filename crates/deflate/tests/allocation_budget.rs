@@ -3,9 +3,9 @@
 
 //! Allocation budgets for a long stream whose output is much smaller than input.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_deflate::{GzipDecoder, Inflater, Level, Status, deflate, gzip};
 use std::fmt::Write as _;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

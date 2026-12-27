@@ -31,8 +31,8 @@ pub enum FnoFieldKind {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FnoFieldKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FnoFieldKind {
+    thin_rust_error::error_visit! {
         ExactlyOne => "fno-field-exactly-one" {},
         AtMostOne => "fno-field-at-most-one" {},
         Iri => "fno-field-iri" {},
@@ -40,7 +40,7 @@ impl purrdf_hash::error::StructuredError for FnoFieldKind {
         Literal => "fno-field-literal" {},
         PlainString => "fno-field-plain-string" {},
         Boolean => "fno-field-boolean" {},
-        Role { class } => "fno-field-role" { "class" => Iri(class) },
+        Role { class } => "fno-field-role" { "class" => Identifier(class) },
     }
 }
 
@@ -62,8 +62,8 @@ pub enum FnoStructureKind {
     SharedCell,
 }
 
-impl purrdf_hash::error::StructuredError for FnoStructureKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FnoStructureKind {
+    thin_rust_error::error_visit! {
         NamedGraph => "fno-structure-named-graph" {},
         Reifier => "fno-structure-reifier" {},
         Annotation => "fno-structure-annotation" {},
@@ -82,10 +82,10 @@ pub enum FnoReadSourceError<E = core::convert::Infallible> {
     /// Original native term resolver failure and its unchanged provider cause.
     Term(TermLookupError<E>),
 }
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for FnoReadSourceError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Source(cause)=>"fno-read-source" {"cause"=>Cause(cause)},
         Term(cause)=>"fno-read-term" {"cause"=>Cause(cause)},
     }
@@ -173,28 +173,28 @@ pub enum FnoReadError {
     Admission(FnoRejectedCatalog),
 }
 
-impl purrdf_hash::error::StructuredError for FnoReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FnoReadError {
+    thin_rust_error::error_visit! {
         Document { ontology_iri, candidates } => "fno-read-document" {
-            "ontology_iri" => Iri(ontology_iri),
-            "candidates" => List(candidates.iter().map(|value| purrdf_hash::error::ErrorValue::Term(value))),
+            "ontology_iri" => Identifier(ontology_iri),
+            "candidates" => List(candidates.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
         },
         Field { subject, predicate, objects, expected } => "fno-read-field" {
-            "subject" => Term(subject), "predicate" => Iri(predicate),
-            "objects" => List(objects.iter().map(|value| purrdf_hash::error::ErrorValue::Term(value))),
+            "subject" => Record(subject), "predicate" => Identifier(predicate),
+            "objects" => List(objects.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "expected" => Record(expected),
         },
         List { subject, predicate, cause } => "fno-read-list" {
-            "subject" => Term(subject), "predicate" => Iri(predicate), "cause" => Cause(cause),
+            "subject" => Record(subject), "predicate" => Identifier(predicate), "cause" => Cause(cause),
         },
         Returns { subject, predicate, head, members } => "fno-read-returns" {
-            "subject" => Term(subject), "predicate" => Iri(predicate), "head" => Term(head),
-            "members" => List(members.iter().map(|value| purrdf_hash::error::ErrorValue::Term(value))),
+            "subject" => Record(subject), "predicate" => Identifier(predicate), "head" => Record(head),
+            "members" => List(members.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
         },
         Statement { row, reason } => "fno-read-statement" {
             "row" => Record(row), "reason" => Record(reason),
         },
-        Graph { graph } => "fno-read-graph" { "graph" => Term(graph) },
+        Graph { graph } => "fno-read-graph" { "graph" => Record(graph) },
         Admission(cause) => "fno-read-admission" { "cause" => Cause(cause) },
     }
 }

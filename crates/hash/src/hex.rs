@@ -158,8 +158,8 @@ impl Display for HexError {
 
 impl core::error::Error for HexError {}
 
-impl crate::error::StructuredError for HexError {
-    crate::error_visit! {
+impl thin_rust_error::StructuredError for HexError {
+    thin_rust_error::error_visit! {
         OddLength { len } => "hex-odd-length" {
             "len" => ByteCount(*len as u128),
         },
@@ -726,11 +726,11 @@ pub fn decode_32_canonical(text: &str) -> Option<[u8; 32]> {
 #[repr(transparent)]
 pub struct Digest32([u8; 32]);
 
-impl crate::error::StructuredError for Digest32 {
-    fn visit<'error>(&'error self, visitor: &mut dyn crate::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for Digest32 {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         let Self(bytes) = self;
         visitor.variant("digest32");
-        visitor.value(Some("bytes"), crate::error::ErrorValue::Bytes(bytes));
+        visitor.value(Some("bytes"), thin_rust_error::ErrorValue::Bytes(bytes));
     }
 }
 

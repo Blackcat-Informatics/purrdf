@@ -7,7 +7,6 @@ use purrdf_gts::v2::snapshot::native::{
     NativeLiteralForm, NativeTermKey,
     compound::{Count, Driver, Limits, Pattern, ScanSource, Slot, Solutions, Step},
 };
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_rdf::gts::{ShardQueryEvidence, ShardScans};
 use purrdf_sparql_algebra::{
@@ -15,6 +14,7 @@ use purrdf_sparql_algebra::{
     NamedNodePattern, Query, TermPattern, TriplePattern, Variable,
 };
 use purrdf_sparql_eval::NativeSparqlEngine;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 use super::refused;
 
@@ -30,7 +30,7 @@ pub enum ShardResult<'a> {
 }
 
 impl StructuredError for ShardResult<'_> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Select(names) => "gts-select" {
             "variables" => List(names.iter().map(|name| ErrorValue::Text(name)))
         },
@@ -63,7 +63,7 @@ pub struct ShardAnswer<'a> {
 }
 
 impl StructuredError for ShardAnswer<'_> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self {query_digest, steps, result, solutions, evidence} => "gts-shard-answer" {
             "query_blake3" => Bytes(&self.query_digest),
             "steps" => List(self.steps.iter().map(|step| ErrorValue::Code(step))),
@@ -672,6 +672,18 @@ mod tests {
                 assert!(!left.members.is_empty() && !right.members.is_empty());
             }
         }
+        // Every host renders an answer's rows with these kind tags.
+        let select = "SELECT ?v WHERE { ?x <https://example.org/q> ?v }";
+        let answer = archive.query(select, "core", WORKSPACE).unwrap();
+        let answer = crate::native_error::to_json(&answer).unwrap();
+        let solutions = &answer["fields"]["result"]["value"]["fields"]["result"]["value"];
+        let cell = &solutions["fields"]["rows"]["value"][0]["value"][0];
+        assert_eq!(cell["kind"].as_str(), Some("record"));
+        assert_eq!(cell["value"]["code"].as_str(), Some("rdf-term-iri"));
+        assert_eq!(
+            cell["value"]["fields"]["iri"]["kind"].as_str(),
+            Some("identifier")
+        );
     }
 
     #[test]

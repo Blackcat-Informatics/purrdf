@@ -74,8 +74,8 @@ pub enum RangeReason {
     Read,
 }
 
-impl purrdf_hash::error::StructuredError for RangeReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RangeReason {
+    thin_rust_error::error_visit! {
         Locator => "gts-v2-range-locator" {},
         IndexItem => "gts-v2-range-index-item" {},
         Offsets => "gts-v2-range-offsets" {},
@@ -111,7 +111,7 @@ impl From<WireError> for Stop {
     }
 }
 
-purrdf_lex::variant_from! { Stop { Reserve(TryReserveError) } }
+thin_rust_error::variant_from! { Stop { Reserve(TryReserveError) } }
 
 /// The frame-local content judgement the whole reader applies to a direct
 /// frame of an eligible kind: its content record and, where the kind has
@@ -284,8 +284,8 @@ purrdf_lex::error_source!(RangeReadError {
     Resource
 });
 
-impl purrdf_hash::error::StructuredError for RangeReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RangeReadError {
+    thin_rust_error::error_visit! {
         AddressSpace => "gts-v2-range-address-space" {},
         Structure(cause) => "gts-v2-range-structure" { "cause" => Cause(cause) },
         DecodeResource(cause) => "gts-v2-range-decode-resource" { "cause" => Cause(cause) },

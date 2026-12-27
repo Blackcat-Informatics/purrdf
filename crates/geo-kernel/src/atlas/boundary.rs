@@ -649,7 +649,7 @@ mod tests {
             if cancelled {
                 context.cancel();
             }
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = region_boundary(
                 geometry.region(),
                 &mut context,

@@ -5,7 +5,7 @@
 //!
 //! One pipeline of subcommands ([`Command`]), with global document, geographic and
 //! explicit canonical-search policy/receipt flags. Each subcommand, option group and value
-//! enumeration is declared once in [`purrdf_args`]; the declaration drives parsing, `--help`
+//! enumeration is declared once in [`thin_rust_args`]; the declaration drives parsing, `--help`
 //! and the legal values a usage error lists. The format / regime / results-format choices
 //! are [`ValueChoice`] implementations, and each choice carries a total conversion into its
 //! library counterpart.
@@ -96,10 +96,11 @@
 //! its patterns, so it carries no flag. Absent, every surface keeps the compatibility
 //! pattern engine.
 
-use purrdf_args::{
-    Arg, ArgError, Group, Kind, Node, Parsed, Spec, Subcommands, ValueChoice, Variant, parse_number,
-};
 use std::path::PathBuf;
+use thin_rust_args::{
+    Arg, ArgError, Group, Kind, Node, Parsed, Spec, Subcommands, ValueChoice, Variant, parse,
+    parse_number,
+};
 
 use purrdf_core::xsd_regex::xpath::Profile;
 use purrdf_entail::Regime;
@@ -278,7 +279,7 @@ Arg::new("geo_profile", Kind::Value, "PATH", "Strict version-one geographic prof
 }
 
 /// The identity of the `purrdf` command: its name, its version and its description.
-pub(crate) const META: purrdf_args::Meta = purrdf_args::Meta {
+pub(crate) const META: thin_rust_args::Meta = thin_rust_args::Meta {
     name: "purrdf",
     version: env!("CARGO_PKG_VERSION"),
     about: "PurRDF: convert, query, update, reason, decide entailment, decide consistency, \
@@ -290,7 +291,7 @@ pub(crate) const META: purrdf_args::Meta = purrdf_args::Meta {
 /// # Errors
 ///
 /// Returns the outcome that ends the process: help, version, or a usage error.
-pub(crate) fn parse_command_line() -> Result<Cli, purrdf_args::Outcome> {
+pub(crate) fn parse_command_line() -> Result<Cli, thin_rust_args::Outcome> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     parse_argv(&argv)
 }
@@ -300,8 +301,8 @@ pub(crate) fn parse_command_line() -> Result<Cli, purrdf_args::Outcome> {
 /// # Errors
 ///
 /// Returns the outcome that ends the process: help, version, or a usage error.
-pub(crate) fn parse_argv(argv: &[std::ffi::OsString]) -> Result<Cli, purrdf_args::Outcome> {
-    purrdf_args::parse::<Cli>(argv, &META)
+pub(crate) fn parse_argv(argv: &[std::ffi::OsString]) -> Result<Cli, thin_rust_args::Outcome> {
+    parse::<Cli>(argv, &META)
 }
 
 /// Where (if anywhere) the loss ledger should be surfaced — the decoded form of
@@ -3953,7 +3954,7 @@ impl QueryFormat {
 /// [`SparqlResultsFormat::from_name`], otherwise an RDF syntax through
 /// [`QueryRdfFormat`]'s names and aliases.
 ///
-/// The possible values `--help` lists and a refusal names are the four results
+/// The accepted values `--help` lists and a refusal names are the four results
 /// tokens followed by the nine RDF syntaxes.
 pub(crate) fn parse_query_format(text: &str) -> Result<QueryFormat, String> {
     if let Some(format) = SparqlResultsFormat::from_name(text) {
@@ -3967,7 +3968,7 @@ pub(crate) fn parse_query_format(text: &str) -> Result<QueryFormat, String> {
         .map(SparqlResultsFormat::token)
         .chain(<QueryRdfFormat as ValueChoice>::NAMES.iter().copied())
         .collect();
-    Err(format!("[possible values: {}]", names.join(", ")))
+    Err(format!("allowed: {}", names.join(", ")))
 }
 
 /// The `--results-format` names: the SPARQL-results tokens, then the RDF syntax names.
@@ -3999,7 +4000,7 @@ pub(crate) fn query_format_names() -> Vec<(&'static str, &'static str)> {
 pub(crate) fn parse_xpath_regex(text: &str) -> Result<Profile, String> {
     Profile::from_name(text).ok_or_else(|| {
         let names: Vec<&str> = Profile::ALL.into_iter().map(Profile::name).collect();
-        format!("[possible values: {}]", names.join(", "))
+        format!("allowed: {}", names.join(", "))
     })
 }
 

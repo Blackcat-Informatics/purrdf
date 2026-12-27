@@ -101,7 +101,7 @@ pub enum ColumnarError {
     /// Original content-store integrity refusal during projection.
     ContentStore(purrdf_core::ContentStoreError),
     /// Original staged-payload source I/O failure.
-    BlobRead(purrdf_hash::error::IoFailure),
+    BlobRead(thin_rust_error::IoFailure),
     /// A replayable blob source repeated a canonical content identity.
     DuplicateBlob(purrdf_core::ContentDigest),
     /// Original blob integrity refusal at its decoded row.
@@ -198,8 +198,8 @@ pub enum ColumnarError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ColumnarError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ColumnarError {
+    thin_rust_error::error_visit! {
         InvalidColumn { table, column, columns } => "columnar-invalid-column" {
             "table" => Code(table.name()), "column" => Unsigned(*column as u128), "columns" => Unsigned(*columns as u128),
         },
@@ -446,7 +446,7 @@ purrdf_lex::error_source!(ColumnarError => {
     Self::Reader { reason, .. } => reason,
 });
 
-purrdf_lex::variant_from!(ColumnarError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(ColumnarError { Storage(purrdf_lex::allocation::StorageError) });
 
 /// An RDF projection or encoding refusal, retaining its original source cause.
 ///
@@ -461,10 +461,10 @@ pub enum ColumnarWriteError<E> {
     SourceRead(E),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for ColumnarWriteError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Codec(cause) => "columnar-write-codec" { "cause" => Cause(cause) },
         SourceRead(cause) => "columnar-source-read" { "cause" => Cause(cause) },
     }
@@ -490,4 +490,4 @@ impl<E: std::error::Error + 'static> std::error::Error for ColumnarWriteError<E>
     }
 }
 
-purrdf_lex::variant_from!(impl<E> ColumnarWriteError<E> { Codec(ColumnarError) });
+thin_rust_error::variant_from!(impl<E> ColumnarWriteError<E> { Codec(ColumnarError) });

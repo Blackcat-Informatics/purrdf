@@ -3,7 +3,6 @@
 
 //! Logical work and allocator observations for native chase preparation and execution.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_datalog::chase::{
     AnalysisLimits, ChaseProgress, ChaseSchedule, OwnedSourceChaseAdvance, certify,
     prepare_jointly_acyclic, prepare_restricted_jointly_acyclic, prepare_source_chase,
@@ -13,6 +12,7 @@ use purrdf_datalog::seminaive::EvalOptions;
 use purrdf_datalog::store::RelationStore;
 use purrdf_lex::allocation::{Admission, Resident, StorageError};
 use std::cell::Cell;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

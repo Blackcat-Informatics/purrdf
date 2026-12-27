@@ -8,8 +8,8 @@ use crate::{
     source::{acquire_document, read_snapshot_file},
 };
 use purrdf::gts::reader::GtsReadLimits;
-use purrdf_args::{Arg, ArgError, Kind, Node, Parsed};
 use std::io::Write as _;
+use thin_rust_args::{Arg, ArgError, Kind, Node, Parsed};
 
 #[derive(Debug)]
 pub(crate) struct Query {

@@ -1,0 +1,65 @@
+generated_models! {
+/// RDF resource mapped to "https://example.org/Book".
+#[derive(crate::supplied::Model)]
+#[model(crate = crate::supplied, resource = crate::supplied::resource)]
+pub struct ModelBook {
+    /// Native predicate "https://example.org/author".
+    pub field_author: crate::supplied::resource::ResourceRef<ModelPerson>,
+    /// Native predicate "https://example.org/binary".
+    pub field_binary: Option<crate::supplied::resource::ModelLiteral<crate::supplied::Bytes>>,
+    /// Native predicate "https://example.org/digest".
+    pub field_digest: crate::supplied::resource::ModelLiteral<crate::supplied::Bytes>,
+    /// Native predicate "https://example.org/editor".
+    pub field_editor: Vec<crate::supplied::resource::ResourceRef<ModelPerson>>,
+    /// Native predicate "https://example.org/flag".
+    pub field_flag: Option<crate::supplied::resource::ModelLiteral<bool>>,
+    /// Native predicate "https://example.org/limit".
+    pub field_limit: Option<crate::supplied::resource::ModelLiteral<u128>>,
+    /// Native predicate "https://example.org/note".
+    pub field_note: Vec<crate::supplied::resource::NativeTerm>,
+    /// Native predicate "https://example.org/rank".
+    pub field_rank: crate::supplied::resource::ModelLiteral<i128>,
+    /// Native predicate "https://example.org/ratio".
+    pub field_ratio: Option<crate::supplied::resource::ModelLiteral<f32>>,
+    /// Native predicate "https://example.org/title".
+    pub field_title: Vec<crate::supplied::resource::ModelLiteral<String>>,
+    /// Native predicate "https://example.org/weight".
+    pub field_weight: Option<crate::supplied::resource::ModelLiteral<f64>>,
+}
+impl ModelBook {
+    /// Native resource mapping.
+    /// # Errors
+    /// Propagates mapping validation.
+    pub fn mapping() -> Result<crate::supplied::resource::Mapping<'static>, crate::supplied::resource::Fault> {
+        const FIELDS: &[crate::supplied::resource::Field<'static>] = &[
+            crate::supplied::resource::Field { name: "field_author", predicate: "https://example.org/author", cardinality: crate::supplied::resource::Cardinality::Scalar, value: crate::supplied::resource::ValueKind::Reference { class: "https://example.org/Person" } },
+            crate::supplied::resource::Field::literal::<crate::supplied::Bytes>("field_binary", "https://example.org/binary", crate::supplied::resource::Cardinality::Optional, ::purrdf_xsd::XsdDatatype::HexBinary),
+            crate::supplied::resource::Field::literal::<crate::supplied::Bytes>("field_digest", "https://example.org/digest", crate::supplied::resource::Cardinality::Scalar, ::purrdf_xsd::XsdDatatype::Base64Binary),
+            crate::supplied::resource::Field { name: "field_editor", predicate: "https://example.org/editor", cardinality: crate::supplied::resource::Cardinality::Set, value: crate::supplied::resource::ValueKind::Reference { class: "https://example.org/Person" } },
+            crate::supplied::resource::Field::literal::<bool>("field_flag", "https://example.org/flag", crate::supplied::resource::Cardinality::Optional, ::purrdf_xsd::XsdDatatype::Boolean),
+            crate::supplied::resource::Field::literal::<u128>("field_limit", "https://example.org/limit", crate::supplied::resource::Cardinality::Optional, ::purrdf_xsd::XsdDatatype::NonNegativeInteger),
+            crate::supplied::resource::Field { name: "field_note", predicate: "https://example.org/note", cardinality: crate::supplied::resource::Cardinality::Set, value: crate::supplied::resource::ValueKind::Native },
+            crate::supplied::resource::Field::literal::<i128>("field_rank", "https://example.org/rank", crate::supplied::resource::Cardinality::Scalar, ::purrdf_xsd::XsdDatatype::Integer),
+            crate::supplied::resource::Field::literal::<f32>("field_ratio", "https://example.org/ratio", crate::supplied::resource::Cardinality::Optional, ::purrdf_xsd::XsdDatatype::Float),
+            crate::supplied::resource::Field::literal::<String>("field_title", "https://example.org/title", crate::supplied::resource::Cardinality::Set, ::purrdf_xsd::XsdDatatype::String),
+            crate::supplied::resource::Field::literal::<f64>("field_weight", "https://example.org/weight", crate::supplied::resource::Cardinality::Optional, ::purrdf_xsd::XsdDatatype::Double),
+        ];
+        crate::supplied::resource::Mapping::new("https://example.org/Book", FIELDS)
+    }
+}
+/// RDF resource mapped to "https://example.org/Person".
+#[derive(crate::supplied::Model)]
+#[model(crate = crate::supplied, resource = crate::supplied::resource)]
+pub struct ModelPerson {
+}
+impl ModelPerson {
+    /// Native resource mapping.
+    /// # Errors
+    /// Propagates mapping validation.
+    pub fn mapping() -> Result<crate::supplied::resource::Mapping<'static>, crate::supplied::resource::Fault> {
+        const FIELDS: &[crate::supplied::resource::Field<'static>] = &[
+        ];
+        crate::supplied::resource::Mapping::new("https://example.org/Person", FIELDS)
+    }
+}
+}

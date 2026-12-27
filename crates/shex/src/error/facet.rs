@@ -6,8 +6,8 @@ use crate::ast::NumericLiteral;
 use crate::exact::ExactBound;
 use crate::lexer::Spanned;
 use core::fmt;
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_xsd::XsdDatatype;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 /// The identity of a facet, independent of its original keyword spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +61,7 @@ impl fmt::Display for FacetKind {
     }
 }
 impl StructuredError for FacetKind {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Pattern => "shex-facet-pattern" {}, Length => "shex-facet-length" {}, MinLength => "shex-facet-minlength" {}, MaxLength => "shex-facet-maxlength" {},
         MinInclusive => "shex-facet-mininclusive" {}, MinExclusive => "shex-facet-minexclusive" {}, MaxInclusive => "shex-facet-maxinclusive" {}, MaxExclusive => "shex-facet-maxexclusive" {},
         TotalDigits => "shex-facet-totaldigits" {}, FractionDigits => "shex-facet-fractiondigits" {},
@@ -97,7 +97,7 @@ impl UnsignedFacetOperand {
     }
 }
 impl StructuredError for UnsignedFacetOperand {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { keyword, token, value } => "shex-facet-unsigned-operand" {
             "keyword" => Record(&self.keyword), "token" => Record(&self.token), "value" => Unsigned(u128::from(self.value))
         }
@@ -164,7 +164,7 @@ impl PartialEq for NumericFacetOperand {
 }
 impl Eq for NumericFacetOperand {}
 impl StructuredError for NumericFacetOperand {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { keyword, token, value, exact } => "shex-facet-numeric-operand" {
             "keyword" => Record(&self.keyword), "token" => Record(&self.token), "value" => Record(&self.value), "exact" => Record(&self.exact)
         }
@@ -198,7 +198,7 @@ impl AdmittedNumericFacet {
     }
 }
 impl StructuredError for AdmittedNumericFacet {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Range { kind, operand } => "shex-facet-admitted-range" { "kind" => Record(kind), "operand" => Record(operand) },
         Digits { kind, operand } => "shex-facet-admitted-digits" { "kind" => Record(kind), "operand" => Record(operand) },
     }
@@ -257,12 +257,12 @@ pub enum FacetReason {
     },
 }
 impl StructuredError for FacetReason {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Pattern { previous, incoming } => "shex-facet-duplicate-pattern" { "previous" => Record(previous), "incoming" => Record(incoming) },
         UnsignedDuplicate { kind, previous, incoming } => "shex-facet-duplicate-unsigned" { "kind" => Record(kind), "previous" => Record(previous), "incoming" => Record(incoming) },
         NumericDuplicate { kind, previous, incoming } => "shex-facet-duplicate-numeric" { "kind" => Record(kind), "previous" => Record(previous), "incoming" => Record(incoming) },
         Unsigned { kind, keyword, token, cause } => "shex-facet-unsigned" { "kind" => Record(kind), "keyword" => Record(keyword), "token" => Record(token), "minimum" => Unsigned(0), "maximum" => Unsigned(u128::from(u64::MAX)), "cause" => Cause(cause) },
-        Datatype { token, resolved, recognized, facets } => "shex-facet-datatype" { "token" => Record(token), "resolved" => Iri(resolved), "recognized" => Value(recognized.map_or(ErrorValue::Absent, |value| ErrorValue::Iri(value.iri()))), "facets" => List(facets.iter().map(|value| ErrorValue::Record(value))) },
+        Datatype { token, resolved, recognized, facets } => "shex-facet-datatype" { "token" => Record(token), "resolved" => Identifier(resolved), "recognized" => Value(recognized.map_or(ErrorValue::Absent, |value| ErrorValue::Identifier(value.iri()))), "facets" => List(facets.iter().map(|value| ErrorValue::Record(value))) },
     }
 }
 impl fmt::Display for FacetReason {

@@ -402,8 +402,8 @@ pub enum SearchError {
     FusionError(FusionError),
 }
 
-impl purrdf_hash::error::StructuredError for SearchError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SearchError {
+    thin_rust_error::error_visit! {
         PlanError(cause) => "retrieval-search-plan" { "cause" => Cause(cause) },
         AdmissionError(cause) => "retrieval-search-admission" { "cause" => Cause(cause) },
         ExecutionError(cause) => "retrieval-search-execution" { "cause" => Cause(cause) },
@@ -1586,12 +1586,12 @@ impl RankedStream for RankedStreamAdapter<'_> {
     }
 }
 
-impl<E, V> purrdf_hash::error::StructuredError for FallibleSearchError<E, V>
+impl<E, V> thin_rust_error::StructuredError for FallibleSearchError<E, V>
 where
-    E: purrdf_hash::error::StructuredError,
-    V: purrdf_hash::error::StructuredError,
+    E: thin_rust_error::StructuredError,
+    V: thin_rust_error::StructuredError,
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Search(cause) => "fallible-search-search" { "cause" => Cause(cause) },
         Read(cause) => "fallible-search-read" { "cause" => Cause(cause) },
     }

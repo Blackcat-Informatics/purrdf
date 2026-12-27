@@ -17,7 +17,8 @@ use std::sync::{
 };
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 type Store<const N: usize = 3> = RelationStore<TermInterner, N>;
 fn term(value: &str) -> ClauseTerm {
@@ -672,8 +673,8 @@ impl std::fmt::Display for Lost {
     }
 }
 impl std::error::Error for Lost {}
-impl purrdf_hash::error::StructuredError for Lost {
-    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'a>) {
+impl thin_rust_error::StructuredError for Lost {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
         visitor.variant("original-dictionary-unavailable");
     }
 }
@@ -1008,7 +1009,7 @@ fn unsupported_programs<const N: usize>(
         let captured = purrdf_testkit::error_capture::Capture::read(&failure);
         assert!(matches!(
             captured.field("rule"),
-            purrdf_hash::error::ErrorValue::Unsigned(0)
+            thin_rust_error::ErrorValue::Unsigned(0)
         ));
         assert!(captured.child("reason").code.starts_with("datalog-demand-"));
         assert_eq!(control.writes.load(Ordering::Relaxed), 0);

@@ -101,8 +101,8 @@ impl std::error::Error for RuleReceiptError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RuleReceiptError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RuleReceiptError {
+    thin_rust_error::error_visit! {
         Incomplete => "shacl-rule-receipt-incomplete" {},
         NotStarted { index } => "shacl-rule-receipt-not-started" {
             "index" => Unsigned(*index as u128),
@@ -114,19 +114,19 @@ impl purrdf_hash::error::StructuredError for RuleReceiptError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RuleCoordinates {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RuleCoordinates {
+    thin_rust_error::error_visit! {
         @record self { now, entropy_seed, executions, program, contract, source_rules }
         => "shacl-rule-coordinates" {
-            "now" => Value(self.now.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Record(value))),
-            "entropy_seed" => Value(self.entropy_seed.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
-            "executions" => List(self.executions.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "program" => Value(self.program.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Record(value))),
-            "contract" => Value(self.contract.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Record(value))),
+            "now" => Value(self.now.as_deref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Record(value))),
+            "entropy_seed" => Value(self.entropy_seed.map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
+            "executions" => List(self.executions.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "program" => Value(self.program.as_ref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Record(value))),
+            "contract" => Value(self.contract.as_ref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Record(value))),
             "source_rules" => Boolean(self.source_rules),
         }
     }

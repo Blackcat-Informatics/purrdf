@@ -104,7 +104,7 @@ pub struct TransportError {
     /// The encoding whose decoder failed.
     pub encoding: TransportEncoding,
     /// The original I/O failure and any native decoder cause carried through it.
-    pub cause: purrdf_hash::error::IoFailure,
+    pub cause: thin_rust_error::IoFailure,
 }
 
 impl TransportError {
@@ -123,8 +123,8 @@ impl fmt::Display for TransportError {
 
 purrdf_lex::error_source!(TransportError => { Self { cause, .. } => cause });
 
-impl purrdf_hash::error::StructuredError for TransportError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TransportError {
+    thin_rust_error::error_visit! {
         @record self { encoding, cause } => "gts-transport" {
             "encoding" => Code(self.encoding.as_str()), "cause" => Cause(&self.cause),
         }
@@ -317,7 +317,7 @@ impl<R: Read> Read for Counted<R> {
 const ZSTD_STEP: usize = 128 * 1024;
 
 fn zstd_error(cause: purrdf_zstd::decoding::errors::FrameDecoderError) -> io::Error {
-    purrdf_hash::error::io_error(io::ErrorKind::InvalidData, cause)
+    thin_rust_error::io_error(io::ErrorKind::InvalidData, cause)
 }
 
 impl<R: Read> ZstdFrames<R> {
@@ -593,7 +593,7 @@ mod tests {
     fn stream_decode(data: &[u8], source_name: Option<&str>) -> io::Result<Vec<u8>> {
         let (encoding, stream) = sniff_transport(data, source_name)?;
         let mut reader = transport_reader(stream, encoding)
-            .map_err(|err| purrdf_hash::error::io_error(io::ErrorKind::Other, err))?;
+            .map_err(|err| thin_rust_error::io_error(io::ErrorKind::Other, err))?;
         let mut out = Vec::new();
         reader.read_to_end(&mut out)?;
         Ok(out)

@@ -5,9 +5,9 @@
 //! from caller input, read through the public inspection interface.
 
 use purrdf_core::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfLiteral, deskolemize, skolemize};
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
 use std::sync::Arc;
+use thin_rust_error::ErrorValue;
 
 const AUTHORITY: &str = "https://example.org";
 const PREFIX: &str = "https://example.org/.well-known/genid/";
@@ -55,7 +55,7 @@ fn a_dataset_already_under_the_genid_space_is_refused_with_that_iri() {
     let error = skolemize(&ds, AUTHORITY).expect_err("a reserved genid IRI is refused");
     let seen = Capture::read(&error);
     assert_eq!(seen.code, "skolem-reserved-genid");
-    assert!(matches!(seen.field("iri"), ErrorValue::Iri(iri) if iri == genid));
+    assert!(matches!(seen.field("iri"), ErrorValue::Identifier(iri) if iri == genid));
     // The same authority over a foreign genid space is a different namespace.
     let foreign = one_quad(
         "https://other.example/.well-known/genid/s0-x",
@@ -72,7 +72,7 @@ fn a_genid_segment_outside_the_grammar_is_refused_with_iri_and_rule() {
     let error = deskolemize(&ds, AUTHORITY).expect_err("a corrupt segment is refused");
     let seen = Capture::read(&error);
     assert_eq!(seen.code, "skolem-malformed-genid");
-    assert!(matches!(seen.field("iri"), ErrorValue::Iri(iri) if iri == corrupt));
+    assert!(matches!(seen.field("iri"), ErrorValue::Identifier(iri) if iri == corrupt));
     assert!(matches!(seen.field("reason"), ErrorValue::Code(reason) if !reason.is_empty()));
     let valid = one_quad(&format!("{PREFIX}s0-x"), P, "http://example.org/o");
     deskolemize(&valid, AUTHORITY).expect("a canonical segment decodes");
@@ -85,7 +85,7 @@ fn a_genid_in_a_predicate_or_datatype_is_refused_with_that_iri() {
     let error = deskolemize(&predicate, AUTHORITY).expect_err("a genid predicate is refused");
     let seen = Capture::read(&error);
     assert_eq!(seen.code, "skolem-genid-in-iri-only-position");
-    assert!(matches!(seen.field("iri"), ErrorValue::Iri(iri) if iri == genid));
+    assert!(matches!(seen.field("iri"), ErrorValue::Identifier(iri) if iri == genid));
 
     let mut b = RdfDatasetBuilder::new();
     let s = b.intern_iri("http://example.org/s").unwrap();
@@ -98,7 +98,7 @@ fn a_genid_in_a_predicate_or_datatype_is_refused_with_that_iri() {
     let error = deskolemize(&datatype, AUTHORITY).expect_err("a genid datatype is refused");
     let seen = Capture::read(&error);
     assert_eq!(seen.code, "skolem-genid-in-iri-only-position");
-    assert!(matches!(seen.field("iri"), ErrorValue::Iri(iri) if iri == genid));
+    assert!(matches!(seen.field("iri"), ErrorValue::Identifier(iri) if iri == genid));
 
     // A genid in the object slot is a blank node and decodes.
     let object = one_quad("http://example.org/s", P, &genid);

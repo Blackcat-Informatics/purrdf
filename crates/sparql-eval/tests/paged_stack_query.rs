@@ -739,8 +739,8 @@ fn operational(
 
 #[test]
 fn aggregate_admission_and_cache_receipts_are_exact_at_the_public_boundary() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let a = Arc::new(ControlledProvider::new(
         vec![eager([edge("a", "p", iri("b"))], &[])],

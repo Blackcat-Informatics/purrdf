@@ -755,7 +755,7 @@ mod tests {
         let before = context.retained_workspace_bytes();
         let mut observer = Refuse;
         let mut progress = WorkProgress::new(Some(&mut observer));
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = admission.prepare(&mut context, &mut progress, value);
         let allocations = window.close();
         assert_eq!(result, Err(GeoError::Cancelled));
@@ -772,8 +772,8 @@ mod tests {
 
     #[test]
     fn nonnumeric_threshold_retains_its_actual_datatype_without_copying_the_value() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         XsdDoubleMetres::from_integer(0).unwrap();
         for value in [
@@ -782,7 +782,7 @@ mod tests {
             purrdf_xsd::XsdValue::AnyUri("https://example.org/original".to_owned()),
         ] {
             let datatype = value.datatype();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let error = XsdDoubleMetres::from_xsd(&value).unwrap_err();
             let last = error.clone();
             assert_eq!(window.close().allocations, 0);
@@ -791,7 +791,7 @@ mod tests {
             let fields = Capture::read(&last);
             assert_eq!(fields.code, "geo-nonnumeric-threshold");
             assert!(
-                matches!(fields.field("datatype"), ErrorValue::Iri(value) if value == datatype.iri())
+                matches!(fields.field("datatype"), ErrorValue::Identifier(value) if value == datatype.iri())
             );
             assert!(last.is_expression_error());
             assert!(last.is_domain_error());
@@ -805,14 +805,14 @@ mod tests {
     #[test]
     fn distance_certificate_refusals_keep_original_quantities_and_enclosure_order() {
         use crate::{DistanceEnclosureReason, MetricInputError};
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let binding = GeographicReference::wgs84().id();
         let quantity = Int::from_i64(-7).shl(400);
         let expected = quantity.clone();
         let error = super::MetricEstimate::from_quantized(quantity, binding).unwrap_err();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let last = error.clone();
         assert_eq!(window.close().allocations, 0);
         drop(error);
@@ -927,7 +927,7 @@ mod tests {
         let retained = context.retained_workspace_bytes();
         context.begin(1).unwrap();
         assert_eq!(context.retained_workspace_bytes(), retained);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let warmed = super::complete_point_enclosure_observed(
             &zero,
             &zero,

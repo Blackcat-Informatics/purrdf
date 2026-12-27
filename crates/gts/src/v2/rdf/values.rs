@@ -62,8 +62,8 @@ impl fmt::Display for ValueName {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ValueName {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ValueName {
+    thin_rust_error::error_visit! {
         @record self { digest, length } => "gts-v2-value-name" {
             "digest" => Bytes(&self.digest),
             "length" => ByteCount(u128::from(self.length)),

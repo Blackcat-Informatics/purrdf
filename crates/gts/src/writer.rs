@@ -317,8 +317,8 @@ purrdf_lex::error_source!(WriterError {
     Signing
 });
 
-impl purrdf_hash::error::StructuredError for WriterError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WriterError {
+    thin_rust_error::error_visit! {
         InvalidFrame(cause) => "gts-writer-invalid-frame" { "cause" => Cause(cause) },
         CanonicalPayload(cause) => "gts-writer-canonical-payload" { "cause" => Cause(cause) },
         Storage(cause) => "gts-writer-storage" { "cause" => Cause(cause) },
@@ -2680,7 +2680,8 @@ mod term_walk_tests {
     use crate::resolution::SelfReaching;
 
     #[global_allocator]
-    static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+    static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+        thin_rust_alloc_probe::CountingAllocator;
 
     /// The recursive reference of [`term_nesting_depth`].
     fn reference_depth(graph: &Graph, tid: usize, stack: &mut Vec<usize>) -> usize {
@@ -2869,7 +2870,7 @@ mod term_walk_tests {
         let classes: Vec<_> = (0..graph.terms.len()).collect();
         let mut work = IdentityWork::default();
         let mut compared_pairs = crate::FastMap::default();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let mut ordered = 0;
         for tid in 0..graph.terms.len() - 1 {
             ordered += usize::from(

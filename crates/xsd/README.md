@@ -18,7 +18,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 `purrdf-xsd` is the typed-value foundation of the PurRDF toolkit: a pure-Rust,
 wasm-clean crate with **no third-party dependency** — its runtime
-dependencies are the zero-dependency root
+dependencies are [`thin-rust-error`](https://crates.io/crates/thin-rust-error), the root
 [`purrdf-hash`](https://crates.io/crates/purrdf-hash) and the lexical layer
 [`purrdf-lex`](https://crates.io/crates/purrdf-lex) — implementing the **XSD 1.1**
 value spaces — lexical parsing, value equality and ordering, canonical lexical

@@ -768,7 +768,7 @@ mod tests {
         let month = fields.child("cause").child("kind");
         assert!(matches!(
             month.field("value"),
-            purrdf_hash::error::ErrorValue::Unsigned(13)
+            thin_rust_error::ErrorValue::Unsigned(13)
         ));
         assert!(super::generation_time(b"20261201000000Z").is_ok());
         assert!(leap.within_age_since(ordinary.seconds, 1));

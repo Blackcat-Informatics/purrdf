@@ -190,21 +190,21 @@ impl ExprSelectorError {
     }
 }
 
-purrdf_lex::variant_from!(ExprSelectorError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(ExprSelectorError { Storage(purrdf_lex::allocation::StorageError) });
 
-impl purrdf_hash::error::StructuredError for ExprSelectorError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ExprSelectorError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "expression-selector-storage" { "cause" => Cause(cause) },
         Construction(cause) => "expression-selector-construction" { "cause" => Cause(cause) },
         Term { role, cause } => "expression-selector-term" { "role" => Text(role), "cause" => Cause(cause) },
-        StartNotANode { node } => "expression-selector-start-not-node" { "node" => Term(node) },
+        StartNotANode { node } => "expression-selector-start-not-node" { "node" => Record(node) },
         EmptyPath => "expression-selector-empty-path" {},
         PredicateNotIri { step, predicate } => "expression-selector-predicate-not-iri" {
-            "step" => Unsigned(*step as u128), "predicate" => Term(predicate),
+            "step" => Unsigned(*step as u128), "predicate" => Record(predicate),
         },
         NotOneValue { step, subject, predicate, count } => "expression-selector-not-one-value" {
-            "step" => Unsigned(*step as u128), "subject" => Term(subject),
-            "predicate" => Iri(predicate.as_str()), "count" => Unsigned(*count as u128),
+            "step" => Unsigned(*step as u128), "subject" => Record(subject),
+            "predicate" => Identifier(predicate.as_str()), "count" => Unsigned(*count as u128),
         },
         Turtle { input, carrier, fragment_offset, errors } => "expression-selector-turtle" {
             "input" => Text(input), "carrier" => Text(carrier),

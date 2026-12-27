@@ -29,8 +29,8 @@ impl core::hash::Hash for ArgumentInputReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ArgumentInputReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArgumentInputReason {
+    thin_rust_error::error_visit! {
         Unit => "argument-input-unit" {},
         IntegerLiteral => "argument-input-integer-literal" {},
         IntegerDatatype => "argument-input-integer-datatype" {},
@@ -46,10 +46,10 @@ pub struct ArgumentInputError {
     value: TermValue,
 }
 
-impl purrdf_hash::error::StructuredError for ArgumentInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArgumentInputError {
+    thin_rust_error::error_visit! {
         @record self { reason, value } => "geo-argument-input" {
-            "reason" => Record(&self.reason), "value" => Term(&self.value)
+            "reason" => Record(&self.reason), "value" => Record(&self.value)
         }
     }
 }

@@ -15,9 +15,9 @@ const DATED: [ShaclProfile; 4] = [
 
 #[test]
 fn actual_function_admission_cause_survives_erasure_with_its_private_fields() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_sparql_eval::UserFunctionRefusal;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let query =
         parse("SELECT ?value WHERE { SERVICE <https://example.org/service> { ?s ?p ?value } }");
     for (profile, code) in [

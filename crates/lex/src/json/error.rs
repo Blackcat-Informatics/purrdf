@@ -123,8 +123,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl purrdf_hash::error::StructuredError for ErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ErrorKind {
+    thin_rust_error::error_visit! {
         Interrupted => "json-interrupted" {},
         Expected(what) => "json-expected" { "expected" => Text(what) },
         RawControl => "json-raw-control" {},
@@ -139,8 +139,8 @@ impl purrdf_hash::error::StructuredError for ErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         @record self { kind, offset } => "json-document" {
             "kind" => Cause(&self.kind),
             "offset" => ByteCount(self.offset as u128),

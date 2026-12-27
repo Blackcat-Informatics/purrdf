@@ -3,7 +3,7 @@
 
 //! Exact ingestion capacity payloads through the shared inspection protocol.
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 #[derive(Debug, Default)]
 struct CapacityFields<'error> {

@@ -2,7 +2,7 @@
 # Optimizing with `purrdf-events`
 
 The event protocol between RDF sources and sinks. It depends only on
-`purrdf-hash` (for error inspection) and has no engine of its own: performance
+`thin-rust-error` (for error inspection) and has no engine of its own: performance
 is a property of the source and sink you pair.
 Overview in the [crate README](README.md).
 

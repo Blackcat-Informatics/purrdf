@@ -1561,9 +1561,9 @@ mod tests {
     /// evidence, validation priority and allocation-free borrowed inspection.
     #[test]
     fn scene_refusals_retain_original_validation_evidence() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::{Capture, Event};
+        use thin_rust_alloc_probe::CurrentThreadWindow;
+        use thin_rust_error::ErrorValue;
 
         let (_, healthy) =
             project_graph_input_scene(&semantic_input(true), &VizSpec::default()).unwrap();

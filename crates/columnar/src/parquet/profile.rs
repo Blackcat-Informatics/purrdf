@@ -3,7 +3,7 @@
 
 //! Borrowed inspection of the parser's original profile records.
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 use super::{
     ParsedColumnChunk, ParsedColumnMeta, ParsedDataPageV2, ParsedDictionaryPage, ParsedPageHeader,
@@ -67,13 +67,13 @@ impl StructuredError for ColumnProfile {
 }
 
 impl StructuredError for PageProfile {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @tuple self (original) => "columnar-page-profile" { "original" => Record(&self.0) }
     }
 }
 
 impl StructuredError for ParsedSchemaElement {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { physical_type, repetition, name, num_children, converted_type, logical_utf8 }
         => "columnar-parsed-schema-element" {
             "physical_type" => Value(self.physical_type.map_or(ErrorValue::Absent, |value| ErrorValue::Signed(i128::from(value)))),
@@ -87,7 +87,7 @@ impl StructuredError for ParsedSchemaElement {
 }
 
 impl StructuredError for ParsedColumnMeta {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { physical_type, encodings, path, codec, num_values, total_uncompressed_size, total_compressed_size, data_page_offset, dictionary_page_offset, bloom }
         => "columnar-parsed-column-metadata" {
             "physical_type" => Signed(i128::from(self.physical_type)),
@@ -105,7 +105,7 @@ impl StructuredError for ParsedColumnMeta {
 }
 
 impl StructuredError for ParsedColumnChunk {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { file_offset, metadata, column_index, offset_index } => "columnar-parsed-column-chunk" {
             "file_offset" => Signed(i128::from(self.file_offset)),
             "metadata" => Record(&self.metadata),
@@ -116,7 +116,7 @@ impl StructuredError for ParsedColumnChunk {
 }
 
 impl StructuredError for ParsedRowGroup {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { columns, total_byte_size, num_rows, file_offset, total_compressed_size }
         => "columnar-parsed-row-group" {
             "columns" => List(self.columns.iter().map(|column| ErrorValue::Record(column))),
@@ -129,7 +129,7 @@ impl StructuredError for ParsedRowGroup {
 }
 
 impl StructuredError for ParsedDataPageV2 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { num_values, num_nulls, num_rows, encoding, definition_levels_byte_length, repetition_levels_byte_length, is_compressed }
         => "columnar-parsed-data-page-v2" {
             "num_values" => Signed(i128::from(self.num_values)),
@@ -144,7 +144,7 @@ impl StructuredError for ParsedDataPageV2 {
 }
 
 impl StructuredError for ParsedPageHeader {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { page_type, uncompressed_page_size, compressed_page_size, data_v2, dictionary, header_len }
         => "columnar-parsed-page-header" {
             "page_type" => Signed(i128::from(self.page_type)),
@@ -158,7 +158,7 @@ impl StructuredError for ParsedPageHeader {
 }
 
 impl StructuredError for ParsedDictionaryPage {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { num_values, encoding, is_sorted } => "columnar-parsed-dictionary-page" {
             "num_values" => Signed(i128::from(self.num_values)),
             "encoding" => Signed(i128::from(self.encoding)),

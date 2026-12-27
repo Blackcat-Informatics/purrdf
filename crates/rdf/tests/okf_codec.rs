@@ -37,7 +37,7 @@ fn failures_retain_native_causes_document_identity_and_limits() {
     assert_eq!(fields.child("cause").code, original.diagnostic_code());
     assert!(matches!(
         fields.field("value"),
-        purrdf_hash::error::ErrorValue::Iri("relative#")
+        thin_rust_error::ErrorValue::Identifier("relative#")
     ));
     let missing = OkfBundle::from_documents([("missing.md", "---\ntitle: Events\n---\n")]).unwrap();
     let invalid = lift_okf_bundle(&missing, &config, &mut DatasetSink::new()).unwrap_err();
@@ -45,7 +45,7 @@ fn failures_retain_native_causes_document_identity_and_limits() {
     assert_eq!(fields.code, "okf-missing-field");
     assert!(matches!(
         fields.field("key"),
-        purrdf_hash::error::ErrorValue::Text("type")
+        thin_rust_error::ErrorValue::Text("type")
     ));
     for (markdown, code) in [
         ("No header", "okf-missing-frontmatter"),
@@ -64,16 +64,16 @@ fn failures_retain_native_causes_document_identity_and_limits() {
         assert_eq!(fields.code, code);
         assert!(matches!(
             fields.field("path"),
-            purrdf_hash::error::ErrorValue::Text("missing.md")
+            thin_rust_error::ErrorValue::Text("missing.md")
         ));
         if code == "okf-dangling-link" {
             assert!(matches!(
                 fields.field("target"),
-                purrdf_hash::error::ErrorValue::Text("other.md#here")
+                thin_rust_error::ErrorValue::Text("other.md#here")
             ));
             assert!(matches!(
                 fields.field("resolved"),
-                purrdf_hash::error::ErrorValue::Text("other.md")
+                thin_rust_error::ErrorValue::Text("other.md")
             ));
         }
     }
@@ -87,10 +87,10 @@ fn failures_retain_native_causes_document_identity_and_limits() {
         .unwrap_err();
     let fields = purrdf_testkit::error_capture::Capture::read(&error);
     assert!(
-        matches!(fields.field("actual"),purrdf_hash::error::ErrorValue::ByteCount(n) if n==limit as u128+1)
+        matches!(fields.field("actual"),thin_rust_error::ErrorValue::ByteCount(n) if n==limit as u128+1)
     );
     assert!(
-        matches!(fields.field("maximum"),purrdf_hash::error::ErrorValue::ByteCount(n) if n==limit as u128)
+        matches!(fields.field("maximum"),thin_rust_error::ErrorValue::ByteCount(n) if n==limit as u128)
     );
     let duplicates =
         OkfBundle::from_documents([("bad.md", "---\ntype: Schema\ntype: Table\n---\n")]).unwrap();
@@ -102,7 +102,7 @@ fn failures_retain_native_causes_document_identity_and_limits() {
     );
     assert!(matches!(
         fields.field("path"),
-        purrdf_hash::error::ErrorValue::Text("bad.md")
+        thin_rust_error::ErrorValue::Text("bad.md")
     ));
 }
 #[test]

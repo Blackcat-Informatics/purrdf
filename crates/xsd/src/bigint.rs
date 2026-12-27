@@ -1039,11 +1039,11 @@ pub struct BigInt {
     magnitude: Mag,
 }
 
-impl purrdf_hash::error::StructuredError for BigInt {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BigInt {
+    thin_rust_error::error_visit! {
         @record self { negative, magnitude } => "xsd-binary-integer" {
             "negative" => Boolean(self.negative),
-            "limbs" => List(self.limbs().iter().map(|&limb| purrdf_hash::error::ErrorValue::Unsigned(u128::from(limb)))),
+            "limbs" => List(self.limbs().iter().map(|&limb| thin_rust_error::ErrorValue::Unsigned(u128::from(limb)))),
         }
     }
 }
@@ -2210,8 +2210,8 @@ fn sqrt_ratio_floor_using(
 #[cfg(test)]
 mod tests {
     use super::BigInt;
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_hash::mix;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     #[test]
     fn detaching_owned_coefficients_returns_their_reusable_destinations() {

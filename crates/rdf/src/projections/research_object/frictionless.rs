@@ -78,7 +78,7 @@ impl FrictionlessConfig {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for FrictionlessConfig as "struct FrictionlessConfig" {
+purrdf_lex::json_record!(impl FromJson for FrictionlessConfig as "struct FrictionlessConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "package_profile" => package_profile: required::<String>,
     "package_name" => package_name: required::<String>,

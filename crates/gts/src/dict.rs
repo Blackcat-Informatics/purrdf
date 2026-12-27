@@ -105,10 +105,10 @@ impl core::fmt::Display for DictError {
     }
 }
 
-purrdf_hash::error_sources!(DictError, native native_cause);
+thin_rust_error::error_sources!(DictError, native native_cause);
 
-impl purrdf_hash::error::StructuredError for DictError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DictError {
+    thin_rust_error::error_visit! {
         EmptyCorpus { operation, samples, target_len } => "gts-dictionary-empty-corpus" {
             "operation" => Code(operation.as_str()), "samples" => Unsigned(*samples as u128),
             "target_len" => ByteCount(*target_len as u128),
@@ -119,7 +119,7 @@ impl purrdf_hash::error::StructuredError for DictError {
         },
         Decode { input_bytes, cause } => "gts-dictionary-decode" {
             "operation" => Code(DictOperation::Decode.as_str()), "input_bytes" => ByteCount(*input_bytes as u128),
-            "target_len" => Value(purrdf_hash::error::ErrorValue::Absent), "cause" => Cause(cause),
+            "target_len" => Value(thin_rust_error::ErrorValue::Absent), "cause" => Cause(cause),
         },
     }
 }

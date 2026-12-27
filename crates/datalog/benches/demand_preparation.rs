@@ -3,12 +3,12 @@
 
 //! Work and allocation counts for preparing and reading demand queries.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause};
 use purrdf_datalog::demand::prepare_demanded;
 use purrdf_datalog::seminaive::EvalOptions;
 use purrdf_datalog::store::{RelationStore, TermInterner};
 use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_rows};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

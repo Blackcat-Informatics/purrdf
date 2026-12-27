@@ -208,7 +208,7 @@ pub(super) fn observe(label: &str, read: impl Fn(&str) -> Vec<u8>) -> Json {
                         },
                         budget,
                     )?;
-                    let Some(purrdf_model::layout::Value::Unsigned(value)) = value else {
+                    let Some(purrdf_layout::Value::Unsigned(value)) = value else {
                         panic!("exposure")
                     };
                     Ok(value)

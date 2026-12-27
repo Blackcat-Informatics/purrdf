@@ -736,8 +736,8 @@ fn check_padding(bytes: &[u8], from: usize, to: usize) -> Result<(), ArtifactErr
 // Tests
 // ---------------------------------------------------------------------------
 
-impl purrdf_hash::error::StructuredError for ArtifactError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArtifactError {
+    thin_rust_error::error_visit! {
         BadMagic => "artifact-bad-magic" {},
         UnsupportedVersion(version) => "artifact-unsupported-version" {
             "version" => Unsigned(u128::from(*version)),

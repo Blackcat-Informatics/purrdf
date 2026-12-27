@@ -27,8 +27,8 @@ pub struct LossDefinition {
     pub description: Cow<'static, str>,
 }
 
-impl purrdf_hash::error::StructuredError for LossDefinition {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LossDefinition {
+    thin_rust_error::error_visit! {
         @record self { from, to, code, description } => "loss-definition" {
             "from" => Code(self.from.as_ref()), "to" => Code(self.to.as_ref()),
             "code" => Code(self.code.as_ref()), "description" => Text(self.description.as_ref()),
@@ -43,8 +43,8 @@ pub struct LossProfileError {
     pub definition: LossDefinition,
 }
 
-impl purrdf_hash::error::StructuredError for LossProfileError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LossProfileError {
+    thin_rust_error::error_visit! {
         @record self { definition } => "loss-profile-conflict" {
             "definition" => Record(&self.definition),
         }
@@ -212,8 +212,8 @@ pub enum LossSoundnessError<S = String> {
     },
 }
 
-impl<S: AsRef<str>> purrdf_hash::error::StructuredError for LossSoundnessError<S> {
-    purrdf_hash::error_visit! {
+impl<S: AsRef<str>> thin_rust_error::StructuredError for LossSoundnessError<S> {
+    thin_rust_error::error_visit! {
         PairMismatch { code, actual_from, actual_to, expected_from, expected_to } => "loss-pair-mismatch" {
             "code" => Code(code.as_ref()), "actual_from" => Code(actual_from.as_ref()), "actual_to" => Code(actual_to.as_ref()),
             "expected_from" => Code(expected_from.as_ref()), "expected_to" => Code(expected_to.as_ref()),

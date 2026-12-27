@@ -1153,7 +1153,7 @@ pub enum SchemaCompileError {
     },
     /// The destination of a streamed document refused a write. The destination
     /// then holds an incomplete document, which the caller discards.
-    Sink(purrdf_hash::error::IoFailure),
+    Sink(thin_rust_error::IoFailure),
     /// A document envelope has no definitions object to stream into.
     EnvelopeLayout {
         /// The document whose envelope lacks one.
@@ -1170,8 +1170,8 @@ pub enum SchemaCompileError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for SchemaCompileError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SchemaCompileError {
+    thin_rust_error::error_visit! {
         Materialization(cause) => "schema-compile-materialization" { "cause" => Cause(cause) },
         Pattern { shape, property, reason } => "schema-compile-pattern" {
             "shape" => Text(shape), "property" => Text(property), "reason" => Text(reason)
@@ -1197,7 +1197,7 @@ impl purrdf_hash::error::StructuredError for SchemaCompileError {
         InvalidOntology { subject, reason } => "schema-compile-ontology" {
             "subject" => Text(subject), "reason" => Text(reason)
         },
-        Namespace { iri, reason } => "schema-compile-namespace" { "iri" => Iri(iri), "reason" => Text(reason) },
+        Namespace { iri, reason } => "schema-compile-namespace" { "iri" => Identifier(iri), "reason" => Text(reason) },
         Sink(cause) => "schema-compile-sink" { "cause" => Cause(cause) },
         EnvelopeLayout { document } => "schema-compile-envelope-layout" { "document" => Code(document) },
         DefinitionCollision { key, first, second } => "schema-compile-definition-collision" {

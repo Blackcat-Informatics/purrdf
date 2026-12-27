@@ -30,7 +30,7 @@ pub enum ColumnarSinkError<S, E> {
     },
 }
 
-purrdf_lex::variant_from!(impl<S, E> ColumnarSinkError<S, E> { Codec(ColumnarError) });
+thin_rust_error::variant_from!(impl<S, E> ColumnarSinkError<S, E> { Codec(ColumnarError) });
 
 impl<S, E> From<ColumnarWriteError<S>> for ColumnarSinkError<S, E> {
     fn from(error: ColumnarWriteError<S>) -> Self {
@@ -82,10 +82,10 @@ impl<S: std::error::Error + 'static, E: std::error::Error + 'static> std::error:
     }
 }
 
-impl<S: purrdf_hash::error::StructuredError, E: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for ColumnarSinkError<S, E>
+impl<S: thin_rust_error::StructuredError, E: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for ColumnarSinkError<S, E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         SourceRead(cause) => "columnar-source-read" { "cause" => Cause(cause) },
         Codec(cause) => "columnar-write-codec" { "cause" => Cause(cause) },
         Sink { table, successful_bytes, attempted_bytes, cause } => "columnar-sink" {

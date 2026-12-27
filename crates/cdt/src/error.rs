@@ -115,8 +115,8 @@ pub enum CdtError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for CdtError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CdtError {
+    thin_rust_error::error_visit! {
         InputTooLarge { offset, length } => "cdt-input-too-large" {
             "offset" => ByteCount(*offset as u128), "length" => ByteCount(*length as u128),
         },
@@ -131,14 +131,14 @@ impl purrdf_hash::error::StructuredError for CdtError {
         },
         BadEscape { offset, reason, cause } => "cdt-bad-escape" {
             "offset" => ByteCount(*offset as u128), "reason" => Text(reason),
-            "cause" => Value(cause.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+            "cause" => Value(cause.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause))),
         },
         NotAbsoluteIri { offset, iri, reason } => "cdt-not-absolute-iri" {
-            "offset" => ByteCount(*offset as u128), "iri" => Iri(iri), "reason" => Text(reason),
+            "offset" => ByteCount(*offset as u128), "iri" => Identifier(iri), "reason" => Text(reason),
         },
         BadLanguageTag { offset, reason, cause } => "cdt-bad-language-tag" {
             "offset" => ByteCount(*offset as u128), "reason" => Text(reason),
-            "cause" => Value(cause.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+            "cause" => Value(cause.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause))),
         },
         BadNumericLiteral { offset, reason } => "cdt-bad-numeric-literal" {
             "offset" => ByteCount(*offset as u128), "reason" => Text(reason),
@@ -276,8 +276,8 @@ pub enum CdtTypeErrorKind {
     Undefined,
 }
 
-impl purrdf_hash::error::StructuredError for CdtTypeErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CdtTypeErrorKind {
+    thin_rust_error::error_visit! {
         IllTyped => "cdt-type-ill-typed" {},
         Unmodelled => "cdt-type-unmodelled" {},
         Undefined => "cdt-type-undefined" {},
@@ -298,8 +298,8 @@ pub struct CdtTypeError {
     pub reason: &'static str,
 }
 
-impl purrdf_hash::error::StructuredError for CdtTypeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CdtTypeError {
+    thin_rust_error::error_visit! {
         @record self { kind, reason } => "cdt-type" {
             "kind" => Record(&self.kind), "reason" => Text(self.reason),
         }

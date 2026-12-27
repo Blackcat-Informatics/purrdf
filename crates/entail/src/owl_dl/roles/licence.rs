@@ -43,7 +43,7 @@ pub(crate) enum Error {
     MissingOrder { sub: Role, sup: Role },
 }
 
-purrdf_lex::variant_from!(Error { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(Error { Storage(purrdf_lex::allocation::StorageError) });
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Pending {

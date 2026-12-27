@@ -255,14 +255,14 @@ pub struct ShapesProductError {
     canonical: Option<Box<purrdf_core::CanonError>>,
 }
 
-impl purrdf_hash::error::StructuredError for ShapesProductError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShapesProductError {
+    thin_rust_error::error_visit! {
         @record self { dimension, message, preparation, canonical } => "shapes-product-refused" {
             "dimension" => Code(self.dimension.label()), "message" => Message(&self.message),
-            "preparation" => Value(self.preparation.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Cause(value))),
-            "canonical" => Value(self.canonical.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Cause(value))),
+            "preparation" => Value(self.preparation.as_ref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Cause(value))),
+            "canonical" => Value(self.canonical.as_deref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Cause(value))),
         }
     }
 }

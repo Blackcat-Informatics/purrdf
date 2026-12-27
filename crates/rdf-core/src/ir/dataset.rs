@@ -1947,7 +1947,7 @@ impl RdfDataset {
         &'a self,
         id: TermId,
         name: Option<&'static str>,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'a>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>,
     ) {
         self.resolve(id).visit_error_record(name, visitor);
     }
@@ -2970,8 +2970,8 @@ const _: fn() = || {
     assert_send_sync::<TermValue>();
 };
 
-impl purrdf_hash::error::StructuredError for QueryIndexAllocationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for QueryIndexAllocationError {
+    thin_rust_error::error_visit! {
         Permutation(cause) => "query-index-permutation" { "cause" => Cause(cause) },
         StatementHistogram(cause) => "query-index-statement-histogram" { "cause" => Cause(cause) },
     }

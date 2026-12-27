@@ -272,5 +272,5 @@ impl<const N: usize> Iterator for Iter<N> {
 impl<const N: usize> std::iter::FusedIterator for Iter<N> {}
 
 fn corrupt(reason: &'static str) -> io::Error {
-    purrdf_hash::error::io_error(io::ErrorKind::InvalidData, DictionaryError::Corrupt(reason))
+    thin_rust_error::io_error(io::ErrorKind::InvalidData, DictionaryError::Corrupt(reason))
 }

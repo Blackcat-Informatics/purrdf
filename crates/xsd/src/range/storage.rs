@@ -20,8 +20,8 @@ pub enum StorageError {
     Allocation,
 }
 
-impl purrdf_hash::error::StructuredError for StorageError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StorageError {
+    thin_rust_error::error_visit! {
         Refused => "range-storage-refused" {},
         Allocation => "range-allocation-failed" {},
     }

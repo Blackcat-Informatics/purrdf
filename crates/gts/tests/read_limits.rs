@@ -17,10 +17,10 @@ use purrdf_gts::reader::{
 };
 use purrdf_gts::wire::SELF_DESCRIBE_TAG;
 use purrdf_gts::writer::{FrameOptions, Writer};
-use purrdf_hash::error::ErrorValue;
 use purrdf_lex::cbor::{ReplayStorage, Value, encode};
 use purrdf_testkit::error_capture::Capture;
 use tail_drain_failure::TailDrainFailureReader;
+use thin_rust_error::ErrorValue;
 
 struct Null;
 impl StreamingSink for Null {}
@@ -853,7 +853,7 @@ impl StreamingSink for CancelReplayBlob {
     }
 
     fn blob_refused(&mut self, refusal: purrdf_gts::reader::BlobRefusal<'_>) {
-        use purrdf_hash::error::ErrorValue;
+        use thin_rust_error::ErrorValue;
         let fields = Capture::read(&refusal);
         let detail = fields.child("cause").child("detail");
         assert_eq!(detail.code, "gts-payload-snapshot-blob-limit");

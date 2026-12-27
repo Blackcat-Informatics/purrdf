@@ -17,7 +17,7 @@ use shape_cases::{Fixture, bytes, engine, phrase_query, positions, request, wind
 use std::time::Duration;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn dictionary(bench: &mut Bench) {
     let mut group = bench.benchmark_group("physical_dictionary");
@@ -64,7 +64,7 @@ fn dictionary(bench: &mut Bench) {
             assert_eq!(matches.work().output_rows, (tokens / 2) as u64);
             let query = phrase_query(&phrases);
             let expected = fixture.equal(&query);
-            let allocation = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let allocation = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = fixture.answer(&query, false);
             let measured = allocation.close();
             assert_eq!(bytes(&result), bytes(&expected));
@@ -128,7 +128,7 @@ fn windows(bench: &mut Bench) {
             let literal = engine(true)
                 .query_with_options_view(&*dataset, request(&query), &QueryOptions::EMPTY)
                 .unwrap();
-            let allocation = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let allocation = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let shaped = engine(false)
                 .query_with_options_view(&*dataset, request(&query), &QueryOptions::EMPTY)
                 .unwrap();
@@ -203,7 +203,7 @@ fn buckets(bench: &mut Bench) {
             let literal = engine(true)
                 .query_with_options_view(&*dataset, request(&query), &QueryOptions::EMPTY)
                 .unwrap();
-            let allocation = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let allocation = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let shaped = engine(false)
                 .query_with_options_view(&*dataset, request(&query), &QueryOptions::EMPTY)
                 .unwrap();

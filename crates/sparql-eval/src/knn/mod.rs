@@ -167,8 +167,8 @@ struct DistanceRefusal {
     cause: NonFinite,
 }
 
-impl purrdf_hash::error::StructuredError for DistanceRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DistanceRefusal {
+    thin_rust_error::error_visit! {
         @record self { query_row, row, metric, cause } => "knn-non-finite-distance" {
             "query_row" => Unsigned(self.query_row as u128),
             "row" => Unsigned(self.row as u128),

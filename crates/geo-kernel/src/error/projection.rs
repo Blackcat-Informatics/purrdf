@@ -11,8 +11,8 @@ pub enum GcjInputReason {
     /// The actual source point lies outside the explicit applicability.
     Outside,
 }
-impl purrdf_hash::error::StructuredError for GcjInputReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GcjInputReason {
+    thin_rust_error::error_visit! {
         Poles => "gcj-input-poles" {},
         Outside => "gcj-input-outside" {},
     }
@@ -36,8 +36,8 @@ pub enum MercatorRequirement {
     /// The original squared eccentricity is at least one.
     EccentricityUpper,
 }
-impl purrdf_hash::error::StructuredError for MercatorRequirement {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MercatorRequirement {
+    thin_rust_error::error_visit! {
         Radius => "mercator-requirement-radius" {},
         EccentricityLower => "mercator-requirement-eccentricity-lower" {},
         EccentricityUpper => "mercator-requirement-eccentricity-upper" {},
@@ -81,36 +81,36 @@ pub enum ProjectionInputError {
         eccentricity_squared: Option<crate::context::Retained<crate::Rat>>,
     },
 }
-impl purrdf_hash::error::StructuredError for ProjectionInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProjectionInputError {
+    thin_rust_error::error_visit! {
         Gcj { reason, domain, point } => "projection-gcj-input" {
             "reason" => Record(reason), "domain" => Record(&**domain),
             "point" => Value(match point {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         },
         MercatorConfiguration { requirement, law, square_domain, radius, eccentricity_squared } => "projection-mercator-configuration" {
             "requirement" => Record(requirement), "law" => Bytes(law),
             "square_domain" => Value(match square_domain {
-                Some(value) => purrdf_hash::error::ErrorValue::Boolean(*value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Boolean(*value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "radius" => Record(&**radius),
             "eccentricity_squared" => Value(match eccentricity_squared {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(&**value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(&**value),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         },
         MercatorPole { law, point, radius, eccentricity_squared } => "projection-mercator-pole" {
             "law" => Bytes(law), "point" => Record(point),
             "radius" => Value(match radius {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(&**value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(&**value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "eccentricity_squared" => Value(match eccentricity_squared {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(&**value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(&**value),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         },
     }

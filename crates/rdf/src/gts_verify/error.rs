@@ -19,11 +19,11 @@ impl core::fmt::Display for SignatureVerificationFailure {
 
 impl std::error::Error for SignatureVerificationFailure {}
 
-impl purrdf_hash::error::StructuredError for SignatureVerificationFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SignatureVerificationFailure {
+    thin_rust_error::error_visit! {
         @record self { errors, profile_findings } => "rdf-gts-signature-verification" {
-            "errors" => List(self.errors.iter().map(|error| purrdf_hash::error::ErrorValue::Cause(error))),
-            "profile_findings" => List(self.profile_findings.iter().map(|finding| purrdf_hash::error::ErrorValue::Record(finding)))
+            "errors" => List(self.errors.iter().map(|error| thin_rust_error::ErrorValue::Cause(error))),
+            "profile_findings" => List(self.profile_findings.iter().map(|finding| thin_rust_error::ErrorValue::Record(finding)))
         }
     }
 }
@@ -46,8 +46,8 @@ impl core::fmt::Display for MissingDigest {
     }
 }
 
-impl purrdf_hash::error::StructuredError for MissingDigest {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MissingDigest {
+    thin_rust_error::error_visit! {
         @record self { term, digest, cause } => "rdf-gts-missing-digest" {
             "term_id" => Unsigned(self.term.index() as u128), "digest" => Bytes(self.digest.as_bytes()), "cause" => Cause(&self.cause)
         }
@@ -71,10 +71,10 @@ impl core::fmt::Display for DigestInclusionFailure {
 
 impl std::error::Error for DigestInclusionFailure {}
 
-impl purrdf_hash::error::StructuredError for DigestInclusionFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DigestInclusionFailure {
+    thin_rust_error::error_visit! {
         @record self { missing } => "rdf-gts-digest-inclusion" {
-            "missing" => List(self.missing.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value)))
+            "missing" => List(self.missing.iter().map(|value| thin_rust_error::ErrorValue::Record(value)))
         }
     }
 }

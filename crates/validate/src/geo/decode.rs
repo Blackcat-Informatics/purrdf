@@ -342,16 +342,13 @@ impl Decode<'_, '_, '_, '_> {
         DecodeError::custom_native(message, Some(self.allocation))
     }
 
-    pub(super) fn native(
-        &self,
-        cause: impl purrdf_hash::error::NativeError + 'static,
-    ) -> DecodeError {
+    pub(super) fn native(&self, cause: impl thin_rust_error::NativeError + 'static) -> DecodeError {
         DecodeError::native_with_allocation(cause, Some(self.allocation))
     }
 
     pub(super) fn native_fields(
         &self,
-        cause: &dyn purrdf_hash::error::StructuredError,
+        cause: &dyn thin_rust_error::StructuredError,
         admit: impl FnOnce(json::OutputLayout) -> Result<(), GeoError>,
     ) -> Result<Value, GeoCallError> {
         self.storage

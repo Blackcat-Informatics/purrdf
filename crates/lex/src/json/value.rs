@@ -58,9 +58,9 @@ pub enum Value {
     Object(Object),
 }
 
-impl purrdf_hash::error::StructuredError for Value {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for Value {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         match self {
             Self::Null => visitor.variant("json-null"),
             Self::Bool(value) => {
@@ -1135,7 +1135,7 @@ impl IndexMut<usize> for Value {
 
 // ── Construction ───────────────────────────────────────────────────────────
 
-crate::variant_from!(Value {
+thin_rust_error::variant_from!(Value {
     Bool(bool),
     Number(Number),
     String(String),

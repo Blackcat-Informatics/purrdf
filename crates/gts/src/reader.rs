@@ -403,16 +403,16 @@ pub struct BlobRefusal<'a> {
     /// Which ceiling fired, in the reader's own words.
     pub detail: &'a str,
     /// Original reader refusal borrowed for the duration of the callback.
-    pub cause: &'a dyn purrdf_hash::error::NativeError,
+    pub cause: &'a dyn thin_rust_error::NativeError,
 }
 
-impl purrdf_hash::error::StructuredError for BlobRefusal<'_> {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BlobRefusal<'_> {
+    thin_rust_error::error_visit! {
         @record self{kind,segment_index,digest,metadata,digest_computed,encoded_len,detail,cause}=>"gts-blob-refusal"{
             "kind"=>Code(match self.kind {BlobRefusalKind::ByteBudget=>"byte-budget", BlobRefusalKind::UnavailableCapability=>"unavailable-capability"}),
             "segment_index"=>Unsigned(u128::from(self.segment_index)),
-            "digest"=>Value(self.digest.map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Text)),
-            "metadata"=>Value(self.metadata.map_or(purrdf_hash::error::ErrorValue::Absent, |value|purrdf_hash::error::ErrorValue::Record(value))),
+            "digest"=>Value(self.digest.map_or(thin_rust_error::ErrorValue::Absent,thin_rust_error::ErrorValue::Text)),
+            "metadata"=>Value(self.metadata.map_or(thin_rust_error::ErrorValue::Absent, |value|thin_rust_error::ErrorValue::Record(value))),
             "digest_computed"=>Boolean(self.digest_computed),
             "encoded_len"=>ByteCount(self.encoded_len as u128),
             "detail"=>Text(self.detail),"cause"=>Cause(self.cause),
@@ -841,7 +841,7 @@ impl Folder<'_, '_, '_> {
     fn diag_native(
         &mut self,
         code: &'static str,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
         detail: String,
         index: u64,
     ) {
@@ -2869,7 +2869,7 @@ impl<R: Read> Read for ItemWindow<'_, R> {
             return Ok(0);
         }
         if self.remaining == 0 {
-            return Err(purrdf_hash::error::io_error(
+            return Err(thin_rust_error::io_error(
                 std::io::ErrorKind::Other,
                 DictionaryError::Limit {
                     resource: "encoded-frame-bytes",
@@ -2895,7 +2895,7 @@ impl<R: Read> Read for StreamingCountingReader<R> {
                 if read == 0 {
                     return Ok(0);
                 }
-                return Err(purrdf_hash::error::io_error(
+                return Err(thin_rust_error::io_error(
                     std::io::ErrorKind::Other,
                     DictionaryError::Limit {
                         resource: "encoded-input-bytes",
@@ -2917,7 +2917,7 @@ impl<R: Read> Read for StreamingCountingReader<R> {
             Some(position) => position,
             None => {
                 self.address_exhausted = Some((self.pos, read));
-                return Err(purrdf_hash::error::io_error(
+                return Err(thin_rust_error::io_error(
                     std::io::ErrorKind::Other,
                     FoldError::ByteOffset {
                         position: self.pos,
@@ -2942,7 +2942,7 @@ fn read_retry(reader: &mut impl Read, output: &mut [u8]) -> std::io::Result<usiz
 #[derive(Default)]
 struct BoundedTailOutcome {
     torn: Option<TornAppendError>,
-    drain: Option<purrdf_hash::error::IoFailure>,
+    drain: Option<thin_rust_error::IoFailure>,
 }
 
 fn finish_bounded_input<R: Read>(
@@ -3019,7 +3019,7 @@ fn push_bounded_tail_diagnostic(
     result: &mut StreamingReadResult,
     sink: &mut dyn StreamingSink,
     offset: u64,
-    cause: impl purrdf_hash::error::NativeError + 'static,
+    cause: impl thin_rust_error::NativeError + 'static,
 ) {
     result.torn.get_or_insert(offset);
     let detail = cause.to_string();
@@ -3040,7 +3040,7 @@ fn push_bounded_tail_drain_diagnostic(
     result: &mut StreamingReadResult,
     sink: Option<&mut dyn StreamingSink>,
     offset: u64,
-    cause: purrdf_hash::error::IoFailure,
+    cause: thin_rust_error::IoFailure,
     follows_torn_item: bool,
 ) {
     result.torn.get_or_insert(offset);
@@ -3273,7 +3273,7 @@ enum ProcessError {
     Dictionary(DictionaryError),
 }
 
-purrdf_lex::variant_from!(ProcessError {
+thin_rust_error::variant_from!(ProcessError {
     Decode(cbor::DecodeError),
     Dictionary(DictionaryError),
 });

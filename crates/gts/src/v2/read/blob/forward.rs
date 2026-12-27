@@ -84,8 +84,8 @@ impl std::error::Error for RecipeReplayError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RecipeReplayError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RecipeReplayError {
+    thin_rust_error::error_visit! {
         Verification(cause) => "gts-v2-recipe-replay-verification" { "cause" => Cause(cause) },
         Scratch(unit) => "gts-v2-recipe-replay-scratch" { "unit" => Record(unit) },
         Load(cause) => "gts-v2-recipe-replay-load" { "cause" => Cause(cause) },

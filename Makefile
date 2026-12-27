@@ -128,17 +128,14 @@ check: check-hook-installed node-prerequisite binaryen-prerequisite ## The full 
 	$(MAKE) workspace-gate
 	cargo test --workspace --locked --no-fail-fast
 	cargo test --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --locked
-	cargo run --manifest-path docs/examples/shacl-rust-model/Cargo.toml --locked
 	$(MAKE) wasm
 	$(MAKE) wasm-imports
 
 workspace-gate: ## Run the compiler and hygiene checks behind the hosted `workspace` result, without the test suite.
 	cargo fmt --all --check
 	cargo fmt --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --check
-	cargo fmt --manifest-path docs/examples/shacl-rust-model/Cargo.toml --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --all-targets --locked -- -D warnings
-	cargo clippy --manifest-path docs/examples/shacl-rust-model/Cargo.toml --all-targets --locked -- -D warnings
 	cargo check --workspace --lib --tests --locked
 	cargo run -q --locked -p helper-census -- --no-features
 	cargo run -q --locked -p helper-census -- --workflow-security
@@ -287,7 +284,7 @@ test-shard: node-prerequisite $(if $(filter lib,$(SHARD)),binaryen-prerequisite)
 		lib) set -x; cargo test --workspace --exclude purrdf-python --locked --lib --bins --timings ;; \
 		doc) set -x; cargo test --workspace --locked --doc \
 			&& cargo build --workspace --locked --examples --profile test --timings \
-			&& cargo test --workspace --locked --example graphql_oracle_fixture --example typescript_oracle_fixture --example text_relevance --example museum_attributions --example independent_codec --example derived_config --example model_fidelity --example wire_config --example typed_config ;; \
+			&& cargo test --workspace --locked --example graphql_oracle_fixture --example typescript_oracle_fixture --example text_relevance --example museum_attributions ;; \
 		integration-1) set -x; cargo test --workspace --locked --test '[a-d]*' --timings -- --exact --skip c_abi_smoke ;; \
 		integration-2) set -x; cargo test --workspace --locked --test '[e-j]*' --timings ;; \
 		integration-3) set -x; cargo test --workspace --locked --test '[pq]*' --timings ;; \
@@ -328,7 +325,7 @@ test-gts-selected-blobs: ## Check bounded selected-blob import and native scope 
 	cargo test -p purrdf-rdf --test gts_selected_blobs --locked
 	cargo test -p purrdf-shapes --test shared_shapes_dataset --locked
 
-doc: ## Build docs for the 47 publishable crates with rustdoc warnings denied.
+doc: ## Build docs for the 40 publishable crates with rustdoc warnings denied.
 	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --exclude purrdf-capi --exclude purrdf-python --exclude purrdf-sparql-conformance --exclude purrdf-cli --locked
 
 book-samples: ## Regenerate deterministic SVG visualization samples embedded in The PurRDF Book.
@@ -383,7 +380,7 @@ bench-prepared-reuse: ## Measure cold/warm preparation and prepared execution on
 	cargo bench --locked --profile release -p purrdf-sparql-eval --bench prepared_reuse -- $(BENCH_ARGS)
 
 bench: ## Run the purrdf_testkit::bench suites (report-only; never a gate).
-	cargo bench -p purrdf -p purrdf-gts -p purrdf-core -p purrdf-columnar -p purrdf-rdf -p purrdf-json -p purrdf-sparql-eval -p purrdf-geo -p purrdf-geo-kernel -p purrdf-text -p purrdf-shapes -p purrdf-wasm -p purrdf-entail -p purrdf-lex -p purrdf-iri -p purrdf-xsd -p purrdf-sparql-algebra -p purrdf-sparql-results -p purrdf-hash-conformance -p purrdf-deflate -p purrdf-jsonschema
+	cargo bench -p purrdf -p purrdf-gts -p purrdf-core -p purrdf-columnar -p purrdf-rdf -p purrdf-sparql-eval -p purrdf-geo -p purrdf-geo-kernel -p purrdf-text -p purrdf-shapes -p purrdf-wasm -p purrdf-entail -p purrdf-lex -p purrdf-iri -p purrdf-xsd -p purrdf-sparql-algebra -p purrdf-sparql-results -p purrdf-hash-conformance -p purrdf-deflate -p purrdf-jsonschema
 
 # HOW A LANE KNOB REACHES ITS SCRIPT: as environment bytes, unparsed.
 #
@@ -765,7 +762,8 @@ rdf-core-hygiene: ## Prove the kernel ring-fence: no PyO3 in purrdf-core; the ro
 		echo "$$tree" | grep 'pyo3 v'; exit 1; \
 	fi; \
 	echo "OK: purrdf-core has no PyO3 normal dependency"
-	@# The root (`root` in layers.toml) must have zero runtime dependencies, and
+	@# The root (`root` in layers.toml) may depend only on `foundation` packages,
+	@# first-party registry crates that themselves have no dependency, and
 	@# every crate whose row carries `external` may depend only on its row's
 	@# `deps` and `external`, counting every target's normal edges.
 	cargo run -q --locked -p helper-census -- --cargo-policy ring-fence
@@ -1080,9 +1078,6 @@ wasm-test: ## Execute WASM dispatch, SIMD kernels, shadow-stack, host-interface 
 			cargo test --locked --target wasm32-unknown-unknown -p purrdf-shapes --test rule_coordinates -- --exact \
 				shacl_queries_keep_time_and_distinct_reproducible_seeds_across_focus_nodes \
 				parsed_rl_keeps_coordinates_on_both_carriers_and_restores_after_refusal \
-		&& CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=$(CURDIR)/scripts/wasm-test-runner.sh \
-			cargo test --locked --target wasm32-unknown-unknown -p purrdf-mime --test lossless -- --exact \
-				production_rdf_round_trip_is_deterministic_for_original_and_broken_messages \
 		&& env -u RUSTFLAGS \
 			CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="$${RUSTFLAGS:-} $${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS:-} -D warnings -C target-feature=+simd128" \
 			CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=$(CURDIR)/scripts/wasm-test-runner.sh \

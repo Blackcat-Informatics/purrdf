@@ -601,8 +601,8 @@ pub enum LanguageTagError {
     TerminalSubtagNotAlphanum,
 }
 
-impl purrdf_hash::error::StructuredError for LanguageTagError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for LanguageTagError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         // Keep the existing public code home, while checking every unit shape.
         match self {
             Self::SubtagLengthZero
@@ -2092,8 +2092,8 @@ pub enum XsdLanguageError {
     Subtag(String),
 }
 
-impl purrdf_hash::error::StructuredError for XsdLanguageError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XsdLanguageError {
+    thin_rust_error::error_visit! {
         Shape(cause) => "xsd-language-shape" { "cause" => Cause(cause) },
         Subtag(subtag) => "xsd-language-subtag" { "subtag" => Text(subtag) },
     }

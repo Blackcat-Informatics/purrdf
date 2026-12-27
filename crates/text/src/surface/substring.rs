@@ -96,8 +96,8 @@ impl fmt::Display for SubstringRefusal {
 }
 impl std::error::Error for SubstringRefusal {}
 
-impl purrdf_hash::error::StructuredError for SubstringLimits {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SubstringLimits {
+    thin_rust_error::error_visit! {
         @record self { posting_operations, candidate_spans, verification_bytes } => "text-substring-limits" {
             "posting_operations" => Unsigned(u128::from(self.posting_operations)),
             "candidate_spans" => Unsigned(u128::from(self.candidate_spans)),
@@ -106,8 +106,8 @@ impl purrdf_hash::error::StructuredError for SubstringLimits {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SubstringWork {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SubstringWork {
+    thin_rust_error::error_visit! {
         @record self { posting_operations, candidate_spans, verification_bytes } => "text-substring-work" {
             "posting_operations" => Unsigned(u128::from(self.posting_operations)),
             "candidate_spans" => Unsigned(u128::from(self.candidate_spans)),
@@ -116,8 +116,8 @@ impl purrdf_hash::error::StructuredError for SubstringWork {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SubstringRefusalReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SubstringRefusalReason {
+    thin_rust_error::error_visit! {
         NonSelective => "text-substring-nonselective" {},
         PostingOperations => "text-substring-posting-operations" {},
         CandidateSpans => "text-substring-candidate-spans" {},
@@ -125,8 +125,8 @@ impl purrdf_hash::error::StructuredError for SubstringRefusalReason {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SubstringRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SubstringRefusal {
+    thin_rust_error::error_visit! {
         @record self { reason, counters, limits, distinct_spans, generation } => "text-substring-refusal" {
             "reason" => Record(&self.reason),
             "counters" => Record(&self.counters),

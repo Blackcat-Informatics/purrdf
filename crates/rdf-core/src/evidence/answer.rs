@@ -62,8 +62,8 @@ pub enum AnswerError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for AnswerError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AnswerError {
+    thin_rust_error::error_visit! {
         Aborted => "answer-evidence-aborted" {},
         EnumerationRequired => "answer-evidence-enumeration-required" {},
         NotFinished => "answer-evidence-not-finished" {},

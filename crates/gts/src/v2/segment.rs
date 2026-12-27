@@ -97,8 +97,8 @@ impl std::error::Error for SegmentCheckError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SegmentCheckError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SegmentCheckError {
+    thin_rust_error::error_visit! {
         Payload(cause) => "gts-v2-segment-payload-resource" { "cause" => Cause(cause) },
         Range(cause) => "gts-v2-segment-range-full" { "cause" => Cause(cause) },
         Framing(cause) => "gts-v2-segment-framing" { "cause" => Cause(cause) },

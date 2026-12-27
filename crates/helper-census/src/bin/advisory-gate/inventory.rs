@@ -13,12 +13,11 @@ use std::path::Path;
 use std::process::Command;
 
 /// The locks every checkout ships; a missing one fails the audit.
-const REQUIRED: [&str; 7] = [
+const REQUIRED: [&str; 6] = [
     "Cargo.lock",
     "crates/capnp/codegen/Cargo.lock",
     "crates/gts/fuzz/Cargo.lock",
     "crates/jsonschema/tests/preserve_order_consumer/Cargo.lock",
-    "docs/examples/shacl-rust-model/Cargo.lock",
     "bindings/python/uv.lock",
     "crates/rdf-wasm/js/package-lock.json",
 ];

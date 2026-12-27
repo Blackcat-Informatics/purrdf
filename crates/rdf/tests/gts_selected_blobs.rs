@@ -7,9 +7,9 @@ use purrdf_gts::model::{Term, TermKind};
 use purrdf_gts::reader::{FrameContext, GtsReadLimits};
 use purrdf_gts::wire::digest_str;
 use purrdf_gts::writer::Writer;
-use purrdf_hash::error::ErrorValue;
 use purrdf_lex::cbor::Value;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 use purrdf_rdf::{
     DEFAULT_MAX_METADATA_BYTES, GtsBlobLimits, GtsBlobSelector, import_gts_events,

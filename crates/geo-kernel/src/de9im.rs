@@ -533,8 +533,8 @@ mod tests {
     /// nine-entry matrix right beside it is still accepted.
     #[test]
     fn matrix_parse_refuses_pattern_characters_but_accepts_real_entries() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         for bad in ["T********", "*********", "TFFFTFFFT"] {
             let error = IntersectionMatrix::parse(bad).unwrap_err();
             let fields = Capture::read(&error).child("cause");
@@ -591,10 +591,10 @@ mod tests {
 
     #[test]
     fn runtime_pattern_refusals_retain_native_fields_and_expression_classification() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = Pattern::parse("FFFFFFFF?");
         let allocations = window.close();
         let error = result.unwrap_err();

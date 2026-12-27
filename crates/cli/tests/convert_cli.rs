@@ -519,7 +519,7 @@ fn configured_yamlld_input_reaches_convert_and_refuses_other_routes() {
     }
     let other = run(&["lift", "--yamlld-input-options", &config]);
     assert!(!other.status.success());
-    assert!(stderr(&other).contains("unexpected argument"));
+    assert!(stderr(&other).contains("unknown argument"));
     let limit = write_file(
         dir.path(),
         "limit.json",

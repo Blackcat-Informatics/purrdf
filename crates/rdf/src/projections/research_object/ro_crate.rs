@@ -507,7 +507,7 @@ impl RoCrateConfig {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for RoCrateConfig as "struct RoCrateConfig" {
+purrdf_lex::json_record!(impl FromJson for RoCrateConfig as "struct RoCrateConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "context" => context: required::<OfflineJsonLdContext>,
     "vocabulary" => vocabulary: required::<RoCrateVocabulary>,

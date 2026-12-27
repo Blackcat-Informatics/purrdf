@@ -3,7 +3,7 @@
 
 //! Whole public-import residency with many wire rows and a small RDF 1.2 result.
 
-use purrdf_alloc_probe::CountingAllocator;
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[path = "support/gts_import.rs"]
 mod fixture;

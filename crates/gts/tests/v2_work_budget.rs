@@ -335,17 +335,17 @@ fn inspect_bundle_work(mut observe: Option<&mut dyn FnMut(usize, BundleWorkField
         let record = purrdf_testkit::error_capture::Capture::read(&stop);
         if let Some(child) = expected_child {
             assert!(
-                matches!(record.child("child").field("name"), purrdf_hash::error::ErrorValue::Bytes(digest) if digest == child.name)
+                matches!(record.child("child").field("name"), thin_rust_error::ErrorValue::Bytes(digest) if digest == child.name)
             );
         } else {
             assert!(matches!(
                 record.field("child"),
-                purrdf_hash::error::ErrorValue::Absent
+                thin_rust_error::ErrorValue::Absent
             ));
         }
         if let ReadStopped::Budget { stage, .. } = stop.stopped {
             assert!(
-                matches!(record.child("stopped").field("stage"),purrdf_hash::error::ErrorValue::Unsigned(value) if value == u128::from(stage.code()))
+                matches!(record.child("stopped").field("stage"),thin_rust_error::ErrorValue::Unsigned(value) if value == u128::from(stage.code()))
             );
         }
         let stage = match &case["diagnostic_stage"] {

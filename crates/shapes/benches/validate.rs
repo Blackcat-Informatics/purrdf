@@ -118,7 +118,6 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use json_model::{Object as Map, Value, json};
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, WholeProcessWindow};
 use purrdf_rdf::loss::LossLedger;
 use purrdf_rdf::{DatasetView, GraphMatch, RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId};
 use purrdf_shapes::ShapesImports;
@@ -135,6 +134,7 @@ use purrdf_shapes::{
     import_json_schema, import_linkml,
 };
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, WholeProcessWindow};
 
 #[allow(
     dead_code,

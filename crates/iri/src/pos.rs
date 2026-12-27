@@ -70,8 +70,8 @@ pub enum PositionError {
     BackwardsOffset,
 }
 
-impl purrdf_hash::error::StructuredError for PositionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PositionError {
+    thin_rust_error::error_visit! {
         ColumnLimit => "iri-position-column-limit" {},
         BackwardsOffset => "iri-position-backwards-offset" {},
     }

@@ -19,7 +19,7 @@ pub struct Latency {
     /// Slowest.
     pub max_us: f64,
 }
-purrdf_model::json_record!(Latency as "latency" {
+purrdf_lex::json_record!(Latency as "latency" {
     "samples" => samples: required, "p50_us" => p50_us: required, "p90_us" => p90_us: required,
     "p99_us" => p99_us: required, "max_us" => max_us: required,
 });
@@ -34,7 +34,7 @@ pub struct Recall {
     /// Fraction at depth 100.
     pub k100: f64,
 }
-purrdf_model::json_record!(Recall as "recall" {
+purrdf_lex::json_record!(Recall as "recall" {
     "k1" => k1: required, "k10" => k10: required, "k100" => k100: required,
 });
 
@@ -79,7 +79,7 @@ pub struct PathReport {
     /// from the producer's own row, bit for bit.
     pub identifier_checks: u64,
 }
-purrdf_model::json_record!(PathReport as "path report" {
+purrdf_lex::json_record!(PathReport as "path report" {
     "name" => name: required, "parameters" => parameters: required,
     "candidate_depth" => candidate_depth: required, "queries" => queries: required,
     "recall" => recall: required, "tie_tolerant_recall" => tie_tolerant_recall: required,
@@ -117,7 +117,7 @@ pub struct ClassCounts {
     /// row.
     pub real_miss: u64,
 }
-purrdf_model::json_record!(ClassCounts as "class counts" {
+purrdf_lex::json_record!(ClassCounts as "class counts" {
     "exact_tie" => exact_tie: required, "near_tie" => near_tie: required,
     "arithmetic_mode" => arithmetic_mode: required, "producer_side" => producer_side: required,
     "real_miss" => real_miss: required,
@@ -150,7 +150,7 @@ pub struct Qualification {
     /// The dispatch path the kernel ran.
     pub dispatch_path: String,
 }
-purrdf_model::json_record!(Qualification as "qualification" {
+purrdf_lex::json_record!(Qualification as "qualification" {
     "queries" => queries: required, "identical_lists" => identical_lists: required,
     "identical_sets" => identical_sets: required,
     "queries_with_disputed_rows" => queries_with_disputed_rows: required,
@@ -170,7 +170,7 @@ pub struct BoundaryTies {
     /// Queries whose two boundary distances differ by no more than the tolerance.
     pub within_tolerance: u64,
 }
-purrdf_model::json_record!(BoundaryTies as "boundary ties" {
+purrdf_lex::json_record!(BoundaryTies as "boundary ties" {
     "k" => k: required, "equal" => equal: required, "within_tolerance" => within_tolerance: required,
 });
 
@@ -194,7 +194,7 @@ pub struct CorpusReport {
     /// Every path.
     pub paths: Vec<PathReport>,
 }
-purrdf_model::json_record!(CorpusReport as "corpus report" {
+purrdf_lex::json_record!(CorpusReport as "corpus report" {
     "label" => label: required, "rows" => rows: required, "dims" => dims: required,
     "queries" => queries: required, "ground_truth" => ground_truth: required,
     "qualification" => qualification: required, "boundary_ties" => boundary_ties: required,
@@ -221,7 +221,7 @@ pub struct Report {
     /// One report per corpus.
     pub corpora: Vec<CorpusReport>,
 }
-purrdf_model::json_record!(Report as "vector lane report" {
+purrdf_lex::json_record!(Report as "vector lane report" {
     "date" => date: required, "host" => host: required, "build" => build: required,
     "corpus" => corpus: required, "file_sha256" => file_sha256: required,
     "h5dump" => h5dump: required, "relevance" => relevance: required,

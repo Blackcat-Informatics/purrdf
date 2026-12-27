@@ -476,11 +476,11 @@ fn an_index_that_moves_under_the_read_is_refused_when_the_read_settles() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].records("generations").len(), 2);
     assert!(
-        matches!(entries[0].field("invocations"),purrdf_hash::error::ErrorValue::Unsigned(n) if n>=2)
+        matches!(entries[0].field("invocations"),thin_rust_error::ErrorValue::Unsigned(n) if n>=2)
     );
     assert!(matches!(
         witness.field("count"),
-        purrdf_hash::error::ErrorValue::Unsigned(2)
+        thin_rust_error::ErrorValue::Unsigned(2)
     ));
     assert!(
         reason.to_string().contains("2 distinct index generations"),
@@ -608,7 +608,7 @@ fn an_unweighted_stratum_that_beats_its_bound_fails_the_request_and_a_mid_read_f
         .child("cause");
     assert_eq!(cause.code, "retrieval-execution-row-bound-breached");
     assert!(
-        matches!(cause.field("pulled"), purrdf_hash::error::ErrorValue::Unsigned(n) if n == u128::from(ROWS + 1))
+        matches!(cause.field("pulled"), thin_rust_error::ErrorValue::Unsigned(n) if n == u128::from(ROWS + 1))
     );
     let registry = registry(Index::BeatsItsBound);
     let statistics = statistics();
@@ -639,7 +639,7 @@ fn an_unweighted_stratum_that_beats_its_bound_fails_the_request_and_a_mid_read_f
     assert_eq!(cause.code, "sparql-eval-function-operational");
     assert!(matches!(
         cause.field("message"),
-        purrdf_hash::error::ErrorValue::Message(FAULT_REASON)
+        thin_rust_error::ErrorValue::Message(FAULT_REASON)
     ));
 
     let failed = searched_under(Index::FailsMidRead, &profile, dataset)

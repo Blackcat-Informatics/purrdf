@@ -370,8 +370,8 @@ pub enum ProducerStatus {
     TermsRejected,
 }
 
-impl purrdf_hash::error::StructuredError for ProducerStatus {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProducerStatus {
+    thin_rust_error::error_visit! {
         Exhausted { rows_emitted } => "retrieval-producer-exhausted" { "rows_emitted" => Unsigned(u128::from(*rows_emitted)) },
         DepthReached { rank } => "retrieval-producer-depth-reached" { "rank" => Unsigned(u128::from(*rank)) },
         RowBoundReached { rank } => "retrieval-producer-row-bound-reached" { "rank" => Unsigned(u128::from(*rank)) },

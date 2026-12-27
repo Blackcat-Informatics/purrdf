@@ -3,9 +3,7 @@
 
 //! Borrow original evaluator payloads through the generic consumer, on every host.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{ResourceDimension, StopCause, TrippedGovernor};
-use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_algebra::SparqlParser;
 use purrdf_sparql_eval::{
     AdmittedResolvedBindings, EvalError, NativeDiagnostic, NativeDiagnosticKind, RemoteError,
@@ -13,6 +11,8 @@ use purrdf_sparql_eval::{
     UserFunctionRefusal, WorkspaceCapability,
 };
 use purrdf_testkit::error_capture::{CallerRefusal, Capture};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -34,8 +34,8 @@ impl core::fmt::Display for RefusingPresentation {
 
 impl std::error::Error for RefusingPresentation {}
 
-impl purrdf_hash::error::StructuredError for RefusingPresentation {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for RefusingPresentation {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         let Self { calls: _, limit } = self;
         visitor.variant("caller-presentation-refusal");
         visitor.value(Some("limit"), ErrorValue::Unsigned(u128::from(*limit)));
@@ -107,7 +107,7 @@ fn service_categories_preserve_external_messages_and_governor_quantities() {
         "caller policy",
     ));
     let fields = Capture::read(&refusal).child("cause");
-    assert!(matches!(fields.field("endpoint"), ErrorValue::Iri(value) if value == endpoint));
+    assert!(matches!(fields.field("endpoint"), ErrorValue::Identifier(value) if value == endpoint));
     assert!(matches!(
         fields.field("detail"),
         ErrorValue::Message("caller policy")
@@ -260,7 +260,9 @@ fn admitted_diagnostics_borrow_original_text_and_clone_the_same_owner() {
         .child("attachments")
         .child("native_cause");
     assert_eq!(reported.code, "sparql-eval-service-unconfigured");
-    assert!(matches!(reported.field("endpoint"), ErrorValue::Iri(iri) if iri == endpoint.as_str()));
+    assert!(
+        matches!(reported.field("endpoint"), ErrorValue::Identifier(iri) if iri == endpoint.as_str())
+    );
     let cause = reported.child("cause");
     assert_eq!(cause.code, "service-no-source");
 
@@ -271,7 +273,7 @@ fn admitted_diagnostics_borrow_original_text_and_clone_the_same_owner() {
     let reported = Capture::read(&failed);
     assert_eq!(reported.code, "sparql-eval-remote");
     assert!(
-        matches!(reported.field("endpoint"), ErrorValue::Iri(iri) if iri == "https://example.org/down")
+        matches!(reported.field("endpoint"), ErrorValue::Identifier(iri) if iri == "https://example.org/down")
     );
     let cause = reported.child("cause");
     assert_eq!(cause.code, "service-transport");

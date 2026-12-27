@@ -222,7 +222,7 @@ impl ConfigurationRefusal {
     }
 }
 
-pub(crate) fn error<E: purrdf_hash::error::NativeError + 'static>(cause: E) -> crate::TextError {
+pub(crate) fn error<E: thin_rust_error::NativeError + 'static>(cause: E) -> crate::TextError {
     use purrdf_sparql_eval::{
         EvalError, NativeDiagnosticKind, RetainedNativeFailure, WorkspaceCapability,
     };
@@ -236,14 +236,14 @@ pub(crate) fn error<E: purrdf_hash::error::NativeError + 'static>(cause: E) -> c
     }
 }
 
-impl purrdf_hash::error::StructuredError for ConfigurationRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ConfigurationRefusal {
+    thin_rust_error::error_visit! {
         DictionaryAnalyzer { expected, actual } => "text-config-dictionary-analyzer" { "expected" => Bytes(expected), "actual" => Bytes(actual) },
-        PhrasePredicate { predicate } => "text-config-phrase-predicate" { "predicate" => Term(predicate) },
+        PhrasePredicate { predicate } => "text-config-phrase-predicate" { "predicate" => Record(predicate) },
         SurfaceCoordinates { expected_owner, actual_owner, expected_generation, actual_generation } => "text-config-surface-coordinates" {
             "expected_owner" => Boolean(*expected_owner), "actual_owner" => Boolean(*actual_owner),
-            "expected_generation" => Value(expected_generation.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Bytes(value))),
-            "actual_generation" => Value(actual_generation.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Bytes(value))),
+            "expected_generation" => Value(expected_generation.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Bytes(value))),
+            "actual_generation" => Value(actual_generation.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Bytes(value))),
         },
         CallerMessage(message) => "text-config-caller-message" { "message" => Message(message) },
         DictionaryEntries { entries } => "text-dictionary-entry-limit" { "entries" => Unsigned(*entries as u128), "maximum" => Unsigned(crate::segment::MAX_ENTRIES as u128) },
@@ -260,21 +260,21 @@ impl purrdf_hash::error::StructuredError for ConfigurationRefusal {
         ArtifactUnicode { actual } => "text-dictionary-artifact-unicode" { "actual" => Bytes(actual), "expected_major" => Unsigned(u128::from(crate::unicode::UNICODE_VERSION.0)), "expected_minor" => Unsigned(u128::from(crate::unicode::UNICODE_VERSION.1)), "expected_patch" => Unsigned(u128::from(crate::unicode::UNICODE_VERSION.2)) },
         ArtifactLayout { remaining, offsets, costs, first, last, arena_bytes } => "text-dictionary-artifact-layout" {
             "remaining" => Unsigned(*remaining as u128), "offsets" => Unsigned(*offsets as u128), "costs" => Unsigned(*costs as u128), "arena_bytes" => Unsigned(*arena_bytes as u128),
-            "first" => Value(first.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
-            "last" => Value(last.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
+            "first" => Value(first.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
+            "last" => Value(last.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))),
         },
         ArtifactOffset { start, end, arena_bytes } => "text-dictionary-artifact-offset" { "start" => Unsigned(u128::from(*start)), "end" => Unsigned(u128::from(*end)), "arena_bytes" => Unsigned(*arena_bytes as u128) },
         ArtifactKeyOrder { previous, word } => "text-dictionary-artifact-key-order" { "previous" => Text(previous), "word" => Text(word) },
         ArtifactKeyCanonical { word, canonical } => "text-dictionary-artifact-key-canonical" { "word" => Text(word), "canonical" => Text(canonical) },
-        ArtifactSemantic { expected, computed, canonical } => "text-dictionary-artifact-semantic" { "expected" => Bytes(expected), "computed" => Bytes(computed), "canonical" => Value(canonical.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Boolean)) },
-        ArtifactHead { major, first, before, after } => "text-dictionary-artifact-head" { "major" => Unsigned(u128::from(*major)), "before" => Unsigned(*before as u128), "after" => Unsigned(*after as u128), "first" => Value(first.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))) },
+        ArtifactSemantic { expected, computed, canonical } => "text-dictionary-artifact-semantic" { "expected" => Bytes(expected), "computed" => Bytes(computed), "canonical" => Value(canonical.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Boolean)) },
+        ArtifactHead { major, first, before, after } => "text-dictionary-artifact-head" { "major" => Unsigned(u128::from(*major)), "before" => Unsigned(*before as u128), "after" => Unsigned(*after as u128), "first" => Value(first.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(u128::from(value)))) },
         ArtifactHeadCanonical { major, value, bytes, expected } => "text-dictionary-artifact-head-canonical" { "major" => Unsigned(u128::from(*major)), "value" => Unsigned(u128::from(*value)), "bytes" => Unsigned(*bytes as u128), "expected" => Unsigned(*expected as u128) },
         ArtifactTextSize { length } => "text-dictionary-artifact-text-size" { "length" => Unsigned(u128::from(*length)) },
         ArtifactByteSize { length } => "text-dictionary-artifact-byte-size" { "length" => Unsigned(u128::from(*length)) },
         ArtifactArraySize { length } => "text-dictionary-artifact-array-size" { "length" => Unsigned(u128::from(*length)) },
         ArtifactTextTruncated { requested, remaining } => "text-dictionary-artifact-text-truncated" { "requested" => Unsigned(*requested as u128), "remaining" => Unsigned(*remaining as u128) },
         ArtifactBytesTruncated { requested, remaining } => "text-dictionary-artifact-bytes-truncated" { "requested" => Unsigned(*requested as u128), "remaining" => Unsigned(*remaining as u128) },
-        ArtifactUtf8 { cause } => "text-dictionary-artifact-utf8" { "cause" => Cause(cause), "valid_up_to" => Unsigned(cause.valid_up_to() as u128), "error_len" => Value(cause.error_len().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(value as u128))) },
+        ArtifactUtf8 { cause } => "text-dictionary-artifact-utf8" { "cause" => Cause(cause), "valid_up_to" => Unsigned(cause.valid_up_to() as u128), "error_len" => Value(cause.error_len().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(value as u128))) },
         ArtifactArrayLimit { count, maximum, remaining } => "text-dictionary-artifact-array-limit" { "count" => Unsigned(*count as u128), "maximum" => Unsigned(*maximum as u128), "remaining" => Unsigned(*remaining as u128) },
         ArtifactInteger { value } => "text-dictionary-artifact-integer" { "value" => Unsigned(u128::from(*value)), "maximum" => Unsigned(u128::from(u32::MAX)) },
         EmptyLexiconArtifacts { count } => "text-config-empty-lexicon-artifacts" { "count" => Unsigned(*count as u128) },
@@ -282,8 +282,8 @@ impl purrdf_hash::error::StructuredError for ConfigurationRefusal {
         UnexpectedBaseline { identity } => "text-config-unexpected-baseline" { "identity" => Bytes(identity) },
         DuplicateBaseline { identity } => "text-config-duplicate-baseline" { "identity" => Bytes(identity) },
         MissingBaselines { present } => "text-config-missing-baselines" {
-            "present" => List(present.iter().map(|&value| purrdf_hash::error::ErrorValue::Boolean(value))),
-            "expected_identifiers" => List(crate::profile::baseline_ids().into_iter().map(purrdf_hash::error::ErrorValue::Text)),
+            "present" => List(present.iter().map(|&value| thin_rust_error::ErrorValue::Boolean(value))),
+            "expected_identifiers" => List(crate::profile::baseline_ids().into_iter().map(thin_rust_error::ErrorValue::Text)),
         },
         MultiplePartitions { partitions } => "text-config-multiple-partitions" { "partitions" => Unsigned(*partitions as u128) },
         TokenBound { requested } => "text-config-token-bound" {
@@ -302,24 +302,24 @@ impl purrdf_hash::error::StructuredError for ConfigurationRefusal {
             "requested" => Unsigned(*requested as u128), "maximum" => Unsigned(crate::phonetic::MAX_EDIT_DISTANCE as u128),
         },
         NoPredicates => "text-config-no-predicates" {},
-        IndexedPredicate { predicate } => "text-config-indexed-predicate" { "predicate" => Term(predicate) },
-        NamedGraph { graph } => "text-config-named-graph" { "graph" => Term(graph) },
-        DuplicatePredicate { predicate } => "text-config-duplicate-predicate" { "predicate" => Term(predicate) },
-        ScopePredicate { predicate } => "text-config-scope-predicate" { "predicate" => Term(predicate) },
+        IndexedPredicate { predicate } => "text-config-indexed-predicate" { "predicate" => Record(predicate) },
+        NamedGraph { graph } => "text-config-named-graph" { "graph" => Record(graph) },
+        DuplicatePredicate { predicate } => "text-config-duplicate-predicate" { "predicate" => Record(predicate) },
+        ScopePredicate { predicate } => "text-config-scope-predicate" { "predicate" => Record(predicate) },
         ScopeToken { token } => "text-config-scope-token" { "token" => Text(token) },
         GraphFreeSource => "text-config-graph-free-source" {},
-        GraphFreeData { graph } => "text-config-graph-free-data" { "graph" => Term(graph) },
+        GraphFreeData { graph } => "text-config-graph-free-data" { "graph" => Record(graph) },
         FieldNameOrWeight { name, weight } => "text-config-field-name-or-weight" { "name" => Text(name), "weight_raw" => Signed(*weight) },
         FieldNormalization { b } => "text-config-field-normalization" { "b_raw" => Signed(*b) },
         NoFields => "text-config-no-fields" {},
         DuplicateField { name } => "text-config-duplicate-field" { "name" => Text(name) },
         UnclassifiedField { field, fields } => "text-config-unclassified-field" { "field" => Unsigned(*field as u128), "fields" => Unsigned(*fields as u128) },
-        MappingField { predicate, field, fields } => "text-config-mapping-field" { "predicate" => Term(predicate), "field" => Unsigned(*field as u128), "fields" => Unsigned(*fields as u128) },
-        DuplicateMapping { predicate } => "text-config-duplicate-mapping" { "predicate" => Term(predicate) },
-        UnmappedPredicate { predicate } => "text-config-unmapped-predicate" { "predicate" => Term(predicate) },
-        RankingPredicate { predicate } => "text-config-ranking-predicate" { "predicate" => Term(predicate) },
-        RankingIri { iri, cause } => "text-config-ranking-iri" { "iri" => Iri(iri), "cause" => Cause(cause) },
-        RelativeRankingIri { iri } => "text-config-relative-ranking-iri" { "iri" => Iri(iri) },
+        MappingField { predicate, field, fields } => "text-config-mapping-field" { "predicate" => Record(predicate), "field" => Unsigned(*field as u128), "fields" => Unsigned(*fields as u128) },
+        DuplicateMapping { predicate } => "text-config-duplicate-mapping" { "predicate" => Record(predicate) },
+        UnmappedPredicate { predicate } => "text-config-unmapped-predicate" { "predicate" => Record(predicate) },
+        RankingPredicate { predicate } => "text-config-ranking-predicate" { "predicate" => Record(predicate) },
+        RankingIri { iri, cause } => "text-config-ranking-iri" { "iri" => Identifier(iri), "cause" => Cause(cause) },
+        RelativeRankingIri { iri } => "text-config-relative-ranking-iri" { "iri" => Identifier(iri) },
     }
 }
 

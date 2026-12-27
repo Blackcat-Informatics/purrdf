@@ -14,7 +14,7 @@ use super::{
 struct DictionaryReplay(Box<dyn cbor::ReplayStorage>);
 
 fn replay_io(error: std::io::Error) -> std::io::Error {
-    purrdf_hash::error::io_error(
+    thin_rust_error::io_error(
         std::io::ErrorKind::Other,
         crate::dictionary::DictionaryError::from(error),
     )

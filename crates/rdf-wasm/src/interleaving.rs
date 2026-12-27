@@ -139,12 +139,6 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
-        file: "crates/mime/src/ownership_tests.rs",
-        name: "ANALYSIS_WORK",
-        safety: Safety::NotCompiledIn,
-        reason: TEST_ONLY,
-    },
-    ThreadLocal {
         file: "crates/rdf-core/src/ir/segmented/query/changes/directory.rs",
         name: "BUILDS",
         safety: Safety::NotCompiledIn,
@@ -601,49 +595,6 @@ pub const LEDGER: &[ThreadLocal] = &[
         name: "MACRO_CASES",
         safety: Safety::NotCompiledIn,
         reason: "a testkit integration-test counter, never compiled into the package",
-    },
-    // ── purrdf-alloc-probe: a dev-dependency-only crate ─────────────────────────────
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_ALLOCATIONS",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_REQUESTED_BYTES",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_LIVE_BYTES",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_PEAK_BYTES",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_TROUGH_BYTES",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
-    },
-    ThreadLocal {
-        file: "crates/alloc-probe/src/lib.rs",
-        name: "THREAD_WINDOW_OPEN",
-        safety: Safety::NotCompiledIn,
-        reason: "`purrdf-alloc-probe` is a `[dev-dependencies]`-only crate; no package \
-                 depends on it at run time.",
     },
     // ── purrdf-wasm: the job runtime's own registries ───────────────────────────────
     ThreadLocal {

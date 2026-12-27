@@ -54,14 +54,8 @@ jobs:
       - name: Format the preserve-order consumer
         run: cargo fmt --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --check
 
-      - name: Format the SHACL resource-model consumer
-        run: cargo fmt --manifest-path docs/examples/shacl-rust-model/Cargo.toml --check
-
       - name: Clippy the preserve-order consumer (deny warnings)
         run: cargo clippy --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --all-targets --locked -- -D warnings
-
-      - name: Clippy the SHACL resource-model consumer (deny warnings)
-        run: cargo clippy --manifest-path docs/examples/shacl-rust-model/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Check workspace
         run: cargo check --workspace --lib --tests --locked
@@ -314,7 +308,7 @@ jobs:
       - name: Verify BM25F goldens against the independent integer reference
         run: python3 crates/text/tests/reference/bm25f.py --check
 
-      - name: Check the kernel ring-fence (no PyO3 in purrdf-core, zero-dep leaves)
+      - name: Check the kernel ring-fence (no PyO3 in purrdf-core, dependency-free root externals)
         run: make rdf-core-hygiene
 
   # Keep the workspace result tied to both independent jobs.
@@ -495,10 +489,6 @@ jobs:
         if: matrix.shard == 'lib'
         run: cargo test --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --locked
 
-      - name: Run the SHACL resource-model consumer
-        if: matrix.shard == 'lib'
-        run: cargo run --manifest-path docs/examples/shacl-rust-model/Cargo.toml --locked
-
       # The full SPARQL corpus and inventory targets already link in this
       # shard. Run the original reporter against the same Cargo directory.
       - name: Report SPARQL conformance from the native build
@@ -609,7 +599,7 @@ jobs:
         with:
           toolchain: "nightly" # keep in sync with rust-toolchain.toml
 
-      # Document exactly the 47 publishable crates and included tools with
+      # Document exactly the 40 publishable crates and included tools with
       # rustdoc warnings denied. Four local packages are excluded
       # because purrdf-capi's `[lib] name = "purrdf"` collides with the umbrella
       # crate's output filename in a single --workspace doc run.

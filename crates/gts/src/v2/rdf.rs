@@ -101,10 +101,10 @@ impl std::error::Error for FoldError {
     }
 }
 
-purrdf_lex::variant_from!(FoldError { Resource(TryReserveError) });
+thin_rust_error::variant_from!(FoldError { Resource(TryReserveError) });
 
-impl purrdf_hash::error::StructuredError for FoldError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FoldError {
+    thin_rust_error::error_visit! {
         Resource(cause) => "gts-v2-fold-resource" { "cause" => Cause(cause) },
         Reservation { expected, start, end } => "gts-v2-fold-reservation" {
             "expected" => Unsigned(*expected), "start" => Unsigned(*start), "end" => Unsigned(*end),

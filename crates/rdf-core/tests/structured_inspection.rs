@@ -3,9 +3,9 @@
 
 //! Inspect original graph payloads and actual native refusals without rendering.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -89,7 +89,7 @@ fn graph_result_inspection_borrows_all_rdf_streams_and_private_dictionary_fields
     ));
     assert!(matches!(
         dictionary.field("derivation_predicate_iri"),
-        ErrorValue::Iri("https://example.org/derivation")
+        ErrorValue::Identifier("https://example.org/derivation")
     ));
     let terms = dictionary.records("terms");
     assert_eq!(terms.len(), data.term_count());

@@ -1023,8 +1023,8 @@ impl<'a> Lexer<'a> {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Token {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Token {
+    thin_rust_error::error_visit! {
         Iri(value) => "shexc-token-iri" { "value" => Text(value),  },
         PName(prefix, local) => "shexc-token-p-name" { "prefix" => Text(prefix), "local" => Text(local),  },
         BNode(value) => "shexc-token-b-node" { "value" => Text(value),  },
@@ -1034,7 +1034,7 @@ impl purrdf_hash::error::StructuredError for Token {
         Decimal(value) => "shexc-token-decimal" { "value" => Text(value),  },
         Double(value) => "shexc-token-double" { "value" => Text(value),  },
         Regex { pattern, flags } => "shexc-token-regex" { "pattern" => Text(pattern), "flags" => Text(flags),  },
-        Code { name, code } => "shexc-token-code" { "name" => Record(name), "code" => Value(code.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),  },
+        Code { name, code } => "shexc-token-code" { "name" => Record(name), "code" => Value(code.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),  },
         Repeat { min, max } => "shexc-token-repeat" { "min" => Signed(i128::from(*min)), "max" => Signed(i128::from(*max)),  },
         Word(value) => "shexc-token-word" { "value" => Text(value),  },
         At => "shexc-token-at" {  },
@@ -1061,15 +1061,15 @@ impl purrdf_hash::error::StructuredError for Token {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CodeName {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CodeName {
+    thin_rust_error::error_visit! {
         Iri(value) => "shexc-code-iri" { "value" => Text(value) },
         PName(prefix, local) => "shexc-code-pname" { "prefix" => Text(prefix), "local" => Text(local) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for Spanned {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Spanned {
+    thin_rust_error::error_visit! {
         @record self { token, start, end } => "shexc-spanned-token" {
             "token" => Record(&self.token), "start" => ByteCount(self.start as u128), "end" => ByteCount(self.end as u128)
         }

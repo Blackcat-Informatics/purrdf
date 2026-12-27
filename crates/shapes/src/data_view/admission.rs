@@ -4,7 +4,7 @@
 //! Original SHACL carrier admission operands and native composition failures.
 
 use purrdf_core::{RdfDiagnostic, ViewLimits};
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// A carrier admission refusal, retaining the original counts, limits and cause.
 #[derive(Clone, Debug, PartialEq, Eq)]

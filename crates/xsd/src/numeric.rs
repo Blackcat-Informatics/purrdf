@@ -914,8 +914,8 @@ impl std::fmt::Display for NumericReadError {
 
 impl std::error::Error for NumericReadError {}
 
-impl purrdf_hash::error::StructuredError for NumericReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NumericReadError {
+    thin_rust_error::error_visit! {
         Invalid => "numeric-read-invalid" {},
         OutOfRange(reason) => "numeric-read-out-of-range" { "reason" => Text(reason) },
     }
@@ -1087,8 +1087,8 @@ impl std::fmt::Display for NumericRenderError {
 
 impl std::error::Error for NumericRenderError {}
 
-impl purrdf_hash::error::StructuredError for NumericRenderError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NumericRenderError {
+    thin_rust_error::error_visit! {
         DestinationTooSmall { required_bytes, available_bytes } => "numeric-render-destination" {
             "required_bytes" => ByteCount(*required_bytes as u128),
             "available_bytes" => ByteCount(*available_bytes as u128),
@@ -1927,15 +1927,15 @@ pub enum NumericOperationError {
     Storage(crate::bigint::LimbScratchError),
 }
 
-impl purrdf_hash::error::StructuredError for NumericOperationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NumericOperationError {
+    thin_rust_error::error_visit! {
         Value(error) => "numeric-operation-value" { "cause" => Cause(error) },
         Storage(error) => "numeric-operation-storage" { "cause" => Cause(error) },
     }
 }
 
-purrdf_lex::variant_from!(NumericOperationError { Value(XsdError) });
-purrdf_lex::variant_from!(NumericOperationError { Storage(crate::bigint::LimbScratchError) });
+thin_rust_error::variant_from!(NumericOperationError { Value(XsdError) });
+thin_rust_error::variant_from!(NumericOperationError { Storage(crate::bigint::LimbScratchError) });
 
 /// Promote to binary64 through the existing correctly rounded native kernels.
 /// # Errors
@@ -3605,7 +3605,7 @@ mod tests {
             assert_eq!(refusal.child("cause").code, "std-float-parse");
             assert!(matches!(
                 refusal.field("lexical"),
-                purrdf_hash::error::ErrorValue::Text("1e")
+                thin_rust_error::ErrorValue::Text("1e")
             ));
         }
         assert_eq!(parse_double("1e0"), Ok(1.0));

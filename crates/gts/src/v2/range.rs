@@ -31,12 +31,12 @@ impl fmt::Display for RangeFull {
 
 impl std::error::Error for RangeFull {}
 
-impl purrdf_hash::error::StructuredError for RangeFull {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for RangeFull {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("gts-v2-range-full");
         visitor.value(
             Some("maximum"),
-            purrdf_hash::error::ErrorValue::Unsigned(u128::from(u64::MAX)),
+            thin_rust_error::ErrorValue::Unsigned(u128::from(u64::MAX)),
         );
     }
 }

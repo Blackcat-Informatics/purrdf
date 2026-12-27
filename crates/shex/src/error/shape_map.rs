@@ -5,8 +5,8 @@
 
 use core::fmt;
 use purrdf_core::RdfTextDirection;
-use purrdf_hash::error::ErrorValue;
 use purrdf_iri::{langtag::LanguageTagError, terminals::UcharError};
+use thin_rust_error::ErrorValue;
 
 /// The grammar requirement at the original map cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,8 +33,8 @@ pub enum MapExpectation {
     Character(char),
 }
 
-impl purrdf_hash::error::StructuredError for MapExpectation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MapExpectation {
+    thin_rust_error::error_visit! {
         Association => "shape-map-expect-association" {}, Focus => "shape-map-expect-focus" {},
         Term => "shape-map-expect-term" {}, TripleClose => "shape-map-expect-triple-close" {},
         Predicate => "shape-map-expect-predicate" {}, Shape => "shape-map-expect-shape" {},
@@ -71,8 +71,8 @@ pub enum ShapeMapContext {
     /// A quoted literal's lexical form.
     String,
 }
-impl purrdf_hash::error::StructuredError for ShapeMapContext {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShapeMapContext {
+    thin_rust_error::error_visit! {
         Iri => "shape-map-context-iri" {}, String => "shape-map-context-string" {},
     }
 }
@@ -97,8 +97,8 @@ pub enum ShapeMapPosition {
     /// An IRI reference, including a literal datatype.
     Iri,
 }
-impl purrdf_hash::error::StructuredError for ShapeMapPosition {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShapeMapPosition {
+    thin_rust_error::error_visit! {
         Node => "shape-map-position-node" {}, Predicate => "shape-map-position-predicate" {},
         Shape => "shape-map-position-shape" {}, Iri => "shape-map-position-iri" {},
     }
@@ -154,8 +154,8 @@ impl ShapeMapLanguageRefusal {
         &self.cause
     }
 }
-impl purrdf_hash::error::StructuredError for ShapeMapLanguageRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShapeMapLanguageRefusal {
+    thin_rust_error::error_visit! {
         @record self { raw, tag_bytes, direction, cause } => "shape-map-language" {
             "raw" => Text(&self.raw), "tag" => Text(self.tag()), "tag_bytes" => ByteCount(self.tag_bytes as u128),
             "direction" => Value(self.direction.map_or(ErrorValue::Absent, |value| ErrorValue::Code(value.as_str()))),
@@ -231,8 +231,8 @@ pub enum ShapeMapReason {
         found: char,
     },
 }
-impl purrdf_hash::error::StructuredError for ShapeMapReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ShapeMapReason {
+    thin_rust_error::error_visit! {
         Expected { expected, found, next, after_next } => "shape-map-expected" {
             "expected" => Record(expected), "found" => Value(found.map_or(ErrorValue::Absent, ErrorValue::Character)),
             "next" => Value(next.map_or(ErrorValue::Absent, ErrorValue::Character)), "after_next" => Value(after_next.map_or(ErrorValue::Absent, ErrorValue::Character))

@@ -11,11 +11,11 @@
 //! their keyed join, including retained factors and the streamed answer product.
 //! Append `-path` instead for the transitive path over the same source edges.
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{CompositeDatasetView, RdfDatasetBuilder, SparqlResult, TermValue, ViewLimits};
 use purrdf_sparql_eval::engine::{PreparedQuery, PreparedSelectCursor};
 use purrdf_sparql_eval::{GovernedOutcome, NativeSparqlEngine, QueryGovernors, QueryOptions};
 use purrdf_sparql_results::{ResultProvenance, SparqlResultsFormat, serialize_into};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

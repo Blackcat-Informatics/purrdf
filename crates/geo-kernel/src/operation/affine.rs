@@ -20,8 +20,8 @@ pub enum RotationLaw {
     /// Right-handed active matrix `Rz Ry Rx`.
     HelmertEulerRzRyRxV1,
 }
-impl purrdf_hash::error::StructuredError for RotationLaw {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RotationLaw {
+    thin_rust_error::error_visit! {
         HelmertSmallAngleV1 => "rotation-law-helmert-small-angle-v1" {},
         HelmertEulerRzRyRxV1 => "rotation-law-helmert-euler-rz-ry-rx-v1" {},
     }
@@ -35,8 +35,8 @@ pub enum RotationConvention {
     /// Full matrix transpose of the position-vector law.
     CoordinateFrame,
 }
-impl purrdf_hash::error::StructuredError for RotationConvention {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RotationConvention {
+    thin_rust_error::error_visit! {
         PositionVector => "rotation-convention-position-vector" {},
         CoordinateFrame => "rotation-convention-coordinate-frame" {},
     }
@@ -54,12 +54,12 @@ pub struct HelmertRates {
     /// Scale rate in ppm/year.
     pub scale_ppm: Rat,
 }
-impl purrdf_hash::error::StructuredError for HelmertRates {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HelmertRates {
+    thin_rust_error::error_visit! {
         @record self { epoch, translation, rotation_arcseconds, scale_ppm } => "helmert-rates" {
             "epoch" => Record(&self.epoch),
-            "translation" => List(self.translation.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "rotation_arcseconds" => List(self.rotation_arcseconds.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "translation" => List(self.translation.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "rotation_arcseconds" => List(self.rotation_arcseconds.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "scale_ppm" => Record(&self.scale_ppm)
         }
     }
@@ -85,17 +85,17 @@ pub struct HelmertParameters {
     /// Invert the actual calibrated affine matrix when true.
     pub inverse: bool,
 }
-impl purrdf_hash::error::StructuredError for HelmertParameters {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HelmertParameters {
+    thin_rust_error::error_visit! {
         @record self { translation, rotation_arcseconds, scale_ppm, pivot, law, convention, rates, inverse } => "helmert-parameters" {
-            "translation" => List(self.translation.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "rotation_arcseconds" => List(self.rotation_arcseconds.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "translation" => List(self.translation.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "rotation_arcseconds" => List(self.rotation_arcseconds.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "scale_ppm" => Record(&self.scale_ppm),
-            "pivot" => List(self.pivot.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "pivot" => List(self.pivot.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "law" => Record(&self.law), "convention" => Record(&self.convention),
             "rates" => Value(match &self.rates {
-                Some(value) => purrdf_hash::error::ErrorValue::Record(value),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(value) => thin_rust_error::ErrorValue::Record(value),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "inverse" => Boolean(self.inverse)
         }
@@ -354,10 +354,10 @@ pub struct Similarity2d {
     /// Invert the actual affine map when true.
     pub inverse: bool,
 }
-impl purrdf_hash::error::StructuredError for Similarity2d {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Similarity2d {
+    thin_rust_error::error_visit! {
         @record self { translation, scale, rotation_degrees, convention, inverse } => "similarity-2d" {
-            "translation" => List(self.translation.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "translation" => List(self.translation.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "scale" => Record(&self.scale), "rotation_degrees" => Record(&self.rotation_degrees),
             "convention" => Record(&self.convention), "inverse" => Boolean(self.inverse)
         }

@@ -5,8 +5,8 @@
 
 use super::DiffStatus;
 use crate::model::Diagnostic;
-use purrdf_hash::error::ErrorValue;
 use purrdf_hash::hex::Lower;
+use thin_rust_error::ErrorValue;
 
 /// The first original defect in a replication inventory.
 #[derive(Clone, Debug)]
@@ -41,8 +41,8 @@ purrdf_lex::error_source!(InventoryProblem => {
     Self::Torn(cause) => cause,
 });
 
-impl purrdf_hash::error::StructuredError for InventoryProblem {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InventoryProblem {
+    thin_rust_error::error_visit! {
         Fatal(diagnostic) => "gts-replication-fatal" { "diagnostic" => Cause(diagnostic) },
         Torn(cause) => "gts-replication-torn" { "offset" => Unsigned(u128::from(cause.offset)), "cause" => Cause(&cause.cause) },
         Segment { segment, diagnostic } => "gts-replication-segment" { "segment" => Unsigned(u128::from(*segment)), "diagnostic" => Cause(diagnostic) },
@@ -209,8 +209,8 @@ purrdf_lex::error_source!(ReplicationError => {
     Self::Inventory(problem) => &**problem,
 });
 
-impl purrdf_hash::error::StructuredError for ReplicationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReplicationError {
+    thin_rust_error::error_visit! {
         Inventory(problem) => "gts-replication-inventory" { "cause" => Cause(&**problem) },
         Inventories { local, remote } => "gts-replication-inventories" {
             "local" => Value(local.as_deref().map_or(ErrorValue::Absent, |value| ErrorValue::Cause(value))),

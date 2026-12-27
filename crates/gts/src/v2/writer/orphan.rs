@@ -51,8 +51,8 @@ purrdf_lex::error_source!(OrphanCloseError {
     Publish
 });
 
-impl purrdf_hash::error::StructuredError for OrphanCloseError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OrphanCloseError {
+    thin_rust_error::error_visit! {
         Read(error) => "gts-v2-orphan-close-read" { "cause" => Cause(error.as_ref()) },
         Stage(error) => "gts-v2-orphan-close-stage" { "cause" => Cause(error) },
         Publish(error) => "gts-v2-orphan-close-publish" { "cause" => Cause(error) },

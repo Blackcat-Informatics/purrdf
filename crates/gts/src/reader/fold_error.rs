@@ -4,7 +4,7 @@
 //! Native fold and chain refusals, before human diagnostic rendering.
 
 use core::fmt;
-use purrdf_hash::error::ErrorValue;
+use thin_rust_error::ErrorValue;
 
 #[derive(Debug)]
 pub(super) enum FoldError {
@@ -145,8 +145,8 @@ impl fmt::Display for FoldError {
 
 impl std::error::Error for FoldError {}
 
-impl purrdf_hash::error::StructuredError for FoldError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FoldError {
+    thin_rust_error::error_visit! {
         ConflictingReifier { reifier } => "gts-conflicting-reifier" { "reifier" => Unsigned(*reifier as u128) },
         UnknownFrameType { frame_type } => "gts-unknown-frame-type" { "frame_type" => Text(frame_type) },
         Language { term, tag, refusal } => "gts-refused-language" { "term" => Signed(*term), "tag" => Text(tag), "refusal" => Code(refusal) },

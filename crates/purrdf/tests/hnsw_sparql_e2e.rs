@@ -212,7 +212,6 @@ fn the_rows_come_from_the_registration_and_from_nothing_else() {
 /// deliberately outside the measurement, while all per-query native scratch is inside.
 mod bounded_native_workspace {
     use super::*;
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_core::{
         SegmentedBuildLimits, SegmentedBuilder, SegmentedError, SegmentedImage,
         SegmentedReadLimits, SegmentedSession,
@@ -221,9 +220,11 @@ mod bounded_native_workspace {
     use purrdf_sparql_eval::{
         FallibleSparqlError, PreparedQuery, QueryGovernors, RetainedSparqlResult,
     };
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     #[global_allocator]
-    static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+    static GLOBAL: thin_rust_alloc_probe::CountingAllocator =
+        thin_rust_alloc_probe::CountingAllocator;
 
     const CEILING: u64 = 8_000_000;
 

@@ -56,8 +56,8 @@ pub enum NameError {
     Hex(hex::HexError),
 }
 
-impl purrdf_hash::error::StructuredError for NameError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NameError {
+    thin_rust_error::error_visit! {
         Component => "gts-files-name-component" {},
         Utf8(cause) => "gts-files-name-utf8" {"cause"=>Cause(cause)},
         Length{actual,limit} => "gts-files-name-length" {"actual"=>ByteCount(*actual as u128),"limit"=>ByteCount(*limit as u128)},
@@ -71,8 +71,8 @@ impl purrdf_hash::error::StructuredError for NameError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Collisions {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Collisions {
+    thin_rust_error::error_visit! {
         @tuple self (mask) => "gts-files-collisions" { "mask" => Unsigned(u128::from(*mask)) }
     }
 }
@@ -106,8 +106,8 @@ const CONTROL: &str = ".gts2-control";
 
 #[test]
 fn reversible_and_exact_failures_keep_the_original_offsets_and_input_bounds() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let mut out = [0; 255];
     let invalid = Mapping::Exact.encode(b"a\xff", &mut out).unwrap_err();
     assert!(matches!(

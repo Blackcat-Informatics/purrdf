@@ -4,8 +4,8 @@
 //! Original ShExC scanner reasons and native lexical causes.
 
 use core::fmt;
-use purrdf_hash::error::ErrorValue;
 use purrdf_iri::{langtag::LanguageTagError, terminals::UcharError};
+use thin_rust_error::ErrorValue;
 
 /// The original lexical construct containing a refused escape or terminator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,8 +20,8 @@ pub enum LexicalContext {
     Regex,
 }
 
-impl purrdf_hash::error::StructuredError for LexicalContext {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LexicalContext {
+    thin_rust_error::error_visit! {
         Iri => "shex-lex-context-iri" {}, String => "shex-lex-context-string" {},
         Code => "shex-lex-context-code" {}, Regex => "shex-lex-context-regex" {},
     }
@@ -36,8 +36,8 @@ pub enum RepeatOperation {
     Add,
 }
 
-impl purrdf_hash::error::StructuredError for RepeatOperation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RepeatOperation {
+    thin_rust_error::error_visit! {
         Multiply => "shex-repeat-multiply" {}, Add => "shex-repeat-add" {},
     }
 }
@@ -147,8 +147,8 @@ pub enum LexicalReason {
     EmptyRegex,
 }
 
-impl purrdf_hash::error::StructuredError for LexicalReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LexicalReason {
+    thin_rust_error::error_visit! {
         TripleTerm => "shex-lex-triple-term" {},
         UnexpectedCharacter { scalar } => "shex-lex-unexpected-character" { "scalar" => Character(*scalar) },
         ForbiddenIriCharacter { scalar } => "shex-lex-forbidden-iri-character" { "scalar" => Character(*scalar) },

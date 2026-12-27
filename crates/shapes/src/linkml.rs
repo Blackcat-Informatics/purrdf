@@ -548,7 +548,7 @@ impl LinkmlError {
         }
     }
 
-    fn native_cause(&self) -> Option<&(dyn purrdf_lex::error::NativeError + 'static)> {
+    fn native_cause(&self) -> Option<&(dyn thin_rust_error::NativeError + 'static)> {
         let cause = match &self.0 {
             LinkmlFailure::Catalog { cause, .. } => return Some(cause),
             LinkmlFailure::Context { cause, .. } => cause,
@@ -631,11 +631,11 @@ impl std::fmt::Display for LinkmlError {
     }
 }
 
-purrdf_hash::error_sources!(LinkmlError, native native_cause);
+thin_rust_error::error_sources!(LinkmlError, native native_cause);
 
-impl purrdf_lex::error::StructuredError for LinkmlError {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for LinkmlError {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         match &self.0 {
             LinkmlFailure::Context {
                 cause: Some(LinkmlCause::Iri { label, value, .. }),
@@ -643,7 +643,7 @@ impl purrdf_lex::error::StructuredError for LinkmlError {
             } => {
                 visitor.variant("linkml-iri");
                 visitor.value(Some("field"), ErrorValue::Text(label));
-                visitor.value(Some("iri"), ErrorValue::Iri(value));
+                visitor.value(Some("iri"), ErrorValue::Identifier(value));
             }
             LinkmlFailure::Context { detail, .. } => {
                 visitor.variant("message-LinkmlError");
@@ -1027,8 +1027,8 @@ mod tests {
 
     #[test]
     fn native_loss_causes_survive_importer_context_and_input_destruction() {
-        use purrdf_lex::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let mut ledger = ::purrdf_rdf::LossLedger::new();
         ledger.record(::purrdf_rdf::LossEntry {
             code: String::from("undeclared").into(),
@@ -1406,7 +1406,7 @@ default_prefix: ex
         assert_eq!(captured.child("cause").code, "iri-non-absolute-base");
         assert!(matches!(
             captured.field("iri"),
-            purrdf_hash::error::ErrorValue::Iri("relative")
+            thin_rust_error::ErrorValue::Identifier("relative")
         ));
         let tagged = r"
 id: https://example.org/schema

@@ -4,7 +4,7 @@
 //! Original layout and index integrity findings.
 
 use core::fmt;
-use purrdf_hash::error::ErrorValue;
+use thin_rust_error::ErrorValue;
 
 #[derive(Debug)]
 pub(super) enum LayoutError {
@@ -76,8 +76,8 @@ impl fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
-impl purrdf_hash::error::StructuredError for LayoutError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LayoutError {
+    thin_rust_error::error_visit! {
         MissingFooter => "gts-layout-missing-footer" {},
         Footer { count, preceding, head, actual } => "gts-layout-footer" {
             "count" => Unsigned(u128::from(*count)), "preceding" => Unsigned(u128::from(*preceding)),

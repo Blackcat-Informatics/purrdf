@@ -195,8 +195,8 @@ impl fmt::Display for FrameError {
 
 impl std::error::Error for FrameError {}
 
-impl purrdf_hash::error::StructuredError for FrameError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FrameError {
+    thin_rust_error::error_visit! {
         DuplicateCodecName { name } => "gts-writer-duplicate-codec-name" { "name" => Text(name) },
         DuplicateCodecId { id } => "gts-writer-duplicate-codec-id" { "id" => Signed(i128::from(*id)) },
         DictionaryIdStart { maximum } => "gts-writer-dictionary-id-start" { "maximum" => Signed(i128::from(*maximum)) },
@@ -207,7 +207,7 @@ impl purrdf_hash::error::StructuredError for FrameError {
             "last" => Signed(i128::from(*last)), "remaining" => Unsigned(*remaining as u128)
         },
         Layout { actual } => "gts-writer-layout" {
-            "actual" => Value(actual.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text))
+            "actual" => Value(actual.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text))
         },
         EmptyDictionaryName => "gts-writer-empty-dictionary-name" {},
         DuplicateDictionaryName { name } => "gts-writer-duplicate-dictionary-name" { "name" => Text(name) },
@@ -215,10 +215,10 @@ impl purrdf_hash::error::StructuredError for FrameError {
         AppendDuplicateId { id } => "gts-writer-append-duplicate-id" { "id" => Signed(i128::from(*id)) },
         AppendDuplicateEntry { name, dictionary } => "gts-writer-append-duplicate-entry" {
             "name" => Text(name),
-            "dictionary" => Value(dictionary.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text))
+            "dictionary" => Value(dictionary.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text))
         },
         AppendLevels { levels } => "gts-writer-append-levels" {
-            "levels" => List(levels.iter().map(|level| purrdf_hash::error::ErrorValue::Signed(i128::from(*level))))
+            "levels" => List(levels.iter().map(|level| thin_rust_error::ErrorValue::Signed(i128::from(*level))))
         },
         ConflictingSources => "gts-writer-conflicting-sources" {},
         MissingSource { transforms, encrypted } => "gts-writer-missing-source" { "transforms" => Unsigned(*transforms as u128), "encrypted" => Boolean(*encrypted) },

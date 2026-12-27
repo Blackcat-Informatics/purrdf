@@ -792,13 +792,13 @@ mod tests {
                 assert_eq!(fields.code, "slice-subject-count");
                 assert!(matches!(
                     fields.field("required"),
-                    purrdf_hash::error::ErrorValue::Unsigned(1)
+                    thin_rust_error::ErrorValue::Unsigned(1)
                 ));
                 for subject in [
                     "https://example.org/slice/alpha",
                     "https://example.org/slice/beta",
                 ] {
-                    assert!(fields.events.iter().any(|event| matches!(event, purrdf_testkit::error_capture::Event::Value(None, purrdf_hash::error::ErrorValue::Iri(value)) if *value == subject)));
+                    assert!(fields.events.iter().any(|event| matches!(event, purrdf_testkit::error_capture::Event::Value(None, thin_rust_error::ErrorValue::Identifier(value)) if *value == subject)));
                 }
                 let msg = msg.to_string();
                 assert!(

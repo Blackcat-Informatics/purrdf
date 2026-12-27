@@ -49,8 +49,8 @@ pub enum ParityFindingKind {
     UnprotectedTail(usize),
 }
 
-impl purrdf_hash::error::StructuredError for ParityFindingKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ParityFindingKind {
+    thin_rust_error::error_visit! {
         Damaged => "damaged" {},
         Unchecked(cause) => "unchecked" { "cause" => Cause(cause) },
         UnknownGeometry(code) => "unknown-geometry" { "code" => Unsigned(u128::from(*code)) },

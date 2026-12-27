@@ -126,8 +126,8 @@ impl Found {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Found {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Found {
+    thin_rust_error::error_visit! {
         Null => "json-record-found-null" {},
         Boolean(value) => "json-record-found-boolean" { "value" => Boolean(*value) },
         Integer(lexical) => "json-record-found-integer" { "lexical" => Text(lexical) },
@@ -210,8 +210,8 @@ impl Failure {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Message => "json-record-custom" {},
         InvalidType { found, expected } => "json-record-invalid-type" {
             "found" => Record(found), "expected" => Text(expected),
@@ -220,10 +220,10 @@ impl purrdf_hash::error::StructuredError for Failure {
             "found" => Record(found), "expected" => Text(expected),
         },
         UnknownVariant { variant, expected } => "json-record-unknown-variant" {
-            "variant" => Text(variant), "expected" => List(expected.iter().map(|name| purrdf_hash::error::ErrorValue::Text(name))),
+            "variant" => Text(variant), "expected" => List(expected.iter().map(|name| thin_rust_error::ErrorValue::Text(name))),
         },
         UnknownField { field, expected } => "json-record-unknown-field" {
-            "field" => Text(field), "expected" => List(expected.iter().map(|name| purrdf_hash::error::ErrorValue::Text(name))),
+            "field" => Text(field), "expected" => List(expected.iter().map(|name| thin_rust_error::ErrorValue::Text(name))),
         },
         MissingField(field) => "json-record-missing-field" { "field" => Text(field) },
         DuplicateField(field) => "json-record-duplicate-field" { "field" => Text(field) },
@@ -332,15 +332,15 @@ impl DecodeError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for DecodeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DecodeError {
+    thin_rust_error::error_visit! {
         @record self { pointer, message, details } => "json-record-decode" {
             "pointer" => Text(&self.pointer), "cause" => Cause(self.failure()),
-            "native_cause" => Value(self.native_cause().map_or(purrdf_hash::error::ErrorValue::Absent, |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+            "native_cause" => Value(self.native_cause().map_or(thin_rust_error::ErrorValue::Absent, |cause| thin_rust_error::ErrorValue::Cause(cause))),
             // Native presentation is a cache, not a second semantic cause.
             "external_message" => Value(if matches!(self.failure(), Failure::Message) && self.native_cause().is_none() {
-                purrdf_hash::error::ErrorValue::Message(&self.message)
-            } else { purrdf_hash::error::ErrorValue::Absent }),
+                thin_rust_error::ErrorValue::Message(&self.message)
+            } else { thin_rust_error::ErrorValue::Absent }),
         }
     }
 }

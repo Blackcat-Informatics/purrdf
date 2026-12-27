@@ -29,8 +29,8 @@ impl JsonMemberKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for JsonMemberKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for JsonMemberKind {
+    thin_rust_error::error_visit! {
         String => "slice-json-string" {},
         OptionalString => "slice-json-optional-string" {},
         Strings => "slice-json-strings" {},
@@ -78,8 +78,8 @@ pub enum JsonRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for JsonRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for JsonRefusal {
+    thin_rust_error::error_visit! {
         Object { what, value } => "slice-json-object" { "what" => Text(what), "value" => Record(value) },
         Missing { name } => "slice-json-missing-member" { "name" => Text(name) },
         Member { name, expected, value } => "slice-json-member" { "name" => Text(name), "expected" => Record(expected), "value" => Record(value) },

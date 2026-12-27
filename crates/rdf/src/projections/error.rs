@@ -8,7 +8,7 @@ use purrdf_lex::json::{WriteError, record::DecodeError};
 use std::fmt;
 use std::sync::OnceLock;
 
-use purrdf_hash::error::{ErrorValue, NativeError};
+use thin_rust_error::{ErrorValue, NativeError};
 
 /// Stable category for a projection failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -180,8 +180,8 @@ impl std::error::Error for InvalidInput {
     }
 }
 
-impl purrdf_hash::error::StructuredError for InvalidInput {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InvalidInput {
+    thin_rust_error::error_visit! {
         CsvwJson {document,cause} => "projection-csvw-json" {
             "document" => Code(document), "cause" => Cause(cause)
         },
@@ -557,8 +557,8 @@ impl ProjectionError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProjectionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProjectionError {
+    thin_rust_error::error_visit! {
         @record self { kind, message, path, cause } => "rdf-projection" {
             "kind" => Code(self.kind.as_str()),
             "message" => Text(self.inspection_message()),

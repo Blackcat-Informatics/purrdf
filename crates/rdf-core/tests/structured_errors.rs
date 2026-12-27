@@ -6,8 +6,8 @@
 use purrdf_core::ContentDigest;
 use purrdf_core::artifact::{ArtifactError, ArtifactSpec, ArtifactView};
 use purrdf_core::csv::{self, CsvErrorKind, Dialect};
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 const SPEC: ArtifactSpec = ArtifactSpec {
     magic: *b"PURRTEST",

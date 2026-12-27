@@ -11,14 +11,14 @@ pub(super) enum CheckError {
     Operational(crate::ValidationError),
 }
 
-impl purrdf_hash::error::StructuredError for CheckError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CheckError {
+    thin_rust_error::error_visit! {
         Violation(reason) => "shex-check-violation" { "reason" => Text(reason) },
         Operational(cause) => "shex-check-operational" { "cause" => Cause(cause) },
     }
 }
 
-purrdf_lex::variant_from!(CheckError { Violation(String), Operational(crate::ValidationError) });
+thin_rust_error::variant_from!(CheckError { Violation(String), Operational(crate::ValidationError) });
 
 impl CheckError {
     pub(super) fn pattern(error: xpath::Error, pattern: &str, flags: &str) -> Self {

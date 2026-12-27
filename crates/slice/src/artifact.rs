@@ -39,8 +39,8 @@ pub enum ArtifactRole {
     Other(String),
 }
 
-impl purrdf_hash::error::StructuredError for ArtifactRole {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArtifactRole {
+    thin_rust_error::error_visit! {
         Manifest => "artifact-manifest" {},
         Module => "artifact-module" {},
         Shapes => "artifact-shapes" {},

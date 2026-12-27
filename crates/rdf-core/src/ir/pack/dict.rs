@@ -104,8 +104,8 @@ pub(super) enum EncodeError<E> {
     Storage(StorageError),
 }
 
-purrdf_lex::variant_from!(impl<E> EncodeError<E> { Source(TermLookupError<E>) });
-purrdf_lex::variant_from!(impl<E> EncodeError<E> { Storage(StorageError) });
+thin_rust_error::variant_from!(impl<E> EncodeError<E> { Source(TermLookupError<E>) });
+thin_rust_error::variant_from!(impl<E> EncodeError<E> { Storage(StorageError) });
 use crate::ir::term::{StrRange, arena_str, canonical_kind_tag};
 use crate::ir::term_walk::{Nested, try_fold_nested};
 use crate::{BlankScope, RdfTextDirection, TermRef, TermValue};
@@ -172,8 +172,8 @@ pub enum PackDictError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PackDictError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PackDictError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "pack-dictionary-storage" { "cause" => Cause(cause) },
         Truncated { needed, found } => "pack-dictionary-truncated" {
             "needed" => ByteCount(*needed as u128),
@@ -182,7 +182,7 @@ impl purrdf_hash::error::StructuredError for PackDictError {
         Malformed(message) => "pack-dictionary-malformed" { "message" => Text(message) },
         LiteralComponents(cause) => "pack-dictionary-malformed" { "message" => Text(cause.message()), "cause" => Cause(cause) },
         RelativeIri { iri, reason } => "pack-dictionary-relative-iri" {
-            "iri" => Iri(iri),
+            "iri" => Identifier(iri),
             "cause" => Cause(reason),
         },
     }
@@ -217,7 +217,7 @@ impl std::error::Error for PackDictError {
         }
     }
 }
-purrdf_lex::variant_from!(PackDictError {
+thin_rust_error::variant_from!(PackDictError {
     Storage(StorageError),
 });
 

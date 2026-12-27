@@ -16,8 +16,8 @@ pub enum GridConfigurationReason {
         axis: usize,
     },
 }
-impl purrdf_hash::error::StructuredError for GridConfigurationReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GridConfigurationReason {
+    thin_rust_error::error_visit! {
         Columns => "grid-configuration-columns" {},
         Rows => "grid-configuration-rows" {},
         Spacing { axis } => "grid-configuration-spacing" { "axis" => Unsigned(*axis as u128) },
@@ -32,8 +32,8 @@ pub enum GridDomainSide {
     /// The original upper source bound exceeds the computed grid extent.
     Upper,
 }
-impl purrdf_hash::error::StructuredError for GridDomainSide {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GridDomainSide {
+    thin_rust_error::error_visit! {
         Lower => "grid-domain-lower" {},
         Upper => "grid-domain-upper" {},
     }
@@ -96,12 +96,12 @@ pub enum ModelInputError {
         side: GridDomainSide,
     },
 }
-impl purrdf_hash::error::StructuredError for ModelInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ModelInputError {
+    thin_rust_error::error_visit! {
         GridConfiguration { reason, origin, spacing, columns, rows, node_count } => "model-grid-configuration" {
             "reason" => Record(reason),
-            "origin" => List(origin.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "spacing" => List(spacing.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "origin" => List(origin.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "spacing" => List(spacing.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "columns" => Unsigned(u128::from(*columns)), "rows" => Unsigned(u128::from(*rows)), "node_count" => Unsigned(*node_count as u128)
         },
         Location { grid, x, y, cause } => "model-grid-location" {
@@ -111,7 +111,7 @@ impl purrdf_hash::error::StructuredError for ModelInputError {
         SourceRectangle { domain, axis } => "model-source-rectangle" { "domain" => Record(domain), "axis" => Unsigned(*axis as u128) },
         InverseRectangle { grid, domain, upper, axis, side } => "model-grid-inverse-rectangle" {
             "grid" => Record(&**grid), "domain" => Record(domain),
-            "upper" => List(upper.iter().map(|value| purrdf_hash::error::ErrorValue::Record(&**value))),
+            "upper" => List(upper.iter().map(|value| thin_rust_error::ErrorValue::Record(&**value))),
             "axis" => Unsigned(*axis as u128), "side" => Record(side)
         },
     }

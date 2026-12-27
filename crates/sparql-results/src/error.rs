@@ -253,8 +253,8 @@ macro_rules! native_error_presentation {
         display($formatter:ident) { $($display:tt)* }
         source { $($sources:tt)* }
     ) => {
-        impl purrdf_hash::error::StructuredError for $error {
-            purrdf_hash::error_visit! {
+        impl thin_rust_error::StructuredError for $error {
+            thin_rust_error::error_visit! {
                 UnsupportedResult { format, ask } => "sparql-results-unsupported-form" { "format" => Record(format), "ask" => Boolean(*ask), "form" => Code(if *ask { "ask" } else { "construct" }) },
                 TsvHeader { variable } => "sparql-results-tsv-header" { "variable" => Text(variable) },
                 XmlSyntax { cause, line, column } => "sparql-results-xml-syntax" { "cause" => Cause(cause), "line" => Unsigned(*line as u128), "column" => Unsigned(*column as u128) },
@@ -269,7 +269,7 @@ macro_rules! native_error_presentation {
                 InvalidNamespace(cause) => "sparql-results-invalid-namespace" { "cause" => Cause(cause) },
                 Storage(cause) => "sparql-results-storage" { "cause" => Cause(cause) },
                 TermRelease { term, cause } => "sparql-results-term-release" {
-                    "term" => Value(term.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Term(value))),
+                    "term" => Value(term.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))),
                     "retained" => Boolean(term.is_some()), "cause" => Cause(cause)
                 },
                 Write { kind, cause } => "sparql-results-write" { "kind" => Record(kind), "cause" => Cause(cause) },

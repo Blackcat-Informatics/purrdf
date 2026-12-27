@@ -251,8 +251,8 @@ enum ViolationKind {
     SubqueryProjection,
 }
 
-impl purrdf_hash::error::StructuredError for ViolationKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ViolationKind {
+    thin_rust_error::error_visit! {
         ShapeContext => "shacl-prebinding-shape-context" {},
         ContextualApplication => "shacl-prebinding-contextual-application" {},
         Minus => "shacl-prebinding-minus" {},
@@ -266,11 +266,11 @@ impl purrdf_hash::error::StructuredError for ViolationKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Violation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Violation {
+    thin_rust_error::error_visit! {
         @record self { kind, variable } => "shacl-prebinding-restriction" {
             "kind" => Record(&self.kind),
-            "variable" => Value(self.variable.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+            "variable" => Value(self.variable.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
         }
     }
 }
@@ -976,7 +976,7 @@ mod tests {
         assert_eq!(cause.child("kind").code, "shacl-prebinding-assignment");
         assert!(matches!(
             cause.field("variable"),
-            purrdf_hash::error::ErrorValue::Text("value")
+            thin_rust_error::ErrorValue::Text("value")
         ));
     }
 }

@@ -614,9 +614,9 @@ fn large_finite_facets_keep_shex_verdicts_and_negative_neighbors() {
 
 #[test]
 fn matcher_refusal_aborts_every_validation_path_and_cannot_be_negated() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_shex::{ExactSchema, MatcherLimits, parse_shexc};
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let mut builder = RdfDatasetBuilder::new();
     let subject = builder.intern_iri("https://example.org/focus").unwrap();

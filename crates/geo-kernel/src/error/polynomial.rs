@@ -47,12 +47,12 @@ pub enum PolynomialInputError {
         second: crate::operation::PolynomialTerm,
     },
 }
-impl purrdf_hash::error::StructuredError for PolynomialInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PolynomialInputError {
+    thin_rust_error::error_visit! {
         Normalization { degree, origin, scale, axis, term_count } => "polynomial-normalization" {
             "degree" => Unsigned(u128::from(*degree)),
-            "origin" => List(origin.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "scale" => List(scale.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "origin" => List(origin.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "scale" => List(scale.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "axis" => Unsigned(*axis as u128), "term_count" => Unsigned(*term_count as u128)
         },
         Degree { degree, index, term_count, term } => "polynomial-degree" {

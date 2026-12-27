@@ -344,7 +344,6 @@ use std::sync::Arc;
 
 use measured::{assert_parallel_path_is_reachable, measure_min};
 
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_rdf::{RdfDataset, RdfDatasetBuilder, RdfLiteral};
 use purrdf_shapes::engine::{
     FocusId, GovernedValidation, PreparedShapes, PreparedValidator, parse_shapes,
@@ -352,6 +351,7 @@ use purrdf_shapes::engine::{
 use purrdf_shapes::report::ValidationReport;
 use purrdf_shapes::term::NamedNode;
 use purrdf_sparql_eval::QueryGovernors;
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

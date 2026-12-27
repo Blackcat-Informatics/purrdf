@@ -97,16 +97,16 @@ configuration example reads the old `server` spelling, supplies a default
 port and checks the new JSON bytes and CBOR round trip. Run it with
 `cargo run -p purrdf-model --example wire_config`. The independent codec
 example exercises handwritten and derived mappings through the same codec.
-[Wire configuration](../crates/model/examples/wire_config.rs) ·
-[Independent codec](../crates/model/examples/independent_codec.rs) ·
-[Supported declarations and attributes](../crates/model/README.md#derive-a-model)
+[Wire configuration](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/model/examples/wire_config.rs) ·
+[Independent codec](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/model/examples/independent_codec.rs) ·
+[Supported declarations and attributes](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/model/README.md#derive-a-model)
 
 ### Streaming and structured refusals
 
 For a line or length framed transport, give the model reader a payload
 limit per record. Finish with the borrowed value before requesting another
 frame. Stage a frame once and resume `drain_async` after cancellation.
-The [streaming example](../crates/model/README.md#stream-independent-documents)
+The [streaming example](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/model/README.md#stream-independent-documents)
 shows the corresponding synchronous loop.
 
 Inspect a model failure through `StructuredError` to retain the field path,
@@ -124,7 +124,7 @@ and a `PreparedShapes` reference to `validate_resource_graph`. Reuse
 the same preparation across resource graphs. Select `ModelLiteral<T>`
 for canonical scalar values and `NativeTerm` for lexical identity. Use
 `ResourceRef<T>` for a link to a separately stored resource.
-The [SHACL example](examples/shacl-rust-model/README.md) shows how to
+The [SHACL example](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/docs/examples/shacl-rust-model/README.md) shows how to
 read and edit a shared reference in a named graph.
 
 For SHACL blank nodes, pass raw labels through
@@ -136,8 +136,17 @@ Use `Bytes` when the representation requires a binary scalar. A
 `Vec<u8>` remains a sequence of integers. For JSON, TOML or YAML with
 significant source formatting, parse a document and call
 `document.edit::<Config>(&profile, &changes)` with paths into the original
-source. The [source editing cases](../crates/purrdf/tests/model_source_edits.rs)
+source. The [source editing cases](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/purrdf/tests/model_source_edits.rs)
 show field insertion at the root and below it, array member replacement and located conflicts.
+
+PurRDF 6.0 removes the typed model, its derive macro and the JSON and TOML
+document crates that this section describes; the
+[6.0.0 notes](releases/6.0.0.md) name the new home of each. It removes the
+named resources too, and no published crate replaces them. It also removes
+the typed edit `purrdf_yaml::Document::edit` and keeps the YAML source
+conversion. `isotrip_yaml::Document::edit` is the home of the edit once code
+that uses PurRDF 6 can depend on that crate. PurRDF's YAML source conversion
+will be backed by isotrip from the release that follows the kernel's.
 
 ## The canonical line sequence
 

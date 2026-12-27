@@ -48,11 +48,11 @@ use std::fmt::Write as _;
 use std::hint::black_box;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 use purrdf_core::{
     PackBuilder, PackView, RdfDataset, RdfDatasetBuilder, RdfLiteral, RdfTextDirection,
     dataset_from_view, restore_pack,
 };
+use thin_rust_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

@@ -31,8 +31,8 @@ pub enum ChangeError {
     Storage(StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for ChangeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ChangeError {
+    thin_rust_error::error_visit! {
         MultiplicityOutOfRange { weight } => "datalog-change-multiplicity" { "weight" => Signed(*weight) },
         Storage(cause) => "datalog-change-storage" { "cause" => Cause(cause) },
     }
@@ -61,7 +61,7 @@ impl std::error::Error for ChangeError {
     }
 }
 
-purrdf_lex::variant_from!(ChangeError { Storage(StorageError) });
+thin_rust_error::variant_from!(ChangeError { Storage(StorageError) });
 
 /// One committed host transaction, with duplicate rows consolidated and zeros removed.
 ///
@@ -207,10 +207,10 @@ impl<D: std::error::Error + 'static, C: std::error::Error + 'static> std::error:
     }
 }
 
-impl<D: purrdf_hash::error::StructuredError, C: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for ChangeApplyError<D, C>
+impl<D: thin_rust_error::StructuredError, C: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for ChangeApplyError<D, C>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Source(cause) => "datalog-change-source" { "cause" => Cause(cause) },
         Model(cause) => "datalog-change-model" { "cause" => Cause(cause) },
     }

@@ -7,9 +7,17 @@
 # Only NORMAL dependency edges between workspace members are governed here;
 # dev- and build-dependencies are not layering (a test may reach any crate).
 #
-# root = the zero-dependency crate every crate may depend on. An edge to it is
-#     never a layering breach and needs no planned entry, but a present one is
-#     listed like any other so the table records the graph exactly.
+# root = the crate every crate may depend on. An edge to it is never a layering
+#     breach and needs no planned entry, but a present one is listed like any
+#     other so the table records the graph exactly. The root has no dependency
+#     outside first-party crates that themselves have no dependency: it depends
+#     on no workspace member, and its `external` names only `foundation` packages
+#     with no dependency.
+#
+# foundation = the first-party crates of another repository that the workspace
+#     takes from the registry. Each is resolved from the registry and depends on
+#     nothing but foundation packages, and one the root depends on has no
+#     dependency of any kind; `--cargo-policy ring-fence` checks all three.
 #
 # [[crate]] — one row per workspace member, and per planned member.
 #   name    = the package name.
@@ -23,7 +31,7 @@
 #             every external package it may depend on, on any target. A
 #             ring-fenced crate's runtime dependencies are exactly its `deps`
 #             and its `external`; an empty `external` allows none. The root is
-#             always ring-fenced to nothing and takes no `external`.
+#             always ring-fenced, and a root row without `external` allows none.
 #
 # The gate fails on:
 #   * a first-party normal edge that no row allows, or an unlisted root edge;
@@ -37,6 +45,7 @@
 # included): the lowest place one implementation shared by all of them can live.
 
 root = "purrdf-hash"
+foundation = ["thin-rust-alloc-probe", "thin-rust-args", "thin-rust-error"]
 
 [[crate]]
 name = "purrdf-shacl-conformance"
@@ -44,42 +53,34 @@ deps = ["purrdf-core", "purrdf-iri", "purrdf-rdf", "purrdf-shapes", "purrdf-spar
 
 [[crate]]
 name = "purrdf-conformance-kit"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-iri", "purrdf-lex", "purrdf-model", "purrdf-sparql-results"]
-
-[[crate]]
-name = "purrdf-alloc-probe"
-deps = []
+deps = ["purrdf-core", "purrdf-hash", "purrdf-iri", "purrdf-lex", "purrdf-sparql-results"]
 
 [[crate]]
 name = "purrdf-bench"
-deps = ["purrdf", "purrdf-core", "purrdf-hash", "purrdf-hnsw", "purrdf-iri", "purrdf-lex", "purrdf-model", "purrdf-par", "purrdf-rdf", "purrdf-sparql-eval", "purrdf-sparql-results", "purrdf-xsd"]
+deps = ["purrdf", "purrdf-core", "purrdf-hash", "purrdf-hnsw", "purrdf-iri", "purrdf-lex", "purrdf-par", "purrdf-rdf", "purrdf-sparql-eval", "purrdf-sparql-results", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-hash"
 deps = []
+external = ["thin-rust-error"]
 
 [[crate]]
-name = "purrdf-model"
-deps = ["purrdf-hash", "purrdf-lex", "purrdf-model-derive", "purrdf-xsd"]
-external = []
-
-[[crate]]
-name = "purrdf-model-derive"
-deps = ["purrdf-hash"]
-external = []
+name = "purrdf-layout"
+deps = ["purrdf-hash", "purrdf-lex", "purrdf-xsd"]
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-capnp"
 deps = ["purrdf-core", "purrdf-events", "purrdf-hash", "purrdf-lex", "purrdf-sparql-eval"]
-external = ["capnp"]
+external = ["capnp", "thin-rust-error"]
 
 [[crate]]
 name = "purrdf-stack"
-deps = ["purrdf-hash"]
+deps = []
 
 [[crate]]
 name = "purrdf-par"
-deps = ["purrdf-hash"]
+deps = []
 
 [[crate]]
 name = "wasm-link"
@@ -87,58 +88,57 @@ deps = []
 
 [[crate]]
 name = "helper-census"
-deps = ["purrdf-regex", "purrdf-glob", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-model", "purrdf-testkit", "purrdf-toml", "purrdf-xsd"]
+deps = ["purrdf-regex", "purrdf-glob", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-testkit", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-deflate"
 deps = ["purrdf-hash"]
-external = []
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-zstd"
-deps = ["purrdf-hash", "purrdf-lex"]
-external = []
+deps = ["purrdf-hash"]
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-events"
-deps = ["purrdf-hash"]
-external = []
+deps = []
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-aes"
 deps = ["purrdf-ed25519", "purrdf-hash"]
 # The authentication tag is compared by the one constant-time comparison, which
 # lives with the signature code.
-external = []
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-ed25519"
 deps = ["purrdf-hash"]
 # SHA-512 is Ed25519's hash (RFC 8032), from the single SHA-2 implementation.
-external = []
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-lex"
 deps = ["purrdf-hash"]
-external = []
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-regex"
 deps = ["purrdf-hash"]
-external = []
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-iri"
 deps = [
     "purrdf-lex",
-    "purrdf-hash",
 ]
-external = []
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-testkit"
 deps = ["purrdf-hash", "purrdf-regex"]
-external = ["wasm-bindgen"]
+external = ["thin-rust-error", "wasm-bindgen"]
 
 [[crate]]
 name = "purrdf-xsd"
@@ -146,13 +146,12 @@ deps = [
     "purrdf-lex",
     "purrdf-hash",
 ]
-external = []
+external = ["thin-rust-error"]
 
 [[crate]]
 name = "purrdf-cdt"
 deps = [
     "purrdf-events",
-    "purrdf-hash",
     "purrdf-iri",
     "purrdf-xsd",
     "purrdf-lex",
@@ -168,10 +167,10 @@ deps = [
     "purrdf-events",
     "purrdf-hash",
     "purrdf-iri",
-    "purrdf-xsd",
+    "purrdf-layout",
     "purrdf-lex",
-    "purrdf-model",
     "purrdf-par",
+    "purrdf-xsd",
     "purrdf-zstd",
 ]
 
@@ -222,38 +221,17 @@ name = "purrdf-datalog"
 deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-par"]
 
 [[crate]]
-name = "purrdf-json"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-model"]
-
-[[crate]]
-name = "purrdf-toml"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-model", "purrdf-xsd"]
-
-[[crate]]
 name = "purrdf-yaml"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-model"]
+deps = ["purrdf-core", "purrdf-hash", "purrdf-lex"]
 
 [[crate]]
 name = "purrdf-glob"
 deps = ["purrdf-core", "purrdf-hash", "purrdf-iri", "purrdf-lex"]
 
 [[crate]]
-name = "purrdf-markdown"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex"]
-
-[[crate]]
-name = "purrdf-mime"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-xsd"]
-
-[[crate]]
-name = "purrdf-org"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-regex", "purrdf-xsd"]
-
-[[crate]]
 name = "purrdf-shex"
 deps = [
     "purrdf-core",
-    "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
     "purrdf-stack",
@@ -327,7 +305,6 @@ deps = [
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
-    "purrdf-model",
     "purrdf-par",
     "purrdf-sparql-algebra",
     "purrdf-sparql-eval",
@@ -350,7 +327,6 @@ deps = [
     "purrdf-core",
     "purrdf-hash",
     "purrdf-lex",
-    "purrdf-model",
     "purrdf-sparql-algebra",
     "purrdf-sparql-eval",
     "purrdf-text",
@@ -393,7 +369,6 @@ deps = [
 [[crate]]
 name = "purrdf-envelope-probe"
 deps = [
-    "purrdf-alloc-probe",
     "purrdf-core",
     "purrdf-iri",
     "purrdf-rdf",
@@ -412,7 +387,6 @@ deps = [
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
-    "purrdf-model",
     "purrdf-rdf",
     "purrdf-shapes",
     "purrdf-sparql-algebra",
@@ -435,12 +409,8 @@ deps = [
     "purrdf-gts",
     "purrdf-hnsw",
     "purrdf-iri",
-    "purrdf-json",
+    "purrdf-layout",
     "purrdf-lex",
-    "purrdf-markdown",
-    "purrdf-mime",
-    "purrdf-model",
-    "purrdf-org",
     "purrdf-rdf",
     "purrdf-retrieval",
     "purrdf-shapes",
@@ -450,7 +420,6 @@ deps = [
     "purrdf-sparql-eval",
     "purrdf-sparql-results",
     "purrdf-text",
-    "purrdf-toml",
     "purrdf-yaml",
     "purrdf-glob",
     "purrdf-regex",
@@ -463,7 +432,6 @@ name = "purrdf-capi"
 deps = [
     "purrdf",
     "purrdf-core",
-    "purrdf-hash",
     "purrdf-lex",
     "purrdf-sparql-eval",
     "purrdf-sparql-results",
@@ -471,13 +439,8 @@ deps = [
 ]
 
 [[crate]]
-name = "purrdf-args"
-deps = ["purrdf-hash"]
-
-[[crate]]
 name = "purrdf-cli"
 deps = [
-    "purrdf-args",
     "purrdf",
     "purrdf-core",
     "purrdf-entail",
@@ -497,6 +460,7 @@ deps = [
     "purrdf-core",
     "purrdf-columnar",
     "purrdf-gts",
+    "purrdf-layout",
     "purrdf-lex",
     "purrdf-shapes",
     "purrdf-shex",
@@ -534,6 +498,7 @@ deps = [
     "purrdf-core",
     "purrdf-events",
     "purrdf-hash",
+    "purrdf-layout",
     "purrdf-lex",
     "purrdf-shapes",
     "purrdf-sparql-algebra",

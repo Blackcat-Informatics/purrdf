@@ -150,9 +150,9 @@ purrdf_testkit::harness_main!(
 );
 
 fn positive_limits_preserve_strict_fields_and_original_integer_failure() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
     use purrdf_validate::regime::{ReasoningError, positive_limits_from_json};
+    use thin_rust_error::ErrorValue;
 
     let text = r#"{"historySteps":"16","sourceTerms":"512","sourceRows":"512","questionBytes":"8192","metadataBytes":"4194304","metadataWork":"4194304"}"#;
     positive_limits_from_json(text).unwrap();

@@ -34,7 +34,7 @@ pub enum SliceError {
     /// Logical capacity or physical storage refused RDF construction.
     Storage(purrdf_lex::allocation::StorageError),
     /// An I/O error reading from the filesystem.
-    Io(purrdf_hash::error::IoFailure),
+    Io(thin_rust_error::IoFailure),
     /// Original RDF parser or dataset refusal with its operation context.
     Rdf {
         /// Operation that was refused.
@@ -106,16 +106,16 @@ impl std::error::Error for SliceError {
     }
 }
 
-purrdf_lex::variant_from!(SliceError {
+thin_rust_error::variant_from!(SliceError {
     Storage(purrdf_lex::allocation::StorageError),
-    Io(purrdf_hash::error::IoFailure),
+    Io(thin_rust_error::IoFailure),
 });
 
-purrdf_lex::variant_from!(SliceError { Io(std::io::Error) via Into::into });
+thin_rust_error::variant_from!(SliceError { Io(std::io::Error) via Into::into });
 
-impl purrdf_hash::error::StructuredError for SliceError {
-    purrdf_hash::error_visit! {
-        Iri { iri, cause } => "slice-iri" { "iri" => Iri(iri), "cause" => Cause(cause.as_ref()) },
+impl thin_rust_error::StructuredError for SliceError {
+    thin_rust_error::error_visit! {
+        Iri { iri, cause } => "slice-iri" { "iri" => Identifier(iri), "cause" => Cause(cause.as_ref()) },
         Canonicalize { path, cause } => "slice-canonicalize" { "path" => Bytes(path.as_os_str().as_encoded_bytes()), "cause" => Cause(cause.as_ref()) },
         Storage(cause) => "slice-storage" { "cause" => Cause(cause) },
         Io(cause) => "slice-io" { "cause" => Cause(cause) },

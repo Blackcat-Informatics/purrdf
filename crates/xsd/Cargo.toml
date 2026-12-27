@@ -21,7 +21,7 @@ all-features = true
 workspace = true
 
 [lib]
-# rlib-only, and a foundation: its runtime dependencies are the zero-dependency
+# rlib-only, and a foundation: its runtime dependencies are `thin-rust-error`, the
 # root `purrdf-hash` and the lexical layer `purrdf-lex` directly above it. It must
 # stay wasm-clean. It does NOT depend on
 # `purrdf-core` — the dependency points the other way.
@@ -30,6 +30,7 @@ path = "src/lib.rs"
 name = "purrdf_xsd"
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 # The base16 codec behind `xsd:hexBinary` (the either-case reader and the
 # uppercase canonical writer), and the SplitMix64 stream `ieee::reference`
 # draws its deterministic samples from.
@@ -44,8 +45,8 @@ purrdf-lex = { workspace = true }
 # from the packaged manifest.
 purrdf-testkit = { workspace = true }
 # The counting allocator the governance tests hold each cost estimate's byte bound
-# to (path-only and unpublished, so it is stripped from the packaged manifest).
-purrdf-alloc-probe = { workspace = true }
+# to.
+thin-rust-alloc-probe = { workspace = true }
 
 # The arbitrary-precision tower's pinned answers: run natively under `cargo test`,
 # and runnable unchanged on wasm32-unknown-unknown in Node through

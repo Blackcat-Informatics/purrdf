@@ -148,8 +148,8 @@ pub(crate) fn run(
     })
 }
 
-impl purrdf_hash::error::StructuredError for Exhaustion {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Exhaustion {
+    thin_rust_error::error_visit! {
         @record self { resource, actual, limit } => "fingerprint-exhaustion" {
             "resource" => Code(self.resource),
             "actual" => Unsigned(self.actual()),
@@ -158,13 +158,13 @@ impl purrdf_hash::error::StructuredError for Exhaustion {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Native { cause, exhaustion } => "fingerprint-native" {
             "cause" => Cause(cause),
             "exhaustion" => Value(exhaustion.as_ref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |limit| purrdf_hash::error::ErrorValue::Record(limit),
+                thin_rust_error::ErrorValue::Absent,
+                |limit| thin_rust_error::ErrorValue::Record(limit),
             )),
         },
         Io(cause) => "fingerprint-io" { "cause" => Cause(cause) },

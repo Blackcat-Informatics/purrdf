@@ -4,11 +4,11 @@
 //! Composite parser and comparison failures through the generic typed consumer.
 
 use core::error::Error as _;
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 #[test]
 fn parser_refusals_keep_native_causes_after_lexical_input_destruction() {
@@ -207,11 +207,12 @@ fn inspection_borrows_retained_diagnostic_payload_without_allocating() {
         };
         assert_eq!(error.owned_bytes(), payload.capacity());
         let buffer = Vec::with_capacity(8);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let record = Capture::read_with_buffer(std::hint::black_box(&error), buffer);
         let measured = window.close();
-        assert_eq!(measured, purrdf_alloc_probe::Measurement::default());
-        let (ErrorValue::Text(borrowed) | ErrorValue::Iri(borrowed)) = record.field(name) else {
+        assert_eq!(measured, thin_rust_alloc_probe::Measurement::default());
+        let (ErrorValue::Text(borrowed) | ErrorValue::Identifier(borrowed)) = record.field(name)
+        else {
             panic!("diagnostic text must remain typed and borrowed");
         };
         assert_eq!(borrowed.as_ptr(), payload.as_ptr());
@@ -258,7 +259,7 @@ fn original_nested_causes_are_inspected_without_allocation() {
         Vec::with_capacity(8),
         Vec::with_capacity(8),
     ];
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let [outer_buffer, lexical_buffer, terminal_buffer] = buffers;
     let outer = Capture::read_with_buffer(std::hint::black_box(&error), outer_buffer);
     let ErrorValue::Cause(lexical) = outer.field("cause") else {
@@ -271,7 +272,7 @@ fn original_nested_causes_are_inspected_without_allocation() {
     let terminal = Capture::read_with_buffer(terminal, terminal_buffer);
     let source = error.source().unwrap().source().unwrap();
     let measured = window.close();
-    assert_eq!(measured, purrdf_alloc_probe::Measurement::default());
+    assert_eq!(measured, thin_rust_alloc_probe::Measurement::default());
     assert_eq!(terminal.code, "uchar-not-a-scalar");
     assert_eq!(
         source.downcast_ref::<purrdf_lex::terminals::UcharError>(),

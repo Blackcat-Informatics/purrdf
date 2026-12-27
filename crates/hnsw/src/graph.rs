@@ -1311,8 +1311,8 @@ mod tests {
 
     #[test]
     fn a_matrix_rejects_ragged_and_non_finite_input() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let error = VectorMatrix::new(2, 2, vec![1.0, 2.0, 3.0]).unwrap_err();
         let fields = Capture::read(&error);
         let cause = fields.child("cause");

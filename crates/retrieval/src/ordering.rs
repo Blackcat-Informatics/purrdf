@@ -429,16 +429,16 @@ impl core::fmt::Display for OrderingError {
 
 impl std::error::Error for OrderingError {}
 
-impl purrdf_hash::error::StructuredError for OrderingError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for OrderingError {
+    thin_rust_error::error_visit! {
         MissingKey { item } => "ordering-missing-key" { "item" => Text(item) },
         ConflictingKey { item } => "ordering-conflicting-key" { "item" => Text(item) },
         UnexpectedLeadingKey { item } => "ordering-unexpected-leading-key" { "item" => Text(item) },
-        MissingEvidence { stratum } => "ordering-missing-evidence" { "stratum" => Iri(stratum) },
-        PolicyMismatch { stratum } => "ordering-policy-mismatch" { "stratum" => Iri(stratum) },
-        BoundViolated { stratum } => "ordering-bound-violated" { "stratum" => Iri(stratum) },
-        BoundLoosened { stratum } => "ordering-bound-loosened" { "stratum" => Iri(stratum) },
-        EvidenceChanged { stratum } => "ordering-evidence-changed" { "stratum" => Iri(stratum) },
+        MissingEvidence { stratum } => "ordering-missing-evidence" { "stratum" => Identifier(stratum) },
+        PolicyMismatch { stratum } => "ordering-policy-mismatch" { "stratum" => Identifier(stratum) },
+        BoundViolated { stratum } => "ordering-bound-violated" { "stratum" => Identifier(stratum) },
+        BoundLoosened { stratum } => "ordering-bound-loosened" { "stratum" => Identifier(stratum) },
+        EvidenceChanged { stratum } => "ordering-evidence-changed" { "stratum" => Identifier(stratum) },
         Uncertified { reason } => "ordering-uncertified" { "reason" => Text(reason) },
     }
 }

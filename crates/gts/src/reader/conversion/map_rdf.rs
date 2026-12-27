@@ -19,8 +19,8 @@ pub(super) enum Failure {
     MissingSourceTerm(usize),
 }
 
-purrdf_lex::variant_from!(Failure { Fold(FoldError) });
-purrdf_hash::error_sources!(Failure, Fold);
+thin_rust_error::variant_from!(Failure { Fold(FoldError) });
+thin_rust_error::error_sources!(Failure, Fold);
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -136,8 +136,8 @@ fn blank_label(label: &Blank) -> Result<Vec<u8>, FoldError> {
     Ok(label)
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Fold(cause) => "conversion-map-rdf-fold" { "cause" => Cause(cause) },
         MissingSourceTerm(id) => "conversion-map-rdf-missing-source-term" {
             "id" => Unsigned(*id as u128),

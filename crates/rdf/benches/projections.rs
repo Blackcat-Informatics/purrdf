@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_rdf::{
     CsvwAction, CsvwConfig, CsvwContext, CsvwInput, CsvwMode, CsvwTermsCardinality,
     CsvwTermsColumn, CsvwTermsConfig, CsvwTermsGraphSelection, CsvwTermsIdentityColumn,
@@ -29,6 +28,7 @@ use purrdf_rdf::{
     write_lpg_graphml, write_neo4j_csv,
 };
 use purrdf_testkit::bench::{Bench, Throughput, bench_group, bench_main, black_box};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[path = "../tests/support/projection_configs.rs"]
 mod projection_configs;

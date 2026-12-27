@@ -199,8 +199,8 @@ pub enum ScopeValidationError {
     /// Original native storage refusal.
     Storage(StorageError),
 }
-purrdf_lex::variant_from!(ScopeValidationError { Scope(ScopeError) });
-purrdf_lex::variant_from!(ScopeValidationError { Storage(StorageError) });
+thin_rust_error::variant_from!(ScopeValidationError { Scope(ScopeError) });
+thin_rust_error::variant_from!(ScopeValidationError { Storage(StorageError) });
 impl fmt::Display for ScopeValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -711,14 +711,14 @@ where
     Ok(found)
 }
 
-impl purrdf_hash::error::StructuredError for ScopeHazard {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopeHazard {
+    thin_rust_error::error_visit! {
         HiddenObservation => "scope-hazard-hidden-observation" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for ObserverRole {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ObserverRole {
+    thin_rust_error::error_visit! {
         Projection => "observer-projection" {},
         GroupKey => "observer-group-key" {},
         AggregateOutput => "observer-aggregate-output" {},
@@ -735,16 +735,16 @@ impl purrdf_hash::error::StructuredError for ObserverRole {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ScopeRegion {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopeRegion {
+    thin_rust_error::error_visit! {
         Pattern => "scope-region-pattern" {},
         Template => "scope-region-template" {},
         Description => "scope-region-description" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for ScopeSite {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopeSite {
+    thin_rust_error::error_visit! {
         @record self { region, item, node, slot } => "scope-site" {
             "region" => Record(&self.region),
             "item" => Unsigned(self.item as u128),
@@ -754,8 +754,8 @@ impl purrdf_hash::error::StructuredError for ScopeSite {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ScopeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopeError {
+    thin_rust_error::error_visit! {
         @record self { hazard, role, site, identity } => "scope" {
             "hazard" => Record(&self.hazard),
             "role" => Record(&self.role),
@@ -765,8 +765,8 @@ impl purrdf_hash::error::StructuredError for ScopeError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ScopeValidationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopeValidationError {
+    thin_rust_error::error_visit! {
         Scope(cause) => "scope-validation-scope" { "cause" => Cause(cause) },
         Storage(cause) => "scope-validation-storage" { "cause" => Cause(cause) },
     }

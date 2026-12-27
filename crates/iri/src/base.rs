@@ -112,9 +112,9 @@ use purrdf_lex::allocation::{Admission, Memory, Resident};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BaseIri(Iri);
 
-impl purrdf_hash::error::StructuredError for BaseIri {
-    purrdf_hash::error_visit! {
-        @tuple self (_iri) => "iri-base" { "iri" => Iri(self.as_str()) }
+impl thin_rust_error::StructuredError for BaseIri {
+    thin_rust_error::error_visit! {
+        @tuple self (_iri) => "iri-base" { "iri" => Identifier(self.as_str()) }
     }
 }
 
@@ -393,8 +393,8 @@ pub enum BaseOrigin {
     Enclosing,
 }
 
-impl purrdf_hash::error::StructuredError for BaseOrigin {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BaseOrigin {
+    thin_rust_error::error_visit! {
         Caller => "iri-base-caller" {},
         Directive { line, column } => "iri-base-directive" {
             "line" => Unsigned(u128::from(*line)), "column" => Unsigned(u128::from(*column)),
@@ -441,11 +441,11 @@ pub enum BaseInScope {
     },
 }
 
-impl purrdf_hash::error::StructuredError for BaseInScope {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BaseInScope {
+    thin_rust_error::error_visit! {
         Absent => "iri-base-absent" {},
         InForce { iri, origin } => "iri-base-in-force" {
-            "iri" => Iri(iri), "origin" => Record(origin),
+            "iri" => Identifier(iri), "origin" => Record(origin),
         },
     }
 }
@@ -507,8 +507,8 @@ pub struct ScopedBase {
     origin: BaseOrigin,
 }
 
-impl purrdf_hash::error::StructuredError for ScopedBase {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopedBase {
+    thin_rust_error::error_visit! {
         @record self { iri, origin } => "iri-scoped-base" {
             "iri" => Record(&self.iri), "origin" => Record(&self.origin),
         }

@@ -99,8 +99,8 @@ pub enum Kind {
     Object,
 }
 
-impl purrdf_hash::error::StructuredError for Kind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Kind {
+    thin_rust_error::error_visit! {
         Null => "json-kind-null" {},
         True => "json-kind-true" {},
         False => "json-kind-false" {},

@@ -107,8 +107,8 @@ pub const PLAN_ID_BYTES: usize = 32;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlanId(Digest32);
 
-impl purrdf_hash::error::StructuredError for PlanId {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PlanId {
+    thin_rust_error::error_visit! {
         @tuple self (digest) => "retrieval-plan-id" { "digest" => Bytes(digest.as_bytes()) }
     }
 }

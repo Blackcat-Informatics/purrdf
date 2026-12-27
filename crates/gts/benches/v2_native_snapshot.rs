@@ -6,7 +6,6 @@
 use core::num::NonZeroU64;
 use std::io;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::snapshot::native::{
     NativeAnswerGrade, NativeGraphScope, NativeManifest, NativePacking, NativePattern,
@@ -21,6 +20,7 @@ use purrdf_gts::v2::{
     Line, RdfFold, ReadCapacity, ReadGraph, SegmentWriter, SignatureInputs, Term, read,
 };
 use purrdf_testkit::bench::{Bench, BenchmarkId, bench_group, bench_main, black_box};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

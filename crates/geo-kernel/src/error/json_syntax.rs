@@ -23,12 +23,12 @@ impl core::hash::Hash for JsonSyntaxError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for JsonSyntaxError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for JsonSyntaxError {
+    thin_rust_error::error_visit! {
         @record self { cause, found } => "geo-json-syntax" {
             "cause" => Cause(&self.cause), "found" => Value(match self.found {
-                Some(character) => purrdf_hash::error::ErrorValue::Character(character),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(character) => thin_rust_error::ErrorValue::Character(character),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         }
     }

@@ -105,8 +105,8 @@ pub enum CollectionPhase {
     OwlDirect,
 }
 
-impl purrdf_hash::error::StructuredError for CollectionPhase {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CollectionPhase {
+    thin_rust_error::error_visit! {
         OwlRl => "collection-owl-rl" {},
         OwlDirect => "collection-owl-direct" {},
     }
@@ -124,10 +124,10 @@ pub struct CollectionError {
     pub original: ListError<purrdf_core::TermValue>,
 }
 
-impl purrdf_hash::error::StructuredError for CollectionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CollectionError {
+    thin_rust_error::error_visit! {
         @record self { phase, head, original } => "entailment-collection-error" {
-            "phase" => Record(&self.phase), "head" => Term(&self.head),
+            "phase" => Record(&self.phase), "head" => Record(&self.head),
             "original" => Cause(&self.original),
         }
     }

@@ -254,7 +254,7 @@ impl JsonLdProfileVocabulary for CroissantVocabulary {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for CroissantConfig as "struct CroissantConfig" {
+purrdf_lex::json_record!(impl FromJson for CroissantConfig as "struct CroissantConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "context" => context: required::<OfflineJsonLdContext>,
     "vocabulary" => vocabulary: required::<CroissantVocabulary>,

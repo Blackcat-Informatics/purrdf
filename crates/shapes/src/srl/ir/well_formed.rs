@@ -4,7 +4,7 @@
 //! Well-formedness conditions and their original variable operands.
 
 use crate::term::Term;
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Condition {
@@ -134,7 +134,7 @@ impl StructuredError for WellFormednessError {
                     self.0
                         .rule
                         .as_ref()
-                        .map_or(ErrorValue::Absent, |rule| ErrorValue::Term(rule)),
+                        .map_or(ErrorValue::Absent, |rule| ErrorValue::Record(rule)),
                 );
                 return;
             }
@@ -166,7 +166,7 @@ impl StructuredError for WellFormednessError {
             self.0
                 .rule
                 .as_ref()
-                .map_or(ErrorValue::Absent, |rule| ErrorValue::Term(rule)),
+                .map_or(ErrorValue::Absent, |rule| ErrorValue::Record(rule)),
         );
     }
 }

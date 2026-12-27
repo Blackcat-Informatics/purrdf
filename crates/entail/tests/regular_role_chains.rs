@@ -12,13 +12,13 @@ use purrdf_entail::{EntailError, RoleHierarchyError};
 use purrdf_iri::vocab::{owl, rdf, rdfs};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn role_refusals_keep_native_fields_after_the_source_drops() {
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_core::collections::ListErrorKind;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
+    use thin_rust_error::ErrorValue;
 
     let mut ontology = Ontology::default();
     let property = ontology.named("original-property");
@@ -59,7 +59,7 @@ fn role_refusals_keep_native_fields_after_the_source_drops() {
     assert_eq!(native.child("kind").code, "rdf-list-cycle");
     assert!(
         matches!(fields.field("presentation"), ErrorValue::Record(value)
-        if std::ptr::addr_eq(value, presentation as &dyn purrdf_hash::error::StructuredError))
+        if std::ptr::addr_eq(value, presentation as &dyn thin_rust_error::StructuredError))
     );
 
     let signed = RoleHierarchyError::OrderConflict {
@@ -98,9 +98,9 @@ fn role_refusals_keep_native_fields_after_the_source_drops() {
 }
 
 fn entailment_inspection_keeps_native_reads_and_the_actual_inconsistent_run() {
-    use purrdf_alloc_probe::CurrentThreadWindow;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::{CallerRefusal, Capture};
+    use thin_rust_alloc_probe::CurrentThreadWindow;
+    use thin_rust_error::ErrorValue;
 
     let read = EntailError::SourceRead(CallerRefusal { limit: u128::MAX });
     let fields = Capture::read(&read);
@@ -171,8 +171,8 @@ fn entailment_inspection_keeps_native_reads_and_the_actual_inconsistent_run() {
 
 fn import_conflict_inspection_keeps_original_versions_and_default_graph() {
     use purrdf_core::imports::{VersionConflict, VersionConflictKind};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let error: EntailError = EntailError::IncompatibleImports(vec![VersionConflict {
         first: None,
@@ -189,21 +189,21 @@ fn import_conflict_inspection_keeps_original_versions_and_default_graph() {
     assert!(matches!(conflicts[0].field("first"), ErrorValue::Absent));
     assert!(matches!(
         conflicts[0].field("second"),
-        ErrorValue::Iri("https://example.org/imported")
+        ErrorValue::Identifier("https://example.org/imported")
     ));
     let kind = conflicts[0].child("kind");
     assert_eq!(kind.code, "imports-same-series");
     assert!(matches!(
         kind.field("series"),
-        ErrorValue::Iri("https://example.org/series")
+        ErrorValue::Identifier("https://example.org/series")
     ));
     assert!(matches!(
         kind.field("first_version"),
-        ErrorValue::Iri("https://example.org/old")
+        ErrorValue::Identifier("https://example.org/old")
     ));
     assert!(matches!(
         kind.field("second_version"),
-        ErrorValue::Iri("https://example.org/new")
+        ErrorValue::Identifier("https://example.org/new")
     ));
     let kind = VersionConflictKind::IncompatibleWith {
         iri: "https://example.org/incompatible".into(),
@@ -212,14 +212,14 @@ fn import_conflict_inspection_keeps_original_versions_and_default_graph() {
     assert_eq!(fields.code, "imports-incompatible-with");
     assert!(matches!(
         fields.field("iri"),
-        ErrorValue::Iri("https://example.org/incompatible")
+        ErrorValue::Identifier("https://example.org/incompatible")
     ));
 
     let unresolved: EntailError =
         EntailError::UnresolvedImport("https://example.org/missing".into());
     assert!(matches!(
         Capture::read(&unresolved).field("iri"),
-        ErrorValue::Iri("https://example.org/missing")
+        ErrorValue::Identifier("https://example.org/missing")
     ));
     let unused: EntailError = EntailError::UnreachedImport {
         iris: vec!["https://example.org/unused".into()],
@@ -230,7 +230,9 @@ fn import_conflict_inspection_keeps_original_versions_and_default_graph() {
         .events
         .iter()
         .filter_map(|event| match event {
-            purrdf_testkit::error_capture::Event::Value(None, ErrorValue::Iri(iri)) => Some(*iri),
+            purrdf_testkit::error_capture::Event::Value(None, ErrorValue::Identifier(iri)) => {
+                Some(*iri)
+            }
             _ => None,
         })
         .collect();
@@ -244,8 +246,8 @@ fn actual_collection_refusals_keep_original_terms_and_the_ordered_prefix() {
     use purrdf_core::TermFactory;
     use purrdf_core::collections::ListErrorKind;
     use purrdf_entail::{CollectionPhase, Materialization};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     for phase in [CollectionPhase::OwlRl, CollectionPhase::OwlDirect] {
         let mut ontology = Ontology::default();
@@ -284,7 +286,7 @@ fn actual_collection_refusals_keep_original_terms_and_the_ordered_prefix() {
         assert_eq!(original.original.kind, ListErrorKind::MissingRest);
         assert_eq!(original.original.members, [member_value]);
         let buffer = Vec::with_capacity(4);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let fields = Capture::read_with_buffer(&error, buffer);
         assert_eq!(window.close().allocations, 0);
         let fields = fields.child("cause");
@@ -331,12 +333,12 @@ fn empty_collection_admission_checks_nil_structure() {
 }
 
 fn dataset_diagnostics_retain_original_metadata_and_native_cause_without_rendering() {
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_core::{RdfDiagnostic, RdfLocation};
     use purrdf_entail::DatasetFailurePhase;
-    use purrdf_hash::error::{ErrorValue, NativeError};
     use purrdf_lex::allocation::{Memory, Resident, SharedOwned};
     use purrdf_testkit::error_capture::{CallerRefusal, Capture};
+    use thin_rust_alloc_probe::CurrentThreadWindow;
+    use thin_rust_error::{ErrorValue, NativeError};
 
     for phase in [
         DatasetFailurePhase::Build,
@@ -421,11 +423,11 @@ struct Ontology {
 }
 
 fn authored_cardinality_refusals_retain_the_original_operands_and_integer_cause() {
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_core::RdfLiteral;
     use purrdf_entail::OwlSyntaxError;
     use purrdf_testkit::error_capture::Capture;
     use purrdf_xsd::datatype;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     for lexical in ["  not-an-integer\t", "4294967295", "2"] {
         let mut ontology = Ontology::default();
@@ -489,9 +491,9 @@ fn authored_cardinality_refusals_retain_the_original_operands_and_integer_cause(
 }
 
 fn actual_rif_refusals_keep_original_scope_and_survive_the_document() {
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_entail::{RifComponent, RifIriPhase, RifXmlError, parse_rif_xml};
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     let document = format!(
         "<Document xmlns=\"{}\"><directive><Import><location>facts.ttl</location></Import></directive></Document>",

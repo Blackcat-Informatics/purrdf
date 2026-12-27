@@ -1179,11 +1179,11 @@ text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use purrdf_alloc_probe::CurrentThreadWindow;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_lex::json::record::FromJson;
     use purrdf_testkit::error_capture::Capture;
     use std::collections::BTreeSet;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
+    use thin_rust_error::ErrorValue;
 
     const EX: &str = "https://example.org/";
 

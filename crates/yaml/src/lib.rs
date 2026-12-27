@@ -10,7 +10,6 @@
 #![doc = include_str!("../README.md")]
 
 mod decode;
-mod edit;
 mod model;
 mod profile;
 mod project;
@@ -69,14 +68,14 @@ impl core::fmt::Display for YamlError {
         }
     }
 }
-purrdf_hash::error_sources!(YamlError, Syntax, Storage, Cover, Iri, Rdf);
-purrdf_lex::variant_from!(YamlError {
+thin_rust_error::error_sources!(YamlError, Syntax, Storage, Cover, Iri, Rdf);
+thin_rust_error::variant_from!(YamlError {
     Syntax(syntax::Error), Storage(purrdf_lex::allocation::StorageError),
     Cover(purrdf_core::cover::ReconstructError), Iri(purrdf_core::IriReadError),
     Rdf(purrdf_core::NativeBuildError)
 });
-impl purrdf_hash::error::StructuredError for YamlError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for YamlError {
+    thin_rust_error::error_visit! {
         Syntax(cause) => "yaml-source-syntax" { "cause" => Cause(cause) },
         Storage(cause) => "yaml-source-storage" { "cause" => Cause(cause) },
         Cover(cause) => "yaml-source-cover" { "cause" => Cause(cause) },

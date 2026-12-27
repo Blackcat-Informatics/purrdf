@@ -334,7 +334,7 @@ fn a_source_failing_mid_stream_returns_the_original_error_and_no_tail() {
 /// code, its wrapped cause or record, and the completion as semantic fields.
 #[test]
 fn the_stream_error_exposes_every_variant_to_structured_inspection() {
-    use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+    use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
     #[derive(Default)]
     struct Fields {

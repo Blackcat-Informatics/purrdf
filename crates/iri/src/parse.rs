@@ -421,15 +421,15 @@ pub enum IriReadError {
     /// Original physical refusal before diagnostic allocation.
     Storage(purrdf_lex::allocation::StorageError),
 }
-impl purrdf_hash::error::StructuredError for IriReadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IriReadError {
+    thin_rust_error::error_visit! {
         Lexical(cause) => "iri-read-lexical" { "cause" => Cause(cause) },
         Storage(cause) => "iri-read-storage" { "cause" => Cause(cause) },
     }
 }
 
-purrdf_lex::variant_from!(IriReadError { Lexical(IriError) });
-purrdf_lex::variant_from!(IriReadError { Storage(purrdf_lex::allocation::StorageError) });
+thin_rust_error::variant_from!(IriReadError { Lexical(IriError) });
+thin_rust_error::variant_from!(IriReadError { Storage(purrdf_lex::allocation::StorageError) });
 impl IriReadError {
     /// Stable classification of the original grammar or storage failure.
     #[must_use]

@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use purrdf_hash::error::StructuredError;
+use thin_rust_error::StructuredError;
 
 use super::VizTableField;
 
@@ -75,7 +75,7 @@ impl fmt::Display for VizVocabularyError {
 impl std::error::Error for VizVocabularyError {}
 
 impl StructuredError for VizVocabularyError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         EmptyMapping { index, prefix, namespace } => "rdf-viz-empty-vocabulary-mapping" {
             "index" => Unsigned(*index as u128),
             "prefix" => Text(prefix), "namespace" => Text(namespace),
@@ -135,7 +135,7 @@ impl fmt::Display for VizSpecError {
 impl std::error::Error for VizSpecError {}
 
 impl StructuredError for VizSpecError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         EmptyGraphSelector { index } => "rdf-viz-empty-graph-selector" {
             "index" => Unsigned(*index as u128), "selector" => Text(""),
         },

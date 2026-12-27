@@ -3,7 +3,7 @@
 
 //! A generic test consumer of borrowed error events, without native enum mirrors.
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// A caller-owned refusal whose native fields must survive without rendering.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,7 +27,7 @@ impl core::fmt::Debug for CallerRefusal {
 impl std::error::Error for CallerRefusal {}
 
 impl StructuredError for CallerRefusal {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { limit } => "caller-refused" { "limit" => Unsigned(self.limit) }
     }
 }
@@ -98,10 +98,7 @@ impl<'error> Capture<'error> {
                     records.push(self.inline_record(index, code));
                     index = self.frame_end(index) + 1;
                 }
-                Event::Value(
-                    None,
-                    ErrorValue::Record(value) | ErrorValue::Term(value) | ErrorValue::Cause(value),
-                ) => {
+                Event::Value(None, ErrorValue::Record(value) | ErrorValue::Cause(value)) => {
                     records.push(Self::read(value));
                     index += 1;
                 }
@@ -174,10 +171,11 @@ impl<'error> Capture<'error> {
     pub fn child(&self, name: &str) -> Self {
         for (index, event) in self.root_events() {
             match event {
-                Event::Value(
-                    Some(field),
-                    ErrorValue::Cause(value) | ErrorValue::Record(value) | ErrorValue::Term(value),
-                ) if *field == name => return Self::read(*value),
+                Event::Value(Some(field), ErrorValue::Cause(value) | ErrorValue::Record(value))
+                    if *field == name =>
+                {
+                    return Self::read(*value);
+                }
                 Event::BeginRecord(Some(field), code) if *field == name => {
                     return self.inline_record(index, code);
                 }

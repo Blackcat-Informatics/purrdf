@@ -10,8 +10,8 @@ use purrdf_gts::v2::{
     SignatureInputs, SubstringCoverage, SubstringPlan, SubstringPlanBatchError, SubstringProbe,
     SubstringSearch, SubstringTarget, SubstringVisit, WholeSubstringRead,
 };
-use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::{Memory, Resident, retain_native_cause};
+use thin_rust_error::NativeError;
 
 use crate::RdfDiagnostic;
 use crate::gts::authenticated::policy_error;

@@ -2657,8 +2657,8 @@ mod yamlld_input {
 #[cfg(test)]
 mod parse_residency {
     use super::{parse_jsonld, serialize_dataset_to_jsonld};
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_core::{RdfDatasetBuilder, RdfLiteral, RdfTerm};
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     /// Parsing must not hold the whole value tree beside the whole carrier.
     ///

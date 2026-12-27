@@ -290,7 +290,7 @@ pub enum SealError {
     Nesting,
 }
 
-purrdf_lex::variant_from!(SealError { Allocation(TryReserveError), Encoding(io::Error), Inner(WireError) });
+thin_rust_error::variant_from!(SealError { Allocation(TryReserveError), Encoding(io::Error), Inner(WireError) });
 
 impl std::fmt::Display for SealError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -320,8 +320,8 @@ impl std::error::Error for SealError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for SealError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SealError {
+    thin_rust_error::error_visit! {
         Usage => "gts-v2-seal-usage" {},
         Context => "gts-v2-seal-context" {},
         Length => "gts-v2-seal-length" {},

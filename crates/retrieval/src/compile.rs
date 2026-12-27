@@ -933,8 +933,8 @@ pub enum UnitError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for UnitError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnitError {
+    thin_rust_error::error_visit! {
         ZeroDepth => "retrieval-unit-zero-depth" {},
         DepthWithoutProbe { depth, ceiling } => "retrieval-unit-depth-without-probe" { "depth" => Unsigned(u128::from(*depth)), "ceiling" => Unsigned(u128::from(*ceiling)) },
         DepthBeyondDeclaration { depth, declared } => "retrieval-unit-depth-beyond-declaration" { "depth" => Unsigned(u128::from(*depth)), "declared" => Unsigned(u128::from(*declared)) },
@@ -1003,8 +1003,8 @@ pub enum UnitExclusionError {
     Column(purrdf_sparql_eval::CallReadRefusal),
 }
 
-impl purrdf_hash::error::StructuredError for UnitExclusionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnitExclusionError {
+    thin_rust_error::error_visit! {
         Parse(cause) => "retrieval-unit-call-parse" { "cause" => Cause(cause) },
         Column(cause) => "retrieval-unit-call-column" { "column" => Code(CANDIDATE_NAME), "cause" => Cause(cause) },
     }
@@ -2459,8 +2459,8 @@ pub(crate) enum NeededInput {
     Triple(usize),
 }
 
-impl purrdf_hash::error::StructuredError for NeededInput {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NeededInput {
+    thin_rust_error::error_visit! {
         Depth(position) => "retrieval-lookup-depth" {"position"=>Unsigned(*position as u128)},
         Variable{position,name} => "retrieval-lookup-variable" {"position"=>Unsigned(*position as u128),"name"=>Text(name)},
         Blank(position) => "retrieval-lookup-blank" {"position"=>Unsigned(*position as u128)},
@@ -2516,17 +2516,17 @@ pub(crate) enum LookupIssue {
     },
 }
 
-impl purrdf_hash::error::StructuredError for LookupIssue {
-    purrdf_hash::error_visit! {
-        Unregistered {iri,basis} => "retrieval-lookup-unregistered" {"iri"=>Iri(iri),"basis"=>Record(basis)},
-        Basis {iri,basis,declared} => "retrieval-lookup-basis" {"iri"=>Iri(iri),"basis"=>Record(basis),"declared"=>Record(declared)},
-        Position {iri,basis,variable,position} => "retrieval-lookup-position" {"iri"=>Iri(iri),"basis"=>Record(basis),"variable"=>Text(variable),"position"=>Unsigned(*position as u128)},
-        Relation {iri} => "retrieval-lookup-missing-relation" {"iri"=>Iri(iri)},
-        Declaration {iri,cause} => "retrieval-lookup-declaration" {"iri"=>Iri(iri),"cause"=>Cause(cause)},
+impl thin_rust_error::StructuredError for LookupIssue {
+    thin_rust_error::error_visit! {
+        Unregistered {iri,basis} => "retrieval-lookup-unregistered" {"iri"=>Identifier(iri),"basis"=>Record(basis)},
+        Basis {iri,basis,declared} => "retrieval-lookup-basis" {"iri"=>Identifier(iri),"basis"=>Record(basis),"declared"=>Record(declared)},
+        Position {iri,basis,variable,position} => "retrieval-lookup-position" {"iri"=>Identifier(iri),"basis"=>Record(basis),"variable"=>Text(variable),"position"=>Unsigned(*position as u128)},
+        Relation {iri} => "retrieval-lookup-missing-relation" {"iri"=>Identifier(iri)},
+        Declaration {iri,cause} => "retrieval-lookup-declaration" {"iri"=>Identifier(iri),"cause"=>Cause(cause)},
         Mode {iri,invoked,declared,needed} => "retrieval-lookup-mode" {
-            "iri"=>Iri(iri), "invoked"=>Record(invoked),
-            "declared"=>List(declared.iter().map(|value|purrdf_hash::error::ErrorValue::Record(value))),
-            "needed"=>List(needed.iter().map(|value|purrdf_hash::error::ErrorValue::Record(value))),
+            "iri"=>Identifier(iri), "invoked"=>Record(invoked),
+            "declared"=>List(declared.iter().map(|value|thin_rust_error::ErrorValue::Record(value))),
+            "needed"=>List(needed.iter().map(|value|thin_rust_error::ErrorValue::Record(value))),
         },
     }
 }
@@ -2674,13 +2674,13 @@ pub(crate) enum LookupRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for LookupRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LookupRefusal {
+    thin_rust_error::error_visit! {
         Shape(cause) => "retrieval-lookup-shape" {"cause"=>Cause(cause)},
         Column(cause) => "retrieval-lookup-column" {"column"=>Code(CANDIDATE_NAME), "cause"=>Cause(cause)},
         Alternative{alternatives,ordinal,failures} => "retrieval-lookup-alternative" {
             "column"=>Code(CANDIDATE_NAME), "alternatives"=>Unsigned(*alternatives as u128),"ordinal"=>Unsigned(*ordinal as u128),
-            "failures"=>List(failures.iter().map(|failure|purrdf_hash::error::ErrorValue::Cause(failure))),
+            "failures"=>List(failures.iter().map(|failure|thin_rust_error::ErrorValue::Cause(failure))),
         },
     }
 }
@@ -2718,7 +2718,7 @@ pub(crate) enum LookupError {
     Admission(purrdf_sparql_eval::EvalError),
 }
 
-purrdf_lex::variant_from!(LookupError { Admission(purrdf_sparql_eval::EvalError) });
+thin_rust_error::variant_from!(LookupError { Admission(purrdf_sparql_eval::EvalError) });
 
 impl std::fmt::Display for LookupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2729,8 +2729,8 @@ impl std::fmt::Display for LookupError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for LookupError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LookupError {
+    thin_rust_error::error_visit! {
         Refused(cause) => "retrieval-lookup-refused" {"cause"=>Cause(cause)},
         Admission(cause) => "retrieval-lookup-admission" {"cause"=>Cause(cause)},
     }

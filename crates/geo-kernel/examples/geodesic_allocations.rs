@@ -10,7 +10,7 @@ use purrdf_geo_kernel::{
 use std::{hint::black_box, time::Instant};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn measure(
     name: &str,
@@ -18,7 +18,7 @@ fn measure(
     mut run: impl FnMut() -> Result<(), GeoError>,
 ) -> Result<(), GeoError> {
     run()?;
-    let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let started = Instant::now();
     let result = run();
     let elapsed = started.elapsed().as_nanos();

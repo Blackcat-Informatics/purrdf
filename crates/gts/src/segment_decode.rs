@@ -537,7 +537,7 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
         map_error: fn(std::io::Error) -> S::Error,
     ) -> Result<Self, S::Error> {
         if self.current_segment.is_some() || self.failed {
-            return Err(map_error(purrdf_hash::error::io_error(
+            return Err(map_error(thin_rust_error::io_error(
                 std::io::ErrorKind::InvalidInput,
                 DictionaryError::Corrupt("row storage must be selected before the drive"),
             )));

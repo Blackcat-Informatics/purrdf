@@ -89,10 +89,8 @@ pub enum SessionError<E = core::convert::Infallible> {
     Failed(EvalError<E>),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for SessionError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for SessionError<E> {
+    thin_rust_error::error_visit! {
         BindingMismatch { component, expected, actual } => "datalog-continuation-binding" {
             "component" => Text(component), "expected" => Bytes(expected.as_bytes()),
             "actual" => Bytes(actual.as_bytes()),

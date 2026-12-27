@@ -152,8 +152,8 @@ impl core::fmt::Display for SourceAssociationError {
 }
 impl std::error::Error for SourceAssociationError {}
 
-impl purrdf_hash::error::StructuredError for SourceSemanticReference {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceSemanticReference {
+    thin_rust_error::error_visit! {
         Term(term) => "source-reference-term" { "term" => Unsigned(term.index() as u128) },
         ConstantIri(iri) => "source-reference-constant" { "iri" => Text(iri) },
         ConstructedTriple(origins) => "source-reference-triple" {
@@ -163,8 +163,8 @@ impl purrdf_hash::error::StructuredError for SourceSemanticReference {
         },
     }
 }
-impl purrdf_hash::error::StructuredError for SourceAssociationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceAssociationError {
+    thin_rust_error::error_visit! {
         MissingStatement { statement } => "source-missing-statement" { "statement" => Unsigned(*statement as u128) },
         MissingOrigin { origin } => "source-missing-origin" { "origin" => Unsigned(origin.0 as u128) },
         MissingDeclaration { declaration } => "source-missing-declaration" { "declaration" => Unsigned(*declaration as u128) },
@@ -182,8 +182,8 @@ impl purrdf_hash::error::StructuredError for SourceAssociationError {
             "role" => Code(match role {
                 SourceRole::Subject => "subject", SourceRole::Predicate => "predicate", SourceRole::Object => "object", SourceRole::Graph => "graph", SourceRole::GraphDeclaration => "graph-declaration"
             }),
-            "origin" => Value(origin.map_or(purrdf_hash::error::ErrorValue::Absent, |origin| purrdf_hash::error::ErrorValue::Unsigned(origin.0 as u128))),
-            "term" => Value(term.map_or(purrdf_hash::error::ErrorValue::Absent, |term| purrdf_hash::error::ErrorValue::Unsigned(term.index() as u128)))
+            "origin" => Value(origin.map_or(thin_rust_error::ErrorValue::Absent, |origin| thin_rust_error::ErrorValue::Unsigned(origin.0 as u128))),
+            "term" => Value(term.map_or(thin_rust_error::ErrorValue::Absent, |term| thin_rust_error::ErrorValue::Unsigned(term.index() as u128)))
         },
     }
 }

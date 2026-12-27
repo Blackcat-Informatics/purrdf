@@ -158,9 +158,9 @@ impl fmt::Display for PageDrift {
         }
     }
 }
-purrdf_hash::error_sources!(PageDrift, patterns Self::Digest { field:Err(cause),.. }=>cause,);
-impl purrdf_hash::error::StructuredError for PageDrift {
-    purrdf_hash::error_visit! {
+thin_rust_error::error_sources!(PageDrift, patterns Self::Digest { field:Err(cause),.. }=>cause,);
+impl thin_rust_error::StructuredError for PageDrift {
+    thin_rust_error::error_visit! {
         ByteCharge { expected, actual } => "page-drift-byte-charge" {
             "expected" => ByteCount(u128::from(*expected)), "actual" => ByteCount(u128::from(*actual)),
         },
@@ -178,12 +178,12 @@ impl purrdf_hash::error::StructuredError for PageDrift {
         Digest { expected, actual, field } => "page-drift-digest" {
             "expected" => Unsigned(u128::from(*expected)), "actual" => Unsigned(u128::from(*actual)),
             "field" => Value(match field {
-                Ok(Some(field))=>purrdf_hash::error::ErrorValue::Code(field.label()),
-                _=>purrdf_hash::error::ErrorValue::Absent,
+                Ok(Some(field))=>thin_rust_error::ErrorValue::Code(field.label()),
+                _=>thin_rust_error::ErrorValue::Absent,
             }),
             "comparison_error" => Value(match field {
-                Err(cause)=>purrdf_hash::error::ErrorValue::Cause(cause),
-                Ok(_)=>purrdf_hash::error::ErrorValue::Absent,
+                Err(cause)=>thin_rust_error::ErrorValue::Cause(cause),
+                Ok(_)=>thin_rust_error::ErrorValue::Absent,
             }),
         },
     }
@@ -217,11 +217,11 @@ impl std::error::Error for PageDataError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for PageDataError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PageDataError {
+    thin_rust_error::error_visit! {
         Provider(message) => "page-data-provider" { "message" => Message(message) },
         Native(cause) => "page-data-native" {
-            "cause" => Value(cause.structured().map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Cause)),
+            "cause" => Value(cause.structured().map_or(thin_rust_error::ErrorValue::Absent,thin_rust_error::ErrorValue::Cause)),
         },
         Drift(cause) => "page-data-drift" { "cause" => Cause(cause) },
     }

@@ -6,13 +6,13 @@
 
 use std::sync::Mutex;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause};
 use purrdf_datalog::guard::{Guard, GuardCall, GuardEvaluator, GuardReads, GuardRows, Negation};
 use purrdf_datalog::seminaive::{
     BudgetResource, EvalError, EvalOptions, compile, evaluate_guarded,
 };
 use purrdf_datalog::store::RelationStore;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

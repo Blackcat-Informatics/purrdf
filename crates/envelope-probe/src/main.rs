@@ -15,9 +15,9 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_envelope_probe::{Metric, PROFILES, Profile, WORKLOADS, profile, run};
 use purrdf_iri::json_escape::{JsonEscapes, push_body};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

@@ -68,7 +68,7 @@ pub enum DecodeErrorKind {
         actual: purrdf_hash::hex::Digest32,
     },
     /// The reader failed.
-    Io(purrdf_hash::error::IoFailure),
+    Io(thin_rust_error::IoFailure),
     /// A reader violated its buffer-length contract.
     ReadCount {
         /// Number of bytes the reader claimed to write.
@@ -199,8 +199,8 @@ crate::error_source!(DecodeError => {
     Self { cause: DecodeCause::Kind(DecodeErrorKind::Io(cause)), .. } => cause,
 });
 
-impl purrdf_hash::error::StructuredError for DecodeErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DecodeErrorKind {
+    thin_rust_error::error_visit! {
         Truncated => "cbor-truncated" {},
         Malformed(rule) => "cbor-malformed" { "rule" => Text(rule) },
         InvalidUtf8 => "cbor-invalid-utf8" {},
@@ -217,19 +217,19 @@ impl purrdf_hash::error::StructuredError for DecodeErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for DecodeError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for DecodeError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visit_failure(visitor, "cbor-document", self.offset as u128, &self.cause);
     }
 }
 
 fn visit_failure<'error>(
-    visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     code: &'static str,
     offset: u128,
     cause: &'error DecodeCause,
 ) {
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     let (variant, field, value) = match cause {
         DecodeCause::Kind(kind) => (code, "kind", ErrorValue::Cause(kind)),
         DecodeCause::Nesting(cause) => {
@@ -1303,8 +1303,8 @@ impl fmt::Display for SequenceError {
 
 crate::error_source!(SequenceError, cause);
 
-impl purrdf_hash::error::StructuredError for SequenceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SequenceError {
+    thin_rust_error::error_visit! {
         @record self { offset, cause } => "cbor-sequence-refusal" {
             "offset" => ByteCount(self.offset as u128), "cause" => Cause(&self.cause)
         }

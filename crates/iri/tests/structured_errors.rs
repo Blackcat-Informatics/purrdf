@@ -3,8 +3,8 @@
 
 //! Original authority failures and base provenance, consumed without enum mirrors.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 #[test]
 fn all_authority_producers_retain_typed_reasons_and_previous_messages() {
@@ -71,13 +71,13 @@ fn absolute_only_refusal_keeps_original_reference_base_and_directive_position() 
     assert_eq!(record.code, "iri-not-absolute-by-grammar");
     assert!(matches!(
         record.field("reference"),
-        ErrorValue::Iri("relative")
+        ErrorValue::Identifier("relative")
     ));
     let base = record.child("base");
     assert_eq!(base.code, "iri-base-in-force");
     assert!(matches!(
         base.field("iri"),
-        ErrorValue::Iri("http://example.org/base/")
+        ErrorValue::Identifier("http://example.org/base/")
     ));
     let origin = base.child("origin");
     assert_eq!(origin.code, "iri-base-directive");

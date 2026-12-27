@@ -90,8 +90,8 @@ pub enum ProofMalformed {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ProofMalformed {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProofMalformed {
+    thin_rust_error::error_visit! {
         RootUnestablished { root } => "proof-root-unestablished" { "root" => Unsigned(u128::from(*root)) },
         RootOutside { root, nodes } => "proof-root-outside" { "root" => Unsigned(u128::from(*root)), "nodes" => Unsigned(*nodes as u128) },
         PremiseOrder { premise, position } => "proof-premise-order" { "premise" => Unsigned(u128::from(*premise)), "position" => Unsigned(*position as u128) },

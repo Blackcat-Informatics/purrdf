@@ -241,8 +241,8 @@ purrdf_lex::error_source!(CheckedAppendError {
     InitialFrames
 });
 
-impl purrdf_hash::error::StructuredError for CheckedAppendError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CheckedAppendError {
+    thin_rust_error::error_visit! {
         Structural(cause) => "gts-v2-append-structural" { "cause" => Cause(cause) },
         Read(cause) => "gts-v2-append-read" { "cause" => Cause(cause) },
         SourceExtent => "gts-v2-append-invalid-source-extent" {},

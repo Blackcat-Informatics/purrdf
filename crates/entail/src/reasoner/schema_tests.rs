@@ -6,12 +6,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_core::collections::{ListVocab, build_rdf_list};
 use purrdf_core::{BlankScope, RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId, TermValue};
 use purrdf_iri::vocab::{owl, rdf, rdfs};
 use purrdf_testkit::bench::{Arguments, Bench, BenchmarkId};
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 use super::{
     Certified, DlCompleteness, Reasoner, SchemaObstruction, SchemaPreparationBudget, ServiceProof,

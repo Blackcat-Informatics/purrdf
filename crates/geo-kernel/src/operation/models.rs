@@ -102,8 +102,8 @@ pub struct PolynomialTerm {
     /// Coefficient of the second output coordinate, in metres.
     pub y_coefficient: Rat,
 }
-impl purrdf_hash::error::StructuredError for PolynomialTerm {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PolynomialTerm {
+    thin_rust_error::error_visit! {
         @record self { x_power, y_power, x_coefficient, y_coefficient } => "polynomial-term" {
             "x_power" => Unsigned(u128::from(self.x_power)), "y_power" => Unsigned(u128::from(self.y_power)),
             "x_coefficient" => Record(&self.x_coefficient), "y_coefficient" => Record(&self.y_coefficient)
@@ -124,13 +124,13 @@ pub struct Polynomial2d {
     scale: [Rat; 2],
     terms: crate::PreparedValues<PolynomialTerm>,
 }
-impl purrdf_hash::error::StructuredError for Polynomial2d {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Polynomial2d {
+    thin_rust_error::error_visit! {
         @record self { degree, origin, scale, terms } => "polynomial-2d" {
             "degree" => Unsigned(u128::from(self.degree)),
-            "origin" => List(self.origin.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "scale" => List(self.scale.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "terms" => List(self.terms.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value)))
+            "origin" => List(self.origin.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "scale" => List(self.scale.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "terms" => List(self.terms.iter().map(|value| thin_rust_error::ErrorValue::Record(value)))
         }
     }
 }
@@ -571,8 +571,8 @@ pub struct GridNode {
     /// Displacement along the second metre axis.
     pub y: Rat,
 }
-impl purrdf_hash::error::StructuredError for GridNode {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GridNode {
+    thin_rust_error::error_visit! {
         @record self { x, y } => "grid-node" { "x" => Record(&self.x), "y" => Record(&self.y) }
     }
 }
@@ -591,8 +591,8 @@ pub struct GridMissingNode {
     /// Original row-major lookup index.
     pub index: usize,
 }
-impl purrdf_hash::error::StructuredError for GridMissingNode {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GridMissingNode {
+    thin_rust_error::error_visit! {
         @record self { column, row, node_column, node_row, index } => "grid-missing-node" {
             "column" => Unsigned(u128::from(self.column)), "row" => Unsigned(u128::from(self.row)),
             "node_column" => Unsigned(u128::from(self.node_column)), "node_row" => Unsigned(u128::from(self.node_row)), "index" => Unsigned(self.index as u128)
@@ -630,8 +630,8 @@ pub enum GridLocationRefusal {
         first_row: u32,
     },
 }
-impl purrdf_hash::error::StructuredError for GridLocationRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GridLocationRefusal {
+    thin_rust_error::error_visit! {
         OutsideExtent { axis, relative, last_node } => "grid-location-outside-extent" {
             "axis" => Unsigned(*axis as u128), "relative" => Record(relative), "last_node" => Unsigned(u128::from(*last_node))
         },
@@ -674,8 +674,8 @@ pub(super) enum GridLocationFailure {
     Domain(GridLocationRefusal),
     IndexOverflow,
 }
-impl purrdf_hash::error::StructuredError for GridLocationFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GridLocationFailure {
+    thin_rust_error::error_visit! {
         Domain(cause) => "grid-location-domain" { "cause" => Cause(cause) },
         IndexOverflow => "grid-location-index-overflow" {},
     }
@@ -726,14 +726,14 @@ pub struct BilinearGrid {
     rows: u32,
     nodes: crate::PreparedValues<Option<GridNode>>,
 }
-impl purrdf_hash::error::StructuredError for BilinearGrid {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BilinearGrid {
+    thin_rust_error::error_visit! {
         @record self { origin, spacing, columns, rows, nodes } => "bilinear-grid" {
-            "origin" => List(self.origin.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "spacing" => List(self.spacing.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
+            "origin" => List(self.origin.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "spacing" => List(self.spacing.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
             "columns" => Unsigned(u128::from(self.columns)), "rows" => Unsigned(u128::from(self.rows)),
             "nodes" => List(self.nodes.iter().map(|value| match value {
-                Some(node) => purrdf_hash::error::ErrorValue::Record(node), None => purrdf_hash::error::ErrorValue::Absent,
+                Some(node) => thin_rust_error::ErrorValue::Record(node), None => thin_rust_error::ErrorValue::Absent,
             }))
         }
     }

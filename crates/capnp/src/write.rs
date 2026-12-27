@@ -650,10 +650,8 @@ pub fn write_dataset<D: DatasetView + ?Sized>(
     Ok(plan.receipt())
 }
 
-impl<View: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for WriteError<View>
-{
-    purrdf_hash::error_visit! {
+impl<View: thin_rust_error::StructuredError> thin_rust_error::StructuredError for WriteError<View> {
+    thin_rust_error::error_visit! {
         Preflight(cause) => "capnp-write-preflight" { "cause" => Cause(cause) },
         Emission(cause) => "capnp-write-emission" { "cause" => Cause(cause) },
     }

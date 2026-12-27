@@ -135,11 +135,11 @@ pub struct Rejection {
     pub read: Option<ReadError>,
 }
 
-impl purrdf_hash::error::StructuredError for Rejection {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Rejection {
+    thin_rust_error::error_visit! {
         @record self {acceptance,read}=>"gts-state-rejection"{
             "acceptance"=>Record(&self.acceptance),
-            "read"=>Value(self.read.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,|cause|purrdf_hash::error::ErrorValue::Cause(cause))),
+            "read"=>Value(self.read.as_ref().map_or(thin_rust_error::ErrorValue::Absent,|cause|thin_rust_error::ErrorValue::Cause(cause))),
         }
     }
 }
@@ -249,14 +249,14 @@ pub enum Error {
     /// Insufficient storage for an admitted operation.
     Allocation(TryReserveError),
     /// The model rejected the physical field table.
-    Layout(purrdf_model::layout::LayoutError),
+    Layout(purrdf_layout::LayoutError),
     /// The model refused the state image or typed access.
-    Access(purrdf_model::layout::AccessError),
+    Access(purrdf_layout::AccessError),
 }
 
-purrdf_lex::variant_from!(Error {
+thin_rust_error::variant_from!(Error {
     Wire(WireError),Storage(io::Error),Allocation(TryReserveError),
-    Layout(purrdf_model::layout::LayoutError),Access(purrdf_model::layout::AccessError)
+    Layout(purrdf_layout::LayoutError),Access(purrdf_layout::AccessError)
 });
 
 fn unopened(file: &crate::v2::UnopenedFile<'_>) -> Error {
@@ -406,15 +406,15 @@ impl std::error::Error for Failure {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Refused(cause) => "gts-state-refused" { "cause" => Cause(cause) },
         Indeterminate(cause) => "gts-state-indeterminate" { "cause" => Cause(cause) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         RecoveryCapacity {offset,length,requested_total} => "gts-state-recovery-capacity" {
             "offset" => ByteCount(*offset as u128),
             "length" => ByteCount(*length as u128),

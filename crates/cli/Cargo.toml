@@ -27,6 +27,7 @@ name = "python_empty_graphs"
 harness = false
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 # The native RDF text/statement codec surface: `classify`, `parse_dataset`,
 # `serialize_dataset_to_format`, and `NativeRdfFormat`. This is the format
 # authority the CLI's `--from`/`--to` routing resolves against.
@@ -67,15 +68,14 @@ purrdf = { workspace = true }
 # second renderer described as equivalent; `regime_name` is the same regime
 # vocabulary `--regime`/`--entailment` accept.
 purrdf-validate = { workspace = true }
-# `variant_from!`: the one spelling of the `From` impls that carry a library error's
-# rendered message into `CliError::Runtime`. The integration tests also read the JSON
-# the binary prints (runtime ledgers, SARIF, SPARQL results) with its reader.
+# The JSON, YAML and Unicode homes. The integration tests also read the JSON the
+# binary prints (runtime ledgers, SARIF, SPARQL results) with its reader.
 purrdf-lex = { workspace = true }
-# Checked digest word identities use the zero-dependency native identity owner.
+# Checked digest word identities use the native identity owner.
 purrdf-hash = { workspace = true }
 # The declarative argument parser the command tree is declared with; it reads no
 # environment and no filesystem, so the same arguments parse the same everywhere.
-purrdf-args = { workspace = true }
+thin-rust-args = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The immutable-input authority's kernel path (`src/mmap.rs`): a read-only
@@ -90,9 +90,8 @@ libc = { workspace = true }
 purrdf-shacl-conformance = { workspace = true }
 # The workspace's shared counting allocator, for the `pack_input_alloc` bench
 # probe (which pairs its ledger with an OS resident-set reading the instrument
-# does not provide). Path-only and unpublished, and this crate is never
-# published in any case.
-purrdf-alloc-probe = { workspace = true }
+# does not provide). This crate is never published.
+thin-rust-alloc-probe = { workspace = true }
 # Isolated temporary files and directories, under the target directory, for the
 # integration tests that drive the built binary and for the unit tests.
 purrdf-testkit = { workspace = true }

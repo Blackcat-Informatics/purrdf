@@ -23,13 +23,13 @@
 //! rebuild has large *allocated bytes*. Conflating the two would hide exactly the
 //! trade-off this benchmark exists to quantify.
 
-use purrdf_alloc_probe::{report_peak, resident_kib as rss_kb};
 use std::hint::black_box;
+use thin_rust_alloc_probe::{peak_report, resident_kib as rss_kb};
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_cli::immutable::ImmutableInput;
 use purrdf_core::{DatasetView as _, PackView, dataset_from_view};
 use purrdf_entail::{Materialization, materialize};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[path = "support/pack.rs"]
 mod support;
@@ -38,12 +38,15 @@ mod support;
 static GLOBAL: CountingAllocator = CountingAllocator;
 
 fn report(label: &str, peak_allocated_bytes: i64, rss_before_kb: u64, rss_after_kb: u64) {
-    report_peak(
-        "pack_input_alloc",
-        label,
-        peak_allocated_bytes,
-        rss_before_kb,
-        rss_after_kb,
+    println!(
+        "{}",
+        peak_report(
+            "pack_input_alloc",
+            label,
+            peak_allocated_bytes,
+            rss_before_kb,
+            rss_after_kb,
+        )
     );
 }
 

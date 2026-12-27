@@ -605,15 +605,15 @@ fn wasm_checks_the_full_region_and_the_transfer_width_before_copying() {
             let fields = purrdf_testkit::error_capture::Capture::read(&error);
             assert!(matches!(
                 fields.field("status"),
-                purrdf_hash::error::ErrorValue::Signed(3)
+                thin_rust_error::ErrorValue::Signed(3)
             ));
             assert!(matches!(
                 fields.field("actual"),
-                purrdf_hash::error::ErrorValue::Unsigned(0)
+                thin_rust_error::ErrorValue::Unsigned(0)
             ));
             assert!(matches!(
                 fields.field("expected"),
-                purrdf_hash::error::ErrorValue::Unsigned(1)
+                thin_rust_error::ErrorValue::Unsigned(1)
             ));
         }
     }

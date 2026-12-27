@@ -43,8 +43,8 @@ pub enum PackBitsError {
     Storage(purrdf_lex::allocation::StorageError),
 }
 
-impl purrdf_hash::error::StructuredError for PackBitsError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PackBitsError {
+    thin_rust_error::error_visit! {
         Truncated { needed, found } => "pack-bits-truncated" {
             "needed" => ByteCount(*needed as u128),
             "found" => ByteCount(*found as u128),

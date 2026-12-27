@@ -164,7 +164,7 @@ impl ProjectionWork<'_, '_> {
     }
     pub(super) fn source_error(
         &mut self,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> GeoError {
         match self.admission.as_mut() {
             Some((_, progress)) => GeoError::native_source_with_progress(error, progress),
@@ -227,7 +227,7 @@ impl ProjectionWork<'_, '_> {
             }
         }
     }
-    pub(super) fn resolve<D: DatasetView<ReadError: purrdf_hash::error::StructuredError>>(
+    pub(super) fn resolve<D: DatasetView<ReadError: thin_rust_error::StructuredError>>(
         &mut self,
         dataset: &D,
         id: D::Id,

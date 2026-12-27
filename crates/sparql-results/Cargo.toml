@@ -29,6 +29,7 @@ path = "src/lib.rs"
 name = "purrdf_sparql_results"
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 purrdf-hash.workspace = true
 # The workspace's one JSON reader (the SRJ readers' grammar, tree and pull
 # reader), its string escape law (the SRJ writer's spelling), and its one XML
@@ -55,7 +56,7 @@ purrdf-testkit = { workspace = true }
 # watches writes: an intermediate String drains through the sink in bounded
 # windows exactly as a streamed document does. Only an allocator can tell them
 # apart. Dev-only, so no release crate and no wasm build ever sees it.
-purrdf-alloc-probe = { workspace = true }
+thin-rust-alloc-probe = { workspace = true }
 
 [[test]]
 # The original public reader/writer causes on native and wasm32.

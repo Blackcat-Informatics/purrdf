@@ -127,8 +127,8 @@ pub enum CdtArity {
     Pairs,
 }
 
-impl purrdf_hash::error::StructuredError for CdtArity {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CdtArity {
+    thin_rust_error::error_visit! {
         Fixed(count) => "cdt-arity-fixed" { "count" => Unsigned(*count as u128) },
         Range { min, max } => "cdt-arity-range" {
             "min" => Unsigned(*min as u128), "max" => Unsigned(*max as u128),

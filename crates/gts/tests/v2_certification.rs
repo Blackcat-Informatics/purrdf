@@ -279,7 +279,7 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
                 let refusal = purrdf_testkit::error_capture::Capture::read(&failure);
                 assert_eq!(refusal.code, "gts-v2-certification-structure");
                 assert!(
-                    matches!(refusal.child("cause").field("offset"),purrdf_hash::error::ErrorValue::ByteCount(offset) if offset == (raw.len()+invalid.len()-1) as u128)
+                    matches!(refusal.child("cause").field("offset"),thin_rust_error::ErrorValue::ByteCount(offset) if offset == (raw.len()+invalid.len()-1) as u128)
                 );
                 let report = scan.report().unwrap();
                 assert_eq!(report.status, Status::Invalid);

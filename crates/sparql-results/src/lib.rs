@@ -19,7 +19,8 @@
 //! four W3C SPARQL Results formats — JSON (SRJ), XML, CSV, and TSV — plus an
 //! additive, provenance-carrying `purrdf` extension.
 //!
-//! It depends on `purrdf-core`, `purrdf-lex` and `purrdf-iri` and stays
+//! It depends on `purrdf-core`, `purrdf-lex`, `purrdf-iri` and
+//! `thin-rust-error` and stays
 //! wasm-clean. Term and N-Triples syntax use the kernel's emit primitives
 //! (see `term`, `graph`) and the shared lexical term writer; this crate adds
 //! no term-syntax of its own.
@@ -111,8 +112,8 @@ pub enum SparqlResultsFormat {
     Tsv,
 }
 
-impl purrdf_hash::error::StructuredError for SparqlResultsFormat {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SparqlResultsFormat {
+    thin_rust_error::error_visit! {
         Json => "sparql-results-format-json" {},
         Xml => "sparql-results-format-xml" {},
         Csv => "sparql-results-format-csv" {},
@@ -152,10 +153,10 @@ impl std::fmt::Display for ResultsFormatError {
     }
 }
 
-purrdf_hash::error_sources!(ResultsFormatError,patterns Self::Storage(cause)=>cause,);
+thin_rust_error::error_sources!(ResultsFormatError,patterns Self::Storage(cause)=>cause,);
 
-impl purrdf_hash::error::StructuredError for ResultsFormatError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ResultsFormatError {
+    thin_rust_error::error_visit! {
         Unknown(token) => "sparql-results-unknown-format" { "token" => Text(token) },
         NoReader {token,format} => "sparql-results-no-reader" { "token" => Text(token), "format" => Record(format) },
         Storage(cause) => "sparql-results-format-storage" { "cause" => Cause(cause) },

@@ -27,7 +27,7 @@ use purrdf_xsd::math::FloatProductBackend;
 use std::sync::Arc;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 // Certificates bind complete two-gauge area, actual selected-stratum
 // length/perimeter and the original matched-TM continuous-image laws.
@@ -405,8 +405,8 @@ fn public_geo_capability_replay() {
 }
 
 fn wide_coordinate_refusal_keeps_original_words_after_input_and_error_drop() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::{Capture, Event};
+    use thin_rust_error::ErrorValue;
 
     // 2^512 + 1 exercises the heap coefficient rather than an inline scalar.
     let numerator = purrdf_geo_kernel::Int::from_decimal_digits(
@@ -415,7 +415,7 @@ fn wide_coordinate_refusal_keeps_original_words_after_input_and_error_drop() {
     .unwrap();
     let longitude = Rat::new(numerator, purrdf_geo_kernel::Int::one()).unwrap();
     let error = LonLat::new(longitude, Rat::zero()).unwrap_err();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let cloned = error.clone();
     let measured = window.close();
     assert_eq!(
@@ -458,11 +458,11 @@ fn wide_coordinate_refusal_keeps_original_words_after_input_and_error_drop() {
 }
 
 fn native_caller_refusal_keeps_full_width_fields_without_presentation() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::{CallerRefusal, Capture};
+    use thin_rust_error::ErrorValue;
 
     let error = purrdf_geo_kernel::GeoError::native_source(CallerRefusal { limit: u128::MAX });
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let cloned = error.clone();
     let measured = window.close();
     assert_eq!(
@@ -489,14 +489,14 @@ fn native_caller_refusal_keeps_full_width_fields_without_presentation() {
 fn scalar_argument_refusal_keeps_original_term_and_native_parser() {
     use purrdf_core::TermValue;
     use purrdf_geo_kernel::{ArgumentInputError, ArgumentInputReason};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let input = TermValue::typed_literal("9223372036854775808", purrdf_xsd::datatype::XSD_INTEGER);
     let cause = "9223372036854775808".parse::<i64>().unwrap_err();
     let error =
         ArgumentInputError::capture(&input, ArgumentInputReason::IntegerLexical(cause), None);
     drop(input);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let cloned = error.clone();
     let measured = window.close();
     assert_eq!(
@@ -519,7 +519,7 @@ fn scalar_argument_refusal_keeps_original_term_and_native_parser() {
         ErrorValue::Text("9223372036854775808")
     ));
     assert!(
-        matches!(original.field("datatype"), ErrorValue::Iri(value) if value == purrdf_xsd::datatype::XSD_INTEGER)
+        matches!(original.field("datatype"), ErrorValue::Identifier(value) if value == purrdf_xsd::datatype::XSD_INTEGER)
     );
     let reason = record.child("reason");
     assert_eq!(reason.code, "argument-input-integer-lexical");
@@ -534,8 +534,8 @@ fn scalar_argument_refusal_keeps_original_term_and_native_parser() {
 
 fn preparation_work_refusal_keeps_original_counters_and_budget() {
     use purrdf_geo_kernel::{PreparationBudget, PreparationPhase};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     for (phase, code) in [
         (PreparationPhase::BufferRadius, "preparation-buffer-radius"),
@@ -557,7 +557,7 @@ fn preparation_work_refusal_keeps_original_counters_and_budget() {
         assert_eq!(budget.workspace_bytes(), 23);
         assert_eq!(budget.workspace_peak(), 23);
         drop(context);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let cloned = error.clone();
         let measured = window.close();
         assert_eq!(

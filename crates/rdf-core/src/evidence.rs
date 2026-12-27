@@ -68,8 +68,8 @@ pub enum Information {
     Both = 3,
 }
 
-impl purrdf_hash::error::StructuredError for Information {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Information {
+    thin_rust_error::error_visit! {
         Neither => "evidence-information-neither" {},
         Supported => "evidence-information-supported" {},
         Opposed => "evidence-information-opposed" {},
@@ -182,8 +182,8 @@ pub enum AggregateBound {
     Undetermined,
 }
 
-impl purrdf_hash::error::StructuredError for AggregateBound {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AggregateBound {
+    thin_rust_error::error_visit! {
         Exact => "evidence-aggregate-exact" {},
         Lower => "evidence-aggregate-lower" {},
         Upper => "evidence-aggregate-upper" {},

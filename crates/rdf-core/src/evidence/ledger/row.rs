@@ -28,8 +28,8 @@ pub enum LedgerNodeKey {
     Aggregate(Digest32, AggregateBound),
 }
 
-impl purrdf_hash::error::StructuredError for LedgerNodeKey {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LedgerNodeKey {
+    thin_rust_error::error_visit! {
         Reason(id) => "ledger-node-reason" { "reason" => Record(id) },
         Frame(id) => "ledger-node-frame" { "identity" => Bytes(id.as_bytes()) },
         Reference(id) => "ledger-node-reference" { "identity" => Bytes(id.as_bytes()) },

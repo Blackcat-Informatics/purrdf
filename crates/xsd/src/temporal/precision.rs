@@ -56,8 +56,8 @@ impl core::fmt::Display for PrecisionError {
 
 impl core::error::Error for PrecisionError {}
 
-impl purrdf_hash::error::StructuredError for PrecisionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PrecisionError {
+    thin_rust_error::error_visit! {
         Unanchored => "temporal-precision-unanchored" {},
         MixedTimezone => "temporal-precision-mixed-timezone" {},
         NonPositivePeriod => "temporal-precision-nonpositive-period" {},

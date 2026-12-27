@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Host allocation measurements, with setup and report formatting outside each window.
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_core::{RdfDatasetBuilder, RdfLiteral, TermValue};
 use purrdf_text::{
     Analyzer, AnalyzerProfile, AnalyzerScratch, GraphSelector, HanCharacterIndex, SurfaceIndex,
     TextIndex, TextIndexConfig,
 };
 use std::{error::Error, hint::black_box, path::Path};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

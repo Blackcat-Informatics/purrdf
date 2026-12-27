@@ -1052,7 +1052,7 @@ mod tests {
             Read(u16),
             Payload,
         }
-        crate::variant_from!(Refusal { Storage(StorageError) });
+        thin_rust_error::variant_from!(Refusal { Storage(StorageError) });
         let mut limit = Limit {
             live: 0,
             maximum: usize::MAX,

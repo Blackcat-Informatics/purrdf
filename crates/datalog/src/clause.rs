@@ -645,8 +645,8 @@ pub enum HeadForm {
     Inconsistency,
 }
 
-impl purrdf_hash::error::StructuredError for HeadForm {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HeadForm {
+    thin_rust_error::error_visit! {
         NoOutput => "clause-head-no-output" {},
         Atomic => "clause-head-atomic" {},
         Existential => "clause-head-existential" {},
@@ -710,8 +710,8 @@ pub struct NonDatalogClause {
     guarded: bool,
 }
 
-impl purrdf_hash::error::StructuredError for NonDatalogClause {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NonDatalogClause {
+    thin_rust_error::error_visit! {
         @record self { clause, form, guarded } => "non-datalog-clause" {
             "clause" => Unsigned(self.clause as u128), "form" => Record(&self.form), "guarded" => Boolean(self.guarded)
         }

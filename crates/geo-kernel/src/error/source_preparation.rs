@@ -11,8 +11,8 @@ pub enum PreparationBaselineReason {
     /// The context has not retained the required source storage.
     Workspace,
 }
-impl purrdf_hash::error::StructuredError for PreparationBaselineReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparationBaselineReason {
+    thin_rust_error::error_visit! {
         Work => "preparation-baseline-work" {},
         Workspace => "preparation-baseline-workspace" {},
     }
@@ -30,8 +30,8 @@ pub enum PreparationReceiptConsumer {
     /// Membership in a source-bound offset.
     OffsetMembership,
 }
-impl purrdf_hash::error::StructuredError for PreparationReceiptConsumer {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparationReceiptConsumer {
+    thin_rust_error::error_visit! {
         GeographicIndex => "preparation-receipt-geographic-index" {},
         GeographicRelation => "preparation-receipt-geographic-relation" {},
         BufferMaterialization => "preparation-receipt-buffer-materialization" {},
@@ -148,8 +148,8 @@ pub enum SourcePreparationError {
         result_workspace: u64,
     },
 }
-impl purrdf_hash::error::StructuredError for SourcePreparationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourcePreparationError {
+    thin_rust_error::error_visit! {
         JordanCertificate { physical_chart, orientation, reversed, edge_count } => "source-preparation-jordan-certificate" {
             "physical_chart" => Boolean(*physical_chart), "orientation" => Signed(i128::from(*orientation)),
             "reversed" => Boolean(*reversed), "edge_count" => Unsigned(*edge_count as u128)

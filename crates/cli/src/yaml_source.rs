@@ -8,10 +8,10 @@ use crate::{
     error::{CliError, CliOutcome},
     sink, source,
 };
-use purrdf_args::{Arg, ArgError, Kind, Parsed, Spec, Subcommands, Variant, parse_number};
 use purrdf_core::RdfDiagnostic;
 use purrdf_validate::yaml_source as boundary;
 use std::path::{Path, PathBuf};
+use thin_rust_args::{Arg, ArgError, Kind, Parsed, Spec, Subcommands, Variant, parse_number};
 
 #[derive(Debug)]
 pub(crate) enum Command {
@@ -127,8 +127,8 @@ impl std::error::Error for Failure {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for Failure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Failure {
+    thin_rust_error::error_visit! {
         Boundary(cause) => "cli-yaml-source-boundary" { "cause" => Cause(cause) },
         Rdf(cause) => "cli-yaml-source-rdf" { "cause" => Cause(cause) },
         Input { path, cause } => "cli-yaml-source-input" { "path" => Text(path), "cause" => Cause(cause) },

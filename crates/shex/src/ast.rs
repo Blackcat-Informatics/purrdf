@@ -394,8 +394,8 @@ pub struct Annotation {
     pub object: ObjectValue,
 }
 
-impl purrdf_hash::error::StructuredError for NumericLiteral {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NumericLiteral {
+    thin_rust_error::error_visit! {
         Integer(value) => "shex-numeric-integer" { "value" => Signed(i128::from(*value)) },
         Fractional(value) => "shex-numeric-fractional" { "value" => Float64Bits(value.to_bits()) },
     }

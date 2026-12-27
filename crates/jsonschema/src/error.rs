@@ -37,10 +37,10 @@ pub enum UriRefusal {
     Fragment,
 }
 
-impl purrdf_hash::error::StructuredError for UriRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UriRefusal {
+    thin_rust_error::error_visit! {
         Parse(cause) => "schema-uri-parse" { "cause" => Cause(cause) },
-        Resolve { base, cause } => "schema-uri-resolve" { "base" => Iri(base), "cause" => Cause(cause) },
+        Resolve { base, cause } => "schema-uri-resolve" { "base" => Identifier(base), "cause" => Cause(cause) },
         CompilationRelative => "schema-uri-compilation-relative" {},
         RetrievalRelative => "schema-uri-retrieval-relative" {},
         Fragment => "schema-uri-fragment" {},
@@ -84,8 +84,8 @@ pub enum EvaluationCause {
     },
 }
 
-impl purrdf_hash::error::StructuredError for EvaluationCause {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EvaluationCause {
+    thin_rust_error::error_visit! {
         Pattern(cause) => "schema-evaluation-pattern" { "cause" => Cause(cause) },
         ReferenceChain { attempted, maximum } => "schema-evaluation-reference-chain" { "attempted" => Unsigned(*attempted as u128), "maximum" => Unsigned(*maximum as u128) },
     }
@@ -115,10 +115,10 @@ pub struct EvaluationError {
     pub cause: EvaluationCause,
 }
 
-impl purrdf_hash::error::StructuredError for EvaluationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EvaluationError {
+    thin_rust_error::error_visit! {
         @record self { keyword_location, instance_location, cause } => "schema-evaluation-error" {
-            "keyword_location" => Iri(&self.keyword_location), "instance_location" => Text(&self.instance_location), "cause" => Cause(&self.cause)
+            "keyword_location" => Identifier(&self.keyword_location), "instance_location" => Text(&self.instance_location), "cause" => Cause(&self.cause)
         }
     }
 }
@@ -381,9 +381,9 @@ impl Error for SchemaError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SchemaError {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for SchemaError {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         match self {
             Self::Evaluation(cause) => {
                 visitor.variant("schema-evaluation");
@@ -391,7 +391,7 @@ impl purrdf_hash::error::StructuredError for SchemaError {
             }
             Self::InvalidUri { uri, reason } => {
                 visitor.variant("schema-invalid-uri");
-                visitor.value(Some("uri"), ErrorValue::Iri(uri));
+                visitor.value(Some("uri"), ErrorValue::Identifier(uri));
                 visitor.value(Some("reason"), ErrorValue::Cause(reason));
             }
             Self::UnresolvedReference {
@@ -400,25 +400,25 @@ impl purrdf_hash::error::StructuredError for SchemaError {
                 resolved,
             } => {
                 visitor.variant("schema-unresolved-reference");
-                visitor.value(Some("location"), ErrorValue::Iri(location));
-                visitor.value(Some("reference"), ErrorValue::Iri(reference));
-                visitor.value(Some("resolved"), ErrorValue::Iri(resolved));
+                visitor.value(Some("location"), ErrorValue::Identifier(location));
+                visitor.value(Some("reference"), ErrorValue::Identifier(reference));
+                visitor.value(Some("resolved"), ErrorValue::Identifier(resolved));
             }
             Self::MissingMetaschema {
                 metaschema,
                 resource,
             } => {
                 visitor.variant("schema-missing-metaschema");
-                visitor.value(Some("metaschema"), ErrorValue::Iri(metaschema));
-                visitor.value(Some("resource"), ErrorValue::Iri(resource));
+                visitor.value(Some("metaschema"), ErrorValue::Identifier(metaschema));
+                visitor.value(Some("resource"), ErrorValue::Identifier(resource));
             }
             Self::InvalidSchema { uri, errors } => {
                 visitor.variant("schema-invalid-schema");
-                visitor.value(Some("uri"), ErrorValue::Iri(uri));
+                visitor.value(Some("uri"), ErrorValue::Identifier(uri));
                 visitor.begin_list(Some("errors"), errors.len());
                 for (keyword, instance, reason) in errors {
                     visitor.begin_record(None, "schema-validation-finding");
-                    visitor.value(Some("keyword_location"), ErrorValue::Iri(keyword));
+                    visitor.value(Some("keyword_location"), ErrorValue::Identifier(keyword));
                     visitor.value(Some("instance_location"), ErrorValue::Text(instance));
                     visitor.value(
                         Some("reason"),
@@ -433,7 +433,7 @@ impl purrdf_hash::error::StructuredError for SchemaError {
             }
             Self::InvalidKeyword { location, reason } => {
                 visitor.variant("schema-invalid-keyword");
-                visitor.value(Some("location"), ErrorValue::Iri(location));
+                visitor.value(Some("location"), ErrorValue::Identifier(location));
                 visitor.value(Some("reason"), ErrorValue::Cause(reason));
             }
             Self::Pattern {
@@ -442,35 +442,35 @@ impl purrdf_hash::error::StructuredError for SchemaError {
                 error,
             } => {
                 visitor.variant("schema-pattern");
-                visitor.value(Some("location"), ErrorValue::Iri(location));
+                visitor.value(Some("location"), ErrorValue::Identifier(location));
                 visitor.value(Some("pattern"), ErrorValue::Text(pattern));
                 visitor.value(Some("error"), ErrorValue::Cause(error));
             }
             Self::UnsupportedFormat { location, format } => {
                 visitor.variant("schema-unsupported-format");
-                visitor.value(Some("location"), ErrorValue::Iri(location));
+                visitor.value(Some("location"), ErrorValue::Identifier(location));
                 visitor.value(Some("format"), ErrorValue::Text(format));
             }
             Self::DuplicateResource { uri } => {
                 visitor.variant("schema-duplicate-resource");
-                visitor.value(Some("uri"), ErrorValue::Iri(uri));
+                visitor.value(Some("uri"), ErrorValue::Identifier(uri));
             }
             Self::UnsupportedDialect { resource, dialect } => {
                 visitor.variant("schema-unsupported-dialect");
-                visitor.value(Some("resource"), ErrorValue::Iri(resource));
-                visitor.value(Some("dialect"), ErrorValue::Iri(dialect));
+                visitor.value(Some("resource"), ErrorValue::Identifier(resource));
+                visitor.value(Some("dialect"), ErrorValue::Identifier(dialect));
             }
             Self::UnsupportedVocabulary {
                 metaschema,
                 vocabulary,
             } => {
                 visitor.variant("schema-unsupported-vocabulary");
-                visitor.value(Some("metaschema"), ErrorValue::Iri(metaschema));
-                visitor.value(Some("vocabulary"), ErrorValue::Iri(vocabulary));
+                visitor.value(Some("metaschema"), ErrorValue::Identifier(metaschema));
+                visitor.value(Some("vocabulary"), ErrorValue::Identifier(vocabulary));
             }
             Self::InvalidIdentifier { location, reason } => {
                 visitor.variant("schema-invalid-identifier");
-                visitor.value(Some("location"), ErrorValue::Iri(location));
+                visitor.value(Some("location"), ErrorValue::Identifier(location));
                 visitor.value(Some("reason"), ErrorValue::Cause(reason));
             }
         }
@@ -479,8 +479,8 @@ impl purrdf_hash::error::StructuredError for SchemaError {
 
 #[cfg(test)]
 mod uri_tests {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     #[test]
     fn schema_resolution_retains_original_uri_and_base_after_input_death() {
@@ -495,13 +495,13 @@ mod uri_tests {
         let fields = Capture::read(&retained);
         assert!(matches!(
             fields.field("uri"),
-            ErrorValue::Iri("https://[invalid")
+            ErrorValue::Identifier("https://[invalid")
         ));
         let reason = fields.child("reason");
         assert_eq!(reason.code, "schema-uri-resolve");
         assert!(matches!(
             reason.field("base"),
-            ErrorValue::Iri("https://example.org/schema")
+            ErrorValue::Identifier("https://example.org/schema")
         ));
         assert_eq!(reason.child("cause").code, Capture::read(&expected).code);
         assert!(std::error::Error::source(&retained).is_some());

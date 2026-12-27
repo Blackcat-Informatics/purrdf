@@ -27,8 +27,8 @@ impl fmt::Display for TextFormat {
     }
 }
 
-impl purrdf_hash::error::StructuredError for TextFormat {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TextFormat {
+    thin_rust_error::error_visit! {
         Turtle => "shacl-text-turtle" {},
         NTriples => "shacl-text-ntriples" {},
     }
@@ -94,8 +94,8 @@ impl std::error::Error for TextDiagnostic {
     }
 }
 
-impl purrdf_hash::error::StructuredError for TextDiagnostic {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TextDiagnostic {
+    thin_rust_error::error_visit! {
         @record self { format, cause, source_range, replay_bytes, source_position }
         => "shacl-text-diagnostic" {
             "format" => Record(&self.format), "cause" => Cause(&self.cause),
@@ -103,17 +103,17 @@ impl purrdf_hash::error::StructuredError for TextDiagnostic {
             "source_end" => Unsigned(self.source_range.end as u128),
             "replay_bytes" => Unsigned(self.replay_bytes as u128),
             "source_byte_offset" => Value(self.source_position.ok().flatten().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |position| purrdf_hash::error::ErrorValue::Unsigned(position.byte_offset as u128))),
+                thin_rust_error::ErrorValue::Absent,
+                |position| thin_rust_error::ErrorValue::Unsigned(position.byte_offset as u128))),
             "source_line" => Value(self.source_position.ok().flatten().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |position| purrdf_hash::error::ErrorValue::Unsigned(u128::from(position.line)))),
+                thin_rust_error::ErrorValue::Absent,
+                |position| thin_rust_error::ErrorValue::Unsigned(u128::from(position.line)))),
             "source_column" => Value(self.source_position.ok().flatten().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |position| purrdf_hash::error::ErrorValue::Unsigned(u128::from(position.column)))),
+                thin_rust_error::ErrorValue::Absent,
+                |position| thin_rust_error::ErrorValue::Unsigned(u128::from(position.column)))),
             "position_cause" => Value(self.source_position.as_ref().err().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |cause| purrdf_hash::error::ErrorValue::Cause(cause))),
+                thin_rust_error::ErrorValue::Absent,
+                |cause| thin_rust_error::ErrorValue::Cause(cause))),
         }
     }
 }
@@ -158,10 +158,10 @@ impl std::error::Error for TextErrors {
     }
 }
 
-impl purrdf_hash::error::StructuredError for TextErrors {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TextErrors {
+    thin_rust_error::error_visit! {
         @record self { entries } => "shacl-text-errors" {
-            "diagnostics" => List(self.entries.iter().map(|diagnostic| purrdf_hash::error::ErrorValue::Cause(diagnostic))),
+            "diagnostics" => List(self.entries.iter().map(|diagnostic| thin_rust_error::ErrorValue::Cause(diagnostic))),
         }
     }
 }

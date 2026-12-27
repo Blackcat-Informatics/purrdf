@@ -15,8 +15,8 @@ pub enum CoordinateValue {
     Counter(u32),
 }
 
-impl purrdf_hash::error::StructuredError for CoordinateValue {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CoordinateValue {
+    thin_rust_error::error_visit! {
         Digest(value) => "hnsw-coordinate-digest" { "value" => Bytes(value) },
         Counter(value) => "hnsw-coordinate-counter" { "value" => Unsigned(u128::from(*value)) },
     }
@@ -180,8 +180,8 @@ pub enum ProfileRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ProfileRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProfileRefusal {
+    thin_rust_error::error_visit! {
         ParameterBlock(cause) => "hnsw-profile-parameter-block" { "cause" => Cause(cause) },
         ParameterCritical { tag, wire_type, value } => "hnsw-profile-parameter-critical" {
             "tag" => Unsigned(u128::from(*tag)), "wire_type" => Unsigned(u128::from(*wire_type as u8)), "value" => Bytes(value), "critical" => Boolean(false),
@@ -200,9 +200,9 @@ impl purrdf_hash::error::StructuredError for ProfileRefusal {
         TextMismatch { field, actual, expected } => "hnsw-profile-text-mismatch" { "field" => Code(field), "actual" => Text(actual), "expected" => Text(expected) },
         Revision { identifier, revision, other_implementation, other_arithmetic } => "hnsw-profile-revision" {
             "identifier" => Text(identifier),
-            "revision" => Value(revision.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Bytes)),
-            "other_implementation" => Value(other_implementation.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)),
-            "other_arithmetic" => Value(other_arithmetic.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)),
+            "revision" => Value(revision.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Bytes)),
+            "other_implementation" => Value(other_implementation.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Code)),
+            "other_arithmetic" => Value(other_arithmetic.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Code)),
         },
         RoleLength { field, actual } => "hnsw-profile-role-length" { "field" => Code(field), "actual" => Bytes(actual), "expected" => ByteCount(4) },
         UnknownIndexUseRole(value) => "hnsw-profile-unknown-index-use-role" { "value" => Unsigned(u128::from(*value)) },
@@ -211,7 +211,7 @@ impl purrdf_hash::error::StructuredError for ProfileRefusal {
         Transforms { actual } => "hnsw-profile-transforms" { "actual" => Bytes(actual), "expected" => Bytes(&[0]) },
         Coordinate { guard, field, actual, expected } => "hnsw-profile-coordinate" { "guard" => Record(guard), "field" => Code(field), "actual" => Record(actual), "expected" => Record(expected) },
         Arithmetic { implementation, actual, expected } => "hnsw-profile-arithmetic" { "implementation" => Code(implementation), "actual" => Code(actual), "expected" => Code(expected) },
-        Codes { expected, actual } => "hnsw-profile-codes" { "expected" => List(expected.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(*value)))), "actual" => Unsigned(u128::from(*actual)) },
+        Codes { expected, actual } => "hnsw-profile-codes" { "expected" => List(expected.iter().map(|value| thin_rust_error::ErrorValue::Unsigned(u128::from(*value)))), "actual" => Unsigned(u128::from(*actual)) },
         Parameters { expected, actual } => "hnsw-profile-parameters" { "expected" => Record(expected), "actual" => Record(actual) },
         MissingField { tag, field } => "hnsw-profile-missing-field" { "tag" => Unsigned(u128::from(*tag)), "field" => Code(field) },
         Utf8 { field, actual, cause } => "hnsw-profile-utf8" { "field" => Code(field), "actual" => Bytes(actual), "cause" => Cause(cause) },

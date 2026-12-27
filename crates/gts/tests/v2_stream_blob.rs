@@ -7,13 +7,13 @@ use std::fs::OpenOptions;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroUsize;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::forward::{BlobArchiveError, Event, Stream, read_committed_blob};
 use purrdf_gts::v2::{
     CompactionOutcome, FrameType, PayloadCapacity, ReadCapacity, ReadGraph, SegmentWriter,
     StoredState, ValueName, compact, read,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 use purrdf_gts::v2 as fixture_v2;
 #[path = "support/registry.rs"]

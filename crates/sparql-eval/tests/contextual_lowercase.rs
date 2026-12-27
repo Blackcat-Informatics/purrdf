@@ -6,7 +6,8 @@
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 #[derive(Default)]
 struct Budget {
@@ -29,7 +30,7 @@ impl Admission for Budget {
 fn refusal_precedes_the_actual_output_allocation() {
     let mut budget = Budget::default();
     let mut memory = Memory::new(&mut budget);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let output = purrdf_lex::unicode::lowercase_with_memory("İAΣ", &mut memory);
     let measured = window.close();
     assert!(matches!(output, Err(StorageError::AdmissionFailed)));
@@ -46,7 +47,7 @@ fn healthy_expansion_and_final_sigma_have_one_original_output_owner() {
         ..Budget::default()
     };
     let mut memory = Memory::new(&mut budget);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let output = purrdf_lex::unicode::lowercase_with_memory("İA.Σ\u{345}", &mut memory).unwrap();
     let measured = window.close();
     assert_eq!(output, "i\u{307}a.ς\u{345}");
