@@ -2755,10 +2755,10 @@ mod tests {
     /// only way a `owl:sameAs` between two literals can arise at all: the RDF 1.2 IR
     /// cannot hold one as an ASSERTION, because a literal may not be a subject.
     ///
-    /// It also exercises the one-orientation `DT_DIFFERENT` relation end to end. The
-    /// pre-pass emits `lt1 ≠ lt2` for `lt1 < lt2` only — halving the largest relation this
-    /// crate materializes — and `eq-sym` supplies the mirror, so the clash is found
-    /// whichever way round the derived equality happens to be committed.
+    /// It also exercises the one-orientation `DT_DIFFERENT` relation end to end. A pair the
+    /// closure equates gets the row `lt1 ≠ lt2` for `lt1 < lt2` only, and `eq-sym` supplies
+    /// the mirror, so the clash is found whichever way round the derived equality happens to
+    /// be committed.
     #[test]
     fn a_functional_data_property_with_two_values_is_inconsistent() {
         let functional = "http://www.w3.org/2002/07/owl#FunctionalProperty";

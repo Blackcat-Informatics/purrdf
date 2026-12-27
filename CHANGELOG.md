@@ -128,6 +128,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   until it returns. A caller that writes its own frame around the snapshot no
   longer holds a payload tree beside those tables. No existing item changes.
 
+- `purrdf_xsd::data_value_cmp` is a total order over every `XsdValue` in which `Equal`
+  means one data value. Sorting by it groups the spellings of a value, across the numeric
+  datatypes and with values that `value_cmp` leaves without an order.
+
 ### Changed
 
 - A statement of a change that version 5.1.3 made and its changelog omits. The governed
@@ -240,6 +244,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   0.2.130, and the WebAssembly lanes use the `wasm-bindgen` command of that
   release. `purrdf-testkit` passes the requirement to every workspace that
   uses it for the `wasm32` target, and such a workspace was held at 0.2.130.
+- The time and memory of an OWL-RL or D closure no longer grow with the square of the
+  distinct literals in the graph. Before, the closure compared every pair of literals and
+  stored a fact for each pair of different ones. It now sorts the literals by value, and
+  stores such a pair only if the closure equates its literals. Conclusions, inconsistency
+  witnesses and the calculus contract hash are unchanged. The stored facts, join steps and
+  term bytes that a report states are lower, so a graph can close under a limit that refused
+  it before. An inconsistent graph in which `owl:sameAs` relates two different literals is
+  evaluated again with that pair, and its report counts the join steps of each evaluation.
+  A join-step limit applies to each of them.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an

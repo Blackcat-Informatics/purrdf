@@ -43,6 +43,9 @@
 //! compares the exact rationals instead. The divergence, and the three-literal cycle
 //! that forces it, are spelled out on [`numeric_total_cmp`].
 //!
+//! Both leave some pairs without an order. [`data_value_cmp`] is total over every value,
+//! which is what grouping literals by value needs.
+//!
 //! # XSD version: 1.1
 //!
 //! purrdf-xsd targets the **XSD 1.1** value spaces (W3C REC 2012-04-05).
@@ -235,8 +238,8 @@ pub use numeric::{
     parse_double_xsd10, parse_float_xsd10,
 };
 pub use ops::{
-    effective_boolean_value, value_add, value_cmp, value_div, value_eq, value_equal, value_mul,
-    value_sub, value_total_cmp, value_unary_minus,
+    data_value_cmp, effective_boolean_value, value_add, value_cmp, value_div, value_eq,
+    value_equal, value_mul, value_sub, value_total_cmp, value_unary_minus,
 };
 pub use range::{
     Cardinality, DataRange, Facet, Known, Satisfiability, cardinality, contains,

@@ -91,7 +91,7 @@ use purrdf_datalog::store::{Fact, RelationStore};
 use purrdf_lex::allocation::{Shared, StorageError};
 
 use crate::calculus::{ChaseRule, program_with_attribution};
-use crate::engine::{Terms, seed, surface_of};
+use crate::engine::{Terms, evaluate_separating, insert_internal, seed, surface_of};
 use crate::interner::{Interner, blank_closure, blank_subjects, intern_into};
 use crate::reasoner::{DlAxiom, DlCompleteness, Reasoner, Verdict};
 use crate::rules::RuleId;
@@ -622,17 +622,31 @@ pub fn prepare_explanations(
         .cloned()
         .collect();
 
-    let (edb, terms) = seed(ds, regime, &program, graph)?;
-    let seeded = edb.clone();
+    let (edb, terms, literals) = seed(ds, regime, &program, graph)?;
+    let mut seeded = edb.clone();
     let executable = compile(program.clone()).map_err(EntailError::Evaluate)?;
-    let evaluation = purrdf_datalog::seminaive::evaluate_guarded(
-        &executable,
+    let (evaluation, differences) = evaluate_separating(
+        &literals,
         edb,
-        &purrdf_datalog::guard::NoGuards,
-        &options.with_derivation_mode(DerivationMode::Record),
-        stop,
-    )
-    .map_err(EntailError::Evaluate)?;
+        |edb| {
+            purrdf_datalog::seminaive::evaluate_guarded(
+                &executable,
+                edb,
+                &purrdf_datalog::guard::NoGuards,
+                &options.with_derivation_mode(DerivationMode::Record),
+                stop,
+            )
+            .map_err(EntailError::Evaluate)
+        },
+        |superseded, differences| {
+            drop(superseded);
+            let mut edb = seeded.clone();
+            insert_internal(&mut edb, differences).map_err(EntailError::Storage)?;
+            Ok(edb)
+        },
+    )?;
+    // A proof may rest on these rows, so the store it is checked against holds them too.
+    insert_internal(&mut seeded, &differences).map_err(EntailError::Storage)?;
     let context = Shared::try_new(ExplanationContext {
         program,
         attribution,
@@ -1363,6 +1377,37 @@ mod tests {
     /// Sufficiency: the two-axiom chain still entails. Minimality: dropping either half of
     /// it loses the entailment. And the two irrelevant axioms are gone, which is the whole
     /// point of shrinking rather than returning the input.
+    /// A proof that rests on a `DT_DIFFERENT` row checks, although the seed of the first
+    /// evaluation did not hold the row.
+    #[test]
+    fn a_difference_found_on_demand_supports_a_checked_proof() {
+        use purrdf_iri::vocab::owl::{DIFFERENT_FROM, FUNCTIONAL_PROPERTY};
+        const KEY: &str = "http://example.org/key";
+        let [one, two] =
+            ["1", "2"].map(|value| TermValue::typed_literal(value, crate::vocab::XSD_INTEGER));
+        let mut b = RdfDatasetBuilder::new();
+        let [tom, key, ty, functional] =
+            [TOM, KEY, TYPE, FUNCTIONAL_PROPERTY].map(|iri| b.intern_iri(iri).unwrap());
+        b.push_quad(key, ty, functional, None).unwrap();
+        for value in [&one, &two] {
+            let value = intern_into(&mut b, value).unwrap();
+            b.push_quad(tom, key, value, None).unwrap();
+        }
+        let ds = b.freeze().unwrap();
+        let proof = explain_conclusion(
+            &ds,
+            Regime::OwlRl,
+            None,
+            &one,
+            &TermValue::iri(DIFFERENT_FROM),
+            &two,
+        )
+        .expect("the conclusion has a checked proof");
+        let rules = proof.rules();
+        assert!(rules.contains(&RuleId::DtDiff), "{rules:?}");
+        assert!(rules.contains(&RuleId::PrpFp), "{rules:?}");
+    }
+
     #[test]
     fn a_justification_is_sufficient_and_minimal() {
         let ds = chain();
