@@ -150,54 +150,52 @@ impl<I: ViewTermId> PreparedWindow<I> {
                         numeric: None,
                     })?;
                 }
-                if matches!(scope, GraphScope::One(_)) {
-                    let mut failure = None;
-                    let range_admission = crate::expr::AnnotationRangeMemory::new(ctx);
-                    let range = ctx.annotation_range.as_ref().and_then(|ranges| {
-                        ranges.iter().find(|range| matches!(&cp.o, Pos::Slot(slot)
-                            if working.vars().get(*slot).is_some_and(|variable| range.matches(variable))))
-                    });
-                    emit_virtual_candidates(
-                        ctx.dataset,
-                        cp,
-                        s,
-                        p,
-                        o,
-                        components,
-                        reifies,
-                        graph,
-                        range.map(|range| range.range(&ctx.now, &range_admission)),
-                        |quad| {
-                            if failure.is_some() || ctx.stop_check().is_some() {
-                                return ControlFlow::Break(());
-                            }
-                            let added = (|| {
-                                result.visits = result
-                                    .visits
-                                    .checked_add(1)
-                                    .ok_or(EvalError::WorkspaceBoundOverflow)?;
-                                candidates.push(Candidate {
-                                    quad,
-                                    graph: ordinal,
-                                    virtual_ordinal: Some(virtual_ordinal),
-                                    numeric: None,
-                                })?;
-                                virtual_ordinal = virtual_ordinal
-                                    .checked_add(1)
-                                    .ok_or(EvalError::WorkspaceBoundOverflow)?;
-                                Ok::<_, EvalError>(())
-                            })();
-                            if let Err(error) = added {
-                                failure = Some(error);
-                                ControlFlow::Break(())
-                            } else {
-                                ControlFlow::Continue(())
-                            }
-                        },
-                    );
-                    if let Some(error) = range_admission.take_failure().or(failure) {
-                        return Err(error);
-                    }
+                let mut failure = None;
+                let range_admission = crate::expr::AnnotationRangeMemory::new(ctx);
+                let range = ctx.annotation_range.as_ref().and_then(|ranges| {
+                    ranges.iter().find(|range| matches!(&cp.o, Pos::Slot(slot)
+                        if working.vars().get(*slot).is_some_and(|variable| range.matches(variable))))
+                });
+                emit_virtual_candidates(
+                    ctx.dataset,
+                    cp,
+                    s,
+                    p,
+                    o,
+                    components,
+                    reifies,
+                    graph,
+                    range.map(|range| range.range(&ctx.now, &range_admission)),
+                    |quad| {
+                        if failure.is_some() || ctx.stop_check().is_some() {
+                            return ControlFlow::Break(());
+                        }
+                        let added = (|| {
+                            result.visits = result
+                                .visits
+                                .checked_add(1)
+                                .ok_or(EvalError::WorkspaceBoundOverflow)?;
+                            candidates.push(Candidate {
+                                quad,
+                                graph: ordinal,
+                                virtual_ordinal: Some(virtual_ordinal),
+                                numeric: None,
+                            })?;
+                            virtual_ordinal = virtual_ordinal
+                                .checked_add(1)
+                                .ok_or(EvalError::WorkspaceBoundOverflow)?;
+                            Ok::<_, EvalError>(())
+                        })();
+                        if let Err(error) = added {
+                            failure = Some(error);
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    },
+                );
+                if let Some(error) = range_admission.take_failure().or(failure) {
+                    return Err(error);
                 }
                 Ok(())
             };

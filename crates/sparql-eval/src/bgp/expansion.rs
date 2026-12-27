@@ -55,10 +55,18 @@ thread_local! {
     pub(crate) static VIRTUAL_SOURCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The two row stores of one graph, in the order an expansion reads them.
+#[derive(Clone, Copy)]
+enum Store {
+    Quads,
+    Statements,
+}
+
 pub(super) struct Expansion<I: ViewTermId> {
     bounds: [Option<I>; 3],
+    /// The position in the scope of the graph being read, and its store to open next.
     graph: usize,
-    phase: u8,
+    store: Store,
     merged: bool,
     stopped: bool,
     seen: AdmittedMap<(I, I, I), ()>,
@@ -91,7 +99,7 @@ impl<I: ViewTermId> Expansion<I> {
         Ok(Self {
             bounds,
             graph: 0,
-            phase: 0,
+            store: Store::Quads,
             merged: !input.windowed && matches!(input.scope, GraphScope::Merge(_)),
             stopped: absent,
             seen: AdmittedMap::default(),
@@ -99,67 +107,73 @@ impl<I: ViewTermId> Expansion<I> {
         })
     }
 
+    /// The next source to drain: for each graph of the scope in turn its quads, then
+    /// its statement layer. A merged scope is the RDF merge of whole graphs, so it reads
+    /// both stores of every member; [`Self::examine`] drops the rows members share.
     pub(super) fn source<D: DatasetView<Id = I> + Sync>(
         &mut self,
         input: &ExpansionInput<'_, I, D::ProbePlan>,
         ctx: &EvalCtx<'_, D>,
     ) -> Option<ExpansionSource<I, D::ProbePlan>> {
-        if self.stopped || self.phase == 2 {
+        if self.stopped {
             return None;
         }
         if input.windowed {
-            self.phase = 2;
-            return Some(ExpansionSource::Window);
+            // The prepared window already holds the candidates of the whole scope.
+            let first = self.graph == 0;
+            self.graph = 1;
+            return first.then_some(ExpansionSource::Window);
         }
-        match input.scope {
-            GraphScope::One(graph) if self.phase == 0 => {
-                self.phase = 1;
+        // A workspace that admits nothing over a view that certifies an empty
+        // statement layer: the statement store yields no candidate, charges no
+        // candidate, and admits nothing, so it is not opened. A bounded workspace
+        // still opens it, because opening a source is admitted there.
+        if matches!(self.store, Store::Statements)
+            && !ctx.growth.is_bounded()
+            && ctx.dataset.statement_layer_is_empty()
+        {
+            self.next_graph();
+        }
+        let graph = match input.scope {
+            GraphScope::One(graph) => (self.graph == 0).then_some(*graph),
+            GraphScope::Merge(graphs) => graphs.get(self.graph).copied().map(GraphMatch::Named),
+        }?;
+        Some(match self.store {
+            Store::Quads => {
+                self.store = Store::Statements;
                 let [s, p, o] = self.bounds;
-                Some(ExpansionSource::Ordinary {
-                    plan: Some(input.plan.unwrap_or_else(|| {
+                // A plan is made for one graph; each graph of a merge plans its own probe.
+                let plan = matches!(input.scope, GraphScope::One(_)).then(|| {
+                    input.plan.unwrap_or_else(|| {
                         ctx.dataset
-                            .probe_plan(s.is_some(), p.is_some(), o.is_some(), *graph)
-                    })),
+                            .probe_plan(s.is_some(), p.is_some(), o.is_some(), graph)
+                    })
+                });
+                ExpansionSource::Ordinary {
+                    plan,
                     bounds: self.bounds,
-                    graph: *graph,
-                })
+                    graph,
+                }
             }
-            // A workspace that admits nothing over a view that certifies an empty
-            // statement layer: the virtual phase yields no candidate, charges no
-            // candidate, and admits nothing, so it is not opened. A bounded workspace
-            // still opens it, because opening a source is admitted there.
-            GraphScope::One(_)
-                if !ctx.growth.is_bounded() && ctx.dataset.statement_layer_is_empty() =>
-            {
-                self.phase = 2;
-                None
-            }
-            GraphScope::One(graph) => {
-                self.phase = 2;
+            Store::Statements => {
+                self.next_graph();
                 #[cfg(test)]
                 VIRTUAL_SOURCES.with(|opened| opened.set(opened.get() + 1));
-                Some(ExpansionSource::Virtual(virtual_probe(
+                ExpansionSource::Virtual(virtual_probe(
                     ctx.dataset,
                     input.pattern,
                     self.bounds,
                     components_of(&input.pattern.o, |part| query_id(part, input.row)),
                     input.reifies,
-                    *graph,
-                )))
+                    graph,
+                ))
             }
-            GraphScope::Merge(graphs) => {
-                let graph = graphs.get(self.graph).copied();
-                self.graph += usize::from(graph.is_some());
-                if graph.is_none() {
-                    self.phase = 2;
-                }
-                graph.map(|graph| ExpansionSource::Ordinary {
-                    plan: None,
-                    bounds: self.bounds,
-                    graph: GraphMatch::Named(graph),
-                })
-            }
-        }
+        })
+    }
+
+    fn next_graph(&mut self) {
+        self.graph += 1;
+        self.store = Store::Quads;
     }
 
     pub(super) fn candidate<D: DatasetView<Id = I> + Sync>(
