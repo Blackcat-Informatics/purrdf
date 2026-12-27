@@ -977,10 +977,6 @@ fn claim(object: &str) -> TermValue {
     }
 }
 
-fn integer(value: &str) -> TermValue {
-    TermValue::typed_literal(value, purrdf_xsd::datatype::XSD_INTEGER)
-}
-
 /// One graph a page. `g1` and `g2` both assert `a p o1`, reify it as `r` and annotate
 /// `r since 2020`; `r by` differs between them, and only `g2` reifies `a p o2` as `r2`.
 /// `plain` asserts one triple and holds no reifier. The default graph has a reifier and
@@ -992,7 +988,7 @@ fn claimed_graph_pages() -> Vec<Fixture> {
             quads: vec![(iri("a"), iri("p"), iri("o1"), g())],
             reifiers: vec![(iri("r"), claim("o1"), g())],
             annotations: vec![
-                (iri("r"), iri("since"), integer("2020"), g()),
+                (iri("r"), iri("since"), TermValue::integer(2020), g()),
                 (iri("r"), iri("by"), iri(author), g()),
             ],
             ..Fixture::default()
@@ -1012,7 +1008,7 @@ fn claimed_graph_pages() -> Vec<Fixture> {
         Fixture {
             quads: vec![(iri("a"), iri("p"), iri("o4"), None)],
             reifiers: vec![(iri("rd"), claim("o4"), None)],
-            annotations: vec![(iri("rd"), iri("since"), integer("1999"), None)],
+            annotations: vec![(iri("rd"), iri("since"), TermValue::integer(1999), None)],
             ..Fixture::default()
         },
     ]
@@ -1048,7 +1044,7 @@ fn from_one_graph_reads_its_reifiers_and_annotations() {
     );
     assert_eq!(
         claimed_rows("SELECT * FROM ex:g1 { ex:r ex:since ?o }"),
-        [[integer("2020")]]
+        [[TermValue::integer(2020)]]
     );
     // The two joined, the reifier found through a component of the reified triple.
     assert_eq!(
@@ -1077,7 +1073,7 @@ fn from_several_graphs_merges_their_statement_rows_once() {
     );
     assert_eq!(
         claimed_rows(&format!("SELECT ?o {FROM} {{ ex:r ex:since ?o }}")),
-        [[integer("2020")]]
+        [[TermValue::integer(2020)]]
     );
     assert_eq!(
         claimed_rows(&format!("SELECT ?o {FROM} {{ ex:r ex:by ?o }} ORDER BY ?o")),
@@ -1086,7 +1082,7 @@ fn from_several_graphs_merges_their_statement_rows_once() {
     // Two triples, two reifier rows, one shared and two single annotations.
     assert_eq!(
         claimed_rows(&format!("SELECT (COUNT(*) AS ?n) {FROM} {{ ?s ?p ?o }}")),
-        [[integer("7")]]
+        [[TermValue::integer(7)]]
     );
     // A correlated EXISTS reads the same merged graph.
     assert_eq!(
@@ -1098,6 +1094,34 @@ fn from_several_graphs_merges_their_statement_rows_once() {
     assert_eq!(
         claimed_rows("SELECT ?r FROM ex:plain { ?r rdf:reifies ?t }"),
         NO_ROWS
+    );
+    // A triple one graph asserts and another states as an annotation is one row.
+    let since = |graph: &str| {
+        (
+            iri("r"),
+            iri("since"),
+            TermValue::integer(2020),
+            Some(iri(graph)),
+        )
+    };
+    let asserted_and_annotated = [
+        Fixture {
+            quads: vec![since("g1")],
+            ..Fixture::default()
+        },
+        Fixture {
+            reifiers: vec![(iri("r"), claim("o1"), Some(iri("g2")))],
+            annotations: vec![since("g2")],
+            ..Fixture::default()
+        },
+    ];
+    assert_eq!(
+        rows_agreeing_across_backends(
+            &asserted_and_annotated,
+            &prefixed("SELECT ?o FROM ex:g1 FROM ex:g2 { ex:r ex:since ?o }"),
+        )
+        .1,
+        [[Some(TermValue::integer(2020))]]
     );
 }
 
@@ -1169,7 +1193,7 @@ fn a_select_cursor_over_a_from_merge_delivers_the_statement_rows() {
 /// they include the annotation rows of every graph, a repeated row once.
 #[test]
 fn an_ordered_window_over_a_from_merge_reads_annotations() {
-    let annotated = |graph: &str, members: [(&str, &str); 2]| Fixture {
+    let annotated = |graph: &str, members: [(&str, i32); 2]| Fixture {
         annotations: members
             .iter()
             .flat_map(|&(reifier, position)| {
@@ -1178,7 +1202,7 @@ fn an_ordered_window_over_a_from_merge_reads_annotations() {
                     (
                         iri(reifier),
                         iri("pos"),
-                        integer(position),
+                        TermValue::integer(position),
                         Some(iri(graph)),
                     ),
                 ]
@@ -1191,8 +1215,8 @@ fn an_ordered_window_over_a_from_merge_reads_annotations() {
         ..Fixture::default()
     };
     let data = build(&Fixture::merged(&[
-        annotated("g1", [("w1", "1"), ("w2", "2")]),
-        annotated("g2", [("w2", "2"), ("w3", "3")]),
+        annotated("g1", [("w1", 1), ("w2", 2)]),
+        annotated("g2", [("w2", 2), ("w3", 3)]),
     ]));
     let query = prefixed(
         "SELECT ?a ?b FROM ex:g1 FROM ex:g2 {
@@ -1314,6 +1338,10 @@ fn an_update_where_scoped_by_using_or_with_reads_the_statement_layer() {
                 )
                 .expect("read back"),
         );
-        assert_eq!(rows, [[Some(iri("r")), Some(integer("2020"))]], "{update}");
+        assert_eq!(
+            rows,
+            [[Some(iri("r")), Some(TermValue::integer(2020))]],
+            "{update}"
+        );
     }
 }

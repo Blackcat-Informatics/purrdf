@@ -36,9 +36,6 @@ fn bound(n: usize) -> NonZeroUsize {
 fn edge(s: &str, p: &str, o: TermValue) -> QuadValues {
     QuadValues::triple(iri(s), iri(p), o)
 }
-fn integer(n: &str) -> TermValue {
-    TermValue::typed_literal(n, purrdf_xsd::datatype::XSD_INTEGER)
-}
 
 const QUERIES: &[&str] = &[
     "SELECT ?s ?o ?n ?a WHERE { ?s ex:knows ?o . ?o ex:name ?n . ?o ex:age ?a FILTER(?a >= 18) } ORDER BY ?s ?o",
@@ -148,9 +145,9 @@ fn chronological_layers_match_eager_bags_for_every_consumer_family() {
     let second = vec![
         edge("bob", "name", TermValue::simple_literal("Bob")),
         repeated.clone(),
-        edge("bob", "age", integer("25")),
+        edge("bob", "age", TermValue::integer(25)),
         edge("carol", "name", TermValue::simple_literal("Carol")),
-        edge("carol", "age", integer("17")),
+        edge("carol", "age", TermValue::integer(17)),
         implicit.clone(),
     ];
     let base_a = seal(eager(first.clone(), &[]));
@@ -171,16 +168,16 @@ fn chronological_layers_match_eager_bags_for_every_consumer_family() {
     matrix(&original, &original_oracle, QUERIES);
     for old in [
         edge("bob", "name", TermValue::simple_literal("Bob")),
-        edge("carol", "age", integer("17")),
+        edge("carol", "age", TermValue::integer(17)),
     ] {
         assert_eq!(stack.remove(&old).unwrap(), values.remove(&old));
     }
     for new in [
         edge("bob", "name", TermValue::simple_literal("Robert")),
-        edge("carol", "age", integer("18")),
+        edge("carol", "age", TermValue::integer(18)),
         edge("alice", "knows", iri("dave")),
         edge("dave", "name", TermValue::simple_literal("Dave")),
-        edge("dave", "age", integer("30")),
+        edge("dave", "age", TermValue::integer(30)),
     ] {
         assert_eq!(stack.insert(new.clone()).unwrap(), values.insert(new));
     }
