@@ -531,6 +531,54 @@ pub(crate) fn program_with_attribution(regime: Regime) -> (Vec<DlClause>, Vec<Ch
     (clauses, attribution)
 }
 
+/// The clauses of `regime`'s program that a proof term can be checked against, each held
+/// with the [`ChaseRule`] it states.
+///
+/// An existential head has no Datalog semantics, so a checker has no head to instantiate
+/// and those clauses cannot appear in a checkable proof. A proof names a clause by its
+/// position in THIS program, which is not its position in [`calculus_program`] wherever a
+/// clause was left out. The fields are private and [`Self::of`] fills both in one step, so
+/// a position names the same rule in both.
+#[derive(Debug)]
+pub(crate) struct CheckableProgram {
+    clauses: Vec<DlClause>,
+    rules: Vec<ChaseRule>,
+    omits_existential: bool,
+}
+
+impl CheckableProgram {
+    /// `regime`'s program without its existential clauses.
+    pub(crate) fn of(regime: Regime) -> Self {
+        let (all_clauses, all_rules) = program_with_attribution(regime);
+        let authored = all_clauses.len();
+        let (clauses, rules): (Vec<_>, Vec<_>) = all_clauses
+            .into_iter()
+            .zip(all_rules)
+            .filter(|(clause, _)| clause.head_form() != HeadForm::Existential)
+            .unzip();
+        Self {
+            omits_existential: clauses.len() < authored,
+            clauses,
+            rules,
+        }
+    }
+
+    /// The program a proof is evaluated and checked against.
+    pub(crate) fn clauses(&self) -> &[DlClause] {
+        &self.clauses
+    }
+
+    /// The rule stated by the clause at `index` of [`Self::clauses`].
+    pub(crate) fn rule(&self, index: usize) -> Option<ChaseRule> {
+        self.rules.get(index).copied()
+    }
+
+    /// Whether `regime` states an existential clause, which this program leaves out.
+    pub(crate) const fn omits_existential(&self) -> bool {
+        self.omits_existential
+    }
+}
+
 /// The rules `regime`'s lane declares with a `false` head, with the clauses that state
 /// them.
 ///

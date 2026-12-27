@@ -77,7 +77,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, TermValue};
-use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadForm};
+use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause};
 use purrdf_datalog::id::ProofId;
 use purrdf_datalog::proof::{
     EvaluationProofIndex, ProofArena, ProofContext, ProofError, ProofIndexWork,
@@ -90,7 +90,7 @@ use purrdf_datalog::stop::StopSignal;
 use purrdf_datalog::store::{Fact, RelationStore};
 use purrdf_lex::allocation::{Shared, StorageError};
 
-use crate::calculus::{ChaseRule, program_with_attribution};
+use crate::calculus::CheckableProgram;
 use crate::engine::{Terms, seed, surface_of};
 use crate::interner::{Interner, blank_closure, blank_subjects, intern_into};
 use crate::reasoner::{DlAxiom, DlCompleteness, Reasoner, Verdict};
@@ -328,7 +328,7 @@ impl ChaseProof {
         }
         let ids: BTreeSet<RuleId> = cited
             .into_iter()
-            .filter_map(|clause| self.context.attribution.get(clause))
+            .filter_map(|clause| self.context.program.rule(clause))
             .map(|rule| rule.rule_id(owl))
             .collect();
         RuleId::ALL
@@ -377,7 +377,7 @@ impl ChaseProof {
     /// premises do not bind, or a conclusion that differs from the one re-derived.
     pub fn check(&self) -> Result<Fact, ExplainError> {
         let ctx = ProofContext::new(
-            &self.context.program,
+            self.context.program.clauses(),
             &self.context.seeded,
             self.context.evaluation.facts(),
         );
@@ -603,28 +603,14 @@ pub fn prepare_explanations(
     options: &EvalOptions,
     stop: Option<&dyn StopSignal>,
 ) -> Result<PreparedExplanations, ExplainError> {
-    let (full_program, attribution) = program_with_attribution(regime);
-    // An existential head has no Datalog semantics — there is no head for the checker to
-    // instantiate — so those clauses cannot appear in a checkable proof. They are dropped
-    // here rather than used to refuse the whole REGIME.
-    //
-    // The distinction is load-bearing. `Rdfs` has four existential rules out of eighteen
-    // (`rdfD1`, `rdfD1a`, `rdfs14`, `rdfs14a`), and refusing the regime on their account meant
-    // a conclusion derived purely by `rdfs9` — an ordinary Datalog rule — could not be
-    // explained under `rdfs` while the identical conclusion explained fine under `owl-rl`.
-    // Refusing to explain X because sibling rule Y is existential is not doing X.
-    let existential_present = full_program
-        .iter()
-        .any(|clause| clause.head_form() == HeadForm::Existential);
-    let program: Vec<_> = full_program
-        .iter()
-        .filter(|clause| clause.head_form() != HeadForm::Existential)
-        .cloned()
-        .collect();
+    // Existential clauses are left out of the program rather than used to refuse the whole
+    // REGIME: `Rdfs` states four existential rules, and a conclusion that `rdfs9` alone
+    // derives has a checkable proof all the same.
+    let program = CheckableProgram::of(regime);
 
-    let (edb, terms) = seed(ds, regime, &program, graph)?;
+    let (edb, terms) = seed(ds, regime, program.clauses(), graph)?;
     let seeded = edb.clone();
-    let executable = compile(program.clone()).map_err(EntailError::Evaluate)?;
+    let executable = compile(program.clauses().to_vec()).map_err(EntailError::Evaluate)?;
     let evaluation = purrdf_datalog::seminaive::evaluate_guarded(
         &executable,
         edb,
@@ -635,14 +621,12 @@ pub fn prepare_explanations(
     .map_err(EntailError::Evaluate)?;
     let context = Shared::try_new(ExplanationContext {
         program,
-        attribution,
         seeded,
         terms,
         evaluation: Shared::try_new(evaluation)
             .map_err(|_| EntailError::from(StorageError::AllocationFailed))?,
         regime,
         graph: graph.cloned(),
-        existential_present,
     })
     .map_err(|_| EntailError::from(StorageError::AllocationFailed))?;
     Ok(PreparedExplanations { context })
@@ -650,14 +634,12 @@ pub fn prepare_explanations(
 
 #[derive(Debug)]
 struct ExplanationContext {
-    program: Vec<DlClause>,
-    attribution: Vec<ChaseRule>,
+    program: CheckableProgram,
     seeded: RelationStore,
     terms: Terms,
     evaluation: Shared<Evaluation>,
     regime: Regime,
     graph: Option<TermValue>,
-    existential_present: bool,
 }
 
 /// One immutable forward preparation shared by sessions and returned proofs.
@@ -809,7 +791,7 @@ impl ExplanationSession<'_> {
                     // one of them may be what derives it, and this checker cannot produce a term
                     // for such a step — so the refusal is named rather than reported as
                     // "not entailed", which would be a different and false answer.
-                    if context.existential_present {
+                    if context.program.omits_existential() {
                         return Err(ExplainError::Existential(context.regime));
                     }
                     return Err(ExplainError::NotDerived {
@@ -826,7 +808,7 @@ impl ExplanationSession<'_> {
         // resolution over the same clause program — is asked the same question.
         let backward = confirm_backward(
             context.regime,
-            &context.program,
+            context.program.clauses(),
             &context.seeded,
             &context.terms,
             &goal,
@@ -1989,6 +1971,146 @@ mod tests {
             matches!(error, ExplainError::Existential(Regime::Rdfs)),
             "{error}"
         );
+    }
+
+    /// The rule an explanation names is the rule of the clause the proof used, and a
+    /// missing link is refused as unexplainable rather than reported as not entailed.
+    ///
+    /// With either link removed no Datalog rule reaches `Cat ⊑ Animal`. The explainer
+    /// cannot certify a non-entailment for a regime that also states existential rules, so
+    /// its contract there is [`ExplainError::Existential`].
+    #[test]
+    fn a_subclass_chain_is_explained_by_rdfs11() {
+        let explain = |triples: &[(&str, &str, &str)]| {
+            explain_conclusion(
+                &dataset(triples),
+                Regime::Rdfs,
+                None,
+                &TermValue::iri(CAT),
+                &TermValue::iri(SUB),
+                &TermValue::iri(ANIMAL),
+            )
+        };
+        let lower = (CAT, SUB, MAMMAL);
+        let upper = (MAMMAL, SUB, ANIMAL);
+        let sibling = (FISH, SUB, ANIMAL);
+
+        let proof = explain(&[lower, upper, sibling]).expect("transitivity derives it");
+        assert_eq!(proof.rules(), [RuleId::Rdfs11]);
+        assert!(proof.check().is_ok());
+
+        for triples in [[lower, sibling], [upper, sibling]] {
+            let error = explain(&triples).expect_err("a link is missing");
+            assert!(
+                matches!(error, ExplainError::Existential(Regime::Rdfs)),
+                "{error}"
+            );
+        }
+    }
+
+    /// Every rule of the two regimes with existential clauses that can appear in a checkable
+    /// proof is named by the explanation of its own conclusion. Those clauses are absent
+    /// from the checked program, and they sit both before and after the rules listed here.
+    ///
+    /// Each case is one step from asserted or premise-free input, so the rule that RDF 1.2
+    /// Semantics gives for that step is the whole of [`ChaseProof::rules`].
+    #[test]
+    fn every_checkable_rdf_and_rdfs_rule_is_named_by_its_explanation() {
+        use purrdf_iri::vocab::rdf::PROPERTY;
+        use purrdf_iri::vocab::rdfs::{
+            CLASS, CONTAINER_MEMBERSHIP_PROPERTY, DATATYPE, DOMAIN, LITERAL, MEMBER, RANGE,
+            RESOURCE, SUB_PROPERTY_OF as SUB_P,
+        };
+        use purrdf_xsd::datatype::XSD_STRING;
+
+        const P: &str = "http://example.org/p";
+        const Q: &str = "http://example.org/q";
+        const R: &str = "http://example.org/r";
+
+        type Triple = (&'static str, &'static str, &'static str);
+        let cases: [(RuleId, &[Triple], Triple); 14] = [
+            (RuleId::RdfD2, &[(CAT, P, ANIMAL)], (P, TYPE, PROPERTY)),
+            (RuleId::Rdfs1, &[], (XSD_STRING, TYPE, DATATYPE)),
+            (
+                RuleId::Rdfs2,
+                &[(P, DOMAIN, ANIMAL), (TOM, P, FISH)],
+                (TOM, TYPE, ANIMAL),
+            ),
+            (
+                RuleId::Rdfs3,
+                &[(P, RANGE, ANIMAL), (TOM, P, FISH)],
+                (FISH, TYPE, ANIMAL),
+            ),
+            (RuleId::Rdfs4, &[(TOM, P, FISH)], (TOM, TYPE, RESOURCE)),
+            (
+                RuleId::Rdfs5,
+                &[(P, SUB_P, Q), (Q, SUB_P, R)],
+                (P, SUB_P, R),
+            ),
+            (RuleId::Rdfs6, &[(P, TYPE, PROPERTY)], (P, SUB_P, P)),
+            (
+                RuleId::Rdfs7,
+                &[(P, SUB_P, Q), (TOM, P, FISH)],
+                (TOM, Q, FISH),
+            ),
+            (RuleId::Rdfs8, &[(CAT, TYPE, CLASS)], (CAT, SUB, RESOURCE)),
+            (
+                RuleId::Rdfs9,
+                &[(CAT, SUB, ANIMAL), (TOM, TYPE, CAT)],
+                (TOM, TYPE, ANIMAL),
+            ),
+            (RuleId::Rdfs10, &[(CAT, TYPE, CLASS)], (CAT, SUB, CAT)),
+            (
+                RuleId::Rdfs11,
+                &[(CAT, SUB, MAMMAL), (MAMMAL, SUB, ANIMAL)],
+                (CAT, SUB, ANIMAL),
+            ),
+            (
+                RuleId::Rdfs12,
+                &[(P, TYPE, CONTAINER_MEMBERSHIP_PROPERTY)],
+                (P, SUB_P, MEMBER),
+            ),
+            (
+                RuleId::Rdfs13,
+                &[(CAT, TYPE, DATATYPE)],
+                (CAT, SUB, LITERAL),
+            ),
+        ];
+        let existential = [
+            RuleId::RdfD1,
+            RuleId::RdfD1a,
+            RuleId::Rdfs14,
+            RuleId::Rdfs14a,
+        ];
+
+        let mut wrong = Vec::new();
+        for regime in [Regime::Rdf, Regime::Rdfs] {
+            let fired = crate::implemented(regime);
+            // A rule added to either table needs a case here.
+            for rule in fired.iter().filter(|rule| !existential.contains(rule)) {
+                assert!(
+                    cases.iter().any(|case| case.0 == *rule),
+                    "{regime:?}: no case for {rule}"
+                );
+            }
+            for &(rule, triples, (s, p, o)) in cases.iter().filter(|case| fired.contains(&case.0)) {
+                let proof = explain_conclusion(
+                    &dataset(triples),
+                    regime,
+                    None,
+                    &TermValue::iri(s),
+                    &TermValue::iri(p),
+                    &TermValue::iri(o),
+                )
+                .unwrap_or_else(|error| panic!("{regime:?} {rule}: {error}"));
+                assert!(!proof.is_asserted(), "{regime:?} {rule}");
+                assert!(proof.check().is_ok(), "{regime:?} {rule}");
+                if proof.rules() != [rule] {
+                    wrong.push((regime, rule, proof.rules()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "(regime, expected, named): {wrong:?}");
     }
 
     /// A proof's digest is a content digest, and its encoding round-trips.

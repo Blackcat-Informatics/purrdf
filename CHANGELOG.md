@@ -240,6 +240,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   0.2.130, and the WebAssembly lanes use the `wasm-bindgen` command of that
   release. `purrdf-testkit` passes the requirement to every workspace that
   uses it for the `wasm32` target, and such a workspace was held at 0.2.130.
+- An explanation under `rdf` or `rdfs` names the rule that derived its conclusion.
+  Since 0.10.0 it named another rule of the table, although the proof itself passed
+  its check: the chain `Cat` below `Mammal` below `Animal` gave `rdfs7` where
+  `rdfs11` derives it, and `rdfD2` was reported as `rdfD1`. The rule labels of these
+  explanations therefore change: `ChaseProof::rules` in Rust and the `rule` lines of
+  `explain-conclusion` in C, JavaScript and Python. Conclusions, premises, step
+  counts and proof digests are the same, and the other regimes were not affected.
+  Obtain again any rule label of an `rdf` or `rdfs` explanation that was stored or
+  acted on.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an
