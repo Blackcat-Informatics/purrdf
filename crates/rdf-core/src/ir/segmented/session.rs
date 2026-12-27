@@ -388,6 +388,8 @@ struct State {
     io_bytes: u64,
     evictions: u64,
     hash: Hasher,
+    // Optional answers of the stack queries. Empty in a single-image session.
+    memo: super::query::StackMemo,
     // Buffers die before their original live-byte grant is released. This
     // reservation has no cache backlink: resizing while holding State must not
     // lock State again.
@@ -729,7 +731,8 @@ impl<Identity> SegmentedEvidence<Identity> {
     pub const fn unpinned_cache_bytes(&self) -> u64 {
         self.unpinned_cache_bytes
     }
-    /// Charged request-ledger and cache-slot capacity retained by the reader.
+    /// Charged request-ledger and cache-slot capacity retained by the reader, and
+    /// what a stack query remembers of its layers.
     ///
     /// These buffers grow on demand and survive individual query results.
     /// Subtract this and [`Self::unpinned_cache_bytes`] from live residency to
@@ -773,7 +776,7 @@ fn checkpoint<I>(
         hash: *state.hash.finalize().as_bytes(),
         io_bytes: state.io_bytes,
         live_bytes: residency.live,
-        bookkeeping_bytes: state.storage.reservation.bytes(),
+        bookkeeping_bytes: state.storage.reservation.bytes() + state.memo.bytes(),
         // Disjoint charged reservations cannot sum past checked live residency.
         unpinned_cache_bytes: state
             .cache
@@ -863,6 +866,7 @@ impl SegmentedOperation {
                 hash.update(super::SEGMENTED_REQUESTS_DOMAIN.as_bytes());
                 hash
             },
+            memo: super::query::StackMemo::new(budget.reserve(0)?, limits.live_bytes),
             storage: super::query::QueryStorage {
                 reservation: budget.reserve(0)?,
                 cause: None,
@@ -879,6 +883,27 @@ impl SegmentedOperation {
     pub(super) fn ready(&self) -> Result<(), SegmentedError> {
         let error = lock_read_state(&self.state).error.clone();
         error.map_or(Ok(()), Err)
+    }
+
+    /// Consult or extend the stack memo.
+    ///
+    /// # Errors
+    /// Returns the operation's first failure instead, so that nothing learned
+    /// after a failure is remembered or answered.
+    pub(super) fn with_memo<T>(
+        &self,
+        body: impl FnOnce(&mut super::query::StackMemo) -> Result<T, SegmentedError>,
+    ) -> Result<T, SegmentedError> {
+        let mut state = lock_read_state(&self.state);
+        match &state.error {
+            Some(error) => Err(error.clone()),
+            None => body(&mut state.memo),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn inspect_memo<T>(&self, inspect: impl FnOnce(&super::query::StackMemo) -> T) -> T {
+        inspect(&lock_read_state(&self.state).memo)
     }
 
     pub(super) fn evidence<I>(&self, identity: I) -> SegmentedEvidence<I> {

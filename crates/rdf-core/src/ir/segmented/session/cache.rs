@@ -73,6 +73,9 @@ impl State {
     /// Iterators can retain row bytes outside the cache: their original block
     /// reservation stays live until the last owner releases it. Freeing their
     /// cache slot lets nested scans proceed without reacquiring the outer block.
+    ///
+    /// Without a block to evict, the stack memo returns its bytes: what a query
+    /// remembers never refuses a reservation that fits without it.
     pub(super) fn evict_one(&mut self) -> Result<bool, SegmentedError> {
         let mut next = self.oldest;
         while let Some(key) = next {
@@ -100,7 +103,7 @@ impl State {
             self.evictions = evictions;
             return Ok(true);
         }
-        Ok(false)
+        self.memo.release()
     }
 
     fn detach_cache_links(&mut self, older: Option<CacheKey>, newer: Option<CacheKey>) {

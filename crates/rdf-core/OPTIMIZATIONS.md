@@ -113,7 +113,21 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   and relocations. The fold releases both scratch buffers on visitor failure.
 - **Segmented visibility.** A physical row cannot match a removal if one of
   its terms is missing from the removal dictionary. The lookup skips the
-  remaining columns on that carrier.
+  remaining columns on that carrier, and the same holds for every other source
+  of a stack.
+- **Segmented stack memo.** Within one query, `SegmentedStackQuery` remembers the
+  address of a term in each source it searched, or its proven absence there. It
+  also remembers whether a reifier is declared in a graph, and as of which
+  sources it was. The first annotation of a reifier probes the reifier streams
+  from the oldest source; further annotations of it probe none. The same entries
+  serve repeated reads, such as the inner pattern of a `FILTER NOT EXISTS`. The
+  memo is charged to the query's live-byte ceiling and holds at most a quarter
+  of it. When it cannot grow, it starts over empty. A read or reservation that
+  finds no block to evict takes the memo's bytes before it is refused. The
+  memo's bytes are not available to cached blocks, so a query whose live-byte
+  ceiling is the limit on its cache can read some blocks again.
+  A scan whose terms do not repeat pays for entries it uses once: its peak
+  memory is higher.
 - **Segmented stack estimates.** `SegmentedStackQuery` answers two estimates.
   `cardinality_estimate` is what an admission decision compares with a ceiling:
   a layered stack counts its rows, and a single source takes an `Exact`

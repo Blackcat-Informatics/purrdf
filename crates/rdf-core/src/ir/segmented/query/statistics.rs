@@ -7,8 +7,7 @@ use std::hash::{Hash, Hasher};
 
 use super::{SegmentedStackQuery, SegmentedStackSource};
 use crate::statistics::layered::{LayeredStatistics, Request, combine};
-use crate::{DatasetView, GlobalTermId, PredicateStatistics, ProbePattern, TermId};
-use purrdf_lex::allocation::StorageError;
+use crate::{DatasetView, GlobalTermId, PredicateStatistics, ProbePattern};
 
 impl LayeredStatistics for SegmentedStackQuery<'_> {
     fn statistics_source(&self) -> &'static str {
@@ -41,16 +40,7 @@ impl LayeredStatistics for SegmentedStackQuery<'_> {
             (0..self.source_count()).map(|index| {
                 if let Some(source) = self.sessions.get(index) {
                     let pattern = self
-                        .translate_pattern(
-                            source,
-                            SegmentedStackSource::Layer(index),
-                            pattern,
-                            |index| {
-                                GlobalTermId::from_index(index)
-                                    .map_err(|error| StorageError::from(error).into())
-                            },
-                            |error| error,
-                        )
+                        .translate_pattern(source, SegmentedStackSource::Layer(index), pattern)
                         .or_else(|error| self.operation.fail(error))
                         .ok()?;
                     match pattern {
@@ -61,18 +51,7 @@ impl LayeredStatistics for SegmentedStackQuery<'_> {
                     let head = self.snapshot.head.as_ref()?;
                     let source = &**head.dataset();
                     let pattern = self
-                        .translate_pattern(
-                            source,
-                            SegmentedStackSource::Head,
-                            pattern,
-                            |index| {
-                                let index = u32::try_from(index)
-                                    .map_err(|_| super::SegmentedError::AddressExhausted)?;
-                                TermId::from_index(index)
-                                    .map_err(|error| StorageError::from(error).into())
-                            },
-                            |error| match error {},
-                        )
+                        .translate_pattern(source, SegmentedStackSource::Head, pattern)
                         .or_else(|error| self.operation.fail(error))
                         .ok()?;
                     match pattern {

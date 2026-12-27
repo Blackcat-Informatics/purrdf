@@ -6,6 +6,9 @@
 #[path = "support/statistics.rs"]
 mod statistics;
 
+#[path = "support/layered_annotations.rs"]
+mod layered_annotations;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -2122,7 +2125,181 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
     );
 }
 
+/// A layered stack answers every annotation read with the rows of one source
+/// holding the effective rows, each once. They come newest source first, a
+/// source's annotation stream before its ordinary one, in that source's own order.
+/// Repeating a read within one query changes nothing.
+fn layered_annotation_reads_match_one_source_in_rows_and_order() {
+    use layered_annotations::{SHAPES, Source, effective, read, resident, sources, stack};
+    use purrdf_core::{QuadValues, SegmentedResidentHead, SegmentedStackQuery};
+
+    const REIFIERS: usize = 24;
+    let grant = SegmentedReadLimits::new(16_000_000, 8, 4_000_000, 1 << 32, 4);
+    let values = |query: &SegmentedStackQuery<'_>, shape| {
+        let value = |id| query.term_value(id).unwrap().value().clone();
+        let rows: Vec<_> = read(query, shape, REIFIERS)
+            .into_iter()
+            .map(|row| QuadValues {
+                s: value(row.s),
+                p: value(row.p),
+                o: value(row.o),
+                g: row.g.map(value),
+            })
+            .collect();
+        query.check_ready().unwrap();
+        rows
+    };
+    let sorted = |mut rows: Vec<QuadValues>| {
+        rows.sort();
+        rows
+    };
+    for (sealed, removals) in [(4, false), (4, true), (5, true)] {
+        let chronicle = sources(sealed, REIFIERS, removals);
+        let rows = effective(&chronicle);
+        assert_eq!(
+            removals,
+            rows[0]
+                .iter()
+                .any(|row| chronicle.iter().any(|at| at.annotations.contains(row))),
+            "a removed declaration turns its annotations into ordinary rows"
+        );
+        let layered = stack(&chronicle, grant);
+        let snapshot = layered.snapshot().unwrap();
+        let query = snapshot.query(grant).unwrap();
+        let mut one = SegmentedStack::default();
+        let flat = resident(rows.each_ref().map(Vec::as_slice));
+        one.set_head(Some(
+            SegmentedResidentHead::new(flat, SegmentedLayerMetadata::default()).unwrap(),
+        ));
+        let one = one.snapshot().unwrap();
+        let one = one.query(grant).unwrap();
+        for shape in SHAPES {
+            let actual = values(&query, shape);
+            assert_ne!(actual.len(), 0, "{shape:?} selects no row");
+            assert_eq!(
+                sorted(actual.clone()),
+                sorted(values(&one, shape)),
+                "{shape:?} over {sealed} layers, removals: {removals}"
+            );
+            assert_eq!(values(&query, shape), actual, "{shape:?} repeated");
+        }
+
+        // The reads of one stream kind, against each source read by itself.
+        let alone: Vec<_> = chronicle
+            .iter()
+            .rev()
+            .map(|source| {
+                let source = Source {
+                    removed: Vec::new(),
+                    ..source.clone()
+                };
+                stack(&[Source::default(), source], grant)
+                    .snapshot()
+                    .unwrap()
+            })
+            .collect();
+        for index in 0..REIFIERS {
+            let subject = layered_annotations::iri(&format!("reifier/{index}"));
+            let rows_of = |query: &SegmentedStackQuery<'_>, annotation: bool| {
+                let Some(id) = query.term_id_by_value(&subject).unwrap() else {
+                    return Vec::new();
+                };
+                let value = |id| query.term_value(id).unwrap().value().clone();
+                let rows: Vec<_> = if annotation {
+                    query.annotations_of_with_graph(id).collect()
+                } else {
+                    query
+                        .quads_for_pattern(Some(id), None, None, purrdf_core::GraphMatch::Any)
+                        .map(|row| (row.p, row.o, row.g))
+                        .collect()
+                };
+                rows.into_iter()
+                    .map(|(p, o, g)| QuadValues {
+                        s: subject.clone(),
+                        p: value(p),
+                        o: value(o),
+                        g: g.map(value),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for (annotation, kept) in [(true, &rows[2]), (false, &rows[0])] {
+                let mut expected = Vec::new();
+                for source in &alone {
+                    let source = source.query(grant).unwrap();
+                    for row in rows_of(&source, true)
+                        .into_iter()
+                        .chain(rows_of(&source, false))
+                    {
+                        if kept.contains(&row) && !expected.contains(&row) {
+                            expected.push(row);
+                        }
+                    }
+                }
+                assert_eq!(
+                    rows_of(&query, annotation),
+                    expected,
+                    "reifier {index}, annotations: {annotation}"
+                );
+            }
+        }
+    }
+}
+
+/// Finding that a reifier is declared may read every layer once. A further
+/// annotation of that reifier reads none of them again, however many there are.
+fn further_annotations_of_a_reifier_read_no_more_requests_in_a_deeper_stack() {
+    use layered_annotations::{Source, declaration, iri, quad, stack};
+    use purrdf_core::{FallibleDatasetView, ViewOperationStatus};
+
+    let grant = SegmentedReadLimits::new(16_000_000, 1, 1_000_000, 1 << 32, 4);
+    // The head alone declares the reifier. Every layer knows its name and holds
+    // another declaration, so each probe of a layer reads blocks. With `lapsed`
+    // the first layer declares it and the head removes that declaration.
+    let requests = |sealed: usize, notes: usize, lapsed: bool| {
+        let mut sources: Vec<_> = (0..sealed)
+            .map(|at| Source {
+                ordinary: vec![quad("reifier", "states", "value", None)],
+                reifiers: vec![declaration(&format!("other/{at}"), None)],
+                ..Source::default()
+            })
+            .collect();
+        let binding = declaration("reifier", None);
+        let mut head = Source {
+            annotations: (0..notes)
+                .map(|note| quad("reifier", "note", &format!("object/{note}"), None))
+                .collect(),
+            ..Source::default()
+        };
+        if lapsed {
+            sources[0].reifiers.push(binding.clone());
+            head.removed.push(binding);
+        } else {
+            head.reifiers.push(binding);
+        }
+        sources.push(head);
+        let stack = stack(&sources, grant);
+        let snapshot = stack.snapshot().unwrap();
+        let query = snapshot.query(grant).unwrap();
+        let reifier = query.term_id_by_value(&iri("reifier")).unwrap().unwrap();
+        assert_eq!(query.annotations_of_with_graph(reifier).count(), notes);
+        let ViewOperationStatus::Ready { evidence } = query.operation_status() else {
+            panic!("the read completes");
+        };
+        evidence.request_count()
+    };
+    for lapsed in [false, true] {
+        let further =
+            [1, 4, 16].map(|sealed| requests(sealed, 6, lapsed) - requests(sealed, 2, lapsed));
+        assert_eq!(
+            further, [further[0]; 3],
+            "requests for four further annotations at 1, 4 and 16 layers, lapsed: {lapsed}"
+        );
+    }
+}
+
 purrdf_testkit::harness_main!(
+    layered_annotation_reads_match_one_source_in_rows_and_order,
+    further_annotations_of_a_reifier_read_no_more_requests_in_a_deeper_stack,
     cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot,
     persisted_layer_row_orders_disagree_after_shared_identity_translation,
     ordinary_quads_keep_their_authored_kind_across_layer_partitions,

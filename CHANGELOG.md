@@ -273,6 +273,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   starts its `EXISTS` caches empty. Answers, their order and the reported
   fuel are unchanged. The SHACL SPARQL surfaces allocate 40, 87 and 50 times
   for each focus node where they allocated 41, 95 and 53.
+- Annotation reads over a `SegmentedStackQuery` do not repeat work for each row
+  and layer. Within one query, a term is looked up by value once in each source,
+  and the layers are probed for a reifier's declaration once in each graph, while
+  the query's live-byte ceiling has room to remember the answers. What is
+  remembered is charged to that ceiling, holds at most a quarter of it, and is
+  given up before a read or reservation is refused. It counts in
+  `SegmentedEvidence::bookkeeping_bytes`. Rows and their order are unchanged.
 - Planning over a `SegmentedStackQuery` reads fewer rows. A single source
   takes an exact statistic as the estimate for an unbound subject, and divides
   a join by the source's dictionary size, not by the terms planning happened
