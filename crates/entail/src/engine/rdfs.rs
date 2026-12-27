@@ -256,7 +256,7 @@ impl RdfsSession {
             scope => scope,
         };
         let program = &RDFS.0;
-        let (edb, terms) = seed(source.as_ref(), Regime::Rdfs, program, graph.as_ref())?;
+        let (edb, terms, _) = seed(source.as_ref(), Regime::Rdfs, program, graph.as_ref())?;
         let limits = AnalysisLimits::default();
         let prepared = certify_with(program, Resident, limits, None)
             .and_then(|certificate| certificate.prepare(program, limits, None))
@@ -399,7 +399,7 @@ impl RdfsPause {
     /// # Errors
     /// Returns native source or proof verification failure.
     pub fn verify(&self) -> Result<(), RdfsSessionError> {
-        let (edb, _) = seed(
+        let (edb, _, _) = seed(
             self.session.source.as_ref(),
             Regime::Rdfs,
             &RDFS.0,

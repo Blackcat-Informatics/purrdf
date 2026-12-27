@@ -91,7 +91,7 @@ use purrdf_datalog::store::{Fact, RelationStore};
 use purrdf_lex::allocation::{Shared, StorageError};
 
 use crate::calculus::CheckableProgram;
-use crate::engine::{Terms, seed, surface_of};
+use crate::engine::{Terms, evaluate_separating, insert_internal, seed, surface_of};
 use crate::interner::{Interner, blank_closure, blank_subjects, intern_into};
 use crate::reasoner::{DlAxiom, DlCompleteness, Reasoner, Verdict};
 use crate::rules::RuleId;
@@ -608,23 +608,38 @@ pub fn prepare_explanations(
     // derives has a checkable proof all the same.
     let program = CheckableProgram::of(regime);
 
-    let (edb, terms) = seed(ds, regime, program.clauses(), graph)?;
-    let seeded = edb.clone();
+    let (edb, terms, literals) = seed(ds, regime, program.clauses(), graph)?;
+    let mut seeded = edb.clone();
     let executable = compile(program.clauses().to_vec()).map_err(EntailError::Evaluate)?;
-    let evaluation = purrdf_datalog::seminaive::evaluate_guarded(
-        &executable,
+    let separated = evaluate_separating(
+        &literals,
         edb,
-        &purrdf_datalog::guard::NoGuards,
         &options.with_derivation_mode(DerivationMode::Record),
-        stop,
-    )
-    .map_err(EntailError::Evaluate)?;
+        |edb, options| {
+            purrdf_datalog::seminaive::evaluate_guarded(
+                &executable,
+                edb,
+                &purrdf_datalog::guard::NoGuards,
+                options,
+                stop,
+            )
+        },
+        EntailError::Evaluate,
+        |differences| {
+            let mut edb = seeded.clone();
+            insert_internal(&mut edb, differences).map_err(EntailError::Storage)?;
+            Ok(edb)
+        },
+    )?;
+    // A proof may rest on these rows, so the store it is checked against holds them too.
+    insert_internal(&mut seeded, &separated.differences).map_err(EntailError::Storage)?;
     let context = Shared::try_new(ExplanationContext {
         program,
         seeded,
         terms,
-        evaluation: Shared::try_new(evaluation)
+        evaluation: Shared::try_new(separated.evaluation)
             .map_err(|_| EntailError::from(StorageError::AllocationFailed))?,
+        earlier_join_steps: separated.earlier_join_steps,
         regime,
         graph: graph.cloned(),
     })
@@ -638,6 +653,8 @@ struct ExplanationContext {
     seeded: RelationStore,
     terms: Terms,
     evaluation: Shared<Evaluation>,
+    /// The join steps of the evaluations that `evaluation` superseded.
+    earlier_join_steps: u64,
     regime: Regime,
     graph: Option<TermValue>,
 }
@@ -665,16 +682,26 @@ impl PreparedExplanations {
         self.context.graph.as_ref()
     }
 
-    /// Actual work of the one forward evaluation, unchanged by proof queries.
+    /// Actual work of the forward preparation, unchanged by proof queries.
+    ///
+    /// A graph that equates two literals with different values is evaluated more than
+    /// once. The join steps count every evaluation, and the facts are those of the last,
+    /// which is the one the proofs read.
     #[must_use]
     pub fn work(&self) -> WorkReport {
-        self.context.evaluation.work()
+        self.context
+            .evaluation
+            .work()
+            .with_earlier_join_steps(self.context.earlier_join_steps)
     }
 
-    /// Native budget report of the original forward evaluation.
+    /// Native budget report of the forward preparation, counted as [`Self::work`] counts.
     #[must_use]
     pub fn budget(&self) -> BudgetReport {
-        self.context.evaluation.budget()
+        self.context
+            .evaluation
+            .budget()
+            .with_earlier_join_steps(self.context.earlier_join_steps)
     }
 
     /// Build one resident derivation index for repeated queries over this owner.
@@ -1335,6 +1362,79 @@ mod tests {
         DlAxiom::SubClassOf {
             sub: TermValue::iri(CAT),
             sup: TermValue::iri(ANIMAL),
+        }
+    }
+
+    /// An individual with two different values of a functional property, and the values.
+    /// The closure equates them, so it is evaluated a second time with their difference.
+    fn clashing_values() -> (Arc<RdfDataset>, [TermValue; 2]) {
+        use purrdf_iri::vocab::owl::FUNCTIONAL_PROPERTY;
+        const KEY: &str = "http://example.org/key";
+        let values =
+            ["1", "2"].map(|value| TermValue::typed_literal(value, crate::vocab::XSD_INTEGER));
+        let mut b = RdfDatasetBuilder::new();
+        let [tom, key, ty, functional] =
+            [TOM, KEY, TYPE, FUNCTIONAL_PROPERTY].map(|iri| b.intern_iri(iri).unwrap());
+        b.push_quad(key, ty, functional, None).unwrap();
+        for value in &values {
+            let value = intern_into(&mut b, value).unwrap();
+            b.push_quad(tom, key, value, None).unwrap();
+        }
+        (b.freeze().unwrap(), values)
+    }
+
+    /// A proof that rests on a `DT_DIFFERENT` row checks, although the seed of the first
+    /// evaluation did not hold the row.
+    #[test]
+    fn a_difference_found_on_demand_supports_a_checked_proof() {
+        use purrdf_iri::vocab::owl::DIFFERENT_FROM;
+        let (ds, [one, two]) = clashing_values();
+        let proof = explain_conclusion(
+            &ds,
+            Regime::OwlRl,
+            None,
+            &one,
+            &TermValue::iri(DIFFERENT_FROM),
+            &two,
+        )
+        .expect("the conclusion has a checked proof");
+        let rules = proof.rules();
+        assert!(rules.contains(&RuleId::DtDiff), "{rules:?}");
+        assert!(rules.contains(&RuleId::PrpFp), "{rules:?}");
+    }
+
+    /// A preparation that evaluates twice reports the join steps of both evaluations, and so
+    /// does a refusal of the second one, whether an explanation or a closure asked for it.
+    #[test]
+    fn a_superseded_evaluation_stays_in_the_reported_work() {
+        use purrdf_datalog::seminaive::{BudgetResource, EvalError};
+        let (ds, _) = clashing_values();
+        let options = EvalOptions::default();
+        let prepared = prepare_explanations(&ds, Regime::OwlRl, None, &options, None).unwrap();
+        let last = prepared.context.evaluation.budget();
+        let earlier = prepared.context.earlier_join_steps;
+        assert!(earlier > 0);
+        assert_eq!(prepared.budget().join_steps(), last.join_steps() + earlier);
+        assert_eq!(prepared.work().join_steps(), last.join_steps() + earlier);
+        assert_eq!(prepared.budget().stored_facts(), last.stored_facts());
+
+        // One fact short of the second fixpoint, which holds more than the first.
+        let short = options.with_max_stored_facts(last.stored_facts() as u64 - 1);
+        let Err(ExplainError::Entail(explained)) =
+            prepare_explanations(&ds, Regime::OwlRl, None, &short, None)
+        else {
+            panic!("the second evaluation passes the limit");
+        };
+        let closed =
+            crate::materialize_with(&*ds, crate::Materialization::OwlRl, &short, None).unwrap_err();
+        for refusal in [*explained, closed] {
+            let EntailError::Evaluate(EvalError::BudgetExhausted { resource, report }) = refusal
+            else {
+                panic!("expected the stored-fact limit, found {refusal:?}");
+            };
+            assert_eq!(resource, BudgetResource::StoredFacts);
+            assert_eq!(report.observed_stored_facts(), last.stored_facts());
+            assert!(report.join_steps() > earlier, "{report:?}");
         }
     }
 

@@ -20,17 +20,23 @@
 //! ```text
 //! DT_VALUE(literal, datatype)      the literal's value lies in that datatype's value space
 //! DT_EQUAL(lt1, lt2)               two literals denote ONE data value (REFLEXIVE, both ways)
-//! DT_DIFFERENT(lt1, lt2)           two literals denote DIFFERENT values (one orientation)
+//! DT_DIFFERENT(lt1, lt2)           two EQUATED literals denote DIFFERENT values (one orientation)
 //! DT_ILL_TYPED(literal, datatype)  the literal's OWN datatype does not accept its lexical
 //! ```
 //!
-//! `DT_DIFFERENT` is the largest of the four and the only one that is quadratic in the
-//! number of literals. That is inherent — an inequality over `n` values IS `n²` pairs — and
-//! it is bounded by
-//! the stored-fact limit
-//! ([`EvalOptions::with_max_stored_facts`](purrdf_datalog::seminaive::EvalOptions::with_max_stored_facts))
-//! like every other fact, so a dataset with more distinct valued literals than that admits
-//! is REFUSED with an accurate report rather than closed incompletely.
+//! # `DT_DIFFERENT` is materialized ON DEMAND, and that is exact
+//!
+//! An inequality over `n` values is `n²` pairs, so writing the relation out in full costs
+//! quadratic time and memory in the literals of the dataset. Exactly one clause reads it,
+//! `dt-diff`, and that clause also requires `T(?lt1, owl:sameAs, ?lt2)`. A pair the closure
+//! never equates is therefore a row nothing can match.
+//!
+//! So the seed carries no `DT_DIFFERENT` row. Once a fixpoint is reached, the literals it
+//! equated are looked up here ([`LiteralIndex::difference`]). If two of them denote
+//! different values, their row joins the seed and the evaluation runs again, until a
+//! fixpoint equates no further pair. That last fixpoint is the one the full relation gives:
+//! every row it lacks has no partner in `owl:sameAs`. A consistent dataset equates only
+//! literals with one value, so it is evaluated once and holds no row of this relation.
 //!
 //! Restricting to the literals the dataset holds is the
 //! [`Construct::DatatypeValueSpace`](crate::Construct::DatatypeValueSpace) boundary, which
@@ -69,7 +75,7 @@
 
 use std::collections::BTreeMap;
 
-use purrdf_xsd::{XsdValue, numeric_total_cmp, parse_by_iri, value_eq};
+use purrdf_xsd::{XsdValue, data_value_cmp, numeric_total_cmp, parse_by_iri, value_eq};
 
 use crate::calculus::dt::SUPPORTED_DATATYPES;
 use crate::lists::{
@@ -80,7 +86,8 @@ use crate::lists::{
 /// The literals one dataset's default graph holds, by store surface.
 ///
 /// Built during the pass that seeds the fact store, so deciding Table 8 costs no second
-/// traversal of the dataset.
+/// traversal of the dataset. It outlives the seeding, because `DT_DIFFERENT` is decided
+/// for the literals a fixpoint equates.
 #[derive(Debug, Default)]
 pub(crate) struct LiteralIndex {
     /// Store surface → `(lexical form, datatype IRI)`, in surface order.
@@ -115,7 +122,8 @@ impl LiteralIndex {
             .map(|(_, datatype)| datatype.as_str())
     }
 
-    /// Decide Table 8 over the recorded literals, as internal facts.
+    /// Decide Table 8 over the recorded literals, as internal facts. `DT_DIFFERENT` is not
+    /// among them; see [`Self::difference`].
     ///
     /// Never fails: a lexical form `purrdf-xsd` refuses is a `DT_ILL_TYPED` row, which is
     /// `dt-not-type`'s premise, rather than an error raised here. The rule decides what an
@@ -158,44 +166,29 @@ impl LiteralIndex {
             }
         }
 
-        // `dt-eq` and `dt-diff` — the pair relations, in the two orientations each rule
-        // actually needs.
+        // `dt-eq` — the literals of each data value, in BOTH orientations and with the
+        // reflexive pairs, because `dt-eq` concludes `owl:sameAs` and the reflexive row is
+        // what makes that rule agree with `eq-ref` about a literal and itself.
         //
-        // `DT_EQUAL` carries BOTH orientations and the reflexive pairs, because `dt-eq`
-        // concludes `owl:sameAs` and the reflexive row is what makes that rule agree with
-        // `eq-ref` about a literal and itself.
-        //
-        // `DT_DIFFERENT` carries ONE orientation, `left < right` in surface order.
-        // `dt-diff`'s conclusion feeds `eq-diff1` alone, whose body is
-        // `T(?x, owl:sameAs, ?y) ∧ T(?x, owl:differentFrom, ?y)`, and `eq-sym` closes
-        // `owl:sameAs` under symmetry — so a clash on the pair `{a, b}` is found through
-        // the `a < b` orientation whichever way round the equality was asserted. Emitting
-        // the mirror would double the largest relation this crate materializes and find
-        // nothing new; `the_asymmetric_dt_different_still_clashes_either_way` is the check.
-        //
-        // INCOMPARABLE values — `same_data_value` is false and the two are not in one value space
-        // at all — count as different, because "different data value" is what `dt-diff`
-        // says and two values in different spaces are certainly not the same one.
-        //
-        // This is the quadratic pass, and it is quadratic because the RULE is: an
-        // inequality over `n` values is `n²` pairs, and it cannot be expressed as a
-        // negation here (see [`crate::calculus::dt`] and [`crate::lists`]). It is bounded
-        // by the stored-fact limit like every other fact, so a dataset with more distinct
-        // valued literals than it admits is REFUSED with an accurate report rather than
-        // truncated.
-        for (left, left_value) in &values {
-            for (right, right_value) in &values {
-                if same_data_value(left_value, right_value) {
+        // Sorting by value puts one value's literals next to each other, and the stable
+        // sort keeps their surface order. Values of two different spaces never tie.
+        let mut by_value: Vec<(&str, &XsdValue)> = values
+            .iter()
+            .map(|(surface, value)| (*surface, value))
+            .collect();
+        by_value.sort_by(|(_, left), (_, right)| data_value_cmp(left, right));
+        for one_value in
+            by_value.chunk_by(|(_, left), (_, right)| data_value_cmp(left, right).is_eq())
+        {
+            // `NaN` is not equal to itself, so its literals get no row at all.
+            if !same_data_value(one_value[0].1, one_value[0].1) {
+                continue;
+            }
+            for (left, _) in one_value {
+                for (right, _) in one_value {
                     facts.push(InternalFact {
                         subject: (*left).to_owned(),
                         predicate: DT_EQUAL_RELATION,
-                        object: (*right).to_owned(),
-                        graph: INTERNAL_GRAPH.to_owned(),
-                    });
-                } else if left < right {
-                    facts.push(InternalFact {
-                        subject: (*left).to_owned(),
-                        predicate: DT_DIFFERENT_RELATION,
                         object: (*right).to_owned(),
                         graph: INTERNAL_GRAPH.to_owned(),
                     });
@@ -203,6 +196,54 @@ impl LiteralIndex {
             }
         }
         facts
+    }
+
+    /// The `DT_DIFFERENT` row of two terms the closure equated, if both are literals that
+    /// denote different data values. See the [module docs](self).
+    ///
+    /// The row has ONE orientation, `left < right` in surface order, whichever way round
+    /// the terms are given. `eq-sym` closes `owl:sameAs` under symmetry, so `dt-diff` finds
+    /// the pair through that orientation however the equality was derived.
+    ///
+    /// INCOMPARABLE values count as different, because "different data value" is what
+    /// `dt-diff` says and two values in different spaces are certainly not the same one. A
+    /// literal without a value is not judged: an ill-typed one is `dt-not-type`'s, and an
+    /// unmodelled datatype has none to compare.
+    pub(crate) fn difference(&self, one: &str, other: &str) -> Option<InternalFact> {
+        if one == other || same_data_value(&self.value(one)?, &self.value(other)?) {
+            return None;
+        }
+        Some(InternalFact {
+            subject: one.min(other).to_owned(),
+            predicate: DT_DIFFERENT_RELATION,
+            object: one.max(other).to_owned(),
+            graph: INTERNAL_GRAPH.to_owned(),
+        })
+    }
+
+    /// Whether no two of the recorded literals could need a `DT_DIFFERENT` row.
+    pub(crate) fn has_no_pair(&self) -> bool {
+        self.literals.len() < 2
+    }
+
+    /// The value of a recorded literal under its own datatype.
+    fn value(&self, surface: &str) -> Option<XsdValue> {
+        let (lexical, datatype) = self.literals.get(surface)?;
+        parse_by_iri(lexical, datatype).ok()?
+    }
+
+    /// Every `DT_DIFFERENT` row over the recorded literals: the full relation the rows on
+    /// demand stand in for.
+    #[cfg(test)]
+    pub(crate) fn every_difference(&self) -> Vec<InternalFact> {
+        let surfaces: Vec<&String> = self.literals.keys().collect();
+        let mut rows = Vec::new();
+        for (index, left) in surfaces.iter().enumerate() {
+            for right in &surfaces[index + 1..] {
+                rows.extend(self.difference(left, right));
+            }
+        }
+        rows
     }
 }
 
@@ -267,11 +308,12 @@ mod tests {
         index
     }
 
-    /// The rows of one relation, as `(subject, object)` pairs.
+    /// The rows of one relation, as `(subject, object)` pairs, with `DT_DIFFERENT` in full.
     fn rows(index: &LiteralIndex, relation: &str) -> Vec<(String, String)> {
         index
             .materialize()
             .into_iter()
+            .chain(index.every_difference())
             .filter(|fact| fact.predicate == relation)
             .map(|fact| (fact.subject, fact.object))
             .collect()
@@ -429,6 +471,84 @@ mod tests {
             !different.contains(&("b".to_owned(), "a".to_owned())),
             "DT_DIFFERENT carries ONE orientation; `eq-sym` supplies the other: \
              {different:?}"
+        );
+    }
+
+    /// Grouping by value yields the rows a comparison of every pair yields, and
+    /// `DT_DIFFERENT` is the rest of the pairs.
+    #[test]
+    fn grouping_agrees_with_comparing_every_pair() {
+        use purrdf_xsd::datatype::{
+            XSD_ANY_URI, XSD_BASE64_BINARY, XSD_BOOLEAN, XSD_DATE, XSD_DATE_TIME, XSD_DURATION,
+            XSD_FLOAT, XSD_G_YEAR, XSD_HEX_BINARY,
+        };
+        let literals = [
+            ("1", XSD_INTEGER),
+            ("01", XSD_INTEGER),
+            ("1.0", XSD_DECIMAL),
+            ("1.0E0", XSD_DOUBLE),
+            ("1", XSD_FLOAT),
+            ("1", XSD_BYTE),
+            ("1", XSD_STRING),
+            ("1", XSD_ANY_URI),
+            ("1", XSD_BOOLEAN),
+            ("true", XSD_BOOLEAN),
+            ("0", XSD_INTEGER),
+            ("-0.0", XSD_DOUBLE),
+            ("NaN", XSD_DOUBLE),
+            ("NaN", XSD_FLOAT),
+            ("INF", XSD_DOUBLE),
+            ("INF", XSD_FLOAT),
+            ("cat", XSD_INTEGER),
+            ("00", XSD_HEX_BINARY),
+            ("AA==", XSD_BASE64_BINARY),
+            ("2000-01-01T12:00:00Z", XSD_DATE_TIME),
+            ("2000-01-01T13:00:00+01:00", XSD_DATE_TIME),
+            ("2000-01-01T12:00:00", XSD_DATE_TIME),
+            ("2000-01-01T12:00:00.0", XSD_DATE_TIME),
+            ("2000-01-01", XSD_DATE),
+            ("2000", XSD_G_YEAR),
+            ("P1M", XSD_DURATION),
+            ("P30D", XSD_DURATION),
+            ("PT720H", XSD_DURATION),
+        ];
+        let surfaces: Vec<String> = literals
+            .iter()
+            .map(|(lexical, datatype)| format!("\"{lexical}\"^^<{datatype}>"))
+            .collect();
+        let mut index = LiteralIndex::default();
+        for (surface, (lexical, datatype)) in surfaces.iter().zip(literals) {
+            index.observe(surface, lexical, datatype, false);
+        }
+        let mut equal = Vec::new();
+        let mut different = Vec::new();
+        for left in &surfaces {
+            for right in &surfaces {
+                let (Some(one), Some(other)) = (index.value(left), index.value(right)) else {
+                    continue;
+                };
+                if super::same_data_value(&one, &other) {
+                    equal.push((left.clone(), right.clone()));
+                } else if left < right {
+                    different.push((left.clone(), right.clone()));
+                }
+            }
+        }
+        let sorted = |mut pairs: Vec<(String, String)>| {
+            pairs.sort();
+            pairs
+        };
+        assert_eq!(sorted(rows(&index, DT_EQUAL_RELATION)), sorted(equal));
+        assert_eq!(
+            sorted(rows(&index, super::DT_DIFFERENT_RELATION)),
+            sorted(different)
+        );
+        // The seed itself holds none of the differences.
+        assert!(
+            index
+                .materialize()
+                .iter()
+                .all(|fact| fact.predicate != super::DT_DIFFERENT_RELATION)
         );
     }
 

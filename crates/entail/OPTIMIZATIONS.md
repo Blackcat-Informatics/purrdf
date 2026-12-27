@@ -19,6 +19,12 @@ and reports. The Datalog substrate has its own [notes](../datalog/OPTIMIZATIONS.
 - **Interned fixpoint.** `materialize` evaluates `calculus_program(regime)` through
   `purrdf-datalog` in interned `TermId` space, with no string round-trip: the restricted
   chase for RDF and RDFS, the semi-naive fixpoint for OWL-RL and D.
+- **Literal comparison.** The OWL-RL and D closures sort a graph's literals by value to find
+  the equal ones, and store a pair of different literals only if the closure equates them.
+  Only an inconsistent graph equates such a pair. It is evaluated again with the pairs
+  found until no further one turns up, at most once for each pair, and its evaluations
+  share one join-step limit.
+  `benches/chase.rs` measures a graph of distinct literals and one with a clash.
 - **RIF output assembly.** Materialization reads live Datalog row IDs,
   borrows their dictionary spellings, and sorts only added triples by
   first-seen RDF term ID. `benches/rif_materialization.rs` measures allocations
