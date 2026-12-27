@@ -3494,8 +3494,11 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             deferred_exists: None,
             plan_exists_sites: None,
             // A function body is its own query: no join of the caller's encloses its
-            // clauses, so no endpoint list of the caller's applies to them.
-            endpoint_frames: crate::service_endpoints::EndpointFrames::default(),
+            // clauses, so no endpoint list of the caller's applies to them. Its walks back
+            // spend the caller's credit, which bounds them for the whole execution.
+            endpoint_frames: crate::service_endpoints::EndpointFrames::sharing_credit(
+                &self.endpoint_frames,
+            ),
             // The body's own tree is installed when it is prepared for evaluation
             // (`prepare_query_context`); nothing of the caller's applies to it.
             plan: None,

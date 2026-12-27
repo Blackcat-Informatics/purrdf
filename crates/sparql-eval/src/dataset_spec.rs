@@ -183,7 +183,9 @@ pub(crate) struct ActiveDataset<I: ViewTermId = TermId> {
 
 /// The resolved graph filter(s) for the *current* evaluation scope — almost always a
 /// single [`GraphMatch`]; a `FROM`/`USING`-merged default graph expands to one filter
-/// per merged graph (the union of which IS the RDF-merge).
+/// per merged graph (the union of which IS the RDF-merge). A copy shares the merged
+/// graph list.
+#[derive(Clone)]
 pub(crate) enum GraphScope<I: ViewTermId = TermId> {
     /// A single filter (store default, a named graph, or `Any`). No de-dup needed.
     One(GraphMatch<I>),

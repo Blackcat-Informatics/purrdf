@@ -608,6 +608,10 @@ trait GrowthAdmission: std::fmt::Debug + Send + Sync {
     fn live_denial(&self) -> Option<purrdf_core::TrippedGovernor> {
         None
     }
+    /// The live bytes a charge may still add without a refusal; `None` without a limit.
+    fn live_room(&self) -> Option<u64> {
+        None
+    }
     fn charge(
         &self,
         bytes: u64,
@@ -841,6 +845,11 @@ impl<T> AdmittedVec<T> {
             return Err(self);
         }
         Ok(self.values)
+    }
+
+    /// The number of values the admitted array holds without growing.
+    pub(crate) fn capacity(&self) -> usize {
+        self.values.capacity()
     }
 
     /// Retain a subset in place without growing or detaching the original array.
@@ -1986,6 +1995,13 @@ impl WorkspaceCapability {
         self.live_limit().is_some()
     }
 
+    /// The live bytes the execution may still charge before its live-byte limit refuses a
+    /// charge, which stops the execution; `None` without a limit. Reading it changes
+    /// nothing, so a caller with optional storage tests it before it allocates.
+    pub(crate) fn live_room(&self) -> Option<u64> {
+        self.owner.as_ref().and_then(|owner| owner.live_room())
+    }
+
     pub(crate) fn live_peak(&self) -> u64 {
         self.live_limit().map_or(0, |live| lock(live).peak)
     }
@@ -2177,6 +2193,20 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthAdmission
             dimension: purrdf_core::ResourceDimension::LiveBytes,
             limit: live.limit,
             consumed: live.peak,
+        })
+    }
+    fn live_room(&self) -> Option<u64> {
+        let account = lock(&self.owner.account);
+        let total = account
+            .base
+            .saturating_add(account.children)
+            .saturating_add(account.control);
+        drop(account);
+        let live = lock(&self.live);
+        Some(if live.phase == LivePhase::Evaluating {
+            live.limit.saturating_sub(total)
+        } else {
+            0
         })
     }
     fn charge(

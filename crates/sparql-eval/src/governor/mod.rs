@@ -962,6 +962,9 @@ pub struct GovernorState {
     /// How many numeric expression errors of each XPath F&O code the evaluation
     /// absorbed into unbound values, by [`purrdf_xsd::ErrorCode::ALL`] position.
     expression_errors: [AtomicU64; purrdf_xsd::ErrorCode::ALL.len()],
+    /// The uncharged work the walks back from bound path ends have spent in this
+    /// execution, shared by every evaluation that reaches this state.
+    speculation: crate::path::SpeculationCredit,
     workspace: crate::WorkspaceCapability,
 }
 
@@ -990,8 +993,14 @@ impl GovernorState {
             pending_work: AtomicU64::new(0),
             silenced: Mutex::new(purrdf_core::SilencedEvidenceBuilder::new()),
             expression_errors: std::array::from_fn(|_| AtomicU64::new(0)),
+            speculation: crate::path::SpeculationCredit::default(),
             workspace,
         }
+    }
+
+    /// The execution's credit for the uncharged work of walks back from bound path ends.
+    pub(crate) const fn speculation(&self) -> &crate::path::SpeculationCredit {
+        &self.speculation
     }
 
     /// Count one numeric expression error of `code` the evaluation absorbed into an

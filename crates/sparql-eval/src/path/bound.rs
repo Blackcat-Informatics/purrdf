@@ -88,12 +88,40 @@ fn column_nodes<I: ViewTermId>(
         if let Some(SolutionTerm::Existing(node)) = row[column]
             && nodes.last() != Some(&node)
         {
+            // Duplicates go before the array grows, so that its capacity follows the
+            // distinct nodes and not the rows: it grows only while more than half of
+            // it is distinct.
+            if nodes.len() == nodes.capacity() {
+                nodes.as_mut_slice().sort_unstable();
+                nodes.dedup();
+            }
             nodes.push(node)?;
         }
     }
     nodes.as_mut_slice().sort_unstable();
     nodes.dedup();
-    SharedWorkspace::new_admitted(nodes, workspace).map(Some)
+    // The record keeps exactly its nodes.
+    let mut exact = AdmittedVec::with_capacity(nodes.len(), workspace)?;
+    for &node in &nodes {
+        exact.push_reserved(node);
+    }
+    drop(nodes);
+    SharedWorkspace::new_admitted(exact, workspace).map(Some)
+}
+
+/// Live bytes a record needs beyond its nodes: its frame slot and the header of its shared
+/// node array.
+const RECORD_MARGIN: u64 = 4096;
+
+/// Whether the live-byte limit leaves room to record a column of `rows` rows: the array
+/// that collects its nodes, which compaction keeps within twice the distinct nodes, the
+/// exact copy, and [`RECORD_MARGIN`]. A record is optional: without the room, the path is
+/// evaluated over the whole relation, as if no join bound it.
+fn room_for_record<I>(rows: usize, workspace: &crate::WorkspaceCapability) -> bool {
+    let bytes = (rows as u64).saturating_mul(3 * size_of::<I>() as u64);
+    workspace
+        .live_room()
+        .is_none_or(|room| room >= bytes.saturating_add(RECORD_MARGIN))
 }
 
 /// Record, for every path in a direct position of `operand`, the nodes `left` binds its
@@ -136,11 +164,19 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
                     let nodes = if let Some((_, nodes)) = known {
                         nodes.clone()
                     } else {
-                        let nodes = column_nodes(left, column, &growth)?;
+                        let nodes = if room_for_record::<D::Id>(left.rows.len(), &growth) {
+                            column_nodes(left, column, &growth)?
+                        } else {
+                            None
+                        };
                         columns.push((column, nodes.clone()))?;
                         nodes
                     };
                     if let Some(nodes) = nodes {
+                        // A governed execution keeps its credit in its governor state.
+                        if ctx.governor_state().is_none() {
+                            ctx.endpoint_frames.credit_admitted(&growth)?;
+                        }
                         ctx.endpoint_frames.push_path(
                             BoundPath {
                                 path: std::ptr::from_ref(path) as usize,

@@ -269,6 +269,10 @@ pub(crate) enum OperandFrame<I> {
 pub(crate) struct EndpointFrames<I> {
     frames: Vec<OperandFrame<I>>,
     allocation: Option<crate::WorkspaceAllocation>,
+    /// The credit for the uncharged work of walks back from bound path ends in an
+    /// execution without a governor state, made with the first path record and shared by
+    /// every copy of these frames. A governed execution keeps it in its governor state.
+    credit: Option<crate::path::SharedCredit>,
 }
 
 impl<I> Default for EndpointFrames<I> {
@@ -276,6 +280,7 @@ impl<I> Default for EndpointFrames<I> {
         Self {
             frames: Vec::new(),
             allocation: None,
+            credit: None,
         }
     }
 }
@@ -302,6 +307,34 @@ impl<I: purrdf_core::ViewTermId> EndpointFrames<I> {
         workspace: &crate::WorkspaceCapability,
     ) -> Result<(), EvalError> {
         self.push_frame(OperandFrame::Path(path), workspace)
+    }
+
+    /// The execution's credit for uncharged path work, once a path record has made it.
+    pub(crate) fn credit(&self) -> Option<crate::path::SharedCredit> {
+        self.credit.clone()
+    }
+
+    /// The execution's credit, made now if no path record has made it yet.
+    pub(crate) fn credit_admitted(
+        &mut self,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<(), EvalError> {
+        if self.credit.is_none() {
+            self.credit = Some(SharedWorkspace::new_admitted(
+                crate::path::SpeculationCredit::default(),
+                workspace,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// No frames, and the credit of `parent`: for a function body, which evaluates as a
+    /// query of its own inside the same execution.
+    pub(crate) fn sharing_credit(parent: &Self) -> Self {
+        Self {
+            credit: parent.credit.clone(),
+            ..Self::default()
+        }
     }
 
     /// The path records, outermost first.
@@ -341,7 +374,7 @@ impl<I: purrdf_core::ViewTermId> EndpointFrames<I> {
         &self,
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, EvalError> {
-        let mut copy = Self::default();
+        let mut copy = Self::sharing_credit(self);
         workspace.reserve_vec(&mut copy.frames, &mut copy.allocation, self.len())?;
         // Variables and immutable endpoint arrays share their original controls.
         // Only this concrete metadata array is new; no scratch value is copied.

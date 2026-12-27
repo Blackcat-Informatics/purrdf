@@ -38,15 +38,22 @@ contract; this file covers cost.
   This covers a triple pattern, `VALUES`, `BIND` or a subquery before the path, `LATERAL`, and
   an inline table directly after it. Where the object is bound, and the subject is unbound or
   bound to more nodes than the object, the path first runs backward from the objects. That
-  walk can cost more than the forward one, so it is speculative: it charges an account of its
-  own, and gives way to the forward walk in the middle of a traversal, at no charge to the
-  query, once its edges exceed the fuel that remains or its machine steps, edges and
-  frontier entries pass an allowance. A walk that completes is kept only if its edges do not
-  outnumber the quads of the active graph. The allowance is an eighth of the dataset's quads, or
-  five times the quads for a single object, which is enough for one closure of a single
-  predicate over all of them; a closure over a longer path takes more steps for each edge.
-  The walk does not begin with more objects than the allowance. When it completes, its edges
-  are charged to the query in one charge. A path without repetition whose own row order
+  walk can cost more than the forward one, so it is speculative: it runs on a context and
+  storage of its own, enters every probe, machine step, edge and frontier entry in an
+  account of its own, and gives way to the forward walk in the middle of a traversal, at no
+  charge to the query, once its edges exceed the fuel that remains, its work passes an
+  allowance, or the live bytes it holds leave less room than twice their amount and 4,096
+  bytes. Its storage is released before the forward walk begins. A walk that completes is
+  kept only if its edges do not outnumber the quads of the active graph. The allowance is an
+  eighth of the dataset's quads, or five times the quads for a single object, which is
+  enough for one closure of a single predicate over all of them; a closure over a longer
+  path takes more steps for each edge. It is also at most what remains of the execution's
+  credit: an eighth of the dataset's quads plus the fuel charged so far, less the work of
+  walks given up and of graph counts, shared by every evaluation of the execution under
+  `GRAPH ?g`, `LATERAL`, `OPTIONAL`, forked workers and function bodies. The walk does not
+  begin when the lookups at its objects exceed the allowance, the fuel that remains or the
+  quads of the active graph. When it completes, its edges are charged to the query in one
+  charge. A path without repetition whose own row order
   reaches the result, as when an inline table after it binds both ends, is walked forward
   from several objects, because the backward walk would reorder the derivations of one
   subject. The rows and their order do not change
@@ -313,26 +320,41 @@ failure travels inline so reporting it needs no further allocation.
   `LOAD` redirect errors retain their header, status and resolution
   cause. Inspection borrows these fields without formatting a message.
 
-- A backward path walk that is given up charges no fuel, but its time is spent: up to its
-  allowance, in each evaluation of the path. `GRAPH ?g` and `LATERAL` evaluate a path once for
-  each graph or row, and each evaluation has its own allowance. A completed walk charges its
-  edges, which are no more than the quads of the active graph.
+- A backward path walk that is given up charges no fuel, but its time is spent. That time is
+  bounded for the whole execution, not for each evaluation: walks given up and graph counts
+  together spend at most an eighth of the dataset's quads plus the fuel the execution has
+  been charged, and no walk begins once that credit is spent. A governed execution keeps
+  the credit in its governor state; one without a governor makes it with its first record.
+  A completed walk charges its edges, which are no more than the quads of the active graph.
 - A bound endpoint is recorded while its path runs: the distinct nodes, which the walk
-  reads in place of the start set it would otherwise build, plus a fixed cost. With bound
-  subjects and a repeating path that cost is 232 live bytes on a 64-bit target, measured at
-  2,000 and at 20,000 bound subjects: 64 bytes of frame slot and 80 bytes of header of the
-  shared node set, and 88 bytes that are not attributed. The bound form can therefore need
-  that fixed amount more than the whole relation, and a live-byte ceiling within it of the
-  former peak refuses such a query; the excess does not grow with the data.
-- Each bound start is charged in every graph of the scope: two lookups, as subject and as
-  object, for a path that can take a zero-length step, and one probe for any other. Where
-  those charges would outnumber the quads of the active graph, or exceed the fuel that
-  remains, the evaluator reads the graph instead and charges each quad, as the walk over the
-  whole relation does. The quads of the active graph are counted without a charge, and
-  only up to the number compared with them: once for the bound starts, where the fuel
-  admits their charges, and once when a backward walk completes. Each count therefore reads
-  no more quads than the charges or edges it decides on, and it polls for cancellation
-  every 1,024 quads.
+  reads in place of the start set it would otherwise build. The record is collected with
+  its duplicates removed whenever the array is full, so it never holds an id for each row,
+  and it is copied to its exact size. It is taken only when the live-byte room holds three
+  times its rows' ids and 4,096 bytes; otherwise the path is evaluated over the whole
+  relation. A record taken is held from the census until the operand completes, and it
+  raises the peak of the query by at most 336 bytes plus 4 bytes for each distinct bound
+  node on a 64-bit target: 208 bytes of shared header and 128 of frame slot, and the nodes.
+  Where the record takes the place of the start set, the peak can fall below the former
+  one. A live-byte limit within the bound of the former peak can refuse a query that holds
+  a record. A path with no bound end holds no record and needs no more live bytes than
+  before. Measured peaks over the former peak, on x86_64 Linux with the gate's test
+  profile (`opt-level = 3`, debug assertions and overflow checks on):
+
+  | Query | n = 500 | n = 2,000 | n = 8,000 |
+  |---|---|---|---|
+  | No bound end | −40 | −40 | −40 |
+  | `n` bound starts | +184 | +40 | −536 |
+  | Cross product over `2 * isqrt(n)` bound objects | +472 | −40 | −40 |
+  | One bound object, walk back given up | +300 | +300 | +300 |
+- Each bound start is charged in every graph of the scope: at most two lookups, as subject
+  and as object, for a path that can take a zero-length step, and at most one probe for any
+  other. Where those charges would outnumber the quads of the active graph, or exceed the
+  fuel that remains, the evaluator reads the graph instead and charges each quad, as the walk
+  over the whole relation does. The quads of the active graph are counted only up to the
+  number compared with them: once for the bound starts, where the fuel admits their charges,
+  once before a backward walk begins, and once when it completes. Each count therefore
+  reads no more quads than the charges or edges it decides on, enters what it reads in the
+  execution's credit, and polls for cancellation every 1,024 quads.
 - Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
 - A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution
   alive until dropped or settled; lazy execution charges only the work it performs, so cost

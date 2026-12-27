@@ -898,16 +898,29 @@ fn a_stateful_filter_inside_lateral_sees_the_rows_of_the_whole_relation() {
     assert_eq!(differs, 0, "{differs} of 32 seeds gave other rows: {bound}");
 }
 
-/// A view that counts every quad the evaluator reads through a pattern lookup, so that
-/// work done without a charge shows.
+/// A view that counts every pattern lookup the evaluator makes and every quad it reads
+/// through one, so that work done without a charge shows.
 struct ReadCounting {
     inner: Arc<RdfDataset>,
     reads: AtomicUsize,
+    lookups: AtomicUsize,
 }
 
 impl ReadCounting {
+    fn new(inner: &Arc<RdfDataset>) -> Self {
+        Self {
+            inner: Arc::clone(inner),
+            reads: AtomicUsize::new(0),
+            lookups: AtomicUsize::new(0),
+        }
+    }
+
     fn count(&self) {
         self.reads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn look_up(&self) {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -935,6 +948,7 @@ impl DatasetView for ReadCounting {
         o: Option<TermId>,
         g: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ {
+        self.look_up();
         DatasetView::quads_for_pattern(&*self.inner, s, p, o, g).inspect(|_| self.count())
     }
 
@@ -968,6 +982,7 @@ impl DatasetView for ReadCounting {
         o: Option<TermId>,
         g: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ {
+        self.look_up();
         DatasetView::quads_for_pattern_with_plan(&*self.inner, plan, s, p, o, g)
             .inspect(|_| self.count())
     }
@@ -1016,10 +1031,7 @@ impl DatasetView for ReadCounting {
 
 /// The quads `query` reads and the fuel it is charged under a fuel limit of `limit`.
 fn reads_under_fuel(dataset: &Arc<RdfDataset>, query: &str, limit: u64) -> (usize, u64) {
-    let view = ReadCounting {
-        inner: Arc::clone(dataset),
-        reads: AtomicUsize::new(0),
-    };
+    let view = ReadCounting::new(dataset);
     let engine = NativeSparqlEngine::new();
     let prepared = engine.prepare_query(query, None).unwrap();
     let outcome = engine
@@ -1113,56 +1125,198 @@ fn choosing_how_to_find_bound_starts_reads_no_more_than_the_fuel_allows() {
     );
 }
 
-/// The live bytes of one bound-endpoint record beyond the start set it replaces: its frame
-/// slot and the header of the node set it shares with the walk. They do not grow with the
-/// data.
-const RECORD_BYTES: u64 = 256;
+/// The rows of `query` under a live-byte limit of `limit`, or `None` when the limit stops
+/// it.
+fn rows_in_bytes(dataset: &Arc<RdfDataset>, query: &str, limit: u64) -> Option<Vec<Vec<String>>> {
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine.prepare_query(query, None).unwrap();
+    let outcome = engine
+        .query_prepared_governed_view(
+            dataset.as_ref(),
+            &prepared,
+            &[],
+            &QueryOptions::EMPTY,
+            &QueryGovernors::METERED.with_max_live_bytes(limit),
+        )
+        .ok()?;
+    Some(rendered(&solutions(outcome.into_complete().ok()?).1))
+}
 
-/// The bound form completes within the live bytes the whole relation needs, plus one
-/// record, at every size of the data.
+/// A live-byte limit far above every case below.
+const ROOM: u64 = 1 << 34;
+
+/// The live bytes a record of bound nodes may add at the peak of a query: a fixed part,
+/// and a part for each distinct bound node.
+const RECORD_FIXED: u64 = 336;
+const RECORD_PER_NODE: u64 = 4;
+
+/// `n` edges of one chain.
+fn line(n: usize) -> Arc<RdfDataset> {
+    support::local_dataset((0..n).map(|i| (format!("n{i}"), "next", format!("n{}", i + 1))))
+}
+
+/// `2 * isqrt(n)` separate edges, whose cross product with itself has `4 * n` rows or
+/// nearly so over `2 * isqrt(n)` distinct objects.
+fn grid(n: usize) -> Arc<RdfDataset> {
+    support::local_dataset((0..2 * n.isqrt()).map(|i| (format!("a{i}"), "next", format!("b{i}"))))
+}
+
+/// `n` nodes of a chain that all lead to `end`: the predecessors of `end` close over each
+/// other, while only two nodes have a first edge for a forward walk to follow.
+fn converging(n: usize) -> Arc<RdfDataset> {
+    support::local_dataset(
+        (0..n)
+            .flat_map(|index| {
+                [
+                    (format!("n{index}"), "next", format!("n{}", index + 1)),
+                    (format!("n{index}"), "ends", "end".to_owned()),
+                ]
+            })
+            .chain([
+                ("u".to_owned(), "first", "v".to_owned()),
+                ("n0".to_owned(), "first", "n1".to_owned()),
+            ]),
+    )
+}
+
+// The least live-byte limits under which each query below completes on the evaluator
+// without bound path ends, for n = 500 and n = 2,000. Live bytes are charged by type
+// layout, so these hold on every 64-bit target and differ on a 32-bit one.
+
+/// `?s ex:absent+ ?x` over `line(n)`.
+const FORMER_NO_BOUND_END: [u64; 2] = [312_528, 1_234_792];
+/// `?s ex:next ?t . ?s ex:absent+ ?x` over `line(n)`: `n` bound starts.
+const FORMER_BOUND_START: [u64; 2] = [403_397, 1_579_101];
+/// `{ ?s ex:next ?t } { ?y ex:next ?z } ?x ex:absent+ ?z` over `grid(n)`: rows of a cross
+/// product over `2 * isqrt(n)` bound objects.
+const FORMER_CROSS_PRODUCT: [u64; 2] = [380_605, 1_408_485];
+/// `VALUES ?x { ex:end } ?s (ex:first/ex:next{0,1}/ex:ends)+ ?x` over `converging(n)`: one
+/// bound object, whose walk back is given up.
+const FORMER_WALK_GIVEN_UP: [u64; 2] = [629_738, 2_472_898];
+
+fn select(body: &str) -> String {
+    format!("{PREFIX}SELECT * WHERE {{ {body} }}")
+}
+
+/// A path that no join binds holds no record: it completes, with its rows, under the least
+/// live-byte limit it needed before bound ends were recorded.
+#[cfg(target_pointer_width = "64")]
 #[test]
-fn a_bound_end_needs_no_more_memory_than_the_whole_relation() {
-    for leaves in [2_000, 20_000] {
-        bound_memory_within_the_whole_relation(leaves);
+fn a_path_with_no_bound_end_completes_within_its_former_live_bytes() {
+    for (n, former) in [500_usize, 2_000].into_iter().zip(FORMER_NO_BOUND_END) {
+        let data = line(n);
+        let query = select("?s ex:absent+ ?x");
+        assert_eq!(
+            rows_in_bytes(&data, &query, former),
+            rows_in_bytes(&data, &query, ROOM),
+            "{n}: refused within {former} live bytes"
+        );
     }
 }
 
-fn bound_memory_within_the_whole_relation(leaves: usize) {
-    let star = support::local_dataset(
-        (0..leaves).map(|index| (format!("leaf{index}"), "next", "hub".to_owned())),
+/// A record of bound nodes costs at most [`RECORD_FIXED`] and [`RECORD_PER_NODE`] for each
+/// distinct bound node above the former peak of its query: a bound start, a cross product
+/// over few bound objects, and a walk back that is given up each complete, with their rows,
+/// under the former least limit and that much more. Below the former limit a query that
+/// holds a record is still refused.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_record_of_bound_nodes_costs_at_most_its_bound_above_the_former_live_bytes() {
+    for (index, n) in [500_usize, 2_000].into_iter().enumerate() {
+        let side = 2 * n.isqrt();
+        for (data, body, nodes, former) in [
+            (
+                line(n),
+                "?s ex:next ?t . ?s ex:absent+ ?x",
+                n,
+                FORMER_BOUND_START[index],
+            ),
+            (
+                grid(n),
+                "{ ?s ex:next ?t } { ?y ex:next ?z } ?x ex:absent+ ?z",
+                side,
+                FORMER_CROSS_PRODUCT[index],
+            ),
+            (
+                converging(n),
+                "VALUES ?x { ex:end } ?s (ex:first/ex:next{0,1}/ex:ends)+ ?x",
+                1,
+                FORMER_WALK_GIVEN_UP[index],
+            ),
+        ] {
+            let query = select(body);
+            let limit = former + RECORD_FIXED + RECORD_PER_NODE * nodes as u64;
+            let expected = rows_in_bytes(&data, &query, ROOM);
+            assert!(expected.is_some(), "{n}, {body}: refused with room");
+            assert_eq!(
+                rows_in_bytes(&data, &query, limit),
+                expected,
+                "{n}, {body}: refused within {limit} live bytes"
+            );
+        }
+    }
+    let query = select("VALUES ?x { ex:end } ?s (ex:first/ex:next{0,1}/ex:ends)+ ?x");
+    assert_eq!(
+        rows_in_bytes(&converging(500), &query, FORMER_WALK_GIVEN_UP[0] - 1),
+        None,
+        "completed below the former least limit"
     );
-    let run = |query: &str, limit: u64| {
+}
+
+/// Under `GRAPH ?g` a path is evaluated once for each graph. The walks back from its bound
+/// ends spend one credit for the whole execution, and a path whose ends outnumber the
+/// quads of a graph is not walked back in it, so the pattern lookups stay within twice
+/// the fuel the query is charged.
+#[test]
+fn walks_back_in_many_graphs_look_up_within_twice_the_fuel() {
+    let (ends, graphs) = (1_000, 400);
+    let mut builder = RdfDatasetBuilder::new();
+    let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+    let [kind, k, other, p] = ["kind", "k", "other", "p"].map(&mut node);
+    let mut quads = Vec::new();
+    for index in 0..ends {
+        let end = node(&format!("e{index}"));
+        quads.push((end, kind, k, None));
+        for value in 0..8 {
+            quads.push((end, other, node(&format!("v{value}")), None));
+        }
+    }
+    for graph in 0..graphs {
+        let [s, o, name] = ["s", "o", "g"].map(|stem| node(&format!("{stem}{graph}")));
+        quads.push((s, p, o, Some(name)));
+    }
+    for (s, p, o, g) in quads {
+        builder.push_quad(s, p, o, g).unwrap();
+    }
+    let dataset = builder.freeze().unwrap();
+    for (end, path) in [
+        ("?x", "!ex:q"),
+        ("?x", "ex:p+"),
+        ("?x", "ex:p*"),
+        ("?s", "ex:p+"),
+        ("?s", "ex:p*"),
+    ] {
+        let query = format!(
+            "{PREFIX}SELECT * WHERE {{ {end} ex:kind ex:k . GRAPH ?g {{ ?s {path} ?x }} }}"
+        );
+        let view = ReadCounting::new(&dataset);
         let engine = NativeSparqlEngine::new();
-        let prepared = engine.prepare_query(query, None).unwrap();
+        let prepared = engine.prepare_query(&query, None).unwrap();
         let outcome = engine
             .query_prepared_governed_view(
-                star.as_ref(),
+                &view,
                 &prepared,
                 &[],
                 &QueryOptions::EMPTY,
-                &QueryGovernors::METERED.with_max_live_bytes(limit),
+                &QueryGovernors::METERED,
             )
             .unwrap_or_else(|error| panic!("{query}\n{error}"));
-        let peak = outcome.evidence().consumed_in(ResourceDimension::LiveBytes);
-        (outcome.into_complete().is_ok(), peak)
-    };
-    for (driver, path) in [
-        ("?s ex:next ?t .", "ex:next+"),
-        ("?s ex:next ?t .", "!ex:q"),
-        ("VALUES ?x { ex:hub }", "!ex:q"),
-        ("VALUES ?x { ex:hub }", "ex:next+"),
-        ("VALUES ?x { ex:hub }", "(ex:next|!ex:q)"),
-    ] {
-        let query = |operand: &str| format!("{PREFIX}SELECT ?s ?x WHERE {{ {driver} {operand} }}");
-        let bound = query(&format!("?s {path} ?x"));
-        let whole = query(&format!("{{ SELECT ?s ?x WHERE {{ ?s {path} ?x }} }}"));
-        let (completed, whole_peak) = run(&whole, 1 << 34);
-        assert!(completed, "{whole}");
-        let limit = whole_peak + RECORD_BYTES;
-        let (completed, bound_peak) = run(&bound, limit);
+        let fuel = outcome.evidence().consumed_in(ResourceDimension::Fuel);
+        assert!(outcome.into_complete().is_ok(), "{query}");
+        let lookups = view.lookups.load(Ordering::Relaxed) as u64;
         assert!(
-            completed,
-            "{leaves}, {bound}: refused within {limit} live bytes, needs {bound_peak}"
+            lookups <= 2 * fuel,
+            "{end} {path}: {lookups} lookups for {fuel} fuel"
         );
     }
 }

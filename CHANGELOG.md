@@ -60,23 +60,28 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   the dataset. The same holds for a start or end bound by `VALUES`, `BIND`, a subquery or
   `LATERAL`, and for a path in an `OPTIONAL` or `MINUS`. Rows and their order are unchanged. A
   query charges less fuel where an endpoint is selective, and the new work is charged no
-  more than the read of the active graph it replaces. Each bound start is charged: two
-  lookups in each graph for a path that can take a zero-length step, one probe in each graph
-  for any other. Where those charges would outnumber the quads of the active graph or
-  exceed the fuel that remains, the graph is read instead, as before. Counting the graph
-  for that comparison is not charged and reads no more quads than the charges it is
-  compared with. Where ends are bound, the path may first be walked back from them. That
-  walk charges an account of its own. It is given up, and charges the query nothing, once
-  its edges exceed the fuel that remains or its work passes an eighth of the dataset's
-  quads, or five times the quads for a single end. A walk that completes is kept only if
-  its edges do not outnumber the quads of the active graph, and the query is then charged
-  its edges in one charge. Every step of a path, and the read of the active graph, now
-  ends at the first charge the fuel refuses; before, it went on reading the rest of the
-  node's quads, or of the graph, without charging them. `GRAPH ?g` and `LATERAL` evaluate a
-  path once for each graph or row, and each evaluation has its own allowance. A record of
-  bound subjects held while a repeating path runs costs 232 live bytes more than the whole
-  relation on a 64-bit target, whatever the size of the data, so a live-byte ceiling
-  within that amount of the former peak refuses such a query.
+  more than the read of the active graph it replaces. Each bound start is charged at most
+  two lookups in each graph for a path that can take a zero-length step, and at most one
+  probe in each graph for any other. Where those charges would outnumber the quads of the
+  active graph or exceed the fuel that remains, the graph is read instead, as before.
+  Counting the graph for that comparison reads no more quads than the charges it is
+  compared with. Where ends are bound, the path may first be walked back from them, on
+  storage of its own that is released before the forward walk begins. That walk charges
+  the query nothing unless it is kept, and it is given up once its edges exceed the fuel
+  that remains, its work passes its allowance, or the live bytes it holds leave too little
+  room under the live-byte limit. A walk that completes is kept only if its edges do not
+  outnumber the quads of the active graph, and the query is then charged its edges in one
+  charge. The work no charge covers, walks given up and graph counts, is bounded for the
+  whole execution, across `GRAPH ?g`, `LATERAL`, forked workers and function bodies: an
+  eighth of the dataset's quads plus the fuel charged so far. Every step of a path, and the
+  read of the active graph, now ends at the quad whose charge the fuel refuses; before, it
+  went on reading the rest of the node's quads, or of the graph, without charging them. The
+  nodes recorded for a bound end are optional: without room under the live-byte limit for
+  three times their rows' ids and 4,096 bytes, the path is evaluated over the whole
+  relation. A record taken is held while the path runs, and it raises the peak of the
+  query by at most 336 bytes plus 4 bytes for each distinct bound node on a 64-bit target,
+  so a live-byte limit within that amount of the former peak can refuse such a query. A
+  path with no bound end needs no more live bytes than before.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,
