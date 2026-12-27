@@ -37,7 +37,7 @@ pin = "Makefile|MDBOOK_I18N_HELPERS_VERSION := "
 key = "wasm-bindgen-cli"
 ecosystem = "crates.io"
 package = "wasm-bindgen-cli"
-version = "0.2.130"
+version = "0.2.131"
 pin = "Cargo.toml|wasm-bindgen = \"="
 
 [[tool]]

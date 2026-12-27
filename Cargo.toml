@@ -82,7 +82,7 @@ homepage = "https://blackcatinformatics.ca/purrdf/"
 # Where a use site needs default features OFF, they are disabled HERE and
 # re-enabled per crate with `default-features = true` where required.
 [workspace.dependencies]
-capnp = "0.28.6"
+capnp = "0.28.8"
 purrdf-model-derive = { path = "crates/model-derive", version = "5.1.4" }
 purrdf-toml = { path = "crates/toml", version = "5.1.4" }
 purrdf-yaml = { path = "crates/yaml", version = "5.1.4" }
@@ -173,8 +173,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 # the library version byte-for-byte or it refuses to run. `make wasm-pkg`, the
 # wasm32 test runner (scripts/wasm-test-runner.sh, which reads this line and
 # refuses any other CLI version) and the CI Node lane use
-# `wasm-bindgen-cli@0.2.130` to match this.
-wasm-bindgen = "=0.2.130"
+# `wasm-bindgen-cli@0.2.131` to match this.
+wasm-bindgen = "=0.2.131"
 # Encoding support for the private host linker. Native byte-preserving reads
 # and the existing Binaryen validator avoid wasmparser and its banned closure.
 wasm-encoder = { version = "0.263", default-features = false }
