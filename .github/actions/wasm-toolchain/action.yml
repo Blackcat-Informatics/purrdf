@@ -10,7 +10,8 @@ description: >-
   prebuilt release archives — no per-PR source builds — so CI and the npm
   release never drift. The wasm-bindgen release is read from the name of the
   recorded archive, which `helper-census --workflow-security` holds to the
-  release in Cargo.lock; binaryen's is read from the Makefile. Requires a prior Rust toolchain install that already contains the
+  release in Cargo.lock; binaryen's is read from the Makefile. Requires a
+  prior Rust toolchain install that already contains the
   wasm32-unknown-unknown standard library, and a checked-out repo.
 runs:
   using: composite
@@ -19,15 +20,6 @@ runs:
       uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       with:
         key: wasm-toolchain
-
-    - name: Read the Binaryen pin (single source of truth)
-      id: pins
-      shell: bash
-      run: |
-        set -euo pipefail
-        bn="$(grep -oP '^BINARYEN_VERSION := \K[0-9]+' Makefile)"
-        test -n "$bn" || { echo "could not read BINARYEN_VERSION from Makefile"; exit 1; }
-        echo "binaryen=$bn" >> "$GITHUB_OUTPUT"
 
     - name: Install wasm-bindgen-cli (prebuilt, the release Cargo.lock holds)
       shell: bash

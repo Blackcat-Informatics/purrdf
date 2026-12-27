@@ -49,7 +49,7 @@ if ! command -v wasm-bindgen >/dev/null 2>&1; then
 	if [ -n "${CI:-}" ]; then
 		fail "the wasm-bindgen CLI is absent in CI"
 	fi
-	echo "SKIP: the wasm-bindgen CLI is not on PATH — install wasm-bindgen-cli $(cargo run -q --locked -p helper-census -- --wasm-bindgen-release) to enable ('make doctor')"
+	echo "SKIP: the wasm-bindgen CLI is not on PATH — install wasm-bindgen-cli $(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo run -q --locked -p helper-census -- --wasm-bindgen-release) to enable ('make doctor')"
 	exit 0
 fi
 

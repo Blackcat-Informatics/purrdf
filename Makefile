@@ -95,7 +95,7 @@ metadata: ## Regenerate + verify workspace metadata and generated artifacts.
 SHARED_JOB_HOMES := docs/SHARED-JOB-HOMES.md
 # Prints the wasm-bindgen release Cargo.lock holds; with `--check OUTPUT`, fails
 # unless that `wasm-bindgen --version` output names it.
-WASM_BINDGEN_RELEASE = cargo run -q --locked -p helper-census -- --wasm-bindgen-release
+WASM_BINDGEN_RELEASE = env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo run -q --locked -p helper-census -- --wasm-bindgen-release
 
 .PHONY: write-shared-job-homes check-shared-job-homes
 write-shared-job-homes: ## Regenerate the reference from the shared-job ledger.

@@ -8,7 +8,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
 command -v node >/dev/null
 command -v wasm-bindgen >/dev/null
-cargo run -q --locked -p helper-census -- \
+env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+    cargo run -q --locked -p helper-census -- \
     --root "$root" --wasm-bindgen-release --check "$(wasm-bindgen --version)" >/dev/null
 scratch="$(mktemp -d "$root/target/identity-transport.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT

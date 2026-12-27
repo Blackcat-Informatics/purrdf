@@ -5,7 +5,7 @@
 //!
 //! The `wasm-bindgen` command and the library linked into a module must be the
 //! same release. The workspace requirement is a lower bound, so the lock names
-//! the release, and every script, workflow and ledger check asks here:
+//! the release. Local scripts, make targets and the ledger check ask here:
 //!
 //! ```text
 //! helper-census [--root DIR] --wasm-bindgen-release [--check "$(wasm-bindgen --version)"]
@@ -13,6 +13,13 @@
 //!
 //! The command prints the locked release. With `--check` it also fails unless
 //! the given `wasm-bindgen --version` output names that release.
+//!
+//! The hosted toolchain action builds nothing before it installs the command,
+//! so it holds the name and digest of one release archive and reads the release
+//! from that name. `helper-census --workflow-security` holds the recorded name
+//! to the lock through [`check_archive_record`]. A change of the locked release
+//! therefore also changes the archive name and digest in the action and in
+//! `.github/release-downloads.tsv`.
 
 use std::path::{Path, PathBuf};
 
@@ -82,15 +89,22 @@ pub(crate) fn check_command(output: &str, release: &str) -> Result<(), String> {
     }
 }
 
+/// The platform part of the archive name the hosted toolchain action installs.
+/// The action reads the release as the text between the package and this part.
+const ARCHIVE_PLATFORM: &str = "-x86_64-unknown-linux-musl.tar.gz";
+
 /// Refuse a release-download record whose archive is not of the release that
 /// the `Cargo.lock` text `lock` holds: the record's digest is of that archive.
+///
+/// The name is the package, the release and the platform part and nothing
+/// else, so a pre-release of the locked release is another release.
 pub(crate) fn check_archive_record(selector: &str, lock: &str) -> Result<(), String> {
     let release = locked_release(lock, PACKAGE)?;
     if selector
         .strip_prefix(PACKAGE)
         .and_then(|rest| rest.strip_prefix('-'))
         .and_then(|rest| rest.strip_prefix(release.as_str()))
-        .is_some_and(|rest| rest.starts_with('-'))
+        == Some(ARCHIVE_PLATFORM)
     {
         Ok(())
     } else {
@@ -196,6 +210,7 @@ mod tests {
         for stale in [
             "wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz",
             "wasm-bindgen-0.2.1310-x86_64-unknown-linux-musl.tar.gz",
+            "wasm-bindgen-0.2.131-beta.1-x86_64-unknown-linux-musl.tar.gz",
             "${base}.tar.gz",
         ] {
             check_archive_record(stale, &held).expect_err(stale);

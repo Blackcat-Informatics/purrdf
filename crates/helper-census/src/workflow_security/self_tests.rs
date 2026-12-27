@@ -1365,7 +1365,7 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         ),
     ];
     let bindgen = |release: &str| {
-        let archive = format!("wasm-bindgen-{release}-x86_64.tar.gz");
+        let archive = format!("wasm-bindgen-{release}-x86_64-unknown-linux-musl.tar.gz");
         inventory_fixture_findings(
             &format!(
                 "wasm-bindgen-cli\twasm-bindgen-cli\taction.yml\t{archive}\tsha256\t{DIGEST}\n"

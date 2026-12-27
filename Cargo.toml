@@ -166,8 +166,12 @@ pyo3 = { version = "0.30", features = ["abi3-py313", "extension-module"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 # A lower bound, so a consumer of a published crate can hold a newer release.
 # The `wasm-bindgen` CLI that generates the JS bindings must be the release of
-# the library linked into the module, which is the one Cargo.lock holds: every
-# script and workflow reads it with `helper-census --wasm-bindgen-release`.
+# the library linked into the module, which is the one Cargo.lock holds. Local
+# scripts and make targets read it with `helper-census --wasm-bindgen-release`.
+# The hosted toolchain action holds the name and digest of that release's
+# archive, in `.github/actions/wasm-toolchain/action.yml` and
+# `.github/release-downloads.tsv`; move both with the lock.
+# `helper-census --workflow-security` refuses a name of another release.
 wasm-bindgen = "0.2.131"
 # Encoding support for the private host linker. Native byte-preserving reads
 # and the existing Binaryen validator avoid wasmparser and its banned closure.

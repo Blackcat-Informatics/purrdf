@@ -308,8 +308,8 @@ cargo run -q --locked -p helper-census -- --wasm-bindgen-release
 ```
 
 The root `Cargo.toml` requirement is a lower bound. A change to the locked
-release also records that release's archive name and SHA-256 in
-`.github/actions/wasm-toolchain/action.yml` and the archive name in
+release also records that release's archive name and SHA-256 in both
+`.github/actions/wasm-toolchain/action.yml` and
 `.github/release-downloads.tsv`; `helper-census --workflow-security` refuses an
 archive of another release. The action reads the release from that archive name
 and builds nothing to learn it.
