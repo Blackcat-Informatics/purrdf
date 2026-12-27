@@ -32,12 +32,15 @@
 //!   data probes, while the enumeration of A is untouched on the same fixture.
 //! * **F — page touches.** Over a counting page provider, `GRAPH ?g { ... }` pulls
 //!   exactly the pages that own a named graph, and no others.
+//! * **G — `FROM`.** The default graph `FROM` and `USING` build holds the reifiers and
+//!   annotations of the graphs they name, each merged row once, on every BGP route.
 
 mod support;
 
 use purrdf_core::term_fixture::intern_value;
 use support::iri;
 use support::solutions;
+use support::statement_claims::candidate_quads;
 
 use purrdf_core::TermBox;
 use std::sync::Arc;
@@ -46,9 +49,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use purrdf_core::{
     CountingDemandProvider, DatasetView, GraphMatch, InMemoryPageProvider, PageId, PageProvider,
     PagedDataset, QuadIds, QuadProbePlan, RdfDataset, RdfDatasetBuilder, RdfStoreCapabilities,
-    TermId, TermValue,
+    SparqlEngine, SparqlRequest, TermId, TermValue,
 };
-use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
+use purrdf_sparql_eval::{
+    GovernedOutcome, NativeSparqlEngine, QueryGovernors, QueryOptions, SolutionTerm,
+};
 
 // ── shared fixture helpers ─────────────────────────────────────────────────────
 
@@ -959,4 +964,356 @@ fn retaining_a_declared_empty_graph_keeps_it_bound_by_graph_var() {
         !side_only.contains(&iri("gempty1")),
         "a graph whose only page was evicted is gone: retention is not 'keep everything'"
     );
+}
+
+// ── G — `FROM`: the merged default graph carries the statement layer ────────────
+
+/// `<<( ex:a ex:p ex:{object} )>>`.
+fn claim(object: &str) -> TermValue {
+    TermValue::Triple {
+        s: TermBox::new(iri("a")),
+        p: TermBox::new(iri("p")),
+        o: TermBox::new(iri(object)),
+    }
+}
+
+fn integer(value: &str) -> TermValue {
+    TermValue::typed_literal(value, purrdf_xsd::datatype::XSD_INTEGER)
+}
+
+/// One graph a page. `g1` and `g2` both assert `a p o1`, reify it as `r` and annotate
+/// `r since 2020`; `r by` differs between them, and only `g2` reifies `a p o2` as `r2`.
+/// `plain` asserts one triple and holds no reifier. The default graph has a reifier and
+/// an annotation of its own.
+fn claimed_graph_pages() -> Vec<Fixture> {
+    let claimed = |graph: &str, author: &str| {
+        let g = || Some(iri(graph));
+        Fixture {
+            quads: vec![(iri("a"), iri("p"), iri("o1"), g())],
+            reifiers: vec![(iri("r"), claim("o1"), g())],
+            annotations: vec![
+                (iri("r"), iri("since"), integer("2020"), g()),
+                (iri("r"), iri("by"), iri(author), g()),
+            ],
+            ..Fixture::default()
+        }
+    };
+    let mut second = claimed("g2", "bob");
+    second
+        .reifiers
+        .push((iri("r2"), claim("o2"), Some(iri("g2"))));
+    vec![
+        claimed("g1", "alice"),
+        Fixture {
+            quads: vec![(iri("a"), iri("p"), iri("o3"), Some(iri("plain")))],
+            ..Fixture::default()
+        },
+        second,
+        Fixture {
+            quads: vec![(iri("a"), iri("p"), iri("o4"), None)],
+            reifiers: vec![(iri("rd"), claim("o4"), None)],
+            annotations: vec![(iri("rd"), iri("since"), integer("1999"), None)],
+            ..Fixture::default()
+        },
+    ]
+}
+
+/// The rows `query` gives over [`claimed_graph_pages`] with the `ex:` and `rdf:` prefixes,
+/// equal on both backends, every cell bound.
+fn claimed_rows(query: &str) -> Vec<Vec<TermValue>> {
+    rows_agreeing_across_backends(&claimed_graph_pages(), &prefixed(query))
+        .1
+        .into_iter()
+        .map(|row| row.into_iter().map(|cell| cell.expect("bound")).collect())
+        .collect()
+}
+
+const NO_ROWS: [Vec<TermValue>; 0] = [];
+
+fn prefixed(query: &str) -> String {
+    format!("PREFIX ex: <{EX}> PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> {query}")
+}
+
+/// `FROM <g>` gives the triples of `g`, its `rdf:reifies` rows and its annotations, and
+/// nothing of the store's own default graph.
+#[test]
+fn from_one_graph_reads_its_reifiers_and_annotations() {
+    assert_eq!(
+        claimed_rows("SELECT * FROM ex:g1 { ex:a ex:p ?o }"),
+        [[iri("o1")]]
+    );
+    assert_eq!(
+        claimed_rows("SELECT ?r ?t FROM ex:g1 { ?r rdf:reifies ?t }"),
+        [[iri("r"), claim("o1")]]
+    );
+    assert_eq!(
+        claimed_rows("SELECT * FROM ex:g1 { ex:r ex:since ?o }"),
+        [[integer("2020")]]
+    );
+    // The two joined, the reifier found through a component of the reified triple.
+    assert_eq!(
+        claimed_rows(
+            "SELECT ?r ?who FROM ex:g1 { ?r rdf:reifies <<( ex:a ex:p ?o )>> . ?r ex:by ?who }"
+        ),
+        [[iri("r"), iri("alice")]]
+    );
+}
+
+/// The merge of several graphs holds a statement-layer row once however many of them
+/// state it, and keeps the rows only one of them states. A graph without a reifier adds
+/// its triples and hides nothing of the graphs around it.
+#[test]
+fn from_several_graphs_merges_their_statement_rows_once() {
+    const FROM: &str = "FROM ex:g1 FROM ex:plain FROM ex:g2";
+    assert_eq!(
+        claimed_rows(&format!("SELECT ?o {FROM} {{ ex:a ex:p ?o }} ORDER BY ?o")),
+        [[iri("o1")], [iri("o3")]]
+    );
+    assert_eq!(
+        claimed_rows(&format!(
+            "SELECT ?r ?t {FROM} {{ ?r rdf:reifies ?t }} ORDER BY ?r"
+        )),
+        [[iri("r"), claim("o1")], [iri("r2"), claim("o2")]]
+    );
+    assert_eq!(
+        claimed_rows(&format!("SELECT ?o {FROM} {{ ex:r ex:since ?o }}")),
+        [[integer("2020")]]
+    );
+    assert_eq!(
+        claimed_rows(&format!("SELECT ?o {FROM} {{ ex:r ex:by ?o }} ORDER BY ?o")),
+        [[iri("alice")], [iri("bob")]]
+    );
+    // Two triples, two reifier rows, one shared and two single annotations.
+    assert_eq!(
+        claimed_rows(&format!("SELECT (COUNT(*) AS ?n) {FROM} {{ ?s ?p ?o }}")),
+        [[integer("7")]]
+    );
+    // A correlated EXISTS reads the same merged graph.
+    assert_eq!(
+        claimed_rows(&format!(
+            "SELECT ?r {FROM} {{ ?r rdf:reifies ?t FILTER NOT EXISTS {{ ?r ex:by ex:bob }} }}"
+        )),
+        [[iri("r2")]]
+    );
+    assert_eq!(
+        claimed_rows("SELECT ?r FROM ex:plain { ?r rdf:reifies ?t }"),
+        NO_ROWS
+    );
+}
+
+/// `FROM NAMED` leaves the default graph empty and gives `GRAPH` each listed graph's own
+/// statement rows, unmerged; without a clause the store's default graph answers.
+#[test]
+fn statement_rows_outside_a_from_merge_stay_with_their_graph() {
+    assert_eq!(
+        claimed_rows("SELECT ?r { ?r rdf:reifies ?t }"),
+        [[iri("rd")]]
+    );
+    assert_eq!(
+        claimed_rows("SELECT ?g ?r { GRAPH ?g { ?r rdf:reifies ?t } } ORDER BY ?g ?r"),
+        [
+            [iri("g1"), iri("r")],
+            [iri("g2"), iri("r")],
+            [iri("g2"), iri("r2")]
+        ]
+    );
+    assert_eq!(
+        claimed_rows("SELECT ?g ?r FROM NAMED ex:g1 { GRAPH ?g { ?r rdf:reifies ?t } }"),
+        [[iri("g1"), iri("r")]]
+    );
+    assert_eq!(
+        claimed_rows("SELECT ?r FROM NAMED ex:g1 { ?r rdf:reifies ?t }"),
+        NO_ROWS
+    );
+}
+
+/// The pull cursor opens its sources one by one; over a merge it returns the rows the
+/// buffered evaluation returns, in the same order.
+#[test]
+fn a_select_cursor_over_a_from_merge_delivers_the_statement_rows() {
+    let data = build(&Fixture::merged(&claimed_graph_pages()));
+    let engine = NativeSparqlEngine::new();
+    let query = engine
+        .prepare_query(
+            &prefixed("SELECT ?s ?p ?o FROM ex:g1 FROM ex:g2 { ?s ?p ?o }"),
+            None,
+        )
+        .expect("prepare");
+    let (_, buffered) = solutions(
+        engine
+            .query_prepared(&data, &query, &[], &QueryOptions::EMPTY)
+            .expect("buffered"),
+    );
+    assert_eq!(buffered.len(), 6);
+    let mut cursor = engine
+        .open_select_cursor(&*data, &query, &[], &QueryOptions::EMPTY)
+        .expect("cursor");
+    for expected in &buffered {
+        let row = cursor.next_row().expect("row").expect("a row remains");
+        let cells: Vec<_> = row
+            .cells()
+            .iter()
+            .map(|cell| match cell {
+                Some(SolutionTerm::Existing(id)) => {
+                    Some(data.term_value(*id).expect("stored term"))
+                }
+                other => panic!("a stored term, not {other:?}"),
+            })
+            .collect();
+        assert_eq!(&cells, expected);
+    }
+    assert!(cursor.next_row().expect("end").is_none());
+}
+
+/// The ordered-window access reads its candidates once, ahead of the join. Over a merge
+/// they include the annotation rows of every graph, a repeated row once.
+#[test]
+fn an_ordered_window_over_a_from_merge_reads_annotations() {
+    let annotated = |graph: &str, members: [(&str, &str); 2]| Fixture {
+        annotations: members
+            .iter()
+            .flat_map(|&(reifier, position)| {
+                [
+                    (iri(reifier), iri("seq"), iri("s"), Some(iri(graph))),
+                    (
+                        iri(reifier),
+                        iri("pos"),
+                        integer(position),
+                        Some(iri(graph)),
+                    ),
+                ]
+            })
+            .collect(),
+        reifiers: members
+            .iter()
+            .map(|&(reifier, _)| (iri(reifier), claim("o1"), Some(iri(graph))))
+            .collect(),
+        ..Fixture::default()
+    };
+    let data = build(&Fixture::merged(&[
+        annotated("g1", [("w1", "1"), ("w2", "2")]),
+        annotated("g2", [("w2", "2"), ("w3", "3")]),
+    ]));
+    let query = prefixed(
+        "SELECT ?a ?b FROM ex:g1 FROM ex:g2 {
+           ?a ex:seq ?s ; ex:pos ?i . ?b ex:seq ?s ; ex:pos ?j . FILTER(ABS(?j - ?i) <= 1)
+         } ORDER BY ?a ?b",
+    );
+    let engine = NativeSparqlEngine::new();
+    let explained = engine.explain_query(&data, &query, None).expect("explain");
+    assert!(
+        explained
+            .shapes()
+            .iter()
+            .any(|shape| shape.operator == Some("ordered-window")),
+        "the query must take the route under test"
+    );
+    let (_, rows) = solutions(
+        engine
+            .query(
+                &data,
+                SparqlRequest {
+                    query: &query,
+                    base_iri: None,
+                    substitutions: &[],
+                },
+            )
+            .expect("window query"),
+    );
+    let pairs: Vec<_> = [
+        ("w1", "w1"),
+        ("w1", "w2"),
+        ("w2", "w1"),
+        ("w2", "w2"),
+        ("w2", "w3"),
+        ("w3", "w2"),
+        ("w3", "w3"),
+    ]
+    .iter()
+    .map(|&(a, b)| vec![Some(iri(a)), Some(iri(b))])
+    .collect();
+    assert_eq!(rows, pairs);
+}
+
+/// A statement row read through `FROM` costs what the same row costs through `GRAPH`, one
+/// candidate each, and a merge pays for the row in every graph that states it.
+#[test]
+fn statement_rows_of_a_from_merge_are_charged_as_candidates() {
+    let data = build(&Fixture::merged(&claimed_graph_pages()));
+    let engine = NativeSparqlEngine::new();
+    let charged = |query: &str| {
+        candidate_quads(
+            &engine
+                .explain_query(&data, &prefixed(query), None)
+                .expect("explain"),
+        )
+    };
+    let single = charged("SELECT ?r { GRAPH ex:g2 { ?r rdf:reifies ?t } }");
+    assert_eq!(single, 2);
+    assert_eq!(
+        charged("SELECT ?r FROM ex:g2 { ?r rdf:reifies ?t }"),
+        single
+    );
+    assert_eq!(
+        charged("SELECT ?r FROM ex:g1 FROM ex:g2 { ?r rdf:reifies ?t }"),
+        3
+    );
+
+    let merged = prefixed("SELECT ?r FROM ex:g1 FROM ex:g2 { ?r rdf:reifies ?t }");
+    let governed = |fuel| {
+        engine
+            .query_governed(
+                &data,
+                SparqlRequest {
+                    query: &merged,
+                    base_iri: None,
+                    substitutions: &[],
+                },
+                &QueryOptions::EMPTY,
+                &QueryGovernors::UNBOUNDED.with_fuel(fuel),
+            )
+            .expect("governed run")
+    };
+    assert!(!matches!(governed(1), GovernedOutcome::Complete { .. }));
+    assert!(matches!(governed(128), GovernedOutcome::Complete { .. }));
+}
+
+/// `USING <g>` and `WITH <g>` build the `WHERE` default graph as `FROM <g>` does, so an
+/// update sees the reifiers of the graphs it names.
+#[test]
+fn an_update_where_scoped_by_using_or_with_reads_the_statement_layer() {
+    let engine = NativeSparqlEngine::new();
+    for update in [
+        "INSERT { GRAPH ex:out { ?r ex:seen ?when } } USING ex:g1 USING ex:g2 \
+         WHERE { ?r rdf:reifies ?t . ?r ex:since ?when }",
+        "WITH ex:g1 INSERT { GRAPH ex:out { ?r ex:seen ?when } } \
+         WHERE { ?r rdf:reifies ?t . ?r ex:since ?when }",
+    ] {
+        let mut data = build(&Fixture::merged(&claimed_graph_pages()));
+        let text = prefixed(update);
+        engine
+            .update_with_options(
+                &mut data,
+                SparqlRequest {
+                    query: &text,
+                    base_iri: None,
+                    substitutions: &[],
+                },
+                &QueryOptions::EMPTY,
+            )
+            .expect("update");
+        let (_, rows) = solutions(
+            engine
+                .query(
+                    &data,
+                    SparqlRequest {
+                        query: &prefixed("SELECT ?r ?o { GRAPH ex:out { ?r ex:seen ?o } }"),
+                        base_iri: None,
+                        substitutions: &[],
+                    },
+                )
+                .expect("read back"),
+        );
+        assert_eq!(rows, [[Some(iri("r")), Some(integer("2020"))]], "{update}");
+    }
 }

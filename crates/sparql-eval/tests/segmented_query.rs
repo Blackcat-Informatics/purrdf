@@ -102,33 +102,46 @@ fn values_seeded_reifiers_keep_their_named_graph_annotations() {
     let mut stack = SegmentedStack::default();
     stack.publish(vec![layer], limits).unwrap();
     let snapshot = stack.snapshot().unwrap();
-    let view = snapshot.query(limits).unwrap();
-    let result = NativeSparqlEngine::new()
-        .query_fallible_view(
-            &view,
-            SparqlRequest {
-                query: "SELECT ?r ?note WHERE {
-                VALUES ?s { <urn:probe:selected> }
-                GRAPH <urn:probe:graph> {
-                    ?r <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>
+    // The graph is read under `GRAPH`, and as the default graph `FROM` builds from it.
+    let claims = "?r <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>
                         <<( ?s <urn:probe:predicate> ?o )>> .
                     ?r <urn:probe:note> ?note .
-                    FILTER (?note = <urn:probe:keep>)
-                }
-            }",
-                base_iri: None,
-                substitutions: &[],
-            },
-            &QueryOptions::EMPTY,
-        )
-        .unwrap();
-    assert_eq!(
-        support::solutions(result.result),
-        (
-            vec!["r".to_owned(), "note".to_owned()],
-            vec![vec![Some(terms[4].clone()), Some(terms[7].clone())]]
-        )
-    );
+                    FILTER (?note = <urn:probe:keep>)";
+    for query in [
+        format!(
+            "SELECT ?r ?note WHERE {{
+                VALUES ?s {{ <urn:probe:selected> }}
+                GRAPH <urn:probe:graph> {{ {claims} }}
+            }}"
+        ),
+        format!(
+            "SELECT ?r ?note FROM <urn:probe:graph> WHERE {{
+                VALUES ?s {{ <urn:probe:selected> }}
+                {claims}
+            }}"
+        ),
+    ] {
+        let view = snapshot.query(limits).unwrap();
+        let result = NativeSparqlEngine::new()
+            .query_fallible_view(
+                &view,
+                SparqlRequest {
+                    query: &query,
+                    base_iri: None,
+                    substitutions: &[],
+                },
+                &QueryOptions::EMPTY,
+            )
+            .unwrap();
+        assert_eq!(
+            support::solutions(result.result),
+            (
+                vec!["r".to_owned(), "note".to_owned()],
+                vec![vec![Some(terms[4].clone()), Some(terms[7].clone())]]
+            ),
+            "{query}"
+        );
+    }
 }
 
 #[test]

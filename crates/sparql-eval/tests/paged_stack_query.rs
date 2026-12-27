@@ -482,14 +482,29 @@ fn typed_rdf_values_and_graph_scoped_retractions_match_explicit_eager_tables() {
         "SELECT ?o WHERE { GRAPH ex:g { ex:r ex:note ?o } }",
         "SELECT ?o WHERE { GRAPH ex:g { ex:r <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> ?o } }",
         "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH ex:g { ?s ?p ?o } }",
+        "SELECT ?s ?p ?o FROM ex:g WHERE { ?s ?p ?o } ORDER BY ?p ?s ?o",
+        // One graph annotates `ex:r` with this value, the other asserts the same triple.
+        "SELECT ?o FROM ex:g FROM ex:elsewhere WHERE { ex:r ex:note ?o }",
     ];
     matrix(&before, &expected, &queries);
-    let (_, rows) = solutions(NativeSparqlEngine::new().query_fallible_view(&before.query_view(PagedQueryLimits::UNBOUNDED), request("SELECT ?o WHERE { GRAPH <http://example.org/g> { <http://example.org/r> <http://example.org/note> ?o } }"), &QueryOptions::EMPTY).unwrap().result);
-    assert_eq!(
-        rows,
-        vec![vec![Some(note.o.clone())]],
-        "directional value is published intact"
-    );
+    for query in [
+        "SELECT ?o WHERE { GRAPH ex:g { ex:r ex:note ?o } }",
+        "SELECT ?o FROM ex:g WHERE { ex:r ex:note ?o }",
+    ] {
+        let text = format!("PREFIX ex: <http://example.org/> {query}");
+        let view = before.query_view(PagedQueryLimits::UNBOUNDED);
+        let (_, rows) = solutions(
+            NativeSparqlEngine::new()
+                .query_fallible_view(&view, request(&text), &QueryOptions::EMPTY)
+                .unwrap()
+                .result,
+        );
+        assert_eq!(
+            rows,
+            vec![vec![Some(note.o.clone())]],
+            "directional value is published intact: {query}"
+        );
+    }
     stack.remove(&declaration).unwrap();
     stack
         .seal_head(
