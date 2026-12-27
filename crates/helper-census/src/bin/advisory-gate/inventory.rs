@@ -5,6 +5,7 @@
 //! that exact state.
 
 use crate::toml::{self, Value};
+use crate::wasm_bindgen_release;
 use purrdf_hash::{hex, sha2::Sha256};
 use purrdf_lex::json::Value as Json;
 use std::collections::BTreeSet;
@@ -247,7 +248,8 @@ pub(crate) fn required_locks(root: &Path) -> Result<Vec<Lock>, String> {
     Ok(found)
 }
 
-/// The tool inventory read from its ledger, checked against the release downloads.
+/// The tool inventory read from its ledger, checked against the release downloads. A tool with
+/// `locked` takes its version from the release of that package in `root`'s `Cargo.lock`.
 pub(crate) fn tools(
     root: &Path,
     ledger: &str,
@@ -293,20 +295,33 @@ pub(crate) fn tools(
             continue;
         };
         let get = |name: &str| fields.get(name).cloned().unwrap_or_default();
-        let (key, ecosystem, package, version) =
-            (get("key"), get("ecosystem"), get("package"), get("version"));
+        let (key, ecosystem, package) = (get("key"), get("ecosystem"), get("package"));
         let pin = fields.get("pin");
+        let locked = fields.get("locked");
         if fields.len() != 4 + usize::from(pin.is_some())
-            || [&key, &ecosystem, &package, &version]
+            || fields.contains_key("version") == locked.is_some()
+            || (locked.is_some() && pin.is_some())
+            || [&key, &ecosystem, &package]
                 .iter()
                 .any(|text| text.is_empty())
         {
             problems.push(format!(
-                "tool #{}: expected key, ecosystem, package, version and optionally pin",
+                "tool #{}: expected key, ecosystem, package and either `locked` or `version` \
+                 with an optional pin",
                 index + 1
             ));
             continue;
         }
+        let version = match locked {
+            Some(name) => match wasm_bindgen_release::read_locked_release(root, name) {
+                Ok(release) => release,
+                Err(error) => {
+                    problems.push(format!("tool `{key}`: {error}"));
+                    continue;
+                }
+            },
+            None => get("version"),
+        };
         if !matches!(ecosystem.as_str(), "crates.io" | "npm" | "PyPI" | "Go") {
             problems.push(format!("tool `{key}`: unsupported ecosystem `{ecosystem}`"));
         }
@@ -592,6 +607,42 @@ mod tests {
         );
         let unscanned = "[[unscanned]]\nkey = \"uv-runtime\"\nreason = \"No advisory data is published for this tool at all.\"\n";
         assert_eq!(tools(root, unscanned, row, &[]).expect("explained"), []);
+    }
+
+    /// A locked tool's release is the lock's: the download record that names it
+    /// passes, and a record left at another release is refused.
+    #[test]
+    fn a_locked_tool_takes_its_release_from_the_lock_and_binds_the_download_to_it() {
+        let dir = std::env::temp_dir().join(format!("advisory-locked-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("scratch directory");
+        fs::write(
+            dir.join("Cargo.lock"),
+            "[[package]]\nname = \"t\"\nversion = \"0.2.131\"\n",
+        )
+        .expect("lock");
+        let ledger = "[[tool]]\nkey = \"key\"\necosystem = \"crates.io\"\npackage = \"t-cli\"\nlocked = \"t\"\n";
+        let row = "t\tkey\taction.yml\tt-0.2.131.tar.gz\tsha256\tabc\n";
+        let accepted = tools(&dir, ledger, row, &[]).expect("the locked release");
+        assert_eq!(accepted[0].version, "0.2.131");
+        assert!(
+            tools(&dir, ledger, &row.replace("0.2.131", "0.2.130"), &[]).is_err(),
+            "the download record names another release"
+        );
+        assert!(
+            tools(
+                &dir,
+                &ledger.replace("locked = \"t\"", "locked = \"u\""),
+                row,
+                &[]
+            )
+            .is_err(),
+            "the lock holds no such package"
+        );
+        let both = format!("{ledger}version = \"0.2.131\"\n");
+        assert!(
+            tools(&dir, &both, row, &[]).is_err(),
+            "two sources of one release"
+        );
     }
 
     #[test]

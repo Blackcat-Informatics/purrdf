@@ -21,7 +21,7 @@
 #     the console.
 #
 # The fixtures are purrdf-testkit's own bins, built for wasm32-unknown-unknown.
-# Needs the wasm32 target, the pinned wasm-bindgen CLI and Node, so it is not
+# Needs the wasm32 target, the locked wasm-bindgen CLI and Node, so it is not
 # part of `make check`. `make wasm-test` runs it first. Usage:
 #
 #     bash scripts/check-wasm-test-runner.sh
@@ -49,7 +49,7 @@ if ! command -v wasm-bindgen >/dev/null 2>&1; then
 	if [ -n "${CI:-}" ]; then
 		fail "the wasm-bindgen CLI is absent in CI"
 	fi
-	echo "SKIP: the wasm-bindgen CLI is not on PATH — install wasm-bindgen-cli $(sed -n 's/^wasm-bindgen = "=\([0-9][0-9.]*\)"$/\1/p' Cargo.toml) to enable ('make doctor')"
+	echo "SKIP: the wasm-bindgen CLI is not on PATH — install wasm-bindgen-cli $(cargo run -q --locked -p helper-census -- --wasm-bindgen-release) to enable ('make doctor')"
 	exit 0
 fi
 

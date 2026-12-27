@@ -236,10 +236,11 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   ill-formed list of lists, and 0.28.8 corrects the answer of `is_canonical` for
   an upgraded list. `purrdf-capnp` reads messages that another process wrote, so
   a build of it must not resolve a release without those corrections.
-- The workspace requires exactly `wasm-bindgen` 0.2.131 where it required
-  0.2.130, and the WebAssembly lanes use the `wasm-bindgen` command of that
-  release. `purrdf-testkit` passes the requirement to every workspace that
-  uses it for the `wasm32` target, and such a workspace was held at 0.2.130.
+- The workspace requires `wasm-bindgen` 0.2.131 or a later compatible release,
+  where it required one exact release. `purrdf-testkit` passes the requirement
+  to every workspace that uses it for the `wasm32` target, and such a workspace
+  chooses its own release. The WebAssembly lanes build with the release
+  `Cargo.lock` holds and refuse a `wasm-bindgen` command of any other.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an

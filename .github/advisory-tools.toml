@@ -12,7 +12,10 @@
 # must appear in the download row or its source file. A source that reads the
 # version at run time from a pin instead names it in `pin = "path|prefix"`: the
 # source file must contain the prefix, and the file at path must hold a line that
-# starts with the prefix followed by the version.
+# starts with the prefix followed by the version. A tool whose release is the one
+# Cargo.lock holds has `locked = "package"` and no version: the version is the
+# single release of that package in the root Cargo.lock, and the download rows
+# must name it.
 
 [[tool]]
 key = "cargo-deny-runtime"
@@ -37,8 +40,7 @@ pin = "Makefile|MDBOOK_I18N_HELPERS_VERSION := "
 key = "wasm-bindgen-cli"
 ecosystem = "crates.io"
 package = "wasm-bindgen-cli"
-version = "0.2.131"
-pin = "Cargo.toml|wasm-bindgen = \"="
+locked = "wasm-bindgen"
 
 [[tool]]
 key = "npm-cli"

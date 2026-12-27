@@ -3,12 +3,12 @@
 name: wasm-toolchain
 description: >-
   Install the pinned wasm build toolchain and a Rust build cache:
-  wasm-bindgen-cli matched to the workspace
-  wasm-bindgen pin (Cargo.toml) — which also generates the Node bindings the
-  wasm32 test runner executes — and binaryen (wasm-opt/wasm-dis) matched to the
-  Makefile BINARYEN_VERSION. Both binaries are installed from pinned, checksum-
-  verified prebuilt release archives — no per-PR source builds — and both pins
-  are read from their single source of truth so CI and the npm release never
+  wasm-bindgen-cli matched to the wasm-bindgen
+  release Cargo.lock holds — which also generates the Node bindings the wasm32
+  test runner executes — and binaryen (wasm-opt/wasm-dis) matched to the
+  Makefile BINARYEN_VERSION. Both binaries are installed from checksum-verified
+  prebuilt release archives — no per-PR source builds — and both releases are
+  read from their single source of truth so CI and the npm release never
   drift. Requires a prior Rust toolchain install that already contains the
   wasm32-unknown-unknown standard library, and a checked-out repo.
 runs:
@@ -24,14 +24,13 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        wb="$(grep -oP 'wasm-bindgen = "=\K[0-9.]+' Cargo.toml)"
-        test -n "$wb" || { echo "could not read the wasm-bindgen pin from Cargo.toml"; exit 1; }
+        wb="$(cargo run -q --locked -p helper-census -- --wasm-bindgen-release)"
         bn="$(grep -oP '^BINARYEN_VERSION := \K[0-9]+' Makefile)"
         test -n "$bn" || { echo "could not read BINARYEN_VERSION from Makefile"; exit 1; }
         echo "wasm_bindgen=$wb" >> "$GITHUB_OUTPUT"
         echo "binaryen=$bn" >> "$GITHUB_OUTPUT"
 
-    - name: Install wasm-bindgen-cli (prebuilt, matched to the workspace pin)
+    - name: Install wasm-bindgen-cli (prebuilt, the release Cargo.lock holds)
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -40,12 +39,14 @@ runs:
         set -euo pipefail
         digest=98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
         ver="$VERIFIED_WASM_BINDGEN_VERSION"
-        base="wasm-bindgen-${ver}-x86_64-unknown-linux-musl"
-        archive="$RUNNER_TEMP/${base}.tar.gz"
+        archive="$RUNNER_TEMP/wasm-bindgen.tar.gz"
         install_dir="$RUNNER_TEMP/wasm-bindgen-cli"
+        # The download names the archive `digest` is of, and
+        # `helper-census --workflow-security` refuses that name unless it is of
+        # the release Cargo.lock holds.
         # release-download: wasm-bindgen-cli
         timeout 180 gh release download "$ver" --repo wasm-bindgen/wasm-bindgen \
-          --pattern "${base}.tar.gz" --output "$archive" --clobber
+          --pattern "wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz" --output "$archive" --clobber
         echo "$digest  $archive" | sha256sum --strict --check -
         mkdir -p "$install_dir"
         tar -xzf "$archive" -C "$install_dir" --strip-components=1
@@ -56,7 +57,7 @@ runs:
         # The same CLI is the wasm32 test runner's: scripts/wasm-test-runner.sh
         # generates each wasm32 test binary's Node bindings with it, so
         # `make wasm-test` and `make wasm-pkg-test` are held to this one
-        # wasm-bindgen pin rather than to a second one.
+        # wasm-bindgen release.
 
     - name: Install the pinned Binaryen validator and optimizer
       uses: ./.github/actions/binaryen-toolchain

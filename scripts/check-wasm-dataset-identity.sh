@@ -8,12 +8,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
 command -v node >/dev/null
 command -v wasm-bindgen >/dev/null
-pin="$(sed -n 's/^wasm-bindgen = "=\([0-9][0-9.]*\)"$/\1/p' Cargo.toml)"
-found="$(wasm-bindgen --version | sed -n 's/^wasm-bindgen \([0-9][0-9.]*\).*$/\1/p')"
-[ "$found" = "$pin" ] || {
-    echo "wasm-bindgen CLI version $found does not match pinned $pin" >&2
-    exit 1
-}
+cargo run -q --locked -p helper-census -- \
+    --root "$root" --wasm-bindgen-release --check "$(wasm-bindgen --version)" >/dev/null
 scratch="$(mktemp -d "$root/target/identity-transport.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 python3 - "$scratch" <<'CAPTURE'

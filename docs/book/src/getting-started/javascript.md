@@ -441,4 +441,5 @@ make wasm-pkg-test   # the above + TypeScript, Node, and packed-tarball gates
 ```
 
 This requires the `wasm32-unknown-unknown` Rust target and a
-`wasm-bindgen-cli` pinned to the crate's `wasm-bindgen` version.
+`wasm-bindgen-cli` of the `wasm-bindgen` release that the repository's
+`Cargo.lock` holds.
