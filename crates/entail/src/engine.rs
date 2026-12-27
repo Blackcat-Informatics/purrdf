@@ -692,12 +692,13 @@ fn close_graph<D: DatasetView>(
     let separated = evaluate_separating(
         &literals,
         edb,
-        |edb| {
+        &options.with_derivation_mode(DerivationMode::Record),
+        |edb, options| {
             evaluate_guarded(
                 &executable,
                 edb,
                 &NoGuards,
-                &options.with_derivation_mode(DerivationMode::Record),
+                options,
                 stop.map(|stop| &**stop as &dyn StopSignal),
             )
         },
@@ -737,7 +738,10 @@ pub(crate) struct Separated {
 /// nothing. The loop ends because each turn adds at least one pair out of finitely many.
 ///
 /// A consistent graph takes one turn. A second needs two equated literals with different
-/// values, and `eq-diff1` refuses a graph that has them.
+/// values, and `eq-diff1` refuses a graph that has them. How many turns an inconsistent
+/// graph takes is up to its schema: a rule over `owl:differentFrom` can turn one difference
+/// into the next equation. The join-step limit of `options` therefore bounds all of them
+/// together, and `evaluate` is given what the turns before left of it.
 ///
 /// `reseed` receives every row found so far. The superseded evaluation is dropped before
 /// it is called, so that the two stores are never held together.
@@ -745,15 +749,20 @@ pub(crate) struct Separated {
 /// # Errors
 ///
 /// Whatever `reseed` returns, and the refusal of an evaluation as `refuse` wraps it. A
-/// refusal that carries a budget counts the join steps of the evaluations before it.
+/// refusal that carries a budget counts the join steps of the evaluations before it, and
+/// states the limit of `options`.
 pub(crate) fn evaluate_separating<E>(
     literals: &LiteralIndex,
     seeded: RelationStore,
-    mut evaluate: impl FnMut(RelationStore) -> Result<purrdf_datalog::seminaive::Evaluation, EvalError>,
+    options: &EvalOptions,
+    mut evaluate: impl FnMut(
+        RelationStore,
+        &EvalOptions,
+    ) -> Result<purrdf_datalog::seminaive::Evaluation, EvalError>,
     refuse: impl Fn(EvalError) -> E,
     mut reseed: impl FnMut(&BTreeSet<InternalFact>) -> Result<RelationStore, E>,
 ) -> Result<Separated, E> {
-    let mut evaluation = evaluate(seeded).map_err(&refuse)?;
+    let mut evaluation = evaluate(seeded, options).map_err(&refuse)?;
     let mut differences = BTreeSet::new();
     let mut earlier_join_steps = 0_u64;
     loop {
@@ -779,7 +788,12 @@ pub(crate) fn evaluate_separating<E>(
         }
         earlier_join_steps = earlier_join_steps.saturating_add(evaluation.budget().join_steps());
         drop(evaluation);
-        evaluation = evaluate(reseed(&differences)?)
+        // An unstated limit stays unstated, and an unlimited run stays unlimited.
+        let remaining = match options.stated_max_join_steps() {
+            None | Some(u64::MAX) => *options,
+            Some(limit) => options.with_max_join_steps(limit.saturating_sub(earlier_join_steps)),
+        };
+        evaluation = evaluate(reseed(&differences)?, &remaining)
             .map_err(|error| refuse(error.with_earlier_join_steps(earlier_join_steps)))?;
     }
 }
@@ -1188,6 +1202,9 @@ pub(crate) struct Seeded<'r> {
     regime: Regime,
     attribution: &'r [ChaseRule],
     options: EvalOptions,
+    /// The count of the model's join steps, which adds up over its lifetime, past which the
+    /// current trial is refused. Every transaction of one trial draws on the same allowance.
+    join_step_ceiling: u64,
     additions: Vec<[purrdf_datalog::id::TermId; 4]>,
     premise: Digest32,
     transient_terms: BTreeSet<String>,
@@ -1324,6 +1341,7 @@ impl Refuter {
             regime: self.regime,
             attribution: &self.attribution,
             options: self.options,
+            join_step_ceiling: self.options.max_join_steps(),
             additions: Vec::new(),
             premise,
             transient_terms: BTreeSet::new(),
@@ -1508,6 +1526,11 @@ impl Seeded<'_> {
     }
 
     fn apply_trial(&mut self, batch: ChangeBatch<Digest32, Resident>) -> Result<(), EntailError> {
+        self.join_step_ceiling = self
+            .model
+            .budget()
+            .join_steps()
+            .saturating_add(self.options.max_join_steps());
         self.commit(batch)?;
         self.separate_literals()
     }
@@ -1614,12 +1637,7 @@ impl Seeded<'_> {
 
     fn commit(&mut self, batch: ChangeBatch<Digest32, Resident>) -> Result<(), EntailError> {
         self.model.apply(batch).map_err(EntailError::from)?;
-        let options = self.options.with_max_join_steps(
-            self.model
-                .budget()
-                .join_steps()
-                .saturating_add(self.options.max_join_steps()),
-        );
+        let options = self.options.with_max_join_steps(self.join_step_ceiling);
         if let ResumeProgress::Paused(error) = self
             .model
             .resume(options, None)
@@ -2161,6 +2179,149 @@ mod tests {
         b.freeze().expect("the fixture freezes")
     }
 
+    /// A graph in which the difference of two literals leads to the next pair to compare.
+    /// Individual `n` has two values of a functional property. The chain
+    /// `reads / owl:differentFrom / read-by` leads from it to individual `n + 1` once they
+    /// are known to differ, and by a second functional property that is also its twin,
+    /// which has the other value of the next level. With `started` unset the first
+    /// individual lacks its second value, and a twin of it has that.
+    fn cascading_differences(
+        levels: usize,
+        started: bool,
+    ) -> std::sync::Arc<purrdf_core::RdfDataset> {
+        use purrdf_iri::vocab::owl::{DIFFERENT_FROM, FUNCTIONAL_PROPERTY, INVERSE_OF};
+        let mut b = RdfDatasetBuilder::new();
+        let mut push = |s: &str, p: &str, o: &str| {
+            let [s, p] = [s, p].map(|term| b.intern_iri(term).unwrap());
+            let o = match o.strip_prefix("value:") {
+                Some(value) => crate::interner::intern_into(
+                    &mut b,
+                    &TermValue::typed_literal(value, XSD_STRING),
+                )
+                .unwrap(),
+                None => b.intern_iri(o).unwrap(),
+            };
+            b.push_quad(s, p, o, None).unwrap();
+        };
+        let ex = |name: &str| format!("http://example.org/{name}");
+        let [value, next, reads, read_by, reader] =
+            ["value", "next", "reads", "readBy", "reader"].map(ex);
+        for property in [&value, &next] {
+            push(property, RDF_TYPE, FUNCTIONAL_PROPERTY);
+        }
+        push(&read_by, INVERSE_OF, &reader);
+        let list = [EX_L0, EX_L1, EX_L2, RDF_NIL];
+        push(&next, OWL_PROPERTYCHAINAXIOM, EX_L0);
+        for (at, member) in [reads.as_str(), DIFFERENT_FROM, &read_by]
+            .into_iter()
+            .enumerate()
+        {
+            push(list[at], RDF_FIRST, member);
+            push(list[at], RDF_REST, list[at + 1]);
+        }
+        for level in 0..levels {
+            let individual = ex(&format!("i{level}"));
+            let twin = ex(&format!("twin{level}"));
+            let after = ex(&format!("i{}", level + 1));
+            let [one, other] = ["one", "other"].map(|name| format!("value:{name} {level}"));
+            push(&individual, &value, &one);
+            let holder = if level == 0 && started {
+                &individual
+            } else {
+                &twin
+            };
+            push(holder, &value, &other);
+            push(&individual, &reads, &one);
+            push(&after, &reader, &other);
+            push(&individual, &next, &ex(&format!("twin{}", level + 1)));
+        }
+        b.freeze().expect("the fixture freezes")
+    }
+
+    /// However many evaluations one graph takes, they share the join-step limit: the steps
+    /// a run reports are the smallest limit it completes under, and one less is refused.
+    #[test]
+    fn a_join_step_limit_bounds_every_evaluation_together() {
+        use crate::EntailError;
+        use purrdf_datalog::seminaive::{BudgetResource, EvalError};
+        for levels in 1..=4 {
+            let ds = cascading_differences(levels, true);
+            let explained = |options: &EvalOptions| {
+                crate::explain::prepare_explanations(&ds, Regime::OwlRl, None, options, None)
+                    .map(|prepared| prepared.budget())
+            };
+            let closed = |options: &EvalOptions| {
+                crate::materialize_with(&*ds, crate::Materialization::OwlRl, options, None)
+                    .unwrap_err()
+            };
+            let options = EvalOptions::default();
+            let steps = explained(&options).unwrap().join_steps();
+
+            let enough = options.with_max_join_steps(steps);
+            let report = explained(&enough).unwrap();
+            assert_eq!(report.join_steps(), steps);
+            assert_eq!(report.join_step_limit(), steps);
+            assert!(matches!(closed(&enough), EntailError::Inconsistent(_)));
+
+            let short = options.with_max_join_steps(steps - 1);
+            let Err(crate::explain::ExplainError::Entail(refusal)) = explained(&short) else {
+                panic!("{levels} levels: the last evaluation passes the limit");
+            };
+            for refusal in [*refusal, closed(&short)] {
+                let EntailError::Evaluate(EvalError::BudgetExhausted { resource, report }) =
+                    refusal
+                else {
+                    panic!("expected the join-step limit, found {refusal:?}");
+                };
+                assert_eq!(resource, BudgetResource::JoinSteps);
+                assert_eq!(report.join_steps(), steps);
+                assert_eq!(report.join_step_limit(), steps - 1);
+            }
+        }
+    }
+
+    /// The transactions of one refutation trial share the join-step limit as well, and the
+    /// next trial has it whole again.
+    #[test]
+    fn a_join_step_limit_bounds_every_transaction_of_a_trial() {
+        use crate::EntailError;
+        use purrdf_datalog::seminaive::{BudgetResource, EvalError};
+        use purrdf_iri::vocab::owl::SAME_AS;
+        let refuter = super::Refuter::new(Regime::OwlRl).unwrap();
+        let ds = cascading_differences(3, false);
+        let ex = |name: &str| TermValue::iri(format!("http://example.org/{name}"));
+        let trial = [[ex("i0"), TermValue::iri(SAME_AS), ex("twin0")]];
+        let run = |limit: Option<u64>| {
+            let mut seeded = refuter.seed(ds.as_ref()).unwrap();
+            assert!(seeded.close(&[]).unwrap().clash.is_none());
+            let (before, pairs) = (seeded.model.budget().join_steps(), seeded.differences.len());
+            if let Some(limit) = limit {
+                seeded.options = seeded.options.with_max_join_steps(limit);
+            }
+            seeded.close(&trial).map(|closed| {
+                assert!(closed.clash.is_some());
+                assert!(seeded.differences.len() >= pairs + 3);
+                let steps = seeded.model.budget().join_steps() - before;
+                let retracted = seeded.close(&[]);
+                assert!(retracted.is_ok_and(|closed| closed.clash.is_none()));
+                steps
+            })
+        };
+        let steps = run(None).unwrap();
+        assert_eq!(run(Some(steps)).unwrap(), steps);
+        let refusal = run(Some(steps - 1)).unwrap_err();
+        assert!(
+            matches!(
+                refusal,
+                EntailError::Evaluate(EvalError::BudgetExhausted {
+                    resource: BudgetResource::JoinSteps,
+                    ..
+                })
+            ),
+            "{refusal:?}"
+        );
+    }
+
     /// The rows found on demand give the evaluation the full relation gives: the same
     /// derivations, rule by rule, and so the same first clash.
     #[test]
@@ -2171,21 +2332,29 @@ mod tests {
             let program = calculus_program(regime);
             let executable = compile(program.clone()).unwrap();
             let options = EvalOptions::default().with_derivation_mode(DerivationMode::Record);
-            let evaluate = |edb: RelationStore| {
+            let turns = core::cell::Cell::new(0);
+            let evaluate = |edb: RelationStore, options: &EvalOptions| {
+                turns.set(turns.get() + 1);
                 evaluate_guarded(
                     &executable,
                     edb,
                     &purrdf_datalog::guard::NoGuards,
-                    &options,
+                    options,
                     None,
                 )
             };
-            for case in 0..120 {
-                let ds = valued_individuals(case);
+            // The last three need several turns, which the drawn graphs never do.
+            for case in 0..123 {
+                let ds = if case < 120 {
+                    valued_individuals(case)
+                } else {
+                    cascading_differences(case as usize - 118, true)
+                };
                 let (edb, _, literals) = super::seed(ds.as_ref(), regime, &program, None).unwrap();
                 let mut full = edb.clone();
                 super::insert_internal(&mut full, &literals.every_difference()).unwrap();
-                let full = evaluate(full).unwrap();
+                let full = evaluate(full, &options).unwrap();
+                turns.set(0);
                 let super::Separated {
                     evaluation: found,
                     differences,
@@ -2193,6 +2362,7 @@ mod tests {
                 } = super::evaluate_separating(
                     &literals,
                     edb.clone(),
+                    &options,
                     evaluate,
                     core::convert::identity,
                     |differences| {
@@ -2208,6 +2378,8 @@ mod tests {
                     "{regime:?}, case {case}"
                 );
                 if regime == Regime::OwlRl {
+                    // One turn for each level, and one that finds nothing further.
+                    assert!(case < 120 || turns.get() == case - 117, "case {case}");
                     // Both outcomes have to occur, or the comparison above shows little.
                     let clashed = found
                         .derivations()

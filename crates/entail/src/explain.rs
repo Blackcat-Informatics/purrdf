@@ -628,12 +628,13 @@ pub fn prepare_explanations(
     let separated = evaluate_separating(
         &literals,
         edb,
-        |edb| {
+        &options.with_derivation_mode(DerivationMode::Record),
+        |edb, options| {
             purrdf_datalog::seminaive::evaluate_guarded(
                 &executable,
                 edb,
                 &purrdf_datalog::guard::NoGuards,
-                &options.with_derivation_mode(DerivationMode::Record),
+                options,
                 stop,
             )
         },

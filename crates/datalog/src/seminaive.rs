@@ -593,13 +593,20 @@ impl BudgetReport {
     /// This report with the join steps of evaluations that ran before it added, for a caller
     /// that evaluates more than once to reach one answer.
     ///
+    /// Such a caller holds its evaluations to one join-step limit together by giving this one
+    /// what the earlier ones left of it. The limit in the report is raised by the same
+    /// amount, so it is again the limit of the whole. No limit stays no limit.
+    ///
     /// Only the join steps are work that adds up. Facts and term bytes describe one store,
-    /// so they, a recorded refusal and the limits stay those of this evaluation. Each
-    /// evaluation is held to the join-step limit by itself, so the sum can pass it.
+    /// so they, their limits and a recorded refusal stay those of this evaluation.
     #[must_use]
     pub fn with_earlier_join_steps(self, earlier: u64) -> Self {
         Self {
             join_steps: self.join_steps.saturating_add(earlier),
+            limits: Limits {
+                join_steps: self.limits.join_steps.saturating_add(earlier),
+                ..self.limits
+            },
             ..self
         }
     }

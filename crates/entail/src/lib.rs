@@ -1109,10 +1109,12 @@ pub fn materialize_until<D: DatasetView>(
 /// The four rule-table lanes — `Rdf`, `Rdfs`, `OwlRl` and `D` — are evaluated by
 /// `purrdf-datalog`, each graph of the dataset in its own store, and every one of those
 /// evaluations runs under `options`. Unstated fact, join and arena settings impose
-/// no logical ceiling on any target; physical storage admission still applies. A run
-/// past one is refused ([`EntailError::Evaluate`], [`EntailError::Chase`]) naming the
-/// limit, the numbers and `EvalOptions`' knob; a run inside them returns exactly the
-/// closure any larger limits would, and its report's
+/// no logical ceiling on any target; physical storage admission still applies. A graph
+/// that equates literals with different values is evaluated more than once, and its
+/// evaluations share one join-step limit. A run past one is refused
+/// ([`EntailError::Evaluate`], [`EntailError::Chase`]) naming the limit, the numbers and
+/// `EvalOptions`' knob; a run inside them returns exactly the closure any larger limits
+/// would, and its report's
 /// [`contract_hash`](ReasoningReport::contract_hash) names the calculus under `options`.
 ///
 /// `Rif` applies the stored-fact, join-step and term-arena limits to its

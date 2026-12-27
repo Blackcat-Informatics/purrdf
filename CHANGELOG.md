@@ -134,7 +134,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 - `with_earlier_join_steps` on `BudgetReport`, `WorkReport` and `EvalError` in
   `purrdf-datalog` adds the join steps of evaluations that ran before, for a caller that
-  evaluates more than once to reach one answer.
+  evaluates more than once to reach one answer. A stated join-step limit rises by the same
+  amount, because such a caller gives each evaluation what is left of it.
 
 ### Changed
 
@@ -256,8 +257,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   pairs that are not stored, so a graph can close under a limit that refused it before. An
   inconsistent graph in which `owl:sameAs` relates two different literals is evaluated again
   with that pair. Its report, a refusal and a prepared explanation count the join steps of
-  each evaluation, so that count can be higher than before. A join-step limit applies to
-  each evaluation by itself.
+  each evaluation, so that count can be higher than before. A join-step limit bounds the
+  evaluations of one graph together, so it can refuse such a graph where it did not before.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an
