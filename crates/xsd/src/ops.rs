@@ -210,7 +210,7 @@ pub fn data_value_cmp(a: &XsdValue, b: &XsdValue) -> Ordering {
             (XsdValue::Duration(x), XsdValue::Duration(y)) => x
                 .months()
                 .cmp(&y.months())
-                .then_with(|| x.seconds().cmp(&y.seconds())),
+                .then_with(|| x.seconds_ref().cmp(y.seconds_ref())),
             // Only two `NaN`s share a block without an order between them.
             _ => value_total_cmp(a, b).unwrap_or(Ordering::Equal),
         })

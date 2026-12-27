@@ -132,6 +132,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   means one data value. Sorting by it groups the spellings of a value, across the numeric
   datatypes and with values that `value_cmp` leaves without an order.
 
+- `with_earlier_join_steps` on `BudgetReport`, `WorkReport` and `EvalError` in
+  `purrdf-datalog` adds the join steps of evaluations that ran before, for a caller that
+  evaluates more than once to reach one answer.
+
 ### Changed
 
 - A statement of a change that version 5.1.3 made and its changelog omits. The governed
@@ -248,11 +252,12 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   distinct literals in the graph. Before, the closure compared every pair of literals and
   stored a fact for each pair of different ones. It now sorts the literals by value, and
   stores such a pair only if the closure equates its literals. Conclusions, inconsistency
-  witnesses and the calculus contract hash are unchanged. The stored facts, join steps and
-  term bytes that a report states are lower, so a graph can close under a limit that refused
-  it before. An inconsistent graph in which `owl:sameAs` relates two different literals is
-  evaluated again with that pair, and its report counts the join steps of each evaluation.
-  A join-step limit applies to each of them.
+  witnesses and the calculus contract hash are unchanged. A report no longer counts the
+  pairs that are not stored, so a graph can close under a limit that refused it before. An
+  inconsistent graph in which `owl:sameAs` relates two different literals is evaluated again
+  with that pair. Its report, a refusal and a prepared explanation count the join steps of
+  each evaluation, so that count can be higher than before. A join-step limit applies to
+  each evaluation by itself.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an

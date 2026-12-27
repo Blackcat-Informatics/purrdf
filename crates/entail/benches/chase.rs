@@ -185,7 +185,11 @@ fn bench_literals(c: &mut Bench) {
             group.bench_with_input(BenchmarkId::new(name, n), &ds, |bch, ds| {
                 bch.iter(|| {
                     let closed = materialize(ds, Materialization::OwlRl);
-                    assert_eq!(matches!(closed, Err(EntailError::Inconsistent(_))), clash);
+                    if clash {
+                        assert!(matches!(closed, Err(EntailError::Inconsistent(_))));
+                    } else {
+                        assert!(closed.is_ok());
+                    }
                 });
             });
         }

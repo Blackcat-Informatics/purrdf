@@ -625,7 +625,7 @@ pub fn prepare_explanations(
     let (edb, terms, literals) = seed(ds, regime, &program, graph)?;
     let mut seeded = edb.clone();
     let executable = compile(program.clone()).map_err(EntailError::Evaluate)?;
-    let (evaluation, differences) = evaluate_separating(
+    let separated = evaluate_separating(
         &literals,
         edb,
         |edb| {
@@ -636,24 +636,24 @@ pub fn prepare_explanations(
                 &options.with_derivation_mode(DerivationMode::Record),
                 stop,
             )
-            .map_err(EntailError::Evaluate)
         },
-        |superseded, differences| {
-            drop(superseded);
+        EntailError::Evaluate,
+        |differences| {
             let mut edb = seeded.clone();
             insert_internal(&mut edb, differences).map_err(EntailError::Storage)?;
             Ok(edb)
         },
     )?;
     // A proof may rest on these rows, so the store it is checked against holds them too.
-    insert_internal(&mut seeded, &differences).map_err(EntailError::Storage)?;
+    insert_internal(&mut seeded, &separated.differences).map_err(EntailError::Storage)?;
     let context = Shared::try_new(ExplanationContext {
         program,
         attribution,
         seeded,
         terms,
-        evaluation: Shared::try_new(evaluation)
+        evaluation: Shared::try_new(separated.evaluation)
             .map_err(|_| EntailError::from(StorageError::AllocationFailed))?,
+        earlier_join_steps: separated.earlier_join_steps,
         regime,
         graph: graph.cloned(),
         existential_present,
@@ -669,6 +669,8 @@ struct ExplanationContext {
     seeded: RelationStore,
     terms: Terms,
     evaluation: Shared<Evaluation>,
+    /// The join steps of the evaluations that `evaluation` superseded.
+    earlier_join_steps: u64,
     regime: Regime,
     graph: Option<TermValue>,
     existential_present: bool,
@@ -697,16 +699,26 @@ impl PreparedExplanations {
         self.context.graph.as_ref()
     }
 
-    /// Actual work of the one forward evaluation, unchanged by proof queries.
+    /// Actual work of the forward preparation, unchanged by proof queries.
+    ///
+    /// A graph that equates two literals with different values is evaluated more than
+    /// once. The join steps count every evaluation, and the facts are those of the last,
+    /// which is the one the proofs read.
     #[must_use]
     pub fn work(&self) -> WorkReport {
-        self.context.evaluation.work()
+        self.context
+            .evaluation
+            .work()
+            .with_earlier_join_steps(self.context.earlier_join_steps)
     }
 
-    /// Native budget report of the original forward evaluation.
+    /// Native budget report of the forward preparation, counted as [`Self::work`] counts.
     #[must_use]
     pub fn budget(&self) -> BudgetReport {
-        self.context.evaluation.budget()
+        self.context
+            .evaluation
+            .budget()
+            .with_earlier_join_steps(self.context.earlier_join_steps)
     }
 
     /// Build one resident derivation index for repeated queries over this owner.
@@ -1370,30 +1382,30 @@ mod tests {
         }
     }
 
-    // ── The justification ───────────────────────────────────────────────────────
-
-    /// BOTH HALVES, over the fixture that has something to shrink away.
-    ///
-    /// Sufficiency: the two-axiom chain still entails. Minimality: dropping either half of
-    /// it loses the entailment. And the two irrelevant axioms are gone, which is the whole
-    /// point of shrinking rather than returning the input.
-    /// A proof that rests on a `DT_DIFFERENT` row checks, although the seed of the first
-    /// evaluation did not hold the row.
-    #[test]
-    fn a_difference_found_on_demand_supports_a_checked_proof() {
-        use purrdf_iri::vocab::owl::{DIFFERENT_FROM, FUNCTIONAL_PROPERTY};
+    /// An individual with two different values of a functional property, and the values.
+    /// The closure equates them, so it is evaluated a second time with their difference.
+    fn clashing_values() -> (Arc<RdfDataset>, [TermValue; 2]) {
+        use purrdf_iri::vocab::owl::FUNCTIONAL_PROPERTY;
         const KEY: &str = "http://example.org/key";
-        let [one, two] =
+        let values =
             ["1", "2"].map(|value| TermValue::typed_literal(value, crate::vocab::XSD_INTEGER));
         let mut b = RdfDatasetBuilder::new();
         let [tom, key, ty, functional] =
             [TOM, KEY, TYPE, FUNCTIONAL_PROPERTY].map(|iri| b.intern_iri(iri).unwrap());
         b.push_quad(key, ty, functional, None).unwrap();
-        for value in [&one, &two] {
+        for value in &values {
             let value = intern_into(&mut b, value).unwrap();
             b.push_quad(tom, key, value, None).unwrap();
         }
-        let ds = b.freeze().unwrap();
+        (b.freeze().unwrap(), values)
+    }
+
+    /// A proof that rests on a `DT_DIFFERENT` row checks, although the seed of the first
+    /// evaluation did not hold the row.
+    #[test]
+    fn a_difference_found_on_demand_supports_a_checked_proof() {
+        use purrdf_iri::vocab::owl::DIFFERENT_FROM;
+        let (ds, [one, two]) = clashing_values();
         let proof = explain_conclusion(
             &ds,
             Regime::OwlRl,
@@ -1408,6 +1420,48 @@ mod tests {
         assert!(rules.contains(&RuleId::PrpFp), "{rules:?}");
     }
 
+    /// A preparation that evaluates twice reports the join steps of both evaluations, and so
+    /// does a refusal of the second one, whether an explanation or a closure asked for it.
+    #[test]
+    fn a_superseded_evaluation_stays_in_the_reported_work() {
+        use purrdf_datalog::seminaive::{BudgetResource, EvalError};
+        let (ds, _) = clashing_values();
+        let options = EvalOptions::default();
+        let prepared = prepare_explanations(&ds, Regime::OwlRl, None, &options, None).unwrap();
+        let last = prepared.context.evaluation.budget();
+        let earlier = prepared.context.earlier_join_steps;
+        assert!(earlier > 0);
+        assert_eq!(prepared.budget().join_steps(), last.join_steps() + earlier);
+        assert_eq!(prepared.work().join_steps(), last.join_steps() + earlier);
+        assert_eq!(prepared.budget().stored_facts(), last.stored_facts());
+
+        // One fact short of the second fixpoint, which holds more than the first.
+        let short = options.with_max_stored_facts(last.stored_facts() as u64 - 1);
+        let Err(ExplainError::Entail(explained)) =
+            prepare_explanations(&ds, Regime::OwlRl, None, &short, None)
+        else {
+            panic!("the second evaluation passes the limit");
+        };
+        let closed =
+            crate::materialize_with(&*ds, crate::Materialization::OwlRl, &short, None).unwrap_err();
+        for refusal in [*explained, closed] {
+            let EntailError::Evaluate(EvalError::BudgetExhausted { resource, report }) = refusal
+            else {
+                panic!("expected the stored-fact limit, found {refusal:?}");
+            };
+            assert_eq!(resource, BudgetResource::StoredFacts);
+            assert_eq!(report.observed_stored_facts(), last.stored_facts());
+            assert!(report.join_steps() > earlier, "{report:?}");
+        }
+    }
+
+    // ── The justification ───────────────────────────────────────────────────────
+
+    /// BOTH HALVES, over the fixture that has something to shrink away.
+    ///
+    /// Sufficiency: the two-axiom chain still entails. Minimality: dropping either half of
+    /// it loses the entailment. And the two irrelevant axioms are gone, which is the whole
+    /// point of shrinking rather than returning the input.
     #[test]
     fn a_justification_is_sufficient_and_minimal() {
         let ds = chain();

@@ -590,6 +590,20 @@ impl BudgetReport {
         }
     }
 
+    /// This report with the join steps of evaluations that ran before it added, for a caller
+    /// that evaluates more than once to reach one answer.
+    ///
+    /// Only the join steps are work that adds up. Facts and term bytes describe one store,
+    /// so they, a recorded refusal and the limits stay those of this evaluation. Each
+    /// evaluation is held to the join-step limit by itself, so the sum can pass it.
+    #[must_use]
+    pub fn with_earlier_join_steps(self, earlier: u64) -> Self {
+        Self {
+            join_steps: self.join_steps.saturating_add(earlier),
+            ..self
+        }
+    }
+
     /// Join, guard, negative-probe and head candidate admissions across all rounds,
     /// including one refused reservation when a join-step ceiling is exceeded.
     /// Saturates at u64::MAX; an unrepresentable refusal observation still returns
@@ -1209,6 +1223,19 @@ impl<E> EvalError<E> {
         }
     }
 
+    /// This refusal with the join steps of evaluations that ran before it added to the
+    /// report it carries, if it carries one. See [`BudgetReport::with_earlier_join_steps`].
+    #[must_use]
+    pub fn with_earlier_join_steps(mut self, earlier: u64) -> Self {
+        if let Self::BudgetExhausted { report, .. }
+        | Self::TermLimitExceeded { report, .. }
+        | Self::Stopped { report } = &mut self
+        {
+            *report = report.with_earlier_join_steps(earlier);
+        }
+        self
+    }
+
     /// Transform only the original source failure, preserving every other refusal.
     ///
     /// # Errors
@@ -1663,6 +1690,16 @@ pub struct WorkReport {
 }
 
 impl WorkReport {
+    /// This report with the join steps of evaluations that ran before it added. The facts
+    /// stay those of this evaluation. See [`BudgetReport::with_earlier_join_steps`].
+    #[must_use]
+    pub fn with_earlier_join_steps(self, earlier: u64) -> Self {
+        Self {
+            join_steps: self.join_steps.saturating_add(earlier),
+            ..self
+        }
+    }
+
     /// Unique facts in the seeded store.
     pub fn input_facts(self) -> u64 {
         self.input_facts

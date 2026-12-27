@@ -689,10 +689,7 @@ fn close_graph<D: DatasetView>(
         .get_or_compile(&calculus_contract_hash(regime).to_hex(), program.to_vec())
         .into_plan()
         .map_err(EntailError::Evaluate)?;
-    // A run that has to evaluate again reports the join steps of every evaluation, because
-    // the budget is a measurement of the work that was done.
-    let mut earlier_join_steps = 0_u64;
-    let (evaluation, _) = evaluate_separating(
+    let separated = evaluate_separating(
         &literals,
         edb,
         |edb| {
@@ -703,73 +700,68 @@ fn close_graph<D: DatasetView>(
                 &options.with_derivation_mode(DerivationMode::Record),
                 stop.map(|stop| &**stop as &dyn StopSignal),
             )
-            .map_err(evaluate_error)
         },
-        |superseded, differences| {
-            earlier_join_steps =
-                earlier_join_steps.saturating_add(superseded.budget().join_steps());
+        evaluate_error,
+        |differences| {
             // Seeding again costs an inconsistent run a second pass over the dataset. The
             // alternative, a copy of the seed, would cost every consistent run its size.
-            drop(superseded);
             let (mut edb, _, _) = seed(ds, regime, program, graph)?;
             insert_internal(&mut edb, differences).map_err(EntailError::Storage)?;
             Ok(edb)
         },
     )?;
 
-    let mut run = project_seminaive_run(&evaluation, attribution, &terms, regime, graph);
-    if earlier_join_steps > 0 {
-        run.budget = purrdf_datalog::seminaive::BudgetReport::new(
-            run.budget.join_steps().saturating_add(earlier_join_steps),
-            run.budget.stored_facts(),
-            run.budget.term_arena_bytes(),
-        )
-        .governed_by(options);
-    }
+    let mut run = project_seminaive_run(&separated.evaluation, attribution, &terms, regime, graph);
+    run.budget = run
+        .budget
+        .with_earlier_join_steps(separated.earlier_join_steps);
     Ok(run)
+}
+
+/// What [`evaluate_separating`] found.
+pub(crate) struct Separated {
+    /// The last evaluation, whose fixpoint calls for no further row.
+    pub(crate) evaluation: purrdf_datalog::seminaive::Evaluation,
+    /// The `DT_DIFFERENT` rows its seed was given.
+    pub(crate) differences: BTreeSet<InternalFact>,
+    /// The join steps of the evaluations before the last one. A budget measures the work
+    /// that was done, so whoever reports the last evaluation's adds these.
+    pub(crate) earlier_join_steps: u64,
 }
 
 /// Evaluate a seed, and evaluate again while the fixpoint equates literals that denote
 /// different values and whose `DT_DIFFERENT` row the seed did not hold.
 ///
-/// Returns the last evaluation and the rows it needed. It is the evaluation the full
-/// relation gives: `dt-diff` is the relation's only reader and requires
-/// `T(?lt1, owl:sameAs, ?lt2)`, so a row that is still absent matches nothing. The loop
-/// ends because each turn adds at least one pair out of finitely many.
+/// The last evaluation is the one the full relation gives: `dt-diff` is the relation's only
+/// reader and requires `T(?lt1, owl:sameAs, ?lt2)`, so a row that is still absent matches
+/// nothing. The loop ends because each turn adds at least one pair out of finitely many.
 ///
 /// A consistent graph takes one turn. A second needs two equated literals with different
 /// values, and `eq-diff1` refuses a graph that has them.
 ///
-/// `reseed` receives the superseded evaluation, so that it can be dropped before a new
-/// store is built, and every row found so far.
+/// `reseed` receives every row found so far. The superseded evaluation is dropped before
+/// it is called, so that the two stores are never held together.
 ///
 /// # Errors
 ///
-/// Whatever `evaluate` or `reseed` returns.
+/// Whatever `reseed` returns, and the refusal of an evaluation as `refuse` wraps it. A
+/// refusal that carries a budget counts the join steps of the evaluations before it.
 pub(crate) fn evaluate_separating<E>(
     literals: &LiteralIndex,
     seeded: RelationStore,
-    mut evaluate: impl FnMut(RelationStore) -> Result<purrdf_datalog::seminaive::Evaluation, E>,
-    mut reseed: impl FnMut(
-        purrdf_datalog::seminaive::Evaluation,
-        &BTreeSet<InternalFact>,
-    ) -> Result<RelationStore, E>,
-) -> Result<
-    (
-        purrdf_datalog::seminaive::Evaluation,
-        BTreeSet<InternalFact>,
-    ),
-    E,
-> {
-    let mut evaluation = evaluate(seeded)?;
+    mut evaluate: impl FnMut(RelationStore) -> Result<purrdf_datalog::seminaive::Evaluation, EvalError>,
+    refuse: impl Fn(EvalError) -> E,
+    mut reseed: impl FnMut(&BTreeSet<InternalFact>) -> Result<RelationStore, E>,
+) -> Result<Separated, E> {
+    let mut evaluation = evaluate(seeded).map_err(&refuse)?;
     let mut differences = BTreeSet::new();
-    if literals.has_no_pair() {
-        return Ok((evaluation, differences));
-    }
+    let mut earlier_join_steps = 0_u64;
     loop {
         let known = differences.len();
         let facts = evaluation.facts();
-        if let Some(same_as) = facts.term_id(&surface_of(&TermValue::iri(OWL_SAMEAS))) {
+        if !literals.has_no_pair()
+            && let Some(same_as) = facts.term_id(&surface_of(&TermValue::iri(OWL_SAMEAS)))
+        {
             for (_, [one, _, other, _]) in facts.rows_for_predicate(same_as) {
                 // `eq-ref` equates every term with itself, which is most of the relation.
                 if one != other {
@@ -779,10 +771,16 @@ pub(crate) fn evaluate_separating<E>(
             }
         }
         if differences.len() == known {
-            return Ok((evaluation, differences));
+            return Ok(Separated {
+                evaluation,
+                differences,
+                earlier_join_steps,
+            });
         }
-        let seeded = reseed(evaluation, &differences)?;
-        evaluation = evaluate(seeded)?;
+        earlier_join_steps = earlier_join_steps.saturating_add(evaluation.budget().join_steps());
+        drop(evaluation);
+        evaluation = evaluate(reseed(&differences)?)
+            .map_err(|error| refuse(error.with_earlier_join_steps(earlier_join_steps)))?;
     }
 }
 
@@ -2188,11 +2186,16 @@ mod tests {
                 let mut full = edb.clone();
                 super::insert_internal(&mut full, &literals.every_difference()).unwrap();
                 let full = evaluate(full).unwrap();
-                let (found, differences) = super::evaluate_separating(
+                let super::Separated {
+                    evaluation: found,
+                    differences,
+                    ..
+                } = super::evaluate_separating(
                     &literals,
                     edb.clone(),
                     evaluate,
-                    |_, differences| {
+                    core::convert::identity,
+                    |differences| {
                         let mut edb = edb.clone();
                         super::insert_internal(&mut edb, differences).unwrap();
                         Ok(edb)
