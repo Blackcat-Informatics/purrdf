@@ -289,9 +289,10 @@ MulanPSL-2.0** and, under the project CLA, under terms that permit separate
 proprietary/commercial licensing. For the commercial reservation above to
 extend to contributed material, contributors agree to license their
 contributions to Blackcat Informatics® Inc. under terms that permit
-relicensing, including under proprietary terms. A Contributor License
-Agreement may be required before substantial contributions are merged. See
-[`CONTRIBUTING.md`](./CONTRIBUTING.md) for details, and
+relicensing, including under proprietary terms.
+
+Every pull request into `main` must pass CLA Assistant’s `license/cla` check.
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for details, and
 [`docs/CONTRIBUTOR-AGREEMENTS.md`](./docs/CONTRIBUTOR-AGREEMENTS.md) for the
 agreement text and the record of its acceptance.
 
