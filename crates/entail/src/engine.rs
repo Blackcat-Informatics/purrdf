@@ -113,7 +113,7 @@ use crate::lists::{CLASH_RELATION, InternalFact, LIST_VALUED, ListIndex, is_inte
 use crate::report::{InconsistencyWitness, InconsistentRun, ReasoningReport, WitnessTriple};
 use crate::report::{RunStats, TerminationCertificate};
 use crate::surrogates::SurrogateIndex;
-use crate::vocab::XSD_NONNEGATIVEINTEGER;
+use crate::vocab::{OWL_SAMEAS, XSD_NONNEGATIVEINTEGER};
 use crate::{EntailError, Regime};
 use purrdf_hash::{Domain, blake3::Hasher, frame::frame_le_into, hex::Digest32};
 use purrdf_lex::allocation::Resident;
@@ -666,7 +666,7 @@ fn close_graph<D: DatasetView>(
         options,
         stop,
     } = input;
-    let (edb, terms) = seed(ds, regime, program, graph)?;
+    let (edb, terms, literals) = seed(ds, regime, program, graph)?;
 
     // A lane whose calculus states an EXISTENTIAL rule is evaluated by the restricted
     // chase; every other lane keeps the semi-naive evaluator, which refuses a non-atomic
@@ -689,22 +689,124 @@ fn close_graph<D: DatasetView>(
         .get_or_compile(&calculus_contract_hash(regime).to_hex(), program.to_vec())
         .into_plan()
         .map_err(EntailError::Evaluate)?;
-    let evaluation = evaluate_guarded(
-        &executable,
+    let separated = evaluate_separating(
+        &literals,
         edb,
-        &NoGuards,
         &options.with_derivation_mode(DerivationMode::Record),
-        stop.map(|stop| &**stop as &dyn StopSignal),
-    )
-    .map_err(evaluate_error)?;
+        |edb, options| {
+            evaluate_guarded(
+                &executable,
+                edb,
+                &NoGuards,
+                options,
+                stop.map(|stop| &**stop as &dyn StopSignal),
+            )
+        },
+        evaluate_error,
+        |differences| {
+            // Seeding again costs an inconsistent run a second pass over the dataset. The
+            // alternative, a copy of the seed, would cost every consistent run its size.
+            let (mut edb, _, _) = seed(ds, regime, program, graph)?;
+            insert_internal(&mut edb, differences).map_err(EntailError::Storage)?;
+            Ok(edb)
+        },
+    )?;
 
-    Ok(project_seminaive_run(
-        &evaluation,
-        attribution,
-        &terms,
-        regime,
-        graph,
-    ))
+    let mut run = project_seminaive_run(&separated.evaluation, attribution, &terms, regime, graph);
+    run.budget = run
+        .budget
+        .with_earlier_join_steps(separated.earlier_join_steps);
+    Ok(run)
+}
+
+/// What [`evaluate_separating`] found.
+pub(crate) struct Separated {
+    /// The last evaluation, whose fixpoint calls for no further row.
+    pub(crate) evaluation: purrdf_datalog::seminaive::Evaluation,
+    /// The `DT_DIFFERENT` rows its seed was given.
+    pub(crate) differences: BTreeSet<InternalFact>,
+    /// The join steps of the evaluations before the last one. A budget measures the work
+    /// that was done, so whoever reports the last evaluation's adds these.
+    pub(crate) earlier_join_steps: u64,
+}
+
+/// Evaluate a seed, and evaluate again while the fixpoint equates literals that denote
+/// different values and whose `DT_DIFFERENT` row the seed did not hold.
+///
+/// The last evaluation is the one the full relation gives: `dt-diff` is the relation's only
+/// reader and requires `T(?lt1, owl:sameAs, ?lt2)`, so a row that is still absent matches
+/// nothing. The loop ends because each turn adds at least one pair out of finitely many.
+///
+/// A consistent graph takes one turn. A second needs two equated literals with different
+/// values, and `eq-diff1` refuses a graph that has them. How many turns an inconsistent
+/// graph takes is up to its schema: a rule over `owl:differentFrom` can turn one difference
+/// into the next equation. The join-step limit of `options` therefore bounds all of them
+/// together, and `evaluate` is given what the turns before left of it.
+///
+/// `reseed` receives every row found so far. The superseded evaluation is dropped before
+/// it is called, so that the two stores are never held together.
+///
+/// # Errors
+///
+/// Whatever `reseed` returns, and the refusal of an evaluation as `refuse` wraps it. A
+/// refusal that carries a budget counts the join steps of the evaluations before it, and
+/// states the limit of `options`.
+pub(crate) fn evaluate_separating<E>(
+    literals: &LiteralIndex,
+    seeded: RelationStore,
+    options: &EvalOptions,
+    mut evaluate: impl FnMut(
+        RelationStore,
+        &EvalOptions,
+    ) -> Result<purrdf_datalog::seminaive::Evaluation, EvalError>,
+    refuse: impl Fn(EvalError) -> E,
+    mut reseed: impl FnMut(&BTreeSet<InternalFact>) -> Result<RelationStore, E>,
+) -> Result<Separated, E> {
+    let mut evaluation = evaluate(seeded, options).map_err(&refuse)?;
+    let mut differences = BTreeSet::new();
+    let mut earlier_join_steps = 0_u64;
+    loop {
+        let known = differences.len();
+        let facts = evaluation.facts();
+        if !literals.has_no_pair()
+            && let Some(same_as) = facts.term_id(&surface_of(&TermValue::iri(OWL_SAMEAS)))
+        {
+            for (_, [one, _, other, _]) in facts.rows_for_predicate(same_as) {
+                // `eq-ref` equates every term with itself, which is most of the relation.
+                if one != other {
+                    let resolve = |term| facts.interner().resolve(term);
+                    differences.extend(literals.difference(resolve(one), resolve(other)));
+                }
+            }
+        }
+        if differences.len() == known {
+            return Ok(Separated {
+                evaluation,
+                differences,
+                earlier_join_steps,
+            });
+        }
+        earlier_join_steps = earlier_join_steps.saturating_add(evaluation.budget().join_steps());
+        drop(evaluation);
+        // An unstated limit stays unstated, and an unlimited run stays unlimited.
+        let remaining = match options.stated_max_join_steps() {
+            None | Some(u64::MAX) => *options,
+            Some(limit) => options.with_max_join_steps(limit.saturating_sub(earlier_join_steps)),
+        };
+        evaluation = evaluate(reseed(&differences)?, &remaining)
+            .map_err(|error| refuse(error.with_earlier_join_steps(earlier_join_steps)))?;
+    }
+}
+
+/// Insert rows of this crate's own relations into a seed.
+pub(crate) fn insert_internal<'a>(
+    store: &mut RelationStore,
+    facts: impl IntoIterator<Item = &'a InternalFact>,
+) -> Result<(), purrdf_lex::allocation::StorageError> {
+    for fact in facts {
+        store.insert(&fact.subject, fact.predicate, &fact.object, &fact.graph)?;
+    }
+    Ok(())
 }
 
 fn project_seminaive_run(
@@ -757,8 +859,11 @@ fn project_seminaive_run(
     run
 }
 
-/// Fill a fresh [`RelationStore`] with everything one graph's run reasons FROM, and the
-/// surface dictionary that reads its answers back.
+/// Fill a fresh [`RelationStore`] with everything one graph's run reasons FROM, the
+/// surface dictionary that reads its answers back, and the index of its literals.
+///
+/// The store holds no `DT_DIFFERENT` row. [`evaluate_separating`] asks the literal index
+/// for the rows a fixpoint turns out to need; see [`crate::datatypes`].
 ///
 /// The seed is the union being closed — the default graph always, plus `graph` when there
 /// is one — together with `regime`'s axiomatic triples and the three pre-passes whose
@@ -775,7 +880,7 @@ pub(crate) fn seed<D: DatasetView>(
     regime: Regime,
     program: &[DlClause],
     graph: Option<&TermValue>,
-) -> Result<(RelationStore, Terms), EntailError<D::ReadError>> {
+) -> Result<(RelationStore, Terms, LiteralIndex), EntailError<D::ReadError>> {
     ds.checked_read(|ds| {
         let mut terms = Terms::default();
         terms.record_program(program);
@@ -887,7 +992,7 @@ pub(crate) fn seed<D: DatasetView>(
             }
         }
 
-        Ok((edb, terms))
+        Ok((edb, terms, literals))
     })
     .map_err(EntailError::source_read)?
 }
@@ -1097,9 +1202,16 @@ pub(crate) struct Seeded<'r> {
     regime: Regime,
     attribution: &'r [ChaseRule],
     options: EvalOptions,
+    /// The model's join steps, which add up over its lifetime, when the current trial began.
+    /// Every transaction of one trial draws on the same allowance from there.
+    trial_start: u64,
     additions: Vec<[purrdf_datalog::id::TermId; 4]>,
     premise: Digest32,
     transient_terms: BTreeSet<String>,
+    literals: LiteralIndex,
+    /// The `DT_DIFFERENT` rows the model holds. They are facts about the premise's
+    /// literals, so they stay when the scenario that needed them is retracted.
+    differences: BTreeSet<InternalFact>,
 }
 
 /// What one refutation run found: the clash, and everything the run derived.
@@ -1138,6 +1250,7 @@ pub(crate) struct Closed {
 const REFUTATION_SOURCE: Domain = Domain::new(b"purrdf-entail-refutation-source-v1");
 const REFUTATION_SCENARIO: Domain = Domain::new(b"purrdf-entail-refutation-scenario-v1");
 const REFUTATION_SOURCE_TRIAL: Domain = Domain::new(b"purrdf-entail-refutation-source-trial-v1");
+const REFUTATION_DIFFERENCES: Domain = Domain::new(b"purrdf-entail-refutation-differences-v1");
 const REFUTATION_GUARDS: Domain = Domain::new(b"purrdf-entail-refutation-no-guards-v1");
 const REFUTATION_EVIDENCE: Domain =
     Domain::new(b"purrdf-entail-refutation-native-canonical-proof-v1");
@@ -1190,7 +1303,7 @@ impl Refuter {
         &self,
         ds: &D,
     ) -> Result<Seeded<'_>, EntailError<D::ReadError>> {
-        let (edb, terms) = seed(ds, self.regime, self.program.rules(), None)?;
+        let (edb, terms, literals) = seed(ds, self.regime, self.program.rules(), None)?;
         let mut source = Hasher::new();
         source.update(REFUTATION_SOURCE.as_bytes());
         frame_le_into(&mut source, calculus_contract_hash(self.regime).digest());
@@ -1222,16 +1335,23 @@ impl Refuter {
         {
             return Err(maintenance_evaluate_error(error));
         }
-        Ok(Seeded {
+        let mut seeded = Seeded {
             model,
             terms,
             regime: self.regime,
             attribution: &self.attribution,
             options: self.options,
+            trial_start: 0,
             additions: Vec::new(),
             premise,
             transient_terms: BTreeSet::new(),
-        })
+            literals,
+            differences: BTreeSet::new(),
+        };
+        seeded
+            .separate_literals()
+            .map_err(EntailError::with_read_error)?;
+        Ok(seeded)
     }
 }
 
@@ -1406,11 +1526,115 @@ impl Seeded<'_> {
     }
 
     fn apply_trial(&mut self, batch: ChangeBatch<Digest32, Resident>) -> Result<(), EntailError> {
+        self.trial_start = self.model.budget().join_steps();
+        self.commit(batch)?;
+        self.separate_literals()
+    }
+
+    /// Insert the `DT_DIFFERENT` rows of the literals the last transaction equated, until a
+    /// transaction equates no further pair with different values.
+    ///
+    /// The maintained counterpart of [`evaluate_separating`]. After a transaction only its
+    /// net changes are read, so a scenario costs what it changed rather than the size of
+    /// the model.
+    fn separate_literals(&mut self) -> Result<(), EntailError> {
+        if self.literals.has_no_pair() {
+            return Ok(());
+        }
+        loop {
+            let fresh = self.unseparated()?;
+            if fresh.is_empty() {
+                return Ok(());
+            }
+            self.insert_differences(fresh)?;
+        }
+    }
+
+    /// Add `DT_DIFFERENT` rows the model does not hold yet, in a transaction of their own.
+    fn insert_differences(&mut self, fresh: BTreeSet<InternalFact>) -> Result<(), EntailError> {
+        let mut identity = Hasher::new();
+        identity.update(REFUTATION_DIFFERENCES.as_bytes());
+        frame_le_into(&mut identity, self.premise.as_bytes());
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(fresh.len()).map_err(|_| {
+            EntailError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed)
+        })?;
+        for fact in &fresh {
+            let row = [
+                fact.subject.as_str(),
+                fact.predicate,
+                &fact.object,
+                &fact.graph,
+            ];
+            for term in row {
+                frame_le_into(&mut identity, term.as_bytes());
+            }
+            self.terms.record_internal(fact);
+            let ids = self
+                .model
+                .admit_terms(row.map(DictionaryTerm::Surface))
+                .map_err(EntailError::from)?;
+            rows.push((ids, 1));
+        }
+        let batch = ChangeBatch::new(
+            Digest32::new(*identity.finalize().as_bytes()),
+            rows,
+            Resident,
+        )
+        .map_err(|cause| {
+            EntailError::from(purrdf_datalog::seminaive::MaintenanceError::Change(cause))
+        })?;
+        self.commit(batch)?;
+        self.differences.extend(fresh);
+        Ok(())
+    }
+
+    /// The `DT_DIFFERENT` rows the last transaction calls for and the model does not hold.
+    /// Before the first transaction the whole model is what is new.
+    fn unseparated(&self) -> Result<BTreeSet<InternalFact>, EntailError> {
+        let mut fresh = BTreeSet::new();
+        let model = self.model.facts().map_err(EntailError::from)?;
+        let dictionary = model.interner();
+        let Some(same_as) = dictionary
+            .lookup_term(&surface_of(&TermValue::iri(OWL_SAMEAS)))
+            .map_err(maintenance_source_error)?
+        else {
+            return Ok(fresh);
+        };
+        let mut separate = |[one, predicate, other, _]: [NativeTermId; 4]| {
+            if predicate == same_as && one != other {
+                let one = dictionary
+                    .resolve_term(one)
+                    .map_err(maintenance_source_error)?;
+                let other = dictionary
+                    .resolve_term(other)
+                    .map_err(maintenance_source_error)?;
+                fresh.extend(
+                    self.literals
+                        .difference(one, other)
+                        .filter(|fact| !self.differences.contains(fact)),
+                );
+            }
+            Ok::<_, EntailError>(())
+        };
+        if let Some(delta) = self.model.model_delta().map_err(EntailError::from)? {
+            for &(row, change) in delta.changes() {
+                if change > 0 {
+                    separate(row)?;
+                }
+            }
+        } else {
+            for (_, row) in model.rows_for_predicate(same_as) {
+                separate(row)?;
+            }
+        }
+        Ok(fresh)
+    }
+
+    fn commit(&mut self, batch: ChangeBatch<Digest32, Resident>) -> Result<(), EntailError> {
         self.model.apply(batch).map_err(EntailError::from)?;
         let options = self.options.with_max_join_steps(
-            self.model
-                .budget()
-                .join_steps()
+            self.trial_start
                 .saturating_add(self.options.max_join_steps()),
         );
         if let ResumeProgress::Paused(error) = self
@@ -1418,7 +1642,12 @@ impl Seeded<'_> {
             .resume(options, None)
             .map_err(EntailError::from)?
         {
-            return Err(maintenance_evaluate_error(error));
+            // The caller's limits and the work of this trial, not the lifetime counts.
+            return Err(maintenance_evaluate_error(error.map_report(|report| {
+                report
+                    .since_join_step(self.trial_start)
+                    .governed_by(&self.options)
+            })));
         }
         Ok(())
     }
@@ -1786,6 +2015,7 @@ mod tests {
     use crate::Regime;
     use crate::calculus::{ALL_REGIMES, calculus_contract_hash, program_with_attribution};
     use crate::calculus_program;
+    use crate::lists::CLASH_RELATION;
     use crate::vocab::{
         OWL_HASKEY, OWL_INTERSECTIONOF, OWL_PROPERTYCHAINAXIOM, OWL_UNIONOF, RDF_FIRST, RDF_NIL,
         RDF_REST, RDF_TYPE, RDFS_SUBCLASSOF, XSD_STRING,
@@ -1880,6 +2110,347 @@ mod tests {
             assert_eq!(facts.row_count(), rows);
             assert_eq!(facts.interner().lookup_term(&surface).unwrap(), None);
         }
+    }
+
+    /// A small deterministic generator, so a failing case is reproducible by its number.
+    struct Draw(u64);
+
+    impl Draw {
+        fn below(&mut self, bound: usize) -> usize {
+            // The constants of Knuth's MMIX generator; its high bits are the good ones.
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap() % bound
+        }
+    }
+
+    /// Individuals with values of a functional and of a plain property, some of them
+    /// equated. Whether two different values of the functional one meet is left to chance.
+    fn valued_individuals(case: u64) -> std::sync::Arc<purrdf_core::RdfDataset> {
+        use purrdf_iri::vocab::owl::{FUNCTIONAL_PROPERTY, SAME_AS};
+        use purrdf_xsd::datatype::{XSD_DATE_TIME, XSD_DECIMAL, XSD_DOUBLE, XSD_STRING};
+        const VALUES: [(&str, &str); 14] = [
+            ("1", crate::vocab::XSD_INTEGER),
+            ("01", crate::vocab::XSD_INTEGER),
+            ("1.0", XSD_DECIMAL),
+            ("1.0E0", XSD_DOUBLE),
+            ("2", crate::vocab::XSD_INTEGER),
+            ("NaN", XSD_DOUBLE),
+            ("NaN", XSD_DOUBLE),
+            ("1", XSD_STRING),
+            ("a", XSD_STRING),
+            ("b", XSD_STRING),
+            ("2000-01-01T12:00:00Z", XSD_DATE_TIME),
+            ("2000-01-01T13:00:00+01:00", XSD_DATE_TIME),
+            ("2000-01-01T12:00:00", XSD_DATE_TIME),
+            (
+                "<b/>",
+                "http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral",
+            ),
+        ];
+        let mut draw = Draw(case);
+        let mut b = RdfDatasetBuilder::new();
+        let mut push = |s: &TermValue, p: &str, o: &TermValue| {
+            let s = crate::interner::intern_into(&mut b, s).unwrap();
+            let p = b.intern_iri(p).unwrap();
+            let o = crate::interner::intern_into(&mut b, o).unwrap();
+            b.push_quad(s, p, o, None).unwrap();
+        };
+        push(
+            &TermValue::iri(EX_Q),
+            RDF_TYPE,
+            &TermValue::iri(FUNCTIONAL_PROPERTY),
+        );
+        let individual = |n: usize| TermValue::iri(format!("http://example.org/i{n}"));
+        for _ in 0..3 + draw.below(5) {
+            let (lexical, datatype) = VALUES[draw.below(VALUES.len())];
+            let property = [EX_Q, EX_R][draw.below(2)];
+            push(
+                &individual(draw.below(5)),
+                property,
+                &TermValue::typed_literal(lexical, datatype),
+            );
+        }
+        for _ in 0..draw.below(3) {
+            push(
+                &individual(draw.below(5)),
+                SAME_AS,
+                &individual(draw.below(5)),
+            );
+        }
+        b.freeze().expect("the fixture freezes")
+    }
+
+    /// A graph in which the difference of two literals leads to the next pair to compare.
+    /// Individual `n` has two values of a functional property. The chain
+    /// `reads / owl:differentFrom / read-by` leads from it to individual `n + 1` once they
+    /// are known to differ, and by a second functional property that is also its twin,
+    /// which has the other value of the next level. With `started` unset the first
+    /// individual lacks its second value, and a twin of it has that.
+    fn cascading_differences(
+        levels: usize,
+        started: bool,
+    ) -> std::sync::Arc<purrdf_core::RdfDataset> {
+        use purrdf_iri::vocab::owl::{DIFFERENT_FROM, FUNCTIONAL_PROPERTY, INVERSE_OF};
+        let mut b = RdfDatasetBuilder::new();
+        let mut push = |s: &str, p: &str, o: &str| {
+            let [s, p] = [s, p].map(|term| b.intern_iri(term).unwrap());
+            let o = match o.strip_prefix("value:") {
+                Some(value) => crate::interner::intern_into(
+                    &mut b,
+                    &TermValue::typed_literal(value, XSD_STRING),
+                )
+                .unwrap(),
+                None => b.intern_iri(o).unwrap(),
+            };
+            b.push_quad(s, p, o, None).unwrap();
+        };
+        let ex = |name: &str| format!("http://example.org/{name}");
+        let [value, next, reads, read_by, reader] =
+            ["value", "next", "reads", "readBy", "reader"].map(ex);
+        for property in [&value, &next] {
+            push(property, RDF_TYPE, FUNCTIONAL_PROPERTY);
+        }
+        push(&read_by, INVERSE_OF, &reader);
+        let list = [EX_L0, EX_L1, EX_L2, RDF_NIL];
+        push(&next, OWL_PROPERTYCHAINAXIOM, EX_L0);
+        for (at, member) in [reads.as_str(), DIFFERENT_FROM, &read_by]
+            .into_iter()
+            .enumerate()
+        {
+            push(list[at], RDF_FIRST, member);
+            push(list[at], RDF_REST, list[at + 1]);
+        }
+        for level in 0..levels {
+            let individual = ex(&format!("i{level}"));
+            let twin = ex(&format!("twin{level}"));
+            let after = ex(&format!("i{}", level + 1));
+            let [one, other] = ["one", "other"].map(|name| format!("value:{name} {level}"));
+            push(&individual, &value, &one);
+            let holder = if level == 0 && started {
+                &individual
+            } else {
+                &twin
+            };
+            push(holder, &value, &other);
+            push(&individual, &reads, &one);
+            push(&after, &reader, &other);
+            push(&individual, &next, &ex(&format!("twin{}", level + 1)));
+        }
+        b.freeze().expect("the fixture freezes")
+    }
+
+    /// However many evaluations one graph takes, they share the join-step limit: the steps
+    /// a run reports are the smallest limit it completes under, and one less is refused.
+    #[test]
+    fn a_join_step_limit_bounds_every_evaluation_together() {
+        use crate::EntailError;
+        use purrdf_datalog::seminaive::{BudgetResource, EvalError};
+        for levels in 1..=4 {
+            let ds = cascading_differences(levels, true);
+            let explained = |options: &EvalOptions| {
+                crate::explain::prepare_explanations(&ds, Regime::OwlRl, None, options, None)
+                    .map(|prepared| prepared.budget())
+            };
+            let closed = |options: &EvalOptions| {
+                crate::materialize_with(&*ds, crate::Materialization::OwlRl, options, None)
+                    .unwrap_err()
+            };
+            let options = EvalOptions::default();
+            let steps = explained(&options).unwrap().join_steps();
+
+            let enough = options.with_max_join_steps(steps);
+            let report = explained(&enough).unwrap();
+            assert_eq!(report.join_steps(), steps);
+            assert_eq!(report.join_step_limit(), steps);
+            assert!(matches!(closed(&enough), EntailError::Inconsistent(_)));
+
+            let short = options.with_max_join_steps(steps - 1);
+            let Err(crate::explain::ExplainError::Entail(refusal)) = explained(&short) else {
+                panic!("{levels} levels: the last evaluation passes the limit");
+            };
+            for refusal in [*refusal, closed(&short)] {
+                let EntailError::Evaluate(EvalError::BudgetExhausted { resource, report }) =
+                    refusal
+                else {
+                    panic!("expected the join-step limit, found {refusal:?}");
+                };
+                assert_eq!(resource, BudgetResource::JoinSteps);
+                assert_eq!(report.join_steps(), steps);
+                assert_eq!(report.join_step_limit(), steps - 1);
+            }
+        }
+    }
+
+    /// The transactions of one refutation trial share the join-step limit as well, and the
+    /// next trial has it whole again.
+    #[test]
+    fn a_join_step_limit_bounds_every_transaction_of_a_trial() {
+        use crate::EntailError;
+        use purrdf_datalog::seminaive::{BudgetResource, EvalError};
+        use purrdf_iri::vocab::owl::SAME_AS;
+        let refuter = super::Refuter::new(Regime::OwlRl).unwrap();
+        let ds = cascading_differences(3, false);
+        let ex = |name: &str| TermValue::iri(format!("http://example.org/{name}"));
+        let trial = [[ex("i0"), TermValue::iri(SAME_AS), ex("twin0")]];
+        let run = |limit: Option<u64>| {
+            let mut seeded = refuter.seed(ds.as_ref()).unwrap();
+            assert!(seeded.close(&[]).unwrap().clash.is_none());
+            let (before, pairs) = (seeded.model.budget().join_steps(), seeded.differences.len());
+            if let Some(limit) = limit {
+                seeded.options = seeded.options.with_max_join_steps(limit);
+            }
+            seeded.close(&trial).map(|closed| {
+                assert!(closed.clash.is_some());
+                assert!(seeded.differences.len() >= pairs + 3);
+                let steps = seeded.model.budget().join_steps() - before;
+                let retracted = seeded.close(&[]);
+                assert!(retracted.is_ok_and(|closed| closed.clash.is_none()));
+                steps
+            })
+        };
+        let steps = run(None).unwrap();
+        assert_eq!(run(Some(steps)).unwrap(), steps);
+        let refusal = run(Some(steps - 1)).unwrap_err();
+        let EntailError::Evaluate(EvalError::BudgetExhausted { resource, report }) = refusal else {
+            panic!("expected the join-step limit, found {refusal:?}");
+        };
+        // The report is about this trial, although the model has worked before.
+        assert_eq!(resource, BudgetResource::JoinSteps);
+        assert_eq!(report.join_steps(), steps);
+        assert_eq!(report.join_step_limit(), steps - 1);
+    }
+
+    /// The rows found on demand give the evaluation the full relation gives: the same
+    /// derivations, rule by rule, and so the same first clash.
+    #[test]
+    fn differences_on_demand_agree_with_the_full_relation() {
+        use purrdf_datalog::seminaive::{DerivationMode, compile, evaluate_guarded};
+        let (mut consistent, mut separated) = (0, 0);
+        for regime in [Regime::OwlRl, Regime::D] {
+            let program = calculus_program(regime);
+            let executable = compile(program.clone()).unwrap();
+            let options = EvalOptions::default().with_derivation_mode(DerivationMode::Record);
+            let turns = core::cell::Cell::new(0);
+            let evaluate = |edb: RelationStore, options: &EvalOptions| {
+                turns.set(turns.get() + 1);
+                evaluate_guarded(
+                    &executable,
+                    edb,
+                    &purrdf_datalog::guard::NoGuards,
+                    options,
+                    None,
+                )
+            };
+            // The last three need several turns, which the drawn graphs never do.
+            for case in 0..123 {
+                let ds = if case < 120 {
+                    valued_individuals(case)
+                } else {
+                    cascading_differences(case as usize - 118, true)
+                };
+                let (edb, _, literals) = super::seed(ds.as_ref(), regime, &program, None).unwrap();
+                let mut full = edb.clone();
+                super::insert_internal(&mut full, &literals.every_difference()).unwrap();
+                let full = evaluate(full, &options).unwrap();
+                turns.set(0);
+                let super::Separated {
+                    evaluation: found,
+                    differences,
+                    ..
+                } = super::evaluate_separating(
+                    &literals,
+                    edb.clone(),
+                    &options,
+                    evaluate,
+                    core::convert::identity,
+                    |differences| {
+                        let mut edb = edb.clone();
+                        super::insert_internal(&mut edb, differences).unwrap();
+                        Ok(edb)
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    found.derivations(),
+                    full.derivations(),
+                    "{regime:?}, case {case}"
+                );
+                if regime == Regime::OwlRl {
+                    // One turn for each level, and one that finds nothing further.
+                    assert!(case < 120 || turns.get() == case - 117, "case {case}");
+                    // Both outcomes have to occur, or the comparison above shows little.
+                    let clashed = found
+                        .derivations()
+                        .unwrap()
+                        .iter()
+                        .any(|derivation| derivation.fact().predicate == CLASH_RELATION);
+                    assert_eq!(clashed, !differences.is_empty(), "case {case}");
+                    if clashed {
+                        separated += 1;
+                    } else {
+                        consistent += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            consistent > 20 && separated > 20,
+            "{consistent} consistent, {separated} separated"
+        );
+    }
+
+    /// The maintained model finds the rows a scenario calls for, and answers every scenario
+    /// as a model that holds the full relation from the start.
+    #[test]
+    fn a_refutation_scenario_finds_the_differences_it_calls_for() {
+        use purrdf_iri::vocab::owl::SAME_AS;
+        let refuter = super::Refuter::new(Regime::OwlRl).unwrap();
+        let (mut consistent, mut clashed, mut by_scenario) = (0, 0, 0);
+        for case in 0..40 {
+            let premise = valued_individuals(case);
+            let mut on_demand = refuter.seed(premise.as_ref()).unwrap();
+            let mut full = refuter.seed(premise.as_ref()).unwrap();
+            let rest = full
+                .literals
+                .every_difference()
+                .into_iter()
+                .filter(|fact| !full.differences.contains(fact))
+                .collect::<BTreeSet<_>>();
+            if !rest.is_empty() {
+                full.insert_differences(rest).unwrap();
+            }
+            let alone = on_demand.close(&[]).unwrap().clash.is_some();
+            for (one, other) in [(0, 1), (1, 2), (3, 4), (0, 1), (0, 4)] {
+                let individual = |n: usize| TermValue::iri(format!("http://example.org/i{n}"));
+                let added = [[individual(one), TermValue::iri(SAME_AS), individual(other)]];
+                let found = on_demand.close(&added).unwrap();
+                let expected = full.close(&added).unwrap();
+                assert_eq!(
+                    format!("{:?}", found.clash),
+                    format!("{:?}", expected.clash),
+                    "case {case}, {one} = {other}"
+                );
+                assert_eq!(
+                    found.derived, expected.derived,
+                    "case {case}, {one} = {other}"
+                );
+                if found.clash.is_some() {
+                    clashed += 1;
+                    by_scenario += usize::from(!alone);
+                } else {
+                    consistent += 1;
+                }
+            }
+            // A scenario leaves nothing behind that changes the premise's own answer.
+            assert_eq!(on_demand.close(&[]).unwrap().clash.is_some(), alone);
+        }
+        assert!(
+            consistent > 20 && clashed > 20 && by_scenario > 5,
+            "{consistent} consistent, {clashed} clashed, {by_scenario} by the scenario alone"
+        );
     }
 
     /// A dataset that reaches every internal relation this crate has: an intersection and
@@ -2210,7 +2781,7 @@ mod tests {
         }
         let premise = builder.freeze().unwrap();
         for regime in [Regime::OwlRl, Regime::D, Regime::Rdf] {
-            let (seeded, terms) =
+            let (seeded, terms, _) =
                 super::seed(premise.as_ref(), regime, &calculus_program(regime), None)
                     .expect("the source inventories every internal seed coordinate");
             let mut internal = 0;

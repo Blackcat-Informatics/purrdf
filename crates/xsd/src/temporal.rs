@@ -304,6 +304,11 @@ impl Gregorian {
     pub fn datatype(&self) -> XsdDatatype {
         self.datatype
     }
+
+    /// Whether the value carries a timezone.
+    pub(crate) const fn has_timezone(&self) -> bool {
+        self.tz.is_some()
+    }
 }
 
 /// Cast a calendar value under XPath F&O 3.1 §19.1.4.
