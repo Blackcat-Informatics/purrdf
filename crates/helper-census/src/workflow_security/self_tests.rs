@@ -1364,7 +1364,34 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             !sri_epoch("  source inspect.sh\n  integrity='sha512-012345678901234567890'\n", "printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"").is_empty(),
         ),
     ];
+    let bindgen = |release: &str| {
+        let archive = format!("wasm-bindgen-{release}-x86_64.tar.gz");
+        inventory_fixture_findings(
+            &format!(
+                "wasm-bindgen-cli\twasm-bindgen-cli\taction.yml\t{archive}\tsha256\t{DIGEST}\n"
+            ),
+            &[
+                (
+                    "action.yml",
+                    &format!("# release-download: wasm-bindgen-cli\n{archive} {DIGEST}\n"),
+                ),
+                (
+                    "Cargo.lock",
+                    "[[package]]\nname = \"wasm-bindgen\"\nversion = \"0.2.131\"\n",
+                ),
+            ],
+        )
+    };
+    let stale_bindgen = bindgen("0.2.130");
     let mut cases = vec![
+        (
+            "workflow security accepts a wasm-bindgen archive of the locked release",
+            bindgen("0.2.131").is_empty(),
+        ),
+        (
+            "workflow security rejects a wasm-bindgen archive of another release",
+            stale_bindgen.len() == 1 && stale_bindgen[0].contains("Cargo.lock holds"),
+        ),
         (
             "workflow security rejects a mutable action reference",
             invalid_action.len() == 1,

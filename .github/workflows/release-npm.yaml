@@ -67,7 +67,7 @@ jobs:
 
       - name: Set up the pinned wasm toolchain (wasm-bindgen + binaryen) and cache
         # Single source of truth shared with the CI wasm job: pinned, checksum-
-        # verified prebuilt wasm-bindgen-cli (matched to the Cargo.toml pin) and
+        # verified prebuilt wasm-bindgen-cli (the release Cargo.lock holds) and
         # binaryen (matched to the Makefile BINARYEN_VERSION), with the SIMD
         # capability verified. Replaces the previous source-built wasm-bindgen and
         # unpinned apt binaryen so the released artifact is byte-reproducible.

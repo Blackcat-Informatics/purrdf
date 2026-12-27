@@ -30,7 +30,7 @@ mod pypi;
     reason = "this binary uses only parse and Value of the shared TOML module"
 )]
 mod toml;
-// The one reader of a locked release; this binary uses only `locked_release`.
+// The one reader of a locked release; this binary uses only `read_locked_release`.
 #[path = "../../wasm_bindgen_release.rs"]
 #[allow(
     dead_code,

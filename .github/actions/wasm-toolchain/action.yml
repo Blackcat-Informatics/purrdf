@@ -7,9 +7,10 @@ description: >-
   release Cargo.lock holds — which also generates the Node bindings the wasm32
   test runner executes — and binaryen (wasm-opt/wasm-dis) matched to the
   Makefile BINARYEN_VERSION. Both binaries are installed from checksum-verified
-  prebuilt release archives — no per-PR source builds — and both releases are
-  read from their single source of truth so CI and the npm release never
-  drift. Requires a prior Rust toolchain install that already contains the
+  prebuilt release archives — no per-PR source builds — so CI and the npm
+  release never drift. The wasm-bindgen release is read from the name of the
+  recorded archive, which `helper-census --workflow-security` holds to the
+  release in Cargo.lock; binaryen's is read from the Makefile. Requires a prior Rust toolchain install that already contains the
   wasm32-unknown-unknown standard library, and a checked-out repo.
 runs:
   using: composite
@@ -19,34 +20,32 @@ runs:
       with:
         key: wasm-toolchain
 
-    - name: Read the toolchain pins (single source of truth)
+    - name: Read the Binaryen pin (single source of truth)
       id: pins
       shell: bash
       run: |
         set -euo pipefail
-        wb="$(cargo run -q --locked -p helper-census -- --wasm-bindgen-release)"
         bn="$(grep -oP '^BINARYEN_VERSION := \K[0-9]+' Makefile)"
         test -n "$bn" || { echo "could not read BINARYEN_VERSION from Makefile"; exit 1; }
-        echo "wasm_bindgen=$wb" >> "$GITHUB_OUTPUT"
         echo "binaryen=$bn" >> "$GITHUB_OUTPUT"
 
     - name: Install wasm-bindgen-cli (prebuilt, the release Cargo.lock holds)
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        VERIFIED_WASM_BINDGEN_VERSION: ${{ steps.pins.outputs.wasm_bindgen }}
       run: |
         set -euo pipefail
-        digest=98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
-        ver="$VERIFIED_WASM_BINDGEN_VERSION"
+        # The one name of the archive: the release is read from it, and
+        # `helper-census --workflow-security` refuses a name that is not of the
+        # release Cargo.lock holds. `digest` is of this archive.
+        file=wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz digest=98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
+        ver="${file#wasm-bindgen-}"
+        ver="${ver%-x86_64-unknown-linux-musl.tar.gz}"
         archive="$RUNNER_TEMP/wasm-bindgen.tar.gz"
         install_dir="$RUNNER_TEMP/wasm-bindgen-cli"
-        # The download names the archive `digest` is of, and
-        # `helper-census --workflow-security` refuses that name unless it is of
-        # the release Cargo.lock holds.
         # release-download: wasm-bindgen-cli
         timeout 180 gh release download "$ver" --repo wasm-bindgen/wasm-bindgen \
-          --pattern "wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz" --output "$archive" --clobber
+          --pattern "$file" --output "$archive" --clobber
         echo "$digest  $archive" | sha256sum --strict --check -
         mkdir -p "$install_dir"
         tar -xzf "$archive" -C "$install_dir" --strip-components=1

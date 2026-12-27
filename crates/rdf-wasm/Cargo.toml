@@ -74,9 +74,9 @@ purrdf-layout = { workspace = true }
 # The workspace's one JSON reader and writer: option documents a JS caller
 # passes as text, and the JSON strings this surface returns.
 purrdf-lex = { workspace = true }
-# EXACT pin (in the workspace table): the `wasm-bindgen` CLI that generates the JS
-# bindings must match the library version byte-for-byte or it refuses to run.
-# `make wasm-pkg` and the CI Node lane use the workspace-pinned CLI version.
+# A lower bound (in the workspace table). The `wasm-bindgen` CLI that generates the
+# JS bindings must be the release of the library linked into the module, which is
+# the one Cargo.lock holds: `make wasm-pkg` and the CI Node lane use that release.
 wasm-bindgen = { workspace = true }
 
 [dev-dependencies]

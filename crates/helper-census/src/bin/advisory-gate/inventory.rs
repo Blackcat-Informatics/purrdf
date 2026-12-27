@@ -643,6 +643,16 @@ mod tests {
             tools(&dir, &both, row, &[]).is_err(),
             "two sources of one release"
         );
+        // A pin that would hold on its own, so only naming two sources refuses it.
+        fs::write(dir.join("Cargo.toml"), "t = 0.2.131\n").expect("pin file");
+        fs::write(dir.join("action.yml"), "grep 't = ' Cargo.toml\n").expect("source");
+        let pinned = format!("{ledger}pin = \"Cargo.toml|t = \"\n");
+        assert!(tools(&dir, &pinned, row, &[]).is_err(), "a lock and a pin");
+        let neither = ledger.replace("locked = \"t\"\n", "");
+        assert!(
+            tools(&dir, &neither, row, &[]).is_err(),
+            "no source of a release"
+        );
     }
 
     #[test]

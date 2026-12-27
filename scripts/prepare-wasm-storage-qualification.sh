@@ -28,6 +28,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
 command -v wasm-bindgen >/dev/null
 command -v wasm-dis >/dev/null
+cargo run -q --locked -p helper-census -- \
+    --root "$root" --wasm-bindgen-release --check "$(wasm-bindgen --version)" >/dev/null
 mkdir "$output_dir"
 output_dir="$(realpath "$output_dir")"
 # Cargo's published target path may be shared across concurrent flag variants.
