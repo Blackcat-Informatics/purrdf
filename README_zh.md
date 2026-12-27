@@ -351,7 +351,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 随着应用的增长，可使用门面 crate 的 `sparql`、`shapes`、`shex`、`datalog`、`entail`、
-`retrieval`、`geo`、`columnar`、`json`、`yaml`、`toml`、`mime` 与 `markdown` 模块。
+`retrieval`、`geo`、`columnar` 与 `yaml` 模块。
 [更多 Rust 示例](./docs/book/src/getting-started/rust.md)。
 
 #### 跟踪开发
@@ -464,7 +464,7 @@ RDF/JS 形态的 API 还暴露 SPARQL、SHACL、推理、投影与静态的 RDF 
 | [`purrdf-layout`](./crates/layout/) | 定宽状态布局、经检查的字段访问与布局同一性。 |
 | [`purrdf-cdt`](./crates/cdt/) | SPARQL 复合数据类型及其函数库。 |
 | [`purrdf-events`](./crates/rdf-events/) | 摄入协议与共享的 RDF 1.2 文本方向类型。 |
-| [`purrdf-lex`](./crates/lex/) | 共享的终结符、Unicode，以及 JSON/YAML/CBOR/XML 编解码器。 |
+| [`purrdf-lex`](./crates/lex/) | 共享的终结符、Unicode、JSON/YAML/CBOR/XML 编解码器，以及 JSON 记录编解码器。 |
 | [`purrdf-hash`](./crates/hash/) | 哈希与共享的同一性内核。 |
 | [`purrdf-deflate`](./crates/deflate/) | 原生、确定性的 DEFLATE/gzip。 |
 | [`purrdf-zstd`](./crates/zstd/) | 原生 Zstandard 帧与确定性的 FastCOVER 字典训练。 |

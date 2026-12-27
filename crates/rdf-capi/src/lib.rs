@@ -27,9 +27,10 @@
 //! - **SemVer-frozen ABI.** The status enum is append-only; the committed
 //!   `include/purrdf.h` is the contract. The current ABI is **0.24.0 (beta)**. The minor
 //!   number tracks the exported signatures (see [`version::PURRDF_ABI_MINOR`]).
-//!   Every ABI 0.20.0 export keeps its signature. Additive and removed exports
-//!   update MINOR. See
-//!   `tests/abi_signatures.rs` for the snapshot of the exported prototypes.
+//!   Workspace v4 preserves the ABI 0.20.0 signatures and layouts even while the
+//!   ABI version remains beta. Additive exports update MINOR; a version bump
+//!   does not authorize a v4 break. See [`version::PURRDF_ABI_MAJOR`] for the rule and
+//!   `tests/abi_signatures.rs` for the snapshot that enforces it.
 //!
 //! ## Thread-safety (per handle)
 //! - [`handles::PurrdfDataset`] wraps `Arc<RdfDataset>` — `Send + Sync`; it may

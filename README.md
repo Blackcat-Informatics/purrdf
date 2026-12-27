@@ -454,8 +454,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Use the facade's `sparql`, `shapes`, `shex`, `datalog`, `entail`, `retrieval`,
-`geo`, `columnar`, `json`, `yaml`, `toml`, `mime` and `markdown` modules as your
-application grows.
+`geo`, `columnar` and `yaml` modules as your application grows.
 [More Rust examples](./docs/book/src/getting-started/rust.md).
 
 #### Track development
