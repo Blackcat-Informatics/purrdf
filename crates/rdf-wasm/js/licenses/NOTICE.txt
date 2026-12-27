@@ -199,29 +199,29 @@ Notice: third-party/visual-hashing-native/0-LICENSE-MIT
 Notice: third-party/visual-hashing-native/1-LICENSE-APACHE
 Notice: third-party/visual-hashing-native/2-LICENSE-MULAN
 
-wasm-bindgen-0.2.130: MIT OR Apache-2.0
+wasm-bindgen-0.2.131: MIT OR Apache-2.0
 Scope: resolved normal/build input, including target-specific alternatives
 Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/wasm-bindgen-0.2.130/LICENSE-APACHE
-Notice: dependencies/wasm-bindgen-0.2.130/LICENSE-MIT
+Notice: dependencies/wasm-bindgen-0.2.131/LICENSE-APACHE
+Notice: dependencies/wasm-bindgen-0.2.131/LICENSE-MIT
 
-wasm-bindgen-macro-0.2.130: MIT OR Apache-2.0
+wasm-bindgen-macro-0.2.131: MIT OR Apache-2.0
 Scope: resolved normal/build input, including target-specific alternatives
 Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/wasm-bindgen-macro-0.2.130/LICENSE-APACHE
-Notice: dependencies/wasm-bindgen-macro-0.2.130/LICENSE-MIT
+Notice: dependencies/wasm-bindgen-macro-0.2.131/LICENSE-APACHE
+Notice: dependencies/wasm-bindgen-macro-0.2.131/LICENSE-MIT
 
-wasm-bindgen-macro-support-0.2.130: MIT OR Apache-2.0
+wasm-bindgen-macro-support-0.2.131: MIT OR Apache-2.0
 Scope: resolved normal/build input, including target-specific alternatives
 Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/wasm-bindgen-macro-support-0.2.130/LICENSE-APACHE
-Notice: dependencies/wasm-bindgen-macro-support-0.2.130/LICENSE-MIT
+Notice: dependencies/wasm-bindgen-macro-support-0.2.131/LICENSE-APACHE
+Notice: dependencies/wasm-bindgen-macro-support-0.2.131/LICENSE-MIT
 
-wasm-bindgen-shared-0.2.130: MIT OR Apache-2.0
+wasm-bindgen-shared-0.2.131: MIT OR Apache-2.0
 Scope: resolved normal/build input, including target-specific alternatives
 Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/wasm-bindgen-shared-0.2.130/LICENSE-APACHE
-Notice: dependencies/wasm-bindgen-shared-0.2.130/LICENSE-MIT
+Notice: dependencies/wasm-bindgen-shared-0.2.131/LICENSE-APACHE
+Notice: dependencies/wasm-bindgen-shared-0.2.131/LICENSE-MIT
 
 whatwg-html-references: BSD-3-Clause
 Scope: named character-reference and numeric recovery DATA incorporated into generated source under WHATWG's explicit BSD-3-Clause grant; independently written resolver and generator retain the first-party grant

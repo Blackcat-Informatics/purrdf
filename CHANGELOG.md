@@ -231,9 +231,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
-- `purrdf-capnp` accepts `capnp` from 0.28.4. The requirement was 0.28.6, which
-  shut out a build that holds `capnp` at 0.28.4, although the crate passes its
-  tests with that release and builds with it for `wasm32-unknown-unknown`.
+- `purrdf-capnp` requires `capnp` 0.28.8, and the lock file holds it. The
+  requirement was 0.28.6. Release 0.28.7 prevents a type confusion on an
+  ill-formed list of lists, and 0.28.8 corrects the answer of `is_canonical` for
+  an upgraded list. `purrdf-capnp` reads messages that another process wrote, so
+  a build of it must not resolve a release without those corrections.
+- The workspace requires exactly `wasm-bindgen` 0.2.131 where it required
+  0.2.130, and the WebAssembly lanes use the `wasm-bindgen` command of that
+  release. `purrdf-testkit` passes the requirement to every workspace that
+  uses it for the `wasm32` target, and such a workspace was held at 0.2.130.
 - A query with several `EXISTS` or `NOT EXISTS` answers each of them for its own
   pattern on every run of a prepared execution. Since 3.0.0, where a pattern
   names a pre-bound variable, the second and later runs with a value of one term
