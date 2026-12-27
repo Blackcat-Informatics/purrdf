@@ -231,6 +231,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
+- `purrdf-capnp` accepts `capnp` from 0.28.4. The requirement was 0.28.6, which
+  shut out a build that holds `capnp` at 0.28.4, although the crate passes its
+  tests with that release and builds with it for `wasm32-unknown-unknown`.
 - A query with several `EXISTS` or `NOT EXISTS` answers each of them for its own
   pattern on every run of a prepared execution. Since 3.0.0, where a pattern
   names a pre-bound variable, the second and later runs with a value of one term
