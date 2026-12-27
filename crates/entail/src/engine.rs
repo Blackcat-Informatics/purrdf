@@ -2184,11 +2184,19 @@ mod tests {
     }
 
     /// A graph in which the difference of two literals leads to the next pair to compare.
-    /// Individual `n` has two values of a functional property. The chain
-    /// `reads / owl:differentFrom / read-by` leads from it to individual `n + 1` once they
-    /// are known to differ, and by a second functional property that is also its twin,
-    /// which has the other value of the next level. With `started` unset the first
-    /// individual lacks its second value, and a twin of it has that.
+    ///
+    /// `value` and `next` are functional. Each level `n` takes these steps:
+    ///
+    /// 1. `i<n>` has two different literals as its `value`, so the closure equates them.
+    /// 2. Their `DT_DIFFERENT` row, which the next evaluation holds, makes them
+    ///    `owl:differentFrom` each other.
+    /// 3. The chain `reads / owl:differentFrom / readBy`, a subproperty of `next`, leads
+    ///    from `i<n>` over the two literals to `i<n+1>`.
+    /// 4. `twin<n+1>` is stated as the `next` of `i<n>`, so it equals `i<n+1>`. Each of the
+    ///    two has one `value`, and together they start the next level.
+    ///
+    /// With `started` unset, `twin0` holds the second `value` of level 0, and nothing
+    /// happens until it is equated with `i0`.
     fn cascading_differences(
         levels: usize,
         started: bool,

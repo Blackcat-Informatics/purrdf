@@ -277,9 +277,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   witnesses and the calculus contract hash are unchanged. A report no longer counts the
   pairs that are not stored, so a graph can close under a limit that refused it before. An
   inconsistent graph in which `owl:sameAs` relates two different literals is evaluated again
-  with that pair. Its report, a refusal and a prepared explanation count the join steps of
-  each evaluation, so that count can be higher than before. A join-step limit bounds the
-  evaluations of one graph together, so it can refuse such a graph where it did not before.
+  with that pair, until no further pair turns up. Its report, a refusal and a prepared
+  explanation count the join steps of each evaluation, so that count can be higher than
+  before. A join-step limit bounds the evaluations of one graph together, so it can refuse
+  such a graph where it did not before.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an
