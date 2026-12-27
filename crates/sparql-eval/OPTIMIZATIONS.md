@@ -40,8 +40,9 @@ contract; this file covers cost.
   bound to more nodes than the object, the path first runs backward from the objects. That
   walk can cost more than the forward one, so it is speculative: it charges an account of its
   own, and gives way to the forward walk in the middle of a traversal, at no charge to the
-  query, once its edges outnumber the quads of the active graph or its machine steps, edges
-  and frontier entries pass an allowance. The allowance is an eighth of the dataset's quads, or
+  query, once its edges exceed the fuel that remains or its machine steps, edges and
+  frontier entries pass an allowance. A walk that completes is kept only if its edges do not
+  outnumber the quads of the active graph. The allowance is an eighth of the dataset's quads, or
   five times the quads for a single object, which is enough for one closure of a single
   predicate over all of them; a closure over a longer path takes more steps for each edge.
   The walk does not begin with more objects than the allowance. When it completes, its edges
@@ -316,12 +317,22 @@ failure travels inline so reporting it needs no further allocation.
   allowance, in each evaluation of the path. `GRAPH ?g` and `LATERAL` evaluate a path once for
   each graph or row, and each evaluation has its own allowance. A completed walk charges its
   edges, which are no more than the quads of the active graph.
+- A bound endpoint is recorded while its path runs: the distinct nodes, which the walk
+  reads in place of the start set it would otherwise build, plus a fixed cost. With bound
+  subjects and a repeating path that cost is 232 live bytes on a 64-bit target, measured at
+  2,000 and at 20,000 bound subjects: 64 bytes of frame slot and 80 bytes of header of the
+  shared node set, and 88 bytes that are not attributed. The bound form can therefore need
+  that fixed amount more than the whole relation, and a live-byte ceiling within it of the
+  former peak refuses such a query; the excess does not grow with the data.
 - Each bound start is charged in every graph of the scope: two lookups, as subject and as
   object, for a path that can take a zero-length step, and one probe for any other. Where
-  those charges would outnumber the quads of the active graph, the evaluator reads the graph
-  instead and charges each quad, as the walk over the whole relation does. Deciding which
-  reads up to twice as many quads as the charges it is compared with, without charging
-  them.
+  those charges would outnumber the quads of the active graph, or exceed the fuel that
+  remains, the evaluator reads the graph instead and charges each quad, as the walk over the
+  whole relation does. The quads of the active graph are counted without a charge, and
+  only up to the number compared with them: once for the bound starts, where the fuel
+  admits their charges, and once when a backward walk completes. Each count therefore reads
+  no more quads than the charges or edges it decides on, and it polls for cancellation
+  every 1,024 quads.
 - Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
 - A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution
   alive until dropped or settled; lazy execution charges only the work it performs, so cost

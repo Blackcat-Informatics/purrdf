@@ -62,13 +62,21 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   query charges less fuel where an endpoint is selective, and the new work is charged no
   more than the read of the active graph it replaces. Each bound start is charged: two
   lookups in each graph for a path that can take a zero-length step, one probe in each graph
-  for any other. Where those charges would outnumber the quads of the active graph, the
-  graph is read instead, as before. Where ends are bound, the path may first be walked back
-  from them. That walk charges an account of its own. It is given up, and charges the query
-  nothing, once its edges outnumber the quads of the active graph or its work passes an
-  eighth of the dataset's quads, or five times the quads for a single end. Otherwise the
-  query is charged its edges once the walk completes. `GRAPH ?g` and `LATERAL` evaluate a
-  path once for each graph or row, and each evaluation has its own allowance.
+  for any other. Where those charges would outnumber the quads of the active graph or
+  exceed the fuel that remains, the graph is read instead, as before. Counting the graph
+  for that comparison is not charged and reads no more quads than the charges it is
+  compared with. Where ends are bound, the path may first be walked back from them. That
+  walk charges an account of its own. It is given up, and charges the query nothing, once
+  its edges exceed the fuel that remains or its work passes an eighth of the dataset's
+  quads, or five times the quads for a single end. A walk that completes is kept only if
+  its edges do not outnumber the quads of the active graph, and the query is then charged
+  its edges in one charge. Every step of a path, and the read of the active graph, now
+  ends at the first charge the fuel refuses; before, it went on reading the rest of the
+  node's quads, or of the graph, without charging them. `GRAPH ?g` and `LATERAL` evaluate a
+  path once for each graph or row, and each evaluation has its own allowance. A record of
+  bound subjects held while a repeating path runs costs 232 live bytes more than the whole
+  relation on a 64-bit target, whatever the size of the data, so a live-byte ceiling
+  within that amount of the former peak refuses such a query.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,

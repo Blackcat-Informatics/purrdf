@@ -12,10 +12,12 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purrdf_core::{
-    InMemoryPageProvider, PagedDataset, RdfDataset, RdfDatasetBuilder, RdfLiteral,
-    ResourceDimension, SparqlEngine, SparqlRequest, TermId, TermValue,
+    DatasetView, GraphMatch, InMemoryPageProvider, PagedDataset, QuadIds, QuadProbePlan,
+    RdfDataset, RdfDatasetBuilder, RdfLiteral, RdfStoreCapabilities, ResourceDimension,
+    SparqlEngine, SparqlRequest, TermId, TermValue,
 };
 use purrdf_sparql_algebra::{
     Chain, Child, GraphPattern, GroundTerm, NamedNode, PropertyPathExpression, TermPattern,
@@ -894,6 +896,407 @@ fn a_stateful_filter_inside_lateral_sees_the_rows_of_the_whole_relation() {
         }
     }
     assert_eq!(differs, 0, "{differs} of 32 seeds gave other rows: {bound}");
+}
+
+/// A view that counts every quad the evaluator reads through a pattern lookup, so that
+/// work done without a charge shows.
+struct ReadCounting {
+    inner: Arc<RdfDataset>,
+    reads: AtomicUsize,
+}
+
+impl ReadCounting {
+    fn count(&self) {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl DatasetView for ReadCounting {
+    type Id = TermId;
+    type ReadError = std::convert::Infallible;
+    type TermGuard<'a>
+        = purrdf_core::TermRef<'a, Self::Id>
+    where
+        Self: 'a;
+    type ProbePlan = QuadProbePlan;
+
+    fn quads(&self) -> impl Iterator<Item = QuadIds> + '_ {
+        DatasetView::quads(&*self.inner).inspect(|_| self.count())
+    }
+
+    fn resolve(&self, id: TermId) -> Result<Self::TermGuard<'_>, Self::ReadError> {
+        Ok(self.inner.as_ref().resolve(id))
+    }
+
+    fn quads_for_pattern(
+        &self,
+        s: Option<TermId>,
+        p: Option<TermId>,
+        o: Option<TermId>,
+        g: GraphMatch,
+    ) -> impl Iterator<Item = QuadIds> + '_ {
+        DatasetView::quads_for_pattern(&*self.inner, s, p, o, g).inspect(|_| self.count())
+    }
+
+    fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
+        Ok(self.inner.as_ref().term_id_by_value(value))
+    }
+
+    fn capabilities(&self) -> RdfStoreCapabilities {
+        DatasetView::capabilities(&*self.inner)
+    }
+
+    fn len_hint(&self) -> Option<u64> {
+        DatasetView::len_hint(&*self.inner)
+    }
+
+    fn probe_plan(
+        &self,
+        s_bound: bool,
+        p_bound: bool,
+        o_bound: bool,
+        g: GraphMatch,
+    ) -> QuadProbePlan {
+        DatasetView::probe_plan(&*self.inner, s_bound, p_bound, o_bound, g)
+    }
+
+    fn quads_for_pattern_with_plan(
+        &self,
+        plan: &QuadProbePlan,
+        s: Option<TermId>,
+        p: Option<TermId>,
+        o: Option<TermId>,
+        g: GraphMatch,
+    ) -> impl Iterator<Item = QuadIds> + '_ {
+        DatasetView::quads_for_pattern_with_plan(&*self.inner, plan, s, p, o, g)
+            .inspect(|_| self.count())
+    }
+
+    fn cardinality_estimate(
+        &self,
+        s: Option<TermId>,
+        p: Option<TermId>,
+        o: Option<TermId>,
+        g: GraphMatch,
+    ) -> u64 {
+        DatasetView::cardinality_estimate(&*self.inner, s, p, o, g)
+    }
+
+    fn term_count(&self) -> u64 {
+        DatasetView::term_count(&*self.inner)
+    }
+
+    fn stats_fingerprint(&self) -> u64 {
+        DatasetView::stats_fingerprint(&*self.inner)
+    }
+
+    fn reifier_quads(&self) -> impl Iterator<Item = QuadIds> + '_ {
+        DatasetView::reifier_quads(&*self.inner)
+    }
+
+    fn reifier_quads_of(&self, reifier: TermId) -> impl Iterator<Item = QuadIds> + '_ {
+        DatasetView::reifier_quads_of(&*self.inner, reifier)
+    }
+
+    fn annotation_quads(&self) -> impl Iterator<Item = QuadIds> + '_ {
+        DatasetView::annotation_quads(&*self.inner)
+    }
+
+    fn annotations_of_with_graph(
+        &self,
+        reifier: TermId,
+    ) -> impl Iterator<Item = (TermId, TermId, Option<TermId>)> + '_ {
+        DatasetView::annotations_of_with_graph(&*self.inner, reifier)
+    }
+
+    fn named_graphs(&self) -> impl Iterator<Item = TermId> + '_ {
+        DatasetView::named_graphs(&*self.inner)
+    }
+}
+
+/// The quads `query` reads and the fuel it is charged under a fuel limit of `limit`.
+fn reads_under_fuel(dataset: &Arc<RdfDataset>, query: &str, limit: u64) -> (usize, u64) {
+    let view = ReadCounting {
+        inner: Arc::clone(dataset),
+        reads: AtomicUsize::new(0),
+    };
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine.prepare_query(query, None).unwrap();
+    let outcome = engine
+        .query_prepared_governed_view(
+            &view,
+            &prepared,
+            &[],
+            &QueryOptions::EMPTY,
+            &QueryGovernors::METERED.with_fuel(limit),
+        )
+        .unwrap_or_else(|error| panic!("{query}\n{error}"));
+    let fuel = outcome.evidence().consumed_in(ResourceDimension::Fuel);
+    drop(outcome);
+    (view.reads.load(Ordering::Relaxed), fuel)
+}
+
+/// A fuel limit stops the walk back from a bound end: under a small limit the walk reads
+/// as much of a long chain as of a short one, and charges no more than the whole relation.
+#[test]
+fn a_fuel_limit_stops_the_walk_from_a_bound_end() {
+    let mut reads = Vec::new();
+    for length in [1_000, 2_000] {
+        let chain = support::local_dataset(
+            (0..length).map(|index| (format!("n{index}"), "next", format!("n{}", index + 1))),
+        );
+        let query = |operand: &str| {
+            format!("{PREFIX}SELECT ?s ?x WHERE {{ VALUES ?x {{ ex:n{length} }} {operand} }}")
+        };
+        let bound = query("?s ex:next+ ?x");
+        let whole = query("{ SELECT ?s ?x WHERE { ?s ex:next+ ?x } }");
+        let (read, bound_fuel) = reads_under_fuel(&chain, &bound, 10);
+        let (_, whole_fuel) = reads_under_fuel(&chain, &whole, 10);
+        assert!(
+            bound_fuel <= whole_fuel,
+            "{length}: {bound_fuel} fuel, {whole_fuel} for the whole relation"
+        );
+        reads.push(read);
+    }
+    assert_eq!(
+        reads[0], reads[1],
+        "quads read under 10 fuel, by chain length"
+    );
+}
+
+/// Deciding whether to look bound starts up or to read the graphs reads no more of the
+/// graphs than the fuel allows: under a small limit it reads as much of large graphs as of
+/// small ones.
+#[test]
+fn choosing_how_to_find_bound_starts_reads_no_more_than_the_fuel_allows() {
+    let mut reads = Vec::new();
+    for per_graph in [40, 80] {
+        let mut builder = RdfDatasetBuilder::new();
+        let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+        let [p, tag, t] = ["p", "tag", "t"].map(&mut node);
+        let mut quads = Vec::new();
+        for graph in 0..50 {
+            let g = node(&format!("g{graph}"));
+            for index in 0..per_graph {
+                let [s, o] = [index, index + 1].map(|end| node(&format!("x{graph}_{end}")));
+                quads.push((s, p, o, Some(g)));
+            }
+            // A start that no selected graph holds.
+            quads.push((node(&format!("s{graph}")), tag, t, None));
+        }
+        for (s, p, o, g) in quads {
+            builder.push_quad(s, p, o, g).unwrap();
+        }
+        let dataset = builder.freeze().unwrap();
+        let from: Vec<String> = (0..50).map(|graph| format!("FROM ex:g{graph}")).collect();
+        let starts: Vec<String> = (0..50).map(|start| format!("ex:s{start}")).collect();
+        let query = |operand: &str| {
+            format!(
+                "{PREFIX}SELECT * {} WHERE {{ VALUES ?s {{ {} }} {operand} }}",
+                from.join(" "),
+                starts.join(" ")
+            )
+        };
+        let bound = query("?s ex:p* ?x");
+        let whole = query("{ SELECT ?s ?x WHERE { ?s ex:p* ?x } }");
+        let (read, bound_fuel) = reads_under_fuel(&dataset, &bound, 100);
+        let (_, whole_fuel) = reads_under_fuel(&dataset, &whole, 100);
+        assert!(
+            bound_fuel <= whole_fuel,
+            "{per_graph}: {bound_fuel} fuel, {whole_fuel} for the whole relation"
+        );
+        reads.push(read);
+    }
+    assert_eq!(
+        reads[0], reads[1],
+        "quads read under 100 fuel, by graph size"
+    );
+}
+
+/// The live bytes of one bound-endpoint record beyond the start set it replaces: its frame
+/// slot and the header of the node set it shares with the walk. They do not grow with the
+/// data.
+const RECORD_BYTES: u64 = 256;
+
+/// The bound form completes within the live bytes the whole relation needs, plus one
+/// record, at every size of the data.
+#[test]
+fn a_bound_end_needs_no_more_memory_than_the_whole_relation() {
+    for leaves in [2_000, 20_000] {
+        bound_memory_within_the_whole_relation(leaves);
+    }
+}
+
+fn bound_memory_within_the_whole_relation(leaves: usize) {
+    let star = support::local_dataset(
+        (0..leaves).map(|index| (format!("leaf{index}"), "next", "hub".to_owned())),
+    );
+    let run = |query: &str, limit: u64| {
+        let engine = NativeSparqlEngine::new();
+        let prepared = engine.prepare_query(query, None).unwrap();
+        let outcome = engine
+            .query_prepared_governed_view(
+                star.as_ref(),
+                &prepared,
+                &[],
+                &QueryOptions::EMPTY,
+                &QueryGovernors::METERED.with_max_live_bytes(limit),
+            )
+            .unwrap_or_else(|error| panic!("{query}\n{error}"));
+        let peak = outcome.evidence().consumed_in(ResourceDimension::LiveBytes);
+        (outcome.into_complete().is_ok(), peak)
+    };
+    for (driver, path) in [
+        ("?s ex:next ?t .", "ex:next+"),
+        ("?s ex:next ?t .", "!ex:q"),
+        ("VALUES ?x { ex:hub }", "!ex:q"),
+        ("VALUES ?x { ex:hub }", "ex:next+"),
+        ("VALUES ?x { ex:hub }", "(ex:next|!ex:q)"),
+    ] {
+        let query = |operand: &str| format!("{PREFIX}SELECT ?s ?x WHERE {{ {driver} {operand} }}");
+        let bound = query(&format!("?s {path} ?x"));
+        let whole = query(&format!("{{ SELECT ?s ?x WHERE {{ ?s {path} ?x }} }}"));
+        let (completed, whole_peak) = run(&whole, 1 << 34);
+        assert!(completed, "{whole}");
+        let limit = whole_peak + RECORD_BYTES;
+        let (completed, bound_peak) = run(&bound, limit);
+        assert!(
+            completed,
+            "{leaves}, {bound}: refused within {limit} live bytes, needs {bound_peak}"
+        );
+    }
+}
+
+/// A triple term at an end of a path is a node like any other: one the dataset holds,
+/// one it does not, and one the query computes.
+#[test]
+fn a_triple_term_at_a_path_end_gives_the_rows_of_the_whole_relation() {
+    let mut builder = RdfDatasetBuilder::new();
+    let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+    let [a, b, c, p, q] = ["a", "b", "c", "p", "q"].map(&mut node);
+    let inner = builder.intern_triple(b, q, c).unwrap();
+    let nested = builder.intern_triple(a, p, inner).unwrap();
+    for (s, p, o) in [(a, p, inner), (b, p, nested), (c, p, a), (c, q, b)] {
+        builder.push_quad(s, p, o, None).unwrap();
+    }
+    let dataset = builder.freeze().unwrap();
+    let held = "<<( ex:b ex:q ex:c )>>";
+    let nested = "<<( ex:a ex:p <<( ex:b ex:q ex:c )>> )>>";
+    let absent = "<<( ex:c ex:q ex:b )>>";
+    let mut nonempty = 0_usize;
+    for path in ["ex:p+", "ex:p*", "(ex:p|ex:q)+", "!ex:q", "ex:p/ex:p"] {
+        for driver in [
+            format!("BIND({held} AS ?x)"),
+            format!("BIND({nested} AS ?x)"),
+            format!("BIND({nested} AS ?s)"),
+            format!("BIND({absent} AS ?s)"),
+            "BIND(TRIPLE(ex:b, ex:q, ex:c) AS ?s)".to_owned(),
+            format!("?s ex:p ?x0 . BIND({held} AS ?x)"),
+        ] {
+            let query =
+                |operand: &str| format!("{PREFIX}SELECT ?s ?x WHERE {{ {driver} {operand} }}");
+            let bound = query(&format!("?s {path} ?x"));
+            let whole = query(&format!("{{ SELECT ?s ?x WHERE {{ ?s {path} ?x }} }}"));
+            let found = rows(&dataset, &bound);
+            nonempty += usize::from(!found.is_empty());
+            assert_eq!(found, rows(&dataset, &whole), "{bound}");
+        }
+    }
+    assert!(nonempty >= 10, "only {nonempty} cases found rows");
+}
+
+/// A path without repetition keeps the order of its derivations under every operator
+/// that binds an end, over random data: an alternative that holds a negated set stays one
+/// path of the algebra, so both forms derive the rows the same way.
+#[test]
+fn random_paths_without_repetition_keep_their_derivation_order() {
+    let mut state = SplitMix64::new(0x5eed_0f0d_e75e);
+    let mut nonempty = 0_usize;
+    for case in 0..60 {
+        let nodes = 3 + state.below_usize(4);
+        let mut builder = RdfDatasetBuilder::new();
+        // Intern the nodes in a random order, so ids do not follow their names.
+        let mut names: Vec<usize> = (0..nodes).collect();
+        for index in (1..names.len()).rev() {
+            names.swap(index, state.below_usize(index + 1));
+        }
+        for name in &names {
+            builder.intern_iri(&format!("{EX}n{name}")).unwrap();
+        }
+        let graph = builder.intern_iri(&format!("{EX}g")).unwrap();
+        for _ in 0..5 + state.below_usize(12) {
+            let [s, p, o] = [
+                format!("n{}", state.below_usize(nodes)),
+                format!("p{}", state.below(3)),
+                format!("n{}", state.below_usize(nodes)),
+            ]
+            .map(|name| builder.intern_iri(&format!("{EX}{name}")).unwrap());
+            let g = (state.below(4) == 0).then_some(graph);
+            builder.push_quad(s, p, o, g).unwrap();
+        }
+        if case % 2 == 0 {
+            // Enough quads for a walk back from several ends to complete.
+            let other = builder.intern_iri(&format!("{EX}other")).unwrap();
+            for index in 0..300 {
+                let node = builder.intern_iri(&format!("{EX}u{index}")).unwrap();
+                builder.push_quad(node, other, other, None).unwrap();
+            }
+        }
+        let dataset = builder.freeze().unwrap();
+        let mut arm = || match state.below(5) {
+            0 => format!("ex:p{}", state.below(3)),
+            1 => format!("^ex:p{}", state.below(3)),
+            2 => format!("!(ex:p{}|ex:other)", state.below(3)),
+            3 => format!("!(ex:p{}|^ex:p{})", state.below(3), state.below(3)),
+            _ => format!("!(^ex:p{})", state.below(3)),
+        };
+        let path = format!("({}|!(ex:p2|ex:other)|{})", arm(), arm());
+        let mut table = |columns: usize| {
+            let rows: Vec<String> = (0..=state.below_usize(5))
+                .map(|_| {
+                    let cells: Vec<String> = (0..columns)
+                        .map(|_| format!("ex:n{}", state.below_usize(nodes)))
+                        .collect();
+                    format!("({})", cells.join(" "))
+                })
+                .collect();
+            rows.join(" ")
+        };
+        let both = format!("VALUES (?s ?x) {{ {} }}", table(2));
+        let starts = format!("VALUES (?s) {{ {} }}", table(1));
+        let ends = format!("VALUES (?x) {{ {} }}", table(1));
+        let bound = format!("?s {path} ?x .");
+        let whole = format!("{{ SELECT ?s ?x WHERE {{ ?s {path} ?x }} }}");
+        for shape in [
+            format!("PATH {both}"),
+            format!("PATH {ends}"),
+            format!("{both} PATH"),
+            format!("{ends} PATH"),
+            format!("{starts} PATH"),
+            format!("{ends} {{ PATH {starts} }}"),
+            format!("{ends} OPTIONAL {{ PATH }}"),
+            format!("{ends} GRAPH ?g {{ PATH }}"),
+            format!("{both} LATERAL {{ PATH }}"),
+        ] {
+            for tail in ["", " LIMIT 1", " OFFSET 1 LIMIT 2"] {
+                let query = |operand: &str| {
+                    format!(
+                        "{PREFIX}SELECT ?s ?x WHERE {{ {} }}{tail}",
+                        shape.replace("PATH", operand)
+                    )
+                };
+                let expected = rows(&dataset, &query(&whole));
+                nonempty += usize::from(!expected.is_empty());
+                assert_eq!(
+                    rows(&dataset, &query(&bound)),
+                    expected,
+                    "case {case}: {}",
+                    query(&bound)
+                );
+            }
+        }
+    }
+    assert!(nonempty > 300, "only {nonempty} queries had an answer");
 }
 
 #[test]

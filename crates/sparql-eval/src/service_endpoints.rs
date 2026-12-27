@@ -327,8 +327,14 @@ impl<I: purrdf_core::ViewTermId> EndpointFrames<I> {
         Ok(())
     }
 
+    /// Drop the frames above `depth`. With none left, the array and its grant are
+    /// released, the array first, so that an operator's records hold no memory after it.
     pub(crate) fn truncate(&mut self, depth: usize) {
         self.frames.truncate(depth);
+        if self.frames.is_empty() {
+            self.frames = Vec::new();
+            self.allocation = None;
+        }
     }
 
     pub(crate) fn clone_admitted(

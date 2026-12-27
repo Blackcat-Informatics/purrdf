@@ -7,11 +7,18 @@
 //! active scope to find its start nodes, and charges each one. That scan is the measure
 //! here: work that replaces it is charged only while it costs no more.
 //!
-//! A speculative traversal, the walk back from bound objects, charges its candidate edges
-//! to an account of its own. If it is given up, the query is charged nothing for it. If its
-//! result is kept, the account is charged to the query in one charge, and only while it is
-//! no larger than the scope's quads. The traversal stays bounded by its allowance and
-//! still stops when the execution is stopped.
+//! A speculative traversal, the walk back from bound objects, enters its candidate edges
+//! in an account of its own. It is given up, and the query is charged nothing for it, once
+//! the account holds more edges than the query's remaining fuel admits, or once its work
+//! passes its allowance. A walk that completes is kept only while its edges are no more
+//! than the quads of the active scope, and is then charged to the query in one charge.
+//! A fuel limit therefore bounds the work of the walk as it bounds a charged one, and the
+//! walk polls the stop signal at every edge.
+//!
+//! Comparing work with the scope's size counts the scope's quads. That count is not
+//! charged: it would be charged twice where the scope is then read. It reads no more quads
+//! than the number it is compared with, which is no more than the charges it decides
+//! between, and it polls the stop signal every [`POLL_EVERY`] quads.
 
 use super::{DatasetView, PathCtx};
 
@@ -22,44 +29,54 @@ pub(super) struct ScopeCount {
     complete: bool,
 }
 
+/// How many quads the scope count reads between polls of the stop signal.
+const POLL_EVERY: u64 = 1024;
+
 /// How a speculative traversal ended.
 pub(super) enum Speculation {
     /// Its result is kept, and the query has been charged for it.
     Kept,
-    /// It passed its allowance or the scope's size. The query was charged nothing.
+    /// It passed its allowance, the fuel that remains, or the scope's size. The query was
+    /// charged nothing.
     GivenUp,
     /// The query's budget refused the charge. Nothing it found may be used.
     Refused,
 }
 
 impl<D: DatasetView + Sync> PathCtx<'_, D> {
-    /// Whether the active scope holds at least `quads` quads. Each call reads at most
-    /// twice the largest count asked for so far, so the reading follows the work it is
-    /// compared with.
+    /// Whether the active scope holds at least `quads` quads. Reads at most `quads` quads,
+    /// and `false` when the execution stops while it counts.
     pub(super) fn scope_holds(&self, quads: u64) -> bool {
         let known = self.scope_quads.get();
         if quads <= known.counted || known.complete {
             return quads <= known.counted;
         }
-        let target = quads.max(known.counted.saturating_mul(2));
         let mut counted = 0_u64;
-        for graph in self.scope.graphs() {
-            let remaining = usize::try_from(target - counted).unwrap_or(usize::MAX);
-            let read = self
-                .dataset
-                .quads_for_pattern(None, None, None, graph)
-                .take(remaining)
-                .count();
-            counted = counted.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
-            if counted >= target {
-                break;
+        'graphs: for graph in self.scope.graphs() {
+            for _ in self.dataset.quads_for_pattern(None, None, None, graph) {
+                counted += 1;
+                if counted >= quads {
+                    break 'graphs;
+                }
+                if counted.is_multiple_of(POLL_EVERY) && self.halted() {
+                    return false;
+                }
             }
         }
         self.scope_quads.set(ScopeCount {
             counted,
-            complete: counted < target,
+            complete: counted < quads,
         });
         quads <= counted
+    }
+
+    /// How many more path charges the query's fuel admits; `u64::MAX` without a limit.
+    pub(super) fn fuel_room(&self) -> u64 {
+        let cost = crate::governor::ChargePoint::PathFrontierExpansion.cost();
+        self.governors
+            .as_ref()
+            .and_then(|state| state.fuel_admits(cost))
+            .unwrap_or(u64::MAX)
     }
 
     /// Whether a speculative traversal is running.
@@ -69,23 +86,25 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
     }
 
     /// Enter one candidate edge of a speculative traversal into its own account. Returns
-    /// `false` when the execution has stopped or the account has passed the scope's quads,
-    /// which gives the traversal up.
+    /// `false` when the execution has stopped or the account holds more edges than the
+    /// fuel admits, which gives the traversal up.
     pub(super) fn defer_candidate(&self) -> bool {
         if self.halted() {
             return false;
         }
         let deferred = self.deferred.get().saturating_add(1);
         self.deferred.set(deferred);
-        if !self.scope_holds(deferred) {
+        if deferred > self.speculation_room.get() {
             self.allowance.set(0);
             return false;
         }
         true
     }
 
-    /// Begin a speculative traversal that is given up once its work passes `allowance`.
+    /// Begin a speculative traversal that is given up once its work passes `allowance`
+    /// or its edges pass the fuel that remains now.
     pub(super) fn begin_speculation(&self, allowance: u64) {
+        self.speculation_room.set(self.fuel_room());
         self.allowance.set(allowance);
         self.deferred.set(0);
     }
@@ -94,10 +113,10 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
     /// stopped keeps what it found: that is a part of the answer.
     pub(super) fn end_speculation(&self) -> Speculation {
         let halted = self.halted();
-        let given_up = self.overspent() && !halted;
+        let overspent = self.overspent();
         self.allowance.set(u64::MAX);
         let deferred = self.deferred.replace(0);
-        if given_up {
+        if !halted && (overspent || !self.scope_holds(deferred)) {
             Speculation::GivenUp
         } else if self.settle(deferred) || halted {
             Speculation::Kept

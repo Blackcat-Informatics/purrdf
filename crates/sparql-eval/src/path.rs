@@ -54,6 +54,7 @@
 use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 #[cfg(test)]
 use std::rc::Rc;
 #[cfg(test)]
@@ -840,6 +841,8 @@ struct PathCtx<'a, D: DatasetView + Sync> {
     /// The candidate edges a speculative traversal has examined: its own account, charged
     /// to the query only when its result is kept ([`account`]).
     deferred: Cell<u64>,
+    /// The path charges the query's fuel admitted when the speculative traversal began.
+    speculation_room: Cell<u64>,
     /// How many quads of the active scope have been counted so far.
     scope_quads: Cell<account::ScopeCount>,
     /// The live governor accounting of the execution this traversal belongs to, shared
@@ -969,6 +972,7 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
             work: Cell::new(0),
             allowance: Cell::new(u64::MAX),
             deferred: Cell::new(0),
+            speculation_room: Cell::new(u64::MAX),
             scope_quads: Cell::default(),
             storage,
             governors,
@@ -1079,18 +1083,15 @@ fn node_universe<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>) -> Result<PathSet<
     // The node universe is a full scan of the active scope, and it seeds every
     // both-endpoints-variable path — so it is charged per candidate endpoint examined,
     // exactly like a frontier expansion. Stopping early yields a smaller universe, hence
-    // a subset of the true solutions: a sound lower bound.
-    let mut stopped = false;
+    // a subset of the true solutions: a sound lower bound. The scan ends at the first
+    // refused charge, so it reads no quad it does not charge.
     ctx.scope.for_each_quad(ctx.dataset, None, None, None, |q| {
-        if stopped {
-            return;
-        }
         if !ctx.charge_candidate() {
-            stopped = true;
-            return;
+            return ControlFlow::Break(());
         }
         out.insert(q.s);
         out.insert(q.o);
+        ControlFlow::Continue(())
     });
     ctx.storage.check()?;
     Ok(out)
@@ -2533,32 +2534,18 @@ fn step_predicate<D: DatasetView + Sync>(
         return PathSet::new(&ctx.storage);
     };
     let mut out = PathSet::new(&ctx.storage);
-    let mut stopped = false;
-    if forward {
-        ctx.scope
-            .for_each_quad(ctx.dataset, Some(node), Some(pid), None, |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                ctx.insert_claim(&mut out, &q, q.o);
-            });
+    let (s, o) = if forward {
+        (Some(node), None)
     } else {
-        ctx.scope
-            .for_each_quad(ctx.dataset, None, Some(pid), Some(node), |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                ctx.insert_claim(&mut out, &q, q.s);
-            });
-    }
+        (None, Some(node))
+    };
+    ctx.scope.for_each_quad(ctx.dataset, s, Some(pid), o, |q| {
+        if !ctx.charge_candidate() {
+            return ControlFlow::Break(());
+        }
+        ctx.insert_claim(&mut out, &q, if forward { q.o } else { q.s });
+        ControlFlow::Continue(())
+    });
     out
 }
 
@@ -2593,37 +2580,34 @@ fn step_excluding<D: DatasetView + Sync>(
     forward: bool,
     ctx: &PathCtx<'_, D>,
 ) -> PathSet<D::Id> {
+    step_any(node, forward, ctx, |predicate| {
+        !excluded.contains(&predicate)
+    })
+}
+
+/// One hop along every predicate `admits`, in the given direction. Each quad read is
+/// charged, and the read ends at the first charge the budget refuses.
+fn step_any<D: DatasetView + Sync>(
+    node: D::Id,
+    forward: bool,
+    ctx: &PathCtx<'_, D>,
+    admits: impl Fn(D::Id) -> bool,
+) -> PathSet<D::Id> {
     let mut out = PathSet::new(&ctx.storage);
-    let mut stopped = false;
-    if forward {
-        ctx.scope
-            .for_each_quad(ctx.dataset, Some(node), None, None, |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                if !excluded.contains(&q.p) {
-                    ctx.insert_claim(&mut out, &q, q.o);
-                }
-            });
+    let (s, o) = if forward {
+        (Some(node), None)
     } else {
-        ctx.scope
-            .for_each_quad(ctx.dataset, None, None, Some(node), |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                if !excluded.contains(&q.p) {
-                    ctx.insert_claim(&mut out, &q, q.s);
-                }
-            });
-    }
+        (None, Some(node))
+    };
+    ctx.scope.for_each_quad(ctx.dataset, s, None, o, |q| {
+        if !ctx.charge_candidate() {
+            return ControlFlow::Break(());
+        }
+        if admits(q.p) {
+            ctx.insert_claim(&mut out, &q, if forward { q.o } else { q.s });
+        }
+        ControlFlow::Continue(())
+    });
     out
 }
 
@@ -2650,38 +2634,7 @@ fn step_wildcard<D: DatasetView + Sync>(
             },
         }
     };
-    let mut out = PathSet::new(&ctx.storage);
-    let mut stopped = false;
-    if forward {
-        ctx.scope
-            .for_each_quad(ctx.dataset, Some(node), None, None, |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                if pred_ok(q.p) {
-                    ctx.insert_claim(&mut out, &q, q.o);
-                }
-            });
-    } else {
-        ctx.scope
-            .for_each_quad(ctx.dataset, None, None, Some(node), |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                if pred_ok(q.p) {
-                    ctx.insert_claim(&mut out, &q, q.s);
-                }
-            });
-    }
-    out
+    step_any(node, forward, ctx, pred_ok)
 }
 
 #[cfg(test)]

@@ -22,6 +22,8 @@
 //! closed three-way `Copy` enum; the dataset-clause logic lives entirely here so the
 //! indexed read path and the C-ABI are untouched.
 
+use std::ops::ControlFlow;
+
 use purrdf_core::{DatasetView, GraphMatch, QuadIds, TermId, TermValue, ViewTermId};
 use purrdf_sparql_algebra::{QueryDataset, UsingClause};
 
@@ -331,26 +333,19 @@ impl<I: ViewTermId> GraphScope<I> {
     /// Visit every quad matching `(s, p, o)` in this scope. For a merged scope the
     /// per-graph indexed reads are unioned in order; **no triple de-dup is applied
     /// here** (the BGP caller de-dupes by `(s,p,o)`; endpoint-collecting callers do
-    /// not need it).
+    /// not need it). The visit ends, with no further quad read, when `f` breaks.
     pub(crate) fn for_each_quad<D: DatasetView<Id = I>>(
         &self,
         dataset: &D,
         s: Option<I>,
         p: Option<I>,
         o: Option<I>,
-        mut f: impl FnMut(QuadIds<I>),
+        mut f: impl FnMut(QuadIds<I>) -> ControlFlow<()>,
     ) {
-        match self {
-            Self::One(gm) => {
-                for q in dataset.quads_for_pattern(s, p, o, *gm) {
-                    f(q);
-                }
-            }
-            Self::Merge(gs) => {
-                for &g in gs {
-                    for q in dataset.quads_for_pattern(s, p, o, GraphMatch::Named(g)) {
-                        f(q);
-                    }
+        for graph in self.graphs() {
+            for q in dataset.quads_for_pattern(s, p, o, graph) {
+                if f(q).is_break() {
+                    return;
                 }
             }
         }

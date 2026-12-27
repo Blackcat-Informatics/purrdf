@@ -82,13 +82,22 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
     }
 }
 
+/// The start nodes of a forward walk, ascending.
+enum Starts<I: ViewTermId> {
+    /// Nodes read from the active scope: every node, or the bound subjects it holds.
+    Read(PathSet<I>),
+    /// The bound subjects themselves, shared with their record rather than copied. Each
+    /// is charged as the walk reaches it.
+    Bound(BoundNodes<I>),
+}
+
 struct Pairs<'d, D: DatasetView + Sync> {
     ctx: PathCtx<'d, D>,
     mode: Mode<D::Id>,
     bag: bool,
     started: bool,
     bounds: Bounds<D::Id>,
-    universe: Option<PathSet<D::Id>>,
+    universe: Option<Starts<D::Id>>,
     universe_index: usize,
     start: Option<D::Id>,
     reached: Option<PathBag<D::Id>>,
@@ -131,7 +140,8 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
     /// everything a forward walk visits, and closing over them can take the square of
     /// their number. So the walk is speculative ([`super::account`]): it charges its own
     /// account, and is given up in the middle of a traversal, at no charge to the query,
-    /// once its work passes an allowance or its edges outnumber the quads of the active
+    /// once its work passes an allowance or its edges exceed the fuel that remains. A walk
+    /// that completes is kept only if its edges do not outnumber the quads of the active
     /// scope. The allowance is a fraction of the dataset's quads, or for a single object
     /// enough for one linear closure. Every object takes a step at least, so more objects
     /// than the allowance are not begun at all.
@@ -208,19 +218,24 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
     /// Each bound start is charged: a path that can take a zero-length step looks it up
     /// as subject and as object in each graph of the scope, because such a step relates
     /// only the nodes of the active graph; any other path charges its probe of each
-    /// graph. Where that would cost more than reading the active scope, the scope is read
-    /// instead, as the walk over the whole relation reads it.
-    fn starts(&self) -> Result<PathSet<D::Id>, EvalError> {
+    /// graph. Where that would cost more than reading the active scope, or more than the
+    /// fuel admits, the scope is read instead, as the walk over the whole relation reads
+    /// it. The scope is counted only up to the charges it is compared with.
+    fn starts(&self) -> Result<Starts<D::Id>, EvalError> {
         let Some(subjects) = &self.bounds.subjects else {
-            return node_universe(&self.ctx);
+            return node_universe(&self.ctx).map(Starts::Read);
         };
-        let zero_length = self.ctx.program.takes_zero_length();
-        let per_graph = if zero_length { UNIVERSE_LOOKUPS } else { 1 };
+        let per_graph = if self.ctx.program.takes_zero_length() {
+            UNIVERSE_LOOKUPS
+        } else {
+            1
+        };
         let lookups = subjects
             .len()
             .saturating_mul(self.ctx.scope.graphs().len())
-            .saturating_mul(per_graph);
-        if !self.ctx.scope_holds(lookups as u64) {
+            .saturating_mul(per_graph) as u64;
+        // Lookups the fuel cannot pay for would stop the query, where the scan might fit.
+        if lookups > self.ctx.fuel_room() || !self.ctx.scope_holds(lookups) {
             let universe = node_universe(&self.ctx)?;
             let known = subjects.iter().copied();
             let starts = PathSet::from_iter(
@@ -228,22 +243,37 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
                 &self.ctx.storage,
             );
             self.ctx.storage.check()?;
-            return Ok(starts);
+            return Ok(Starts::Read(starts));
         }
-        // A charge the budget refuses leaves the start out: a sound lower bound.
-        let charged = |node| {
-            if zero_length {
-                in_node_universe(node, &self.ctx)
-            } else {
-                self.ctx.scope.graphs().all(|_| self.ctx.charge_candidate())
+        Ok(Starts::Bound(subjects.clone()))
+    }
+
+    /// Charge one bound start, and say whether a walk from it can find anything. A charge
+    /// the budget refuses leaves the start out: a sound lower bound.
+    fn admit_start(&self, node: D::Id) -> bool {
+        if self.ctx.program.takes_zero_length() {
+            in_node_universe(node, &self.ctx)
+        } else {
+            self.ctx.scope.graphs().all(|_| self.ctx.charge_candidate())
+        }
+    }
+
+    /// The next start of the forward walk, or `None` when they are all walked or the
+    /// execution has stopped.
+    fn next_start(&mut self) -> Option<D::Id> {
+        loop {
+            let (node, bound) = match self.universe.as_ref()? {
+                Starts::Read(nodes) => (*nodes.get(self.universe_index)?, false),
+                Starts::Bound(nodes) => (*nodes.get(self.universe_index)?, true),
+            };
+            self.universe_index += 1;
+            if !bound || self.admit_start(node) {
+                return Some(node);
             }
-        };
-        let starts = PathSet::from_iter(
-            subjects.iter().copied().filter(|&node| charged(node)),
-            &self.ctx.storage,
-        );
-        self.ctx.storage.check()?;
-        Ok(starts)
+            if self.ctx.halted() {
+                return None;
+            }
+        }
     }
 
     fn next_inner(&mut self) -> Result<Option<Pair<D::Id>>, EvalError> {
@@ -325,14 +355,10 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
                         }
                         self.universe = Some(self.starts()?);
                     }
-                    let Some(&node) = self
-                        .universe
-                        .as_ref()
-                        .and_then(|nodes| nodes.get(self.universe_index))
-                    else {
+                    let Some(node) = self.next_start() else {
                         return Ok(None);
                     };
-                    self.universe_index += 1;
+                    self.ctx.storage.check()?;
                     if same && self.ctx.program.is_reflexive() && self.ctx.evidence_input.is_none()
                     {
                         return Ok(Some(Pair::Existing(node, node, None)));
@@ -404,6 +430,7 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
             work: Cell::new(0),
             allowance: Cell::new(u64::MAX),
             deferred: Cell::new(0),
+            speculation_room: Cell::new(u64::MAX),
             scope_quads: Cell::default(),
             storage,
             governors: ctx.governor_state().cloned(),
